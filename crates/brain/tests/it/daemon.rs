@@ -19,7 +19,7 @@ use super::mcp::Mcp;
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// A running `brain daemon`, killed when dropped, with everything it printed to stderr.
-struct Daemon {
+pub(crate) struct Daemon {
     child: Child,
     stderr: Arc<Mutex<String>>,
 }
@@ -29,7 +29,7 @@ impl Daemon {
         Daemon::start_with(h, &[])
     }
 
-    fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
+    pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
         let mut child = crate::confined(&crate::built(), h.user.path())
             .arg("daemon")
             .envs(env.iter().copied())
@@ -53,7 +53,7 @@ impl Daemon {
         Daemon { child, stderr }
     }
 
-    fn stderr(&self) -> String {
+    pub(crate) fn stderr(&self) -> String {
         self.stderr.lock().unwrap().clone()
     }
 
@@ -94,7 +94,7 @@ impl Drop for Daemon {
     }
 }
 
-fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> String) {
+pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> String) {
     let deadline = Instant::now() + LIMIT;
     while !done() {
         assert!(

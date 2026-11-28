@@ -49,6 +49,12 @@ Archiving is undone when the source returns: the same file comes back under the 
 
 When a project's memory folder becomes a link to another project's, its copies move to the new name; where brain had already copied a memory under both, the copy under the old name is archived, or kept if you edited it. To move a project's memory yourself, run `brain memory unfollow`, move it, link the old name to it, and follow again; run no import in between.
 
+## Past sessions
+
+`brain transcripts on` has brain read your past Claude Code sessions from `~/.claude/projects` into a store of its own, `transcripts.db`, apart from your notes. It takes only what you and Claude said, never a tool's input or output, and keeps a question with its answer as one piece. The daemon reads a session file once it has not changed for ten minutes, newest first, a few megabytes at a time. What is older than 90 days is dropped (`brain transcripts keep` takes 7 to 365), and what brain read stays for that long even after Claude Code removes the file. A turn that looks like it holds a key or password is left out, by the same check as for memories, which is best effort: it misses some keys.
+
+`brain transcripts search` searches what was said, and `brain transcripts status` says what is read and held. `brain transcripts pause`, `brain transcripts resume` and `brain transcripts off` stop and start reading; off leaves what was read, unused. `brain transcripts skip` leaves a project's folder out and drops what it gave. What a session's agents said is left out unless you ask with `brain transcripts agents`. A store brain cannot read is named by `brain status`, and `brain transcripts reset` sets it aside.
+
 ## Limits
 
 - A project's memory folder moved before the old name is linked to the new one gets new copies, ones you had removed included. The old copies are archived, or kept if you edited them, and the archived ones come back if you move the folder back. (`a_folder_moved_with_no_link_is_copied_anew`)
@@ -86,6 +92,9 @@ A room lets your AI sessions leave each other messages on this computer, even se
 - `brain connect`, `brain mcp`: connect an AI tool, and serve it.
 - `brain calls`: the last tool calls your AI tools made and what each asked. No reply and no captured text is kept.
 - `brain memory follow`, `brain memory run`, `brain memory unfollow`: follow Claude Code's auto-memory.
+- `brain transcripts status`, `brain transcripts on`, `brain transcripts off`, `brain transcripts pause`, `brain transcripts resume`: whether past sessions are read.
+- `brain transcripts keep`, `brain transcripts skip`, `brain transcripts unskip`, `brain transcripts agents`: what of them is kept.
+- `brain transcripts run`, `brain transcripts search`, `brain transcripts reset`: read what is due now, search it, set the store aside.
 - `brain import learning-loop`: copy another brain's notes in. A copy gets no review date.
 - `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`.
 - `brain room post`, `brain room new`, `brain room list`: leave and read messages between sessions.

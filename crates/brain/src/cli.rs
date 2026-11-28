@@ -29,6 +29,7 @@ use crate::offer;
 use crate::open;
 use crate::out::terminal;
 use crate::room;
+use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::usage;
 
@@ -169,6 +170,11 @@ enum Command {
     Inbox {
         #[command(subcommand)]
         action: Option<InboxAction>,
+    },
+    /// Past Claude Code sessions: what is read of them, and searching what was said.
+    Transcripts {
+        #[command(subcommand)]
+        action: TranscriptsAction,
     },
     /// What the index holds.
     Status {
@@ -447,6 +453,7 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             }
         },
         Command::Memory { action } => memory_cmd(dirs, action),
+        Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json),
         Command::Mcp {
             door,
@@ -465,7 +472,7 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             indexes,
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
-        Command::Status { json } => status(dirs, json),
+        Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
@@ -1059,7 +1066,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     Ok(())
 }
 
-fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
+fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()> {
     let aside = offer::set_aside(&dirs.data);
     let aside_lines: Vec<String> = aside
         .iter()
@@ -1079,6 +1086,8 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
     // Another vault's counts are not this one's.
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
     let s = idx.stats()?;
+    // A store that cannot be read is named, and the rest is still said.
+    let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let daemon = Lock::is_held(&writer_lock(dirs));
@@ -1132,6 +1141,10 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
             "unidentified": s.unidentified,
             "behind_source": behind,
             "memories_archived": archived,
+            "sessions": match &past {
+                Ok(held) => json!(held),
+                Err(e) => json!({ "unreadable": format!("{e:#}") }),
+            },
             "setup_unreadable": aside,
             "vault": config.vault,
             "version": version,
@@ -1185,6 +1198,10 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
     }
     lines.extend(archived.filter(|n| *n > 0).map(import::archived_line));
     lines.extend(unread);
+    match &past {
+        Ok(held) => lines.extend(held.lines()),
+        Err(e) => lines.push(sessions::unreadable(e)),
+    }
     lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());
@@ -1193,7 +1210,7 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn plural(n: usize, word: &str) -> String {
+pub(crate) fn plural(n: usize, word: &str) -> String {
     if n == 1 {
         format!("{n} {word}")
     } else {

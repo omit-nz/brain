@@ -14,6 +14,7 @@ mod mcp;
 mod offer;
 mod room;
 mod service;
+mod sessions;
 mod setup;
 mod update;
 mod usage;

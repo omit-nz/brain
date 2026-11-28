@@ -92,6 +92,15 @@ pub struct Hit {
     pub score: Option<f32>,
 }
 
+/// How much the store holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    pub exchanges: usize,
+    pub sessions: usize,
+    /// Turns left out for what looks like a key, over the files read.
+    pub withheld: usize,
+}
+
 /// What a delete names.
 #[derive(Debug, Clone)]
 pub enum Which {
@@ -226,6 +235,21 @@ impl Sessions {
         )?;
         tx.commit()?;
         Ok(Taken::Read { stored, refused })
+    }
+
+    pub fn counts(&self) -> anyhow::Result<Counts> {
+        let (exchanges, sessions, withheld): (i64, i64, i64) = self.conn.query_row(
+            "SELECT count(*), count(DISTINCT session),
+                    (SELECT ifnull(sum(withheld), 0) FROM reads)
+             FROM exchanges",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok(Counts {
+            exchanges: exchanges as usize,
+            sessions: sessions as usize,
+            withheld: withheld as usize,
+        })
     }
 
     /// The size and time `file` had when it was last read.
