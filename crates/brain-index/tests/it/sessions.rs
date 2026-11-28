@@ -27,6 +27,7 @@ fn ex(uuid: &str, session: &str, on: i8, text: &str) -> Exchange {
         until: at(on),
         agent: false,
         text: text.into(),
+        title: None,
     }
 }
 
@@ -62,6 +63,7 @@ impl Store {
             exchanges,
             titles,
             withheld: 0,
+            agents: false,
         };
         self.s.take_file(Path::new(file), (1, 1), &read).unwrap()
     }
@@ -177,7 +179,9 @@ fn a_shorter_copy_never_replaces_a_longer_one() {
         let mut t = Store::new();
         t.take("a.jsonl", vec![long.clone()]);
         t.take("b.jsonl", vec![short.clone()]);
-        let gone = t.s.delete(&Which::Session(session.into()), at(28)).unwrap();
+        let gone =
+            t.s.delete(&Which::Session(session.into()), &Default::default(), at(28))
+                .unwrap();
         assert_eq!(gone.exchanges, 1, "{session}");
         assert!(t.find("glaze").is_empty(), "{session}");
     }
@@ -220,10 +224,11 @@ fn a_title_goes_with_its_last_exchange() {
         t
     };
     let mut t = one();
-    assert_eq!(t.s.skip(Path::new("/work/kiln")).unwrap(), 1);
+    assert_eq!(t.s.skip(Path::new("/work/kiln")).unwrap().exchanges, 1);
     assert!(!t.holds("qzvx7title"), "after skip");
     let mut t = one();
-    t.s.delete(&Which::Session("s1".into()), at(28)).unwrap();
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
     assert!(!t.holds("qzvx7title"), "after delete");
     let mut t = one();
     t.s.set_days(7).unwrap();
@@ -255,6 +260,7 @@ fn off_or_paused_refuses_every_row() {
         exchanges: vec![ex("u1", "s1", 20, "glaze")],
         titles: vec![("s1".into(), "Glazes".into(), 1)],
         withheld: 0,
+        agents: false,
     };
     // Never asked reads as off.
     assert_eq!(s.settings().unwrap().switch, None);
@@ -287,7 +293,9 @@ fn a_deleted_exchange_leaves_no_bytes_in_the_store_or_its_log() {
     // A second, so the index keeps a segment that held the deleted words.
     t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
     assert!(t.holds("qzvx7word"));
-    let gone = t.s.delete(&Which::Session("s1".into()), at(28)).unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
     assert!(!gone.log_kept);
     assert!(!t.holds("qzvx7word"));
     drop(other);
@@ -304,24 +312,29 @@ fn a_tombstoned_session_or_range_is_refused() {
         ],
     );
     let preview =
-        t.s.preview(&Which::Days {
-            from: day(12),
-            to: day(13),
-            folder: None,
-        })
+        t.s.preview(
+            &Which::Days {
+                from: day(12),
+                to: day(13),
+                folders: Vec::new(),
+            },
+            &Default::default(),
+        )
         .unwrap();
     assert_eq!(preview.exchanges, 1);
     assert_eq!(preview.sessions, ["s2"]);
     assert_eq!(preview.by_folder.get("/work/kiln"), Some(&1));
     assert_eq!(t.find("glaze").len(), 2, "a preview deletes nothing");
 
-    t.s.delete(&Which::Session("s1".into()), at(28)).unwrap();
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
     t.s.delete(
         &Which::Days {
             from: day(12),
             to: day(13),
-            folder: Some("/work/kiln".into()),
+            folders: vec!["/work/kiln".into()],
         },
+        &Default::default(),
         at(28),
     )
     .unwrap();
@@ -367,14 +380,31 @@ fn deleting_a_day_takes_what_was_said_on_it_whenever_it_began() {
     let day_of = |d: i8| Which::Days {
         from: day(d),
         to: day(d),
-        folder: None,
+        folders: Vec::new(),
     };
-    assert_eq!(t.s.preview(&day_of(9)).unwrap().exchanges, 0);
-    assert_eq!(t.s.preview(&day_of(13)).unwrap().exchanges, 0);
+    assert_eq!(
+        t.s.preview(&day_of(9), &Default::default())
+            .unwrap()
+            .exchanges,
+        0
+    );
+    assert_eq!(
+        t.s.preview(&day_of(13), &Default::default())
+            .unwrap()
+            .exchanges,
+        0
+    );
     for on in [10, 11, 12] {
-        assert_eq!(t.s.preview(&day_of(on)).unwrap().exchanges, 1, "{on}");
+        assert_eq!(
+            t.s.preview(&day_of(on), &Default::default())
+                .unwrap()
+                .exchanges,
+            1,
+            "{on}"
+        );
     }
-    t.s.delete(&day_of(12), at(28)).unwrap();
+    t.s.delete(&day_of(12), &Default::default(), at(28))
+        .unwrap();
     assert_eq!(t.texts("glaze"), ["glaze after"]);
     // The same span under another record, as a rewritten file would give.
     long.uuid = "u9".into();
@@ -387,7 +417,9 @@ fn deleting_a_day_takes_what_was_said_on_it_whenever_it_began() {
 #[test]
 fn a_session_deleted_before_it_was_read_is_refused() {
     let mut t = Store::new();
-    let gone = t.s.delete(&Which::Session("s1".into()), at(28)).unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
     assert_eq!(gone.exchanges, 0);
     t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze")]);
     assert!(t.find("glaze").is_empty());
@@ -407,7 +439,7 @@ fn a_skipped_folder_takes_what_is_under_it() {
         in_folder("beside", "/work/kiln-shed"),
     ];
     t.take("a.jsonl", all.clone());
-    assert_eq!(t.s.skip(Path::new("/work/kiln")).unwrap(), 2);
+    assert_eq!(t.s.skip(Path::new("/work/kiln")).unwrap().exchanges, 2);
     assert_eq!(t.texts("glaze"), ["glaze beside"]);
     assert_eq!(t.s.skipped().unwrap(), [PathBuf::from("/work/kiln")]);
     t.take("a.jsonl", all.clone());
@@ -517,8 +549,50 @@ fn agent_rows_give_no_title_and_drop_apart() {
         vec![ex("u1", "s1", 20, "glaze question")],
         vec![("s1".into(), "Glazes".into(), 0)],
     );
-    assert_eq!(t.s.drop_agents().unwrap(), 1);
+    assert_eq!(t.s.drop_agents().unwrap().exchanges, 1);
     let left = t.find("glaze");
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].title.as_deref(), Some("Glazes"));
+}
+
+/// What agents said is read under one choice and written under the same, or not at all.
+#[test]
+fn a_choice_about_agents_made_under_a_read_holds() {
+    let mut t = Store::new();
+    let mut said = ex("u1", "s1", 20, "glaze from an agent");
+    said.agent = true;
+    for (parsed, chosen) in [(true, false), (false, true)] {
+        t.s.set_agents(chosen).unwrap();
+        let read = Parsed {
+            exchanges: vec![said.clone()],
+            agents: parsed,
+            ..Parsed::default()
+        };
+        let taken = t.s.take_file(Path::new("a.jsonl"), (1, 1), &read).unwrap();
+        assert_eq!(taken, Taken::Off, "{parsed} {chosen}");
+        assert_eq!(t.s.read_state(Path::new("a.jsonl")).unwrap(), None);
+        assert!(t.find("glaze").is_empty());
+    }
+}
+
+/// A file read again as it was leaves the full text index as it was.
+#[test]
+fn reading_the_same_words_again_rewrites_no_index() {
+    let mut t = Store::new();
+    let said = vec![
+        ex("u1", "s1", 20, "glaze shelf"),
+        ex("u2", "s2", 20, "kiln door"),
+    ];
+    t.take("a.jsonl", said.clone());
+    let index = |t: &Store| -> Vec<(i64, Vec<u8>)> {
+        let conn = rusqlite::Connection::open(t.path()).unwrap();
+        let mut st = conn
+            .prepare("SELECT id, block FROM exchanges_fts_data ORDER BY id")
+            .unwrap();
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let before = index(&t);
+    t.take("a.jsonl", said);
+    assert_eq!(index(&t), before);
 }

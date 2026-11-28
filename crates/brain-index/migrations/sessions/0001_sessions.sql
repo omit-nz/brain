@@ -12,7 +12,8 @@ CREATE TABLE exchanges(
     at      INTEGER NOT NULL, -- milliseconds since 1970
     until   INTEGER NOT NULL, -- when its last words were said
     agent   INTEGER NOT NULL,
-    text    TEXT NOT NULL
+    text    TEXT NOT NULL,
+    title   TEXT -- the typed question, as a session's title shows it
 );
 CREATE INDEX exchanges_session ON exchanges(session);
 CREATE INDEX exchanges_at ON exchanges(at);
@@ -33,6 +34,7 @@ CREATE TABLE seen(
 );
 CREATE INDEX seen_session ON seen(session);
 
+-- The names a session was given, by the model or the person.
 CREATE TABLE titles(session TEXT PRIMARY KEY, title TEXT NOT NULL, rank INTEGER NOT NULL);
 
 CREATE VIRTUAL TABLE exchanges_fts USING fts5(
@@ -48,7 +50,8 @@ END;
 CREATE TRIGGER exchanges_removed AFTER DELETE ON exchanges BEGIN
     INSERT INTO exchanges_fts(exchanges_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
-CREATE TRIGGER exchanges_rewritten AFTER UPDATE OF text ON exchanges BEGIN
+CREATE TRIGGER exchanges_rewritten AFTER UPDATE OF text ON exchanges
+WHEN old.text IS NOT new.text BEGIN
     INSERT INTO exchanges_fts(exchanges_fts, rowid, text) VALUES ('delete', old.id, old.text);
     INSERT INTO exchanges_fts(rowid, text) VALUES (new.id, new.text);
 END;
@@ -72,3 +75,6 @@ CREATE TABLE tombstones(
 );
 
 CREATE TABLE skips(folder TEXT PRIMARY KEY);
+
+-- A deleted session's files, as they were when their record ids were last taken.
+CREATE TABLE buried(file TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL);

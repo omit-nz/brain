@@ -14,6 +14,7 @@ use ll_core::rerank::rerank;
 use ll_core::scoring::fts_escape_or;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
+pub use crate::db::Newer;
 use crate::{RERANK_FLOOR, db};
 
 const MIGRATIONS: &[&str] = &[include_str!("../migrations/sessions/0001_sessions.sql")];
@@ -41,22 +42,26 @@ pub struct Exchange {
     /// Said by or to an agent the session started, not by the person.
     pub agent: bool,
     pub text: String,
+    /// The question the person typed, as a title shows it.
+    pub title: Option<String>,
 }
 
 /// What one session file came to.
 #[derive(Debug, Default)]
 pub struct Parsed {
     pub exchanges: Vec<Exchange>,
-    /// A session, a title for it and the title's rank: named by the person 2, by the model 1,
-    /// its first turn 0.
+    /// A session, a name it was given and the name's rank: by the person 2, by the model 1.
     pub titles: Vec<(String, String, u8)>,
     /// Turns left out for what looks like a key.
     pub withheld: usize,
+    /// Whether what agents said was asked for.
+    pub agents: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Taken {
-    /// Reading is off or paused: nothing was written, and the file is not marked read.
+    /// Reading is off or paused, or what it reads changed since the file was parsed: nothing was
+    /// written, and the file is not marked read.
     Off,
     Read {
         stored: usize,
@@ -108,11 +113,12 @@ pub struct Counts {
 pub enum Which {
     Session(String),
     /// Every exchange with words said from one day to another, both included, as this
-    /// computer's time zone has them.
+    /// computer's time zone has them; of these folders, each as one spelling of it, or of any
+    /// when none is named.
     Days {
         from: Date,
         to: Date,
-        folder: Option<PathBuf>,
+        folders: Vec<PathBuf>,
     },
 }
 
@@ -123,6 +129,14 @@ pub struct Deleted {
     pub exchanges: usize,
     pub by_folder: BTreeMap<String, usize>,
     /// Another connection held the log, so deleted words may stay in it until it is next cleared.
+    pub log_kept: bool,
+}
+
+/// What a skip or an unticking dropped.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Removed {
+    pub exchanges: usize,
+    /// As [`Deleted::log_kept`].
     pub log_kept: bool,
 }
 
@@ -151,6 +165,14 @@ impl Sessions {
             holds_secret(text)
         })?;
         let mut removed = remove(&tx, &ids)?;
+        let titled = ids_where(
+            &tx,
+            "SELECT id, ifnull(title, '') FROM exchanges",
+            holds_secret,
+        )?;
+        for id in titled {
+            removed += tx.execute("UPDATE exchanges SET title = NULL WHERE id = ?1", [id])?;
+        }
         let titles = {
             let mut st = tx.prepare("SELECT session, title FROM titles")?;
             let rows =
@@ -195,9 +217,9 @@ impl Sessions {
         set_meta(&self.conn, "agents", flag(agents))
     }
 
-    /// The one way anything of a session file is written. The switch, the pause, the skips, the
-    /// window and the tombstones are read in the transaction that inserts, so a command run while
-    /// a pass reads still holds.
+    /// The one way anything of a session file is written. The switch, the pause, the agents
+    /// choice, the skips, the window and the tombstones are read in the transaction that
+    /// inserts, so a command run while a pass reads still holds.
     pub fn take_file(
         &mut self,
         file: &Path,
@@ -207,20 +229,29 @@ impl Sessions {
         let now = self.now;
         let tx = write(&mut self.conn)?;
         let settings = settings(&tx)?;
-        if settings.switch != Some(Switch::On) || settings.paused {
+        if settings.switch != Some(Switch::On) || settings.paused || settings.agents != read.agents
+        {
             return Ok(Taken::Off);
         }
         let refusals = Refusals::load(&tx, now, settings.days)?;
         let (mut stored, mut refused) = (0, 0);
+        // A name this file gives a session may be made from words refused here.
+        let mut unnamed = BTreeSet::new();
         for exchange in &read.exchanges {
             if refusals.refuse(&tx, exchange)? {
                 refused += 1;
+                if !exchange.agent {
+                    unnamed.insert(&exchange.session);
+                }
             } else {
                 keep(&tx, exchange)?;
                 stored += 1;
             }
         }
         for (session, title, rank) in &read.titles {
+            if unnamed.contains(session) {
+                continue;
+            }
             tx.execute(
                 "INSERT INTO titles(session, title, rank)
                  SELECT ?1, ?2, ?3
@@ -257,13 +288,15 @@ impl Sessions {
 
     /// The size and time `file` had when it was last read.
     pub fn read_state(&self, file: &Path) -> anyhow::Result<Option<(u64, i64)>> {
+        self.state("SELECT size, mtime_ns FROM reads WHERE file = ?1", file)
+    }
+
+    fn state(&self, sql: &str, file: &Path) -> anyhow::Result<Option<(u64, i64)>> {
         Ok(self
             .conn
-            .query_row(
-                "SELECT size, mtime_ns FROM reads WHERE file = ?1",
-                [key(file)],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)),
-            )
+            .query_row(sql, [key(file)], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))
+            })
             .optional()?)
     }
 
@@ -285,7 +318,12 @@ impl Sessions {
             return Ok(Vec::new());
         }
         let mut st = self.conn.prepare(
-            "SELECT e.session, e.cwd, t.title, e.at, e.agent, e.text
+            // A session nobody named is titled by the first question still held.
+            "SELECT e.session, e.cwd,
+                    ifnull(t.title, (SELECT f.title FROM exchanges f
+                                     WHERE f.session = e.session AND f.title IS NOT NULL
+                                     ORDER BY f.at LIMIT 1)),
+                    e.at, e.agent, e.text
              FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
              LEFT JOIN titles t ON t.session = e.session
              WHERE exchanges_fts MATCH ?1 ORDER BY bm25(exchanges_fts), e.at DESC LIMIT ?2",
@@ -340,15 +378,21 @@ impl Sessions {
     }
 
     /// What `delete` would take, taking nothing.
-    pub fn preview(&self, which: &Which) -> anyhow::Result<Deleted> {
-        Ok(matching(&self.conn, which)?.1)
+    pub fn preview(&self, which: &Which, gone: &BTreeSet<String>) -> anyhow::Result<Deleted> {
+        Ok(matching(&self.conn, which, gone)?.1)
     }
 
     /// Takes what `which` names out of the store, and keeps it from being read again, whether or
-    /// not any of it has been read yet.
-    pub fn delete(&mut self, which: &Which, now: Timestamp) -> anyhow::Result<Deleted> {
+    /// not any of it has been read yet. `gone` is the record ids the session files hold of what
+    /// is named: a copy of a session carries them under another id.
+    pub fn delete(
+        &mut self,
+        which: &Which,
+        gone: &BTreeSet<String>,
+        now: Timestamp,
+    ) -> anyhow::Result<Deleted> {
         let tx = write(&mut self.conn)?;
-        let (ids, mut deleted) = matching(&tx, which)?;
+        let (ids, mut deleted) = matching(&tx, which, gone)?;
         let made = now.as_millisecond();
         for id in &ids {
             tx.execute(
@@ -357,21 +401,28 @@ impl Sessions {
                 params![id, made],
             )?;
         }
+        refuse_records(&tx, gone, made)?;
         match which {
-            Which::Session(session) => tx.execute(
-                "INSERT OR IGNORE INTO tombstones(kind, value, made) VALUES ('session', ?1, ?2)",
-                params![session, made],
-            )?,
-            Which::Days { from, to, folder } => tx.execute(
-                "INSERT OR IGNORE INTO tombstones(kind, value, last, folder, made)
-                 VALUES ('days', ?1, ?2, ?3, ?4)",
-                params![
-                    from.to_string(),
-                    to.to_string(),
-                    folder.as_deref().map(key).unwrap_or_default(),
-                    made
-                ],
-            )?,
+            Which::Session(session) => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO tombstones(kind, value, made)
+                     VALUES ('session', ?1, ?2)",
+                    params![session, made],
+                )?;
+            }
+            Which::Days { from, to, folders } => {
+                let mut named: Vec<String> = folders.iter().map(|f| key(f)).collect();
+                if named.is_empty() {
+                    named.push(String::new());
+                }
+                for folder in named {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO tombstones(kind, value, last, folder, made)
+                         VALUES ('days', ?1, ?2, ?3, ?4)",
+                        params![from.to_string(), to.to_string(), folder, made],
+                    )?;
+                }
+            }
         };
         remove(&tx, &ids)?;
         tx.commit()?;
@@ -379,16 +430,92 @@ impl Sessions {
         Ok(deleted)
     }
 
+    /// The sessions a person deleted.
+    pub fn deleted_sessions(&self) -> anyhow::Result<BTreeSet<String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT value FROM tombstones WHERE kind = 'session'")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The size and time a deleted session's `file` had when its record ids were last taken.
+    pub fn buried(&self, file: &Path) -> anyhow::Result<Option<(u64, i64)>> {
+        self.state("SELECT size, mtime_ns FROM buried WHERE file = ?1", file)
+    }
+
+    /// The record ids of a deleted session's `file`: said after the delete, they are refused in
+    /// a copy too, and what already holds one goes.
+    pub fn bury(
+        &mut self,
+        file: &Path,
+        state: (u64, i64),
+        records: &BTreeSet<String>,
+        now: Timestamp,
+    ) -> anyhow::Result<()> {
+        let tx = write(&mut self.conn)?;
+        refuse_records(&tx, records, now.as_millisecond())?;
+        let ids = holding(&tx, records)?.into_iter().collect::<Vec<_>>();
+        let removed = remove(&tx, &ids)?;
+        tx.execute(
+            "INSERT INTO buried(file, size, mtime_ns) VALUES (?1, ?2, ?3)
+             ON CONFLICT(file) DO UPDATE SET size = excluded.size, mtime_ns = excluded.mtime_ns",
+            params![key(file), state.0 as i64, state.1],
+        )?;
+        tx.commit()?;
+        if removed > 0 {
+            clear_log(&self.conn)?;
+        }
+        Ok(())
+    }
+
+    /// Takes over from the store at `old` what is never to be read: its tombstones and the
+    /// folders left out.
+    pub fn take_over(&mut self, old: &Path) -> anyhow::Result<()> {
+        let from = db::open(old, MIGRATIONS)?;
+        let tombstones = {
+            let mut st = from.prepare("SELECT kind, value, last, folder, made FROM tombstones")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let folders = skips(&from)?;
+        let tx = write(&mut self.conn)?;
+        for (kind, value, last, folder, made) in tombstones {
+            tx.execute(
+                "INSERT OR IGNORE INTO tombstones(kind, value, last, folder, made)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![kind, value, last, folder, made],
+            )?;
+        }
+        for folder in folders {
+            tx.execute(
+                "INSERT OR IGNORE INTO skips(folder) VALUES (?1)",
+                [key(&folder)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Drops what is older than the window, and says how many.
     pub fn prune(&mut self, now: Timestamp) -> anyhow::Result<usize> {
-        self.removal(|tx| {
+        let removed = self.removal(|tx| {
             let oldest = oldest(now, settings(tx)?.days)?.as_millisecond();
             ids(tx, "SELECT id FROM exchanges WHERE at < ?1", [oldest])
-        })
+        })?;
+        Ok(removed.exchanges)
     }
 
     /// Leaves `folder` and everything under it out from now on, and drops what it already gave.
-    pub fn skip(&mut self, folder: &Path) -> anyhow::Result<usize> {
+    pub fn skip(&mut self, folder: &Path) -> anyhow::Result<Removed> {
         self.removal(|tx| {
             tx.execute(
                 "INSERT OR IGNORE INTO skips(folder) VALUES (?1)",
@@ -411,8 +538,8 @@ impl Sessions {
         skips(&self.conn)
     }
 
-    /// Drops what agents said, and says how many exchanges that was.
-    pub fn drop_agents(&mut self) -> anyhow::Result<usize> {
+    /// Drops what agents said.
+    pub fn drop_agents(&mut self) -> anyhow::Result<Removed> {
         self.removal(|tx| ids(tx, "SELECT id FROM exchanges WHERE agent = ?1", [1]))
     }
 
@@ -420,15 +547,16 @@ impl Sessions {
     fn removal(
         &mut self,
         chosen: impl FnOnce(&Connection) -> anyhow::Result<Vec<i64>>,
-    ) -> anyhow::Result<usize> {
+    ) -> anyhow::Result<Removed> {
         let tx = write(&mut self.conn)?;
         let ids = chosen(&tx)?;
-        let removed = remove(&tx, &ids)?;
+        let exchanges = remove(&tx, &ids)?;
         tx.commit()?;
-        if removed > 0 {
-            clear_log(&self.conn)?;
-        }
-        Ok(removed)
+        let log_kept = exchanges > 0 && !clear_log(&self.conn)?;
+        Ok(Removed {
+            exchanges,
+            log_kept,
+        })
     }
 }
 
@@ -446,7 +574,8 @@ fn key(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn under(cwd: &str, folder: &Path) -> bool {
+/// Whether a session's folder is `folder` or under it.
+pub fn under(cwd: &str, folder: &Path) -> bool {
     !cwd.is_empty() && Path::new(cwd).starts_with(folder)
 }
 
@@ -494,7 +623,8 @@ fn skips(conn: &Connection) -> anyhow::Result<Vec<PathBuf>> {
         .collect::<Result<_, _>>()?)
 }
 
-fn day_of(at: Timestamp) -> Date {
+/// The day `at` falls on, as this computer's time zone has it.
+pub fn day_of(at: Timestamp) -> Date {
     at.to_zoned(TimeZone::system()).date()
 }
 
@@ -592,7 +722,7 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
     if replaces {
         conn.execute(
             "UPDATE exchanges SET session = ?2, cwd = ?3, branch = ?4, at = ?5, agent = ?6,
-                 text = ?7, until = ?8
+                 text = ?7, until = ?8, title = ?9
              WHERE id = ?1",
             params![
                 id,
@@ -602,7 +732,8 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
                 exchange.at.as_millisecond(),
                 exchange.agent,
                 exchange.text,
-                exchange.until.as_millisecond()
+                exchange.until.as_millisecond(),
+                exchange.title
             ],
         )?;
     }
@@ -620,8 +751,38 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The ids of the exchanges `which` names, and what taking them would come to.
-fn matching(conn: &Connection, which: &Which) -> anyhow::Result<(Vec<i64>, Deleted)> {
+fn refuse_records(conn: &Connection, records: &BTreeSet<String>, made: i64) -> anyhow::Result<()> {
+    let mut st = conn
+        .prepare("INSERT OR IGNORE INTO tombstones(kind, value, made) VALUES ('record', ?1, ?2)")?;
+    for record in records {
+        st.execute(params![record, made])?;
+    }
+    Ok(())
+}
+
+/// The exchanges holding any of `records`.
+fn holding(conn: &Connection, records: &BTreeSet<String>) -> anyhow::Result<BTreeSet<i64>> {
+    let mut out = BTreeSet::new();
+    if records.is_empty() {
+        return Ok(out);
+    }
+    let mut st = conn.prepare("SELECT exchange, record FROM records")?;
+    let mut rows = st.query([])?;
+    while let Some(row) = rows.next()? {
+        if records.contains(&row.get::<_, String>(1)?) {
+            out.insert(row.get(0)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The ids of the exchanges `which` and `gone` name, and what taking them would come to.
+fn matching(
+    conn: &Connection,
+    which: &Which,
+    gone: &BTreeSet<String>,
+) -> anyhow::Result<(Vec<i64>, Deleted)> {
+    let copied = holding(conn, gone)?;
     let mut st = conn.prepare(
         "SELECT id, session, cwd, at, until,
                 EXISTS (SELECT 1 FROM seen WHERE seen.exchange = exchanges.id AND seen.session = ?1)
@@ -648,18 +809,19 @@ fn matching(conn: &Connection, which: &Which) -> anyhow::Result<(Vec<i64>, Delet
         let (id, session, cwd, at, until, seen) = row?;
         let named = match which {
             Which::Session(_) => seen,
-            Which::Days { from, to, folder } => {
+            Which::Days { from, to, folders } => {
                 let first = day_of(Timestamp::from_millisecond(at)?);
                 let last = day_of(Timestamp::from_millisecond(until)?);
                 // Any of its words said in those days.
                 first <= *to
                     && last >= *from
-                    && folder
-                        .as_deref()
-                        .is_none_or(|f| under(cwd.as_deref().unwrap_or_default(), f))
+                    && (folders.is_empty()
+                        || folders
+                            .iter()
+                            .any(|f| under(cwd.as_deref().unwrap_or_default(), f)))
             }
         };
-        if named {
+        if named || copied.contains(&id) {
             ids.push(id);
             sessions.insert(session);
             let folder = cwd.unwrap_or_else(|| "(no folder)".into());
@@ -694,16 +856,19 @@ fn ids_where(
     Ok(ids)
 }
 
-/// Every removal: the exchanges, and the titles of sessions left with none.
+/// Every removal: the exchanges, and the names of the sessions they were said in, which may have
+/// been made from what goes. A later read names them again unless it refuses something.
 fn remove(conn: &Connection, ids: &[i64]) -> anyhow::Result<usize> {
+    let mut named = conn.prepare(
+        "DELETE FROM titles WHERE session IN (
+             SELECT seen.session FROM seen JOIN exchanges e ON e.id = seen.exchange
+             WHERE e.id = ?1 AND e.agent = 0)",
+    )?;
     let mut st = conn.prepare("DELETE FROM exchanges WHERE id = ?1")?;
     for id in ids {
+        named.execute([id])?;
         st.execute([id])?;
     }
-    conn.execute(
-        "DELETE FROM titles WHERE session NOT IN (SELECT session FROM exchanges)",
-        [],
-    )?;
     Ok(ids.len())
 }
 

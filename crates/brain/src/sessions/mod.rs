@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use brain::fence::{TITLE_CHARS, escape};
 pub use brain_index::sessions::{DAYS, Switch as Recorded};
-use brain_index::sessions::{Deleted, Sessions, Settings, Switch, Taken, Which};
+use brain_index::sessions::{
+    Deleted, Newer, Sessions, Settings, Switch, Taken, Which, day_of, under,
+};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive_name, is_link, rename_within, write_atomic};
 use clap::{Args, Subcommand};
@@ -37,6 +39,9 @@ const BEST_EFFORT: &str = "A turn that looks like it holds a key is left out, bu
 
 const STAYS: &str = "What stays: Claude Code's own session files, your notes and memories, and any \
                      later session that quotes what is deleted.";
+
+const LOG_KEPT: &str = "another program has the store open, so deleted words may stay in its \
+                        log until that one closes.";
 
 /// The preview's full list, in brain's data folder.
 const PREVIEW: &str = "transcripts-delete-preview.txt";
@@ -242,6 +247,8 @@ pub fn pass(dirs: &Dirs, projects: &Path, now: Timestamp, budget: u64) -> anyhow
     store.prune(now)?;
     let settings = store.settings()?;
     let mut out = Passed::default();
+    // Whether or not reading is on: the file may be gone by the time it is.
+    bury(&mut store, projects, now, &mut out.failed)?;
     if reading(&settings) != "on" {
         return Ok(out);
     }
@@ -270,6 +277,88 @@ pub fn pass(dirs: &Dirs, projects: &Path, now: Timestamp, budget: u64) -> anyhow
                 out.added += stored;
                 out.withheld += parsed.withheld;
             }
+        }
+    }
+    Ok(out)
+}
+
+/// The session a file under `projects` belongs to, its own file or one of its agents'.
+fn session_of<'a>(projects: &Path, file: &'a Path) -> Option<&'a str> {
+    let name = file.strip_prefix(projects).ok()?;
+    let name = name.components().nth(1)?.as_os_str().to_str()?;
+    Some(name.strip_suffix(".jsonl").unwrap_or(name))
+}
+
+fn ids_in(
+    file: &Path,
+    taken: impl Fn(Option<Timestamp>, Option<&str>) -> bool,
+    ids: &mut BTreeSet<String>,
+) -> std::io::Result<()> {
+    parse::record_ids(BufReader::new(fs::File::open(file)?), taken, ids)
+}
+
+/// Takes the record ids of every changed file of a deleted session, before any file is read: what
+/// was said after the delete is refused in a copy too, and a copy may be newer than what it
+/// copies.
+fn bury(
+    store: &mut Sessions,
+    projects: &Path,
+    now: Timestamp,
+    failed: &mut Vec<(PathBuf, String)>,
+) -> anyhow::Result<()> {
+    let deleted = store.deleted_sessions()?;
+    if deleted.is_empty() {
+        return Ok(());
+    }
+    for file in listed(projects, true, &mut Vec::new()) {
+        if !session_of(projects, &file.path).is_some_and(|s| deleted.contains(s))
+            || store.buried(&file.path)? == Some(file.state)
+        {
+            continue;
+        }
+        let mut ids = BTreeSet::new();
+        match ids_in(&file.path, |_, _| true, &mut ids) {
+            Ok(()) => store.bury(&file.path, file.state, &ids, now)?,
+            Err(e) => failed.push((file.path, e.to_string())),
+        }
+    }
+    Ok(())
+}
+
+/// What the session files hold of what a delete names, whether or not brain has read them.
+#[derive(Default)]
+struct Gone {
+    records: BTreeSet<String>,
+    files: usize,
+    unread: Vec<(PathBuf, String)>,
+}
+
+fn gone(projects: &Path, which: &Which) -> anyhow::Result<Gone> {
+    let mut out = Gone::default();
+    for file in listed(projects, true, &mut out.unread) {
+        let read = match which {
+            Which::Session(session) => {
+                if session_of(projects, &file.path) != Some(session.as_str()) {
+                    continue;
+                }
+                ids_in(&file.path, |_, _| true, &mut out.records)
+            }
+            Which::Days { from, to, folders } => {
+                // Days with no folder hold by their dates alone, which a copy keeps.
+                let changed = Timestamp::from_nanosecond(file.state.1.into())?;
+                if folders.is_empty() || day_of(changed) < *from {
+                    continue;
+                }
+                let taken = |at: Option<Timestamp>, cwd: Option<&str>| {
+                    at.is_some_and(|at| (*from..=*to).contains(&day_of(at)))
+                        && cwd.is_some_and(|cwd| folders.iter().any(|f| under(cwd, f)))
+                };
+                ids_in(&file.path, taken, &mut out.records)
+            }
+        };
+        out.files += 1;
+        if let Err(e) = read {
+            out.unread.push((file.path, e.to_string()));
         }
     }
     Ok(out)
@@ -330,9 +419,13 @@ impl Held {
     }
 }
 
-/// The line for a store that cannot be read.
+/// The line for a store that cannot be read. One a newer brain wrote is left where it is.
 pub fn unreadable(e: &anyhow::Error) -> String {
-    format!("sessions: unreadable ({e:#}); `brain transcripts reset` sets it aside")
+    let aside = match e.downcast_ref::<Newer>() {
+        Some(_) => "",
+        None => "; `brain transcripts reset` sets it aside",
+    };
+    format!("sessions: unreadable ({e:#}){aside}")
 }
 
 pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow::Result<()> {
@@ -373,14 +466,17 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             )
         }
         TranscriptsAction::Skip { folder } => {
-            let mut dropped = 0;
+            let (mut dropped, mut log_kept) = (0, false);
             for folder in spellings(&folder)? {
-                dropped += store.skip(&folder)?;
+                let removed = store.skip(&folder)?;
+                dropped += removed.exchanges;
+                log_kept |= removed.log_kept;
             }
-            format!(
+            let said = format!(
                 "left out from now on; {} dropped.",
                 plural(dropped, "exchange")
-            )
+            );
+            with_log_kept(said, log_kept)
         }
         TranscriptsAction::Unskip { folder } => {
             for folder in spellings(&folder)? {
@@ -396,10 +492,12 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             }
             cli::Switch::Off => {
                 store.set_agents(false)?;
-                format!(
+                let removed = store.drop_agents()?;
+                let said = format!(
                     "what agents said is no longer read; {} dropped.",
-                    plural(store.drop_agents()?, "exchange")
-                )
+                    plural(removed.exchanges, "exchange")
+                );
+                with_log_kept(said, removed.log_kept)
             }
         },
         TranscriptsAction::Run => {
@@ -414,6 +512,13 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
     Ok(())
 }
 
+fn with_log_kept(said: String, log_kept: bool) -> String {
+    match log_kept {
+        true => format!("{said}\n{LOG_KEPT}"),
+        false => said,
+    }
+}
+
 fn delete(
     dirs: &Dirs,
     store: &mut Sessions,
@@ -421,46 +526,37 @@ fn delete(
     args: DeleteArgs,
 ) -> anyhow::Result<String> {
     let which = match (&args.session, args.from, args.to) {
-        (Some(session), _, _) => vec![Which::Session(session.clone())],
-        (None, Some(from), Some(to)) => match &args.folder {
-            Some(folder) => spellings(folder)?
-                .into_iter()
-                .map(|folder| Which::Days {
-                    from,
-                    to,
-                    folder: Some(folder),
-                })
-                .collect(),
-            None => vec![Which::Days {
-                from,
-                to,
-                folder: None,
-            }],
+        (Some(session), _, _) => Which::Session(session.clone()),
+        (None, Some(from), Some(to)) => Which::Days {
+            from,
+            to,
+            folders: args
+                .folder
+                .as_deref()
+                .map(spellings)
+                .transpose()?
+                .unwrap_or_default(),
         },
         _ => bail!("name a --session, or the days with --from and --to"),
     };
-    let mut all = Deleted::default();
-    let mut sessions = BTreeSet::new();
-    for which in &which {
-        let one = match args.apply {
-            true => store.delete(which, now)?,
-            false => store.preview(which)?,
-        };
-        all.exchanges += one.exchanges;
-        all.log_kept |= one.log_kept;
-        sessions.extend(one.sessions);
-        for (folder, n) in one.by_folder {
-            *all.by_folder.entry(folder).or_insert(0) += n;
-        }
-    }
-    all.sessions = sessions.into_iter().collect();
+    let gone = gone(&projects()?, &which)?;
+    let all = match args.apply {
+        true => store.delete(&which, &gone.records, now)?,
+        false => store.preview(&which, &gone.records)?,
+    };
     let size = format!(
         "{} from {}",
         plural(all.exchanges, "exchange"),
         plural(all.sessions.len(), "session")
     );
+    let notes = covered(args.session.as_deref(), &gone, &all);
     if !args.apply {
-        return preview(dirs, &size, &all);
+        let mut said = preview(dirs, &size, &all)?;
+        for note in notes {
+            said.push('\n');
+            said.push_str(&note);
+        }
+        return Ok(said);
     }
     // The calls that were answered from it go too, named as a reply named them.
     let named: BTreeSet<String> = all
@@ -474,18 +570,45 @@ fn delete(
         .collect();
     brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
         .context("deleted, but the calls that named it could not be purged from the traces")?;
+    // The list a preview left names what is now gone.
+    if dirs.data.join(PREVIEW).exists() {
+        write_atomic(&dirs.data, Path::new(PREVIEW), b"", Privacy::Private)?;
+    }
     let mut lines = vec![
         format!("deleted {size}; it is not read again."),
         STAYS.into(),
     ];
-    if all.log_kept {
-        lines.push(
-            "another program has the store open, so deleted words may stay in its log until that \
-             one closes."
-                .into(),
-        );
+    lines.extend(notes);
+    Ok(with_log_kept(lines.join("\n"), all.log_kept))
+}
+
+/// What a delete reaches beyond what was named, and what it cannot reach.
+fn covered(session: Option<&str>, gone: &Gone, all: &Deleted) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(session) = session {
+        if gone.files == 0 && all.exchanges == 0 {
+            notes.push("no session file and nothing stored has that id.".into());
+        } else if gone.files == 0 {
+            notes.push(
+                "its session file is gone, so a copy of it that brain never read could still be \
+                 read."
+                    .into(),
+            );
+        }
+        if all.sessions.iter().any(|s| s != session) {
+            notes.push(
+                "a resumed or forked copy shares its history, which goes with it.".to_string(),
+            );
+        }
     }
-    Ok(lines.join("\n"))
+    let unread = gone.unread.iter().take(NAMED).map(|(path, why)| {
+        format!(
+            "could not read {}: {why}; a copy of what it holds may still be read.",
+            path.display()
+        )
+    });
+    notes.extend(unread);
+    notes
 }
 
 /// What a delete would take: totals and a few names, with the whole list in a file.
@@ -560,9 +683,10 @@ pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<
     if let Some(days) = choices.days {
         store.set_days(days)?;
     }
+    let mut log_kept = false;
     for folder in &choices.leave_out {
         for folder in spellings(folder)? {
-            store.skip(&folder)?;
+            log_kept |= store.skip(&folder)?.log_kept;
         }
     }
     match choices.agents {
@@ -572,7 +696,7 @@ pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<
         }
         Some(cli::Switch::Off) => {
             store.set_agents(false)?;
-            store.drop_agents()?;
+            log_kept |= store.drop_agents()?.log_kept;
         }
         _ => {}
     }
@@ -583,7 +707,8 @@ pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<
     }
     let settings = store.settings()?;
     if settings.switch != Some(Switch::On) {
-        return Ok("Past sessions: not read; `brain transcripts on` reads them.".into());
+        let said = "Past sessions: not read; `brain transcripts on` reads them.";
+        return Ok(with_log_kept(said.into(), log_kept));
     }
     let mut line = format!(
         "Past sessions: the last {} days are read, newest first, while brain's daemon runs. \
@@ -596,19 +721,32 @@ pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<
             plural(agent_files()?, "agent file")
         ));
     }
-    Ok(line)
+    Ok(with_log_kept(line, log_kept))
 }
 
 /// A folder as given and as the computer resolves it, since a session records the latter.
 fn spellings(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let given = std::path::absolute(folder)?;
     let mut out = vec![given.clone()];
-    if let Ok(real) = given.canonicalize()
-        && real != given
-    {
-        out.push(real);
+    if let Ok(real) = given.canonicalize() {
+        // Windows resolves to a verbatim path, which no session records; without the prefix it
+        // carries the case the folder has on disk.
+        let plain = real.to_str().and_then(plain).map(PathBuf::from);
+        for spelling in plain.into_iter().chain([real]) {
+            if !out.contains(&spelling) {
+                out.push(spelling);
+            }
+        }
     }
     Ok(out)
+}
+
+/// A Windows verbatim path as it is written elsewhere.
+fn plain(path: &str) -> Option<String> {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => Some(format!(r"\\{share}")),
+        None => path.strip_prefix(r"\\?\").map(str::to_string),
+    }
 }
 
 fn status(dirs: &Dirs, store: &Sessions, now: Timestamp) -> anyhow::Result<String> {
@@ -692,6 +830,11 @@ fn search(store: &Sessions, query: &str) -> anyhow::Result<String> {
 
 /// Moves the store aside, whole, and starts an empty one with reading recorded off.
 fn reset(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
+    if let Err(e) = open(dirs, now)
+        && e.downcast_ref::<Newer>().is_some()
+    {
+        return Err(e);
+    }
     let day = now.to_zoned(TimeZone::system()).date();
     let name = format!("transcripts-set-aside-{day}.db");
     let aside = archive_name(&dirs.data, Path::new(&name), Path::new(""), |_| false);
@@ -706,9 +849,20 @@ fn reset(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
             .with_context(|| format!("setting aside {}", dirs.data.join(&from).display()))?;
         moved = true;
     }
-    open(dirs, now)?.set_switch(Switch::Off)?;
+    let mut store = open(dirs, now)?;
+    store.set_switch(Switch::Off)?;
+    let old = dirs.data.join(&aside);
     let kept = match moved {
-        true => format!("the old store is at {}. ", dirs.data.join(&aside).display()),
+        true => {
+            let carried = match store.take_over(&old) {
+                Ok(()) => "What was deleted stays deleted, and left out folders stay left out.",
+                Err(_) => {
+                    "What was deleted or left out could not be read from it, so it can be read \
+                     again once reading is on."
+                }
+            };
+            format!("the old store is at {}. {carried} ", old.display())
+        }
         false => String::new(),
     };
     println!(
@@ -779,6 +933,13 @@ mod tests {
         reset(&h.dirs, h.now).unwrap();
         let settings = open(&h.dirs, h.now).unwrap().settings().unwrap();
         assert_eq!(settings.switch, Some(Switch::Off));
+    }
+
+    #[test]
+    fn a_verbatim_path_reads_as_one_a_session_records() {
+        assert_eq!(plain(r"\\?\C:\Work\kiln").as_deref(), Some(r"C:\Work\kiln"));
+        assert_eq!(plain(r"\\?\UNC\shed\kiln").as_deref(), Some(r"\\shed\kiln"));
+        assert_eq!(plain("/work/kiln"), None);
     }
 
     #[test]

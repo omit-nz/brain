@@ -996,3 +996,17 @@ fn setup_over_a_store_it_cannot_read_says_so_and_finishes() {
     assert!(said.contains("brain transcripts reset"), "{said}");
     assert!(set_up(&h));
 }
+
+#[test]
+fn setup_says_when_what_it_left_out_may_stay_in_the_log() {
+    let h = Home::new();
+    said_in(&h, "s1", &work("kiln"));
+    ran(&h, &["--me", "Ann Example"], "");
+    h.run(&["transcripts", "run"]);
+    let held = rusqlite::Connection::open(h.home.path().join("data/transcripts.db")).unwrap();
+    held.execute_batch("BEGIN").unwrap();
+    held.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    let said = ran(&h, &["--leave-out", &work("kiln")], "");
+    assert!(said.contains("may stay in its log"), "{said}");
+}

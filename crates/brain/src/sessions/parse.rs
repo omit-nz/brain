@@ -2,7 +2,7 @@
 //! said back to a prompt nobody typed. Only the words said are taken, never a tool's input or
 //! output, and a turn that looks like it holds a key is left out before anything is cut from it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Read};
 
 use brain_index::sessions::{Exchange, Parsed};
@@ -17,14 +17,22 @@ const LINE_BYTES: u64 = 4 * 1024 * 1024;
 const TITLE_CHARS: usize = 80;
 
 /// What Claude Code puts in a user turn that nobody typed.
-const WRAPPERS: [&str; 7] = [
+const WRAPPERS: [&str; 8] = [
     "task-notification",
     "command-name",
     "command-message",
     "command-args",
     "bash-input",
     "bash-stdout",
+    "bash-stderr",
     "local-command-stdout",
+];
+
+/// How another session's message opens, in records old enough to name no origin.
+const PEER: [&str; 3] = [
+    "<teammate-message ",
+    "<teammate-message>",
+    "Another Claude session sent a message:",
 ];
 
 /// What Claude Code writes where a person stopped it.
@@ -88,17 +96,50 @@ struct Reading {
     /// The person's and an agent's: where replies go, and whether the turn has ended.
     open: [Slot; 2],
     ended: [bool; 2],
-    /// The typed question of each exchange kept, which can title its session.
-    questions: Vec<(String, String)>,
     out: Parsed,
     /// Each session's first folder and branch, for records that name none.
     first: HashMap<String, (Option<String>, Option<String>)>,
-    /// Each session's titles by rank: first turn, the model's, the person's.
-    titles: Vec<(String, [Option<String>; 3])>,
+    /// Each session's names: the model's, the person's.
+    titles: Vec<(String, [Option<String>; 2])>,
 }
 
-pub fn parse(mut lines: impl BufRead, agents: bool, nested: bool) -> std::io::Result<Parsed> {
+pub fn parse(lines: impl BufRead, agents: bool, nested: bool) -> std::io::Result<Parsed> {
     let mut reading = Reading::default();
+    reading.out.agents = agents;
+    records(lines, |record| match record {
+        Some(record) => reading.take(record, agents, nested),
+        None => reading.passed_over(),
+    })?;
+    Ok(reading.finish(nested))
+}
+
+/// The ids of the user and assistant records that `taken` takes, by when each was said and in
+/// what folder, added to `ids`.
+pub fn record_ids(
+    lines: impl BufRead,
+    taken: impl Fn(Option<Timestamp>, Option<&str>) -> bool,
+    ids: &mut BTreeSet<String>,
+) -> std::io::Result<()> {
+    let mut folder: Option<String> = None;
+    records(lines, |record| {
+        let Some(record) = record else {
+            return;
+        };
+        folder = folder.take().or_else(|| record.cwd.clone());
+        if !matches!(record.kind.as_str(), "user" | "assistant") {
+            return;
+        }
+        let at = record.timestamp.and_then(|at| at.parse().ok());
+        if let Some(uuid) = record.uuid
+            && taken(at, record.cwd.as_deref().or(folder.as_deref()))
+        {
+            ids.insert(uuid);
+        }
+    })
+}
+
+/// Each record of a session file in turn; `None` for a line too long to read.
+fn records(mut lines: impl BufRead, mut each: impl FnMut(Option<Record>)) -> std::io::Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -107,22 +148,32 @@ pub fn parse(mut lines: impl BufRead, agents: bool, nested: bool) -> std::io::Re
             .read_until(b'\n', &mut line)?
             == 0
         {
-            break;
+            return Ok(());
         }
         if line.len() as u64 > LINE_BYTES && !line.ends_with(b"\n") {
             lines.skip_until(b'\n')?;
+            each(None);
             continue;
         }
-        let Ok(record) = serde_json::from_slice::<Record>(&line) else {
-            continue;
-        };
-        reading.take(record, agents, nested);
+        if let Ok(record) = serde_json::from_slice::<Record>(&line) {
+            each(Some(record));
+        }
     }
-    Ok(reading.finish(nested))
 }
 
 impl Reading {
-    fn titles(&mut self, session: &str) -> &mut [Option<String>; 3] {
+    /// A line passed over may have been a question, so what follows is not the answer to the one
+    /// before it. A question already left out keeps its answer out.
+    fn passed_over(&mut self) {
+        for slot in 0..self.open.len() {
+            if matches!(self.open[slot], Slot::Open(_)) {
+                self.close(slot);
+                self.open[slot] = Slot::Unasked;
+            }
+        }
+    }
+
+    fn titles(&mut self, session: &str) -> &mut [Option<String>; 2] {
         let at = match self.titles.iter().position(|(s, _)| s == session) {
             Some(at) => at,
             None => {
@@ -138,13 +189,13 @@ impl Reading {
             return;
         };
         let named = match record.kind.as_str() {
-            "custom-title" => Some((2, record.custom_title)),
-            "ai-title" => Some((1, record.ai_title)),
+            "custom-title" => Some((1, record.custom_title)),
+            "ai-title" => Some((0, record.ai_title)),
             _ => None,
         };
-        if let Some((rank, title)) = named {
+        if let Some((by, title)) = named {
             // A title that looks like it holds a key is dropped, and an earlier one with it.
-            self.titles(&session)[rank] = title.filter(|t| !holds_secret(t));
+            self.titles(&session)[by] = title.and_then(|t| title_of(&t));
             return;
         }
         let user = match record.kind.as_str() {
@@ -183,7 +234,10 @@ impl Reading {
         if user {
             let origin = record.turn_origin.as_str();
             let origin = origin.or_else(|| record.turn_origin["kind"].as_str());
-            let nobody = origin.is_some_and(|o| UNTYPED.contains(&o));
+            let nobody = match origin {
+                Some(origin) => UNTYPED.contains(&origin),
+                None => PEER.iter().any(|opening| text.starts_with(opening)),
+            };
             let added = added || injected(text);
             // What is added in the middle of an answer starts nothing.
             if nobody || (added && self.ended[slot]) {
@@ -223,6 +277,7 @@ impl Reading {
                         until: at,
                         agent,
                         text: String::new(),
+                        title: None,
                     },
                 }));
             }
@@ -246,8 +301,7 @@ impl Reading {
             return;
         }
         if asked && !exchange.agent {
-            let question = (exchange.session.clone(), parts[0].clone());
-            self.questions.push(question);
+            exchange.title = title_of(&parts[0]);
         }
         self.out.exchanges.push(exchange);
     }
@@ -265,27 +319,25 @@ impl Reading {
         if nested {
             return self.out;
         }
-        let first_turns = std::mem::take(&mut self.questions);
-        for (session, turn) in first_turns {
-            let titles = self.titles(&session);
-            if titles[0].is_none() {
-                titles[0] = Some(turn);
-            }
-        }
-        for (session, titles) in self.titles {
-            let best = (0u8..3)
-                .rev()
-                .find_map(|rank| titles[usize::from(rank)].as_ref().map(|t| (t, rank)));
-            if let Some((title, rank)) = best {
-                let words = title.split_whitespace().collect::<Vec<_>>().join(" ");
-                let cut: String = words.chars().take(TITLE_CHARS).collect();
-                if !cut.is_empty() {
-                    self.out.titles.push((session, cut, rank));
-                }
+        for (session, [model, person]) in self.titles {
+            let rank = if person.is_some() { 2 } else { 1 };
+            if let Some(title) = person.or(model) {
+                self.out.titles.push((session, title, rank));
             }
         }
         self.out
     }
+}
+
+/// `text` as a title, on one line and cut, unless it looks like holding a key either way: the
+/// rule reads across one line break only, so joining the lines can show what they hid.
+fn title_of(text: &str) -> Option<String> {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if holds_secret(text) || holds_secret(&words) {
+        return None;
+    }
+    let cut: String = words.chars().take(TITLE_CHARS).collect();
+    (!cut.is_empty()).then_some(cut)
 }
 
 /// The words of a message: its string, or its text blocks. Never a tool's input or result,
@@ -388,6 +440,10 @@ mod tests {
         read.exchanges.iter().map(|e| e.text.as_str()).collect()
     }
 
+    fn titled(read: &Parsed) -> Vec<Option<&str>> {
+        read.exchanges.iter().map(|e| e.title.as_deref()).collect()
+    }
+
     /// A value only the rule's keyword form takes, built here so none sits in the source.
     fn key() -> String {
         "q7".repeat(6)
@@ -430,6 +486,7 @@ mod tests {
             until: AT.parse().unwrap(),
             agent: false,
             text: texts(&out)[0].to_string(),
+            title: Some("where is the glaze?".into()),
         };
         assert_eq!(out.exchanges, [first]);
         assert_eq!(out.withheld, 0);
@@ -524,11 +581,7 @@ mod tests {
             assert_eq!(second.uuid, "a2");
             assert_eq!(second.records, ["a2", "a3"]);
             assert_eq!(second.at, later.parse().unwrap());
-            assert_eq!(
-                out.titles,
-                [("s1".into(), "the question".into(), 0)],
-                "{prompt}"
-            );
+            assert_eq!(titled(&out), [Some("the question"), None], "{prompt}");
         }
     }
 
@@ -555,7 +608,7 @@ mod tests {
             said("a1", "morning report"),
         ]);
         assert_eq!(texts(&out), ["morning report"]);
-        assert!(out.titles.is_empty(), "{:?}", out.titles);
+        assert_eq!(titled(&out), [None]);
     }
 
     /// Text Claude Code adds in the middle of an answer starts nothing.
@@ -647,6 +700,7 @@ mod tests {
             "<task-notification>\n<status>done</status>\n</task-notification>",
             "<bash-input>ls</bash-input>",
             "<bash-stdout>a b</bash-stdout><local-command-stdout>c</local-command-stdout>",
+            "<bash-stdout></bash-stdout><bash-stderr>cat: no such file</bash-stderr>",
             "[Request interrupted by user]",
             "[Request interrupted by user for tool use]",
         ];
@@ -681,7 +735,7 @@ mod tests {
         ]);
         assert_eq!(texts(&out), ["a clean question\n\na clean answer"]);
         assert_eq!(out.withheld, 2);
-        assert_eq!(out.titles, [("s1".into(), "a clean question".into(), 0)]);
+        assert_eq!(titled(&out), [Some("a clean question")]);
     }
 
     #[test]
@@ -722,7 +776,7 @@ mod tests {
     fn an_oversized_line_is_dropped_and_the_rest_read() {
         let huge = "word ".repeat(1024 * 1024);
         let out = read(&[user("u1", "before"), said("a1", &huge), said("a2", "after")]);
-        assert_eq!(texts(&out), ["before\n\nafter"]);
+        assert_eq!(texts(&out), ["before", "after"]);
         // No part of a line past the cap is read as a record, though its tail could pass for one.
         let tail = format!(
             "{}{}\n",
@@ -742,7 +796,11 @@ mod tests {
         let one = |text: &str, rank: u8| vec![("s1".to_string(), text.to_string(), rank)];
         let q = user("u1", &format!("first   line\n{}", "é".repeat(100)));
         let cut = format!("first line {}", "é".repeat(69));
-        assert_eq!(title(std::slice::from_ref(&q)), one(&cut, 0));
+        assert_eq!(
+            titled(&read(std::slice::from_ref(&q))),
+            [Some(cut.as_str())]
+        );
+        assert!(title(std::slice::from_ref(&q)).is_empty());
         assert_eq!(title(&[q.clone(), made("old"), made("new")]), one("new", 1));
         assert_eq!(
             title(&[q.clone(), named("mine"), made("new"), named("mine now")]),
@@ -764,6 +822,80 @@ mod tests {
         let out = read(&[bare, said("a1", "answered")]);
         assert_eq!(out.exchanges[0].cwd.as_deref(), Some("/work/kiln"));
         assert_eq!(out.exchanges[0].branch.as_deref(), Some("main"));
+    }
+
+    /// Records with no origin that open as another session's message does were typed by nobody.
+    #[test]
+    fn a_message_from_another_session_is_never_a_question() {
+        for message in [
+            "<teammate-message teammate_id=\"lead\">do the glaze</teammate-message>",
+            "Another Claude session sent a message:\n<teammate-message>done</teammate-message>\n\
+             This came from another session.",
+        ] {
+            // Whether or not the turn before it had ended, and first in a file.
+            let out = read(&[
+                user("u1", "the question"),
+                said("a1", "still answering"),
+                user("p1", message),
+                said("a2", "the reply to it"),
+            ]);
+            assert_eq!(
+                texts(&out),
+                ["the question\n\nstill answering", "the reply to it"],
+                "{message}"
+            );
+            let out = read(&[user("p1", message), said("a1", "the reply to it")]);
+            assert_eq!(texts(&out), ["the reply to it"], "{message}");
+            assert!(out.titles.is_empty(), "{:?}", out.titles);
+        }
+        // One a person typed or quoted is theirs.
+        let typed = from("human", "u1", "<teammate-message> what is this tag?");
+        let mut typed = typed;
+        typed["isMeta"] = json!(false);
+        let out = read(&[typed, said("a1", "a tag")]);
+        assert_eq!(
+            texts(&out),
+            ["<teammate-message> what is this tag?\n\na tag"]
+        );
+    }
+
+    /// A title is its words on one line, and is checked as that.
+    #[test]
+    fn a_title_is_checked_as_it_is_written() {
+        let split = format!("password:\n \n{}", key());
+        let named = json!({"type": "ai-title", "aiTitle": split, "sessionId": "s1"});
+        let out = read(&[user("u1", &split), said("a1", "noted"), named]);
+        assert_eq!(out.exchanges.len(), 1);
+        let titles: Vec<_> = out
+            .exchanges
+            .iter()
+            .filter_map(|e| e.title.clone())
+            .collect();
+        assert!(
+            titles.is_empty() && out.titles.is_empty(),
+            "{titles:?} {:?}",
+            out.titles
+        );
+    }
+
+    /// A question too long to read still ends the one before it.
+    #[test]
+    fn an_oversized_question_files_no_answer_under_the_one_before() {
+        let huge = "word ".repeat(1024 * 1024);
+        let out = read(&[
+            user("u1", "first"),
+            said("a1", "one"),
+            user("u2", &huge),
+            said("a2", "the answer to the long one"),
+        ]);
+        assert_eq!(texts(&out), ["first\n\none", "the answer to the long one"]);
+        // The answer to a question left out for a key stays out past one.
+        let out = read(&[
+            user("u1", &format!("use password={}", key())),
+            user("u2", &huge),
+            said("a1", "an answer that speaks of it"),
+        ]);
+        assert!(out.exchanges.is_empty(), "{:?}", texts(&out));
     }
 
     #[test]
