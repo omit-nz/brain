@@ -39,12 +39,14 @@ pub(crate) fn built() -> PathBuf {
     PathBuf::from(assert_cmd::cargo::cargo_bin!("brain"))
 }
 
-/// `program` as every test starts brain: `user` as its home folder and no launchd, so no run
-/// reads or changes anything of whoever runs the tests.
+/// `program` as every test starts brain: `user` as its home folder, brain's folders under it and
+/// no launchd, so no run reads or changes anything of whoever runs the tests. Windows finds no
+/// data folder under a made-up profile, so `BRAIN_HOME` is always set.
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
         .env("USERPROFILE", user)
+        .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"));
     c
 }
