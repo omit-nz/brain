@@ -90,16 +90,22 @@ pub fn record(
     }
 }
 
-/// The notes and posts a reply named, as a purge knows them. A note's own text is escaped, so only
-/// brain's own elements read like this.
+/// The notes, posts and past sessions a reply named, as a purge knows them. Their own text is
+/// escaped, so only brain's own elements read like this.
 fn named(reply: &str) -> Vec<String> {
+    let sessions = reply
+        .split("<session id=\"")
+        .skip(1)
+        .filter_map(|rest| Some(format!("session:{}", rest.split_once('"')?.0)));
     // A set: one reply can name one note twice, as due and as left open.
     let ids: BTreeSet<uuid::Uuid> = ["<note id=\"", "<post id=\""]
         .into_iter()
         .flat_map(|tag| reply.split(tag).skip(1))
         .filter_map(|rest| rest.get(..36)?.parse().ok())
         .collect();
-    ids.iter().map(|id| format!("note:{id}")).collect()
+    let sessions: BTreeSet<String> = sessions.collect();
+    let notes = ids.iter().map(|id| format!("note:{id}"));
+    notes.chain(sessions).collect()
 }
 
 /// The last `n` tool calls recorded, newest first, each saying which of its notes are archived.

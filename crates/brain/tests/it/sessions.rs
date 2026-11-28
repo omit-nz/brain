@@ -21,7 +21,7 @@ pub(crate) fn projects(h: &Home) -> PathBuf {
     h.user.path().join(".claude").join("projects")
 }
 
-fn ago(seconds: i64) -> jiff::Timestamp {
+pub(crate) fn ago(seconds: i64) -> jiff::Timestamp {
     SystemClock
         .now()
         .checked_sub(jiff::SignedDuration::from_secs(seconds))
@@ -29,7 +29,14 @@ fn ago(seconds: i64) -> jiff::Timestamp {
 }
 
 /// A question and its answer as Claude Code records them, said `at`.
-fn turn(session: &str, uuid: &str, cwd: &str, at: jiff::Timestamp, q: &str, a: &str) -> String {
+pub(crate) fn turn(
+    session: &str,
+    uuid: &str,
+    cwd: &str,
+    at: jiff::Timestamp,
+    q: &str,
+    a: &str,
+) -> String {
     let record = |kind: &str, uuid: String, content: Value| {
         json!({
             "type": kind, "uuid": uuid, "sessionId": session, "timestamp": at.to_string(),
