@@ -17,6 +17,12 @@ pub const FILE: &str = "setup.json";
 /// Held by whoever reads the state to change it, until it is saved.
 pub const LOCK: &str = "setup.lock";
 
+/// The offer, while it is due.
+pub const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
+/// What a tool says before setup once the offer is snoozed or switched off.
+pub const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup` starts it.";
+pub const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
+
 /// What an unreadable file is set aside as, with the day.
 const ASIDE: &str = "setup-unreadable-";
 
@@ -61,6 +67,25 @@ fn edit<T>(
         write_atomic(data, Path::new(FILE), text.as_bytes(), Privacy::Private)?;
     }
     Ok(Some(out))
+}
+
+/// Whether setup may be offered: not switched off and not snoozed. A state that cannot be read
+/// offers nothing.
+pub fn due(data: &Path, now: Timestamp) -> bool {
+    read(data).is_ok_and(|state| {
+        !state.reminders_off && state.snoozed_until.is_none_or(|until| until <= now)
+    })
+}
+
+/// Sets aside a state that cannot be read, unless another process holds the lock.
+pub fn tidy_if_unreadable(data: &Path, clock: &dyn Clock) {
+    if read(data).is_ok() {
+        return;
+    }
+    if let Ok(Some(held)) = Lock::try_acquire(&data.join(LOCK)) {
+        // Best effort: what the caller answers does not change.
+        let _ = tidy(data, clock, &held);
+    }
 }
 
 /// Sets an unreadable state aside, changing nothing in a readable one.
