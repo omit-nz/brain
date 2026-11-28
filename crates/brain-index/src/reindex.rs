@@ -178,6 +178,13 @@ impl Index {
                     }
                     out.skipped.push((key, why));
                 }
+                // No row, so no reader of the index needs a check of its own. Working memory
+                // is where brain's copies of an assistant's memory land.
+                Ok(raw)
+                    if rel.starts_with(&vault.layout.memory) && brain_note::holds_secret(&raw) =>
+                {
+                    out.skipped.push((key, Skip::Credential));
+                }
                 Ok(raw) => {
                     seen.insert(key.clone());
                     let note = Note::parse(&rel, &raw, place);
@@ -264,6 +271,17 @@ impl Index {
         for key in existing.keys().filter(|k| !seen.contains(*k)) {
             tx.execute("DELETE FROM notes WHERE path = ?1", [key])?;
             out.removed += 1;
+        }
+        // Under new reading rules a row kept without its file being read is still owed a read, and
+        // an unchanged size and time would never give it one.
+        if reread {
+            let read: HashSet<&str> = work.iter().map(|w| w.key.as_str()).collect();
+            for key in seen.iter().filter(|k| !read.contains(k.as_str())) {
+                tx.execute(
+                    "UPDATE notes SET mtime_ns = ?1 WHERE path = ?2",
+                    params![UNSETTLED, key],
+                )?;
+            }
         }
         tx.commit()?;
 

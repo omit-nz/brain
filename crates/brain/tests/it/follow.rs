@@ -879,3 +879,39 @@ fn a_call_that_named_an_archived_memory_says_so() {
     assert_eq!(copy(&h, "one"), Some(text.clone()));
     assert_eq!(calls()["archived"], serde_json::json!([]));
 }
+
+/// What `brain search` shows of the copy `name`, if anything.
+fn found(h: &Home, name: &str) -> bool {
+    h.run(&["search", "kiln"])
+        .contains(&format!("working-memory/-proj/{name}.md"))
+}
+
+#[test]
+fn a_memory_copy_holding_a_credential_is_copied_but_not_indexed() {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write("plain", "kiln hours");
+    let secret = format!("kiln login DB_PASSWORD={}", "q7".repeat(6));
+    p.write("keyed", &secret);
+    follow(&h, &p);
+    assert!(copy(&h, "keyed").unwrap().contains(&secret));
+    assert!(found(&h, "plain"));
+    assert!(!found(&h, "keyed"));
+}
+
+#[test]
+fn a_memory_with_its_key_removed_is_searched_again() {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write(
+        "keyed",
+        &format!("kiln login DB_PASSWORD={}", "q7".repeat(6)),
+    );
+    follow(&h, &p);
+    assert!(!found(&h, "keyed"));
+    p.write("keyed", "kiln login is kept in the safe");
+    pass(&h);
+    assert!(found(&h, "keyed"));
+}

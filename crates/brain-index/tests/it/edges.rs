@@ -313,3 +313,75 @@ fn an_index_from_before_unescaped_titles_rereads_them() {
         .unwrap();
     assert_eq!(title, "say \"hi\": now");
 }
+
+/// A line brain takes for a credential, built here so no scanner reads one in this file, and a
+/// clean line of the same length.
+fn key_and_clean() -> (String, String) {
+    let key = format!("PASSWORD={}\n", "q7".repeat(6));
+    let clean = format!("{}\n", "z".repeat(key.len() - 1));
+    (key, clean)
+}
+
+#[test]
+fn a_note_outside_working_memory_is_indexed_whatever_it_holds() {
+    let f = Fixture::new();
+    let (key, _) = key_and_clean();
+    for rel in ["a.md", "3-permanent/b.md", "private/c.md"] {
+        f.put(rel, &key);
+    }
+    f.put("working-memory/proj/d.md", &key);
+    let mut idx = f.index();
+    let r = idx.reindex(&f.vault()).unwrap();
+    assert_eq!(idx.note_count().unwrap(), 3);
+    let skipped: Vec<_> = r.skipped.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(skipped, ["working-memory/proj/d.md"]);
+}
+
+/// A copy indexed clean, then holding a key, its size and time unchanged: only a change to the
+/// reading rules makes a pass look again.
+fn indexed_then_keyed() -> (Fixture, Index, String) {
+    let f = Fixture::new();
+    let (key, clean) = key_and_clean();
+    let rel = "working-memory/proj/a.md".to_string();
+    f.put(&rel, &clean);
+    let mut idx = f.index();
+    idx.reindex(&f.vault()).unwrap();
+    let id = f.read(&rel).replace(&clean, "");
+    let path = f.vault.path().join(&rel);
+    let at = fs::metadata(&path).unwrap().modified().unwrap();
+    f.put(&rel, &format!("{id}{key}"));
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    idx.reindex(&f.vault()).unwrap();
+    assert_eq!(idx.note_count().unwrap(), 1, "nothing looked again yet");
+    f.sql()
+        .execute("UPDATE meta SET value = '5' WHERE key = 'rules'", [])
+        .unwrap();
+    (f, idx, rel)
+}
+
+#[test]
+fn an_indexed_copy_is_withheld_once_the_reading_rules_change() {
+    let (f, mut idx, _) = indexed_then_keyed();
+    let r = idx.reindex(&f.vault()).unwrap();
+    assert_eq!(idx.note_count().unwrap(), 0);
+    assert_eq!(r.gone.len(), 1, "its traces go with it");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_unreadable_on_the_update_pass_is_withheld_once_it_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, mut idx, rel) = indexed_then_keyed();
+    let path = f.vault.path().join(rel);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = idx.reindex(&f.vault());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    r.unwrap();
+    idx.reindex(&f.vault()).unwrap();
+    assert_eq!(idx.note_count().unwrap(), 0);
+}
