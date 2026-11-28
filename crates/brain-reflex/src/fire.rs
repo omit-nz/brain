@@ -197,7 +197,12 @@ pub fn fire(
         Err(e) if said.is_empty() => return Err(anyhow!("writing a verdict: {e:#}")),
         Err(e) => eprintln!("brain: writing a verdict failed: {e:#}"),
     }
-    Ok((!said.is_empty()).then(|| {
+    Ok(context(point, &said))
+}
+
+/// The hook's JSON giving `said` to the session, or `None` when there is nothing to say.
+pub fn context(point: Point, said: &[String]) -> Option<String> {
+    (!said.is_empty()).then(|| {
         json!({
             "hookSpecificOutput": {
                 "hookEventName": point.event_name(),
@@ -205,7 +210,7 @@ pub fn fire(
             }
         })
         .to_string()
-    }))
+    })
 }
 
 /// A run recorded in the trace store, or one that records nothing when the store cannot be

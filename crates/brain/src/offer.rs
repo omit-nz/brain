@@ -9,8 +9,10 @@ use brain_platform::clock::Clock;
 use brain_platform::fs::{
     Lock, Privacy, archive_name, create_dir_private, rename_within, write_atomic,
 };
-use jiff::Timestamp;
+use brain_reflex::{Cx, Point, Standing, context};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const FILE: &str = "setup.json";
 
@@ -72,9 +74,62 @@ fn edit<T>(
 /// Whether setup may be offered: not switched off and not snoozed. A state that cannot be read
 /// offers nothing.
 pub fn due(data: &Path, now: Timestamp) -> bool {
-    read(data).is_ok_and(|state| {
-        !state.reminders_off && state.snoozed_until.is_none_or(|until| until <= now)
-    })
+    read(data).is_ok_and(|state| state.due(now))
+}
+
+impl State {
+    fn due(&self, now: Timestamp) -> bool {
+        !self.reminders_off && self.snoozed_until.is_none_or(|until| until <= now)
+    }
+}
+
+/// How long an offer nobody answered waits: not answering is "not now".
+const SNOOZE: SignedDuration = SignedDuration::from_hours(7 * 24);
+
+/// Takes the offer when it is due: records it, which snoozes it, and answers whether to make it.
+/// Never waits for the lock, and says yes only once the record is saved.
+fn take(data: &Path, clock: &dyn Clock) -> anyhow::Result<bool> {
+    create_dir_private(data)?;
+    let Some(held) = Lock::try_acquire(&data.join(LOCK))? else {
+        return Ok(false);
+    };
+    let now = clock.now();
+    let until = now.checked_add(SNOOZE)?;
+    let taken = edit(data, clock, &held, |state| {
+        let due = state.due(now);
+        if due {
+            state.offered_at.get_or_insert(now);
+            state.snoozed_until = Some(until);
+        }
+        due
+    })?;
+    Ok(taken.unwrap_or(false))
+}
+
+/// The offer at a session's start, as a line of a configured install's standing context.
+pub const STANDING: Standing = Standing {
+    name: "setup-offer",
+    point: Point::SessionStart,
+    say,
+};
+
+fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
+    let taken: bool = cx.read("due", &Value::Null, |env| {
+        Ok((take(&env.data, &*env.clock)?, Vec::new()))
+    })?;
+    Ok(taken.then(|| OFFER.to_string()))
+}
+
+/// What a session's start says before there is any config: the offer, when it is due.
+pub fn before_setup(
+    data: &Path,
+    clock: &dyn Clock,
+    point: Point,
+) -> anyhow::Result<Option<String>> {
+    if point != Point::SessionStart || !take(data, clock)? {
+        return Ok(None);
+    }
+    Ok(context(point, &[OFFER.to_string()]))
 }
 
 /// Sets aside a state that cannot be read, unless another process holds the lock.
