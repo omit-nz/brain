@@ -612,11 +612,33 @@ fn credentials() -> Vec<String> {
         format!("Password:\n{v}"),
         format!("password: {v} is the one for the router"),
         format!("password = {v} # the staging box"),
+        format!(":password => \"{v}\""),
+        format!("password => '{v}',"),
+    ]);
+    // A space that is not a plain one, as French typography and some editors put it.
+    for space in ['\u{a0}', '\u{202f}', '\u{3000}'] {
+        all.push(format!("password:{space}{v}"));
+        all.push(format!("password{space}: {v}"));
+    }
+    // Values close to a variable, a path, a reference or a sentence, and not one.
+    let year = "20".repeat(2);
+    all.extend([
+        format!("password: SUMMER_{year}"),
+        format!("PASSWORD=ADMIN_PASS_{year}"),
+        format!("password: K7QF_9XMZ_{year}"),
+        format!("password: env.{v}"),
+        format!("password: Wifi::Guest{year}"),
+        format!("password::{v}"),
+        format!("api_key=op://{v}"),
+        format!("secret: /{{{v}"),
+        "Password: Hunter-Valley for the guest network".to_string(),
+        // Longer than the pattern reads at once, so its start says nothing.
+        format!("password=AB{}", "_AB".repeat(100)),
     ]);
     all
 }
 
-const ORDINARY: [&str; 37] = [
+const ORDINARY: &[&str] = &[
     "[[task-completion-notification-handling-notes]]",
     "risk-assessment-and-mitigation-plan-2026",
     "the token is refreshed hourly",
@@ -654,6 +676,39 @@ const ORDINARY: [&str; 37] = [
     "let token: kiln_shed::InitToken = start();",
     "<input name=\"password\" value=<value>>",
     "token = \"refresh the page\"",
+    "PASSWORD=$dbPass",
+    "password: $newPassword",
+    "$token = $env:GITHUB_TOKEN",
+    "-H \"x-api-key: $apiKey\"",
+    "password: ${config.password}",
+    "token: {{apiKey}}",
+    "api_key: \"{{API_KEY}}\"",
+    "client_secret={client_secret}&code=x",
+    "password: [redacted]",
+    "token: [your-token]",
+    "Password: [[Front desk router]]",
+    "API key: [dashboard](https://example.com/keys)",
+    "token: format!(\"Bearer {}\", jwt)",
+    "token: include_str!(\"t.txt\")",
+    "token = create_token(",
+    "token = sign({ id })",
+    "token = (await getToken())",
+    "password = input(\"Enter: \")",
+    "TOKEN=\"${TOKEN:-}\"",
+    "API_TOKEN=${API_TOKEN:?}",
+    "'password' => 'hashed',",
+    "'password' => 'required|min:8',",
+    "'password' => $dbPassword,",
+    "Private key: ~/.ssh/id_ed25519",
+    "Secret key: `.env.local`",
+    "API key: https://example.com/keys",
+    "API key: 1Password",
+    "Access key: rotated.",
+    "TOKEN=op://...>",
+    "assert_eq!(lex.next(), Some(Ok(Token::Text)));",
+    "use stop_token::prelude::*;",
+    "hash_password::<Sha256>(\"my_password\", \"abcd\", &mut buf);",
+    "- Rename `ToPrivateKey` => `EncodeKey`/`DecodeKey`",
 ];
 
 #[test]
@@ -675,7 +730,7 @@ fn each_listed_credential_form_is_a_secret() {
 
 #[test]
 fn ordinary_text_holds_no_secret() {
-    for text in ORDINARY {
+    for &text in ORDINARY {
         assert!(!holds_secret(text), "{text}");
     }
 }
@@ -686,7 +741,7 @@ fn holds_secret_is_the_patterns_listed_summary_scrubs() {
         let s = listed_summary(&text);
         assert!(s.contains("[REDACTED]"), "{text}: {s}");
     }
-    for text in ORDINARY {
+    for &text in ORDINARY {
         let s = listed_summary(text);
         assert!(!s.contains("[REDACTED]"), "{text}: {s}");
     }

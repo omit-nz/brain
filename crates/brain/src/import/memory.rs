@@ -152,13 +152,18 @@ fn one_line(text: &str) -> String {
     text.replace(['\n', '\r'], " ")
 }
 
-fn stub(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> {
+/// The source file as a stub names it.
+pub(super) fn named(s: &Source) -> String {
     let source = s.from.as_deref().map(|from| source_of(from, &s.key));
-    let source = one_line(&source.unwrap_or_default().display().to_string());
+    one_line(&source.unwrap_or_default().display().to_string())
+}
+
+fn stub(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> {
     let body = format!(
         "brain did not copy this memory: it looks like it holds a key or password.\n\n\
-         Take it out of {} and brain copies the memory.\n",
-        source
+         Take it out of {} and brain copies the memory here. brain does not write over a note \
+         you have written in: delete its `withheld` line to have it searched.\n",
+        named(s)
     );
     render(
         s,

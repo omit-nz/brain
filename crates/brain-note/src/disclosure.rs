@@ -136,7 +136,7 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // A name given a value: `DB_PASSWORD=v`, `**API key:** v`, `'token' => v`. No word
         // boundary before the name, so `accessToken` counts. The value is capped so that looking
         // again behind a placeholder stays linear; `find_secret` takes a real one to its end.
-        r#"(?i)(?P<name>password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)(?:["'][ \t]*=>|["'*_`]*[ \t]*[:=])[*_`]*[ \t]*(?:\n[ \t]*)?(?P<value>["']?[^\s"']{6,256})"#,
+        r#"(?i)(?P<name>password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*[^\S\n]*(?:\n[^\S\n]*)?(?P<value>["']?[^\s"']{6,256})"#,
         r"(?i)\bAuthorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}",
     ]
     .iter()
@@ -149,26 +149,44 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
     // Shapes that say so by how they start, whatever follows.
     let start = [
-        r"\$\{\{",
+        // A template slot, a command, a reference into a password manager, a sed block.
+        r"\$?\{\{",
         r"\$\(",
-        r"op://",
-        r"/\{",
+        r"op://(?:[^/]+/|\.\.\.)",
+        r"/\{[a-z]+\(",
+        // Where it is kept: a path or a page.
+        r"~/",
+        r"\./",
+        r"https?://",
+        // A wikilink or a Markdown link.
+        r"\[\[",
+        r"\[[\w.-]*\]\(",
+        // Code: what follows `::`, a macro, a call that opens, a call on something.
+        r":(?:<|[A-Za-z_]+(?:$|[^A-Za-z0-9_]))",
+        r"[A-Za-z_]\w*!\(",
+        r"[A-Za-z_]\w*\(\{?$",
+        r"\(await$",
         r"[A-Za-z_]\w*(?:(?:\.|::|\?\.)[A-Za-z_]\w*)+\(",
     ];
     // Shapes that must be all there is, but for the punctuation code closes them with.
     let whole = [
-        r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)",
-        r"\$\{[A-Za-z_]\w*\}",
+        // A variable: letters, or one case with digits. `$aB3x9` is a password.
+        r"\$(?:[A-Za-z_]+|[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)",
+        r"\$env:\w+",
+        r"\$\{[A-Za-z_][\w.]*(?::?[-?=+])?\}",
         r"(?:[A-Z_][A-Z0-9_]*=)?<[^<>]*>>?",
-        r"\[\[[^\[\]]*\]\]",
-        r"\{[A-Za-z_][\w.-]*\}",
-        r"\[[A-Z0-9_-]+\]",
+        r"\{[A-Za-z_][\w.-]*\}(?:&.*)?",
+        r"\[(?:[A-Z0-9_-]+|[a-z]+(?:[-_][a-z]+)*)\]",
         r"(?i:string)",
-        r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+",
-        r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+",
+        r"1Password",
+        r"\.env(?:\.\w+)*",
+        // The name of a variable or a path. One with digits may be a password.
+        r"[A-Z]+(?:_[A-Z]+)+",
+        r"[A-Za-z_]+(?:::[A-Za-z_]+)+",
         r"[A-Za-z_]\w*\(.*\)",
         r"[A-Za-z_][\w:]*<[\w:<>,&?\[\]]*>\??",
-        r"(?:process\.env|import\.meta\.env|env)\.[A-Za-z_]\w*",
+        r"(?:process\.env|import\.meta\.env)\.[A-Za-z_]\w*",
+        r"env\.[A-Z_][A-Z0-9_]*",
     ];
     let shapes = format!(r"^(?:{}|(?:{})[`)\]:]*$)", start.join("|"), whole.join("|"));
     Regex::new(&shapes).expect("placeholder pattern")
@@ -178,13 +196,14 @@ static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
 static OPEN_CALL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[`]?[A-Za-z_]\w*\(.*,$").expect("call pattern"));
 
-/// A word a sentence could go on from.
-static PLAIN_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:[A-Za-z-]+|1Password)[,;.]?$").expect("word pattern"));
+/// A word a sentence could go on from. A hyphenated one with a capital reads as a passphrase.
+static PLAIN_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[A-Za-z]+|[a-z]+(?:-[a-z]+)+|1Password)[,;.]?$").expect("word pattern")
+});
 
 /// More words on the same line.
 static GOES_ON: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^[ \t]+["`(\[]?[A-Za-z]"#).expect("sentence pattern"));
+    LazyLock::new(|| Regex::new(r#"^[^\S\n]+["`(\[]?[A-Za-z]"#).expect("sentence pattern"));
 
 /// Whether what a name was given stands where a secret would, and is none: a placeholder, or the
 /// next word of a sentence such as `token: stored in the keychain`.
@@ -196,16 +215,21 @@ fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
     // A quoted phrase is not one value.
     let phrase = raw.starts_with(['"', '\'']) && text[value.end..].starts_with(char::is_whitespace);
     let between = &text[name.end..value.start];
-    let prose = between.ends_with([' ', '\t', '\n'])
+    let prose = between.ends_with(char::is_whitespace)
         && (between.contains(':') || between.contains(" ="))
         && PLAIN_WORD.is_match(raw)
         && GOES_ON.is_match(&text[value.end..]);
+    // `'password' => 'hashed'`: after an arrow, a cast, a rule list or another name.
+    let rule =
+        between.contains("=>") && (bare.contains('|') || !bare.chars().any(|c| c.is_ascii_digit()));
+    // A name of two words, as in `Access key: rotated.`, is a sentence's.
+    let sentence = text[name.clone()].contains(' ') && PLAIN_WORD.is_match(raw);
     prose
         || phrase
+        || rule
+        || sentence
         || PLACEHOLDER.is_match(bare)
         || OPEN_CALL.is_match(raw)
-        // A path such as `Token::Comma`.
-        || bare.starts_with(':')
         // A count, as in `max_token: 200000`.
         || (text[name].eq_ignore_ascii_case("token") && bare.chars().all(|c| c.is_ascii_digit()))
 }

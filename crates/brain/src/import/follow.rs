@@ -148,8 +148,9 @@ pub fn sync(
         match write_one(&source, seen, was, vault, &mut ledger, w) {
             Ok(()) => {
                 let id = ledger.0.get(&key).and_then(|e| e.id.clone());
-                // Traces of what the stub replaced go with it; an index pass may never see it.
-                if what == "update" && brain_note::holds_secret(&text) {
+                // Traces of what a stub replaced go with it, under an id the memory had before
+                // too; an index pass may never see it.
+                if brain_note::holds_secret(&text) {
                     daemon::purge(dirs, id.iter().cloned());
                 }
                 out.changes.push(Change {

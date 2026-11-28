@@ -1165,7 +1165,11 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
         ));
     }
     if !s.withheld.is_empty() {
-        lines.push("to search one, take the key out of its source memory".into());
+        lines.push(
+            "to search one, take the key out of its source memory; in a note you have written in, \
+             take out the key and any `withheld` line"
+                .into(),
+        );
     }
     if s.behind_rules {
         lines.push(

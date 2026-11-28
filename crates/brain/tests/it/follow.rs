@@ -949,6 +949,8 @@ fn a_whole_copy_of_a_keyed_memory_is_rewritten_unless_the_person_edited_it() {
     record(&h, "ours", "dst_hash", &whole);
     let said = pass(&h);
     assert!(said.contains("1 updated"), "{said}");
+    // The edited one's source has not changed, so there is nothing to say of it.
+    assert!(said.contains("0 kept as they are"), "{said}");
     assert!(copy(&h, "ours").unwrap().contains("withheld: credential"));
     assert_eq!(copy(&h, "theirs").unwrap(), whole);
 }
@@ -985,6 +987,65 @@ fn a_stub_written_over_a_copy_purges_what_traces_kept_of_it() {
     assert!(traced(&h).contains("glaze shelf"), "{}", traced(&h));
     p.write("one", &keyed_text());
     pass(&h);
+    assert!(!traced(&h).contains("glaze shelf"), "{}", traced(&h));
+}
+
+/// What a person wrote in a stub is theirs: brain leaves it, and says how to have it searched.
+#[test]
+fn a_stub_the_person_wrote_in_is_kept_and_can_be_searched() {
+    let (h, p) = keyed(&["one".to_string()]);
+    let stub = copy(&h, "one").unwrap();
+    assert!(stub.contains("delete its `withheld` line"), "{stub}");
+    let mine = format!("{stub}\nthe spare is in the blue drawer\n");
+    fs::write(copy_path(h.vault.path(), "one"), &mine).unwrap();
+    let said = pass(&h);
+    assert!(said.contains("0 updated"), "{said}");
+    assert!(said.contains("0 kept as they are"), "{said}");
+    let status = h.run(&["status"]);
+    assert!(status.contains("any `withheld` line"), "{status}");
+    p.write("one", "kiln hours are on the wall");
+    pass(&h);
+    assert_eq!(copy(&h, "one").unwrap(), mine);
+    fs::write(
+        copy_path(h.vault.path(), "one"),
+        mine.replace("withheld: credential\n", ""),
+    )
+    .unwrap();
+    h.run(&["index"]);
+    assert!(h.run(&["search", "blue drawer"]).contains("one.md"));
+}
+
+/// The stub names where to take the key out, so it follows the memory to another folder.
+#[test]
+fn a_stub_names_the_folder_now_followed() {
+    let (h, p) = keyed(&["one".to_string()]);
+    let moved = Projects::new();
+    fs::create_dir_all(moved.file("one").parent().unwrap()).unwrap();
+    fs::copy(p.file("one"), moved.file("one")).unwrap();
+    follow(&h, &moved);
+    let now = moved.file("one").canonicalize().unwrap();
+    let stub = copy(&h, "one").unwrap();
+    assert!(stub.contains(&now.display().to_string()), "{stub}");
+    assert!(pass(&h).contains("0 copied, 0 updated"));
+}
+
+/// An archived memory that comes back holding a key takes its earlier words out of the traces.
+#[test]
+fn a_memory_back_with_a_key_purges_what_traces_kept_of_it() {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write("one", "the glaze shelf is by the window");
+    p.write("other", "kiln hours");
+    let _writer = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    follow(&h, &p);
+    p.remove("one");
+    pass(&h);
+    pass(&h);
+    assert!(archived(&h, "one"));
+    p.write("one", &keyed_text());
+    pass(&h);
+    assert!(copy(&h, "one").unwrap().contains("withheld: credential"));
     assert!(!traced(&h).contains("glaze shelf"), "{}", traced(&h));
 }
 

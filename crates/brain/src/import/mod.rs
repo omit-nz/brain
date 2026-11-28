@@ -337,12 +337,17 @@ fn classify_sources(
         let dst_hash = copy.as_deref().map(hash);
         // The copy is as brain left it, so writing over it takes no words of the person's.
         let ours = |e: &LedgerEntry| dst_hash.as_deref().is_some_and(|now| e.copy.accepts(now));
-        // A memory's copy holds its words only while they hold no credential, whatever an
-        // earlier release or an earlier rule left there.
+        // A memory's copy holds its words only while they hold no credential, and its stub
+        // names where the memory is now, whatever an earlier release or rule left there.
         let misfit = || {
             s.memory
                 && copy.as_deref().is_some_and(|copy| {
-                    is_withheld(&String::from_utf8_lossy(copy)) != holds_secret(&s.raw)
+                    let copy = String::from_utf8_lossy(copy);
+                    if holds_secret(&s.raw) {
+                        !(is_withheld(&copy) && copy.contains(&memory::named(&s)))
+                    } else {
+                        is_withheld(&copy)
+                    }
                 })
         };
         // Vault notes come first, so a vault note under working-memory/ keeps its path and the
