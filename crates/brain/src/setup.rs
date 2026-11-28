@@ -59,7 +59,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
                 found = account::name();
                 found.clone()
             });
-            ask("Your name", kept.as_deref().unwrap_or(""))?
+            ask("Your name", kept.as_deref().unwrap_or(""))?.filter(|a| !a.is_empty())
         }
         _ => None,
     };
@@ -75,7 +75,9 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         None if guided => {
             let kept = configured.clone().or_else(|| default_folder(&home).ok());
             let kept = kept.map(|p| p.display().to_string()).unwrap_or_default();
-            ask("Folder for your notes", &kept)?.map(PathBuf::from)
+            ask("Folder for your notes", &kept)?
+                .filter(|a| !a.is_empty())
+                .map(PathBuf::from)
         }
         None => None,
     };
@@ -84,12 +86,17 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
 
     let followed = before.as_ref().is_some_and(|c| c.memory.follow.is_some());
     let memory = match args.memory {
-        None if guided => ask_switch("Keep copies of Claude Code's auto-memory?", followed)?,
+        // Enter on a shown `off` is the person taking it, so it is recorded as their no.
+        None if guided => ask_switch(
+            "Keep copies of Claude Code's auto-memory?",
+            followed,
+            (!followed).then_some(Switch::Off),
+        )?,
         memory => memory,
     };
     let sending = before.as_ref().is_none_or(|c| c.usage.send);
     let send = match args.usage {
-        None if guided => ask_switch("Send the day's usage counts to omit?", sending)?,
+        None if guided => ask_switch("Send the day's usage counts to omit?", sending, None)?,
         send => send,
     };
 
@@ -182,22 +189,27 @@ fn name(
         .context("brain setup needs your name: run brain setup --me <name>")
 }
 
-/// A question and what an empty answer keeps; `None` for that, or for no more input.
+/// A question and what an empty answer keeps; `None` for no more input.
 fn ask(question: &str, kept: &str) -> anyhow::Result<Option<String>> {
     print!("{}", terminal(&format!("{question} [{kept}]: ")));
     std::io::stdout().flush()?;
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
-    let line = line.trim();
-    Ok((!line.is_empty()).then(|| line.to_string()))
+    let read = std::io::stdin().read_line(&mut line)?;
+    Ok((read > 0).then(|| line.trim().to_string()))
 }
 
-fn ask_switch(question: &str, kept: bool) -> anyhow::Result<Option<Switch>> {
+/// `on_enter` is what an empty answer chooses; no more input chooses nothing.
+fn ask_switch(
+    question: &str,
+    kept: bool,
+    on_enter: Option<Switch>,
+) -> anyhow::Result<Option<Switch>> {
     loop {
         let kept = if kept { "on" } else { "off" };
         let answer = ask(&format!("{question} (on/off)"), kept)?;
         match answer.map(|a| a.to_ascii_lowercase()).as_deref() {
             None => return Ok(None),
+            Some("") => return Ok(on_enter),
             Some("on" | "yes" | "y") => return Ok(Some(Switch::On)),
             Some("off" | "no" | "n") => return Ok(Some(Switch::Off)),
             Some(_) => println!("type on or off"),
