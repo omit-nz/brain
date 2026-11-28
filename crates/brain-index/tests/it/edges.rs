@@ -385,3 +385,15 @@ fn a_copy_unreadable_on_the_update_pass_is_withheld_once_it_reads() {
     idx.reindex(&f.vault()).unwrap();
     assert_eq!(idx.note_count().unwrap(), 0);
 }
+
+/// The folder is brain's whatever case the disk keeps it in.
+#[test]
+fn a_copy_under_a_differently_cased_memory_folder_is_withheld() {
+    let f = Fixture::new();
+    let (key, _) = key_and_clean();
+    f.put("Working-Memory/proj/a.md", &key);
+    let mut idx = f.index();
+    let r = idx.reindex(&f.vault()).unwrap();
+    assert_eq!(idx.note_count().unwrap(), 0);
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+}
