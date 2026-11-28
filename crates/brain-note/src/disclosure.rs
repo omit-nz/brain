@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use crate::frontmatter::{Split, Value};
 
@@ -108,22 +108,32 @@ fn normalise(raw: &str) -> String {
 
 const LISTED_CHARS: usize = 300;
 
-/// learning-loop's credential patterns, in its order.
+/// The credential shapes brain knows: learning-loop's, bounded and widened. Not every secret; a
+/// key written in prose with no name before it passes. The group named `value` is what a name was
+/// given, which may be only a placeholder.
 static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
-        r"AKIA[0-9A-Z]{16}",
-        r"gh[po]_[A-Za-z0-9]{36,}",
+        r"(?:AKIA|ASIA)[0-9A-Z]{16}",
+        r"gh[posur]_[A-Za-z0-9]{36,}",
+        r"github_pat_[A-Za-z0-9_]{22,}",
+        r"glpat-[A-Za-z0-9_-]{20,}",
+        r"AIza[0-9A-Za-z_-]{35}",
         r"sk-ant-api[A-Za-z0-9_-]{20,}",
-        r"sk_(?:live|test)_[A-Za-z0-9]{20,}",
-        r"sk-[A-Za-z0-9_-]{20,}",
+        r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}",
+        // At a word's start: `task-` and `risk-` end in the same three letters.
+        r"\bsk-[A-Za-z0-9_-]{20,}",
+        r"whsec_[A-Za-z0-9]{20,}",
+        r"npm_[A-Za-z0-9]{36}",
+        r"hf_[A-Za-z0-9]{30,}",
         r"cfpat-[A-Za-z0-9_-]{20,}",
         r"Bearer\s+[A-Za-z0-9._\-/+=]{20,}",
         r"xox[abprs]-[A-Za-z0-9-]{10,}",
         r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
         // A key with no END line runs to the end of the text.
-        r"(?s:-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z))",
+        r"(?s:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z))",
         r"(?i)([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@",
-        r#"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)\b(\s*[=:]\s*)("[^\s"']{6,}"|'[^\s"']{6,}'|[^\s"']{6,})"#,
+        // No word boundary before the name, so `DB_PASSWORD` and `accessToken` count.
+        r#"(?i)(?:password|passwd|passphrase|pwd|secret[_-]?access[_-]?key|secret[_-]?key|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[=:]\**\s*(?P<value>"[^\s"']{6,}"|'[^\s"']{6,}'|[^\s"']{6,})"#,
         r"(?i)\bAuthorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}",
     ]
     .iter()
@@ -131,12 +141,48 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
+/// What code and documents write where a secret would go: a variable, a slot to fill, a call, a
+/// type or a count.
+fn placeholder(value: &str) -> bool {
+    let v = value
+        .trim_matches(['"', '\''])
+        .trim_end_matches([',', ';', '.']);
+    v.starts_with(['$', '<', '{', '['])
+        || v.contains(['(', '<'])
+        || v.chars().all(|c| c.is_ascii_digit())
+        || v.eq_ignore_ascii_case("string")
+}
+
+fn real(found: &Captures<'_>) -> bool {
+    !found.name("value").is_some_and(|v| placeholder(v.as_str()))
+}
+
+fn unix_lines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// Whether `text` holds what looks like a credential: exactly what [`listed_summary`] scrubs.
+pub fn holds_secret(text: &str) -> bool {
+    let text = unix_lines(text);
+    SECRETS
+        .iter()
+        .any(|re| re.captures_iter(&text).any(|found| real(&found)))
+}
+
 /// The first paragraph of the scrubbed body, then cut: the whole body is scrubbed first, so a
 /// secret that a paragraph break or the cut would split is still caught by its full pattern.
 pub fn listed_summary(body: &str) -> String {
-    let mut text = body.replace("\r\n", "\n");
+    let mut text = unix_lines(body);
     for re in SECRETS.iter() {
-        text = re.replace_all(&text, "[REDACTED]").into_owned();
+        text = re
+            .replace_all(&text, |found: &Captures<'_>| {
+                if real(found) {
+                    "[REDACTED]".to_string()
+                } else {
+                    found[0].to_string()
+                }
+            })
+            .into_owned();
     }
     let s = text.trim_start().split("\n\n").next().unwrap_or("").trim();
     if s.chars().count() <= LISTED_CHARS {

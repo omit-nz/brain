@@ -8,7 +8,8 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use brain_note::{
-    Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, listed_summary, rel_key, wikilinks,
+    Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, holds_secret, listed_summary,
+    rel_key, wikilinks,
 };
 
 fn disc(raw: &str, place: Place) -> Disclosure {
@@ -535,5 +536,97 @@ fn a_file_ending_at_the_closing_fence_round_trips() {
         let split = Split::parse(raw);
         assert!(matches!(split.fm, Ok(Some(_))));
         assert_eq!(split.render(), raw);
+    }
+}
+
+/// One of each credential form brain knows, built here so no scanner reads a key in this file.
+fn credentials() -> Vec<String> {
+    let v = "q7".repeat(6);
+    let run = |n: usize| "aB3".repeat(n).chars().take(n).collect::<String>();
+    let caps = |n: usize| "A7".repeat(n).chars().take(n).collect::<String>();
+    let mut all: Vec<String> = [
+        "DB_PASSWORD=",
+        "PGPASSWORD=",
+        "GITHUB_TOKEN: ",
+        "AWS_SECRET_ACCESS_KEY=",
+        "dbPassword: ",
+        "accessToken=",
+        "**Password:** ",
+        "passphrase: ",
+    ]
+    .iter()
+    .map(|name| format!("{name}{v}"))
+    .collect();
+    all.push(format!("SECRET_KEY = '{v}'"));
+    for name in ["password", "SecretAccessKey"] {
+        all.push(format!("\"{name}\": \"{v}\""));
+    }
+    for (prefix, n) in [
+        ("ghp_", 36),
+        ("gho_", 36),
+        ("ghs_", 36),
+        ("ghu_", 36),
+        ("ghr_", 36),
+        ("github_pat_", 30),
+        ("glpat-", 20),
+        ("rk_live_", 24),
+        ("whsec_", 24),
+        ("npm_", 36),
+        ("hf_", 30),
+        ("AIza", 35),
+    ] {
+        all.push(format!("the key {prefix}{}", run(n)));
+    }
+    for prefix in ["AKIA", "ASIA"] {
+        all.push(format!("the key {prefix}{}", caps(16)));
+    }
+    all.push(format!("use sk-{}", run(24)));
+    all.push(format!("sk-{}", run(24)));
+    all.push(format!(
+        "{}\nMIIEvQ",
+        armour("BEGIN", "PGP PRIVATE").replace("KEY-", "KEY BLOCK-")
+    ));
+    all
+}
+
+const ORDINARY: [&str; 13] = [
+    "[[task-completion-notification-handling-notes]]",
+    "risk-assessment-and-mitigation-plan-2026",
+    "the token is refreshed hourly",
+    "passwords are kept in the manager",
+    "max_token: 200000",
+    "next_token: Option<String>,",
+    "csrf_token = request.cookies.get('x')",
+    "refresh_token: string;",
+    "OLD_PWD=$(pwd)",
+    "GITHUB_TOKEN=$GITHUB_TOKEN",
+    "\"token\": \"string\"",
+    "API_KEY=<your-api-key>",
+    "",
+];
+
+#[test]
+fn each_listed_credential_form_is_a_secret() {
+    for text in credentials() {
+        assert!(holds_secret(&format!("a note\n\n{text}\n")), "{text}");
+    }
+}
+
+#[test]
+fn ordinary_text_holds_no_secret() {
+    for text in ORDINARY {
+        assert!(!holds_secret(text), "{text}");
+    }
+}
+
+#[test]
+fn holds_secret_is_the_patterns_listed_summary_scrubs() {
+    for text in credentials() {
+        let s = listed_summary(&text);
+        assert!(s.contains("[REDACTED]"), "{text}: {s}");
+    }
+    for text in ORDINARY {
+        let s = listed_summary(text);
+        assert!(!s.contains("[REDACTED]"), "{text}: {s}");
     }
 }
