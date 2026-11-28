@@ -4,15 +4,19 @@
 
 mod parse;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
-use brain_index::sessions::{Sessions, Settings, Switch, Taken};
+use anyhow::{Context, bail};
+use brain::fence::{TITLE_CHARS, escape};
+pub use brain_index::sessions::{DAYS, Switch as Recorded};
+use brain_index::sessions::{Deleted, Sessions, Settings, Switch, Taken, Which};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{archive_name, is_link, rename_within};
-use clap::Subcommand;
+use brain_platform::fs::{Privacy, archive_name, is_link, rename_within, write_atomic};
+use clap::{Args, Subcommand};
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
@@ -30,6 +34,16 @@ const STORE: &str = "transcripts.db";
 
 const BEST_EFFORT: &str = "A turn that looks like it holds a key is left out, but that check is \
                            best effort: it misses some keys, any written in plain prose among them.";
+
+const STAYS: &str = "What stays: Claude Code's own session files, your notes and memories, and any \
+                     later session that quotes what is deleted.";
+
+/// The preview's full list, in brain's data folder.
+const PREVIEW: &str = "transcripts-delete-preview.txt";
+/// The folders and sessions a preview names, and how much of each: it stays short whatever the
+/// size of what is named.
+const NAMED: usize = 10;
+const NAME_CHARS: usize = 60;
 
 const PREVIEW_CHARS: usize = 300;
 
@@ -62,6 +76,28 @@ pub enum TranscriptsAction {
     },
     /// Set the store aside and start an empty one with reading off.
     Reset,
+    /// Take a session, or the days from one to another, out of the store for good. Only says what
+    /// it would take until `--apply`.
+    Delete(DeleteArgs),
+}
+
+#[derive(Args)]
+pub struct DeleteArgs {
+    /// A session's id, as a search names it.
+    #[arg(long, required_unless_present = "from", conflicts_with_all = ["from", "to", "folder"])]
+    session: Option<String>,
+    /// The first day to take.
+    #[arg(long, requires = "to")]
+    from: Option<Date>,
+    /// The last day to take.
+    #[arg(long, requires = "from")]
+    to: Option<Date>,
+    /// Take only those days' sessions of this folder.
+    #[arg(long, requires = "from")]
+    folder: Option<PathBuf>,
+    /// Delete it, rather than say what would be.
+    #[arg(long)]
+    apply: bool,
 }
 
 /// Where Claude Code keeps its sessions.
@@ -317,7 +353,8 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
         }
         TranscriptsAction::Off => {
             store.set_switch(Switch::Off)?;
-            "brain reads no session any more; what it read stays, unused, until the window passes."
+            "brain reads no session any more; what it read stays, unused, until the window passes, \
+             or until `brain transcripts delete` takes it out."
                 .into()
         }
         TranscriptsAction::Pause => {
@@ -370,10 +407,196 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             return run(dirs, now);
         }
         TranscriptsAction::Search { text } => search(&store, &text.join(" "))?,
+        TranscriptsAction::Delete(args) => delete(dirs, &mut store, now, args)?,
         TranscriptsAction::Reset => unreachable!("taken above, before the store is opened"),
     };
     println!("{}", terminal(&said));
     Ok(())
+}
+
+fn delete(
+    dirs: &Dirs,
+    store: &mut Sessions,
+    now: Timestamp,
+    args: DeleteArgs,
+) -> anyhow::Result<String> {
+    let which = match (&args.session, args.from, args.to) {
+        (Some(session), _, _) => vec![Which::Session(session.clone())],
+        (None, Some(from), Some(to)) => match &args.folder {
+            Some(folder) => spellings(folder)?
+                .into_iter()
+                .map(|folder| Which::Days {
+                    from,
+                    to,
+                    folder: Some(folder),
+                })
+                .collect(),
+            None => vec![Which::Days {
+                from,
+                to,
+                folder: None,
+            }],
+        },
+        _ => bail!("name a --session, or the days with --from and --to"),
+    };
+    let mut all = Deleted::default();
+    let mut sessions = BTreeSet::new();
+    for which in &which {
+        let one = match args.apply {
+            true => store.delete(which, now)?,
+            false => store.preview(which)?,
+        };
+        all.exchanges += one.exchanges;
+        all.log_kept |= one.log_kept;
+        sessions.extend(one.sessions);
+        for (folder, n) in one.by_folder {
+            *all.by_folder.entry(folder).or_insert(0) += n;
+        }
+    }
+    all.sessions = sessions.into_iter().collect();
+    let size = format!(
+        "{} from {}",
+        plural(all.exchanges, "exchange"),
+        plural(all.sessions.len(), "session")
+    );
+    if !args.apply {
+        return preview(dirs, &size, &all);
+    }
+    // The calls that were answered from it go too, named as a reply named them.
+    let named: BTreeSet<String> = all
+        .sessions
+        .iter()
+        .chain(&args.session)
+        .map(|id| {
+            let id: String = id.chars().take(TITLE_CHARS).collect();
+            format!("session:{}", escape(&id))
+        })
+        .collect();
+    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
+        .context("deleted, but the calls that named it could not be purged from the traces")?;
+    let mut lines = vec![
+        format!("deleted {size}; it is not read again."),
+        STAYS.into(),
+    ];
+    if all.log_kept {
+        lines.push(
+            "another program has the store open, so deleted words may stay in its log until that \
+             one closes."
+                .into(),
+        );
+    }
+    Ok(lines.join("\n"))
+}
+
+/// What a delete would take: totals and a few names, with the whole list in a file.
+fn preview(dirs: &Dirs, size: &str, all: &Deleted) -> anyhow::Result<String> {
+    let folders: Vec<String> = all
+        .by_folder
+        .iter()
+        .map(|(folder, n)| format!("{folder} ({n})"))
+        .collect();
+    let list = format!(
+        "{size}\n\nfolders:\n{}\n\nsessions:\n{}\n",
+        folders.join("\n"),
+        all.sessions.join("\n")
+    );
+    write_atomic(
+        &dirs.data,
+        Path::new(PREVIEW),
+        list.as_bytes(),
+        Privacy::Private,
+    )?;
+    // The end of a name is what tells two apart.
+    let short = |name: &String| {
+        let over = name.chars().count().saturating_sub(NAME_CHARS);
+        match over {
+            0 => name.clone(),
+            _ => format!("...{}", name.chars().skip(over).collect::<String>()),
+        }
+    };
+    let some = |names: &[String]| {
+        let mut out: Vec<String> = names.iter().take(NAMED).map(short).collect();
+        if names.len() > NAMED {
+            out.push(format!("and {} more", names.len() - NAMED));
+        }
+        out.join(", ")
+    };
+    Ok(format!(
+        "{size} would be deleted (nothing deleted).\nfolders: {}\nsessions: {}\nthe full list: {}\n\
+         {STAYS}\nRun it again with --apply to delete them and keep them from being read again.",
+        some(&folders),
+        some(&all.sessions),
+        dirs.data.join(PREVIEW).display()
+    ))
+}
+
+/// What the switch is recorded as, opening no store that is not there.
+pub fn recorded(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Settings>> {
+    if !dirs.data.join(STORE).exists() {
+        return Ok(None);
+    }
+    Ok(Some(open(dirs, now)?.settings()?))
+}
+
+/// The agent files there are, counted by name: none is opened.
+pub fn agent_files() -> anyhow::Result<usize> {
+    let files = listed(&projects()?, true, &mut Vec::new());
+    Ok(files.iter().filter(|f| f.nested).count())
+}
+
+/// What `brain setup` was told or answered about past sessions.
+#[derive(Default)]
+pub struct Choices {
+    pub switch: Option<cli::Switch>,
+    pub days: Option<u16>,
+    pub leave_out: Vec<PathBuf>,
+    pub agents: Option<cli::Switch>,
+}
+
+/// Stores what setup chose, everything before the switch, so no pass reads what was just left
+/// out, and says what comes of it.
+pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<String> {
+    let mut store = open(dirs, now)?;
+    if let Some(days) = choices.days {
+        store.set_days(days)?;
+    }
+    for folder in &choices.leave_out {
+        for folder in spellings(folder)? {
+            store.skip(&folder)?;
+        }
+    }
+    match choices.agents {
+        Some(cli::Switch::On) if !store.settings()?.agents => {
+            store.set_agents(true)?;
+            store.forget_reads()?;
+        }
+        Some(cli::Switch::Off) => {
+            store.set_agents(false)?;
+            store.drop_agents()?;
+        }
+        _ => {}
+    }
+    match choices.switch {
+        Some(cli::Switch::On) => store.set_switch(Switch::On)?,
+        Some(cli::Switch::Off) => store.set_switch(Switch::Off)?,
+        None => {}
+    }
+    let settings = store.settings()?;
+    if settings.switch != Some(Switch::On) {
+        return Ok("Past sessions: not read; `brain transcripts on` reads them.".into());
+    }
+    let mut line = format!(
+        "Past sessions: the last {} days are read, newest first, while brain's daemon runs. \
+         {BEST_EFFORT} `brain transcripts off` stops.",
+        settings.days
+    );
+    if !settings.agents {
+        line.push_str(&format!(
+            " What agents said is not read ({} there); `brain transcripts agents on` reads it.",
+            plural(agent_files()?, "agent file")
+        ));
+    }
+    Ok(line)
 }
 
 /// A folder as given and as the computer resolves it, since a session records the latter.

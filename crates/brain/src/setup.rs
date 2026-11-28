@@ -20,6 +20,7 @@ use crate::offer;
 use crate::out::terminal;
 use crate::plugin;
 use crate::room;
+use crate::sessions::{self, Choices, DAYS};
 use crate::usage;
 
 #[derive(clap::Args)]
@@ -42,6 +43,18 @@ pub struct SetupArgs {
     /// Send the day's usage counts to omit.
     #[arg(long, value_enum)]
     usage: Option<Switch>,
+    /// Read past Claude Code sessions.
+    #[arg(long, value_enum)]
+    sessions: Option<Switch>,
+    /// Read what a session's agents said too.
+    #[arg(long, value_enum)]
+    agent_sessions: Option<Switch>,
+    /// A folder whose sessions are never read (repeatable).
+    #[arg(long)]
+    leave_out: Vec<PathBuf>,
+    /// How many days of sessions to keep (7 to 365).
+    #[arg(long)]
+    session_days: Option<u16>,
 }
 
 pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()> {
@@ -115,6 +128,14 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         None if guided => ask_switch("Send the day's usage counts to omit?", sending, None)?,
         send => send,
     };
+    let past = Choices {
+        switch: args.sessions,
+        days: args.session_days,
+        leave_out: args.leave_out,
+        agents: args.agent_sessions,
+    };
+    // A store that cannot be read is named in the report, and nothing is asked or written of it.
+    let past = past_choices(dirs, clock, &home, guided, past);
 
     create_dir_private(&dirs.data)?;
     let vault = make_vault(&root, true)?;
@@ -125,6 +146,10 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             eprintln!("{}", terminal(&format!("brain: {e:#}")));
         }
     }
+    // Before the config, as the folder and the index are: whoever finds it finds this settled.
+    let past_line = past
+        .and_then(|past| sessions::choose(dirs, clock.now(), &past))
+        .unwrap_or_else(|e| sessions::unreadable(&e));
     let found = memory_folder.clone();
     let mut sent = true;
     let config = Config::update(dirs, |before| {
@@ -182,7 +207,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     println!(
         "{}",
         terminal(&format!(
-            "brain is set up for {} over {}.\n{memory_line}\n{usage_line}",
+            "brain is set up for {} over {}.\n{memory_line}\n{usage_line}\n{past_line}",
             config.me,
             config.vault.display()
         ))
@@ -208,6 +233,72 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         );
     }
     Ok(())
+}
+
+/// What past sessions come to: the flags given, and in guided setup an answer to each of the
+/// rest. Unless they said no, an unanswered switch is on.
+fn past_choices(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    home: &Path,
+    guided: bool,
+    given: Choices,
+) -> anyhow::Result<Choices> {
+    let before = sessions::recorded(dirs, clock.now())?;
+    let said_no = before
+        .as_ref()
+        .is_some_and(|s| s.switch == Some(sessions::Recorded::Off));
+    let mut past = given;
+    if past.switch.is_none() {
+        let answered = match guided {
+            // Enter changes nothing: a shown `off` stays recorded.
+            true => ask_switch("Read past Claude Code sessions?", !said_no, None)?,
+            false => None,
+        };
+        past.switch = answered.or((!said_no).then_some(Switch::On));
+    }
+    // The rest is asked only about what will be read.
+    if !guided || !matches!(past.switch, Some(Switch::On)) {
+        return Ok(past);
+    }
+    if past.days.is_none() {
+        let kept = before.as_ref().map_or(DAYS, |s| s.days).to_string();
+        past.days = loop {
+            match ask("Days of sessions to keep (7 to 365)", &kept)? {
+                Some(answer) if !answer.is_empty() => match answer.parse() {
+                    Ok(days) => break Some(days),
+                    Err(_) => println!("type a number of days"),
+                },
+                _ => break None,
+            }
+        };
+    }
+    if past.leave_out.is_empty() {
+        let answer = ask("Folders to leave out, separated by commas", "")?.unwrap_or_default();
+        past.leave_out = answer
+            .split(',')
+            .map(str::trim)
+            .filter(|folder| !folder.is_empty())
+            .map(|folder| typed(home, folder.into()))
+            .collect();
+    }
+    if past.agents.is_none() {
+        let files = cli::plural(sessions::agent_files()?, "agent file");
+        past.agents = ask_switch(
+            &format!("Also read what agents said? {files}"),
+            before.is_some_and(|s| s.agents),
+            None,
+        )?;
+    }
+    Ok(past)
+}
+
+/// A typed answer meets no shell.
+fn typed(home: &Path, given: PathBuf) -> PathBuf {
+    match given.strip_prefix("~") {
+        Ok(under) => home.join(under),
+        Err(_) => given,
+    }
 }
 
 /// The name to set up under: the one given, else the one set up before, else the computer's.
@@ -268,11 +359,7 @@ fn notes_folder(
     configured: Option<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
     let root = match (given, &configured) {
-        // A typed answer meets no shell.
-        (Some(given), _) => match given.strip_prefix("~") {
-            Ok(under) => home.join(under),
-            Err(_) => given,
-        },
+        (Some(given), _) => typed(home, given),
         (None, Some(old)) => old.clone(),
         (None, None) => return default_folder(home),
     };

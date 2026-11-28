@@ -496,3 +496,185 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
         || d.stderr(),
     );
 }
+
+/// `count` sessions over folders of long names, read into the store.
+fn many(h: &Home, count: usize, folders: usize) -> Vec<(String, String)> {
+    let mut made = Vec::new();
+    for n in 0..count {
+        let name = format!("0195f2e0-0000-7000-8000-{n:012}");
+        let cwd = format!("/work/{}-{:02}", "long-folder-name".repeat(14), n % folders);
+        let said = turn(&name, &name, &cwd, ago(HOUR), "the celadon glaze", "noted");
+        session(h, "-work", &name, &said);
+        made.push((name, cwd));
+    }
+    h.run(&["transcripts", "run"]);
+    made
+}
+
+fn exchanges(h: &Home) -> u64 {
+    sessions_json(h)["exchanges"].as_u64().unwrap()
+}
+
+fn today(offset: i64) -> String {
+    ago(offset * DAY)
+        .to_zoned(jiff::tz::TimeZone::system())
+        .date()
+        .to_string()
+}
+
+#[test]
+fn a_delete_preview_stays_under_its_cap() {
+    let h = ready();
+    let made = many(&h, 200, 50);
+    let range = [today(2), today(0)];
+    let said = h.run(&[
+        "transcripts",
+        "delete",
+        "--from",
+        &range[0],
+        "--to",
+        &range[1],
+    ]);
+    assert!(said.chars().count() < 2_000, "{}", said.chars().count());
+    assert!(said.contains("200 exchanges from 200 sessions"), "{said}");
+    assert!(said.contains("and 40 more"), "{said}");
+    assert!(said.contains("and 190 more"), "{said}");
+    for stays in ["session files", "notes", "memories", "quotes"] {
+        assert!(said.contains(stays), "{stays}: {said}");
+    }
+    let list = said
+        .lines()
+        .find_map(|l| l.strip_prefix("the full list: "))
+        .unwrap_or_else(|| panic!("{said}"));
+    let list = fs::read_to_string(list).unwrap();
+    for (name, cwd) in made {
+        assert!(list.contains(&name) && list.contains(&cwd), "{name}");
+    }
+}
+
+#[test]
+fn a_delete_without_apply_changes_nothing() {
+    let h = ready();
+    many(&h, 3, 1);
+    for which in [
+        vec![
+            "--session".to_string(),
+            "0195f2e0-0000-7000-8000-000000000001".into(),
+        ],
+        vec!["--from".into(), today(2), "--to".into(), today(0)],
+    ] {
+        let mut args = vec!["transcripts", "delete"];
+        args.extend(which.iter().map(String::as_str));
+        let said = h.run(&args);
+        assert!(said.contains("nothing deleted"), "{said}");
+        assert_eq!(exchanges(&h), 3);
+    }
+}
+
+#[test]
+fn a_delete_takes_a_session_or_days_under_a_folder() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
+    let loom = turn(
+        "s3",
+        "u3",
+        "/work/loom",
+        ago(HOUR),
+        "the shino glaze",
+        "noted",
+    );
+    session(&h, "-work-loom", "s3", &loom);
+    h.run(&["transcripts", "run"]);
+    let said = h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    assert!(said.contains("deleted 1 exchange from 1 session"), "{said}");
+    assert!(!found(&h, "celadon").contains("top shelf"));
+    assert_eq!(exchanges(&h), 2);
+    let (from, to) = (today(2), today(0));
+    h.run(&[
+        "transcripts",
+        "delete",
+        "--from",
+        &from,
+        "--to",
+        &to,
+        "--folder",
+        "/work/kiln",
+        "--apply",
+    ]);
+    assert_eq!(exchanges(&h), 1);
+    assert!(found(&h, "shino").contains("noted"));
+}
+
+#[test]
+fn a_deleted_session_is_never_read_again() {
+    let h = ready();
+    // Deleted before any of it was read.
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0);
+    // And what is said in it later, or copied to another file by a resume.
+    let more = format!("{}{}", glaze("s1", "celadon"), glaze("s1", "tenmoku"));
+    session(&h, "-work-kiln", "s1", &more);
+    session(&h, "-work-kiln", "resumed", &more);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0);
+}
+
+#[test]
+fn a_delete_holds_while_a_daemon_runs() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    until("the session read", || exchanges(&h) == 1, || d.stderr());
+    h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    let path = session(&h, "-work-kiln", "s1", &glaze("s1", "tenmoku"));
+    settle(&path, HOUR as u64);
+    session(&h, "-work-kiln", "s2", &glaze("s2", "shino"));
+    until(
+        "the other session read",
+        || exchanges(&h) == 1,
+        || d.stderr(),
+    );
+    assert!(!found(&h, "tenmoku").contains("top shelf"));
+    assert!(found(&h, "shino").contains("top shelf"));
+}
+
+#[test]
+fn a_delete_purges_the_calls_that_named_it() {
+    let h = ready();
+    h.run(&["index"]);
+    let said = turn(
+        "s1",
+        "u1",
+        "/work/kiln",
+        ago(HOUR),
+        "where is the celadon glaze kept",
+        "The celadon glaze is kept on the top shelf of the kiln shed.",
+    );
+    session(&h, "-work-kiln", "s1", &said);
+    h.run(&["transcripts", "run"]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = super::mcp::Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
+    let (text, _) = m.text(
+        "search_my_brain",
+        json!({"query": "where is the celadon glaze kept"}),
+    );
+    assert!(text.contains("<session "), "{text}");
+    drop(m);
+    let named = || -> i64 {
+        rusqlite::Connection::open(h.home.path().join("data/traces.db"))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM span_sources WHERE source = 'session:s1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(named(), 1);
+    h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    assert_eq!(named(), 0);
+}

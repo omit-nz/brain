@@ -258,6 +258,8 @@ fn a_flag_answers_its_question() {
             "off",
             "--usage",
             "off",
+            "--sessions",
+            "off",
         ],
         "",
     );
@@ -797,4 +799,199 @@ fn guided_shows_what_enter_does() {
     projects(&h);
     ran(&h, &["--memory", "off"], "");
     assert!(ran(&h, &["--guided"], "").contains(&format!("{asked} [off]")));
+}
+
+/// What past sessions hold, as `brain status` says.
+fn reading(h: &Home) -> String {
+    let v: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
+    v["sessions"]["reading"].as_str().unwrap_or("?").to_string()
+}
+
+/// An invented session of `cwd`, last changed long enough ago to be read.
+fn said_in(h: &Home, name: &str, cwd: &str) {
+    use super::sessions::{ago, session, turn};
+    let said = turn(name, name, cwd, ago(3_600), "the celadon glaze", "noted");
+    session(h, "-work", name, &said);
+}
+
+fn held(h: &Home) -> serde_json::Value {
+    let v: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
+    v["sessions"]["exchanges"].clone()
+}
+
+#[test]
+fn auto_setup_reads_sessions_unless_said_no() {
+    let h = Home::new();
+    let said = ran(&h, &["--me", "Ann Example"], "");
+    assert!(
+        said.contains("Past sessions: the last 90 days are read"),
+        "{said}"
+    );
+    assert!(said.contains("`brain transcripts off` stops"), "{said}");
+    assert_eq!(reading(&h), "on");
+
+    let h = Home::new();
+    let said = ran(&h, &["--me", "Ann Example", "--sessions", "off"], "");
+    assert!(said.contains("Past sessions: not read"), "{said}");
+    ran(&h, &["--auto"], "");
+    assert_eq!(reading(&h), "off");
+    // Asked for again, they are read again.
+    ran(&h, &["--sessions", "on"], "");
+    assert_eq!(reading(&h), "on");
+}
+
+#[test]
+fn setup_and_status_say_the_key_check_is_best_effort() {
+    let h = Home::new();
+    let said = ran(&h, &["--me", "Ann Example"], "");
+    assert!(said.contains("best effort"), "{said}");
+    assert!(h.run(&["status"]).contains("best-effort"));
+}
+
+#[test]
+fn guided_asks_about_sessions_before_any_is_read() {
+    let h = Home::new();
+    said_in(&h, "s1", "/work/kiln");
+    // Name, folder, memory, usage, then: sessions, days, folders to leave out, agents.
+    let said = ran(
+        &h,
+        &["--guided"],
+        "Ann Example\n\n\n\non\n30\n/work/loom, /work/shed\non\n",
+    );
+    let at = |question: &str| said.find(question).unwrap_or_else(|| panic!("{said}"));
+    let order = [
+        at("Send the day's usage counts to omit?"),
+        at("Read past Claude Code sessions? (on/off) [on]"),
+        at("Days of sessions to keep (7 to 365) [90]"),
+        at("Folders to leave out, separated by commas []"),
+        at("Also read what agents said? 0 agent files (on/off) [off]"),
+    ];
+    assert!(order.is_sorted(), "{said}");
+    let status = h.run(&["transcripts", "status"]);
+    assert!(status.contains("kept: 30 days"), "{status}");
+    assert!(status.contains("left out: /work/loom"), "{status}");
+    assert!(status.contains("left out: /work/shed"), "{status}");
+    assert!(status.contains("agents: read"), "{status}");
+
+    // A no asks nothing more, and Enter on a shown off keeps it.
+    let h = Home::new();
+    let said = ran(&h, &["--guided"], "Ann Example\n\n\n\noff\n");
+    assert!(!said.contains("Days of sessions"), "{said}");
+    assert_eq!(reading(&h), "off");
+    let said = ran(&h, &["--guided"], "\n\n\n\n\n");
+    assert!(
+        said.contains("Read past Claude Code sessions? (on/off) [off]"),
+        "{said}"
+    );
+    assert_eq!(reading(&h), "off");
+}
+
+#[test]
+fn a_left_out_folder_named_to_setup_is_never_read() {
+    let h = Home::new();
+    said_in(&h, "s1", "/work/kiln");
+    said_in(&h, "s2", "/work/loom");
+    ran(
+        &h,
+        &[
+            "--me",
+            "Ann Example",
+            "--leave-out",
+            "/work/kiln",
+            "--session-days",
+            "14",
+        ],
+        "",
+    );
+    h.run(&["transcripts", "run"]);
+    assert_eq!(held(&h), 1);
+    let status = h.run(&["transcripts", "status"]);
+    assert!(status.contains("kept: 14 days"), "{status}");
+}
+
+#[test]
+fn setup_counts_agent_files_and_leaves_them_unticked() {
+    let h = Home::new();
+    let nested = h
+        .user
+        .path()
+        .join(".claude/projects/-work/s1/subagents/agent-1.jsonl");
+    fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    fs::write(&nested, "not a record\n").unwrap();
+    let said = ran(&h, &["--me", "Ann Example"], "");
+    assert!(said.contains("1 agent file"), "{said}");
+    assert!(said.contains("`brain transcripts agents on`"), "{said}");
+    let status = h.run(&["transcripts", "status"]);
+    assert!(status.contains("agents: not read"), "{status}");
+    ran(&h, &["--agent-sessions", "on"], "");
+    let status = h.run(&["transcripts", "status"]);
+    assert!(status.contains("agents: read"), "{status}");
+    // A later run that does not say leaves the tick as it was.
+    ran(&h, &["--auto"], "");
+    let status = h.run(&["transcripts", "status"]);
+    assert!(status.contains("agents: read"), "{status}");
+}
+
+#[test]
+fn a_setup_after_off_stays_off() {
+    for no in [&["transcripts", "off"][..], &["transcripts", "reset"]] {
+        let h = Home::new();
+        ran(&h, &["--me", "Ann Example"], "");
+        h.run(no);
+        // An older release writing the config drops what it does not know.
+        let path = h.home.path().join("config/config.toml");
+        let mut kept = config(&h);
+        kept.retain(|key, _| key == "vault" || key == "me");
+        fs::write(&path, kept.to_string()).unwrap();
+        ran(&h, &["--auto"], "");
+        assert_eq!(reading(&h), "off", "{no:?}");
+    }
+}
+
+/// Nothing but a setup or `brain transcripts on` starts reading.
+#[test]
+fn an_update_alone_reads_no_session() {
+    let h = Home::new();
+    h.init_without_setup();
+    said_in(&h, "s1", "/work/kiln");
+    h.run(&["index"]);
+    h.run(&["transcripts", "run"]);
+    let mut m = super::mcp::Mcp::start(&h);
+    m.text("search_my_brain", serde_json::json!({"query": "celadon"}));
+    drop(m);
+    let d = super::daemon::Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    super::daemon::until("pass 1", || d.stderr().contains("pass 1:"), || d.stderr());
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(held(&h), 0, "{}", d.stderr());
+    assert_eq!(reading(&h), "off");
+}
+
+#[test]
+fn the_setup_command_asks_about_sessions() {
+    let command =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/setup.md"))
+            .unwrap();
+    for said in [
+        "--sessions on|off",
+        "--agent-sessions on|off",
+        "--leave-out",
+        "--session-days",
+        "transcripts status",
+        "best effort",
+    ] {
+        assert!(command.contains(said), "{said}");
+    }
+}
+
+#[test]
+fn setup_over_a_store_it_cannot_read_says_so_and_finishes() {
+    let h = Home::new();
+    let data = h.home.path().join("data");
+    brain_platform::fs::create_dir_private(&data).unwrap();
+    fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
+    // Guided asks nothing of a store it cannot read.
+    let said = ran(&h, &["--guided"], "Ann Example\n\n\n\n");
+    assert!(!said.contains("Read past Claude Code sessions"), "{said}");
+    assert!(said.contains("brain transcripts reset"), "{said}");
+    assert!(set_up(&h));
 }
