@@ -245,6 +245,6 @@ pub struct Stats {
     pub skipped: BTreeMap<String, usize>,
     /// Memory copies not searched because they look like they hold a credential.
     pub withheld: Vec<String>,
-    /// An older brain's reading rules built the index, and no pass has read it since.
+    /// Another brain's reading rules built the index, and no pass has read it since.
     pub behind_rules: bool,
 }

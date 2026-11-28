@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use brain_index::activity::Activity;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_report::{Door, Event};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Home;
 use super::import::link_dir;
+use super::mcp::Mcp;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -1009,7 +1010,12 @@ fn an_update_alone_follows_nothing() {
     let config = h.home.path().join("config/config.toml");
     let before = fs::read_to_string(&config).unwrap();
     h.run(&["index"]);
-    h.run(&["search", "memory"]);
+    h.brain()
+        .args(["hook", "session-start"])
+        .write_stdin("{}")
+        .assert()
+        .success();
+    Mcp::start(&h).text("search_my_brain", json!({"query": "memory"}));
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
     d.wait_for_passes(1);
     std::thread::sleep(Duration::from_secs(1));

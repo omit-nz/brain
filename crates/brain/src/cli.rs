@@ -1166,8 +1166,8 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
     }
     if s.behind_rules {
         lines.push(
-            "the index was built by an older brain; run `brain index`, or `brain start` to \
-             restart the daemon"
+            "the index was built by another version of brain; run `brain index`, or `brain start` \
+             to restart the daemon"
                 .into(),
         );
     }

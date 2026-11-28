@@ -146,8 +146,9 @@ fn a_setup_after_unfollow_stays_off() {
     let projects = projects(&h);
     h.run(&["memory", "follow", projects.to_str().unwrap()]);
     h.run(&["memory", "unfollow"]);
-    ran(&h, &["--auto"], "");
+    let said = ran(&h, &["--auto"], "");
     assert_eq!(follows(&h), None);
+    assert!(said.contains("Auto-memory: not followed;"), "{said}");
 }
 
 #[test]
@@ -175,9 +176,11 @@ fn memory_on_keeps_the_folder_already_followed() {
 #[test]
 fn memory_on_with_no_projects_folder_says_so() {
     let h = Home::new();
-    let said = ran(&h, &["--memory", "on"], "");
-    assert!(said.contains("Auto-memory: no folder at"), "{said}");
-    assert_eq!(follows(&h), None);
+    for args in [&["--memory", "on"][..], &["--auto"]] {
+        let said = ran(&h, args, "");
+        assert!(said.contains("Auto-memory: no folder at"), "{said}");
+        assert_eq!(follows(&h), None);
+    }
 }
 
 #[test]
@@ -201,6 +204,13 @@ fn a_second_setup_keeps_what_the_person_switched_off() {
     assert_eq!(config["usage"]["send"].as_bool(), Some(false));
     assert_eq!(config["me"].as_str(), Some("Ann Example"));
     assert_eq!(vault_of(&h), vault);
+    // A folder followed by hand stays the one followed, whatever setup would have picked.
+    let mine = h.user.path().join("other-projects");
+    fs::create_dir_all(&mine).unwrap();
+    projects(&h);
+    h.run(&["memory", "follow", mine.to_str().unwrap()]);
+    ran(&h, &["--auto"], "");
+    assert_eq!(follows(&h), Some(real(&mine)));
 }
 
 #[test]
@@ -730,6 +740,21 @@ fn an_unreadable_ledger_stops_setup_before_the_config() {
     // Saying no needs nothing from it.
     ran(&h, &["--memory", "off"], "");
     assert!(said_no(&h));
+}
+
+/// The question still reaches the person, who can say no over a record brain cannot read.
+#[test]
+fn guided_over_an_unreadable_ledger_still_takes_a_no() {
+    for answer in ["off\n", "\n"] {
+        let h = Home::new();
+        projects(&h);
+        let data = h.home.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("import-ledger.json"), "{nope").unwrap();
+        let said = ran(&h, &["--guided"], &format!("\n\n{answer}\n"));
+        assert!(said.contains("(on/off) [off]"), "{said}");
+        assert!(said_no(&h), "{answer:?}");
+    }
 }
 
 #[test]

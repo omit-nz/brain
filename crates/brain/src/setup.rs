@@ -89,13 +89,17 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let memory_folder = followable(&projects);
     // What an unanswered question comes to: what is followed stays, else follow where nothing
     // speaks against it. A copied memory with nothing followed cannot be told from an unfollow.
-    // Not read once the person has answered, so a broken record never blocks saying no.
-    let follows_unasked = match args.memory {
-        Some(_) => false,
-        None => {
-            followed || (!said_no && memory_folder.is_some() && !import::memory_was_copied(dirs)?)
+    // A broken record never blocks saying no: it is not read once the person has answered, and
+    // guided setup still asks over it, offering off.
+    let unsettled = args.memory.is_none() && !followed && !said_no && memory_folder.is_some();
+    let copied = match unsettled.then(|| import::memory_was_copied(dirs)) {
+        Some(Err(e)) if guided => {
+            eprintln!("{}", terminal(&format!("brain: {e:#}")));
+            true
         }
+        read => read.transpose()?.unwrap_or(false),
     };
+    let follows_unasked = args.memory.is_none() && (followed || (unsettled && !copied));
     let memory = match args.memory {
         // Enter on a shown `off` is the person taking it, so it is recorded as their no.
         None if guided => ask_switch(

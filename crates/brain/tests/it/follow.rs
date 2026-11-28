@@ -974,13 +974,14 @@ fn status_names_ten_withheld_and_counts_the_rest() {
 }
 
 #[test]
-fn status_says_when_an_older_brain_built_the_index() {
+fn status_says_when_another_brain_built_the_index() {
     let (h, _p) = keyed(&["one".to_string()]);
-    let line = "the index was built by an older brain";
+    let line = "the index was built by another version of brain";
     assert!(!h.run(&["status"]).contains(line));
     rusqlite::Connection::open(h.home.path().join("data/index.db"))
         .unwrap()
-        .execute("UPDATE meta SET value = '5' WHERE key = 'rules'", [])
+        // As one left by a newer brain and read after going back.
+        .execute("UPDATE meta SET value = '99' WHERE key = 'rules'", [])
         .unwrap();
     assert!(h.run(&["status"]).contains(line));
     assert_eq!(h.json(&["status", "--json"])["index_behind"], true);
