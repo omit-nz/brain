@@ -997,3 +997,23 @@ fn the_daemon_names_a_copy_it_kept_when_its_source_went() {
         || d.stderr(),
     );
 }
+
+/// Following becomes a default of setup, never of an update: nothing but a setup run starts it.
+#[test]
+fn an_update_alone_follows_nothing() {
+    let h = Home::new();
+    h.init_without_setup();
+    let memory = h.user.path().join(".claude/projects/p/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("a.md"), "a memory\n").unwrap();
+    let config = h.home.path().join("config/config.toml");
+    let before = fs::read_to_string(&config).unwrap();
+    h.run(&["index"]);
+    h.run(&["search", "memory"]);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(fs::read_to_string(&config).unwrap(), before);
+    let copies = h.vault.path().join("working-memory");
+    assert!(!copies.exists() || fs::read_dir(copies).unwrap().next().is_none());
+}

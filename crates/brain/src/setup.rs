@@ -14,7 +14,7 @@ use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
 use crate::config::Config;
-use crate::import::Ledger;
+use crate::import::{self, Ledger};
 use crate::offer;
 use crate::out::terminal;
 use crate::plugin;
@@ -85,12 +85,23 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let root = notes_folder(dirs, &home, given, configured)?;
 
     let followed = before.as_ref().is_some_and(|c| c.memory.follow.is_some());
+    let said_no = before.as_ref().is_some_and(|c| c.memory.off);
+    let memory_folder = followable(&projects);
+    // What an unanswered question comes to: what is followed stays, else follow where nothing
+    // speaks against it. A copied memory with nothing followed cannot be told from an unfollow.
+    // Not read once the person has answered, so a broken record never blocks saying no.
+    let follows_unasked = match args.memory {
+        Some(_) => false,
+        None => {
+            followed || (!said_no && memory_folder.is_some() && !import::memory_was_copied(dirs)?)
+        }
+    };
     let memory = match args.memory {
         // Enter on a shown `off` is the person taking it, so it is recorded as their no.
         None if guided => ask_switch(
             "Keep copies of Claude Code's auto-memory?",
-            followed,
-            (!followed).then_some(Switch::Off),
+            follows_unasked,
+            (!follows_unasked).then_some(Switch::Off),
         )?,
         memory => memory,
     };
@@ -109,7 +120,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             eprintln!("{}", terminal(&format!("brain: {e:#}")));
         }
     }
-    let found = followable(&projects);
+    let found = memory_folder.clone();
     let mut sent = true;
     let config = Config::update(dirs, |before| {
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
@@ -121,7 +132,12 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         if me_given {
             config.me = me.clone();
         }
-        match memory {
+        let wanted = match memory {
+            Some(switch) => Some(switch),
+            // A no recorded while setup was asking still counts.
+            None => (follows_unasked && !config.memory.off).then_some(Switch::On),
+        };
+        match wanted {
             Some(Switch::On) => {
                 let folder = config.memory.follow.take().or(found);
                 config.memory.on(folder);
@@ -139,16 +155,18 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         usage::mark_switched(dirs, clock.today())?;
     }
 
-    let memory_line = match (&config.memory.follow, memory) {
-        (Some(folder), _) => format!(
-            "Auto-memory: followed from {}; its copies are private notes.",
+    let memory_line = match &config.memory.follow {
+        Some(folder) => format!(
+            "Auto-memory: followed from {}; its copies are private notes. One that looks like it \
+             holds a key or password is not searched (`brain status` names them); a key written in \
+             plain prose is not caught. `brain memory unfollow` stops following.",
             folder.display()
         ),
-        (None, Some(Switch::On)) => format!(
+        None if !config.memory.off && memory_folder.is_none() => format!(
             "Auto-memory: no folder at {} yet; `brain memory follow <folder>` follows one later.",
             projects.display()
         ),
-        (None, _) => "Auto-memory: not followed; `brain setup --memory on` follows it.".into(),
+        None => "Auto-memory: not followed; `brain setup --memory on` follows it.".into(),
     };
     let usage_line = if config.usage.send {
         "Usage counts to omit: on; `brain usage off` stops them."

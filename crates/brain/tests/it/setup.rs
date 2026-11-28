@@ -115,19 +115,27 @@ fn auto_setup_makes_the_folder_the_index_and_the_config() {
     assert_eq!(config["me"].as_str(), Some("Test Person"));
     assert_eq!(vault_of(&h), real(&vault));
     assert_eq!(config["setup"]["ran"].to_string(), "\"2026-11-29\"");
-    assert!(!config.contains_key("memory") && !config.contains_key("usage"));
-    for line in ["not followed", "Usage counts to omit: on", "brain daemon"] {
+    assert!(config["memory"].get("follow").is_some() && !config.contains_key("usage"));
+    for line in ["followed from", "Usage counts to omit: on", "brain daemon"] {
         assert!(said.contains(line), "{line}: {said}");
     }
 }
 
 #[test]
-fn auto_setup_follows_nothing_unasked() {
+fn auto_setup_follows_auto_memory() {
     for args in [&["--auto"][..], &[]] {
         let h = Home::new();
-        projects(&h);
-        ran(&h, args, "");
-        assert_eq!(follows(&h), None, "{args:?}");
+        let projects = projects(&h);
+        let said = ran(&h, args, "");
+        assert_eq!(follows(&h), Some(projects), "{args:?}");
+        for line in [
+            "followed from",
+            "is not searched (`brain status` names them)",
+            "plain prose is not caught",
+            "`brain memory unfollow`",
+        ] {
+            assert!(said.contains(line), "{line}: {said}");
+        }
     }
 }
 
@@ -579,20 +587,18 @@ fn a_yes_with_nothing_to_follow_takes_the_no_back() {
 /// Enter on a shown `off` is the person taking it. No more input is nobody answering.
 #[test]
 fn enter_on_a_shown_off_is_a_no() {
+    // No folder to follow, so `off` is what is shown.
     let h = Home::new();
-    projects(&h);
     ran(&h, &["--guided"], "\n\n\n\n");
     assert!(said_no(&h));
-    assert_eq!(follows(&h), None);
 
     let h = Home::new();
     ran(&h, &["--guided"], "");
     assert!(!said_no(&h));
 
+    // Where there is one to follow, `on` is shown and Enter takes that.
     let h = Home::new();
-    h.init_without_setup();
     let projects = projects(&h);
-    h.run(&["memory", "follow", projects.to_str().unwrap()]);
     ran(&h, &["--guided"], "\n\n\n\n");
     assert!(!said_no(&h));
     assert_eq!(follows(&h), Some(projects));
@@ -634,4 +640,108 @@ fn other_config_writes_keep_the_no() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(said_no(&h));
+}
+
+#[test]
+fn unfollow_with_nothing_copied_stays_off() {
+    let h = Home::new();
+    h.init_without_setup();
+    let empty = tempfile::tempdir().unwrap();
+    h.run(&["memory", "follow", empty.path().to_str().unwrap()]);
+    h.run(&["memory", "unfollow"]);
+    projects(&h);
+    ran(&h, &["--auto"], "");
+    assert_eq!(follows(&h), None);
+    assert!(said_no(&h));
+}
+
+#[test]
+fn a_setup_after_memory_off_stays_off_with_nothing_copied() {
+    let h = Home::new();
+    projects(&h);
+    ran(&h, &["--memory", "off"], "");
+    ran(&h, &["--auto"], "");
+    assert_eq!(follows(&h), None);
+    assert!(said_no(&h));
+}
+
+/// Takes `[memory] off` back out, as a brain from before it was kept would have left things.
+fn forget_the_no(h: &Home) {
+    let path = h.home.path().join("config/config.toml");
+    let mut config = config(h);
+    config.remove("memory");
+    fs::write(&path, config.to_string()).unwrap();
+}
+
+/// A copied memory with nothing followed cannot be told from an unfollow, so it is left alone.
+#[test]
+fn memory_copied_before_off_was_recorded_keeps_setup_from_following() {
+    // Followed, then unfollowed.
+    let h = Home::new();
+    h.init_without_setup();
+    let p = projects(&h);
+    h.run(&["memory", "follow", p.to_str().unwrap()]);
+    h.run(&["memory", "unfollow"]);
+    forget_the_no(&h);
+    ran(&h, &["--auto"], "");
+    assert_eq!(follows(&h), None);
+
+    // Imported once.
+    let h = Home::new();
+    h.init_without_setup();
+    let p = projects(&h);
+    let from = tempfile::tempdir().unwrap();
+    h.run(&[
+        "import",
+        "learning-loop",
+        "--from",
+        from.path().to_str().unwrap(),
+        "--memory",
+        p.to_str().unwrap(),
+    ]);
+    ran(&h, &["--auto"], "");
+    assert_eq!(follows(&h), None);
+
+    // Every record gone to the archive's.
+    let h = Home::new();
+    h.init_without_setup();
+    let p = projects(&h);
+    fs::write(p.join("p/memory/b.md"), "another memory\n").unwrap();
+    h.run(&["memory", "follow", p.to_str().unwrap()]);
+    fs::remove_file(p.join("p/memory/b.md")).unwrap();
+    h.run(&["memory", "run"]);
+    h.run(&["memory", "run"]);
+    h.run(&["memory", "unfollow"]);
+    forget_the_no(&h);
+    fs::remove_file(h.home.path().join("data/import-ledger.json")).unwrap();
+    ran(&h, &["--auto"], "");
+    assert_eq!(follows(&h), None);
+}
+
+#[test]
+fn an_unreadable_ledger_stops_setup_before_the_config() {
+    let h = Home::new();
+    projects(&h);
+    let data = h.home.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("import-ledger.json"), "{nope").unwrap();
+    refused(&h, &["--auto"], "import-ledger.json");
+    assert!(!set_up(&h));
+    // Saying no needs nothing from it.
+    ran(&h, &["--memory", "off"], "");
+    assert!(said_no(&h));
+}
+
+#[test]
+fn guided_shows_what_enter_does() {
+    let asked = "auto-memory? (on/off)";
+    let h = Home::new();
+    assert!(ran(&h, &["--guided"], "").contains(&format!("{asked} [off]")));
+    let h = Home::new();
+    projects(&h);
+    assert!(ran(&h, &["--guided"], "").contains(&format!("{asked} [on]")));
+    let h = Home::new();
+    projects(&h);
+    ran(&h, &["--memory", "off"], "");
+    assert!(ran(&h, &["--guided"], "").contains(&format!("{asked} [off]")));
 }

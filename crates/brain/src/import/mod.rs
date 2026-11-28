@@ -66,6 +66,16 @@ impl LedgerEntry {
 #[serde(transparent)]
 pub struct Ledger(BTreeMap<String, LedgerEntry>);
 
+/// Whether any memory was ever copied into any vault: a record in the ledger, or in follow's
+/// archive of the copies it moved out.
+pub fn memory_was_copied(dirs: &Dirs) -> anyhow::Result<bool> {
+    let recorded = Ledger::load(dirs)?
+        .0
+        .keys()
+        .any(|key| key.starts_with("memory/"));
+    Ok(recorded || !archived::Archive::load(dirs)?.is_empty())
+}
+
 impl Ledger {
     /// Whether any copy of a memory is recorded in `vault`.
     pub fn holds_memory(&self, vault: &Path) -> bool {
