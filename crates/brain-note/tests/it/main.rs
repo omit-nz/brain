@@ -635,6 +635,31 @@ fn credentials() -> Vec<String> {
         // Longer than the pattern reads at once, so its start says nothing.
         format!("password=AB{}", "_AB".repeat(100)),
     ]);
+    // A web address that is itself the secret, given to a name.
+    let run = "q7".repeat(10);
+    let id = ["0b1c2d3e", "4f5a", "6b7c", "8d9e", "0a1b2c3d4e5f"].join("-");
+    all.extend([
+        format!("secret: https://example.com/hooks/{run}"),
+        format!("webhook_secret: http://example.com/in/{id}"),
+        format!("token: https://example.com/callback?k={run}"),
+        format!("API key: https://example.com/d/{run}/edit"),
+        format!("secret: <https://example.com/{run}>"),
+        format!("secret: [hook](https://example.com/{run})"),
+        format!("'secret' => 'HTTPS://example.com/{run}',"),
+    ]);
+    // A webhook address of a known host needs no name before it.
+    let long = "Zq8".repeat(23);
+    let digits = "12".repeat(9);
+    all.extend([
+        format!("post it to https://hooks.slack.com/services/T0AB12CD/B0EF34GH/{run}"),
+        format!("hooks.slack.com/workflows/T0AB12CD/A0EF34GH/{digits}/{run}"),
+        format!("see https://discord.com/api/webhooks/{digits}/{long}"),
+        format!("https://discordapp.com/api/v10/webhooks/{digits}/{long}"),
+        "https://hooks.zapier.com/hooks/catch/1234567/ab12cd3/".to_string(),
+        format!("https://acme.webhook.office.com/webhookb2/{id}@{id}/IncomingWebhook/{run}/{id}"),
+        format!("https://outlook.office.com/webhook/{id}@{id}/IncomingWebhook/{run}/{id}"),
+        format!("https://api.telegram.org/bot{digits}:{run}{run}/sendMessage"),
+    ]);
     all
 }
 
@@ -709,6 +734,17 @@ const ORDINARY: &[&str] = &[
     "use stop_token::prelude::*;",
     "hash_password::<Sha256>(\"my_password\", \"abcd\", &mut buf);",
     "- Rename `ToPrivateKey` => `EncodeKey`/`DecodeKey`",
+    "secret: https://example.com",
+    "token: https://docs.example.com/guides/how-to-rotate-api-keys-in-2026",
+    "Secret key: https://example.com/orgs/123456789012345678/keys",
+    "token: https://example.com/AuthenticationAndAuthorisation",
+    "secret: https://q7q7q7q7q7q7q7q7q7q7.example.com/keys",
+    "secret: ./config/q7q7q7q7q7q7q7q7q7q7",
+    "Incoming webhooks post to https://hooks.slack.com/services/...",
+    "set it to https://hooks.slack.com/services/YOUR/WEBHOOK/URL",
+    "https://discord.com/api/webhooks/<id>/<token>",
+    "https://api.telegram.org/bot<token>/sendMessage",
+    "the build is at https://example.com/runs/q7q7q7q7q7q7q7q7q7q7",
 ];
 
 #[test]

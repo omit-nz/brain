@@ -130,6 +130,13 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"Bearer\s+[A-Za-z0-9._\-/+=]{20,}",
         r"xox[abprs]-[A-Za-z0-9-]{10,}",
         r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+        // A webhook address that carries its key: whoever holds it can post. A host named alone,
+        // or with a slot where the key goes, is none.
+        r"(?i)hooks\.slack\.com/(?:services|workflows|triggers)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]{16,}",
+        r"(?i)discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[A-Za-z0-9_-]{16,}",
+        r"(?i)hooks\.zapier\.com/hooks/catch/\d+/[A-Za-z0-9]{5,}",
+        r"(?i)(?:webhook\.office|outlook\.office(?:365)?)\.com/webhook(?:b2)?/[A-Za-z0-9-]{16,}",
+        r"(?i)api\.telegram\.org/(?:file/)?bot\d+:[A-Za-z0-9_-]{30,}",
         // A key with no END line runs to the end of the text.
         r"(?s:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z))",
         r"(?i)([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@",
@@ -154,7 +161,8 @@ static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
         r"\$\(",
         r"op://(?:[^/]+/|\.\.\.)",
         r"/\{[a-z]+\(",
-        // Where it is kept: a path or a page.
+        // Where it is kept: a path or a page. A page that is itself the key is no placeholder
+        // (`keyed_address`).
         r"~/",
         r"\./",
         r"https?://",
@@ -205,6 +213,28 @@ static PLAIN_WORD: LazyLock<Regex> = LazyLock::new(|| {
 static GOES_ON: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^[^\S\n]+["`(\[]?[A-Za-z]"#).expect("sentence pattern"));
 
+/// What a web address holds past its host.
+static PAST_HOST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)https?://[^/?#\s]*([/?#].*)").expect("address pattern"));
+
+static UUID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}").expect("uuid pattern")
+});
+
+/// A web address that is itself the secret: its path or query holds a UUID, or a long run of
+/// letters and digits mixed, which a page's words and numbers do not.
+fn keyed_address(value: &str) -> bool {
+    PAST_HOST.captures(value).is_some_and(|found| {
+        let tail = &found[1];
+        let mixed = |run: &str| {
+            run.len() >= 16
+                && run.bytes().any(|b| b.is_ascii_digit())
+                && run.bytes().any(|b| b.is_ascii_alphabetic())
+        };
+        UUID.is_match(tail) || tail.split(|c: char| !c.is_ascii_alphanumeric()).any(mixed)
+    })
+}
+
 /// Whether what a name was given stands where a secret would, and is none: a placeholder, or the
 /// next word of a sentence such as `token: stored in the keychain`.
 fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
@@ -224,6 +254,9 @@ fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
         between.contains("=>") && (bare.contains('|') || !bare.chars().any(|c| c.is_ascii_digit()));
     // A name of two words, as in `Access key: rotated.`, is a sentence's.
     let sentence = text[name.clone()].contains(' ') && PLAIN_WORD.is_match(raw);
+    if keyed_address(bare) {
+        return false;
+    }
     prose
         || phrase
         || rule
