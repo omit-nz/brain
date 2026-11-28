@@ -537,6 +537,34 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
     assert_eq!(holding(&strays, bad), ["a", "b"]);
 }
 
+/// A command file that pre-allows a tool would skip the person's own say-so before it runs.
+#[test]
+fn no_command_file_pre_allows_a_tool() {
+    let allowing = |files: &[(PathBuf, String)]| -> Vec<String> {
+        files
+            .iter()
+            .filter(|(path, text)| {
+                path.extension().is_some_and(|e| e == "md") && text.contains("allowed-tools")
+            })
+            .map(|(path, _)| path.display().to_string())
+            .collect()
+    };
+    let files = plugin_files();
+    assert!(files.iter().any(|(path, _)| path.ends_with("setup.md")));
+    assert_eq!(allowing(&files), Vec::<String>::new());
+    let strays = [
+        (
+            PathBuf::from("a.md"),
+            "---\nallowed-tools: Bash\n---\n".to_string(),
+        ),
+        (
+            PathBuf::from("b.md"),
+            "---\n\"allowed-tools\": Bash\n---\n".to_string(),
+        ),
+    ];
+    assert_eq!(allowing(&strays), ["a.md", "b.md"]);
+}
+
 /// The spec's one plain line (spec:353), in every page a person reads about what brain sends.
 #[test]
 fn the_privacy_line_is_on_every_page_about_what_brain_sends() {

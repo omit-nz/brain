@@ -127,6 +127,12 @@ fn connect_installs_the_plugin_beside_the_mcp_server() {
     }
     let skill = fs::read_to_string(plugin(&h).join("brain/skills/brain/SKILL.md")).unwrap();
     assert!(skill.starts_with("---\nname: brain\n"), "{skill}");
+    let setup = fs::read_to_string(plugin(&h).join("brain/commands/setup.md")).unwrap();
+    let runs = format!("'{}' setup --auto", exe.display());
+    assert!(
+        setup.contains(&runs) && !setup.contains("{{brain}}"),
+        "{setup}"
+    );
 }
 
 #[test]

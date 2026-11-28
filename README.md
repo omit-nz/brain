@@ -11,6 +11,7 @@ Leave a brain at home. brain keeps a folder of your Markdown notes searchable on
 - A Claude Code plugin: a session starts with the notes due for review and the memory indexes you name. What brain reads and decides at each hook is kept on your computer ([docs/traces.md](docs/traces.md) says what, and when it is dropped).
 - Copies of Claude Code's auto-memory that follow their sources (`brain memory follow`).
 - Import of a learning-loop vault.
+- `brain setup`, and `/brain:setup` in Claude Code: your notes folder, the index and the settings in one step.
 - Signed releases and updates.
 
 brain is early, and its releases are marked pre-release. A Mac with Apple silicon is the platform it is used on. Linux and Windows builds are published and tested in CI; connecting an AI tool is not supported on Windows yet.
@@ -26,7 +27,7 @@ None of these exist yet, and the plans can change.
 
 ## Install
 
-On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs. macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under. Then run `brain setup`, which makes your notes folder and starts the daemon; `brain init --me <your name>` in a folder of notes you already have works too.
+On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs. macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under. Then run `brain setup`, which makes your notes folder and starts the daemon; `brain init --me <your name>` in a folder of notes you already have works too. Or run `brain connect claude-code` first and then `/brain:setup` in Claude Code.
 
 On Linux (x86_64), and for CI and scripted installs:
 
@@ -62,10 +63,10 @@ When a project's memory folder becomes a link to another project's, its copies m
 
 ## Connect your AI
 
-- Claude Code: `brain connect claude-code`. It runs Claude Code's own `claude mcp remove` and `claude mcp add` for a user-scope server named `brain`, so it replaces any server of that name you added yourself, and it writes no file of Claude Code's itself; start a new session afterwards. It also installs a plugin through `claude plugin`, from a folder in brain's own data folder, with four hooks that each call `brain hook`. A hook answers within 250 ms or says nothing, and never blocks a session. A session starts with the notes due for review; name a memory folder with `--index <folder>` and its `MEMORY.md` is shown too. What brain records about each one is in [docs/traces.md](docs/traces.md).
+- Claude Code: `brain connect claude-code`. It runs Claude Code's own `claude mcp remove` and `claude mcp add` for a user-scope server named `brain`, so it replaces any server of that name you added yourself, and it writes no file of Claude Code's itself; start a new session afterwards. It also installs a plugin through `claude plugin`, from a folder in brain's own data folder, with four hooks that each call `brain hook`, and a `/brain:setup` command. Before brain is set up its nine tools only say how to start setup. A hook answers within 250 ms or says nothing, and never blocks a session. A session starts with the notes due for review; name a memory folder with `--index <folder>` and its `MEMORY.md` is shown too. What brain records about each one is in [docs/traces.md](docs/traces.md).
 - Claude Desktop: open `brain-<version>.mcpb` from the release page. The extension's copy of brain hands every connection to the brain you installed, so it needs the install above first.
 
-Both reach your notes through the same eight tools: search your brain, search only the notes that are not private, capture, correct, due, and three for rooms.
+Both reach your notes through the same nine tools: search your brain, search only the notes that are not private, capture, correct, due, three for rooms, and setup.
 
 ## Rooms
 
