@@ -14,6 +14,7 @@ use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
 use crate::config::Config;
+use crate::daemon::writer_lock;
 use crate::import::{self, Ledger};
 use crate::offer;
 use crate::out::terminal;
@@ -84,7 +85,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let vault_given = given.is_some();
     let root = notes_folder(dirs, &home, given, configured)?;
 
-    let followed = before.as_ref().is_some_and(|c| c.memory.follow.is_some());
+    let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
     let said_no = before.as_ref().is_some_and(|c| c.memory.off);
     let memory_folder = followable(&projects);
     // What an unanswered question comes to: what is followed stays, else follow where nothing
@@ -143,7 +144,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         };
         match wanted {
             Some(Switch::On) => {
-                let folder = config.memory.follow.take().or(found);
+                let folder = config.memory.projects.take().or(found);
                 config.memory.on(folder);
             }
             Some(Switch::Off) => config.memory.off(),
@@ -159,7 +160,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         usage::mark_switched(dirs, clock.today())?;
     }
 
-    let memory_line = match &config.memory.follow {
+    let memory_line = match &config.memory.projects {
         Some(folder) => format!(
             "Auto-memory: followed from {}; its copies are private notes. One that looks like it \
              holds a key or password is not searched (`brain status` names them); a key written in \
@@ -185,11 +186,20 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             config.vault.display()
         ))
     );
+    // Asked first: a daemon started below takes the lock itself.
+    let writing = Lock::is_held(&writer_lock(dirs));
     // A brain that already had a config may have a daemon the person stopped.
-    if before.is_none() {
+    let restarted = if before.is_none() {
         cli::start_daemon(dirs);
+        false
     } else {
-        cli::restart_daemon(dirs);
+        cli::restart_daemon(dirs)
+    };
+    if writing && !restarted {
+        println!(
+            "A brain that is already running was not restarted. Stop it and start it again, or it \
+             goes on working as the release it started as."
+        );
     }
     if !plugin::written(dirs) {
         println!(

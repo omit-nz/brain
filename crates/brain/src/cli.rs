@@ -526,7 +526,7 @@ fn memory_cmd(dirs: &Dirs, action: MemoryAction) -> anyhow::Result<()> {
         }
         MemoryAction::Run => Config::load(dirs)?,
     };
-    let Some(followed) = &config.memory.follow else {
+    let Some(followed) = &config.memory.projects else {
         anyhow::bail!("brain follows no auto-memory; run `brain memory follow <projects folder>`");
     };
     // A missing vault is never made again here.
@@ -572,12 +572,14 @@ pub(crate) fn start_daemon(dirs: &Dirs) {
 }
 
 /// After a change to a brain that already had a config: restarts a daemon that is loaded and
-/// starts none, so one the person stopped stays stopped.
-pub(crate) fn restart_daemon(dirs: &Dirs) {
+/// starts none, so one the person stopped stays stopped. Says whether it restarted one.
+pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
     if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
-        return start_daemon(dirs);
+        start_daemon(dirs);
+        return false;
     }
-    match launchctl().restart_if_loaded() {
+    let restarted = launchctl().restart_if_loaded();
+    match &restarted {
         Ok(true) => println!("brain's daemon restarted."),
         Ok(false) => println!(
             "brain's daemon is not running; `brain start` starts it, now and at every login."
@@ -589,6 +591,7 @@ pub(crate) fn restart_daemon(dirs: &Dirs) {
             ))
         ),
     }
+    restarted.unwrap_or(false)
 }
 
 fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {

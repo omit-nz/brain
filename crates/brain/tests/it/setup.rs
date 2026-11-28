@@ -63,7 +63,7 @@ fn vault_of(h: &Home) -> PathBuf {
 fn follows(h: &Home) -> Option<PathBuf> {
     let follow = config(h)
         .get("memory")?
-        .get("follow")?
+        .get("projects")?
         .as_str()?
         .to_string();
     Some(PathBuf::from(follow))
@@ -115,7 +115,7 @@ fn auto_setup_makes_the_folder_the_index_and_the_config() {
     assert_eq!(config["me"].as_str(), Some("Test Person"));
     assert_eq!(vault_of(&h), real(&vault));
     assert_eq!(config["setup"]["ran"].to_string(), "\"2026-11-29\"");
-    assert!(config["memory"].get("follow").is_some() && !config.contains_key("usage"));
+    assert!(config["memory"].get("projects").is_some() && !config.contains_key("usage"));
     for line in ["followed from", "Usage counts to omit: on", "brain daemon"] {
         assert!(said.contains(line), "{line}: {said}");
     }
@@ -137,6 +137,34 @@ fn auto_setup_follows_auto_memory() {
             assert!(said.contains(line), "{line}: {said}");
         }
     }
+}
+
+/// A daemon from an earlier release, left running over an update, follows `[memory] follow` with
+/// nothing withheld. What this brain follows is under a name it does not read.
+#[test]
+fn the_followed_folder_is_kept_where_a_released_brain_cannot_see_it() {
+    let h = Home::new();
+    projects(&h);
+    ran(&h, &["--auto"], "");
+    let memory = &config(&h)["memory"];
+    assert!(memory.get("projects").is_some() && memory.get("follow").is_none());
+}
+
+/// What an earlier release followed is still followed, and moves to the new name with any write.
+#[test]
+fn a_folder_an_earlier_release_followed_is_still_followed() {
+    let h = Home::new();
+    h.init_without_setup();
+    let projects = projects(&h);
+    let path = h.home.path().join("config/config.toml");
+    let mut config_text = fs::read_to_string(&path).unwrap();
+    let folder = toml::Value::String(projects.display().to_string());
+    config_text.push_str(&format!("\n[memory]\nfollow = {folder}\n"));
+    fs::write(&path, config_text).unwrap();
+    assert!(h.run(&["memory", "run"]).contains("1 copied"));
+    h.run(&["usage", "off"]);
+    assert_eq!(follows(&h), Some(projects));
+    assert!(config(&h)["memory"].get("follow").is_none());
 }
 
 #[test]

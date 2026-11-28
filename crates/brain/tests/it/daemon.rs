@@ -999,6 +999,20 @@ fn the_daemon_names_a_copy_it_kept_when_its_source_went() {
     );
 }
 
+/// A daemon setup cannot restart, as one run by hand, goes on running the code it started with.
+#[test]
+fn setup_says_to_restart_a_daemon_it_did_not() {
+    let h = Home::new();
+    h.init();
+    let line = "was not restarted";
+    let said = h.run(&["setup", "--auto"]);
+    assert!(!said.contains(line), "{said}");
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let said = h.run(&["setup", "--auto"]);
+    assert!(said.contains(line), "{said}");
+}
+
 /// Following becomes a default of setup, never of an update: nothing but a setup run starts it.
 #[test]
 fn an_update_alone_follows_nothing() {

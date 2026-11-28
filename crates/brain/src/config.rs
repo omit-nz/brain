@@ -47,8 +47,11 @@ impl SetupConfig {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MemoryConfig {
-    /// Claude Code's projects folder.
-    pub follow: Option<PathBuf>,
+    /// Claude Code's projects folder, the one followed. Releases up to 0.2.11 know it as `follow`
+    /// and follow it with nothing withheld, so what is followed since is under a name they cannot
+    /// read: one left running over an update never copies what this brain chose to.
+    #[serde(alias = "follow")]
+    pub projects: Option<PathBuf>,
     /// The person said no. Kept so that no later default follows what they refused.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
@@ -58,12 +61,12 @@ impl MemoryConfig {
     /// A yes, with the folder to follow when there is one.
     pub fn on(&mut self, folder: Option<PathBuf>) {
         self.off = false;
-        self.follow = folder;
+        self.projects = folder;
     }
 
     pub fn off(&mut self) {
         self.off = true;
-        self.follow = None;
+        self.projects = None;
     }
 
     fn is_default(&self) -> bool {
