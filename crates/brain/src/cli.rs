@@ -515,14 +515,14 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
 fn memory_cmd(dirs: &Dirs, action: MemoryAction) -> anyhow::Result<()> {
     let config = match action {
         MemoryAction::Unfollow => {
-            Config::edit(dirs, |config| config.memory.follow = None)?;
+            Config::edit(dirs, |config| config.memory.off())?;
             println!("brain no longer follows your auto-memory; its copies stay");
             return Ok(());
         }
         MemoryAction::Follow { projects } => {
             let found = setup::followable(&projects)
                 .with_context(|| format!("{}: no such folder", projects.display()))?;
-            Config::edit(dirs, |config| config.memory.follow = Some(found))?
+            Config::edit(dirs, |config| config.memory.on(Some(found)))?
         }
         MemoryAction::Run => Config::load(dirs)?,
     };

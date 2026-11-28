@@ -514,3 +514,71 @@ fn setup_says_to_connect_only_before_claude_code_is_connected() {
     fs::create_dir_all(h.home.path().join("data/claude-plugin")).unwrap();
     assert!(!ran(&h, &["--auto"], "").contains(line));
 }
+
+/// Whether the config records that the person said no to auto-memory.
+fn said_no(h: &Home) -> bool {
+    config(h)
+        .get("memory")
+        .and_then(|memory| memory.get("off"))
+        .and_then(toml::Value::as_bool)
+        == Some(true)
+}
+
+/// A later release follows auto-memory unless the person said no, so every no is kept, with
+/// nothing ever copied.
+#[test]
+fn every_no_to_auto_memory_is_recorded() {
+    for (args, stdin) in [
+        (&["--memory", "off"][..], ""),
+        (&["--guided"], "\n\noff\n\n"),
+    ] {
+        let h = Home::new();
+        projects(&h);
+        ran(&h, args, stdin);
+        assert!(said_no(&h), "{args:?}");
+        // Nothing said, so what was said before stands.
+        ran(&h, &["--auto"], "");
+        h.run(&[
+            "init",
+            "--me",
+            "robin",
+            "--vault",
+            vault_of(&h).to_str().unwrap(),
+        ]);
+        assert!(said_no(&h), "{args:?}");
+    }
+    let h = Home::new();
+    h.init_without_setup();
+    h.run(&["memory", "unfollow"]);
+    assert!(said_no(&h));
+}
+
+#[test]
+fn asking_for_auto_memory_takes_the_no_back() {
+    let h = Home::new();
+    h.init_without_setup();
+    let projects = projects(&h);
+    h.run(&["memory", "unfollow"]);
+    h.run(&["memory", "follow", projects.to_str().unwrap()]);
+    assert!(!said_no(&h));
+    h.run(&["memory", "unfollow"]);
+    ran(&h, &["--memory", "on"], "");
+    assert!(!said_no(&h));
+    assert_eq!(follows(&h), Some(projects));
+}
+
+/// Asked for where there is no folder yet: still a yes.
+#[test]
+fn a_yes_with_nothing_to_follow_takes_the_no_back() {
+    let h = Home::new();
+    ran(&h, &["--memory", "off"], "");
+    ran(&h, &["--memory", "on"], "");
+    assert!(!said_no(&h));
+}
+
+#[test]
+fn an_empty_answer_records_no_no() {
+    let h = Home::new();
+    ran(&h, &["--guided"], "\n\n\n\n");
+    assert!(!said_no(&h));
+}

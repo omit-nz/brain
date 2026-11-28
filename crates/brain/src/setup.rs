@@ -115,8 +115,11 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             config.me = me.clone();
         }
         match memory {
-            Some(Switch::On) => config.memory.follow = config.memory.follow.take().or(found),
-            Some(Switch::Off) => config.memory.follow = None,
+            Some(Switch::On) => {
+                let folder = config.memory.follow.take().or(found);
+                config.memory.on(folder);
+            }
+            Some(Switch::Off) => config.memory.off(),
             None => {}
         }
         if let Some(send) = send {

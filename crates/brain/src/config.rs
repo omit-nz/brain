@@ -49,6 +49,22 @@ impl SetupConfig {
 pub struct MemoryConfig {
     /// Claude Code's projects folder.
     pub follow: Option<PathBuf>,
+    /// The person said no. Kept so that no later default follows what they refused.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+}
+
+impl MemoryConfig {
+    /// A yes, with the folder to follow when there is one.
+    pub fn on(&mut self, folder: Option<PathBuf>) {
+        self.off = false;
+        self.follow = folder;
+    }
+
+    pub fn off(&mut self) {
+        self.off = true;
+        self.follow = None;
+    }
 }
 
 impl MemoryConfig {
