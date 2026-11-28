@@ -18,7 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, bail};
-use brain_note::{Layout, Place, Skip, Vault, rel_key};
+use brain_note::{Layout, Place, Skip, Vault, holds_secret, is_withheld, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, replace_unchanged, set_modified, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -333,7 +333,18 @@ fn classify_sources(
         plan.scope.insert(rel_key(&s.dst_rel));
         let src_hash = hash(s.raw.as_bytes());
         let dst_path = dst.root.join(&s.dst_rel);
-        let dst_hash = std::fs::read(&dst_path).ok().map(|b| hash(&b));
+        let copy = std::fs::read(&dst_path).ok();
+        let dst_hash = copy.as_deref().map(hash);
+        // The copy is as brain left it, so writing over it takes no words of the person's.
+        let ours = |e: &LedgerEntry| dst_hash.as_deref().is_some_and(|now| e.copy.accepts(now));
+        // A memory's copy holds its words only while they hold no credential, whatever an
+        // earlier release or an earlier rule left there.
+        let misfit = || {
+            s.memory
+                && copy.as_deref().is_some_and(|copy| {
+                    is_withheld(&String::from_utf8_lossy(copy)) != holds_secret(&s.raw)
+                })
+        };
         // Vault notes come first, so a vault note under working-memory/ keeps its path and the
         // memory note meant for it is the conflict.
         let first = claimed.insert(s.dst_rel.clone());
@@ -344,8 +355,8 @@ fn classify_sources(
                 plan.new.push(rel_key(&s.dst_rel));
                 todo.push((s, dst_hash));
             }
-            Some(e) if e.src_hash == src_hash => plan.unchanged += 1,
-            Some(e) if dst_hash.as_deref().is_some_and(|now| e.copy.accepts(now)) => {
+            Some(e) if e.src_hash == src_hash && !(ours(e) && misfit()) => plan.unchanged += 1,
+            Some(e) if ours(e) => {
                 plan.updated.push(rel_key(&s.dst_rel));
                 todo.push((s, dst_hash));
             }

@@ -15,6 +15,7 @@ use brain_reflex::trace::{Call, Kind, Reply};
 use serde_json::json;
 
 use super::{Archive, Ledger, Written, classify_sources, hash, memory, settle, write_one};
+use crate::daemon;
 
 /// What one pass did, by vault path.
 #[derive(Debug, Default)]
@@ -147,6 +148,10 @@ pub fn sync(
         match write_one(&source, seen, was, vault, &mut ledger, w) {
             Ok(()) => {
                 let id = ledger.0.get(&key).and_then(|e| e.id.clone());
+                // Traces of what the stub replaced go with it; an index pass may never see it.
+                if what == "update" && brain_note::holds_secret(&text) {
+                    daemon::purge(dirs, id.iter().cloned());
+                }
                 out.changes.push(Change {
                     what,
                     key: key.clone(),

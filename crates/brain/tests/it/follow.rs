@@ -886,18 +886,118 @@ fn found(h: &Home, name: &str) -> bool {
         .contains(&format!("working-memory/-proj/{name}.md"))
 }
 
+/// A memory that holds a key: one line beside it, and the key.
+fn keyed_text() -> String {
+    format!("kept by the door, DB_PASSWORD={}", "q7".repeat(6))
+}
+
 #[test]
-fn a_memory_copy_holding_a_credential_is_copied_but_not_indexed() {
+fn a_memory_holding_a_key_is_copied_as_a_note_that_holds_none_of_it() {
     let h = Home::new();
     h.init();
     let p = Projects::new();
     p.write("plain", "kiln hours");
-    let secret = format!("kiln login DB_PASSWORD={}", "q7".repeat(6));
-    p.write("keyed", &secret);
+    p.write("keyed", &keyed_text());
     follow(&h, &p);
-    assert!(copy(&h, "keyed").unwrap().contains(&secret));
+    let stub = copy(&h, "keyed").unwrap();
+    for held in ["kept by the door", &"q7".repeat(6), "DB_PASSWORD"] {
+        assert!(!stub.contains(held), "{held}: {stub}");
+    }
+    let source = p.file("keyed").canonicalize().unwrap();
+    for says in [
+        "visibility: private",
+        "withheld: credential",
+        "brain did not copy this memory",
+        &source.display().to_string(),
+    ] {
+        assert!(stub.contains(says), "{says}: {stub}");
+    }
     assert!(found(&h, "plain"));
     assert!(!found(&h, "keyed"));
+    let said = h.run(&["status"]);
+    assert!(
+        said.contains("not searched: working-memory/-proj/keyed.md"),
+        "{said}"
+    );
+    // The next pass leaves the stub as it is.
+    assert!(pass(&h).contains("0 copied, 0 updated"));
+}
+
+/// Rewrites what the ledger records of one copy, to leave things as another brain would have.
+fn record(h: &Home, name: &str, field: &str, bytes: &str) {
+    use sha2::{Digest, Sha256};
+    let path = h.home.path().join("data/import-ledger.json");
+    let mut ledger: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let hash: String = Sha256::digest(bytes.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    ledger[format!("memory/-proj/{name}.md")][field] = hash.into();
+    fs::write(&path, ledger.to_string()).unwrap();
+}
+
+/// An earlier release copied a keyed memory whole. brain takes the words back out of a copy it
+/// made, and never out of one the person has written in.
+#[test]
+fn a_whole_copy_of_a_keyed_memory_is_rewritten_unless_the_person_edited_it() {
+    let (h, _p) = keyed(&["ours".to_string(), "theirs".to_string()]);
+    let whole = format!("---\nvisibility: private\n---\n{}\n", keyed_text());
+    for name in ["ours", "theirs"] {
+        fs::write(copy_path(h.vault.path(), name), &whole).unwrap();
+    }
+    record(&h, "ours", "dst_hash", &whole);
+    let said = pass(&h);
+    assert!(said.contains("1 updated"), "{said}");
+    assert!(copy(&h, "ours").unwrap().contains("withheld: credential"));
+    assert_eq!(copy(&h, "theirs").unwrap(), whole);
+}
+
+/// A rule that stops matching a memory gives its words back, though the memory did not change.
+#[test]
+fn a_stub_whose_source_holds_no_key_is_copied_again() {
+    let (h, p) = keyed(&["one".to_string()]);
+    p.write("one", "kiln hours are on the wall");
+    record(
+        &h,
+        "one",
+        "src_hash",
+        &fs::read_to_string(p.file("one")).unwrap(),
+    );
+    let said = pass(&h);
+    assert!(said.contains("1 updated"), "{said}");
+    assert!(
+        copy(&h, "one")
+            .unwrap()
+            .contains("kiln hours are on the wall")
+    );
+}
+
+/// The writer is held, so no index pass runs to purge what the stub replaced.
+#[test]
+fn a_stub_written_over_a_copy_purges_what_traces_kept_of_it() {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write("one", "the glaze shelf is by the window");
+    let _writer = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    follow(&h, &p);
+    assert!(traced(&h).contains("glaze shelf"), "{}", traced(&h));
+    p.write("one", &keyed_text());
+    pass(&h);
+    assert!(!traced(&h).contains("glaze shelf"), "{}", traced(&h));
+}
+
+/// Every reply the traces hold.
+fn traced(h: &Home) -> String {
+    let store = omit_agent_trace::Store::open(&h.home.path().join("data/traces.db")).unwrap();
+    store
+        .runs()
+        .unwrap()
+        .iter()
+        .flat_map(|run| store.spans(&run.id).unwrap())
+        .map(|span| format!("{:?}", span.response))
+        .collect()
 }
 
 #[test]
@@ -992,14 +1092,7 @@ fn status_says_when_another_brain_built_the_index() {
 #[test]
 fn the_follow_trace_keeps_no_text_of_a_withheld_copy() {
     let (h, _p) = keyed(&["one".to_string()]);
-    let store = omit_agent_trace::Store::open(&h.home.path().join("data/traces.db")).unwrap();
-    let replies: String = store
-        .runs()
-        .unwrap()
-        .iter()
-        .flat_map(|run| store.spans(&run.id).unwrap())
-        .map(|span| format!("{:?}", span.response))
-        .collect();
+    let replies = traced(&h);
     assert!(
         replies.contains("withheld: looks like it holds a credential"),
         "{replies}"

@@ -297,6 +297,27 @@ fn reimporting_memory_is_idempotent() {
     assert_eq!(snapshot(i.h.vault.path()), after_first);
 }
 
+/// Only a memory is stood in for: a note of the person's own is copied as it is written.
+#[test]
+fn a_keyed_vault_note_is_copied_whole_and_a_keyed_memory_is_not() {
+    let i = Import::new();
+    let secret = format!("DB_PASSWORD={}", "q7".repeat(6));
+    fs::write(
+        i.src.path().join("3-permanent/keyed.md"),
+        format!("a kiln note\n\n{secret}\n"),
+    )
+    .unwrap();
+    let memory = i.mem.path().join("-proj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("keyed.md"), format!("{secret}\n")).unwrap();
+    let mem = i.mem.path().to_str().unwrap().to_string();
+    i.import(&["--memory", &mem]);
+    assert!(i.copy("3-permanent/keyed.md").contains(&secret));
+    assert!(!i.copy("working-memory/-proj/keyed.md").contains(&secret));
+    let again = i.import(&["--memory", &mem]);
+    assert!(again.contains("0 new, 0 updated"), "{again}");
+}
+
 #[test]
 fn a_source_change_updates_an_untouched_copy() {
     let i = Import::new();

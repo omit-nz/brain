@@ -18,7 +18,7 @@ pub enum Skip {
     TooLarge(u64),
     NotUtf8,
     Unreadable(String),
-    /// A memory copy that looks like it holds a credential.
+    /// A memory copy that looks like it holds a credential, or the note standing in for one.
     Credential,
 }
 
@@ -48,7 +48,7 @@ impl Skip {
             Skip::NotUtf8 => "not utf-8: the file is not UTF-8 text".into(),
             Skip::Unreadable(e) => format!("unreadable: {e}"),
             Skip::Credential => {
-                "credential: looks like it holds one, so it is copied but not searched".into()
+                "credential: looks like it holds a key or password, so it is not searched".into()
             }
         }
     }

@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::frontmatter::{Split, Value};
+use crate::frontmatter::{Split, Value, text_of};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -253,6 +253,17 @@ fn unix_lines(text: &str) -> String {
 pub fn holds_secret(text: &str) -> bool {
     let text = unix_lines(text);
     SECRETS.iter().any(|re| find_secret(re, &text, 0).is_some())
+}
+
+/// The frontmatter of a note brain wrote in place of a memory it did not copy.
+pub const WITHHELD: (&str, &str) = ("withheld", "credential");
+
+/// Whether `text` stands in for a memory that holds a credential.
+pub fn is_withheld(text: &str) -> bool {
+    let split = Split::parse(text);
+    let fm = split.fm.ok().flatten();
+    fm.and_then(|fm| text_of(fm.get(WITHHELD.0)))
+        .is_some_and(|value| value == WITHHELD.1)
 }
 
 fn scrub(re: &Regex, text: &str) -> String {

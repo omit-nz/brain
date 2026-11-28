@@ -180,7 +180,10 @@ impl Index {
                 }
                 // No row, so no reader of the index needs a check of its own. Working memory
                 // is where brain's copies of an assistant's memory land.
-                Ok(raw) if vault.layout.is_memory(&rel) && brain_note::holds_secret(&raw) => {
+                Ok(raw)
+                    if vault.layout.is_memory(&rel)
+                        && (brain_note::holds_secret(&raw) || brain_note::is_withheld(&raw)) =>
+                {
                     out.skipped.push((key, Skip::Credential));
                 }
                 Ok(raw) => {

@@ -130,7 +130,7 @@ fn auto_setup_follows_auto_memory() {
         assert_eq!(follows(&h), Some(projects), "{args:?}");
         for line in [
             "followed from",
-            "is not searched (`brain status` names them)",
+            "is not copied: a note in its place says so (`brain status` names them)",
             "plain prose is not caught",
             "`brain memory unfollow`",
         ] {

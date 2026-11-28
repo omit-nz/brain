@@ -163,8 +163,9 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let memory_line = match &config.memory.projects {
         Some(folder) => format!(
             "Auto-memory: followed from {}; its copies are private notes. One that looks like it \
-             holds a key or password is not searched (`brain status` names them); a key written in \
-             plain prose is not caught. `brain memory unfollow` stops following.",
+             holds a key or password is not copied: a note in its place says so (`brain status` \
+             names them); a key written in plain prose is not caught. `brain memory unfollow` stops \
+             following.",
             folder.display()
         ),
         None if !config.memory.off && memory_folder.is_none() => format!(
