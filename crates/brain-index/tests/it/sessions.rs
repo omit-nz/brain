@@ -1,0 +1,493 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use brain_index::sessions::{Exchange, Hit, Parsed, Sessions, Switch, Taken, Which};
+use jiff::Timestamp;
+use jiff::civil::{Date, date};
+use jiff::tz::TimeZone;
+
+/// Noon here on a day of November 2026.
+fn at(day: i8) -> Timestamp {
+    let noon = date(2026, 11, day).at(12, 0, 0, 0);
+    noon.to_zoned(TimeZone::system()).unwrap().timestamp()
+}
+
+fn day(day: i8) -> Date {
+    date(2026, 11, day)
+}
+
+fn ex(uuid: &str, session: &str, on: i8, text: &str) -> Exchange {
+    Exchange {
+        uuid: uuid.into(),
+        records: vec![uuid.into()],
+        session: session.into(),
+        cwd: Some("/work/kiln".into()),
+        branch: None,
+        at: at(on),
+        agent: false,
+        text: text.into(),
+    }
+}
+
+struct Store {
+    dir: tempfile::TempDir,
+    s: Sessions,
+}
+
+impl Store {
+    /// A store switched on, today the 28th.
+    fn new() -> Store {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Sessions::open(&dir.path().join("transcripts.db"), at(28), "1").unwrap();
+        s.set_switch(Switch::On).unwrap();
+        Store { dir, s }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.path().join("transcripts.db")
+    }
+
+    fn take(&mut self, file: &str, exchanges: Vec<Exchange>) -> Taken {
+        self.titled(file, exchanges, Vec::new())
+    }
+
+    fn titled(
+        &mut self,
+        file: &str,
+        exchanges: Vec<Exchange>,
+        titles: Vec<(String, String, u8)>,
+    ) -> Taken {
+        let read = Parsed {
+            exchanges,
+            titles,
+            withheld: 0,
+        };
+        self.s.take_file(Path::new(file), (1, 1), &read).unwrap()
+    }
+
+    fn find(&self, query: &str) -> Vec<Hit> {
+        self.s.search(query, 10, false).unwrap()
+    }
+
+    fn texts(&self, query: &str) -> Vec<String> {
+        self.find(query).into_iter().map(|h| h.text).collect()
+    }
+
+    /// Whether the store's file or its log holds `needle` anywhere in its bytes.
+    fn holds(&self, needle: &str) -> bool {
+        ["transcripts.db", "transcripts.db-wal"]
+            .iter()
+            .filter_map(|name| fs::read(self.dir.path().join(name)).ok())
+            .any(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+    }
+}
+
+#[test]
+fn an_exchange_is_found_by_one_of_its_words() {
+    let mut t = Store::new();
+    t.titled(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "where is the glaze\n\non the top shelf")],
+        vec![("s1".into(), "Glazes".into(), 1)],
+    );
+    let hits = t.find("which shelf holds the glazes?");
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(hit.session, "s1");
+    assert_eq!(hit.title.as_deref(), Some("Glazes"));
+    assert_eq!(hit.cwd.as_deref(), Some("/work/kiln"));
+    assert_eq!(hit.at, at(20));
+    assert!(!hit.agent);
+    assert!(hit.text.contains("top shelf"));
+    assert_eq!(hit.score, None);
+}
+
+#[test]
+fn a_query_of_stopwords_finds_nothing() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "this is the one that we had")],
+    );
+    assert!(t.find("what is the").is_empty());
+    assert!(t.find("").is_empty());
+    assert!(t.find("\"AND NOT (").is_empty());
+}
+
+#[test]
+fn an_unrelated_exchange_falls_below_the_floor() {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            ex(
+                "u1",
+                "s1",
+                20,
+                "how hot does the kiln get for a glaze firing\n\n1240 degrees",
+            ),
+            ex(
+                "u2",
+                "s2",
+                20,
+                "what colour should the kiln shed door be\n\ngreen would suit it",
+            ),
+        ],
+    );
+    let hits =
+        t.s.search(
+            "what temperature is the glaze fired at in the kiln",
+            10,
+            true,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].session, "s1");
+    assert!(hits[0].score.is_some_and(|score| score >= 0.0));
+}
+
+#[test]
+fn reading_again_replaces_an_exchange() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let mut longer = ex("u1", "s1", 20, "glaze shelf by the window");
+    longer.records.push("a1".into());
+    t.take("a.jsonl", vec![longer]);
+    assert_eq!(t.texts("glaze"), ["glaze shelf by the window"]);
+}
+
+/// A fork holds the same records under another session id, and may hold fewer of them.
+#[test]
+fn a_shorter_copy_never_replaces_a_longer_one() {
+    let mut long = ex("u1", "s1", 20, "glaze shelf and the whole answer");
+    long.records.push("a1".into());
+    let short = ex("u1", "s2", 20, "glaze shelf");
+    for (first, then) in [(&long, &short), (&short, &long)] {
+        let mut t = Store::new();
+        t.take("a.jsonl", vec![first.clone()]);
+        t.take("b.jsonl", vec![then.clone()]);
+        assert_eq!(t.texts("glaze"), [long.text.clone()]);
+    }
+    for session in ["s1", "s2"] {
+        let mut t = Store::new();
+        t.take("a.jsonl", vec![long.clone()]);
+        t.take("b.jsonl", vec![short.clone()]);
+        let gone = t.s.delete(&Which::Session(session.into()), at(28)).unwrap();
+        assert_eq!(gone.exchanges, 1, "{session}");
+        assert!(t.find("glaze").is_empty(), "{session}");
+    }
+}
+
+/// A longer file read again holds its own records, whatever a fork of it added.
+#[test]
+fn a_fork_with_its_own_answer_never_pins_the_first() {
+    let mut t = Store::new();
+    let mut first = ex("u1", "s1", 20, "glaze shelf, first answer");
+    first.records.push("a1".into());
+    let mut fork = ex("u1", "s2", 20, "glaze shelf, another answer");
+    fork.records.push("b1".into());
+    t.take("a.jsonl", vec![first.clone()]);
+    t.take("b.jsonl", vec![fork]);
+    assert_eq!(t.texts("glaze"), [first.text.clone()]);
+    first.records.push("a2".into());
+    first.text = "glaze shelf, first answer, and more".into();
+    t.take("a.jsonl", vec![first.clone()]);
+    assert_eq!(t.texts("glaze"), [first.text.clone()]);
+    // A record first seen in the fork is one of the text kept once a longer reading holds it.
+    let mut both = first.clone();
+    both.records.push("b1".into());
+    both.text = "glaze shelf, both answers".into();
+    t.take("a.jsonl", vec![both.clone()]);
+    t.take("a.jsonl", vec![first]);
+    assert_eq!(t.texts("glaze"), [both.text]);
+}
+
+#[test]
+fn a_title_goes_with_its_last_exchange() {
+    let one = || {
+        let mut t = Store::new();
+        t.titled(
+            "a.jsonl",
+            vec![ex("u1", "s1", 2, "glaze shelf")],
+            vec![("s1".into(), "qzvx7title".into(), 2)],
+        );
+        assert!(t.holds("qzvx7title"));
+        t
+    };
+    let mut t = one();
+    assert_eq!(t.s.skip(Path::new("/work/kiln")).unwrap(), 1);
+    assert!(!t.holds("qzvx7title"), "after skip");
+    let mut t = one();
+    t.s.delete(&Which::Session("s1".into()), at(28)).unwrap();
+    assert!(!t.holds("qzvx7title"), "after delete");
+    let mut t = one();
+    t.s.set_days(7).unwrap();
+    assert_eq!(t.s.prune(at(28)).unwrap(), 1);
+    assert!(!t.holds("qzvx7title"), "after prune");
+}
+
+#[test]
+fn a_paused_store_marks_no_file_read() {
+    let mut t = Store::new();
+    t.s.set_paused(true).unwrap();
+    assert_eq!(
+        t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze")]),
+        Taken::Off
+    );
+    assert_eq!(t.s.read_state(Path::new("a.jsonl")).unwrap(), None);
+    t.s.set_paused(false).unwrap();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze")]);
+    assert_eq!(t.s.read_state(Path::new("a.jsonl")).unwrap(), Some((1, 1)));
+    t.s.forget_reads().unwrap();
+    assert_eq!(t.s.read_state(Path::new("a.jsonl")).unwrap(), None);
+}
+
+#[test]
+fn off_or_paused_refuses_every_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Sessions::open(&dir.path().join("transcripts.db"), at(28), "1").unwrap();
+    let read = Parsed {
+        exchanges: vec![ex("u1", "s1", 20, "glaze")],
+        titles: vec![("s1".into(), "Glazes".into(), 1)],
+        withheld: 0,
+    };
+    // Never asked reads as off.
+    assert_eq!(s.settings().unwrap().switch, None);
+    for switch in [None, Some(Switch::Off)] {
+        if let Some(switch) = switch {
+            s.set_switch(switch).unwrap();
+        }
+        let taken = s.take_file(Path::new("a.jsonl"), (1, 1), &read).unwrap();
+        assert_eq!(taken, Taken::Off);
+    }
+    s.set_switch(Switch::On).unwrap();
+    s.set_paused(true).unwrap();
+    let taken = s.take_file(Path::new("a.jsonl"), (1, 1), &read).unwrap();
+    assert_eq!(taken, Taken::Off);
+    assert!(s.search("glaze", 10, false).unwrap().is_empty());
+}
+
+#[test]
+fn a_deleted_exchange_leaves_no_bytes_in_the_store_or_its_log() {
+    let mut t = Store::new();
+    // Held open, so closing the writer never folds the log away by itself.
+    let other = rusqlite::Connection::open(t.path()).unwrap();
+    other
+        .query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    t.take(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "the qzvx7word is kept here")],
+    );
+    // A second, so the index keeps a segment that held the deleted words.
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
+    assert!(t.holds("qzvx7word"));
+    let gone = t.s.delete(&Which::Session("s1".into()), at(28)).unwrap();
+    assert!(!gone.log_kept);
+    assert!(!t.holds("qzvx7word"));
+    drop(other);
+}
+
+#[test]
+fn a_tombstoned_session_or_range_is_refused() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            ex("u1", "s1", 10, "glaze one"),
+            ex("u2", "s2", 12, "glaze two"),
+        ],
+    );
+    let preview =
+        t.s.preview(&Which::Days {
+            from: day(12),
+            to: day(13),
+            folder: None,
+        })
+        .unwrap();
+    assert_eq!(preview.exchanges, 1);
+    assert_eq!(preview.sessions, ["s2"]);
+    assert_eq!(preview.by_folder.get("/work/kiln"), Some(&1));
+    assert_eq!(t.find("glaze").len(), 2, "a preview deletes nothing");
+
+    t.s.delete(&Which::Session("s1".into()), at(28)).unwrap();
+    t.s.delete(
+        &Which::Days {
+            from: day(12),
+            to: day(13),
+            folder: Some("/work/kiln".into()),
+        },
+        at(28),
+    )
+    .unwrap();
+    assert!(t.find("glaze").is_empty());
+
+    // The same records under another session id, new records of the deleted session, and a
+    // new record dated inside the deleted days under the named folder.
+    let mut other_folder = ex("u6", "s6", 13, "glaze in another folder");
+    other_folder.cwd = Some("/work/loom".into());
+    let taken = t.take(
+        "b.jsonl",
+        vec![
+            ex("u1", "s9", 10, "glaze copied by a fork"),
+            ex("u3", "s1", 20, "glaze said later in the deleted session"),
+            ex("u4", "s4", 13, "glaze dated inside the deleted days"),
+            ex("u5", "s5", 14, "glaze after the days"),
+            other_folder,
+        ],
+    );
+    assert_eq!(
+        taken,
+        Taken::Read {
+            stored: 2,
+            refused: 3
+        }
+    );
+    let mut texts = t.texts("glaze");
+    texts.sort();
+    assert_eq!(texts, ["glaze after the days", "glaze in another folder"]);
+}
+
+/// A session deleted before any of it was read is still never read.
+#[test]
+fn a_session_deleted_before_it_was_read_is_refused() {
+    let mut t = Store::new();
+    let gone = t.s.delete(&Which::Session("s1".into()), at(28)).unwrap();
+    assert_eq!(gone.exchanges, 0);
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze")]);
+    assert!(t.find("glaze").is_empty());
+}
+
+#[test]
+fn a_skipped_folder_takes_what_is_under_it() {
+    let mut t = Store::new();
+    let in_folder = |uuid: &str, cwd: &str| {
+        let mut e = ex(uuid, uuid, 20, &format!("glaze {uuid}"));
+        e.cwd = Some(cwd.into());
+        e
+    };
+    let all = vec![
+        in_folder("top", "/work/kiln"),
+        in_folder("under", "/work/kiln/.claude/worktrees/a"),
+        in_folder("beside", "/work/kiln-shed"),
+    ];
+    t.take("a.jsonl", all.clone());
+    assert_eq!(t.s.skip(Path::new("/work/kiln")).unwrap(), 2);
+    assert_eq!(t.texts("glaze"), ["glaze beside"]);
+    assert_eq!(t.s.skipped().unwrap(), [PathBuf::from("/work/kiln")]);
+    t.take("a.jsonl", all.clone());
+    assert_eq!(t.texts("glaze"), ["glaze beside"]);
+    t.s.unskip(Path::new("/work/kiln")).unwrap();
+    assert_eq!(t.s.read_state(Path::new("a.jsonl")).unwrap(), None);
+    t.take("a.jsonl", all);
+    assert_eq!(t.find("glaze").len(), 3);
+}
+
+#[test]
+fn pruning_drops_what_is_older_than_the_window() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            ex("u1", "s1", 20, "glaze old"),
+            ex("u2", "s2", 27, "glaze new"),
+        ],
+    );
+    t.s.set_days(7).unwrap();
+    assert_eq!(t.s.prune(at(28)).unwrap(), 1);
+    assert_eq!(t.texts("glaze"), ["glaze new"]);
+    // And what is older is never taken in.
+    let taken = t.take("b.jsonl", vec![ex("u3", "s3", 20, "glaze old again")]);
+    assert_eq!(
+        taken,
+        Taken::Read {
+            stored: 0,
+            refused: 1
+        }
+    );
+}
+
+#[test]
+fn a_new_version_drops_what_now_holds_a_secret() {
+    let mut t = Store::new();
+    let secret = format!("password={}", "q7".repeat(6));
+    t.titled(
+        "a.jsonl",
+        vec![
+            ex("u1", "s1", 20, &format!("glaze {secret}")),
+            ex("u2", "s2", 20, "glaze shelf"),
+            ex("u3", "s3", 20, "glaze kiln"),
+        ],
+        vec![("s3".into(), format!("about {secret}"), 2)],
+    );
+    let again = Sessions::open(&t.path(), at(28), "1").unwrap();
+    assert_eq!(again.search("glaze", 10, false).unwrap().len(), 3);
+    let newer = Sessions::open(&t.path(), at(28), "2").unwrap();
+    let mut left = newer.search("glaze", 10, false).unwrap();
+    left.sort_by(|a, b| a.session.cmp(&b.session));
+    let kept: Vec<_> = left
+        .iter()
+        .map(|h| (h.session.as_str(), &h.title))
+        .collect();
+    assert_eq!(kept, [("s2", &None), ("s3", &None)]);
+    assert!(!t.holds(&secret));
+}
+
+#[test]
+fn days_outside_7_to_365_read_as_the_nearest() {
+    let mut t = Store::new();
+    assert_eq!(t.s.settings().unwrap().days, 90);
+    for (set, read) in [(1, 7), (7, 7), (200, 200), (365, 365), (9999, 365)] {
+        t.s.set_days(set).unwrap();
+        assert_eq!(t.s.settings().unwrap().days, read);
+    }
+}
+
+#[test]
+fn a_lower_title_never_replaces_a_higher() {
+    let mut t = Store::new();
+    let title = |t: &mut Store, text: &str, rank: u8| {
+        t.titled(
+            "a.jsonl",
+            vec![ex("u1", "s1", 20, "glaze")],
+            vec![("s1".into(), text.into(), rank)],
+        );
+        t.find("glaze")[0].title.clone().unwrap()
+    };
+    assert_eq!(title(&mut t, "first turn", 0), "first turn");
+    assert_eq!(title(&mut t, "made by the model", 1), "made by the model");
+    assert_eq!(
+        title(&mut t, "named by the person", 2),
+        "named by the person"
+    );
+    assert_eq!(title(&mut t, "made again", 1), "named by the person");
+    assert_eq!(title(&mut t, "named again", 2), "named again");
+}
+
+/// A title is a session's own: an agent's briefing never names it, and dropping agent rows
+/// takes nothing else.
+#[test]
+fn agent_rows_give_no_title_and_drop_apart() {
+    let mut t = Store::new();
+    let mut agent = ex("a1", "s1", 20, "glaze briefing for an agent");
+    agent.agent = true;
+    t.titled(
+        "s1/agent.jsonl",
+        vec![agent],
+        vec![("s1".into(), "Briefing".into(), 0)],
+    );
+    assert_eq!(t.find("glaze")[0].title, None);
+    t.titled(
+        "s1.jsonl",
+        vec![ex("u1", "s1", 20, "glaze question")],
+        vec![("s1".into(), "Glazes".into(), 0)],
+    );
+    assert_eq!(t.s.drop_agents().unwrap(), 1);
+    let left = t.find("glaze");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].title.as_deref(), Some("Glazes"));
+}

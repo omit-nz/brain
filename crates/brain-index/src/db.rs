@@ -1,5 +1,5 @@
-//! The one place a connection to any of brain's databases opens: the index and the activity
-//! store.
+//! The one place a connection to any of brain's databases opens: the index, the activity store
+//! and the sessions store.
 
 use std::path::Path;
 
