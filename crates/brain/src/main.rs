@@ -16,6 +16,7 @@ mod open;
 mod plugin;
 mod room;
 mod runtime;
+mod sessions;
 mod setup;
 mod usage;
 
