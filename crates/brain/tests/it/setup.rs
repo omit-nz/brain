@@ -400,3 +400,109 @@ fn setup_moves_an_unreadable_prompt_state_aside() {
         .count();
     assert_eq!(aside, 1);
 }
+
+#[test]
+fn a_missing_configured_vault_named_again_is_not_made() {
+    let h = Home::new();
+    h.init_without_setup();
+    let gone = vault_of(&h).join("gone");
+    let path = h.home.path().join("config/config.toml");
+    let mut config = config(&h);
+    config.insert("vault".into(), gone.to_str().unwrap().into());
+    fs::write(&path, config.to_string()).unwrap();
+    let named = gone.to_str().unwrap();
+    refused(&h, &["--vault", named], "is not there");
+    refused(&h, &["--vault", &format!("{named}/")], "is not there");
+    let typed = setup(&h, &["--guided"], &format!("\n{named}\n\n\n"));
+    assert_eq!(typed.status.code(), Some(1));
+    assert!(!gone.exists());
+}
+
+#[test]
+fn what_setup_was_not_given_is_kept_as_the_config_holds_it_when_it_writes() {
+    let h = Home::new();
+    h.init_without_setup();
+    let mut child = command(&h, &["--guided"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The first question shows setup has read the config.
+    let mut asked = Vec::new();
+    let stdout = child.stdout.as_mut().unwrap();
+    while !asked.ends_with(b"]: ") {
+        let mut byte = [0];
+        std::io::Read::read_exact(stdout, &mut byte).unwrap();
+        asked.push(byte[0]);
+    }
+    let second = h.user.path().join("second");
+    fs::create_dir(&second).unwrap();
+    h.run(&[
+        "init",
+        "--me",
+        "second",
+        "--vault",
+        second.to_str().unwrap(),
+    ]);
+    child.stdin.take().unwrap().write_all(b"\n\n\n\n").unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    assert_eq!(config(&h)["me"].as_str(), Some("second"));
+    assert_eq!(vault_of(&h), real(&second));
+}
+
+#[test]
+fn a_blank_name_is_not_a_name() {
+    let h = Home::new();
+    refused(&h, &["--me", "two\nlines"], "1 to 60 characters");
+    assert!(!set_up(&h));
+    ran(&h, &["--me", "   "], "");
+    assert_eq!(config(&h)["me"].as_str(), Some("Test Person"));
+    let blank = h
+        .brain()
+        .args(["init", "--me", "  ", "--vault"])
+        .arg(h.vault.path())
+        .output()
+        .unwrap();
+    assert_eq!(blank.status.code(), Some(1));
+    assert_eq!(config(&h)["me"].as_str(), Some("Test Person"));
+}
+
+/// A setup that stopped after making the folders is run again over them.
+#[test]
+fn a_brain_folder_setup_already_made_is_taken_again() {
+    let h = Home::new();
+    for folder in ["0-inbox", "working-memory"] {
+        fs::create_dir_all(h.user.path().join("brain").join(folder)).unwrap();
+    }
+    ran(&h, &["--auto"], "");
+    assert_eq!(vault_of(&h), real(&h.user.path().join("brain")));
+}
+
+#[test]
+fn a_brain_folder_holding_only_finder_litter_is_taken() {
+    let h = Home::new();
+    fs::create_dir_all(h.user.path().join("brain")).unwrap();
+    fs::write(h.user.path().join("brain/.DS_Store"), "litter").unwrap();
+    ran(&h, &["--auto"], "");
+    assert_eq!(vault_of(&h), real(&h.user.path().join("brain")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_brain_folder_is_left_alone() {
+    let h = Home::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), h.user.path().join("brain")).unwrap();
+    ran(&h, &["--auto"], "");
+    assert_eq!(vault_of(&h), real(&h.user.path().join("brain-notes")));
+    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn setup_says_to_connect_only_before_claude_code_is_connected() {
+    let h = Home::new();
+    let line = "brain connect claude-code";
+    assert!(ran(&h, &["--auto"], "").contains(line));
+    fs::create_dir_all(h.home.path().join("data/claude-plugin")).unwrap();
+    assert!(!ran(&h, &["--auto"], "").contains(line));
+}

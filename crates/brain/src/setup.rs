@@ -10,13 +10,15 @@ use brain_note::Vault;
 use brain_platform::account;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Lock, create_dir_private};
+use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
 use crate::config::Config;
 use crate::import::Ledger;
 use crate::offer;
 use crate::out::terminal;
+use crate::plugin;
+use crate::room;
 use crate::usage;
 
 #[derive(clap::Args)]
@@ -50,17 +52,21 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
 
     let held = before.as_ref().map(|c| c.me.clone());
     let mut found = None;
-    let given = match args.me {
-        Some(me) => Some(me),
-        None if guided => {
+    let given = match args.me.map(|me| me.trim().to_string()) {
+        Some(me) if !me.is_empty() => Some(me),
+        _ if guided => {
             let kept = held.clone().or_else(|| {
                 found = account::name();
                 found.clone()
             });
             ask("Your name", kept.as_deref().unwrap_or(""))?
         }
-        None => None,
+        _ => None,
     };
+    if let Some(me) = &given {
+        room::check_name(me)?;
+    }
+    let me_given = given.is_some();
     let me = name(given, held, || found.or_else(account::name))?;
 
     let configured = before.as_ref().map(|c| c.vault.clone());
@@ -73,6 +79,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         }
         None => None,
     };
+    let vault_given = given.is_some();
     let root = notes_folder(dirs, &home, given, configured)?;
 
     let followed = before.as_ref().is_some_and(|c| c.memory.follow.is_some());
@@ -100,8 +107,13 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let config = Config::update(dirs, |before| {
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
         sent = config.usage.send;
-        config.vault = vault.root.clone();
-        config.me = me.clone();
+        // A command run while setup was asking may have changed either.
+        if vault_given {
+            config.vault = vault.root.clone();
+        }
+        if me_given {
+            config.me = me.clone();
+        }
         match memory {
             Some(Switch::On) => config.memory.follow = config.memory.follow.take().or(found),
             Some(Switch::Off) => config.memory.follow = None,
@@ -136,12 +148,22 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     println!(
         "{}",
         terminal(&format!(
-            "brain is set up for {me} over {}.\n{memory_line}\n{usage_line}",
-            vault.root.display()
+            "brain is set up for {} over {}.\n{memory_line}\n{usage_line}",
+            config.me,
+            config.vault.display()
         ))
     );
-    cli::start_daemon(dirs);
-    println!("To connect Claude Code, run `brain connect claude-code`, then start a new session.");
+    // A brain that already had a config may have a daemon the person stopped.
+    if before.is_none() {
+        cli::start_daemon(dirs);
+    } else {
+        cli::restart_daemon(dirs);
+    }
+    if !plugin::written(dirs) {
+        println!(
+            "To connect Claude Code, run `brain connect claude-code`, then start a new session."
+        );
+    }
     Ok(())
 }
 
@@ -192,33 +214,31 @@ fn notes_folder(
     given: Option<PathBuf>,
     configured: Option<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
-    let Some(given) = given else {
-        let Some(old) = configured else {
-            return default_folder(home);
-        };
-        // Never made again: it may be on a disk that is not connected.
-        ensure!(
-            old.is_dir(),
-            "the vault folder {} is not there; connect it or name another with --vault",
-            old.display()
-        );
-        return Ok(old);
-    };
-    // A typed answer meets no shell.
-    let root = match given.strip_prefix("~") {
-        Ok(under) => home.join(under),
-        Err(_) => given,
+    let root = match (given, &configured) {
+        // A typed answer meets no shell.
+        (Some(given), _) => match given.strip_prefix("~") {
+            Ok(under) => home.join(under),
+            Err(_) => given,
+        },
+        (None, Some(old)) => old.clone(),
+        (None, None) => return default_folder(home),
     };
     ensure!(root.is_absolute(), "give the notes folder as a full path");
-    if let Some(old) = configured
-        && !same(&root, &old)
-        && Ledger::load(dirs)?.holds_memory(&old)
-    {
-        bail!(
-            "brain keeps copies of your auto-memory in {}, and they stop following if the folder \
-             changes; keep it, or run brain init if you mean to switch",
-            old.display()
-        );
+    if let Some(old) = configured {
+        if root == old {
+            // Never made again, named or not: it may be on a disk that is not connected.
+            ensure!(
+                old.is_dir(),
+                "the vault folder {} is not there; connect it or name another with --vault",
+                old.display()
+            );
+        } else if !same(&root, &old) && Ledger::load(dirs)?.holds_memory(&old) {
+            bail!(
+                "brain keeps copies of your auto-memory in {}, and they stop following if the \
+                 folder changes; keep it, or run brain init if you mean to switch",
+                old.display()
+            );
+        }
     }
     Ok(root)
 }
@@ -226,8 +246,9 @@ fn notes_folder(
 /// `~/brain`, or `~/brain-notes`, whichever is first free to be brain's.
 fn default_folder(home: &Path) -> anyhow::Result<PathBuf> {
     let free = |root: &Path| match std::fs::read_dir(root) {
+        _ if is_link(root) => false,
         Ok(mut entries) => {
-            entries.next().is_none()
+            entries.all(|e| e.is_ok_and(|e| e.file_name() == ".DS_Store"))
                 || ["0-inbox", "working-memory"]
                     .iter()
                     .all(|folder| root.join(folder).is_dir())

@@ -742,8 +742,9 @@ fn open(state: &Arc<State>) -> anyhow::Result<bool> {
     Vault::open(&config.vault)?;
     let index = Index::open(&state.dirs.data.join("index.db"))?;
     if state.index.set(Mutex::new(index)).is_ok() {
-        // Loaded as soon as there is something to search, so the runtime library comes from
-        // this server's own release even if an update replaces the install later.
+        // Loaded as soon as there is something to search. A server configured at start takes
+        // the runtime library of its own release; one started before setup takes whatever the
+        // install holds by then, and searches by words if an update has left it a mismatch.
         let warm = state.clone();
         std::thread::spawn(move || warm.provider().is_some());
     }

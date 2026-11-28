@@ -69,9 +69,14 @@ pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
     Ok(dirs.data.join(FOLDER))
 }
 
+/// Whether `brain connect claude-code` has written the plugin.
+pub fn written(dirs: &Dirs) -> bool {
+    dirs.data.join(FOLDER).is_dir()
+}
+
 /// Brings a plugin written before up to this release. Writes nothing where none was written.
 pub fn refresh(dirs: &Dirs) -> anyhow::Result<()> {
-    if dirs.data.join(FOLDER).is_dir() {
+    if written(dirs) {
         write(dirs, &connect::installed(dirs)?)?;
     }
     Ok(())

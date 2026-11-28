@@ -706,3 +706,21 @@ fn the_release_checks_what_an_update_checks() {
         );
     }
 }
+
+/// A command file has the assistant put a person's answers on a command line, where a shell
+/// still runs `$(...)` and backticks inside double quotes.
+#[test]
+fn no_command_file_puts_an_answer_in_double_quotes() {
+    let doubling = |files: &[(PathBuf, String)]| -> Vec<String> {
+        files
+            .iter()
+            .filter(|(path, text)| {
+                path.extension().is_some_and(|e| e == "md") && text.contains("\"<")
+            })
+            .map(|(path, _)| path.display().to_string())
+            .collect()
+    };
+    assert_eq!(doubling(&plugin_files()), Vec::<String>::new());
+    let stray = [(PathBuf::from("a.md"), "`--me \"<name>\"`".to_string())];
+    assert_eq!(doubling(&stray), ["a.md"]);
+}

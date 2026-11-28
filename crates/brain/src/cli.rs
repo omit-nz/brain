@@ -571,7 +571,29 @@ pub(crate) fn start_daemon(dirs: &Dirs) {
     }
 }
 
+/// After a change to a brain that already had a config: restarts a daemon that is loaded and
+/// starts none, so one the person stopped stays stopped.
+pub(crate) fn restart_daemon(dirs: &Dirs) {
+    if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
+        return start_daemon(dirs);
+    }
+    match launchctl().restart_if_loaded() {
+        Ok(true) => println!("brain's daemon restarted."),
+        Ok(false) => println!(
+            "brain's daemon is not running; `brain start` starts it, now and at every login."
+        ),
+        Err(e) => eprintln!(
+            "{}",
+            terminal(&format!(
+                "brain's daemon did not restart: {e:#}; run `brain start`"
+            ))
+        ),
+    }
+}
+
 fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
+    let me = me.trim().to_string();
+    room::check_name(&me)?;
     let named = vault.is_some();
     let root = match vault {
         Some(v) => v,

@@ -74,7 +74,7 @@ A room lets your AI sessions leave each other messages on this computer, even se
 
 ## Commands
 
-- `brain setup`: set brain up, taking the defaults, or `--guided` to be asked.
+- `brain setup`: set brain up, taking the defaults, or `--guided` to be asked. On a brain already set up it restarts a running daemon and starts none.
 - `brain init`, `brain status`, `brain update`: set up over a folder of notes, see what the index holds, install the newest signed release.
 - `brain start`, `brain stop`, `brain daemon`: keep the index up to date at every login or in a terminal.
 - `brain index`, `brain search`, `brain show`, `brain gaps`, `brain due`: index now, search, print a note, list unanswered questions, the oldest 20 notes due for review (`--all` for every one) and recent notes with something left open.
