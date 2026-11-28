@@ -1,9 +1,10 @@
 //! The one function that decides what a note may disclose. Every doubt withholds: with shared as
 //! the default, a path that failed open would publish a note against its author's intent.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
-use regex::{Captures, Regex};
+use regex::Regex;
 
 use crate::frontmatter::{Split, Value};
 
@@ -110,7 +111,7 @@ const LISTED_CHARS: usize = 300;
 
 /// The credential shapes brain knows: learning-loop's, bounded and widened. Not every secret; a
 /// key written in prose with no name before it passes. The group named `value` is what a name was
-/// given, which may be only a placeholder.
+/// given, which may only stand in for a secret.
 static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"(?:AKIA|ASIA)[0-9A-Z]{16}",
@@ -132,8 +133,10 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // A key with no END line runs to the end of the text.
         r"(?s:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z))",
         r"(?i)([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@",
-        // No word boundary before the name, so `DB_PASSWORD` and `accessToken` count.
-        r#"(?i)(?:password|passwd|passphrase|pwd|secret[_-]?access[_-]?key|secret[_-]?key|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[=:]\**\s*(?P<value>"[^\s"']{6,}"|'[^\s"']{6,}'|[^\s"']{6,})"#,
+        // A name given a value: `DB_PASSWORD=v`, `**API key:** v`, `'token' => v`. No word
+        // boundary before the name, so `accessToken` counts. The value is capped so that looking
+        // again behind a placeholder stays linear; `find_secret` takes a real one to its end.
+        r#"(?i)(?P<name>password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)(?:["'][ \t]*=>|["'*_`]*[ \t]*[:=])[*_`]*[ \t]*(?:\n[ \t]*)?(?P<value>["']?[^\s"']{6,256})"#,
         r"(?i)\bAuthorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}",
     ]
     .iter()
@@ -141,20 +144,105 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-/// What code and documents write where a secret would go: a variable, a slot to fill, a call, a
-/// type or a count.
-fn placeholder(value: &str) -> bool {
-    let v = value
-        .trim_matches(['"', '\''])
-        .trim_end_matches([',', ';', '.']);
-    v.starts_with(['$', '<', '{', '['])
-        || v.contains(['(', '<'])
-        || v.chars().all(|c| c.is_ascii_digit())
-        || v.eq_ignore_ascii_case("string")
+/// What code and documents write where a secret would go, as a whole value: a variable, a slot to
+/// fill, a call, a type, or where a password manager keeps it.
+static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    // Shapes that say so by how they start, whatever follows.
+    let start = [
+        r"\$\{\{",
+        r"\$\(",
+        r"op://",
+        r"/\{",
+        r"[A-Za-z_]\w*(?:(?:\.|::|\?\.)[A-Za-z_]\w*)+\(",
+    ];
+    // Shapes that must be all there is, but for the punctuation code closes them with.
+    let whole = [
+        r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)",
+        r"\$\{[A-Za-z_]\w*\}",
+        r"(?:[A-Z_][A-Z0-9_]*=)?<[^<>]*>>?",
+        r"\[\[[^\[\]]*\]\]",
+        r"\{[A-Za-z_][\w.-]*\}",
+        r"\[[A-Z0-9_-]+\]",
+        r"(?i:string)",
+        r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+",
+        r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+",
+        r"[A-Za-z_]\w*\(.*\)",
+        r"[A-Za-z_][\w:]*<[\w:<>,&?\[\]]*>\??",
+        r"(?:process\.env|import\.meta\.env|env)\.[A-Za-z_]\w*",
+    ];
+    let shapes = format!(r"^(?:{}|(?:{})[`)\]:]*$)", start.join("|"), whole.join("|"));
+    Regex::new(&shapes).expect("placeholder pattern")
+});
+
+/// A call whose arguments go on past a space.
+static OPEN_CALL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[`]?[A-Za-z_]\w*\(.*,$").expect("call pattern"));
+
+/// A word a sentence could go on from.
+static PLAIN_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:[A-Za-z-]+|1Password)[,;.]?$").expect("word pattern"));
+
+/// More words on the same line.
+static GOES_ON: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^[ \t]+["`(\[]?[A-Za-z]"#).expect("sentence pattern"));
+
+/// Whether what a name was given stands where a secret would, and is none: a placeholder, or the
+/// next word of a sentence such as `token: stored in the keychain`.
+fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
+    let raw = &text[value.clone()];
+    let bare = raw
+        .trim_start_matches(['"', '\'', '`', '*'])
+        .trim_end_matches(['"', '\'', '`', '*', ',', ';', '.']);
+    // A quoted phrase is not one value.
+    let phrase = raw.starts_with(['"', '\'']) && text[value.end..].starts_with(char::is_whitespace);
+    let between = &text[name.end..value.start];
+    let prose = between.ends_with([' ', '\t', '\n'])
+        && (between.contains(':') || between.contains(" ="))
+        && PLAIN_WORD.is_match(raw)
+        && GOES_ON.is_match(&text[value.end..]);
+    prose
+        || phrase
+        || PLACEHOLDER.is_match(bare)
+        || OPEN_CALL.is_match(raw)
+        // A path such as `Token::Comma`.
+        || bare.starts_with(':')
+        // A count, as in `max_token: 200000`.
+        || (text[name].eq_ignore_ascii_case("token") && bare.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn real(found: &Captures<'_>) -> bool {
-    !found.name("value").is_some_and(|v| placeholder(v.as_str()))
+/// Whether the run of characters a value is part of goes on at `at`.
+fn runs_on(text: &str, at: usize) -> bool {
+    text[at..]
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace() && c != '"' && c != '\'')
+}
+
+/// The first secret `re` finds in `text` from `from` on. A name whose value only stands in for
+/// one is passed over, and the search goes on right after the name, so a pair written against
+/// it is still read.
+fn find_secret(re: &Regex, text: &str, mut from: usize) -> Option<Range<usize>> {
+    loop {
+        let found = re.captures_at(text, from)?;
+        let all = found.get(0)?.range();
+        let (Some(name), Some(value)) = (found.name("name"), found.name("value")) else {
+            return Some(all);
+        };
+        // A value cut off by the cap is no placeholder, whatever its start looks like.
+        let cut = runs_on(text, value.end());
+        if !cut && stands_in(text, name.range(), value.range()) {
+            from = name.end();
+            continue;
+        }
+        let mut end = all.end;
+        while runs_on(text, end) {
+            end += text[end..].chars().next().map_or(1, char::len_utf8);
+        }
+        if text[end..].starts_with(['"', '\'']) {
+            end += 1;
+        }
+        return Some(all.start..end);
+    }
 }
 
 fn unix_lines(text: &str) -> String {
@@ -164,9 +252,19 @@ fn unix_lines(text: &str) -> String {
 /// Whether `text` holds what looks like a credential: exactly what [`listed_summary`] scrubs.
 pub fn holds_secret(text: &str) -> bool {
     let text = unix_lines(text);
-    SECRETS
-        .iter()
-        .any(|re| re.captures_iter(&text).any(|found| real(&found)))
+    SECRETS.iter().any(|re| find_secret(re, &text, 0).is_some())
+}
+
+fn scrub(re: &Regex, text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    while let Some(found) = find_secret(re, text, done) {
+        out.push_str(&text[done..found.start]);
+        out.push_str("[REDACTED]");
+        done = found.end;
+    }
+    out.push_str(&text[done..]);
+    out
 }
 
 /// The first paragraph of the scrubbed body, then cut: the whole body is scrubbed first, so a
@@ -174,15 +272,7 @@ pub fn holds_secret(text: &str) -> bool {
 pub fn listed_summary(body: &str) -> String {
     let mut text = unix_lines(body);
     for re in SECRETS.iter() {
-        text = re
-            .replace_all(&text, |found: &Captures<'_>| {
-                if real(found) {
-                    "[REDACTED]".to_string()
-                } else {
-                    found[0].to_string()
-                }
-            })
-            .into_owned();
+        text = scrub(re, &text);
     }
     let s = text.trim_start().split("\n\n").next().unwrap_or("").trim();
     if s.chars().count() <= LISTED_CHARS {

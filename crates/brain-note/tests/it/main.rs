@@ -586,10 +586,37 @@ fn credentials() -> Vec<String> {
         "{}\nMIIEvQ",
         armour("BEGIN", "PGP PRIVATE").replace("KEY-", "KEY BLOCK-")
     ));
+    // Values that only look like a slot, a variable or a call, and pairs hidden behind one.
+    let digits = "41".repeat(4);
+    all.extend([
+        format!("password: {digits}"),
+        format!("PASSWORD=aB3<{v}"),
+        format!("password: aB3(4{v}"),
+        format!("PASSWORD=$aB3{v}"),
+        format!("POSTGRES_PASSWORD: ${{POSTGRES_PASSWORD:-{v}}}"),
+        format!("api_key=<KEY>&secret={v}"),
+        format!("token=$T;password={v}"),
+        format!("token=$(printenv);password={v}"),
+        format!("token: [{v}]"),
+    ]);
+    // The ways Markdown and config write a name before its value.
+    all.extend([
+        format!("**Password**: {v}"),
+        format!("__Password__: {v}"),
+        format!("`DB_PASSWORD`: {v}"),
+        format!("'password' => '{v}'"),
+        format!("API key: {v}"),
+        format!("**API key:** `{v}`"),
+        format!("Secret key: {v}"),
+        format!("Access key: {v}"),
+        format!("Password:\n{v}"),
+        format!("password: {v} is the one for the router"),
+        format!("password = {v} # the staging box"),
+    ]);
     all
 }
 
-const ORDINARY: [&str; 13] = [
+const ORDINARY: [&str; 37] = [
     "[[task-completion-notification-handling-notes]]",
     "risk-assessment-and-mitigation-plan-2026",
     "the token is refreshed hourly",
@@ -603,7 +630,41 @@ const ORDINARY: [&str; 13] = [
     "\"token\": \"string\"",
     "API_KEY=<your-api-key>",
     "",
+    "**Token:** stored in the keychain",
+    "the secret: batching the writes",
+    "## Access token:\n\nRotate it monthly from the console",
+    "API key: stored in the office safe",
+    "**Password**: managed by the front desk",
+    "Token:\nRotate it monthly",
+    "secret = fall-back address wins when both are set",
+    "error: 1Password: failed to fill whole buffer",
+    "- Token: 1Password item \"font registry\"",
+    "open it with the order number as password: decrypt in the worker",
+    "`API_KEY: env.API_KEY ?? ''`",
+    "KEY_TOKEN=process.env.KEY_TOKEN",
+    "UPLOAD_TOKEN=op://vault-name/item-name/field`,",
+    "Token::Comma => {}",
+    "Token: [[the-registry-token-note]].",
+    "pass `?token=<id>`) on the link",
+    "the token: `KILN_ID=<id>` goes in the env file",
+    "token = `b64url(JSON{a,b}).b64url(hmac(KEY, KILN))`",
+    "SECRET=/{sub(/^X=/,\"\")}",
+    "**Env token**: `KILN_TOKEN_VARS` is pinned",
+    "fn is_blank(token: Option<&str>) -> bool",
+    "let token: kiln_shed::InitToken = start();",
+    "<input name=\"password\" value=<value>>",
+    "token = \"refresh the page\"",
 ];
+
+#[test]
+fn a_value_longer_than_the_match_is_scrubbed_to_its_end() {
+    let long = "aB3".repeat(200);
+    for text in [format!("password={long}"), format!("\"token\": \"{long}\"")] {
+        assert!(holds_secret(&text), "{}", &text[..20]);
+        let s = listed_summary(&text);
+        assert!(s.contains("[REDACTED]") && !s.contains("aB3"), "{s}");
+    }
+}
 
 #[test]
 fn each_listed_credential_form_is_a_secret() {
