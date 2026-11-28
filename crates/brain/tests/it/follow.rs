@@ -915,3 +915,93 @@ fn a_memory_with_its_key_removed_is_searched_again() {
     pass(&h);
     assert!(found(&h, "keyed"));
 }
+
+/// `names` as memories holding a credential, followed.
+fn keyed(names: &[String]) -> (Home, Projects) {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    for name in names {
+        p.write(
+            name,
+            &format!(
+                "the kiln log is kept by the door, DB_PASSWORD={}",
+                "q7".repeat(6)
+            ),
+        );
+    }
+    follow(&h, &p);
+    (h, p)
+}
+
+#[test]
+fn status_names_what_it_withheld() {
+    let (h, _p) = keyed(&["one".to_string()]);
+    let said = h.run(&["status"]);
+    assert!(
+        said.contains("not searched: working-memory/-proj/one.md"),
+        "{said}"
+    );
+    assert!(
+        said.contains("take the key out of its source memory"),
+        "{said}"
+    );
+    let v = h.json(&["status", "--json"]);
+    assert_eq!(
+        v["withheld"],
+        serde_json::json!(["working-memory/-proj/one.md"])
+    );
+    assert_eq!(v["index_behind"], false);
+}
+
+#[test]
+fn status_names_ten_withheld_and_counts_the_rest() {
+    let names: Vec<String> = (0..12).map(|n| format!("note-{n:02}")).collect();
+    let (h, _p) = keyed(&names);
+    let said = h.run(&["status"]);
+    assert_eq!(said.matches("not searched: ").count(), 10, "{said}");
+    assert!(
+        said.contains("and 2 more (`brain status --json` lists them)"),
+        "{said}"
+    );
+    assert_eq!(
+        h.json(&["status", "--json"])["withheld"]
+            .as_array()
+            .unwrap()
+            .len(),
+        12
+    );
+}
+
+#[test]
+fn status_says_when_an_older_brain_built_the_index() {
+    let (h, _p) = keyed(&["one".to_string()]);
+    let line = "the index was built by an older brain";
+    assert!(!h.run(&["status"]).contains(line));
+    rusqlite::Connection::open(h.home.path().join("data/index.db"))
+        .unwrap()
+        .execute("UPDATE meta SET value = '5' WHERE key = 'rules'", [])
+        .unwrap();
+    assert!(h.run(&["status"]).contains(line));
+    assert_eq!(h.json(&["status", "--json"])["index_behind"], true);
+    h.run(&["index"]);
+    assert!(!h.run(&["status"]).contains(line));
+}
+
+#[test]
+fn the_follow_trace_keeps_no_text_of_a_withheld_copy() {
+    let (h, _p) = keyed(&["one".to_string()]);
+    let store = omit_agent_trace::Store::open(&h.home.path().join("data/traces.db")).unwrap();
+    let replies: String = store
+        .runs()
+        .unwrap()
+        .iter()
+        .flat_map(|run| store.spans(&run.id).unwrap())
+        .map(|span| format!("{:?}", span.response))
+        .collect();
+    assert!(
+        replies.contains("withheld: looks like it holds a credential"),
+        "{replies}"
+    );
+    assert!(!replies.contains("kept by the door"), "{replies}");
+}

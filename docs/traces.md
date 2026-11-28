@@ -7,7 +7,8 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
 
 - `traces.db`, in brain's data folder: one run per hook, with each thing read (the hook's payload,
   which holds your prompt, and any note text) and each verdict. Secrets are scrubbed before
-  anything is written. A run is dropped after 30 days, the next time brain opens the file, unless it
+  anything is written. A memory copy, or a named memory index, that looks like it holds a credential
+  is recorded as left out, never by its text. A run is dropped after 30 days, the next time brain opens the file, unless it
   is kept.
 - The same file holds a run for each call of a tool an AI tool makes through `brain mcp`: the
   tool, the door it came by, when it was answered, what it asked, how long the reply was, whether

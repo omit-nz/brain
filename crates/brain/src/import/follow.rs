@@ -426,6 +426,14 @@ fn trace(dirs: &Dirs, changes: &[Change]) {
                 .as_ref()
                 .map_or((None, None), |(id, text)| (id.as_ref(), Some(text)));
             sources.extend(id.map(|id| format!("note:{id}")));
+            // The trace store scrubs its own list of shapes, which is not brain's.
+            let text = text.map(|text| {
+                if brain_note::holds_secret(text) {
+                    "withheld: looks like it holds a credential"
+                } else {
+                    text.as_str()
+                }
+            });
             let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
             call.sources = &sources;
             let _ = run.call(call, || Ok(Reply::new(json!(text))));

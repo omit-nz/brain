@@ -1124,6 +1124,8 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
             "failed": s.failed,
             "pending": s.pending,
             "skipped": s.skipped,
+            "withheld": s.withheld,
+            "index_behind": s.behind_rules,
             "unidentified": s.unidentified,
             "behind_source": behind,
             "memories_archived": archived,
@@ -1148,6 +1150,26 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
     ];
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));
+    }
+    // A file name may hold a line break, which would pass for a line of brain's own.
+    for path in s.withheld.iter().take(10) {
+        lines.push(format!("not searched: {}", path.replace(['\n', '\r'], " ")));
+    }
+    if s.withheld.len() > 10 {
+        lines.push(format!(
+            "and {} more (`brain status --json` lists them)",
+            s.withheld.len() - 10
+        ));
+    }
+    if !s.withheld.is_empty() {
+        lines.push("to search one, take the key out of its source memory".into());
+    }
+    if s.behind_rules {
+        lines.push(
+            "the index was built by an older brain; run `brain index`, or `brain start` to \
+             restart the daemon"
+                .into(),
+        );
     }
     match behind {
         0 => {}
