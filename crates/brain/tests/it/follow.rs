@@ -1005,3 +1005,15 @@ fn the_follow_trace_keeps_no_text_of_a_withheld_copy() {
     );
     assert!(!replies.contains("kept by the door"), "{replies}");
 }
+
+/// A file name may hold a line break, which would pass for a line of brain's own.
+#[cfg(unix)]
+#[test]
+fn status_keeps_a_withheld_name_on_one_line() {
+    let (h, _p) = keyed(&["one\ndaemon: stopped".to_string()]);
+    let said = h.run(&["status"]);
+    assert!(
+        said.contains("not searched: working-memory/-proj/one daemon: stopped.md"),
+        "{said}"
+    );
+}
