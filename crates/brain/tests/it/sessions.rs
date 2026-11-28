@@ -77,6 +77,15 @@ pub(crate) fn session(h: &Home, folder: &str, name: &str, text: &str) -> PathBuf
     path
 }
 
+/// `/work/<name>` as this system writes a full path, so a folder named to a command is the one
+/// a session records.
+pub(crate) fn work(name: &str) -> String {
+    match cfg!(windows) {
+        true => format!(r"C:\work\{name}"),
+        false => format!("/work/{name}"),
+    }
+}
+
 /// Takes away, or gives back, the right to open `path`, where a system has one to take.
 fn shut(path: &Path, closed: bool) {
     #[cfg(unix)]
@@ -574,12 +583,16 @@ fn a_delete_without_apply_changes_nothing() {
 #[test]
 fn a_delete_takes_a_session_or_days_under_a_folder() {
     let h = ready();
-    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
-    session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
+    let in_kiln = |name: &str, word: &str| {
+        let q = format!("where is the {word} glaze");
+        turn(name, name, &work("kiln"), ago(HOUR), &q, "on the top shelf")
+    };
+    session(&h, "-work-kiln", "s1", &in_kiln("s1", "celadon"));
+    session(&h, "-work-kiln", "s2", &in_kiln("s2", "tenmoku"));
     let loom = turn(
         "s3",
         "u3",
-        "/work/loom",
+        &work("loom"),
         ago(HOUR),
         "the shino glaze",
         "noted",
@@ -599,7 +612,7 @@ fn a_delete_takes_a_session_or_days_under_a_folder() {
         "--to",
         &to,
         "--folder",
-        "/work/kiln",
+        &work("kiln"),
         "--apply",
     ]);
     assert_eq!(exchanges(&h), 1);

@@ -1367,8 +1367,10 @@ const ANSWERED: &str = "The celadon glaze is kept on the top shelf of the kiln s
 fn with_sessions(notes: &[(&str, &str)], said: &[(&str, &str, &str, &str)]) -> Home {
     let h = indexed(notes);
     h.run(&["transcripts", "on"]);
-    for (name, cwd, q, a) in said {
-        session(&h, "-work", name, &turn(name, name, cwd, ago(3_600), q, a));
+    // The file is named apart from the id, which may hold what no file name can.
+    for (i, (name, cwd, q, a)) in said.iter().enumerate() {
+        let file = format!("f{i}");
+        session(&h, "-work", &file, &turn(name, name, cwd, ago(3_600), q, a));
     }
     h.run(&["transcripts", "run"]);
     h

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use super::Home;
+use super::sessions::work;
 
 /// `brain setup` as the tests run it: git knows the person as Test Person and nothing of the
 /// machine's own settings.
@@ -851,13 +852,11 @@ fn setup_and_status_say_the_key_check_is_best_effort() {
 #[test]
 fn guided_asks_about_sessions_before_any_is_read() {
     let h = Home::new();
-    said_in(&h, "s1", "/work/kiln");
+    said_in(&h, "s1", &work("kiln"));
     // Name, folder, memory, usage, then: sessions, days, folders to leave out, agents.
-    let said = ran(
-        &h,
-        &["--guided"],
-        "Ann Example\n\n\n\non\n30\n/work/loom, /work/shed\non\n",
-    );
+    let left = format!("{}, {}", work("loom"), work("shed"));
+    let input = format!("Ann Example\n\n\n\non\n30\n{left}\non\n");
+    let said = ran(&h, &["--guided"], &input);
     let at = |question: &str| said.find(question).unwrap_or_else(|| panic!("{said}"));
     let order = [
         at("Send the day's usage counts to omit?"),
@@ -869,8 +868,10 @@ fn guided_asks_about_sessions_before_any_is_read() {
     assert!(order.is_sorted(), "{said}");
     let status = h.run(&["transcripts", "status"]);
     assert!(status.contains("kept: 30 days"), "{status}");
-    assert!(status.contains("left out: /work/loom"), "{status}");
-    assert!(status.contains("left out: /work/shed"), "{status}");
+    for name in ["loom", "shed"] {
+        let line = format!("left out: {}", work(name));
+        assert!(status.contains(&line), "{status}");
+    }
     assert!(status.contains("agents: read"), "{status}");
 
     // A no asks nothing more, and Enter on a shown off keeps it.
@@ -889,15 +890,15 @@ fn guided_asks_about_sessions_before_any_is_read() {
 #[test]
 fn a_left_out_folder_named_to_setup_is_never_read() {
     let h = Home::new();
-    said_in(&h, "s1", "/work/kiln");
-    said_in(&h, "s2", "/work/loom");
+    said_in(&h, "s1", &work("kiln"));
+    said_in(&h, "s2", &work("loom"));
     ran(
         &h,
         &[
             "--me",
             "Ann Example",
             "--leave-out",
-            "/work/kiln",
+            &work("kiln"),
             "--session-days",
             "14",
         ],
