@@ -65,9 +65,7 @@ impl MemoryConfig {
         self.off = true;
         self.follow = None;
     }
-}
 
-impl MemoryConfig {
     fn is_default(&self) -> bool {
         *self == MemoryConfig::default()
     }

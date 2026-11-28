@@ -582,3 +582,41 @@ fn an_empty_answer_records_no_no() {
     ran(&h, &["--guided"], "\n\n\n\n");
     assert!(!said_no(&h));
 }
+
+/// A refusal typed as a person types it, not only as the question spells it.
+#[test]
+fn a_no_in_any_common_spelling_is_a_no() {
+    for answer in ["no", "n", "Off", "OFF", "N", "No"] {
+        let h = Home::new();
+        ran(&h, &["--guided"], &format!("\n\n{answer}\n\n"));
+        assert!(said_no(&h), "{answer}");
+    }
+    for answer in ["yes", "y", "On"] {
+        let h = Home::new();
+        let projects = projects(&h);
+        ran(&h, &["--guided"], &format!("\n\n{answer}\n\n"));
+        assert_eq!(follows(&h), Some(projects), "{answer}");
+    }
+    let h = Home::new();
+    let said = ran(&h, &["--guided"], "\n\nnever\noff\n\n");
+    assert!(said.contains("type on or off"), "{said}");
+    assert!(said_no(&h));
+}
+
+/// Every other command that writes the config.
+#[test]
+fn other_config_writes_keep_the_no() {
+    let h = Home::new();
+    h.init_without_setup();
+    h.run(&["memory", "unfollow"]);
+    h.run(&["usage", "off"]);
+    h.run(&["usage", "on"]);
+    let missing = h.user.path().join("missing");
+    let out = h
+        .brain()
+        .args(["memory", "follow", missing.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(said_no(&h));
+}

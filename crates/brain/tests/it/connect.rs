@@ -206,6 +206,7 @@ fn connect_waits_for_the_config_lock() {
     let stub = stub_claude();
     let home = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
+    h.run(&["memory", "unfollow"]);
     let config = h.home.path().join("config");
     let held = brain_platform::fs::Lock::acquire(&config.join("config.lock")).unwrap();
     let mut child = h
@@ -221,6 +222,8 @@ fn connect_waits_for_the_config_lock() {
     assert!(child.try_wait().unwrap().is_none(), "it did not wait");
     drop(held);
     assert!(child.wait().unwrap().success());
+    let saved = fs::read_to_string(config.join("config.toml")).unwrap();
+    assert!(saved.contains("off = true"), "{saved}");
 }
 
 #[test]

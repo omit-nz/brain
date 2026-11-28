@@ -195,11 +195,12 @@ fn ask(question: &str, kept: &str) -> anyhow::Result<Option<String>> {
 fn ask_switch(question: &str, kept: bool) -> anyhow::Result<Option<Switch>> {
     loop {
         let kept = if kept { "on" } else { "off" };
-        match ask(&format!("{question} (on/off)"), kept)?.as_deref() {
+        let answer = ask(&format!("{question} (on/off)"), kept)?;
+        match answer.map(|a| a.to_ascii_lowercase()).as_deref() {
             None => return Ok(None),
-            Some("on") => return Ok(Some(Switch::On)),
-            Some("off") => return Ok(Some(Switch::Off)),
-            Some(_) => {}
+            Some("on" | "yes" | "y") => return Ok(Some(Switch::On)),
+            Some("off" | "no" | "n") => return Ok(Some(Switch::Off)),
+            Some(_) => println!("type on or off"),
         }
     }
 }
