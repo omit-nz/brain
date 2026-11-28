@@ -24,6 +24,7 @@ fn ex(uuid: &str, session: &str, on: i8, text: &str) -> Exchange {
         cwd: Some("/work/kiln".into()),
         branch: None,
         at: at(on),
+        until: at(on),
         agent: false,
         text: text.into(),
     }
@@ -350,6 +351,36 @@ fn a_tombstoned_session_or_range_is_refused() {
     let mut texts = t.texts("glaze");
     texts.sort();
     assert_eq!(texts, ["glaze after the days", "glaze in another folder"]);
+}
+
+/// An answer that went on into a later day is words said that day: deleting the day takes it,
+/// and a copy read again is refused.
+#[test]
+fn deleting_a_day_takes_what_was_said_on_it_whenever_it_began() {
+    let mut t = Store::new();
+    let mut long = ex("u1", "s1", 10, "glaze, finished two days later");
+    long.until = at(12);
+    t.take(
+        "a.jsonl",
+        vec![long.clone(), ex("u2", "s2", 14, "glaze after")],
+    );
+    let day_of = |d: i8| Which::Days {
+        from: day(d),
+        to: day(d),
+        folder: None,
+    };
+    assert_eq!(t.s.preview(&day_of(9)).unwrap().exchanges, 0);
+    assert_eq!(t.s.preview(&day_of(13)).unwrap().exchanges, 0);
+    for on in [10, 11, 12] {
+        assert_eq!(t.s.preview(&day_of(on)).unwrap().exchanges, 1, "{on}");
+    }
+    t.s.delete(&day_of(12), at(28)).unwrap();
+    assert_eq!(t.texts("glaze"), ["glaze after"]);
+    // The same span under another record, as a rewritten file would give.
+    long.uuid = "u9".into();
+    long.records = vec!["u9".into()];
+    t.take("b.jsonl", vec![long]);
+    assert_eq!(t.texts("glaze"), ["glaze after"]);
 }
 
 /// A session deleted before any of it was read is still never read.

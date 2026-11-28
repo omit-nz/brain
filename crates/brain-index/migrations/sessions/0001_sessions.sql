@@ -10,6 +10,7 @@ CREATE TABLE exchanges(
     cwd     TEXT,
     branch  TEXT,
     at      INTEGER NOT NULL, -- milliseconds since 1970
+    until   INTEGER NOT NULL, -- when its last words were said
     agent   INTEGER NOT NULL,
     text    TEXT NOT NULL
 );

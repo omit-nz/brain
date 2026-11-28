@@ -1,6 +1,6 @@
-//! One session file to exchanges: a question the person asked and what was answered. Only the
-//! words said are taken, never a tool's input or output, and a turn that looks like it holds a
-//! key is left out before anything is cut from it.
+//! One session file to exchanges: a question the person asked and what was answered, or what was
+//! said back to a prompt nobody typed. Only the words said are taken, never a tool's input or
+//! output, and a turn that looks like it holds a key is left out before anything is cut from it.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Read};
@@ -30,6 +30,12 @@ const WRAPPERS: [&str; 7] = [
 /// What Claude Code writes where a person stopped it.
 const INTERRUPTED: &str = "[Request interrupted by user";
 
+/// Where a turn came from, when it was nobody typing.
+const UNTYPED: [&str; 4] = ["peer", "scheduled", "system", "task_notification"];
+
+/// How an assistant's record says its turn is over.
+const ENDED: [&str; 2] = ["end_turn", "stop_sequence"];
+
 /// The fields of a record brain reads; every other one, and every other type, is passed over.
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -44,6 +50,7 @@ struct Record {
     is_meta: bool,
     is_sidechain: bool,
     is_compact_summary: bool,
+    turn_origin: Value,
     message: Option<Message>,
     custom_title: Option<String>,
     ai_title: Option<String>,
@@ -53,18 +60,36 @@ struct Record {
 struct Message {
     #[serde(default)]
     content: Value,
+    #[serde(default)]
+    stop_reason: Option<String>,
 }
 
-/// An exchange still gathering its answer.
+/// An exchange still gathering what is said.
 struct Open {
     exchange: Exchange,
     parts: Vec<String>,
+    /// Whether its first part is a question the person typed.
+    asked: bool,
+}
+
+/// What the next thing an assistant says belongs to.
+#[derive(Default)]
+enum Slot {
+    /// Nothing: no prompt yet, or the question was left out and its answer goes with it.
+    #[default]
+    Nothing,
+    /// A prompt nobody typed: the first reply starts an exchange with no question.
+    Unasked,
+    Open(Box<Open>),
 }
 
 #[derive(Default)]
 struct Reading {
-    /// The exchange open for the person and the one open for an agent.
-    open: [Option<Open>; 2],
+    /// The person's and an agent's: where replies go, and whether the turn has ended.
+    open: [Slot; 2],
+    ended: [bool; 2],
+    /// The typed question of each exchange kept, which can title its session.
+    questions: Vec<(String, String)>,
     out: Parsed,
     /// Each session's first folder and branch, for records that name none.
     first: HashMap<String, (Option<String>, Option<String>)>,
@@ -131,7 +156,7 @@ impl Reading {
         first.0 = first.0.take().or_else(|| record.cwd.clone());
         first.1 = first.1.take().or_else(|| record.git_branch.clone());
         let agent = nested || record.is_sidechain;
-        if record.is_meta || record.is_compact_summary || (agent && !agents) {
+        if agent && !agents {
             return;
         }
         let (Some(uuid), Some(at), Some(message)) = (record.uuid, record.timestamp, record.message)
@@ -141,53 +166,88 @@ impl Reading {
         let Ok(at) = at.parse::<Timestamp>() else {
             return;
         };
-        let text = without(&words(&message.content), "system-reminder", true);
-        let text = text.trim();
-        if text.is_empty() || (user && injected(text)) {
+        let slot = usize::from(agent);
+        // Said whether or not the record holds words.
+        if let Some(reason) = message.stop_reason.as_deref().filter(|_| !user) {
+            self.ended[slot] = ENDED.contains(&reason);
+        }
+        let added = record.is_meta || record.is_compact_summary;
+        if added && !user {
             return;
         }
-        let slot = usize::from(agent);
+        let text = without(&words(&message.content), "system-reminder", true);
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
         if user {
+            let origin = record.turn_origin.as_str();
+            let origin = origin.or_else(|| record.turn_origin["kind"].as_str());
+            let nobody = origin.is_some_and(|o| UNTYPED.contains(&o));
+            let added = added || injected(text);
+            // What is added in the middle of an answer starts nothing.
+            if nobody || (added && self.ended[slot]) {
+                self.close(slot);
+                self.open[slot] = Slot::Unasked;
+                return;
+            }
+            if added {
+                return;
+            }
             self.close(slot);
+            self.ended[slot] = false;
         }
         if holds_secret(text) {
             self.out.withheld += 1;
             return;
         }
-        if user {
-            self.open[slot] = Some(Open {
-                parts: vec![text.to_string()],
-                exchange: Exchange {
-                    records: vec![uuid.clone()],
-                    uuid,
-                    session,
-                    cwd: record.cwd,
-                    branch: record.git_branch,
-                    at,
-                    agent,
-                    text: String::new(),
-                },
-            });
-        } else if let Some(open) = &mut self.open[slot] {
-            open.parts.push(text.to_string());
-            open.exchange.records.push(uuid);
+        match &mut self.open[slot] {
+            Slot::Open(open) if !user => {
+                open.parts.push(text.to_string());
+                open.exchange.until = open.exchange.until.max(at);
+                open.exchange.records.push(uuid);
+            }
+            Slot::Nothing if !user => {}
+            // A typed question, or the first reply to a prompt nobody typed.
+            slot => {
+                *slot = Slot::Open(Box::new(Open {
+                    parts: vec![text.to_string()],
+                    asked: user,
+                    exchange: Exchange {
+                        records: vec![uuid.clone()],
+                        uuid,
+                        session,
+                        cwd: record.cwd,
+                        branch: record.git_branch,
+                        at,
+                        until: at,
+                        agent,
+                        text: String::new(),
+                    },
+                }));
+            }
         }
     }
 
     /// Ends the open exchange. What passed turn by turn is tested again joined, the way a name
     /// and its value in two records would sit.
     fn close(&mut self, slot: usize) {
-        let Some(Open {
-            mut exchange,
-            parts,
-        }) = self.open[slot].take()
-        else {
+        let Slot::Open(open) = std::mem::take(&mut self.open[slot]) else {
             return;
         };
+        let Open {
+            mut exchange,
+            parts,
+            asked,
+        } = *open;
         exchange.text = parts.join("\n\n");
         if holds_secret(&exchange.text) || holds_secret(&parts.join("\n")) {
             self.out.withheld += 1;
             return;
+        }
+        if asked && !exchange.agent {
+            let question = (exchange.session.clone(), parts[0].clone());
+            self.questions.push(question);
         }
         self.out.exchanges.push(exchange);
     }
@@ -205,16 +265,7 @@ impl Reading {
         if nested {
             return self.out;
         }
-        let first_turns: Vec<(String, String)> = self
-            .out
-            .exchanges
-            .iter()
-            .filter(|e| !e.agent)
-            .map(|e| {
-                let turn = e.text.split("\n\n").next().unwrap_or_default();
-                (e.session.clone(), turn.to_string())
-            })
-            .collect();
+        let first_turns = std::mem::take(&mut self.questions);
         for (session, turn) in first_turns {
             let titles = self.titles(&session);
             if titles[0].is_none() {
@@ -376,6 +427,7 @@ mod tests {
             cwd: Some("/work/kiln".into()),
             branch: Some("main".into()),
             at: AT.parse().unwrap(),
+            until: AT.parse().unwrap(),
             agent: false,
             text: texts(&out)[0].to_string(),
         };
@@ -421,6 +473,131 @@ mod tests {
                 (true, "an agent's briefing\n\nan agent's reply"),
             ]
         );
+    }
+
+    /// A record of a turn nobody typed, as `origin` names it.
+    fn from(origin: &str, uuid: &str, text: &str) -> Value {
+        let mut record = with(user(uuid, text), "turnOrigin", json!(origin));
+        record["isMeta"] = json!(origin != "task_notification");
+        record
+    }
+
+    /// An answer that ended its turn, so whatever comes next starts one.
+    fn ended(uuid: &str, text: &str) -> Value {
+        let mut record = said(uuid, text);
+        record["message"]["stop_reason"] = json!("end_turn");
+        record
+    }
+
+    #[test]
+    fn a_prompt_nobody_typed_closes_the_exchange() {
+        let later = "2026-11-22T05:06:07.000Z";
+        for prompt in [
+            from("peer", "p1", "a message from another session"),
+            from("scheduled", "p1", "the morning job"),
+            from("system", "p1", "a plugin's prompt"),
+            from(
+                "task_notification",
+                "p1",
+                "<task-notification>done</task-notification>",
+            ),
+            // No origin recorded, after the turn had ended.
+            with(user("p1", "a caveat"), "isMeta", json!(true)),
+        ] {
+            let reply = with(said("a2", "the reply to it"), "timestamp", json!(later));
+            let out = read(&[
+                user("u1", "the question"),
+                ended("a1", "the answer"),
+                prompt.clone(),
+                reply,
+                said("a3", "and more of it"),
+            ]);
+            assert_eq!(
+                texts(&out),
+                [
+                    "the question\n\nthe answer",
+                    "the reply to it\n\nand more of it"
+                ],
+                "{prompt}"
+            );
+            let second = &out.exchanges[1];
+            assert_eq!(second.uuid, "a2");
+            assert_eq!(second.records, ["a2", "a3"]);
+            assert_eq!(second.at, later.parse().unwrap());
+            assert_eq!(
+                out.titles,
+                [("s1".into(), "the question".into(), 0)],
+                "{prompt}"
+            );
+        }
+    }
+
+    /// Its origin alone says so, whether or not the turn before it had ended; and a session
+    /// nobody typed in takes no title from what was said back.
+    #[test]
+    fn an_origin_nobody_typed_closes_a_turn_still_open() {
+        let out = read(&[
+            user("u1", "the question"),
+            said("a1", "still answering"),
+            with(
+                from("system", "p1", "a plugin's prompt"),
+                "isMeta",
+                json!(false),
+            ),
+            said("a2", "the reply to it"),
+        ]);
+        assert_eq!(
+            texts(&out),
+            ["the question\n\nstill answering", "the reply to it"]
+        );
+        let out = read(&[
+            from("scheduled", "p1", "the morning job"),
+            said("a1", "morning report"),
+        ]);
+        assert_eq!(texts(&out), ["morning report"]);
+        assert!(out.titles.is_empty(), "{:?}", out.titles);
+    }
+
+    /// Text Claude Code adds in the middle of an answer starts nothing.
+    #[test]
+    fn what_is_added_mid_answer_closes_nothing() {
+        let mut calling = said("a1", "reading the skill");
+        calling["message"]["stop_reason"] = json!("tool_use");
+        let result = record(
+            "user",
+            "t1",
+            json!([{"type": "tool_result", "content": "ok"}]),
+        );
+        let added = with(user("m1", "the skill's own text"), "isMeta", json!(true));
+        let out = read(&[
+            user("u1", "use the skill"),
+            calling,
+            result,
+            added,
+            ended("a2", "done"),
+        ]);
+        assert_eq!(texts(&out), ["use the skill\n\nreading the skill\n\ndone"]);
+        // Right after a question, before any reply, though the turn before it had ended.
+        let out = read(&[
+            user("u0", "first"),
+            ended("a0", "one"),
+            user("u1", "second"),
+            with(user("m1", "context a hook adds"), "isMeta", json!(true)),
+            said("a1", "two"),
+        ]);
+        assert_eq!(texts(&out), ["first\n\none", "second\n\ntwo"]);
+    }
+
+    /// An exchange is as late as the last thing said in it.
+    #[test]
+    fn an_exchange_reaches_its_last_words() {
+        let later = "2026-11-23T05:06:07.000Z";
+        let out = read(&[
+            user("u1", "start the long job"),
+            with(said("a1", "finished"), "timestamp", json!(later)),
+        ]);
+        assert_eq!(out.exchanges[0].at, AT.parse().unwrap());
+        assert_eq!(out.exchanges[0].until, later.parse().unwrap());
     }
 
     #[test]

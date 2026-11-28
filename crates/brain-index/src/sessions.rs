@@ -36,6 +36,8 @@ pub struct Exchange {
     pub cwd: Option<String>,
     pub branch: Option<String>,
     pub at: Timestamp,
+    /// When the last of its words was said.
+    pub until: Timestamp,
     /// Said by or to an agent the session started, not by the person.
     pub agent: bool,
     pub text: String,
@@ -105,7 +107,8 @@ pub struct Counts {
 #[derive(Debug, Clone)]
 pub enum Which {
     Session(String),
-    /// Both days included, as this computer's time zone has them.
+    /// Every exchange with words said from one day to another, both included, as this
+    /// computer's time zone has them.
     Days {
         from: Date,
         to: Date,
@@ -527,9 +530,9 @@ impl Refusals {
 
     fn refuse(&self, conn: &Connection, exchange: &Exchange) -> anyhow::Result<bool> {
         let cwd = exchange.cwd.as_deref().unwrap_or_default();
-        let day = day_of(exchange.at);
+        let (first, last) = (day_of(exchange.at), day_of(exchange.until));
         let dated = self.days.iter().any(|(from, to, folder)| {
-            (*from..=*to).contains(&day) && (folder.is_empty() || under(cwd, Path::new(folder)))
+            first <= *to && last >= *from && (folder.is_empty() || under(cwd, Path::new(folder)))
         });
         if exchange.at < self.oldest || dated || self.skips.iter().any(|s| under(cwd, s)) {
             return Ok(true);
@@ -579,7 +582,8 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
         Some(id) => id,
         None => {
             conn.execute(
-                "INSERT INTO exchanges(uuid, session, at, agent, text) VALUES (?1, '', 0, 0, '')",
+                "INSERT INTO exchanges(uuid, session, at, until, agent, text)
+                 VALUES (?1, '', 0, 0, 0, '')",
                 [&exchange.uuid],
             )?;
             conn.last_insert_rowid()
@@ -588,7 +592,7 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
     if replaces {
         conn.execute(
             "UPDATE exchanges SET session = ?2, cwd = ?3, branch = ?4, at = ?5, agent = ?6,
-                 text = ?7
+                 text = ?7, until = ?8
              WHERE id = ?1",
             params![
                 id,
@@ -597,7 +601,8 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
                 exchange.branch,
                 exchange.at.as_millisecond(),
                 exchange.agent,
-                exchange.text
+                exchange.text,
+                exchange.until.as_millisecond()
             ],
         )?;
     }
@@ -618,7 +623,7 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
 /// The ids of the exchanges `which` names, and what taking them would come to.
 fn matching(conn: &Connection, which: &Which) -> anyhow::Result<(Vec<i64>, Deleted)> {
     let mut st = conn.prepare(
-        "SELECT id, session, cwd, at,
+        "SELECT id, session, cwd, at, until,
                 EXISTS (SELECT 1 FROM seen WHERE seen.exchange = exchanges.id AND seen.session = ?1)
          FROM exchanges",
     )?;
@@ -632,19 +637,23 @@ fn matching(conn: &Connection, which: &Which) -> anyhow::Result<(Vec<i64>, Delet
             r.get::<_, String>(1)?,
             r.get::<_, Option<String>>(2)?,
             r.get::<_, i64>(3)?,
-            r.get::<_, bool>(4)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, bool>(5)?,
         ))
     })?;
     let mut ids = Vec::new();
     let mut out = Deleted::default();
     let mut sessions = BTreeSet::new();
     for row in rows {
-        let (id, session, cwd, at, seen) = row?;
+        let (id, session, cwd, at, until, seen) = row?;
         let named = match which {
             Which::Session(_) => seen,
             Which::Days { from, to, folder } => {
-                let day = day_of(Timestamp::from_millisecond(at)?);
-                (*from..=*to).contains(&day)
+                let first = day_of(Timestamp::from_millisecond(at)?);
+                let last = day_of(Timestamp::from_millisecond(until)?);
+                // Any of its words said in those days.
+                first <= *to
+                    && last >= *from
                     && folder
                         .as_deref()
                         .is_none_or(|f| under(cwd.as_deref().unwrap_or_default(), f))
