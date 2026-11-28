@@ -201,10 +201,14 @@ fn ask_switch(question: &str, kept: bool) -> anyhow::Result<Option<Switch>> {
     }
 }
 
-fn same(a: &Path, b: &Path) -> bool {
-    a.canonicalize()
-        .ok()
-        .is_some_and(|a| Some(a) == b.canonicalize().ok())
+/// `path` with as much of it as exists resolved, so two spellings of one folder compare equal
+/// even while it is not there: a link on the way, or the form Windows keeps a path in.
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => resolved(parent).join(name),
+            _ => path.to_path_buf(),
+        })
 }
 
 /// The folder setup works over: the one given, else the one set up before, else brain's own.
@@ -225,14 +229,14 @@ fn notes_folder(
     };
     ensure!(root.is_absolute(), "give the notes folder as a full path");
     if let Some(old) = configured {
-        if root == old {
+        if resolved(&root) == resolved(&old) {
             // Never made again, named or not: it may be on a disk that is not connected.
             ensure!(
                 old.is_dir(),
                 "the vault folder {} is not there; connect it or name another with --vault",
                 old.display()
             );
-        } else if !same(&root, &old) && Ledger::load(dirs)?.holds_memory(&old) {
+        } else if Ledger::load(dirs)?.holds_memory(&old) {
             bail!(
                 "brain keeps copies of your auto-memory in {}, and they stop following if the \
                  folder changes; keep it, or run brain init if you mean to switch",
@@ -276,7 +280,7 @@ pub fn followable(projects: &Path) -> Option<PathBuf> {
 /// when the folder was not `named`, since a notes folder synced with git is a vault once its
 /// owner names it.
 pub fn make_vault(root: &Path, named: bool) -> anyhow::Result<Vault> {
-    let what = if std::env::home_dir().is_some_and(|home| same(root, &home)) {
+    let what = if std::env::home_dir().is_some_and(|home| resolved(root) == resolved(&home)) {
         Some("your home folder")
     } else if !named && root.join(".git").exists() {
         Some("a code repository")

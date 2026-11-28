@@ -410,9 +410,17 @@ fn a_missing_configured_vault_named_again_is_not_made() {
     let mut config = config(&h);
     config.insert("vault".into(), gone.to_str().unwrap().into());
     fs::write(&path, config.to_string()).unwrap();
-    let named = gone.to_str().unwrap();
+    // As a person types it: Windows keeps the path in a form nobody writes.
+    let named = gone.to_str().unwrap().trim_start_matches(r"\\?\");
     refused(&h, &["--vault", named], "is not there");
     refused(&h, &["--vault", &format!("{named}/")], "is not there");
+    #[cfg(unix)]
+    {
+        let link = h.user.path().join("by-another-name");
+        std::os::unix::fs::symlink(gone.parent().unwrap(), &link).unwrap();
+        let other = link.join("gone");
+        refused(&h, &["--vault", other.to_str().unwrap()], "is not there");
+    }
     let typed = setup(&h, &["--guided"], &format!("\n{named}\n\n\n"));
     assert_eq!(typed.status.code(), Some(1));
     assert!(!gone.exists());
