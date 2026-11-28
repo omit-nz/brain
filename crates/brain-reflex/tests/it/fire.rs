@@ -304,6 +304,17 @@ fn locked(db: &std::path::Path) -> rusqlite::Connection {
 
 #[test]
 fn a_locked_trace_store_does_not_silence_the_hook() {
+    // When the hook began deciding, which is as far as it can be kept waiting by the trace store.
+    // What follows writes the verdict, and a Windows runner has taken seconds over that.
+    static DECIDING: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let clock = Standing {
+        name: "clock",
+        point: Point::Prompt,
+        say: |_| {
+            DECIDING.get_or_init(std::time::Instant::now);
+            Ok(None)
+        },
+    };
     let home = Home::temp();
     let mut env = home.env();
     fire(
@@ -320,16 +331,13 @@ fn a_locked_trace_store_does_not_silence_the_hook() {
     let out = fire(
         Point::Prompt,
         home.payload("s-1", "alpha\n"),
-        &[],
+        &[clock],
         &[LIVE],
         &env,
     )
     .unwrap();
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        start.elapsed()
-    );
+    let waited = DECIDING.get().unwrap().duration_since(start);
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
     assert_eq!(said(out).as_deref(), Some("alpha"));
 }
 
