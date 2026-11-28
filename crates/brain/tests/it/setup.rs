@@ -576,11 +576,26 @@ fn a_yes_with_nothing_to_follow_takes_the_no_back() {
     assert!(!said_no(&h));
 }
 
+/// Enter on a shown `off` is the person taking it. No more input is nobody answering.
 #[test]
-fn an_empty_answer_records_no_no() {
+fn enter_on_a_shown_off_is_a_no() {
     let h = Home::new();
+    projects(&h);
+    ran(&h, &["--guided"], "\n\n\n\n");
+    assert!(said_no(&h));
+    assert_eq!(follows(&h), None);
+
+    let h = Home::new();
+    ran(&h, &["--guided"], "");
+    assert!(!said_no(&h));
+
+    let h = Home::new();
+    h.init_without_setup();
+    let projects = projects(&h);
+    h.run(&["memory", "follow", projects.to_str().unwrap()]);
     ran(&h, &["--guided"], "\n\n\n\n");
     assert!(!said_no(&h));
+    assert_eq!(follows(&h), Some(projects));
 }
 
 /// A refusal typed as a person types it, not only as the question spells it.
