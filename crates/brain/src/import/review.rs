@@ -217,9 +217,8 @@ pub fn rewrite_one(
 ) -> anyhow::Result<()> {
     let (before, before_archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
     let (mut ledger, mut archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
-    ledger.reads(vault, &rel, &hash(raw.as_bytes()));
     let change = [Change::new(rel, raw, text)];
-    let out = write(
+    let out = write_over(
         vault,
         &change,
         &mut ledger,
@@ -239,10 +238,26 @@ pub fn rewrite_one(
     out.stopped
 }
 
+/// `write`, for changes planned from the notes as they are now: first each note's own record
+/// takes what it reads, so a rewrite cut short before never keeps this one from being recorded.
+pub fn write_over(
+    vault: &Vault,
+    changes: &[Change],
+    ledger: &mut Ledger,
+    archive: &mut Archive,
+    save_ledger: &mut dyn FnMut(&Ledger) -> anyhow::Result<()>,
+    save_archive: &mut dyn FnMut(&Archive) -> anyhow::Result<()>,
+) -> Outcome {
+    for c in changes {
+        ledger.reads(vault, &c.rel, &hash(c.raw.as_bytes()));
+    }
+    write(vault, changes, ledger, archive, save_ledger, save_archive)
+}
+
 /// Writes each change that its note still reads as planned, leaving the file's time. Each batch's
 /// records are saved before any of its notes is written, the ledger first; a save that fails
 /// stops the run there.
-pub fn write(
+fn write(
     vault: &Vault,
     changes: &[Change],
     ledger: &mut Ledger,

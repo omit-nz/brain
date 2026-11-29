@@ -1411,7 +1411,7 @@ fn clear_review_dates(
             "clearing {}; if this is interrupted, run the same command again",
             plural(plan.changes.len(), "review date")
         );
-        let out = import::write_clearing(
+        let out = import::write_over(
             &vault,
             &plan.changes,
             &mut ledger,

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use brain_index::{Index, Noted};
-use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Place, Split, Value, Vault, rel_key};
+use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
 use jiff::ToSpan;
@@ -175,7 +175,9 @@ pub fn confirm(
         noted.path
     );
     ensure!(
-        !rel.starts_with(room::ROOMS),
+        !rel.components()
+            .next()
+            .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(room::ROOMS)),
         "{} is a room post, another session's message",
         noted.path
     );
@@ -198,24 +200,17 @@ pub fn confirm(
 fn confirmed(raw: &str, me: &str, today: Date, review: Date) -> anyhow::Result<String> {
     let mut split = Split::parse(raw);
     ensure!(split.fm.is_ok(), "its frontmatter cannot be read");
-    // A list, a link or a nested key is somebody too: only a blank or missing owner is nobody.
-    let (nobody, mine) = match &split.fm {
-        Ok(Some(fm)) => match fm.get("owner") {
-            Some(Value::Text(owner)) => (owner.trim().is_empty(), owner == me),
-            Some(_) => (false, false),
-            None => (!fm.misplaced("owner"), false),
-        },
-        _ => (true, false),
-    };
+    // As the index reads it, so what the tutorial offers is what this takes.
+    let theirs = owner(&split);
     ensure!(
-        nobody || mine,
+        theirs.as_deref().is_none_or(|name| name == me),
         "it is another person's note, or its owner cannot be read"
     );
     let mut fields = vec![
         ("confirmed", today.to_string()),
         ("review", review.to_string()),
     ];
-    if nobody {
+    if theirs.is_none() {
         fields.insert(0, ("owner", me.to_string()));
     }
     let refused = || anyhow::anyhow!("its frontmatter cannot take the dates");

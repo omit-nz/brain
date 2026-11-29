@@ -300,3 +300,27 @@ fn a_withheld_memory_alone_does_not_read_as_still_reading() {
     drop(held);
     assert!(said.contains("holds no notes yet"), "{said}");
 }
+
+/// Step three offers only what `confirm` will take, so one note it cannot take never stands in
+/// the way of the rest.
+#[test]
+fn step_three_never_offers_what_confirm_refuses() {
+    let theirs = |owner: &str| format!("---\n{owner}\ndate: 2026-05-01\n---\nheron\n");
+    let notes = [
+        ("3-permanent/block.md", theirs("owner:\n  - sam")),
+        ("3-permanent/flow.md", theirs("owner: [robin]")),
+        ("3-permanent/case.md", theirs("Owner: robin")),
+        ("3-permanent/under.md", theirs("meta:\n  owner: sam")),
+        ("3-permanent/gap.md", theirs("owner:\n\n  - sam")),
+        ("3-permanent/twice.md", theirs("owner: robin\nowner: sam")),
+        (
+            "3-permanent/open.md",
+            "---\nowner: sam\ndate: 2026-05-01\nheron\n".to_string(),
+        ),
+        (NOTE, TEXT.to_string()),
+    ];
+    let notes: Vec<(&str, &str)> = notes.iter().map(|(rel, text)| (*rel, &**text)).collect();
+    let h = home(&notes);
+    let said = step(&mut server(&h), Some(3));
+    assert!(said.contains(NOTE), "{said}");
+}

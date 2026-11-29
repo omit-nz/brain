@@ -30,7 +30,7 @@ pub use follow::{Followed, sync};
 use hashes::Hashes;
 pub use memory::any as any_memory;
 pub use report::report;
-pub use review::{Left, plan as plan_clearing, rewrite_one, write as write_clearing};
+pub use review::{Left, plan as plan_clearing, rewrite_one, write_over};
 
 pub const LEDGER: &str = "import-ledger.json";
 /// Held by whoever reads, changes and saves the ledger.

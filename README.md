@@ -57,7 +57,7 @@ When a project's memory folder becomes a link to another project's, its copies m
 
 ## Limits
 
-- Only a kept note of yours, or of nobody's, can be marked still true: not one in the inbox or under `private/`, which brain would never ask about again, and not a room post. (`confirm_refuses_what_is_not_the_persons_to_confirm`)
+- Only a kept note of yours, or of nobody's, can be marked still true: not one in the inbox or under `private/`, which brain would never ask about again, and not a room post, and not one whose owner brain cannot read. (`confirm_refuses_what_is_not_the_persons_to_confirm`, `a_room_post_is_neither_offered_nor_confirmed`, `step_three_never_offers_what_confirm_refuses`)
 - A copy of a memory you marked still true loses that when the memory changes: the words are new. (`a_confirmed_copy_still_follows_its_source`)
 - A project's memory folder moved before the old name is linked to the new one gets new copies, ones you had removed included. The old copies are archived, or kept if you edited them, and the archived ones come back if you move the folder back. (`a_folder_moved_with_no_link_is_copied_anew`)
 - Do not rename or switch your notes folder once brain has followed memory, even after `brain memory unfollow`: copies made before stop following their sources, ones you had removed can be copied again, memories archived before are not brought back, and there is no supported way yet to tie them back. (`a_renamed_vault_folder_stops_following_its_copies`)

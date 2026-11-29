@@ -4,6 +4,7 @@
 //! taken away for good: an archived copy comes back, with its id, when its source does. A project
 //! whose memory folder is now a link to another's was renamed, and its copies move with it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -272,22 +273,23 @@ fn date_copies(
             continue;
         }
         let text = split.render();
-        ledger.reads(vault, &stamp.rel, &hash(raw.as_bytes()));
         keys.push((rel_key(&stamp.rel), stamp.key.clone()));
         changes.push(review::Change::new(stamp.rel.clone(), raw, text));
     }
     if changes.is_empty() {
         return Ok(());
     }
-    let mut paths: Vec<String> = changes.iter().map(|c| format!("{}\n", c.path())).collect();
+    // A copy is said and listed once, so a write refused on every pass is not repeated.
+    let listed = listed_before(&dirs.data)?;
+    let mut paths: Vec<String> = changes.iter().map(review::Change::path).collect();
+    paths.retain(|path| !listed.contains(path));
     paths.sort();
-    let name = format!("dated-copies-{today}.txt");
-    let listed = paths.concat();
-    // A write refused on every pass is said and listed once, not once a pass.
-    if std::fs::read_to_string(dirs.data.join(&name)).ok().as_ref() != Some(&listed) {
+    if !paths.is_empty() {
+        let name = format!("dated-copies-{today}.txt");
         let name = archive_name(&dirs.data, Path::new(&name), Path::new(""), |_| false);
-        write_atomic(&dirs.data, &name, listed.as_bytes(), Privacy::Private)?;
-        let copies = match changes.len() {
+        let list: String = paths.iter().map(|path| format!("{path}\n")).collect();
+        write_atomic(&dirs.data, &name, list.as_bytes(), Privacy::Private)?;
+        let copies = match paths.len() {
             1 => "1 copy".to_string(),
             n => format!("{n} copies"),
         };
@@ -296,7 +298,7 @@ fn date_copies(
             crate::out::terminal(&dirs.data.join(&name).display().to_string())
         );
     }
-    let done = review::write(
+    let done = review::write_over(
         vault,
         &changes,
         ledger,
@@ -317,6 +319,23 @@ fn date_copies(
         });
     }
     done.stopped
+}
+
+/// The vault paths every `dated-copies` list in `data` already names.
+fn listed_before(data: &Path) -> std::io::Result<HashSet<String>> {
+    let mut paths = HashSet::new();
+    for entry in std::fs::read_dir(data)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("dated-copies-")
+        {
+            let list = std::fs::read_to_string(entry.path())?;
+            paths.extend(list.lines().map(str::to_string));
+        }
+    }
+    Ok(paths)
 }
 
 /// A copy brain made that says it changed after its source did, as one made before copies took

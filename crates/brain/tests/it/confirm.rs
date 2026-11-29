@@ -280,3 +280,65 @@ fn confirm_refuses_a_withheld_stub() {
     assert!(failed, "{said}");
     assert_eq!(read(&h, COPY), stub);
 }
+
+/// A name in quotes is the same name, brain's own included: it quotes one YAML would read as
+/// something else.
+#[test]
+fn a_quoted_owner_is_the_same_person() {
+    let notes = [
+        (
+            "3-permanent/double.md",
+            "---\nowner: \"robin\"\n---\negret\n",
+        ),
+        ("3-permanent/single.md", "---\nowner: 'robin'\n---\negret\n"),
+    ];
+    let h = home(&notes);
+    for (rel, _) in notes {
+        confirmed(&h, TODAY, rel);
+        h.run(&["index"]);
+        confirmed(&h, LATER, rel);
+    }
+}
+
+#[test]
+fn an_owner_of_nothing_is_nobody() {
+    let notes = [
+        ("3-permanent/null.md", "---\nowner: null\n---\negret\n"),
+        ("3-permanent/tilde.md", "---\nowner: ~\n---\negret\n"),
+        ("3-permanent/empty.md", "---\nowner: \"\"\n---\negret\n"),
+    ];
+    let h = home(&notes);
+    for (rel, _) in notes {
+        confirmed(&h, TODAY, rel);
+        assert!(read(&h, rel).contains("owner: robin\n"), "{rel}");
+    }
+}
+
+#[test]
+fn an_owner_past_a_blank_or_comment_line_is_still_an_owner() {
+    let notes = [
+        ("3-permanent/gap.md", "---\nowner:\n\n  - sam\n---\negret\n"),
+        (
+            "3-permanent/comment.md",
+            "---\nowner:\n# theirs\n  - sam\n---\negret\n",
+        ),
+        ("3-permanent/word.md", "---\nowner:\n\n  sam\n---\negret\n"),
+    ];
+    let h = home(&notes);
+    for (rel, _) in notes {
+        let held = read(&h, rel);
+        let (said, failed) = confirm(&h, TODAY, rel);
+        assert!(failed, "{rel}: {said}");
+        assert_eq!(read(&h, rel), held, "{rel}");
+    }
+}
+
+#[test]
+fn a_room_post_is_refused_however_its_folder_is_written() {
+    let rel = "Rooms/squads/post.md";
+    let h = home(&[(rel, TEXT)]);
+    let held = read(&h, rel);
+    let (said, failed) = confirm(&h, TODAY, rel);
+    assert!(failed && said.contains("post"), "{said}");
+    assert_eq!(read(&h, rel), held);
+}

@@ -337,3 +337,70 @@ fn dating_after_another_cut_rewrite_still_follows() {
     let out = run_pass(&h);
     assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
 }
+
+/// A copy listed once is not listed again, whatever else the first list held.
+#[test]
+fn a_copy_dated_again_is_not_listed_again() {
+    let (h, _p) = copied_before(&["one", "two"]);
+    run_pass(&h);
+    let path = h.home.path().join("data/import-ledger.json");
+    for _ in 0..2 {
+        let copied = copy_path(h.vault.path(), "one");
+        let before = copy(&h, "one").unwrap().replace(LINE, "");
+        fs::write(&copied, &before).unwrap();
+        let mut ledger: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let entry = &mut ledger["memory/-proj/one.md"];
+        entry["dst_hash"] = digest(before.as_bytes()).into();
+        entry.as_object_mut().unwrap().remove("was");
+        fs::write(&path, serde_json::to_string(&ledger).unwrap()).unwrap();
+        let out = run_pass(&h);
+        assert!(!out.contains("dating"), "{out}");
+        assert!(copy(&h, "one").unwrap().contains(LINE));
+    }
+    assert_eq!(lists(&h), ["dated-copies-2026-11-29.txt"]);
+}
+
+/// A dating cut short, then the old import's review dates cleared before the next pass.
+#[test]
+fn clearing_after_a_cut_dating_still_follows() {
+    let (h, p) = copied_before(&["one"]);
+    let copied = copy_path(h.vault.path(), "one");
+    let stamped_review = copy(&h, "one")
+        .unwrap()
+        .replacen("---\n", "---\nreview: 2026-07-01\n", 1);
+    fs::write(&copied, &stamped_review).unwrap();
+    let path = h.home.path().join("data/import-ledger.json");
+    let mut ledger: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    ledger["memory/-proj/one.md"]["dst_hash"] = digest(stamped_review.as_bytes()).into();
+    fs::write(&path, serde_json::to_string(&ledger).unwrap()).unwrap();
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_ABORT_AFTER_CLEARED", "0")
+        .args(["--now", "2026-11-29T00:00:00Z", "memory", "run"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let day: jiff::civil::Date = "2026-07-01".parse().unwrap();
+    let days: Vec<String> = (1..=90)
+        .map(|back| {
+            day.checked_sub(jiff::Span::new().days(back))
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    let mut args = vec![
+        "--now",
+        "2026-11-29T00:00:00Z",
+        "import",
+        "clear-review-dates",
+        "--apply",
+    ];
+    for day in &days {
+        args.extend(["--imported-on", day]);
+    }
+    h.run(&args);
+    assert!(!copy(&h, "one").unwrap().contains("review:"));
+    stamped(&p, "one", "egret moved");
+    let out = run_pass(&h);
+    assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
+}
