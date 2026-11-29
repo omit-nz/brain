@@ -83,7 +83,7 @@ fn follow_memory(
     clock: &dyn Clock,
 ) -> anyhow::Result<Option<Followed>> {
     let config = Config::load(dirs)?;
-    let Some(followed) = &config.memory.follow else {
+    let Some(followed) = &config.memory.projects else {
         return Ok(None);
     };
     let Some(_held) = Lock::try_acquire(&dirs.data.join(import::LOCK))? else {

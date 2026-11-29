@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use brain_index::activity::Activity;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_report::{Door, Event};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Home;
 use super::import::link_dir;
+use super::mcp::Mcp;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -996,4 +997,43 @@ fn the_daemon_names_a_copy_it_kept_when_its_source_went() {
         || d.stderr().contains("working-memory/-proj/plan.md"),
         || d.stderr(),
     );
+}
+
+/// A daemon setup cannot restart, as one run by hand, goes on running the code it started with.
+#[test]
+fn setup_says_to_restart_a_daemon_it_did_not() {
+    let h = Home::new();
+    h.init();
+    let line = "was not restarted";
+    let said = h.run(&["setup", "--auto"]);
+    assert!(!said.contains(line), "{said}");
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let said = h.run(&["setup", "--auto"]);
+    assert!(said.contains(line), "{said}");
+}
+
+/// Following becomes a default of setup, never of an update: nothing but a setup run starts it.
+#[test]
+fn an_update_alone_follows_nothing() {
+    let h = Home::new();
+    h.init_without_setup();
+    let memory = h.user.path().join(".claude/projects/p/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("a.md"), "a memory\n").unwrap();
+    let config = h.home.path().join("config/config.toml");
+    let before = fs::read_to_string(&config).unwrap();
+    h.run(&["index"]);
+    h.brain()
+        .args(["hook", "session-start"])
+        .write_stdin("{}")
+        .assert()
+        .success();
+    Mcp::start(&h).text("search_my_brain", json!({"query": "memory"}));
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(fs::read_to_string(&config).unwrap(), before);
+    let copies = h.vault.path().join("working-memory");
+    assert!(!copies.exists() || fs::read_dir(copies).unwrap().next().is_none());
 }

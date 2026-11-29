@@ -68,12 +68,25 @@ impl Index {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
         let mut skipped = BTreeMap::new();
-        let mut st = self.conn.prepare("SELECT why FROM skipped")?;
-        for why in st.query_map([], |r| r.get::<_, String>(0))? {
-            let why = why?;
+        let mut withheld = Vec::new();
+        let mut st = self
+            .conn
+            .prepare("SELECT path, why FROM skipped ORDER BY path")?;
+        let credential = brain_note::Skip::Credential.describe();
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (path, why) = row?;
             let reason = why.split(':').next().unwrap_or_default().to_string();
             *skipped.entry(reason).or_insert(0) += 1;
+            if why == credential {
+                withheld.push(path);
+            }
         }
+        let rules: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'rules'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
         Ok(Stats {
             notes: notes as usize,
             embedded: embedded as usize,
@@ -81,6 +94,8 @@ impl Index {
             pending: pending as usize,
             unidentified: unidentified as usize,
             skipped,
+            withheld,
+            behind_rules: rules.is_some_and(|rules| rules != brain_note::RULES.to_string()),
         })
     }
 
@@ -228,4 +243,8 @@ pub struct Stats {
     pub unidentified: usize,
     /// Skipped files and failed embeddings, counted by reason.
     pub skipped: BTreeMap<String, usize>,
+    /// Memory copies not searched because they look like they hold a credential.
+    pub withheld: Vec<String>,
+    /// Another brain's reading rules built the index, and no pass has read it since.
+    pub behind_rules: bool,
 }

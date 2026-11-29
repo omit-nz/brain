@@ -8,7 +8,8 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use brain_note::{
-    Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, listed_summary, rel_key, wikilinks,
+    Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, holds_secret, listed_summary,
+    rel_key, wikilinks,
 };
 
 fn disc(raw: &str, place: Place) -> Disclosure {
@@ -535,5 +536,249 @@ fn a_file_ending_at_the_closing_fence_round_trips() {
         let split = Split::parse(raw);
         assert!(matches!(split.fm, Ok(Some(_))));
         assert_eq!(split.render(), raw);
+    }
+}
+
+/// One of each credential form brain knows, built here so no scanner reads a key in this file.
+fn credentials() -> Vec<String> {
+    let v = "q7".repeat(6);
+    let run = |n: usize| "aB3".repeat(n).chars().take(n).collect::<String>();
+    let caps = |n: usize| "A7".repeat(n).chars().take(n).collect::<String>();
+    let mut all: Vec<String> = [
+        "DB_PASSWORD=",
+        "PGPASSWORD=",
+        "GITHUB_TOKEN: ",
+        "AWS_SECRET_ACCESS_KEY=",
+        "dbPassword: ",
+        "accessToken=",
+        "**Password:** ",
+        "passphrase: ",
+    ]
+    .iter()
+    .map(|name| format!("{name}{v}"))
+    .collect();
+    all.push(format!("SECRET_KEY = '{v}'"));
+    for name in ["password", "SecretAccessKey"] {
+        all.push(format!("\"{name}\": \"{v}\""));
+    }
+    for (prefix, n) in [
+        ("ghp_", 36),
+        ("gho_", 36),
+        ("ghs_", 36),
+        ("ghu_", 36),
+        ("ghr_", 36),
+        ("github_pat_", 30),
+        ("glpat-", 20),
+        ("rk_live_", 24),
+        ("whsec_", 24),
+        ("npm_", 36),
+        ("hf_", 30),
+        ("AIza", 35),
+    ] {
+        all.push(format!("the key {prefix}{}", run(n)));
+    }
+    for prefix in ["AKIA", "ASIA"] {
+        all.push(format!("the key {prefix}{}", caps(16)));
+    }
+    all.push(format!("use sk-{}", run(24)));
+    all.push(format!("sk-{}", run(24)));
+    all.push(format!(
+        "{}\nMIIEvQ",
+        armour("BEGIN", "PGP PRIVATE").replace("KEY-", "KEY BLOCK-")
+    ));
+    // Values that only look like a slot, a variable or a call, and pairs hidden behind one.
+    let digits = "41".repeat(4);
+    all.extend([
+        format!("password: {digits}"),
+        format!("PASSWORD=aB3<{v}"),
+        format!("password: aB3(4{v}"),
+        format!("PASSWORD=$aB3{v}"),
+        format!("POSTGRES_PASSWORD: ${{POSTGRES_PASSWORD:-{v}}}"),
+        format!("api_key=<KEY>&secret={v}"),
+        format!("token=$T;password={v}"),
+        format!("token=$(printenv);password={v}"),
+        format!("token: [{v}]"),
+    ]);
+    // The ways Markdown and config write a name before its value.
+    all.extend([
+        format!("**Password**: {v}"),
+        format!("__Password__: {v}"),
+        format!("`DB_PASSWORD`: {v}"),
+        format!("'password' => '{v}'"),
+        format!("API key: {v}"),
+        format!("**API key:** `{v}`"),
+        format!("Secret key: {v}"),
+        format!("Access key: {v}"),
+        format!("Password:\n{v}"),
+        format!("password: {v} is the one for the router"),
+        format!("password = {v} # the staging box"),
+        format!(":password => \"{v}\""),
+        format!("password => '{v}',"),
+    ]);
+    // A space that is not a plain one, as French typography and some editors put it.
+    for space in ['\u{a0}', '\u{202f}', '\u{3000}'] {
+        all.push(format!("password:{space}{v}"));
+        all.push(format!("password{space}: {v}"));
+    }
+    // Values close to a variable, a path, a reference or a sentence, and not one.
+    let year = "20".repeat(2);
+    all.extend([
+        format!("password: SUMMER_{year}"),
+        format!("PASSWORD=ADMIN_PASS_{year}"),
+        format!("password: K7QF_9XMZ_{year}"),
+        format!("password: env.{v}"),
+        format!("password: Wifi::Guest{year}"),
+        format!("password::{v}"),
+        format!("api_key=op://{v}"),
+        format!("secret: /{{{v}"),
+        "Password: Hunter-Valley for the guest network".to_string(),
+        // Longer than the pattern reads at once, so its start says nothing.
+        format!("password=AB{}", "_AB".repeat(100)),
+    ]);
+    // A web address that is itself the secret, given to a name.
+    let run = "q7".repeat(10);
+    let id = ["0b1c2d3e", "4f5a", "6b7c", "8d9e", "0a1b2c3d4e5f"].join("-");
+    all.extend([
+        format!("secret: https://example.com/hooks/{run}"),
+        format!("webhook_secret: http://example.com/in/{id}"),
+        format!("token: https://example.com/callback?k={run}"),
+        format!("API key: https://example.com/d/{run}/edit"),
+        format!("secret: <https://example.com/{run}>"),
+        format!("secret: [hook](https://example.com/{run})"),
+        format!("'secret' => 'HTTPS://example.com/{run}',"),
+    ]);
+    // A webhook address of a known host needs no name before it.
+    let long = "Zq8".repeat(23);
+    let digits = "12".repeat(9);
+    all.extend([
+        format!("post it to https://hooks.slack.com/services/T0AB12CD/B0EF34GH/{run}"),
+        format!("hooks.slack.com/workflows/T0AB12CD/A0EF34GH/{digits}/{run}"),
+        format!("see https://discord.com/api/webhooks/{digits}/{long}"),
+        format!("https://discordapp.com/api/v10/webhooks/{digits}/{long}"),
+        "https://hooks.zapier.com/hooks/catch/1234567/ab12cd3/".to_string(),
+        format!("https://acme.webhook.office.com/webhookb2/{id}@{id}/IncomingWebhook/{run}/{id}"),
+        format!("https://outlook.office.com/webhook/{id}@{id}/IncomingWebhook/{run}/{id}"),
+        format!("https://api.telegram.org/bot{digits}:{run}{run}/sendMessage"),
+    ]);
+    all
+}
+
+const ORDINARY: &[&str] = &[
+    "[[task-completion-notification-handling-notes]]",
+    "risk-assessment-and-mitigation-plan-2026",
+    "the token is refreshed hourly",
+    "passwords are kept in the manager",
+    "max_token: 200000",
+    "next_token: Option<String>,",
+    "csrf_token = request.cookies.get('x')",
+    "refresh_token: string;",
+    "OLD_PWD=$(pwd)",
+    "GITHUB_TOKEN=$GITHUB_TOKEN",
+    "\"token\": \"string\"",
+    "API_KEY=<your-api-key>",
+    "",
+    "**Token:** stored in the keychain",
+    "the secret: batching the writes",
+    "## Access token:\n\nRotate it monthly from the console",
+    "API key: stored in the office safe",
+    "**Password**: managed by the front desk",
+    "Token:\nRotate it monthly",
+    "secret = fall-back address wins when both are set",
+    "error: 1Password: failed to fill whole buffer",
+    "- Token: 1Password item \"font registry\"",
+    "open it with the order number as password: decrypt in the worker",
+    "`API_KEY: env.API_KEY ?? ''`",
+    "KEY_TOKEN=process.env.KEY_TOKEN",
+    "UPLOAD_TOKEN=op://vault-name/item-name/field`,",
+    "Token::Comma => {}",
+    "Token: [[the-registry-token-note]].",
+    "pass `?token=<id>`) on the link",
+    "the token: `KILN_ID=<id>` goes in the env file",
+    "token = `b64url(JSON{a,b}).b64url(hmac(KEY, KILN))`",
+    "SECRET=/{sub(/^X=/,\"\")}",
+    "**Env token**: `KILN_TOKEN_VARS` is pinned",
+    "fn is_blank(token: Option<&str>) -> bool",
+    "let token: kiln_shed::InitToken = start();",
+    "<input name=\"password\" value=<value>>",
+    "token = \"refresh the page\"",
+    "PASSWORD=$dbPass",
+    "password: $newPassword",
+    "$token = $env:GITHUB_TOKEN",
+    "-H \"x-api-key: $apiKey\"",
+    "password: ${config.password}",
+    "token: {{apiKey}}",
+    "api_key: \"{{API_KEY}}\"",
+    "client_secret={client_secret}&code=x",
+    "password: [redacted]",
+    "token: [your-token]",
+    "Password: [[Front desk router]]",
+    "API key: [dashboard](https://example.com/keys)",
+    "token: format!(\"Bearer {}\", jwt)",
+    "token: include_str!(\"t.txt\")",
+    "token = create_token(",
+    "token = sign({ id })",
+    "token = (await getToken())",
+    "password = input(\"Enter: \")",
+    "TOKEN=\"${TOKEN:-}\"",
+    "API_TOKEN=${API_TOKEN:?}",
+    "'password' => 'hashed',",
+    "'password' => 'required|min:8',",
+    "'password' => $dbPassword,",
+    "Private key: ~/.ssh/id_ed25519",
+    "Secret key: `.env.local`",
+    "API key: https://example.com/keys",
+    "API key: 1Password",
+    "Access key: rotated.",
+    "TOKEN=op://...>",
+    "assert_eq!(lex.next(), Some(Ok(Token::Text)));",
+    "use stop_token::prelude::*;",
+    "hash_password::<Sha256>(\"my_password\", \"abcd\", &mut buf);",
+    "- Rename `ToPrivateKey` => `EncodeKey`/`DecodeKey`",
+    "secret: https://example.com",
+    "token: https://docs.example.com/guides/how-to-rotate-api-keys-in-2026",
+    "Secret key: https://example.com/orgs/123456789012345678/keys",
+    "token: https://example.com/AuthenticationAndAuthorisation",
+    "secret: https://q7q7q7q7q7q7q7q7q7q7.example.com/keys",
+    "secret: ./config/q7q7q7q7q7q7q7q7q7q7",
+    "Incoming webhooks post to https://hooks.slack.com/services/...",
+    "set it to https://hooks.slack.com/services/YOUR/WEBHOOK/URL",
+    "https://discord.com/api/webhooks/<id>/<token>",
+    "https://api.telegram.org/bot<token>/sendMessage",
+    "the build is at https://example.com/runs/q7q7q7q7q7q7q7q7q7q7",
+];
+
+#[test]
+fn a_value_longer_than_the_match_is_scrubbed_to_its_end() {
+    let long = "aB3".repeat(200);
+    for text in [format!("password={long}"), format!("\"token\": \"{long}\"")] {
+        assert!(holds_secret(&text), "{}", &text[..20]);
+        let s = listed_summary(&text);
+        assert!(s.contains("[REDACTED]") && !s.contains("aB3"), "{s}");
+    }
+}
+
+#[test]
+fn each_listed_credential_form_is_a_secret() {
+    for text in credentials() {
+        assert!(holds_secret(&format!("a note\n\n{text}\n")), "{text}");
+    }
+}
+
+#[test]
+fn ordinary_text_holds_no_secret() {
+    for &text in ORDINARY {
+        assert!(!holds_secret(text), "{text}");
+    }
+}
+
+#[test]
+fn holds_secret_is_the_patterns_listed_summary_scrubs() {
+    for text in credentials() {
+        let s = listed_summary(&text);
+        assert!(s.contains("[REDACTED]"), "{text}: {s}");
+    }
+    for &text in ORDINARY {
+        let s = listed_summary(text);
+        assert!(!s.contains("[REDACTED]"), "{text}: {s}");
     }
 }

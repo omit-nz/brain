@@ -879,3 +879,296 @@ fn a_call_that_named_an_archived_memory_says_so() {
     assert_eq!(copy(&h, "one"), Some(text.clone()));
     assert_eq!(calls()["archived"], serde_json::json!([]));
 }
+
+/// What `brain search` shows of the copy `name`, if anything.
+fn found(h: &Home, name: &str) -> bool {
+    h.run(&["search", "kiln"])
+        .contains(&format!("working-memory/-proj/{name}.md"))
+}
+
+/// A memory that holds a key: one line beside it, and the key.
+fn keyed_text() -> String {
+    format!("kept by the door, DB_PASSWORD={}", "q7".repeat(6))
+}
+
+#[test]
+fn a_memory_holding_a_key_is_copied_as_a_note_that_holds_none_of_it() {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write("plain", "kiln hours");
+    p.write("keyed", &keyed_text());
+    follow(&h, &p);
+    let stub = copy(&h, "keyed").unwrap();
+    for held in ["kept by the door", &"q7".repeat(6), "DB_PASSWORD"] {
+        assert!(!stub.contains(held), "{held}: {stub}");
+    }
+    let source = p.file("keyed").canonicalize().unwrap();
+    for says in [
+        "visibility: private",
+        "withheld: credential",
+        "brain did not copy this memory",
+        &source.display().to_string(),
+    ] {
+        assert!(stub.contains(says), "{says}: {stub}");
+    }
+    assert!(found(&h, "plain"));
+    assert!(!found(&h, "keyed"));
+    let said = h.run(&["status"]);
+    assert!(
+        said.contains("not searched: working-memory/-proj/keyed.md"),
+        "{said}"
+    );
+    // The next pass leaves the stub as it is.
+    assert!(pass(&h).contains("0 copied, 0 updated"));
+}
+
+/// Rewrites what the ledger records of one copy, to leave things as another brain would have.
+fn record(h: &Home, name: &str, field: &str, bytes: &str) {
+    use sha2::{Digest, Sha256};
+    let path = h.home.path().join("data/import-ledger.json");
+    let mut ledger: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let hash: String = Sha256::digest(bytes.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    ledger[format!("memory/-proj/{name}.md")][field] = hash.into();
+    fs::write(&path, ledger.to_string()).unwrap();
+}
+
+/// An earlier release copied a keyed memory whole. brain takes the words back out of a copy it
+/// made, and never out of one the person has written in.
+#[test]
+fn a_whole_copy_of_a_keyed_memory_is_rewritten_unless_the_person_edited_it() {
+    let (h, _p) = keyed(&["ours".to_string(), "theirs".to_string()]);
+    let whole = format!("---\nvisibility: private\n---\n{}\n", keyed_text());
+    for name in ["ours", "theirs"] {
+        fs::write(copy_path(h.vault.path(), name), &whole).unwrap();
+    }
+    record(&h, "ours", "dst_hash", &whole);
+    let said = pass(&h);
+    assert!(said.contains("1 updated"), "{said}");
+    // The edited one's source has not changed, so there is nothing to say of it.
+    assert!(said.contains("0 kept as they are"), "{said}");
+    assert!(copy(&h, "ours").unwrap().contains("withheld: credential"));
+    assert_eq!(copy(&h, "theirs").unwrap(), whole);
+}
+
+/// A rule that stops matching a memory gives its words back, though the memory did not change.
+#[test]
+fn a_stub_whose_source_holds_no_key_is_copied_again() {
+    let (h, p) = keyed(&["one".to_string()]);
+    p.write("one", "kiln hours are on the wall");
+    record(
+        &h,
+        "one",
+        "src_hash",
+        &fs::read_to_string(p.file("one")).unwrap(),
+    );
+    let said = pass(&h);
+    assert!(said.contains("1 updated"), "{said}");
+    assert!(
+        copy(&h, "one")
+            .unwrap()
+            .contains("kiln hours are on the wall")
+    );
+}
+
+/// The writer is held, so no index pass runs to purge what the stub replaced.
+#[test]
+fn a_stub_written_over_a_copy_purges_what_traces_kept_of_it() {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write("one", "the glaze shelf is by the window");
+    let _writer = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    follow(&h, &p);
+    assert!(traced(&h).contains("glaze shelf"), "{}", traced(&h));
+    p.write("one", &keyed_text());
+    pass(&h);
+    assert!(!traced(&h).contains("glaze shelf"), "{}", traced(&h));
+}
+
+/// What a person wrote in a stub is theirs: brain leaves it, and says how to have it searched.
+#[test]
+fn a_stub_the_person_wrote_in_is_kept_and_can_be_searched() {
+    let (h, p) = keyed(&["one".to_string()]);
+    let stub = copy(&h, "one").unwrap();
+    assert!(stub.contains("delete its `withheld` line"), "{stub}");
+    let mine = format!("{stub}\nthe spare is in the blue drawer\n");
+    fs::write(copy_path(h.vault.path(), "one"), &mine).unwrap();
+    let said = pass(&h);
+    assert!(said.contains("0 updated"), "{said}");
+    assert!(said.contains("0 kept as they are"), "{said}");
+    let status = h.run(&["status"]);
+    assert!(status.contains("any `withheld` line"), "{status}");
+    p.write("one", "kiln hours are on the wall");
+    pass(&h);
+    assert_eq!(copy(&h, "one").unwrap(), mine);
+    fs::write(
+        copy_path(h.vault.path(), "one"),
+        mine.replace("withheld: credential\n", ""),
+    )
+    .unwrap();
+    h.run(&["index"]);
+    assert!(h.run(&["search", "blue drawer"]).contains("one.md"));
+}
+
+/// The stub names where to take the key out, so it follows the memory to another folder.
+#[test]
+fn a_stub_names_the_folder_now_followed() {
+    let (h, p) = keyed(&["one".to_string()]);
+    let moved = Projects::new();
+    fs::create_dir_all(moved.file("one").parent().unwrap()).unwrap();
+    fs::copy(p.file("one"), moved.file("one")).unwrap();
+    follow(&h, &moved);
+    let now = moved.file("one").canonicalize().unwrap();
+    let stub = copy(&h, "one").unwrap();
+    assert!(stub.contains(&now.display().to_string()), "{stub}");
+    assert!(pass(&h).contains("0 copied, 0 updated"));
+}
+
+/// An archived memory that comes back holding a key takes its earlier words out of the traces.
+#[test]
+fn a_memory_back_with_a_key_purges_what_traces_kept_of_it() {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write("one", "the glaze shelf is by the window");
+    p.write("other", "kiln hours");
+    let _writer = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    follow(&h, &p);
+    p.remove("one");
+    pass(&h);
+    pass(&h);
+    assert!(archived(&h, "one"));
+    p.write("one", &keyed_text());
+    pass(&h);
+    assert!(copy(&h, "one").unwrap().contains("withheld: credential"));
+    assert!(!traced(&h).contains("glaze shelf"), "{}", traced(&h));
+}
+
+/// Every reply the traces hold.
+fn traced(h: &Home) -> String {
+    let store = omit_agent_trace::Store::open(&h.home.path().join("data/traces.db")).unwrap();
+    store
+        .runs()
+        .unwrap()
+        .iter()
+        .flat_map(|run| store.spans(&run.id).unwrap())
+        .map(|span| format!("{:?}", span.response))
+        .collect()
+}
+
+#[test]
+fn a_memory_with_its_key_removed_is_searched_again() {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write(
+        "keyed",
+        &format!("kiln login DB_PASSWORD={}", "q7".repeat(6)),
+    );
+    follow(&h, &p);
+    assert!(!found(&h, "keyed"));
+    p.write("keyed", "kiln login is kept in the safe");
+    pass(&h);
+    assert!(found(&h, "keyed"));
+}
+
+/// `names` as memories holding a credential, followed.
+fn keyed(names: &[String]) -> (Home, Projects) {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    for name in names {
+        p.write(
+            name,
+            &format!(
+                "the kiln log is kept by the door, DB_PASSWORD={}",
+                "q7".repeat(6)
+            ),
+        );
+    }
+    follow(&h, &p);
+    (h, p)
+}
+
+#[test]
+fn status_names_what_it_withheld() {
+    let (h, _p) = keyed(&["one".to_string()]);
+    let said = h.run(&["status"]);
+    assert!(
+        said.contains("not searched: working-memory/-proj/one.md"),
+        "{said}"
+    );
+    assert!(
+        said.contains("take the key out of its source memory"),
+        "{said}"
+    );
+    let v = h.json(&["status", "--json"]);
+    assert_eq!(
+        v["withheld"],
+        serde_json::json!(["working-memory/-proj/one.md"])
+    );
+    assert_eq!(v["index_behind"], false);
+}
+
+#[test]
+fn status_names_ten_withheld_and_counts_the_rest() {
+    let names: Vec<String> = (0..12).map(|n| format!("note-{n:02}")).collect();
+    let (h, _p) = keyed(&names);
+    let said = h.run(&["status"]);
+    assert_eq!(said.matches("not searched: ").count(), 10, "{said}");
+    assert!(
+        said.contains("and 2 more (`brain status --json` lists them)"),
+        "{said}"
+    );
+    assert_eq!(
+        h.json(&["status", "--json"])["withheld"]
+            .as_array()
+            .unwrap()
+            .len(),
+        12
+    );
+}
+
+#[test]
+fn status_says_when_another_brain_built_the_index() {
+    let (h, _p) = keyed(&["one".to_string()]);
+    let line = "the index was built by another version of brain";
+    assert!(!h.run(&["status"]).contains(line));
+    rusqlite::Connection::open(h.home.path().join("data/index.db"))
+        .unwrap()
+        // As one left by a newer brain and read after going back.
+        .execute("UPDATE meta SET value = '99' WHERE key = 'rules'", [])
+        .unwrap();
+    assert!(h.run(&["status"]).contains(line));
+    assert_eq!(h.json(&["status", "--json"])["index_behind"], true);
+    h.run(&["index"]);
+    assert!(!h.run(&["status"]).contains(line));
+}
+
+#[test]
+fn the_follow_trace_keeps_no_text_of_a_withheld_copy() {
+    let (h, _p) = keyed(&["one".to_string()]);
+    let replies = traced(&h);
+    assert!(
+        replies.contains("withheld: looks like it holds a credential"),
+        "{replies}"
+    );
+    assert!(!replies.contains("kept by the door"), "{replies}");
+}
+
+/// A file name may hold a line break, which would pass for a line of brain's own.
+#[cfg(unix)]
+#[test]
+fn status_keeps_a_withheld_name_on_one_line() {
+    let (h, _p) = keyed(&["one\ndaemon: stopped".to_string()]);
+    let said = h.run(&["status"]);
+    assert!(
+        said.contains("not searched: working-memory/-proj/one daemon: stopped.md"),
+        "{said}"
+    );
+}

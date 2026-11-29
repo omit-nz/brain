@@ -4,10 +4,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, text_of};
+use brain_note::{
+    Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, WITHHELD, holds_secret, text_of,
+};
 use brain_platform::fs::is_link;
 
-use super::{Source, Written};
+use super::{Source, Written, follow::source_of};
 
 /// Every memory file to import, in a stable order. A project or memory folder that is a link is
 /// skipped as one, so a tree reached twice is read once.
@@ -102,20 +104,19 @@ fn text(v: Option<Value>) -> Option<String> {
 }
 
 /// The memory as a brain note: a new block with its id, title, kind, private visibility and
-/// owner, then its description, or its name, as the first body line.
+/// owner, then its description, or its name, as the first body line. A memory that holds a
+/// credential is not copied: a stub says so, in no words of the memory's own.
 pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> {
+    if holds_secret(&s.raw) {
+        return stub(s, id, w);
+    }
     let split = Split::parse(&s.raw);
     let fm = split.fm.as_ref().ok().and_then(Option::as_ref);
     let get = |k: &str| fm.and_then(|f| text(f.get(k)));
     let kind = get("type")
         .or_else(|| fm.and_then(|f| text(f.get_path(&["metadata", "type"]))))
         .map_or(Kind::Knowledge, |t| kind_of(&t));
-    let stem = s
-        .dst_rel
-        .file_stem()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let title = get("name").unwrap_or(stem);
+    let title = get("name").unwrap_or_else(|| stem(s));
     // One line about the memory leads every copy, so its own first line is always the next: the
     // date reader counts on it.
     let head = fm
@@ -126,21 +127,68 @@ pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> 
     // With frontmatter that never closes, the body is the whole file.
     let own = split.body.trim_start_matches(['\n', '\r']);
     let body = format!("{head}\n\n{own}");
+    render(
+        s,
+        id,
+        &[
+            ("title", &title),
+            ("kind", kind.as_str()),
+            ("visibility", "private"),
+            ("owner", w.me),
+        ],
+        &body,
+    )
+}
+
+fn stem(s: &Source) -> String {
+    s.dst_rel
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// A file name may hold a line break, which a stub's words and frontmatter may not.
+fn one_line(text: &str) -> String {
+    text.replace(['\n', '\r'], " ")
+}
+
+/// The source file as a stub names it.
+pub(super) fn named(s: &Source) -> String {
+    let source = s.from.as_deref().map(|from| source_of(from, &s.key));
+    one_line(&source.unwrap_or_default().display().to_string())
+}
+
+fn stub(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> {
+    let body = format!(
+        "brain did not copy this memory: it looks like it holds a key or password.\n\n\
+         Take it out of {} and brain copies the memory here. brain does not write over a note \
+         you have written in: delete its `withheld` line to have it searched.\n",
+        named(s)
+    );
+    render(
+        s,
+        id,
+        &[
+            ("title", &one_line(&stem(s))),
+            ("kind", Kind::Knowledge.as_str()),
+            ("visibility", "private"),
+            ("owner", w.me),
+            WITHHELD,
+        ],
+        &body,
+    )
+}
+
+fn render(s: &Source, id: &str, fields: &[(&str, &str)], body: &str) -> anyhow::Result<String> {
     let unsafe_value = |k: &str| anyhow::anyhow!("{}: {k} cannot hold a line break", s.key);
     let mut out = Frontmatter::new_with("id", id, "\n").map_err(|_| unsafe_value("id"))?;
-    let fields = [
-        ("title", title),
-        ("kind", kind.as_str().to_string()),
-        ("visibility", "private".to_string()),
-        ("owner", w.me.to_string()),
-    ];
     for (k, v) in fields {
-        out.set(k, &v).map_err(|_| unsafe_value(k))?;
+        out.set(k, v).map_err(|_| unsafe_value(k))?;
     }
     Ok(Split {
         bom: false,
         fm: Ok(Some(out)),
-        body: &body,
+        body,
     }
     .render())
 }

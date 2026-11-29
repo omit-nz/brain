@@ -77,6 +77,10 @@ fn holds(vault: &Vault, rel: &Path, id: Option<&str>) -> std::io::Result<Option<
 }
 
 impl Archive {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn load(dirs: &Dirs) -> anyhow::Result<Archive> {
         let path = dirs.data.join(FILE);
         match std::fs::read_to_string(&path) {

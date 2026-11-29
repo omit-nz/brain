@@ -14,7 +14,8 @@ use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
 use crate::config::Config;
-use crate::import::Ledger;
+use crate::daemon::writer_lock;
+use crate::import::{self, Ledger};
 use crate::offer;
 use crate::out::terminal;
 use crate::plugin;
@@ -84,13 +85,28 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let vault_given = given.is_some();
     let root = notes_folder(dirs, &home, given, configured)?;
 
-    let followed = before.as_ref().is_some_and(|c| c.memory.follow.is_some());
+    let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
+    let said_no = before.as_ref().is_some_and(|c| c.memory.off);
+    let memory_folder = followable(&projects);
+    // What an unanswered question comes to: what is followed stays, else follow where nothing
+    // speaks against it. A copied memory with nothing followed cannot be told from an unfollow.
+    // A broken record never blocks saying no: it is not read once the person has answered, and
+    // guided setup still asks over it, offering off.
+    let unsettled = args.memory.is_none() && !followed && !said_no && memory_folder.is_some();
+    let copied = match unsettled.then(|| import::memory_was_copied(dirs)) {
+        Some(Err(e)) if guided => {
+            eprintln!("{}", terminal(&format!("brain: {e:#}")));
+            true
+        }
+        read => read.transpose()?.unwrap_or(false),
+    };
+    let follows_unasked = args.memory.is_none() && (followed || (unsettled && !copied));
     let memory = match args.memory {
         // Enter on a shown `off` is the person taking it, so it is recorded as their no.
         None if guided => ask_switch(
             "Keep copies of Claude Code's auto-memory?",
-            followed,
-            (!followed).then_some(Switch::Off),
+            follows_unasked,
+            (!follows_unasked).then_some(Switch::Off),
         )?,
         memory => memory,
     };
@@ -109,7 +125,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             eprintln!("{}", terminal(&format!("brain: {e:#}")));
         }
     }
-    let found = followable(&projects);
+    let found = memory_folder.clone();
     let mut sent = true;
     let config = Config::update(dirs, |before| {
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
@@ -121,9 +137,14 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         if me_given {
             config.me = me.clone();
         }
-        match memory {
+        let wanted = match memory {
+            Some(switch) => Some(switch),
+            // A no recorded while setup was asking still counts.
+            None => (follows_unasked && !config.memory.off).then_some(Switch::On),
+        };
+        match wanted {
             Some(Switch::On) => {
-                let folder = config.memory.follow.take().or(found);
+                let folder = config.memory.projects.take().or(found);
                 config.memory.on(folder);
             }
             Some(Switch::Off) => config.memory.off(),
@@ -139,16 +160,19 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         usage::mark_switched(dirs, clock.today())?;
     }
 
-    let memory_line = match (&config.memory.follow, memory) {
-        (Some(folder), _) => format!(
-            "Auto-memory: followed from {}; its copies are private notes.",
+    let memory_line = match &config.memory.projects {
+        Some(folder) => format!(
+            "Auto-memory: followed from {}; its copies are private notes. One that looks like it \
+             holds a key or password is not copied: a note in its place says so (`brain status` \
+             names them); a key written in plain prose is not caught. `brain memory unfollow` stops \
+             following.",
             folder.display()
         ),
-        (None, Some(Switch::On)) => format!(
+        None if !config.memory.off && memory_folder.is_none() => format!(
             "Auto-memory: no folder at {} yet; `brain memory follow <folder>` follows one later.",
             projects.display()
         ),
-        (None, _) => "Auto-memory: not followed; `brain setup --memory on` follows it.".into(),
+        None => "Auto-memory: not followed; `brain setup --memory on` follows it.".into(),
     };
     let usage_line = if config.usage.send {
         "Usage counts to omit: on; `brain usage off` stops them."
@@ -163,11 +187,20 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             config.vault.display()
         ))
     );
+    // Asked first: a daemon started below takes the lock itself.
+    let writing = Lock::is_held(&writer_lock(dirs));
     // A brain that already had a config may have a daemon the person stopped.
-    if before.is_none() {
+    let restarted = if before.is_none() {
         cli::start_daemon(dirs);
+        false
     } else {
-        cli::restart_daemon(dirs);
+        cli::restart_daemon(dirs)
+    };
+    if writing && !restarted {
+        println!(
+            "A brain that is already running was not restarted. Stop it and start it again, or it \
+             goes on working as the release it started as."
+        );
     }
     if !plugin::written(dirs) {
         println!(

@@ -120,6 +120,12 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
         return skipped("a link, which brain does not follow");
     }
     match std::fs::read_to_string(folder.join("MEMORY.md")) {
+        // The whole file is tested, so a key past what would be shown still leaves it out.
+        Ok(text) if brain_note::holds_secret(&text) => Some(format!(
+            "{} is left out: it looks like it holds a key or password. Take it out of the file \
+             to see the index again.",
+            folder.join("MEMORY.md").display()
+        )),
         Ok(text) => Some(text),
         Err(e) => skipped(&format!("its MEMORY.md cannot be read: {e}")),
     }

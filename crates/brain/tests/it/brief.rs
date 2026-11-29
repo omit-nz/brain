@@ -417,3 +417,25 @@ fn a_kept_or_moved_note_is_not_purged() {
     h.run(&["index"]);
     assert_eq!(holding(&h, 1), 1);
 }
+
+#[test]
+fn the_brief_leaves_out_an_index_that_holds_a_credential() {
+    let claude = Claude::new();
+    let value = "q7".repeat(6);
+    // Far past the part of an index the brief would show.
+    let long = format!(
+        "{}- the door code: PASSWORD={value}\n",
+        "- [a](a.md): one line of many\n".repeat(800)
+    );
+    let keyed = claude.memory("-keyed", &long);
+    let clean = claude.memory("-clean", "- [prices](prices.md): the day rate\n");
+    let h = brain(&[&keyed, &clean]);
+    let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
+    assert!(
+        said.contains("is left out: it looks like it holds a key or password"),
+        "{said}"
+    );
+    assert!(!said.contains(&value), "{said}");
+    assert!(!said.contains("one line of many"), "{said}");
+    assert!(said.contains("the day rate"), "{said}");
+}

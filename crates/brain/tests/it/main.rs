@@ -309,7 +309,7 @@ fn two_setup_writes_never_lose_a_key() {
     let writes: [(&[&str], &str); 4] = [
         (&["init", "--me", "sam", "--vault"], "me = \"sam\""),
         (&["usage", "on"], "!send = false"),
-        (&["memory", "follow", followed], "follow = "),
+        (&["memory", "follow", followed], "projects = "),
         (&["memory", "unfollow"], "[setup]"),
     ];
     for (args, change) in writes.into_iter().chain([(&["setup"][..], "ran = ")]) {
