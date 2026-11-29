@@ -350,7 +350,10 @@ fn a_yes_is_checked_against_the_words_that_are_kept() {
         drop(held);
         let (server, (reply, failed)) = asking.join().unwrap();
         m = server;
-        assert!(failed, "{answer}: {reply}");
+        assert!(
+            failed && reply.contains("changed since it was shown"),
+            "{answer}: {reply}"
+        );
         assert_eq!(read(&h, FEB), changed, "{answer}");
         h.put(FEB, &first);
     }
@@ -394,4 +397,51 @@ fn the_question_says_when_keeping_shares_the_note() {
             "{said}"
         );
     }
+}
+
+/// A note private as it stands stays private once kept, whatever the keep's own lines replace.
+#[test]
+fn keeping_never_shares_what_was_private() {
+    for under in [
+        "review:\n  visibility: private\n",
+        "confirmed:\n- visibility: private\n",
+    ] {
+        let text = format!("---\nowner: robin\nvisibility: shared\n{under}---\negret\n");
+        let h = home(&[(FEB, &text)]);
+        let mut m = server(&h);
+        let shown = inbox(&mut m, &[]);
+        assert!(!shown.contains("shares"), "{shown}");
+        let (reply, failed) = keep(&mut m, FEB, &seen(&shown), "keep");
+        assert!(!failed, "{reply}");
+        h.run(&["index"]);
+        let found = h.json(&["search", "egret", "--json", "--shared-only"]);
+        assert_eq!(found["hits"].as_array().unwrap().len(), 0, "{found}");
+    }
+}
+
+#[test]
+fn an_unread_note_is_promised_only_while_brain_is_reading() {
+    let h = home(&[]);
+    h.put(FEB, &note("02", "egret"));
+    let said = inbox(&mut server(&h), &[]);
+    assert!(said.contains("has not read 1 note"), "{said}");
+    assert!(!said.contains("in a moment"), "{said}");
+}
+
+#[test]
+fn unread_notes_are_the_persons_and_are_said_beside_those_shown() {
+    let h = two();
+    h.put(APR, &note("04", "plover"));
+    h.put("0-inbox/theirs.md", "---\nowner: sam\n---\ntheirs\n");
+    h.put("0-inbox/broken.md", "---\nowner: robin\nno closing fence\n");
+    let held = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let mut m = server(&h);
+    let said = inbox(&mut m, &[]);
+    assert!(
+        said.starts_with("2 waiting in the inbox, and 1 brain has not read yet."),
+        "{said}"
+    );
+    let (due, _) = m.text("due", json!({}));
+    assert!(due.ends_with("\nIn the inbox: 3."), "{due}");
+    drop(held);
 }

@@ -195,7 +195,7 @@ impl Index {
 
     /// What waits in the inbox for `owner`: their notes, or nobody's, that still read as they
     /// were indexed, oldest said first and the undated last, and how many files the index has yet
-    /// to read as they are. A note whose owner or frontmatter cannot be read is indexed as
+    /// to read as they are. A note whose owner or frontmatter cannot be read reads as
     /// nobody's to sort, so it is never in either.
     pub fn inbox(
         &self,
@@ -220,10 +220,13 @@ impl Index {
             };
             let Ok(raw) = vault.read(&rel) else { continue };
             let key = rel_key(&rel);
-            let now = Note::parse(&rel, &raw, Place::Inbox).hash;
-            if indexed.get(&key).is_some_and(|hash| now[..] == hash[..]) {
+            let now = Note::parse(&rel, &raw, Place::Inbox);
+            if indexed
+                .get(&key)
+                .is_some_and(|hash| now.hash[..] == hash[..])
+            {
                 read.insert(key);
-            } else {
+            } else if now.owner.is_none_or(|name| name == owner) {
                 unread += 1;
             }
         }

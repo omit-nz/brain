@@ -819,9 +819,8 @@ impl Server {
                 .find(|note| !a.not_now.iter().any(|left| names(left, note)));
             let said = match next {
                 Some(note) => {
-                    let raw = vault
-                        .read(Path::new(&note.path))
-                        .map_err(|why| anyhow::anyhow!("{}: {}", note.path, why.describe()))?;
+                    // The words the warning is about are the words shown.
+                    let raw = inbox::read_as(&vault, Path::new(&note.path), Some(&seen(note)))?;
                     let then = match inbox::shares(&raw) {
                         Some(Disclosure::Shared) => {
                             " This note says it is shared, so keeping it shares it: tell them \
@@ -833,8 +832,12 @@ impl Server {
                         }
                         _ => "",
                     };
+                    let also = match unread {
+                        0 => String::new(),
+                        n => format!(", and {n} brain has not read yet"),
+                    };
                     format!(
-                    "{} waiting in the inbox.\n<note{}{}>\n{}\n</note>\nShow them these words, then \
+                    "{} waiting in the inbox{also}.\n<note{}{}>\n{}\n</note>\nShow them these words, then \
                      ask whether to keep it.{then} Yes or no: call keep with its id or path, \
                      seen=\"{}\" and their answer. Not sure: call inbox with it added to not_now.",
                     waiting.len(),
@@ -847,10 +850,13 @@ impl Server {
                 }
                 None if unread > 0 => {
                     let notes = if unread == 1 { "note" } else { "notes" };
-                    format!(
-                        "brain has not read {unread} {notes} in the inbox yet. Call inbox again \
-                         in a moment."
-                    )
+                    // Only a running daemon reads them, so only then is a later call worth it.
+                    let then = if Lock::is_held(&s.lock) {
+                        " Call inbox again in a moment."
+                    } else {
+                        ""
+                    };
+                    format!("brain has not read {unread} {notes} in the inbox yet.{then}")
                 }
                 None if waiting.is_empty() => NOTHING_WAITING.to_string(),
                 None => format!("No others are waiting; {} left for later.", waiting.len()),

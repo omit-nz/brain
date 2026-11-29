@@ -187,7 +187,12 @@ pub fn keep(
     if split.fm.is_ok() {
         theirs_to_sort(&split, &config.me, &item.rel)?;
         let on = today.checked_add(config.review_days().days())?;
-        let text = private(&confirmed(&raw, &config.me, today, on)?)?;
+        let text = confirmed(&raw, &config.me, today, on)?;
+        // Decided by the note as it was, never by what the keep's own lines left of it.
+        let text = match shares(&raw) {
+            Some(_) => text,
+            None => private(&text)?,
+        };
         import::rewrite_one(dirs, vault, item.rel.clone(), raw, text)?;
         review = Some(on);
     }
@@ -201,13 +206,12 @@ pub fn keep(
     })
 }
 
-/// `raw`, which has frontmatter, saying it is private where it says nothing about who sees it: a
-/// kept note is not shared until its person has been asked.
+/// `raw`, which has frontmatter, saying it is private: a kept note is not shared until its person
+/// has been asked. A `visibility` written twice reads as private as it is.
 fn private(raw: &str) -> anyhow::Result<String> {
     let mut split = Split::parse(raw);
     if let Ok(Some(fm)) = split.fm.as_mut()
-        && fm.get("visibility").is_none()
-        && !fm.misplaced("visibility")
+        && fm.get("visibility") != Some(Value::Conflict)
     {
         fm.set("visibility", "private")
             .map_err(|_| anyhow::anyhow!("its frontmatter cannot take visibility"))?;
@@ -218,7 +222,7 @@ fn private(raw: &str) -> anyhow::Result<String> {
 /// The note at `rel`, refused when it is not the one `shown` names, so an answer is never applied
 /// to words the person did not see. `shown` is the start of the file's hash, given by a caller
 /// that showed it. Read under the import lock the caller holds.
-fn read_as(vault: &Vault, rel: &Path, shown: Option<&str>) -> anyhow::Result<String> {
+pub fn read_as(vault: &Vault, rel: &Path, shown: Option<&str>) -> anyhow::Result<String> {
     let raw = vault
         .read(rel)
         .map_err(|why| anyhow::anyhow!("{}: {}", rel_key(rel), why.describe()))?;
@@ -231,7 +235,8 @@ fn read_as(vault: &Vault, rel: &Path, shown: Option<&str>) -> anyhow::Result<Str
 }
 
 /// What others will see of the note `raw` once it is kept, when that is anything: only what it
-/// says itself, since keeping makes a note that says nothing private.
+/// says itself now, since keeping makes every other note private. The keep and the question that
+/// goes before it both decide by this.
 pub fn shares(raw: &str) -> Option<Disclosure> {
     let split = Split::parse(raw);
     let declared = matches!(&split.fm, Ok(Some(fm)) if fm.get("visibility").is_some());
