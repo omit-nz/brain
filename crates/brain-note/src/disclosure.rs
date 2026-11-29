@@ -303,37 +303,63 @@ fn unix_lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// Whether `text` holds what looks like a credential: as written, with its blank lines out, or
-/// with what Markdown and code put between a name and its value out too (see `plain`). Each
-/// read only adds: what an earlier one holds is never let through.
+/// Whether `text` holds what looks like a credential: as written, with its blank lines out, with
+/// its code fences out too (see `unfenced`), or with what else Markdown and code put between a
+/// name and its value out (see `plain`). Each read only adds: what an earlier one holds is never
+/// let through, so a new shape is a new read and no earlier one changes.
 pub fn holds_secret(text: &str) -> bool {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tight = lines.join("\n");
+    let unfenced: Vec<&str> = lines.iter().filter_map(|l| unfenced(l)).collect();
+    let unfenced = unfenced.join("\n");
     let plain = plain(&lines);
     holds_secret_as_written(text)
         || holds_secret_as_written(&tight)
-        || (plain != tight && holds_secret_as_written(&plain))
+        || (unfenced != tight && holds_secret_as_written(&unfenced))
+        || (plain != unfenced && holds_secret_as_written(&plain))
 }
 
-/// `lines` without quotation markers, code fences, the comments a fenced block opens with, and
-/// a fence or quote left open at a line's end, as `password: ```sh` and `password: "` do.
+/// `line` without a code fence: nothing of a line that is one, and the rest of a line that ends
+/// by opening one, as `password: ```sh` does.
+fn unfenced(line: &str) -> Option<&str> {
+    if is_fence(line.trim_start()) {
+        return None;
+    }
+    Some(without_fence_opener(line).unwrap_or(line))
+}
+
+fn is_fence(line: &str) -> bool {
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
+/// `line` up to the fence it ends by opening.
+fn without_fence_opener(line: &str) -> Option<&str> {
+    let language = |c: char| c.is_ascii_alphanumeric() || "+-_#.".contains(c);
+    let head = line.trim_end().trim_end_matches(language);
+    (head.ends_with("```") || head.ends_with("~~~")).then(|| head.trim_end_matches(['`', '~']))
+}
+
+/// `lines` without quotation markers, code fences, those in list items too, the comments a
+/// fenced block opens with, and a quote left open after a name's separator.
 fn plain(lines: &[&str]) -> String {
     let mut out = Vec::new();
     let mut opening = false;
     for line in lines {
         let line = unquoted(line);
-        let item = unlisted(line.trim_start());
-        if item.starts_with("```") || item.starts_with("~~~") {
+        let code = line.trim_start();
+        if code.is_empty() {
+            continue;
+        }
+        if is_fence(unlisted(code)) {
             opening = true;
             continue;
         }
-        let code = line.trim_start();
-        if opening && (code.starts_with('#') || code.starts_with("//")) {
+        if opening && is_comment(code) {
             continue;
         }
-        let head = without_opener(line);
-        opening = head.len() < line.len();
-        out.push(head);
+        let head = without_fence_opener(line);
+        opening = head.is_some();
+        out.push(head.unwrap_or_else(|| without_lone_quote(line)));
     }
     out.join("\n")
 }
@@ -354,24 +380,38 @@ fn unlisted(line: &str) -> &str {
     } else {
         line.strip_prefix(['-', '*', '+'])
     };
-    marker.and_then(|m| m.strip_prefix(' ')).unwrap_or(line)
+    marker
+        .filter(|rest| rest.starts_with([' ', '\t']))
+        .map_or(line, str::trim_start)
 }
 
-/// `line` up to a fence it ends by opening, or a quote it leaves right after a name's
-/// separator.
-fn without_opener(line: &str) -> &str {
+/// A `#` or `//` comment: its marker stands apart, so a value that starts with one is not it.
+fn is_comment(line: &str) -> bool {
+    let after = match line.strip_prefix("//") {
+        Some(rest) => rest.trim_start_matches('/'),
+        None if line.starts_with('#') => line.trim_start_matches('#'),
+        None => return false,
+    };
+    after.is_empty() || after.starts_with(char::is_whitespace)
+}
+
+/// `line` without the quote that opens a value on a later line, as `password: "` does. One that
+/// closes a string, as in `case "token:"`, makes an even count of its kind.
+fn without_lone_quote(line: &str) -> &str {
     let end = line.trim_end();
-    let language = |c: char| c.is_ascii_alphanumeric() || "+-_#.".contains(c);
-    let fence = end.trim_end_matches(language);
-    if fence.ends_with("```") || fence.ends_with("~~~") {
-        return fence.trim_end_matches(['`', '~']);
+    let head = end.trim_end_matches(['"', '\'']);
+    let separator = head.trim_end();
+    let named = separator.trim_end_matches(['*', '_', '`']);
+    let opens = end[head.len()..]
+        .chars()
+        .next()
+        .is_some_and(|quote| end.matches(quote).count() % 2 == 1);
+    let after_separator = named.ends_with([':', '=']) || named.ends_with("=>");
+    if opens && after_separator {
+        separator
+    } else {
+        line
     }
-    let quote = end.trim_end_matches(['"', '\'']);
-    let separator = quote.trim_end();
-    if quote.len() < end.len() && (separator.ends_with([':', '=']) || separator.ends_with("=>")) {
-        return separator;
-    }
-    line
 }
 
 /// The first of [`holds_secret`]'s reads alone.
