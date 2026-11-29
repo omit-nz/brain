@@ -22,14 +22,18 @@ const MONTHS: [&str; 12] = [
 
 /// A note's dates in the order they are tried: its frontmatter's `date` or `created`, the one in
 /// its file name, and the first in its first line of text; for a copy of an AI tool's memory, then
-/// the first in its second line. A search takes the first that has come.
+/// the first in its second line, and last the day the memory says it was `modified`. A search
+/// takes the first that has come.
 pub(crate) fn candidates(
     frontmatter: Option<&str>,
     stem: &str,
     body: &str,
     memory: bool,
+    modified: Option<&str>,
 ) -> Vec<Date> {
-    let written = frontmatter.and_then(|v| v.get(..10)?.parse::<Date>().ok());
+    let day = |v: &str| v.get(..10)?.parse::<Date>().ok();
+    let written = frontmatter.and_then(day);
+    let changed = modified.filter(|_| memory).and_then(day);
     let named = first_iso(&stem.replace('_', "-"));
     let mut lines = body.lines().filter(|l| !l.trim().is_empty());
     let said = lines.next().and_then(first_date);
@@ -43,7 +47,7 @@ pub(crate) fn candidates(
     } else {
         [written, named, said]
     };
-    order.into_iter().chain([own]).flatten().collect()
+    order.into_iter().chain([own, changed]).flatten().collect()
 }
 
 /// The first date of a line, written `2026-11-27` or `27 Nov 2026`.

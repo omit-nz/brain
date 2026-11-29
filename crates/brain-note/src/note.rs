@@ -101,6 +101,7 @@ impl Note {
             &stem,
             split.body,
             Layout::default().is_memory(rel),
+            get("modified").as_deref(),
         );
         let supersedes = match fm.and_then(|f| f.get("supersedes")) {
             Some(Value::List(v)) => Some(v.join("\n")),

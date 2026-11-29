@@ -127,17 +127,26 @@ pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> 
     // With frontmatter that never closes, the body is the whole file.
     let own = split.body.trim_start_matches(['\n', '\r']);
     let body = format!("{head}\n\n{own}");
-    render(
-        s,
-        id,
-        &[
-            ("title", &title),
-            ("kind", kind.as_str()),
-            ("visibility", "private"),
-            ("owner", w.me),
-        ],
-        &body,
-    )
+    let changed = modified(&s.raw);
+    let mut fields = vec![
+        ("title", title.as_str()),
+        ("kind", kind.as_str()),
+        ("visibility", "private"),
+        ("owner", w.me),
+    ];
+    fields.extend(changed.as_deref().map(|day| ("modified", day)));
+    render(s, id, &fields, &body)
+}
+
+/// The day the memory says it was last changed: its own `modified`, or Claude Code's under
+/// `metadata`. Never the file's time, which a copy or a checkout resets.
+pub(super) fn modified(raw: &str) -> Option<String> {
+    let split = Split::parse(raw);
+    let fm = split.fm.as_ref().ok()?.as_ref()?;
+    let said = text(fm.get("modified")).or_else(|| text(fm.get_path(&["metadata", "modified"])))?;
+    let day = said.get(..10)?;
+    day.parse::<jiff::civil::Date>().ok()?;
+    Some(day.to_string())
 }
 
 fn stem(s: &Source) -> String {
