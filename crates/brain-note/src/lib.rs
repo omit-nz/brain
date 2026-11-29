@@ -10,7 +10,8 @@ mod prose;
 mod vault;
 
 pub use disclosure::{
-    Disclosure, Place, RULES, WITHHELD, disclosure, holds_secret, is_withheld, listed_summary,
+    Disclosure, Place, RULES, WITHHELD, disclosure, holds_secret, holds_secret_as_written,
+    is_withheld, listed_summary,
 };
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;

@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Read};
 
 use brain_index::sessions::{Exchange, Parsed};
-use brain_note::holds_secret;
+use brain_note::{holds_secret, holds_secret_as_written};
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
@@ -251,7 +251,10 @@ impl Reading {
             self.close(slot);
             self.ended[slot] = false;
         }
-        if holds_secret(text) {
+        // One turn is read as written. A name and a value a blank line apart are left to the
+        // joined exchange, which then goes whole: dropping only this turn would keep a later one
+        // that repeats the value.
+        if holds_secret_as_written(text) {
             self.out.withheld += 1;
             return;
         }
@@ -880,6 +883,19 @@ mod tests {
             assert!(out.exchanges.is_empty(), "{:?}", texts(&out));
             assert_eq!(out.withheld, 1);
         }
+    }
+
+    /// A name and a value a blank line apart take the whole exchange, not only their turn: a
+    /// later reply may repeat the value bare.
+    #[test]
+    fn a_key_across_a_blank_line_takes_the_exchange_and_every_repeat() {
+        let out = read(&[
+            user("u1", "kiln login question"),
+            said("a1", &format!("password:\n\n{}", key())),
+            said("a2", &format!("kiln again, it is {} for admin", key())),
+        ]);
+        assert!(out.exchanges.is_empty(), "{:?}", texts(&out));
+        assert_eq!(out.withheld, 1);
     }
 
     /// A question too long to read still ends the one before it.

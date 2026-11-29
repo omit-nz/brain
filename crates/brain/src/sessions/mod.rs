@@ -554,7 +554,10 @@ fn delete(
     );
     let mut notes = covered(args.session.as_deref(), &gone, &all);
     if args.to.is_some_and(|to| to == day_of(now)) {
-        notes.push("today is among them, so nothing said later today is read either.".into());
+        notes.push(
+            "today is among them: what is said later today in what this names is not read either."
+                .into(),
+        );
     }
     if !args.apply {
         let mut said = preview(dirs, &size, &all)?;

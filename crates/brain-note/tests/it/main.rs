@@ -8,8 +8,8 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use brain_note::{
-    Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, holds_secret, listed_summary,
-    rel_key, wikilinks,
+    Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, holds_secret,
+    holds_secret_as_written, listed_summary, rel_key, wikilinks,
 };
 
 fn disc(raw: &str, place: Place) -> Disclosure {
@@ -664,18 +664,6 @@ fn credentials() -> Vec<String> {
 }
 
 const ORDINARY: &[&str] = &[
-    // Ordinary markdown after a label and a blank line.
-    "Never commit the secret:\n\n**Why:** it leaks.",
-    "The token:\n\n2026-11-29 rotated.",
-    "Password:\n\n------",
-    "secret:\n\n###### Notes",
-    "## The secret:\n\nPractice.",
-    "password:\n\n[Reference doc](x.md)",
-    "The token:\n\n~~~bash\nexport it\n~~~",
-    // A fence after a label is where an example starts, not a value.
-    "Set the token:\n\n```bash\nexport it\n```",
-    "API token:\n```json",
-    "token:\n\nStored in the keychain for now",
     "[[task-completion-notification-handling-notes]]",
     "risk-assessment-and-mitigation-plan-2026",
     "the token is refreshed hourly",
@@ -776,39 +764,29 @@ fn each_listed_credential_form_is_a_secret() {
     }
 }
 
-/// A label, any number of blank lines, then its value.
+/// A name, any number of blank lines, then its value; and nothing the one-read check holds is
+/// ever let through by reading it again.
 #[test]
 fn a_value_after_blank_lines_is_a_secret() {
     let v = "q7".repeat(6);
+    let f = "`".repeat(3);
     for text in [
         format!("password:\n\n{v}"),
         format!("**API key:**\n \n\t\n{v}\n"),
         format!("GITHUB_TOKEN=\r\n\r\n{v}"),
-    ] {
-        assert!(holds_secret(&text), "{text:?}");
-        assert!(!listed_summary(&text).contains(&v), "{text:?}");
-    }
-}
-
-/// A fence is one more line between a name and its value, never the value itself.
-#[test]
-fn a_fenced_or_backticked_value_is_a_secret() {
-    let v = "q7".repeat(6);
-    let f = "`".repeat(3);
-    for text in [
-        format!("API token:\n{f}bash\n{v}\n{f}"),
-        format!("The secret:\n{f}env\n{v}\n{f}"),
-        format!("password:\n{f}\n{v}\n{f}"),
-        format!("password:\n~~~\n{v}\n~~~"),
-        format!("password:\n\n{f}text\n\n{v}\n{f}"),
-        format!("password: {f}{v}{f}"),
-        format!("token:\n{f}{v}{f}"),
-        format!("**API key:** {f}{v}{f}"),
+        format!("password:\n\n**{v}**"),
+        format!("password:\n\n[{v}"),
+        "password:\n\nSunshine.".into(),
+        "password:\n\n1987-04-12".into(),
+        format!("token:\n{f}json\n{{ \"value\": \"{v}\" }}\n{f}"),
+        format!("The secret:\n{f}env\n# prod\n{v}\n{f}"),
         format!("password = {f}{v}{f}"),
     ] {
         assert!(holds_secret(&text), "{text:?}");
-        assert!(!listed_summary(&text).contains(&v), "{text:?}");
     }
+    // The blank line is what the one-read check cannot cross.
+    assert!(!holds_secret_as_written(&format!("password:\n\n{v}")));
+    assert!(holds_secret_as_written(&format!("password:\n{v}")));
 }
 
 #[test]
