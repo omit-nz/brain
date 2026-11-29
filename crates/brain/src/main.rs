@@ -12,6 +12,7 @@ mod hook;
 mod import;
 mod inbox;
 mod mcp;
+mod meetings;
 mod offer;
 mod open;
 mod plugin;

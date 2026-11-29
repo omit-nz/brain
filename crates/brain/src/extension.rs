@@ -15,6 +15,7 @@ use brain_platform::{fs, process};
 
 use crate::cli;
 use crate::config::Config;
+use crate::meetings;
 
 /// The folder that holds everything about the extension `name`.
 pub fn home(dirs: &Dirs, name: &str) -> PathBuf {
@@ -37,10 +38,19 @@ pub fn find(dirs: &Dirs, name: &str) -> Option<PathBuf> {
 
 /// Replaces brain with `program`, so Ctrl-C and the exit status are the extension's own. Returns
 /// only when it could not be started.
-pub fn run(dirs: &Dirs, name: &str, program: PathBuf, args: Vec<OsString>) -> anyhow::Result<()> {
+pub fn run(
+    dirs: &Dirs,
+    name: &str,
+    program: PathBuf,
+    mut args: Vec<OsString>,
+) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let home = home(dirs, name);
-    let notes = home.join("notes");
+    let notes = if name == meetings::NAME {
+        meetings::notes_dir(dirs, &config, &mut args)?
+    } else {
+        home.join("notes")
+    };
     let work = home.join("work");
     for folder in [&notes, &work] {
         fs::create_dir_private(folder).with_context(|| format!("creating {}", folder.display()))?;

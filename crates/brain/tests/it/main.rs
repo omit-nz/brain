@@ -14,6 +14,8 @@ mod gaps;
 mod hook;
 mod import;
 mod mcp;
+#[cfg(unix)]
+mod meetings;
 mod offer;
 mod room;
 mod service;
