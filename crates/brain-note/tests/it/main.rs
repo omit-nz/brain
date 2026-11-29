@@ -850,6 +850,42 @@ fn a_value_that_starts_like_markup_or_follows_a_header_is_a_secret() {
     }
 }
 
+/// A header split over three lines, a header's word inside a longer one, and a run of quotes.
+#[test]
+fn a_split_header_and_a_joined_word_are_still_secrets() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("Authorization:\n{f}\nBasic\n{v}"),
+        format!("Authorization:\nBasic\n{f}\n{v}"),
+        format!("> Authorization:\n> Basic\n> {v}"),
+        format!("OAuthBearer\n{f}\n{v}"),
+        format!("X_Bearer\n{f}\n{v}"),
+        format!("password: \"\"\"\"\"\n{v}"),
+        // A value that is itself the scheme's word stays a value of the name before it.
+        format!("password: {f}\n>Basic\nab"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        "Who holds a token:\n\n| Client | Lifetime |\n|---|---|",
+        "  secret:\n    | StripeConfig\n    | null;",
+        "a torchbearer\nCarries it",
+    ] {
+        assert!(!holds_secret(text), "{text:?}");
+    }
+}
+
+/// Only the start of a value's line is read, so many names before one long line stay cheap. A
+/// phrase that closes past that start reads as unclosed, which holds it.
+#[test]
+fn only_the_start_of_a_carried_line_is_read() {
+    let f = "`".repeat(3);
+    let phrase = |words: usize| format!("password:\n{f}\n\"refresh {}\"", "the ".repeat(words));
+    assert!(!holds_secret(&phrase(4)));
+    assert!(holds_secret(&phrase(400)));
+}
+
 /// A name and its fence inside a list or a quotation, a comment opening the block, and a quote
 /// left alone on the name's line.
 #[test]

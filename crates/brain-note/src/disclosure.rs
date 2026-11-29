@@ -320,8 +320,8 @@ pub fn holds_secret(text: &str) -> bool {
 static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)^(?P<head>.*?(?:(?:password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret|authorization)",
-        r#"["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*|authorization:[^\S\n]*basic|\bbearer))[^\S\n]*"#,
-        r#"(?P<opens>["']{1,3}|(?:`{3,}|~{3,})[\w+#.-]*|[|>][+-]?\d?)?[^\S\n]*$"#,
+        r#"["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*|authorization:[^\S\n]*basic|bearer))[^\S\n]*"#,
+        r#"(?P<opens>["']+|(?:`{3,}|~{3,})[\w+#.-]*|[|>][+-]?\d?)?[^\S\n]*$"#,
     ))
     .expect("empty value pattern")
 });
@@ -329,26 +329,28 @@ static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
 /// Whether the line of content after a name given nothing holds a value for it. Read from the
 /// last line up, so each line is looked at once, and only the start of a value's line is read,
 /// so many names before one long line cost no more.
-pub fn holds_secret_carried(text: &str) -> bool {
-    let start = |line: &'_ str| line.floor_char_boundary(CARRIED);
-    let mut next: Option<(&str, &str)> = None;
+fn holds_secret_carried(text: &str) -> bool {
+    let start = |line: &str| line[..line.floor_char_boundary(CARRIED)].to_string();
+    let mut next: Option<(String, String)> = None;
     text.lines().rev().any(|line| {
-        let holds = next.is_some_and(|(as_it_stands, stripped)| {
+        let holds = next.as_ref().is_some_and(|(as_it_stands, stripped)| {
             carries(line, stripped) || (as_it_stands != stripped && carries(line, as_it_stands))
         });
         if let Some(stripped) = content(line) {
-            let as_it_stands = line.trim_start();
-            next = Some((
-                &as_it_stands[..start(as_it_stands)],
-                &stripped[..start(stripped)],
-            ));
+            // A header's scheme alone on its line also goes with what follows it.
+            let scheme = stripped.trim_end().eq_ignore_ascii_case("basic");
+            let stripped = match next.take() {
+                Some((_, value)) if scheme => start(&format!("Basic {value}")),
+                _ => start(stripped),
+            };
+            next = Some((start(line.trim_start()), stripped));
         }
         holds
     })
 }
 
-/// Past the longest value the patterns read at once.
-const CARRIED: usize = 1024;
+/// Past the longest value the patterns read at once, which is 256.
+const CARRIED: usize = 320;
 
 /// Whether `line` gives a name nothing and `value`, said after it, would be its secret.
 fn carries(line: &str, value: &str) -> bool {
@@ -367,14 +369,14 @@ fn carries(line: &str, value: &str) -> bool {
 
 /// What `line` says once the markup it leads with is off, or `None` for a line of markup alone:
 /// blank, a fence, a comment or an opening quote.
-pub fn content(line: &str) -> Option<&str> {
+fn content(line: &str) -> Option<&str> {
     let mut rest = line.trim_start();
     loop {
         let number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
         let marked = if number.len() < rest.len() {
             number.strip_prefix(['.', ')'])
         } else {
-            rest.strip_prefix(['-', '*', '+', '|'])
+            rest.strip_prefix(['-', '*', '+'])
         };
         let next = match rest.strip_prefix('>') {
             Some(quoted) => quoted,
