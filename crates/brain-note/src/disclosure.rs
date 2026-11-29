@@ -306,8 +306,16 @@ fn unix_lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// Whether `text` holds what looks like a credential: exactly what [`listed_summary`] scrubs.
+/// Whether `text` holds what looks like a credential: as written, or with its blank lines out,
+/// so a name, a blank line and its value are one. The second read only adds: what the first
+/// holds is never let through. [`listed_summary`] scrubs the first and cuts at a blank line.
 pub fn holds_secret(text: &str) -> bool {
+    let tight: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    holds_secret_as_written(text) || holds_secret_as_written(&tight.join("\n"))
+}
+
+/// The first of [`holds_secret`]'s reads alone.
+pub fn holds_secret_as_written(text: &str) -> bool {
     let text = unix_lines(text);
     SECRETS.iter().any(|re| find_secret(re, &text, 0).is_some())
 }
@@ -358,4 +366,4 @@ pub fn listed_summary(body: &str) -> String {
 
 /// The version of how a note is read: frontmatter, places and disclosure. It goes up with every
 /// change to what a note parses to, and an index built under another version rereads every note.
-pub const RULES: u32 = 6;
+pub const RULES: u32 = 7;

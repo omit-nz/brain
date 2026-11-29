@@ -552,7 +552,13 @@ fn delete(
         plural(all.exchanges, "exchange"),
         plural(all.sessions.len(), "session")
     );
-    let notes = covered(args.session.as_deref(), &gone, &all);
+    let mut notes = covered(args.session.as_deref(), &gone, &all);
+    if args.to.is_some_and(|to| to == day_of(now)) {
+        notes.push(
+            "today is among them: what is said later today in what this names is not read either."
+                .into(),
+        );
+    }
     if !args.apply {
         let mut said = preview(dirs, &size, &all)?;
         for note in notes {

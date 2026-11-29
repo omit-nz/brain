@@ -161,7 +161,7 @@ impl Sessions {
 
     fn scrub(&mut self, version: &str) -> anyhow::Result<()> {
         let tx = write(&mut self.conn)?;
-        let ids = ids_where(&tx, "SELECT id, text FROM exchanges", keyed)?;
+        let ids = ids_where(&tx, "SELECT id, text FROM exchanges", holds_secret)?;
         let mut removed = remove(&tx, &ids)?;
         let titled = ids_where(
             &tx,
@@ -556,13 +556,6 @@ impl Sessions {
             log_kept,
         })
     }
-}
-
-/// Whether what was said holds a key, also read without its blank lines: the rule reads across
-/// one line break, and a blank line between a name and its value would otherwise hide both.
-pub fn keyed(text: &str) -> bool {
-    let tight: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    holds_secret(text) || holds_secret(&tight.join("\n"))
 }
 
 /// An immediate transaction: what is read in it cannot change before what is written.

@@ -8,8 +8,8 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use brain_note::{
-    Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, holds_secret, listed_summary,
-    rel_key, wikilinks,
+    Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, holds_secret,
+    holds_secret_as_written, listed_summary, rel_key, wikilinks,
 };
 
 fn disc(raw: &str, place: Place) -> Disclosure {
@@ -762,6 +762,31 @@ fn each_listed_credential_form_is_a_secret() {
     for text in credentials() {
         assert!(holds_secret(&format!("a note\n\n{text}\n")), "{text}");
     }
+}
+
+/// A name, any number of blank lines, then its value; and nothing the one-read check holds is
+/// ever let through by reading it again.
+#[test]
+fn a_value_after_blank_lines_is_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password:\n\n{v}"),
+        format!("**API key:**\n \n\t\n{v}\n"),
+        format!("GITHUB_TOKEN=\r\n\r\n{v}"),
+        format!("password:\n\n**{v}**"),
+        format!("password:\n\n[{v}"),
+        "password:\n\nSunshine.".into(),
+        "password:\n\n1987-04-12".into(),
+        format!("token:\n{f}json\n{{ \"value\": \"{v}\" }}\n{f}"),
+        format!("The secret:\n{f}env\n# prod\n{v}\n{f}"),
+        format!("password = {f}{v}{f}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    // The blank line is what the one-read check cannot cross.
+    assert!(!holds_secret_as_written(&format!("password:\n\n{v}")));
+    assert!(holds_secret_as_written(&format!("password:\n{v}")));
 }
 
 #[test]
