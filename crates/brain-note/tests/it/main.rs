@@ -813,6 +813,21 @@ fn a_value_behind_an_unclosed_quote_is_a_secret() {
     }
 }
 
+/// Comment lines and YAML block marks between a name and its value are read past.
+#[test]
+fn a_value_after_comments_or_a_block_mark_is_a_secret() {
+    let v = "q7".repeat(6);
+    for text in [
+        format!("password:\n# prod\n{v}"),
+        format!("password: |\n  {v}"),
+        format!("password: >-\n  {v}"),
+        format!("password:\n- {v}"),
+        format!("password:\n<!-- prod -->\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
 /// A name and its fence inside a list or a quotation, a comment opening the block, and a quote
 /// left alone on the name's line.
 #[test]
@@ -870,13 +885,10 @@ fn a_value_that_looks_like_a_marker_or_a_comment_is_still_a_secret() {
     }
 }
 
-/// A comment is read past only where it opens a block, and a quote only where it opens a value.
+/// A quote that closes a string opens no value.
 #[test]
-fn a_comment_or_a_closing_quote_elsewhere_joins_nothing() {
-    let f = "`".repeat(3);
+fn a_closing_quote_joins_nothing() {
     for text in [
-        "password:\n# prod\nSunshine.".to_string(),
-        format!("{f}\nexport A\n{f}\npassword:\n# prod\nSunshine."),
         "case \"token:\"\ncontinue".to_string(),
         "printf \"API token: \"\nstty_restore".to_string(),
         "labelled \"password:\"\nContinue".to_string(),
