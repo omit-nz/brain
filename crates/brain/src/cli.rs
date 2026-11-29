@@ -514,19 +514,12 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let (said, event) = match action {
                 None => return inbox::list(&vault),
                 Some(InboxAction::Keep { target, to }) => {
-                    let kept = inbox::keep(
-                        dirs,
-                        &vault,
-                        &config.me,
-                        clock.today(),
-                        config.review_days(),
-                        &target,
-                        to,
-                    )?;
+                    let kept =
+                        inbox::keep(dirs, &config, &vault, clock.today(), &target, to, None)?;
                     (format!("kept: {}", kept.path), Event::CaptureKept)
                 }
                 Some(InboxAction::Skip { target }) => {
-                    let at = inbox::skip(&vault, &config.me, &target)?;
+                    let at = inbox::skip(dirs, &vault, &config.me, &target, None)?;
                     (format!("archived: {at}"), Event::CaptureSkipped)
                 }
             };

@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
-use brain_index::{Due, Hit, Index, Query, Scope, Shown, embed, is_gap, sessions};
+use brain_index::{Due, Hit, Inbox, Index, Query, Scope, Shown, embed, is_gap, sessions};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
@@ -86,6 +86,10 @@ A tool whose reply is only how to set brain up has no result until brain is set 
 
 const NO_DAEMON: &str =
     "brain's daemon is not running, so notes changed since the last index are missing; ";
+/// Before an inbox reply while no daemon reads new notes. It names no command: the person types
+/// none.
+const UNWATCHED: &str =
+    "brain's daemon is not running, so notes saved since it last read them are not shown.";
 const NOTHING_WAITING: &str = "Nothing is waiting in the inbox.";
 /// The most notes one pass through the inbox can leave for later.
 const LEFT_MOST: usize = 200;
@@ -734,7 +738,7 @@ impl Server {
             let index = s.index_of(&vault)?;
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
-            let waiting = index.waiting(&vault, &me, today)?.len();
+            let waiting = index.inbox(&vault, &me, today)?.count();
             Ok(due_reply(&due, today, within, &open, waiting))
         })
         .await
@@ -808,9 +812,8 @@ impl Server {
                 "at most {LEFT_MOST} notes can be left for later"
             );
             let (vault, me) = s.current()?;
-            let waiting = s
-                .index_of(&vault)?
-                .waiting(&vault, &me, s.clock.today())?;
+            let Inbox { waiting, unread } =
+                s.index_of(&vault)?.inbox(&vault, &me, s.clock.today())?;
             let next = waiting
                 .iter()
                 .find(|note| !a.not_now.iter().any(|left| names(left, note)));
@@ -826,13 +829,20 @@ impl Server {
                     cut(&note.body, REPLY_BYTES / 2),
                     seen(note)
                 ),
+                None if unread > 0 => {
+                    let notes = if unread == 1 { "note" } else { "notes" };
+                    format!(
+                        "brain has not read {unread} {notes} in the inbox yet. Call inbox again \
+                         in a moment."
+                    )
+                }
                 None if waiting.is_empty() => NOTHING_WAITING.to_string(),
                 None => format!("No others are waiting; {} left for later.", waiting.len()),
             };
             Ok(if Lock::is_held(&s.lock) {
                 said
             } else {
-                format!("{NO_DAEMON}{}.\n{said}", service::HOW_TO_START)
+                format!("{UNWATCHED}\n{said}")
             })
         })
         .await
@@ -846,7 +856,10 @@ impl Server {
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;
             let today = s.clock.today();
-            let waiting = s.index_of(&vault)?.waiting(&vault, &config.me, today)?;
+            let waiting = s
+                .index_of(&vault)?
+                .inbox(&vault, &config.me, today)?
+                .waiting;
             let note = waiting
                 .iter()
                 .find(|note| names(&a.target, note) && seen(note) == a.seen)
@@ -860,12 +873,12 @@ impl Server {
                 Answer::Keep => {
                     let kept = inbox::keep(
                         &s.dirs,
+                        &config,
                         &vault,
-                        &config.me,
                         today,
-                        config.review_days(),
                         &note.path,
                         Dest::Fleeting,
+                        Some(&a.seen),
                     )?;
                     let again = kept
                         .review
@@ -874,7 +887,7 @@ impl Server {
                     (format!("Kept: {named}.{again}"), Event::CaptureKept)
                 }
                 Answer::Skip => {
-                    let at = inbox::skip(&vault, &config.me, &note.path)?;
+                    let at = inbox::skip(&s.dirs, &vault, &config.me, &note.path, Some(&a.seen))?;
                     let named = fence_ref(note.note_uuid, &at, &note.title, None);
                     (
                         format!("Skipped: {named}. It is set aside, not deleted."),

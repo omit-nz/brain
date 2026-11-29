@@ -13,6 +13,7 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 
 use crate::capture::confirmed;
+use crate::config::Config;
 use crate::import;
 use crate::out::terminal;
 
@@ -152,27 +153,25 @@ fn theirs_to_sort(split: &Split<'_>, me: &str, rel: &Path) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Moves the inbox note `target` into `to`, saying first, in the note, that `me` kept it `today`:
+/// Moves the inbox note `target` into `to`, saying first, in the note, that the person kept it `today`:
 /// confirmed, a review `days` on, and private unless it says otherwise. The words are written
 /// while the note is still in the inbox and it moves last, so a keep cut short is still waiting.
 /// A note whose frontmatter cannot be read is private as it stands, and moves unchanged.
 pub fn keep(
     dirs: &Dirs,
+    config: &Config,
     vault: &Vault,
-    me: &str,
     today: Date,
-    days: i64,
     target: &str,
     to: Dest,
+    shown: Option<&str>,
 ) -> anyhow::Result<Kept> {
     let item = find(vault, target)?;
     let Some(name) = item.rel.file_name() else {
         bail!("{} has no file name", rel_key(&item.rel));
     };
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
-    let raw = vault
-        .read(&item.rel)
-        .map_err(|why| anyhow::anyhow!("{}: {}", rel_key(&item.rel), why.describe()))?;
+    let raw = read_as(vault, &item.rel, shown)?;
     let folder = vault.root.join(to.folder());
     // Found out before the note is written, so a keep that cannot move changes nothing.
     ensure!(
@@ -186,9 +185,9 @@ pub fn keep(
     let split = Split::parse(&raw);
     let mut review = None;
     if split.fm.is_ok() {
-        theirs_to_sort(&split, me, &item.rel)?;
-        let on = today.checked_add(days.days())?;
-        let text = private(&confirmed(&raw, me, today, on)?)?;
+        theirs_to_sort(&split, &config.me, &item.rel)?;
+        let on = today.checked_add(config.review_days().days())?;
+        let text = private(&confirmed(&raw, &config.me, today, on)?)?;
         import::rewrite_one(dirs, vault, item.rel.clone(), raw, text)?;
         review = Some(on);
     }
@@ -216,12 +215,32 @@ fn private(raw: &str) -> anyhow::Result<String> {
     Ok(split.render())
 }
 
-/// Archives the inbox note `target`, and says where it went.
-pub fn skip(vault: &Vault, me: &str, target: &str) -> anyhow::Result<String> {
-    let item = find(vault, target)?;
+/// The note at `rel`, refused when it is not the one `shown` names, so an answer is never applied
+/// to words the person did not see. `shown` is the start of the file's hash, given by a caller
+/// that showed it. Read under the import lock the caller holds.
+fn read_as(vault: &Vault, rel: &Path, shown: Option<&str>) -> anyhow::Result<String> {
     let raw = vault
-        .read(&item.rel)
-        .map_err(|why| anyhow::anyhow!("{}: {}", rel_key(&item.rel), why.describe()))?;
+        .read(rel)
+        .map_err(|why| anyhow::anyhow!("{}: {}", rel_key(rel), why.describe()))?;
+    ensure!(
+        shown.is_none_or(|seen| import::hash(raw.as_bytes()).starts_with(seen)),
+        "{} changed since it was shown; call inbox again",
+        rel_key(rel)
+    );
+    Ok(raw)
+}
+
+/// Archives the inbox note `target`, and says where it went.
+pub fn skip(
+    dirs: &Dirs,
+    vault: &Vault,
+    me: &str,
+    target: &str,
+    shown: Option<&str>,
+) -> anyhow::Result<String> {
+    let item = find(vault, target)?;
+    let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
+    let raw = read_as(vault, &item.rel, shown)?;
     let split = Split::parse(&raw);
     if split.fm.is_ok() {
         theirs_to_sort(&split, me, &item.rel)?;

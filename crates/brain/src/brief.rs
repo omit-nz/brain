@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
-use brain_note::Vault;
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use serde::{Deserialize, Serialize};
@@ -62,11 +61,8 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         }
         let due = index.due(&env.me, today.parse()?)?;
         let all = due.len();
-        // A vault that cannot be opened has nothing to offer; what is due still shows.
-        let waiting = match Vault::open(&env.vault) {
-            Ok(vault) => index.waiting(&vault, &env.me, today.parse()?)?.len(),
-            Err(_) => 0,
-        };
+        // Counted without reading the notes: a hook that runs out of time says nothing at all.
+        let waiting = index.inbox_count(&env.vault, &env.me)?;
         // Only what is shown is read into the trace: thousands can be due at once.
         let shown: Vec<Overdue> = due
             .into_iter()

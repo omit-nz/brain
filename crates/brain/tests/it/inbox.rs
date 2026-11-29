@@ -206,6 +206,8 @@ fn keep_refuses_what_is_not_waiting() {
         ("3-permanent/kept.md", &note("02", "kept")),
         ("private/apart.md", &note("02", "apart")),
         ("0-inbox/theirs.md", "---\nowner: [sam]\n---\nsam's\n"),
+        ("0-inbox/named.md", "---\nowner: sam\n---\nsam's\n"),
+        ("0-inbox/broken.md", "---\nowner: robin\nno closing fence\n"),
     ]);
     let mut m = server(&h);
     let shown = inbox(&mut m, &[]);
@@ -217,6 +219,8 @@ fn keep_refuses_what_is_not_waiting() {
         "../x",
         "0195f2e0-0000-7000-8000-0000000000ff",
         "0-inbox/theirs.md",
+        "0-inbox/named.md",
+        "0-inbox/broken.md",
     ] {
         let (reply, failed) = keep(&mut m, target, &held, "skip");
         assert!(failed, "{target}: {reply}");
@@ -234,14 +238,6 @@ fn inbox_says_when_brain_is_not_watching() {
     let held = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
     assert_eq!(inbox(&mut m, &[]), "Nothing is waiting in the inbox.");
     drop(held);
-}
-
-#[test]
-fn indexing_leaves_the_inbox_where_it_is() {
-    let h = two();
-    let held = (read(&h, FEB), read(&h, MAR));
-    h.run(&["index"]);
-    assert_eq!((read(&h, FEB), read(&h, MAR)), held);
 }
 
 #[test]
@@ -291,9 +287,11 @@ fn step_four_offers_the_inbox_only_when_something_waits() {
 #[test]
 fn no_inbox_reply_names_a_command() {
     let h = two();
-    let held = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
     let mut m = server(&h);
+    let unwatched = inbox(&mut m, &[]);
+    let held = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
     let mut replies = vec![
+        unwatched,
         inbox(&mut m, &[]),
         m.text("due", json!({})).0,
         m.text("tutorial", json!({"step": 4})).0,
@@ -303,9 +301,73 @@ fn no_inbox_reply_names_a_command() {
     replies.push(inbox(&mut m, &[]));
     drop(held);
     for said in replies {
-        assert!(
-            !said.contains("`brain") && !said.contains("/brain:"),
-            "{said}"
-        );
+        for command in ["`brain", "/brain:", "run brain", "brain start"] {
+            assert!(!said.contains(command), "{command}: {said}");
+        }
     }
+}
+
+/// A note brain has not read yet is said, never counted as none: the daemon takes a few seconds,
+/// and a person asks right after saving something.
+#[test]
+fn a_note_not_yet_read_is_not_reported_as_none() {
+    let h = home(&[]);
+    h.put(FEB, &note("02", "egret"));
+    let held = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let mut m = server(&h);
+    assert_eq!(
+        inbox(&mut m, &[]),
+        "brain has not read 1 note in the inbox yet. Call inbox again in a moment."
+    );
+    let (due, _) = m.text("due", json!({}));
+    assert!(due.ends_with("\nIn the inbox: 1."), "{due}");
+    let (four, _) = m.text("tutorial", json!({"step": 4}));
+    assert!(four.contains("In the inbox: 1."), "{four}");
+    assert!(
+        four.ends_with("Offer to go through them with inbox."),
+        "{four}"
+    );
+    drop(held);
+}
+
+/// The words shown are checked against the words kept under the lock the write holds.
+#[test]
+fn a_yes_is_checked_against_the_words_that_are_kept() {
+    let h = two();
+    let mut m = server(&h);
+    let shown = seen(&inbox(&mut m, &[]));
+    for answer in ["keep", "skip"] {
+        let held = Lock::acquire(&h.home.path().join("data/import.lock")).unwrap();
+        let first = read(&h, FEB);
+        let shown = shown.clone();
+        let asking = std::thread::spawn(move || {
+            let reply = keep(&mut m, FEB, &shown, answer);
+            (m, reply)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let changed = note("02", "stork");
+        h.put(FEB, &changed);
+        drop(held);
+        let (server, (reply, failed)) = asking.join().unwrap();
+        m = server;
+        assert!(failed, "{answer}: {reply}");
+        assert_eq!(read(&h, FEB), changed, "{answer}");
+        h.put(FEB, &first);
+    }
+}
+
+#[test]
+fn a_daemon_leaves_the_inbox_alone() {
+    let h = two();
+    let daemon = super::daemon::Daemon::start_with(&h, &[]);
+    h.put(APR, &note("04", "plover"));
+    let held = (read(&h, FEB), read(&h, MAR));
+    let mut m = server(&h);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !inbox(&mut m, &[]).contains("3 waiting") {
+        assert!(std::time::Instant::now() < deadline, "{}", daemon.stderr());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert_eq!((read(&h, FEB), read(&h, MAR)), held);
+    assert!(h.vault.path().join(APR).exists());
 }

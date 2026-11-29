@@ -10,10 +10,10 @@ mod reindex;
 mod search;
 pub mod sessions;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use brain_note::{Kind, Note, Place, Vault};
+use brain_note::{Entry, Kind, Note, Place, Vault, rel_key};
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder};
@@ -193,29 +193,57 @@ impl Index {
         Ok(out)
     }
 
-    /// The inbox notes of `owner`, or of nobody, that still read as they were indexed, oldest
-    /// said first and the undated last. A note whose owner or frontmatter cannot be read is
-    /// indexed as nobody's to sort, so it is never here.
-    pub fn waiting(
+    /// What waits in the inbox for `owner`: their notes, or nobody's, that still read as they
+    /// were indexed, oldest said first and the undated last, and how many files the index has yet
+    /// to read as they are. A note whose owner or frontmatter cannot be read is indexed as
+    /// nobody's to sort, so it is never in either.
+    pub fn inbox(
         &self,
         vault: &Vault,
         owner: &str,
         today: jiff::civil::Date,
-    ) -> anyhow::Result<Vec<Shown>> {
-        let mut out = self.shown(
-            "n.place = 'inbox' AND (n.owner IS NULL OR n.owner = ?1)",
-            [owner],
-            today,
-            usize::MAX,
-        )?;
-        out.retain(|note| {
-            let rel = Path::new(&note.path);
-            vault
-                .read(rel)
-                .is_ok_and(|raw| Note::parse(rel, &raw, Place::Inbox).hash[..] == note.hash[..])
-        });
-        out.sort_by_key(|note| (note.said.is_none(), note.said, note.path.clone()));
-        Ok(out)
+    ) -> anyhow::Result<Inbox> {
+        let mut st = self
+            .conn
+            .prepare("SELECT path, hash FROM notes WHERE place = 'inbox'")?;
+        let indexed: HashMap<String, Vec<u8>> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let (mut read, mut unread) = (HashSet::new(), 0);
+        for entry in vault.walk() {
+            let Entry::Note {
+                rel,
+                place: Place::Inbox,
+            } = entry
+            else {
+                continue;
+            };
+            let Ok(raw) = vault.read(&rel) else { continue };
+            let key = rel_key(&rel);
+            let now = Note::parse(&rel, &raw, Place::Inbox).hash;
+            if indexed.get(&key).is_some_and(|hash| now[..] == hash[..]) {
+                read.insert(key);
+            } else {
+                unread += 1;
+            }
+        }
+        let mut waiting = self.shown(SORTABLE, [owner], today, usize::MAX)?;
+        waiting.retain(|note| read.contains(&note.path));
+        waiting.sort_by_key(|note| (note.said.is_none(), note.said, note.path.clone()));
+        Ok(Inbox { waiting, unread })
+    }
+
+    /// How many notes wait in the inbox for `owner`, by the index and which of its files are
+    /// still there: no note is read, for a caller with no time to read them.
+    pub fn inbox_count(&self, root: &Path, owner: &str) -> anyhow::Result<usize> {
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT n.path FROM notes n WHERE {SORTABLE}"))?;
+        let mut count = 0;
+        for path in st.query_map([owner], |r| r.get::<_, String>(0))? {
+            count += usize::from(root.join(path?).is_file());
+        }
+        Ok(count)
     }
 
     fn shown(
@@ -289,6 +317,9 @@ impl Index {
     }
 }
 
+/// The inbox notes `?1` may keep or skip.
+const SORTABLE: &str = "n.place = 'inbox' AND (n.owner IS NULL OR n.owner = ?1)";
+
 /// The kept notes a person is shown: room posts apart.
 const KEPT: &str = "n.place = 'kept' AND n.path NOT LIKE 'rooms/%'";
 
@@ -303,6 +334,20 @@ pub struct Shown {
     pub body: String,
     /// Of the whole file as indexed.
     pub hash: Vec<u8>,
+}
+
+/// What waits in a person's inbox.
+#[derive(Debug)]
+pub struct Inbox {
+    pub waiting: Vec<Shown>,
+    /// Files there that the index has not read as they are.
+    pub unread: usize,
+}
+
+impl Inbox {
+    pub fn count(&self) -> usize {
+        self.waiting.len() + self.unread
+    }
 }
 
 /// A kept note and the day it was written.

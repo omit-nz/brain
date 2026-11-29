@@ -460,3 +460,14 @@ fn a_session_start_says_notes_wait() {
     assert!(!fenced.contains("inbox"), "{said}");
     assert!(after.starts_with("brain: 1 note waits"), "{said}");
 }
+
+/// The hook has 250 ms for everything it says, so it counts the inbox without reading the notes.
+#[test]
+fn a_session_start_counts_the_inbox_without_reading_it() {
+    let h = brain(&[]);
+    h.put("0-inbox/mine.md", &note(1, "title: egret"));
+    h.run(&["index"]);
+    h.put("0-inbox/mine.md", &note(1, "title: heron"));
+    let said = started(&h, &Claude::new(), Path::new("/nowhere")).unwrap();
+    assert!(said.starts_with("brain: 1 note waits"), "{said}");
+}

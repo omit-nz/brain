@@ -150,7 +150,7 @@ fn stands(
         },
         Err(_) => "cannot be read",
     };
-    let inbox = index.waiting(vault, &config.me, today)?.len();
+    let inbox = index.inbox(vault, &config.me, today)?.count();
     let offer = match inbox {
         0 => "",
         _ => " Offer to go through them with inbox.",
