@@ -410,7 +410,8 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 kind: kind.map(Kind::from),
                 corrects: None,
             };
-            let w = capture::write(&vault, &config.me, clock.today(), &c)?;
+            let days = config.review_days();
+            let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
             println!("{}", terminal(&w.rel));
             let cli = Some(Door::Cli);
             usage::count(
@@ -426,7 +427,8 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let vault = Vault::open(&config.vault)?;
             let today = clock.today();
             let idx = reader(dirs, &config)?;
-            let (w, _) = capture::correct(&vault, &idx, &config.me, today, &target, &text)?;
+            let days = config.review_days();
+            let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
             println!("{}", terminal(&w.rel));
             usage::count(
                 &usage::store(dirs),
@@ -1232,6 +1234,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         Ok(held) => lines.extend(held.lines()),
         Err(e) => lines.push(sessions::unreadable(e)),
     }
+    lines.extend(config.out_of_bounds());
     lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());
@@ -1377,7 +1380,8 @@ fn clear_review_dates(
     if let Some(day) = a.imported_on.iter().find(|day| **day > today) {
         anyhow::bail!("{day} is still to come, so no import ran on it; nothing changed");
     }
-    let vault = Vault::open(&Config::load(dirs)?.vault)?;
+    let config = Config::load(dirs)?;
+    let vault = Vault::open(&config.vault)?;
     // A vault out of reach would read as one with nothing to clear.
     std::fs::read_dir(&vault.root).with_context(|| {
         format!(
@@ -1391,7 +1395,14 @@ fn clear_review_dates(
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let mut ledger = Ledger::load(dirs)?;
     let mut archive = Archive::load(dirs)?;
-    let plan = import::plan_clearing(&vault, &ledger, &archive, &a.imported_on, today);
+    let plan = import::plan_clearing(
+        &vault,
+        &ledger,
+        &archive,
+        &a.imported_on,
+        today,
+        config.review_days(),
+    );
     // A preview counts every change as one it would make.
     let mut done: Vec<String> = plan.changes.iter().map(|c| c.path()).collect();
     let (mut left, mut stopped, mut indexed) = (Vec::new(), Ok(()), Ok(()));

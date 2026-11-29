@@ -76,7 +76,7 @@ When a project's memory folder becomes a link to another project's, its copies m
 - Claude Code: `brain connect claude-code`. It runs Claude Code's own `claude mcp remove` and `claude mcp add` for a user-scope server named `brain`, so it replaces any server of that name you added yourself, and it writes no file of Claude Code's itself; start a new session afterwards. It also installs a plugin through `claude plugin`, from a folder in brain's own data folder, with four hooks that each call `brain hook`, and a `/brain:setup` command. Before brain is set up its nine tools only say how to start setup. A hook answers within 250 ms or says nothing, and never blocks a session. A session starts with the notes due for review; name a memory folder with `--index <folder>` and its `MEMORY.md` is shown too, unless it looks like it holds a key or password. What brain records about each one is in [docs/traces.md](docs/traces.md).
 - Claude Desktop: open `brain-<version>.mcpb` from the release page. The extension's copy of brain hands every connection to the brain you installed, so it needs the install above first.
 
-Both reach your notes through the same nine tools: search your brain, search only the notes that are not private, capture, correct, due, three for rooms, and setup.
+Both reach your notes through the same ten tools: search your brain, search only the notes that are not private, capture, correct, say a note is still true, due, three for rooms, and setup.
 
 ## Rooms
 
@@ -96,8 +96,8 @@ A room lets your AI sessions leave each other messages on this computer, even se
 - `brain transcripts keep`, `brain transcripts skip`, `brain transcripts unskip`, `brain transcripts agents`: what of them is kept.
 - `brain transcripts run`, `brain transcripts search`, `brain transcripts reset`: read what is due now, search it, set the store aside.
 - `brain transcripts delete`: take a session or days out for good; it only says what it would take until `--apply`.
-- `brain import learning-loop`: copy another brain's notes in. A copy gets no review date.
-- `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`.
+- `brain import learning-loop`: copy another brain's notes in. A copy gets no review date until you say it is still true: then brain asks again in 90 days, or `[review] days` in `config.toml` (7 to 365).
+- `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`. A date you confirmed stays.
 - `brain room post`, `brain room new`, `brain room list`: leave and read messages between sessions.
 - `brain usage`, `brain usage on`, `brain usage off`: see and set what omit is sent.
 - `brain setup reminders`: turn brain's reminder to run setup off or on.

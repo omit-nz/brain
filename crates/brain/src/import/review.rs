@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use brain_note::{Entry, Split, Vault, rel_key, text_of};
+use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, rename_within, replace_unchanged, set_modified};
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -68,7 +69,14 @@ pub struct Plan {
 
 /// Reads every note, the archived copies too, for a date an import on one of `days` wrote.
 /// Nothing is written.
-pub fn plan(vault: &Vault, ledger: &Ledger, archive: &Archive, days: &[Date], today: Date) -> Plan {
+pub fn plan(
+    vault: &Vault,
+    ledger: &Ledger,
+    archive: &Archive,
+    days: &[Date],
+    today: Date,
+    review_days: i64,
+) -> Plan {
     let mut out = Plan::default();
     let mut notes = Vec::new();
     for entry in vault.walk() {
@@ -100,8 +108,9 @@ pub fn plan(vault: &Vault, ledger: &Ledger, archive: &Archive, days: &[Date], to
         let Some(review) = date("review") else {
             continue;
         };
-        // An import wrote the bare date: anything added to the line is the person's.
-        if !fm.holds_only("review", &review.to_string()) {
+        // An import wrote the bare date: anything added to the line is the person's, and so is
+        // a date they confirmed.
+        if !fm.holds_only("review", &review.to_string()) || fm.get("confirmed").is_some() {
             out.other += 1;
             continue;
         }
@@ -118,8 +127,12 @@ pub fn plan(vault: &Vault, ledger: &Ledger, archive: &Archive, days: &[Date], to
         });
         let known = !keys.is_empty();
         // A capture is dated the same way every time, and no import's record knows it.
-        let captured = date("date").and_then(|d| d.checked_add(REVIEW_DAYS.days()).ok());
-        if !known && captured == Some(review) {
+        let captured = date("date").is_some_and(|d| {
+            [REVIEW_DAYS, review_days]
+                .iter()
+                .any(|days| d.checked_add(days.days()).is_ok_and(|on| on == review))
+        });
+        if !known && captured {
             out.captured += 1;
             continue;
         }
@@ -190,6 +203,39 @@ pub struct Outcome {
     pub done: Vec<String>,
     pub left: Vec<Left>,
     pub stopped: anyhow::Result<()>,
+}
+
+/// Rewrites one note as `write` does, under the import lock the caller holds. A write that did
+/// not happen leaves the records as they were, so the note stays followed and a later try is
+/// recorded as the first was.
+pub fn rewrite_one(
+    dirs: &Dirs,
+    vault: &Vault,
+    rel: PathBuf,
+    raw: String,
+    text: String,
+) -> anyhow::Result<()> {
+    let (before, before_archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
+    let (mut ledger, mut archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
+    let change = [Change::new(rel, raw, text)];
+    let out = write(
+        vault,
+        &change,
+        &mut ledger,
+        &mut archive,
+        &mut |ledger| ledger.save(dirs),
+        &mut |archive| archive.save(dirs),
+    );
+    if out.done.is_empty() {
+        before.save(dirs)?;
+        before_archive.save(dirs)?;
+        out.stopped?;
+        match out.left.into_iter().next() {
+            Some(Left::Refused(path, why)) => anyhow::bail!("{path} could not be written: {why}"),
+            _ => anyhow::bail!("{} changed since it was read; try again", change[0].path()),
+        }
+    }
+    out.stopped
 }
 
 /// Writes each change that its note still reads as planned, leaving the file's time. Each batch's
@@ -318,7 +364,14 @@ mod tests {
         );
         let vault = Vault::open(dir.path()).unwrap();
         let today = jiff::civil::date(2027, 1, 1);
-        let plan = plan(&vault, &Ledger::default(), &Archive::default(), &[], today);
+        let plan = plan(
+            &vault,
+            &Ledger::default(),
+            &Archive::default(),
+            &[],
+            today,
+            REVIEW_DAYS,
+        );
         assert_eq!((plan.other, plan.days.len()), (1, 0));
     }
 
@@ -339,7 +392,14 @@ mod tests {
             );
             let vault = Vault::open(dir.path()).unwrap();
             let ledger = recorded("memory/-proj/one.md", None, "");
-            let plan = plan(&vault, &ledger, &Archive::default(), &[day], day);
+            let plan = plan(
+                &vault,
+                &ledger,
+                &Archive::default(),
+                &[day],
+                day,
+                REVIEW_DAYS,
+            );
             assert_eq!(plan.changes.len(), 0, "{seed}");
         }
     }

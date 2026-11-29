@@ -29,7 +29,7 @@ pub use blocklist::Blocklist;
 pub use follow::{Followed, sync};
 use hashes::Hashes;
 pub use report::report;
-pub use review::{Left, plan as plan_clearing, write as write_clearing};
+pub use review::{Left, plan as plan_clearing, rewrite_one, write as write_clearing};
 
 pub const LEDGER: &str = "import-ledger.json";
 /// Held by whoever reads, changes and saves the ledger.
