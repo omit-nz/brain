@@ -10,16 +10,26 @@ private func playSound() async throws {
     player.waitUntilExit()
 }
 
-/// Until transcription is wired in, a call is kept for `retry`.
-private struct NotBuilt: Finisher, LocalizedError {
-    var errorDescription: String? { "this build cannot transcribe yet" }
-    func finish(_ folder: URL, _ session: Session) async throws -> URL { throw self }
+/// Everything a call needs fetched, ahead of it.
+private func fetch() async throws {
+    print("Fetching what transcription needs, once.")
+    for locale in ["en_NZ", "en_US"] {
+        try await AppleTranscriber().prepare(Locale(identifier: locale))
+    }
+    try await FluidDiariser().prepare()
 }
 
+let engines = Engines(transcriber: AppleTranscriber(), diariser: FluidDiariser())
 let terminal = SystemTerminal()
 let arguments = Array(CommandLine.arguments.dropFirst())
 
 if arguments == ["check"] {
+    do {
+        try await fetch()
+    } catch {
+        print("brain meet check could not fetch what transcription needs: \(error.localizedDescription)")
+        exit(1)
+    }
     exit(await check(terminal: terminal, capture: MacCapture(), playSound: playSound))
 }
 guard arguments.count <= 1, [nil, "retry", "drop"].contains(arguments.first) else {
@@ -32,12 +42,12 @@ guard let env = Env.from(ProcessInfo.processInfo.environment) else {
 }
 switch arguments.first {
 case "retry":
-    exit(await retry(env: env, terminal: terminal, finisher: NotBuilt()))
+    exit(await retry(env: env, terminal: terminal, finisher: engines))
 case "drop":
     exit(await drop(env: env, terminal: terminal))
 default:
     let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "recording a call")
-    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: NotBuilt(), now: { Date() })
+    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, now: { Date() })
     ProcessInfo.processInfo.endActivity(activity)
     exit(code)
 }

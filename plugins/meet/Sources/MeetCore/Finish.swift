@@ -1,0 +1,61 @@
+import AVFoundation
+import Foundation
+
+public protocol Transcriber: Sendable {
+    func transcribe(_ audio: URL, locale: Locale) async throws -> [Heard]
+}
+
+/// Tells one track's voices apart. It is never told how many to find: a bound of one would put one
+/// person's name on everyone.
+public protocol Diariser: Sendable {
+    func turns(_ audio: URL) async throws -> [Turn]
+}
+
+struct NotesFolderGone: LocalizedError {
+    let folder: String
+    var errorDescription: String? { "the folder this call's note belongs beside is gone (\(folder))" }
+}
+
+/// Transcribes a session's two tracks on this Mac and writes its note.
+public struct Engines: Finisher {
+    private let transcriber: Transcriber
+    private let diariser: Diariser
+    private let timeZone: TimeZone
+
+    public init(transcriber: Transcriber, diariser: Diariser, timeZone: TimeZone = .current) {
+        self.transcriber = transcriber
+        self.diariser = diariser
+        self.timeZone = timeZone
+    }
+
+    public func finish(_ folder: URL, _ session: Session) async throws -> URL {
+        // Where the call was chosen to go, never where this run writes.
+        let notes = URL(fileURLWithPath: session.notes)
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: notes.deletingLastPathComponent().path, isDirectory: &isFolder), isFolder.boolValue else {
+            throw NotesFolderGone(folder: notes.deletingLastPathComponent().path)
+        }
+        let you = folder.appendingPathComponent("you.caf")
+        let them = folder.appendingPathComponent("them.caf")
+        // The transcriber never returns from a track with no frames, so neither is asked about one.
+        let yours = try hasAudio(you) ? try await transcriber.transcribe(you, locale: Locale(identifier: "en_NZ")) : []
+        var theirs: [Heard] = []
+        var turns: [Turn] = []
+        if try hasAudio(them) {
+            theirs = try await transcriber.transcribe(them, locale: Locale(identifier: "en_US"))
+            turns = try await diariser.turns(them)
+        }
+        let said = lines(
+            you: yours, youOffset: session.youOffset ?? 0, them: theirs, turns: turns,
+            themOffset: session.themOffset ?? 0, me: session.me, with: session.with)
+        if !FileManager.default.fileExists(atPath: notes.path) {
+            try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        return try writeNote(note(session, lines: said, timeZone: timeZone), started: session.started, into: notes, timeZone: timeZone)
+    }
+
+    private func hasAudio(_ track: URL) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: track.path) else { return false }
+        return try AVAudioFile(forReading: track).length > 0
+    }
+}

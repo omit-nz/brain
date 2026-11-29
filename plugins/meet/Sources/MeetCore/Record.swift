@@ -44,7 +44,7 @@ private enum Message: Sendable {
     case tick
 }
 
-private let sayThis = "Say this to them: \"Mind if I record this? It's for my notes, and my AI assistant helps me write them up.\""
+private let sayThis = "Say this to them: \"\(consentLine)\""
 
 /// `brain meet`: asks for consent, records until told to stop, and writes the call up.
 public func record(
