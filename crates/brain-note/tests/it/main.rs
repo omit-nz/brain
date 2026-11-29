@@ -923,6 +923,22 @@ fn a_scheme_word_in_a_sentence_is_not_a_header() {
     }
 }
 
+/// A fence written with both of its marks is still a fence, before the value or on the line that
+/// names it.
+#[test]
+fn a_fence_of_mixed_marks_is_still_a_fence() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password: `~~~\n# prod\n{v}"),
+        format!("Authorization:Basic`~~~\n>{v}"),
+        format!("Authorization:\n>Basic{f}\n`~~~\n{v}"),
+        format!("secret= `~~~\n> {v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
 /// A fence opened on the scheme's own line splits a header as a fence on a line of its own does.
 #[test]
 fn a_scheme_that_opens_a_fence_is_still_a_header() {
