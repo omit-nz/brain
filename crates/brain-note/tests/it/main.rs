@@ -789,6 +789,56 @@ fn a_value_after_blank_lines_is_a_secret() {
     assert!(holds_secret_as_written(&format!("password:\n{v}")));
 }
 
+/// A code fence between a name and its value, with or without a language.
+#[test]
+fn a_value_in_a_code_fence_after_a_name_is_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password:\n{f}\n{v}\n{f}"),
+        format!("password:\n\n{f}\n\n{v}\n{f}"),
+        format!("password:\r\n{f}\r\n{v}\r\n{f}"),
+        format!("**API key:**\n{f}sh\n{v}\n{f}"),
+        format!("token:\n  {f}\n  {v}\n  {f}"),
+        format!("secret:\n~~~\n{v}\n~~~"),
+        format!("password:\n{f}{f}\n{v}\n{f}{f}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        format!("API key:\n{f}\n{f}"),
+        format!("Token:\n{f}sh\nexport KILN_DIR=out\n{f}"),
+        format!("password:\n{f}\n<your-password>\n{f}"),
+        format!("the build token is rotated\n{f}\n{v}\n{f}"),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A quoted phrase closes on its own line; a quote that does not is one value's.
+#[test]
+fn a_value_behind_an_unclosed_quote_is_a_secret() {
+    let v = "q7".repeat(6);
+    for text in [
+        format!("password: \"{v}\nnoted"),
+        format!("password: '{v}\nnoted"),
+        format!("password: \"{v} \nnoted"),
+        format!("password: \"{v}\r\nnoted"),
+        format!("password: \"{v}\n\nit said \"noted\""),
+        format!("token = \"{v} and no end"),
+        format!("password:\n\"{v}\n\nnoted"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        "token = \"refresh the page\"",
+        "password: 'ask at the desk', then wait",
+        "token = \"refresh the page\"\nnoted",
+    ] {
+        assert!(!holds_secret(text), "{text:?}");
+    }
+}
+
 #[test]
 fn ordinary_text_holds_no_secret() {
     for &text in ORDINARY {

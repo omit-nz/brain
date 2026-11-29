@@ -242,8 +242,11 @@ fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
     let bare = raw
         .trim_start_matches(['"', '\'', '`', '*'])
         .trim_end_matches(['"', '\'', '`', '*', ',', ';', '.']);
-    // A quoted phrase is not one value.
-    let phrase = raw.starts_with(['"', '\'']) && text[value.end..].starts_with(char::is_whitespace);
+    // A quoted phrase is not one value: it goes on past a space and closes on its own line.
+    let rest = text[value.end..].split('\n').next().unwrap_or_default();
+    let phrase = raw.starts_with(['"', '\''])
+        && rest.starts_with(char::is_whitespace)
+        && rest.contains(&raw[..1]);
     let between = &text[name.end..value.start];
     let prose = between.ends_with(char::is_whitespace)
         && (between.contains(':') || between.contains(" ="))
@@ -306,12 +309,22 @@ fn unix_lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// Whether `text` holds what looks like a credential: as written, or with its blank lines out,
-/// so a name, a blank line and its value are one. The second read only adds: what the first
-/// holds is never let through. [`listed_summary`] scrubs the first and cuts at a blank line.
+/// Whether `text` holds what looks like a credential: as written, with its blank lines out, or
+/// with its code fences out too, so a name and a value either keeps apart are one. Each read
+/// only adds: what an earlier one holds is never let through. [`listed_summary`] scrubs the
+/// first alone.
 pub fn holds_secret(text: &str) -> bool {
-    let tight: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    holds_secret_as_written(text) || holds_secret_as_written(&tight.join("\n"))
+    let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tight = lines.join("\n");
+    lines.retain(|l| !is_code_fence(l));
+    holds_secret_as_written(text)
+        || holds_secret_as_written(&tight)
+        || holds_secret_as_written(&lines.join("\n"))
+}
+
+fn is_code_fence(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("```") || line.starts_with("~~~")
 }
 
 /// The first of [`holds_secret`]'s reads alone.
@@ -366,4 +379,4 @@ pub fn listed_summary(body: &str) -> String {
 
 /// The version of how a note is read: frontmatter, places and disclosure. It goes up with every
 /// change to what a note parses to, and an index built under another version rereads every note.
-pub const RULES: u32 = 7;
+pub const RULES: u32 = 8;
