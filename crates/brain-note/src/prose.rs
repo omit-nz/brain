@@ -3,9 +3,14 @@
 /// The lines of `body` outside its fenced code blocks. A fence opens on three or more backticks or
 /// tildes, after a list marker or not, and closes on at least as many of the same.
 pub fn prose(body: &str) -> impl Iterator<Item = &str> {
+    prose_lines(body).map(|(_, line)| line)
+}
+
+/// `prose`, each line with where it sits in `body`, the first at 0.
+pub fn prose_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
     // The open block's marks and the column they sit at.
     let mut block: Option<(&str, usize)> = None;
-    body.lines().filter(move |line| {
+    body.lines().enumerate().filter(move |(_, line)| {
         let text = line.trim_start();
         let indent = column_of(line, text);
         if let Some((marks, column)) = block {

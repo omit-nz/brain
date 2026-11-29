@@ -1,0 +1,292 @@
+use brain_note::guard::{Finding, Hunk, Problem, Rules, Wrote, check, fix_dashes};
+
+fn rules(dashes: bool, require: &[&str]) -> Rules {
+    Rules {
+        dashes,
+        require: require.iter().map(|k| k.to_string()).collect(),
+    }
+}
+
+fn new(text: &str, rules: &Rules) -> Vec<Finding> {
+    check(text, &Wrote::New, rules)
+}
+
+fn hunk(old_start: usize, new_start: usize, lines: &[&str]) -> Hunk {
+    Hunk {
+        old_start,
+        new_start,
+        lines: lines.iter().map(|l| l.to_string()).collect(),
+    }
+}
+
+fn patched(text: &str, hunks: &[Hunk], rules: &Rules) -> Vec<Finding> {
+    check(text, &Wrote::Patch(hunks), rules)
+}
+
+fn at(line: usize, problem: Problem) -> Finding {
+    Finding { line, problem }
+}
+
+fn dash(line: usize, old: &str, new: Option<&str>) -> Finding {
+    at(
+        line,
+        Problem::Dash {
+            old: old.into(),
+            new: new.map(Into::into),
+        },
+    )
+}
+
+fn missing(key: &str) -> Finding {
+    at(1, Problem::Missing(key.into()))
+}
+
+const EM: char = '\u{2014}';
+
+#[test]
+fn dash_offers() {
+    let d = rules(true, &[]);
+    for (line, offer) in [
+        ("a \u{2014} b", Some("a, b")),
+        ("a\u{2014}b", Some("a, b")),
+        ("11\u{2013}17", Some("11-17")),
+        ("11 \u{2013} 17", Some("11-17")),
+        ("40 \u{2014} 3 more", Some("40, 3 more")),
+        ("40\u{2014}50", Some("40-50")),
+        ("| a | \u{2013} |", Some("| a | - |")),
+        ("**Title** \u{2014} gloss", Some("**Title**, gloss")),
+        ("[[a]] \u{2014} [[b]]", Some("[[a]], [[b]]")),
+        ("\u{2014} Author", None),
+        ("ends \u{2014}", None),
+        ("a, \u{2014} b", None),
+        ("a \u{2014} b, and 1\u{2013}2", Some("a, b, and 1-2")),
+        ("a \u{2014} b \u{2014}", None),
+        ("caf\u{e9} \u{2014} \u{e9}lan", Some("caf\u{e9}, \u{e9}lan")),
+    ] {
+        assert_eq!(new(line, &d), vec![dash(1, line, offer)], "{line:?}");
+    }
+}
+
+#[test]
+fn exempt_dashes() {
+    let d = rules(true, &[]);
+    for text in [
+        "`a \u{2014} b`",
+        "``a ` \u{2014} b``",
+        "[[a \u{2014} b]]",
+        "[t](x\u{2014}y)",
+        "https://x.test/a\u{2013}b",
+        "Source: a \u{2014} b",
+        "  Sources: a \u{2014} b",
+        "Related: a \u{2014} b",
+        "```\na \u{2014} b\n```",
+        "---\ntitle: a \u{2014} b\n---\nok",
+    ] {
+        assert_eq!(new(text, &d), vec![], "{text:?}");
+    }
+}
+
+#[test]
+fn dash_and_require_rules_are_off_by_default() {
+    assert_eq!(new(&format!("a {EM} b\n"), &Rules::default()), vec![]);
+}
+
+#[test]
+fn frontmatter_brain_cannot_read() {
+    let r = Rules::default();
+    let fm = |body: &str| new(&format!("---\n{body}\n---\n"), &r);
+    assert_eq!(new("---\na: 1\n", &r), vec![at(1, Problem::Unclosed)]);
+    assert_eq!(
+        fm("date: 1\ndate: 2"),
+        vec![at(3, Problem::Twice("date".into()))]
+    );
+    for bad in ["date: 27 Nov", "date:", "date: [a]"] {
+        assert_eq!(fm(bad), vec![at(2, Problem::Date)], "{bad}");
+    }
+    assert_eq!(fm("date: 2026-11-29T10:00"), vec![]);
+    assert_eq!(fm("date: \"2026-11-29\""), vec![]);
+    assert_eq!(fm("review: 2026-11-29T10:00"), vec![]);
+    assert_eq!(fm("review: soon"), vec![at(2, Problem::Review)]);
+    assert_eq!(fm("kind: web"), vec![at(2, Problem::Kind)]);
+    assert_eq!(fm("kind: rule"), vec![]);
+    assert_eq!(fm("kind:"), vec![]);
+    assert_eq!(fm("# note: twice\n# note: twice"), vec![]);
+}
+
+#[test]
+fn missing_keys_are_named_at_line_1() {
+    let r = rules(false, &["date", "source", "tags"]);
+    assert_eq!(
+        new("---\nsource:\ntags: []\n---\nx\n", &r),
+        vec![missing("date"), missing("source"), missing("tags")]
+    );
+    assert_eq!(
+        new("x\n", &r),
+        vec![missing("date"), missing("source"), missing("tags")]
+    );
+    assert_eq!(
+        new("---\ndate: 2026-01-01\nsource: \"\"\ntags: [a]\n---\n", &r),
+        vec![missing("source")]
+    );
+    assert_eq!(
+        new("---\ndate: 2026-01-01\nsource: s\ntags:\n  - a\n---\n", &r),
+        vec![]
+    );
+}
+
+#[test]
+fn old_frontmatter_problems_are_not_reported_for_a_body_edit() {
+    let r = rules(true, &["source"]);
+    let text = "---\nkind: web\ndate: soon\nx: 1\nx: 2\n---\nnew body\n";
+    let h = hunk(4, 4, &[" x: 1", " x: 2", " ---", "-old body", "+new body"]);
+    assert_eq!(patched(text, &[h], &r), vec![]);
+}
+
+#[test]
+fn a_frontmatter_change_reports_its_own_key() {
+    let r = rules(false, &["source"]);
+    let added = patched(
+        "---\ntitle: t\nkind: web\n---\n",
+        &[hunk(2, 2, &[" title: t", "+kind: web"])],
+        &r,
+    );
+    assert_eq!(added, vec![at(3, Problem::Kind)]);
+    let removed = patched(
+        "---\ntitle: t\n---\n",
+        &[hunk(2, 2, &[" title: t", "-source: x"])],
+        &r,
+    );
+    assert_eq!(removed, vec![missing("source")]);
+}
+
+#[test]
+fn a_removed_list_item_touches_its_key() {
+    let r = rules(false, &["tags"]);
+    let h = hunk(2, 2, &[" tags:", "-  - a"]);
+    assert_eq!(
+        patched("---\ntags:\n---\n", &[h], &r),
+        vec![missing("tags")]
+    );
+}
+
+#[test]
+fn unclosed_is_reported_only_when_a_fence_changed() {
+    let r = Rules::default();
+    let text = "---\ntitle: t\nbody\n";
+    let body = hunk(3, 3, &["-old", "+body"]);
+    assert_eq!(patched(text, &[body], &r), vec![]);
+    let lost = hunk(2, 2, &[" title: t", "----", " body"]);
+    assert_eq!(patched(text, &[lost], &r), vec![at(1, Problem::Unclosed)]);
+}
+
+#[test]
+fn a_removed_line_belongs_to_the_key_above_it() {
+    let r = rules(false, &["tags", "source"]);
+    let h = hunk(2, 2, &[" tags:", "-  - a", " source:"]);
+    assert_eq!(
+        patched("---\ntags:\nsource:\n---\n", &[h], &r),
+        vec![missing("tags")]
+    );
+}
+
+#[test]
+fn a_fix_that_would_not_fit_the_excerpt_is_not_offered() {
+    let d = rules(true, &[]);
+    let (word, gap) = ("a".repeat(200), " ".repeat(90));
+    let line = format!("{word}{gap}{EM}{gap}b");
+    let Problem::Dash { new: offer, .. } = new(&line, &d).remove(0).problem else {
+        panic!("not a dash");
+    };
+    assert_eq!(offer, None);
+}
+
+#[test]
+fn adding_frontmatter_judges_it_whole_and_leaves_the_old_body() {
+    let r = rules(true, &["source"]);
+    let text = format!("---\nkind: web\n---\nold {EM} body\n");
+    let h = hunk(
+        1,
+        1,
+        &["+---", "+kind: web", "+---", &format!(" old {EM} body")],
+    );
+    assert_eq!(
+        patched(&text, &[h], &r),
+        vec![missing("source"), at(2, Problem::Kind)]
+    );
+}
+
+#[test]
+fn a_line_that_keeps_its_dash_is_not_reported() {
+    let d = rules(true, &[]);
+    let kept = hunk(1, 1, &["-a \u{2014} b", "+a \u{2014} bee"]);
+    assert_eq!(patched("a \u{2014} bee\n", &[kept], &d), vec![]);
+    let more = hunk(1, 1, &["-a \u{2014} b", "+a \u{2014} bee", "+c \u{2014} d"]);
+    assert_eq!(
+        patched("a \u{2014} bee\nc \u{2014} d\n", &[more], &d),
+        vec![
+            dash(1, "a \u{2014} bee", Some("a, bee")),
+            dash(2, "c \u{2014} d", Some("c, d"))
+        ]
+    );
+}
+
+#[test]
+fn a_backslash_line_does_not_shift_the_count() {
+    let d = rules(true, &[]);
+    let no_end = "\\ No newline at end of file";
+    let h = hunk(1, 1, &["-a", no_end, "+c \u{2014} d"]);
+    assert_eq!(
+        patched("c \u{2014} d", &[h], &d),
+        vec![dash(1, "c \u{2014} d", Some("c, d"))]
+    );
+}
+
+#[test]
+fn a_dash_inside_an_added_fenced_block_is_exempt() {
+    let d = rules(true, &[]);
+    let text = "```\nx \u{2014} y\n```\n";
+    let h = hunk(2, 2, &["+x \u{2014} y"]);
+    assert_eq!(patched(text, &[h], &d), vec![]);
+}
+
+#[test]
+fn crlf_and_bom_notes_read_as_their_lines() {
+    let d = rules(true, &[]);
+    let text = "\u{feff}---\r\ntitle: t\r\n---\r\nx\r\na \u{2014} b\r\n";
+    assert_eq!(new(text, &d), vec![dash(5, "a \u{2014} b", Some("a, b"))]);
+}
+
+#[test]
+fn long_lines_are_cut_round_the_first_dash() {
+    let d = rules(true, &[]);
+    let line = format!("{} {EM} {} {EM} end", "a".repeat(150), "b".repeat(150));
+    let Problem::Dash { old, new: offer } = new(&line, &d).remove(0).problem else {
+        panic!("not a dash");
+    };
+    let offer = offer.unwrap();
+    assert_eq!(old, format!("{} {EM} {}", "a".repeat(59), "b".repeat(59)));
+    assert_eq!(offer, format!("{}, {}", "a".repeat(59), "b".repeat(59)));
+    assert!(line.contains(&old));
+}
+
+#[test]
+fn fix_dashes_changes_only_what_it_offers() {
+    let text = "a \u{2014} b\r\n\u{2014} Author\r\n```\r\nc \u{2014} d\r\n```\r\n";
+    let fixed = fix_dashes(text);
+    assert_eq!(
+        fixed.text,
+        "a, b\r\n\u{2014} Author\r\n```\r\nc \u{2014} d\r\n```\r\n"
+    );
+    assert_eq!(
+        fixed.changed,
+        vec![(1, "a \u{2014} b".to_string(), "a, b".to_string())]
+    );
+    assert_eq!(fixed.left, vec![(2, "\u{2014} Author".to_string())]);
+}
+
+#[test]
+fn caller_words_are_all_body() {
+    let fixed = fix_dashes("---\na \u{2014} b\n---\n");
+    assert_eq!(fixed.text, "---\na, b\n---\n");
+    assert_eq!(fixed.changed[0].0, 2);
+}

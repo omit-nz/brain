@@ -1,5 +1,6 @@
 mod dates;
 mod gate;
+mod guard;
 mod prose;
 mod vault;
 

@@ -4,6 +4,7 @@ mod dates;
 mod disclosure;
 mod frontmatter;
 pub mod gate;
+pub mod guard;
 mod links;
 mod note;
 mod prose;
@@ -16,5 +17,5 @@ pub use disclosure::{
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
 pub use note::{Kind, Note, ensure_id, reassign_id, rel_key};
-pub use prose::prose;
-pub use vault::{Entry, Layout, MAX_NOTE_BYTES, Skip, Vault, Walk};
+pub use prose::{prose, prose_lines};
+pub use vault::{Entry, Layout, MAX_NOTE_BYTES, Skip, Vault, Walk, under};

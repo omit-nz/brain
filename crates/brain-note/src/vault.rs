@@ -84,8 +84,13 @@ impl Layout {
     }
 }
 
+/// What the walk leaves out: dot folders and files, underscore folders and the archive.
+fn hidden(layout: &Layout, rel: &Path, name: &str, is_dir: bool) -> bool {
+    name.starts_with('.') || (is_dir && name.starts_with('_')) || rel == layout.archive
+}
+
 /// Whether `rel` is `folder` or inside it, comparing each component without case.
-fn under(rel: &Path, folder: &Path) -> bool {
+pub fn under(rel: &Path, folder: &Path) -> bool {
     let mut parts = rel.components();
     folder.components().all(|f| {
         parts.next().is_some_and(|p| {
@@ -130,6 +135,20 @@ impl Vault {
                 .sort_by_file_name()
                 .into_iter(),
         }
+    }
+
+    /// Whether the walk would yield the file at `rel`, going by its path alone.
+    pub fn walks(&self, rel: &Path) -> bool {
+        let mut at = PathBuf::new();
+        let mut parts = rel.components().peekable();
+        while let Some(part) = parts.next() {
+            at.push(part);
+            let name = part.as_os_str().to_string_lossy();
+            if hidden(&self.layout, &at, &name, parts.peek().is_some()) {
+                return false;
+            }
+        }
+        rel.extension().is_some_and(|e| e == "md")
     }
 
     /// The note's text, refusing a path that leaves the vault or passes through a link, a file
@@ -193,10 +212,7 @@ impl Iterator for Walk<'_> {
             let rel = self.rel(entry.path());
             let name = entry.file_name().to_string_lossy();
             let ft = entry.file_type();
-            let hidden = name.starts_with('.')
-                || (ft.is_dir() && name.starts_with('_'))
-                || rel == self.vault.layout.archive;
-            if hidden {
+            if hidden(&self.vault.layout, &rel, &name, ft.is_dir()) {
                 if ft.is_dir() {
                     self.inner.skip_current_dir();
                 }
