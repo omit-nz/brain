@@ -7,7 +7,7 @@ use brain_index::{Index, Query, Scope, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Lock, create_dir_private};
+use brain_platform::fs::Lock;
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
@@ -25,9 +25,11 @@ use crate::gaps;
 use crate::import::{self, Archive, Blocklist, Ledger, Left, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
+use crate::offer;
 use crate::open;
 use crate::out::terminal;
 use crate::room;
+use crate::setup::{self, SetupArgs};
 use crate::usage;
 
 #[derive(Parser)]
@@ -105,6 +107,14 @@ enum Command {
         #[command(subcommand)]
         action: Option<UsageAction>,
     },
+    /// Set brain up: the notes folder, the index and the config.
+    #[command(args_conflicts_with_subcommands = true)]
+    Setup {
+        #[command(flatten)]
+        args: SetupArgs,
+        #[command(subcommand)]
+        action: Option<SetupAction>,
+    },
     /// Serve brain to an AI tool over MCP on stdin and stdout.
     Mcp {
         /// The AI tool this server answers, as its counts name it.
@@ -114,7 +124,7 @@ enum Command {
         /// extension's bundled copy).
         #[arg(long, hide = true)]
         hand_over: bool,
-        /// The name this session posts and reads rooms under; the name set up with brain init
+        /// The name this session posts and reads rooms under; the name brain was set up with
         /// unless given.
         #[arg(long = "as")]
         name: Option<String>,
@@ -268,7 +278,7 @@ enum RoomAction {
         /// One line; the text's first line unless given.
         #[arg(long)]
         title: Option<String>,
-        /// Who is posting; the name set up with brain init unless given.
+        /// Who is posting; the name brain was set up with unless given.
         #[arg(long = "as")]
         author: Option<String>,
     },
@@ -276,7 +286,7 @@ enum RoomAction {
     New {
         #[arg(long, default_value = room::DEFAULT_ROOM)]
         room: String,
-        /// Who is reading; the name set up with brain init unless given.
+        /// Who is reading; the name brain was set up with unless given.
         #[arg(long = "as")]
         reader: Option<String>,
     },
@@ -292,6 +302,18 @@ enum MemoryAction {
     Unfollow,
     /// One pass now; the daemon makes one every minute.
     Run,
+}
+
+#[derive(Subcommand)]
+enum SetupAction {
+    /// Turn brain's reminder to run setup off or on.
+    Reminders { state: Switch },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -405,6 +427,16 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Setup { args, action: None } => setup::run(dirs, &*clock, args),
+        Command::Setup {
+            action: Some(SetupAction::Reminders { state }),
+            ..
+        } => {
+            let on = matches!(state, Switch::On);
+            offer::set_reminders(&dirs.data, &*clock, on)?;
+            println!("Setup reminders: {}", if on { "on" } else { "off" });
+            Ok(())
+        }
         Command::Usage { action } => match action {
             None => usage::show(dirs, clock.today()),
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
@@ -481,23 +513,19 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
 }
 
 fn memory_cmd(dirs: &Dirs, action: MemoryAction) -> anyhow::Result<()> {
-    let mut config = Config::load(dirs)?;
-    match action {
+    let config = match action {
         MemoryAction::Unfollow => {
-            config.memory.follow = None;
-            config.save(dirs)?;
+            Config::edit(dirs, |config| config.memory.off())?;
             println!("brain no longer follows your auto-memory; its copies stay");
             return Ok(());
         }
         MemoryAction::Follow { projects } => {
-            // A link is stored as what it points at: the pass follows no link.
-            let found = projects.canonicalize().ok().filter(|p| p.is_dir());
-            let found = found.with_context(|| format!("{}: no such folder", projects.display()))?;
-            config.memory.follow = Some(found);
-            config.save(dirs)?;
+            let found = setup::followable(&projects)
+                .with_context(|| format!("{}: no such folder", projects.display()))?;
+            Config::edit(dirs, |config| config.memory.on(Some(found)))?
         }
-        MemoryAction::Run => {}
-    }
+        MemoryAction::Run => Config::load(dirs)?,
+    };
     let Some(followed) = &config.memory.follow else {
         anyhow::bail!("brain follows no auto-memory; run `brain memory follow <projects folder>`");
     };
@@ -526,77 +554,9 @@ fn memory_cmd(dirs: &Dirs, action: MemoryAction) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
-    let named = vault.is_some();
-    let root = match vault {
-        Some(v) => v,
-        None => std::env::current_dir()?,
-    };
-    // brain writes an id into every note under its vault, so a folder holding far more than notes
-    // is refused. A git repository is refused only as the folder init happens to run in: a notes
-    // folder synced with git is a vault once its owner names it.
-    let same = |a: &Path, b: &Path| {
-        a.canonicalize()
-            .ok()
-            .is_some_and(|a| Some(a) == b.canonicalize().ok())
-    };
-    let what = if std::env::home_dir().is_some_and(|home| same(&root, &home)) {
-        Some("your home folder")
-    } else if !named && root.join(".git").exists() {
-        Some("a code repository")
-    } else if root.canonicalize().is_ok_and(|r| r.parent().is_none()) {
-        Some("the root of the disk")
-    } else {
-        None
-    };
-    if let Some(what) = what {
-        anyhow::bail!(
-            "{} is {what}; brain writes an id into every note in its vault, so name your notes folder with --vault",
-            root.display()
-        );
-    }
-    if !root.exists() {
-        create_dir_private(&root)?;
-    }
-    let vault = Vault::open(&root)?;
-    let layout = &vault.layout;
-    for folder in [
-        &layout.inbox,
-        &layout.private,
-        &layout.memory,
-        &layout.archive,
-    ] {
-        let path = vault.root.join(folder);
-        if !path.exists() {
-            create_dir_private(&path)?;
-        }
-    }
-    // A second init keeps everything else the person set; an unreadable config fails rather than
-    // quietly switching usage sending back on.
-    let before = if dirs.config.join(crate::config::FILE).exists() {
-        Some(Config::load(dirs)?)
-    } else {
-        None
-    };
-    let (usage, session, memory) =
-        before.map_or_else(Default::default, |c| (c.usage, c.session, c.memory));
-    Config {
-        vault: vault.root.clone(),
-        me: me.clone(),
-        usage,
-        session,
-        memory,
-    }
-    .save(dirs)?;
-    println!(
-        "{}",
-        terminal(&format!(
-            "brain is set up for {me} over {}.\nNext: `brain add <text>`, `brain index`, `brain search <words>`.",
-            vault.root.display()
-        ))
-    );
-    // The installed brain starts its own daemon; a build run from anywhere else leaves it to the
-    // person, so a dev build never registers a launch agent.
+/// The installed brain starts its own daemon; a build run from anywhere else leaves it to the
+/// person, so a dev build never registers a launch agent.
+pub(crate) fn start_daemon(dirs: &Dirs) {
     if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
         if let Err(e) = start(dirs) {
             eprintln!(
@@ -609,6 +569,53 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
     } else {
         println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
     }
+}
+
+/// After a change to a brain that already had a config: restarts a daemon that is loaded and
+/// starts none, so one the person stopped stays stopped.
+pub(crate) fn restart_daemon(dirs: &Dirs) {
+    if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
+        return start_daemon(dirs);
+    }
+    match launchctl().restart_if_loaded() {
+        Ok(true) => println!("brain's daemon restarted."),
+        Ok(false) => println!(
+            "brain's daemon is not running; `brain start` starts it, now and at every login."
+        ),
+        Err(e) => eprintln!(
+            "{}",
+            terminal(&format!(
+                "brain's daemon did not restart: {e:#}; run `brain start`"
+            ))
+        ),
+    }
+}
+
+fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
+    let me = me.trim().to_string();
+    room::check_name(&me)?;
+    let named = vault.is_some();
+    let root = match vault {
+        Some(v) => v,
+        None => std::env::current_dir()?,
+    };
+    let vault = setup::make_vault(&root, named)?;
+    // A second init keeps everything else the person set; an unreadable config fails rather than
+    // quietly switching usage sending back on.
+    Config::update(dirs, |before| {
+        let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
+        config.vault = vault.root.clone();
+        config.me = me.clone();
+        Ok(config)
+    })?;
+    println!(
+        "{}",
+        terminal(&format!(
+            "brain is set up for {me} over {}.\nNext: `brain add <text>`, `brain index`, `brain search <words>`.",
+            vault.root.display()
+        ))
+    );
+    start_daemon(dirs);
     Ok(())
 }
 
@@ -1050,7 +1057,21 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
 }
 
 fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
-    let config = Config::load(dirs)?;
+    let aside = offer::set_aside(&dirs.data);
+    let aside_lines: Vec<String> = aside
+        .iter()
+        .map(|name| {
+            format!(
+                "{name}: brain set this unreadable file aside and its reminders started again; \
+                 `brain setup reminders off` turns them off"
+            )
+        })
+        .collect();
+    let config = Config::load(dirs).inspect_err(|_| {
+        for line in &aside_lines {
+            eprintln!("{}", terminal(line));
+        }
+    })?;
     let idx = index(dirs)?;
     // Another vault's counts are not this one's.
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
@@ -1078,19 +1099,19 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
             let v = json!({
                 "daemon": daemon,
                 "index": why,
+                "setup_unreadable": aside,
                 "vault": config.vault,
                 "version": version,
             });
             println!("{}", serde_json::to_string_pretty(&v)?);
         } else {
-            println!(
-                "{}",
-                terminal(&format!(
-                    "brain {version}, vault {}\n{why}\ndaemon: {}",
-                    config.vault.display(),
-                    if daemon { "running" } else { "not running" }
-                ))
-            );
+            let mut lines = vec![format!(
+                "brain {version}, vault {}\n{why}\ndaemon: {}",
+                config.vault.display(),
+                if daemon { "running" } else { "not running" }
+            )];
+            lines.extend(aside_lines);
+            println!("{}", terminal(&lines.join("\n")));
         }
         return Ok(());
     }
@@ -1106,6 +1127,7 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
             "unidentified": s.unidentified,
             "behind_source": behind,
             "memories_archived": archived,
+            "setup_unreadable": aside,
             "vault": config.vault,
             "version": version,
         });
@@ -1134,6 +1156,7 @@ fn status(dirs: &Dirs, as_json: bool) -> anyhow::Result<()> {
     }
     lines.extend(archived.filter(|n| *n > 0).map(import::archived_line));
     lines.extend(unread);
+    lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());
     }

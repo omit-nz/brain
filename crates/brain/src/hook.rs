@@ -16,6 +16,7 @@ use brain_reflex::{Env, Point, REGISTRY, TRACE_WAIT, fire};
 
 use crate::brief;
 use crate::config::Config;
+use crate::offer;
 use crate::out::terminal;
 
 /// What a hook may add to a prompt.
@@ -58,10 +59,18 @@ pub fn main(word: Option<String>) -> ExitCode {
 
 fn run(point: Point) -> anyhow::Result<Option<String>> {
     let dirs = Dirs::resolve()?;
-    let config = Config::load(&dirs)?;
+    // Read first: `brain connect` probes with no payload, and that must write nothing.
     let mut payload = String::new();
     std::io::stdin().read_to_string(&mut payload)?;
     let payload = serde_json::from_str(&payload).context("the payload is not JSON")?;
+    let Some(config) = Config::find(&dirs)? else {
+        return offer::before_setup(&dirs.data, &SystemClock, point);
+    };
+    // The offer comes last, so its record is made as late as it can be.
+    let mut standing = vec![brief::BRIEF];
+    if config.setup.ran.is_none() {
+        standing.push(offer::STANDING);
+    }
     let env = Env {
         data: dirs.data,
         vault: config.vault,
@@ -70,5 +79,5 @@ fn run(point: Point) -> anyhow::Result<Option<String>> {
         clock: Arc::new(SystemClock),
         trace_wait: widened().unwrap_or(TRACE_WAIT),
     };
-    fire(point, payload, &[brief::BRIEF], REGISTRY, &env)
+    fire(point, payload, &standing, REGISTRY, &env)
 }

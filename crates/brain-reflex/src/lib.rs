@@ -7,7 +7,7 @@ mod fire;
 mod store;
 
 pub use cx::{Cx, Env};
-pub use fire::{Decided, Decision, TRACE_WAIT, decide, fire};
+pub use fire::{Decided, Decision, TRACE_WAIT, context, decide, fire};
 pub use omit_agent_trace as trace;
 pub use store::{PickRow, Row, Verdicts};
 

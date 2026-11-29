@@ -127,6 +127,12 @@ fn connect_installs_the_plugin_beside_the_mcp_server() {
     }
     let skill = fs::read_to_string(plugin(&h).join("brain/skills/brain/SKILL.md")).unwrap();
     assert!(skill.starts_with("---\nname: brain\n"), "{skill}");
+    let setup = fs::read_to_string(plugin(&h).join("brain/commands/setup.md")).unwrap();
+    let runs = format!("'{}' setup --auto", exe.display());
+    assert!(
+        setup.contains(&runs) && !setup.contains("{{brain}}"),
+        "{setup}"
+    );
 }
 
 #[test]
@@ -157,6 +163,7 @@ fn the_hook_command_runs_from_a_path_with_a_space() {
             .tempdir()
             .unwrap(),
         vault: tempfile::tempdir().unwrap(),
+        user: tempfile::tempdir().unwrap(),
     };
     let exe = install(&h);
     let stub = stub_claude();
@@ -180,6 +187,7 @@ fn connect_refuses_a_path_the_shell_would_break_on() {
             .tempdir()
             .unwrap(),
         vault: tempfile::tempdir().unwrap(),
+        user: tempfile::tempdir().unwrap(),
     };
     install(&h);
     let stub = stub_claude();
@@ -188,6 +196,34 @@ fn connect_refuses_a_path_the_shell_would_break_on() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("single quote"));
     assert!(!plugin(&h).exists());
+}
+
+#[test]
+fn connect_waits_for_the_config_lock() {
+    let h = Home::new();
+    install(&h);
+    h.init();
+    let stub = stub_claude();
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    h.run(&["memory", "unfollow"]);
+    let config = h.home.path().join("config");
+    let held = brain_platform::fs::Lock::acquire(&config.join("config.lock")).unwrap();
+    let mut child = h
+        .command()
+        .env("PATH", stub.path())
+        .env("HOME", home.path())
+        .args(["connect", "claude-code", "--index"])
+        .arg(folder.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    drop(held);
+    assert!(child.wait().unwrap().success());
+    let saved = fs::read_to_string(config.join("config.toml")).unwrap();
+    assert!(saved.contains("off = true"), "{saved}");
 }
 
 #[test]
@@ -248,7 +284,7 @@ fn hand_over_without_an_install_says_how_to_install() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&out.stderr).trim(),
-        format!("brain is not installed on this computer; {HOW_TO_INSTALL}, then run brain init")
+        format!("brain is not installed on this computer; {HOW_TO_INSTALL}, then run brain setup")
     );
 }
 

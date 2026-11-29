@@ -3,6 +3,8 @@
 Each time Claude Code calls `brain hook`, brain records what it read and what it decided, so any
 step can be read and replayed later on the same machine.
 
+Before brain is set up neither a hook nor a tool call is recorded. On a brain made by `brain init` and never set up, the offer of setup is a step of the session-start run.
+
 - `traces.db`, in brain's data folder: one run per hook, with each thing read (the hook's payload,
   which holds your prompt, and any note text) and each verdict. Secrets are scrubbed before
   anything is written. A run is dropped after 30 days, the next time brain opens the file, unless it

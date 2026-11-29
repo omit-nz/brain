@@ -13,7 +13,7 @@ use crate::connect;
 const FOLDER: &str = "claude-plugin";
 
 /// Each file's template and where it goes in the folder.
-const FILES: [(&str, &str); 4] = [
+const FILES: [(&str, &str); 5] = [
     (
         ".claude-plugin/marketplace.json",
         include_str!("../../../plugin/marketplace.json"),
@@ -29,6 +29,10 @@ const FILES: [(&str, &str); 4] = [
     (
         "brain/skills/brain/SKILL.md",
         include_str!("../../../plugin/SKILL.md"),
+    ),
+    (
+        "brain/commands/setup.md",
+        include_str!("../../../plugin/setup.md"),
     ),
 ];
 
@@ -49,8 +53,14 @@ pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
     let quoted = serde_json::to_string(path)?;
     let inside_json = &quoted[1..quoted.len() - 1];
     for (rel, template) in FILES {
+        // A `.json` file takes the path as a string inside it; any other as it is.
+        let exe = if rel.ends_with(".json") {
+            inside_json
+        } else {
+            path
+        };
         let text = template
-            .replace("{{brain}}", inside_json)
+            .replace("{{brain}}", exe)
             .replace("{{version}}", env!("CARGO_PKG_VERSION"));
         let rel = Path::new(FOLDER).join(rel);
         write_atomic(&dirs.data, &rel, text.as_bytes(), Privacy::Normal)
@@ -59,10 +69,35 @@ pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
     Ok(dirs.data.join(FOLDER))
 }
 
+/// Whether `brain connect claude-code` has written the plugin.
+pub fn written(dirs: &Dirs) -> bool {
+    dirs.data.join(FOLDER).is_dir()
+}
+
 /// Brings a plugin written before up to this release. Writes nothing where none was written.
 pub fn refresh(dirs: &Dirs) -> anyhow::Result<()> {
-    if dirs.data.join(FOLDER).is_dir() {
+    if written(dirs) {
         write(dirs, &connect::installed(dirs)?)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_file_names_the_exe_as_it_is() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = write(&Dirs::from_home(home.path()), Path::new("/a\\b/brain")).unwrap();
+        let read = |rel: &str| std::fs::read_to_string(folder.join(rel)).unwrap();
+        let setup = read("brain/commands/setup.md");
+        assert!(setup.contains(r"'/a\b/brain' setup"), "{setup}");
+        let hooks: serde_json::Value =
+            serde_json::from_str(&read("brain/hooks/hooks.json")).unwrap();
+        let command = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(command.contains(r"'/a\b/brain'"), "{command}");
+    }
 }

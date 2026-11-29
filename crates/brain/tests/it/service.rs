@@ -8,7 +8,7 @@ use super::Home;
 use super::update::{archive, key, public};
 
 /// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
-/// and answers `print` as loaded.
+/// and answers `print` as loaded until a `bootout` with no `bootstrap` after it.
 struct Stub {
     dir: tempfile::TempDir,
 }
@@ -20,8 +20,13 @@ impl Stub {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n",
-                dir.path().join("calls").display()
+                "#!/bin/sh\necho \"$*\" >> '{calls}'\ncase \"$1\" in\n\
+                 bootout) : > '{out}' ;;\n\
+                 bootstrap) rm -f '{out}' ;;\n\
+                 print) [ ! -e '{out}' ] || exit 1 ;;\n\
+                 esac\nexit 0\n",
+                calls = dir.path().join("calls").display(),
+                out = dir.path().join("booted-out").display()
             ),
         )
         .unwrap();
@@ -292,8 +297,8 @@ fn init_starts_the_daemon_when_installed() {
             .path()
             .join("data/bin/brain-current")
             .join(brain::update::exe_name());
-    fs::copy(assert_cmd::cargo::cargo_bin("brain"), &exe).unwrap();
-    let out = std::process::Command::new(&exe)
+    fs::copy(crate::built(), &exe).unwrap();
+    let out = crate::confined(&exe, s.user.path())
         .args(["init", "--me", "robin", "--vault"])
         .arg(s.h.vault.path())
         .env("BRAIN_HOME", s.h.home.path())
@@ -340,4 +345,62 @@ fn init_from_a_build_outside_the_install_starts_nothing() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+}
+
+/// The installed brain, so that `init` and `setup` run as they do for a person.
+#[cfg(target_os = "macos")]
+fn installed(s: &Setup, args: &[&str]) -> String {
+    let exe =
+        s.h.home
+            .path()
+            .join("data/bin/brain-current")
+            .join(brain::update::exe_name());
+    if fs::read(&exe).is_ok_and(|bytes| bytes == b"binary old") {
+        fs::copy(crate::built(), &exe).unwrap();
+    }
+    let out = crate::confined(&exe, s.user.path())
+        .args(args)
+        .env("BRAIN_HOME", s.h.home.path())
+        .env("BRAIN_LAUNCHCTL", s.stub.path())
+        .env_remove("ORT_DYLIB_PATH")
+        .env_remove("LL_MODELS_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
+    let s = Setup::new(true);
+    let out = installed(&s, &["setup", "--me", "robin"]);
+    assert!(out.contains("brain's daemon is running"), "{out}");
+    let before = s.stub.calls().len();
+    let out = installed(&s, &["setup"]);
+    let calls = s.stub.calls().split_off(before);
+    let uid = uid();
+    assert!(
+        calls.contains(&format!("kickstart -k gui/{uid}/nz.omit.brain")),
+        "{calls:?}"
+    );
+    assert!(out.contains("brain's daemon restarted"), "{out}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_leaves_a_stopped_daemon_stopped() {
+    let s = Setup::new(true);
+    s.h.init_without_setup();
+    installed(&s, &["start"]);
+    installed(&s, &["stop"]);
+    let before = s.stub.calls().len();
+    let out = installed(&s, &["setup", "--auto"]);
+    let calls = s.stub.calls().split_off(before);
+    assert!(calls.iter().all(|c| c.starts_with("print ")), "{calls:?}");
+    assert!(out.contains("`brain start`"), "{out}");
 }
