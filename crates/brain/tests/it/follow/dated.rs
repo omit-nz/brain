@@ -360,6 +360,20 @@ fn a_copy_dated_again_is_not_listed_again() {
     assert_eq!(lists(&h), ["dated-copies-2026-11-29.txt"]);
 }
 
+/// A list brain cannot read stops no pass: the records of what the pass wrote are still saved.
+#[test]
+fn an_unreadable_list_loses_no_record() {
+    let (h, p) = copied_before(&["one"]);
+    let list = h.home.path().join("data/dated-copies-old.txt");
+    fs::write(list, [0xff, 0xfe]).unwrap();
+    stamped(&p, "two", "heron wades");
+    run_pass(&h);
+    assert!(copy(&h, "one").unwrap().contains(LINE));
+    stamped(&p, "two", "heron moved");
+    let out = run_pass(&h);
+    assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
+}
+
 /// A dating cut short, then the old import's review dates cleared before the next pass.
 #[test]
 fn clearing_after_a_cut_dating_still_follows() {

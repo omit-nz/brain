@@ -321,7 +321,8 @@ fn date_copies(
     done.stopped
 }
 
-/// The vault paths every `dated-copies` list in `data` already names.
+/// The vault paths every `dated-copies` list in `data` already names. One brain cannot read names
+/// nothing: it must not stop the pass before the records are saved.
 fn listed_before(data: &Path) -> std::io::Result<HashSet<String>> {
     let mut paths = HashSet::new();
     for entry in std::fs::read_dir(data)? {
@@ -331,7 +332,7 @@ fn listed_before(data: &Path) -> std::io::Result<HashSet<String>> {
             .to_string_lossy()
             .starts_with("dated-copies-")
         {
-            let list = std::fs::read_to_string(entry.path())?;
+            let list = std::fs::read_to_string(entry.path()).unwrap_or_default();
             paths.extend(list.lines().map(str::to_string));
         }
     }
