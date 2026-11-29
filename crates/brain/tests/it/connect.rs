@@ -602,6 +602,8 @@ fn every_tutorial_alias_starts_the_same_tutorial() {
     let h = connected();
     let tutorial = written_command(&h, "tutorial");
     assert!(tutorial.contains("`tutorial` tool"), "{tutorial}");
+    // Without a step the tool goes on from where the person was; a model left to choose asks 1.
+    assert!(tutorial.contains("with no step"), "{tutorial}");
     for alias in ["walkthrough", "guide"] {
         assert_eq!(written_command(&h, alias), tutorial, "{alias}");
     }
