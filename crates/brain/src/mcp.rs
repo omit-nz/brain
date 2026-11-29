@@ -42,6 +42,7 @@ use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
 use crate::room::{self, Post};
+use crate::tutorial;
 use crate::usage;
 
 /// `brain mcp --hand-over`, the Claude Desktop extension's door: the extension's bundled copy hands
@@ -466,6 +467,12 @@ struct ConfirmArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct TutorialArgs {
+    /// The step wanted, 1 to 4: the next one unless given.
+    step: Option<u8>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct DueArgs {
     /// Also list notes due within this many days: 14 unless given, at most 365.
     within_days: Option<u32>,
@@ -742,6 +749,29 @@ impl Server {
                 }
                 (out, shown)
             })
+        })
+        .await
+    }
+
+    #[tool(description = "The next step of brain's guided first run, on this person's own notes.")]
+    async fn tutorial(&self, Parameters(a): Parameters<TutorialArgs>) -> Result<String, String> {
+        self.blocking("tutorial", a, |s, a| {
+            offer::tidy_if_unreadable(&s.dirs.data, &*s.clock);
+            let config = Config::load(&s.dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            let said = tutorial::step(
+                &s.dirs,
+                &config,
+                &vault,
+                &*s.index_of(&vault)?,
+                s.clock.now(),
+                s.clock.today(),
+                a.step,
+            )?;
+            if let Some(step) = said.reached {
+                offer::reach(&s.dirs.data, &*s.clock, step)?;
+            }
+            Ok(said.text)
         })
         .await
     }

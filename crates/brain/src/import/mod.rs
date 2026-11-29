@@ -28,6 +28,7 @@ pub use archived::{Archive, archived_line};
 pub use blocklist::Blocklist;
 pub use follow::{Followed, sync};
 use hashes::Hashes;
+pub use memory::any as any_memory;
 pub use report::report;
 pub use review::{Left, plan as plan_clearing, rewrite_one, write as write_clearing};
 

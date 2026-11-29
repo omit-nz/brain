@@ -13,6 +13,20 @@ use super::{Source, Written, follow::source_of};
 
 /// Every memory file to import, in a stable order. A project or memory folder that is a link is
 /// skipped as one, so a tree reached twice is read once.
+/// Whether a project under `root` holds a memory file, by names alone.
+pub fn any(root: &Path) -> bool {
+    let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+    listed(root).any(|project| {
+        listed(&project.path().join("memory"))
+            .any(|file| wanted(&file.file_name().to_string_lossy()))
+    })
+}
+
+/// A memory's file name: Markdown, not the index and not one set aside.
+fn wanted(name: &str) -> bool {
+    name.ends_with(".md") && name != "MEMORY.md" && !name.starts_with(['_', '.'])
+}
+
 pub fn sources(
     root: &Path,
     dst_folder: &Path,
@@ -53,9 +67,7 @@ pub fn sources(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let wanted =
-                fname.ends_with(".md") && fname != "MEMORY.md" && !fname.starts_with(['_', '.']);
-            if !wanted || file.is_dir() {
+            if !wanted(&fname) || file.is_dir() {
                 continue;
             }
             let key = format!("memory/{name}/{fname}");

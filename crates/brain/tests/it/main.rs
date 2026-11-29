@@ -17,6 +17,7 @@ mod room;
 mod service;
 mod sessions;
 mod setup;
+mod tutorial;
 mod update;
 mod usage;
 mod vault;

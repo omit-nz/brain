@@ -167,6 +167,61 @@ impl Index {
         Ok(out)
     }
 
+    /// Every kept note, newest said first and the undated last.
+    pub fn newest(&self, today: jiff::civil::Date, limit: usize) -> anyhow::Result<Vec<Shown>> {
+        self.shown("TRUE", [], today, limit)
+    }
+
+    /// The kept notes of `owner`, or of nobody, that have no review date and that no note
+    /// corrects or supersedes, newest said first and the undated last.
+    pub fn unconfirmed(
+        &self,
+        owner: &str,
+        today: jiff::civil::Date,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Shown>> {
+        let named = self.named("notes", today)?;
+        let overtaken = recent::overtakers(&named);
+        let mut out = self.shown(
+            "n.review IS NULL AND (n.owner IS NULL OR n.owner = ?1)",
+            [owner],
+            today,
+            usize::MAX,
+        )?;
+        out.retain(|note| !overtaken.contains_key(note.path.as_str()));
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    fn shown(
+        &self,
+        only: &str,
+        params: impl rusqlite::Params,
+        today: jiff::civil::Date,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Shown>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT n.note_uuid, n.path, n.title, n.kind, n.said, c.body
+             FROM notes n JOIN notes_content c ON c.id = n.id
+             WHERE n.place = 'kept' AND {only}"
+        ))?;
+        let rows = st.query_map(params, |r| {
+            Ok(Shown {
+                note_uuid: r.get::<_, Option<String>>(0)?.and_then(|u| u.parse().ok()),
+                path: r.get(1)?,
+                title: r.get(2)?,
+                kind: Kind::parse(&r.get::<_, String>(3)?),
+                said: recent::said(r.get::<_, Option<String>>(4)?.as_deref(), today),
+                body: r.get(5)?,
+            })
+        })?;
+        let mut out = rows.collect::<Result<Vec<_>, _>>()?;
+        // `None` sorts below every date, so the reverse puts the undated last.
+        out.sort_by(|a, b| b.said.cmp(&a.said).then_with(|| a.path.cmp(&b.path)));
+        out.truncate(limit);
+        Ok(out)
+    }
+
     /// `owner`'s kept notes written on or after `since` that no note corrects or supersedes,
     /// newest first.
     pub fn written_since(
@@ -206,6 +261,17 @@ impl Index {
         out.sort_by(|a, b| b.said.cmp(&a.said).then_with(|| a.path.cmp(&b.path)));
         Ok(out)
     }
+}
+
+/// A kept note as it is shown to the person: its body is the indexed one, never read again.
+#[derive(Debug, Clone)]
+pub struct Shown {
+    pub note_uuid: Option<uuid::Uuid>,
+    pub path: String,
+    pub title: String,
+    pub kind: Kind,
+    pub said: Option<jiff::civil::Date>,
+    pub body: String,
 }
 
 /// A kept note and the day it was written.
