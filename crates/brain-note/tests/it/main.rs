@@ -884,11 +884,42 @@ fn a_fence_opened_at_the_end_of_a_line_is_read_past() {
     let f = "`".repeat(3);
     for text in [
         format!("password=>Basic{f}\n{v}"),
-        format!("token =>admin {f}sh\n{v}"),
-        format!("> secret=>Basic ~~~\n> {v}"),
+        format!("token =>admin{f}sh\n{v}"),
+        format!("> secret=>Basic~~~\n> {v}"),
         format!("- api_key => note\n\npwd=>basic{f}\n{f}\n{v}"),
     ] {
         assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A line that is only a fence gives nothing and is given nothing, so a name before two fences is
+/// not handed the second one, and marks between fences are still a name's value.
+#[test]
+fn a_line_that_is_only_a_fence_is_left_out_of_that_read() {
+    let f = "`".repeat(3);
+    for text in [
+        format!("token: {f}\n{f}env"),
+        format!("The field is labelled password: ~~~\n{f}text"),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        format!("passphrase:\n{f}\n>>>>>>"),
+        format!("token=\n{f}\n>>>>>>"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A backtick or a tilde after the scheme's word is no fence, so what follows stays prose.
+#[test]
+fn a_scheme_word_in_a_sentence_is_not_a_header() {
+    for text in [
+        "Authorization:\nBasic `user:password` pairs are refused.\nCertificates are required.",
+        "Supported authorization:\n- Basic `user:pass`\n- Delegated access",
+        "Authorization:\nBasic~\nmetadata goes here",
+    ] {
+        assert!(!holds_secret(text), "{text:?}");
     }
 }
 

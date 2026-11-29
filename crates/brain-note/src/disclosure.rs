@@ -304,14 +304,14 @@ fn unix_lines(text: &str) -> String {
 }
 
 /// Whether `text` holds what looks like a credential: as written, with its blank lines out, with
-/// the fences its lines end by opening cut off too, or in the next line of content after a name
-/// that was given nothing on its own line. Each read only adds. `holds_secret_carried` is the one
-/// rule for what stands between a name and its value: a new kind of markup goes into `content`,
-/// never into a read of its own.
+/// its code fences out too (see `unfenced`), or in the next line of content after a name that was
+/// given nothing on its own line. Each read only adds. `holds_secret_carried` is the one rule for
+/// what stands between a name and its value: a new kind of markup goes into `content`, never into
+/// a read of its own.
 pub fn holds_secret(text: &str) -> bool {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tight = lines.join("\n");
-    let cut: Vec<&str> = lines.iter().map(|l| before_fence(l)).collect();
+    let cut: Vec<&str> = lines.iter().filter_map(|l| unfenced(l)).collect();
     let cut = cut.join("\n");
     holds_secret_as_written(text)
         || holds_secret_as_written(&tight)
@@ -319,18 +319,21 @@ pub fn holds_secret(text: &str) -> bool {
         || holds_secret_carried(text)
 }
 
-/// `line` up to the fence it ends by opening, as `password: ```sh` does. A line that is only a
-/// fence stays whole.
-fn before_fence(line: &str) -> &str {
+/// `line` without a code fence: nothing of a line that is one, and a line that ends by opening
+/// one, as `password: ```sh` does, up to the fence.
+fn unfenced(line: &str) -> Option<&str> {
+    let start = line.trim_start();
+    if start.starts_with("```") || start.starts_with("~~~") {
+        return None;
+    }
     let language = |c: char| c.is_ascii_alphanumeric() || "+-_#.".contains(c);
     let fenced = line.trim_end().trim_end_matches(language);
-    let head = fenced.trim_end_matches(['`', '~']);
     let opens = fenced.ends_with("```") || fenced.ends_with("~~~");
-    if opens && !head.trim().is_empty() {
-        head
+    Some(if opens {
+        fenced.trim_end_matches(['`', '~'])
     } else {
         line
-    }
+    })
 }
 
 /// A line that ends with a name and its separator, or with the word a header's value follows,
@@ -357,9 +360,7 @@ fn holds_secret_carried(text: &str) -> bool {
         let holds = next.iter().flatten().any(|value| carries(line, value));
         if let Some(stripped) = content(line) {
             // The scheme stands alone on its line, or with only a fence opened after it.
-            let scheme = stripped
-                .split(['`', '~'])
-                .next()
+            let scheme = unfenced(stripped)
                 .is_some_and(|word| word.trim_end().eq_ignore_ascii_case("basic"));
             let joined = next[0]
                 .as_ref()
