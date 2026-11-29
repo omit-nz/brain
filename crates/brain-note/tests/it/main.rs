@@ -892,10 +892,11 @@ fn a_fence_opened_at_the_end_of_a_line_is_read_past() {
     }
 }
 
-/// A line that is only a fence gives nothing and is given nothing, so a name before two fences is
-/// not handed the second one, and marks between fences are still a name's value.
+/// The read with fences cut off leaves out a line that is only a fence, so cutting the fence a
+/// name's line ends by opening does not hand the name the next one, and marks after a fence are
+/// still a name's value.
 #[test]
-fn a_line_that_is_only_a_fence_is_left_out_of_that_read() {
+fn the_read_with_fences_cut_off_leaves_out_fence_lines() {
     let f = "`".repeat(3);
     for text in [
         format!("token: {f}\n{f}env"),
@@ -920,6 +921,24 @@ fn a_scheme_word_in_a_sentence_is_not_a_header() {
         "Authorization:\nBasic~\nmetadata goes here",
     ] {
         assert!(!holds_secret(text), "{text:?}");
+    }
+}
+
+/// A comment between a name and its value, which only the later-line rule reads past, so each
+/// input here rests on one part of it: the joined header, the scheme that opens a fence, a long run
+/// of quotes, the line as it stands, and the header's word inside a longer one.
+#[test]
+fn each_part_of_the_later_line_rule_holds_what_the_other_reads_do_not() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("Authorization:\n-- c\nBasic\n{v}"),
+        format!("Authorization:\nBasic {f}\n-- c\n{v}"),
+        format!("password: \"\"\"\"\"\n-- c\n{v}"),
+        "password:\n-- c\n>abc12".to_string(),
+        format!("OAuthBearer\n-- c\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
     }
 }
 

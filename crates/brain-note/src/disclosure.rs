@@ -314,6 +314,9 @@ pub fn holds_secret(text: &str) -> bool {
     let unfenced: Vec<&str> = lines.iter().filter_map(|l| unfenced(l)).collect();
     let unfenced = unfenced.join("\n");
     let plain = plain(&lines);
+    // The fence and marker reads stay beside the later-line rule, so that nothing 0.2.17 held is
+    // let go, by construction. They can go once `holds_secret_carried` alone shows no loss against
+    // them on a differential run over made-up input. New markup goes into `content`, not here.
     holds_secret_as_written(text)
         || holds_secret_as_written(&tight)
         || (unfenced != tight && holds_secret_as_written(&unfenced))
