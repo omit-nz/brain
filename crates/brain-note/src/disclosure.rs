@@ -303,19 +303,25 @@ fn unix_lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// Whether `text` holds what looks like a credential: as written, or in the next line of content
-/// after a name that was given nothing on its own line.
+/// Whether `text` holds what looks like a credential: as written, with its blank lines out, or
+/// in the next line of content after a name that was given nothing on its own line. Each read
+/// only adds. [`holds_secret_carried`] is the one rule for what stands between a name and its
+/// value: a new kind of markup goes into [`content`], never into a read of its own.
 pub fn holds_secret(text: &str) -> bool {
-    holds_secret_as_written(text) || holds_secret_carried(text)
+    let tight: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    holds_secret_as_written(text)
+        || holds_secret_as_written(&tight.join("\n"))
+        || holds_secret_carried(text)
 }
 
-/// A line that ends with a name and its separator, then at most what opens a value elsewhere: a
-/// quote, a code fence or a YAML block mark. `head` is the line up to the separator.
+/// A line that ends with a name and its separator, or with the word a header's value follows,
+/// then at most what opens a value elsewhere: a quote, a code fence or a YAML block mark. `head`
+/// is the line up to the separator.
 static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)^(?P<head>.*?(?:password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)",
-        r#"["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*)[^\S\n]*"#,
-        r#"(?P<opens>["']{1,3}|(?:```|~~~)[\w+#.-]*|[|>][+-]?\d?)?[^\S\n]*$"#,
+        r"(?i)^(?P<head>.*?(?:(?:password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret|authorization)",
+        r#"["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*|authorization:[^\S\n]*basic|\bbearer))[^\S\n]*"#,
+        r#"(?P<opens>["']{1,3}|(?:`{3,}|~{3,})[\w+#.-]*|[|>][+-]?\d?)?[^\S\n]*$"#,
     ))
     .expect("empty value pattern")
 });
@@ -324,11 +330,18 @@ static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
 /// last line up, so each line is looked at once, and only the start of a value's line is read,
 /// so many names before one long line cost no more.
 pub fn holds_secret_carried(text: &str) -> bool {
-    let mut next: Option<&str> = None;
+    let start = |line: &'_ str| line.floor_char_boundary(CARRIED);
+    let mut next: Option<(&str, &str)> = None;
     text.lines().rev().any(|line| {
-        let holds = next.is_some_and(|value| carries(line, value));
-        if let Some(value) = content(line) {
-            next = Some(&value[..value.floor_char_boundary(CARRIED)]);
+        let holds = next.is_some_and(|(as_it_stands, stripped)| {
+            carries(line, stripped) || (as_it_stands != stripped && carries(line, as_it_stands))
+        });
+        if let Some(stripped) = content(line) {
+            let as_it_stands = line.trim_start();
+            next = Some((
+                &as_it_stands[..start(as_it_stands)],
+                &stripped[..start(stripped)],
+            ));
         }
         holds
     })
@@ -347,7 +360,9 @@ fn carries(line: &str, value: &str) -> bool {
         let quote = opens.as_str().chars().next();
         quote.is_some_and(|q| matches!(q, '"' | '\'') && line.matches(q).count() % 2 == 0)
     });
-    !closes && holds_secret_as_written(&format!("{} {value}", &found["head"]))
+    // A fence's backticks, left after the separator, are no part of the name.
+    let head = found["head"].trim_end_matches(['`', '~']);
+    !closes && holds_secret_as_written(&format!("{head} {value}"))
 }
 
 /// What `line` says once the markup it leads with is off, or `None` for a line of markup alone:
@@ -406,4 +421,4 @@ pub fn is_withheld(text: &str) -> bool {
 
 /// The version of how a note is read: frontmatter, places and disclosure. It goes up with every
 /// change to what a note parses to, and an index built under another version rereads every note.
-pub const RULES: u32 = 9;
+pub const RULES: u32 = 10;

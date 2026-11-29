@@ -828,6 +828,28 @@ fn a_value_after_comments_or_a_block_mark_is_a_secret() {
     }
 }
 
+/// What an earlier release held and the first form of the one rule let through: a value that
+/// starts like markup, a longer fence, and a header's value on a later line.
+#[test]
+fn a_value_that_starts_like_markup_or_follows_a_header_is_a_secret() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        "password:\n\n>abc12".to_string(),
+        format!("password:\n{f}\n>abc12"),
+        format!("password: {f}`\n{v}"),
+        format!("password:~~~~\n{v}"),
+        format!("Authorization: Basic\n>{v}"),
+        format!("Authorization: {f}\nBasic {v}"),
+        format!("Authorization:{f}`sh\nBasic {v}"),
+        format!("Authorization:{f}\nBasic {v}"),
+        format!("Authorization: Basic{f}\n{v}"),
+        format!("Bearer\n{f}\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
 /// A name and its fence inside a list or a quotation, a comment opening the block, and a quote
 /// left alone on the name's line.
 #[test]
