@@ -143,7 +143,7 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // A name given a value: `DB_PASSWORD=v`, `**API key:** v`, `'token' => v`. No word
         // boundary before the name, so `accessToken` counts. The value is capped so that looking
         // again behind a placeholder stays linear; `find_secret` takes a real one to its end.
-        r#"(?i)(?P<name>password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*[^\S\n]*(?:\n[^\S\n]*)?(?P<value>["']?[^\s"']{6,256})"#,
+        r#"(?i)(?P<name>password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*[^\S\n]*(?:\n[^\S\n]*)*(?P<value>["']?[^\s"']{6,256})"#,
         r"(?i)\bAuthorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}",
     ]
     .iter()
@@ -257,7 +257,9 @@ fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
     if keyed_address(bare) {
         return false;
     }
-    prose
+    // A fence opens an example; it is not what a name was given.
+    raw.starts_with("```")
+        || prose
         || phrase
         || rule
         || sentence

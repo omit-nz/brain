@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Read};
 
-use brain_index::sessions::{Exchange, Parsed, keyed};
+use brain_index::sessions::{Exchange, Parsed};
 use brain_note::holds_secret;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -296,7 +296,7 @@ impl Reading {
             asked,
         } = *open;
         exchange.text = parts.join("\n\n");
-        if keyed(&exchange.text) {
+        if holds_secret(&exchange.text) {
             self.out.withheld += 1;
             return;
         }
@@ -330,7 +330,7 @@ impl Reading {
 }
 
 /// `text` as a title, on one line and cut, unless it looks like holding a key either way: the
-/// rule reads across one line break only, so joining the lines can show what they hid.
+/// rule reads across line breaks only after a name, so joining the lines can show what they hid.
 fn title_of(text: &str) -> Option<String> {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if holds_secret(text) || holds_secret(&words) {

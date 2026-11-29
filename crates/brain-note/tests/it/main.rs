@@ -664,6 +664,10 @@ fn credentials() -> Vec<String> {
 }
 
 const ORDINARY: &[&str] = &[
+    // A fence after a label is where an example starts, not a value.
+    "Set the token:\n\n```bash\nexport it\n```",
+    "API token:\n```json",
+    "token:\n\nStored in the keychain for now",
     "[[task-completion-notification-handling-notes]]",
     "risk-assessment-and-mitigation-plan-2026",
     "the token is refreshed hourly",
@@ -761,6 +765,20 @@ fn a_value_longer_than_the_match_is_scrubbed_to_its_end() {
 fn each_listed_credential_form_is_a_secret() {
     for text in credentials() {
         assert!(holds_secret(&format!("a note\n\n{text}\n")), "{text}");
+    }
+}
+
+/// A label, any number of blank lines, then its value.
+#[test]
+fn a_value_after_blank_lines_is_a_secret() {
+    let v = "q7".repeat(6);
+    for text in [
+        format!("password:\n\n{v}"),
+        format!("**API key:**\n \n\t\n{v}\n"),
+        format!("GITHUB_TOKEN=\r\n\r\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+        assert!(!listed_summary(&text).contains(&v), "{text:?}");
     }
 }
 
