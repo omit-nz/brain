@@ -1172,3 +1172,35 @@ fn status_keeps_a_withheld_name_on_one_line() {
         "{said}"
     );
 }
+
+/// An index built before the credential rule widened is read again: a row it kept for a copy that
+/// now holds a key goes, though the file looks unchanged.
+#[test]
+fn an_index_from_before_a_rule_change_drops_what_now_holds_a_key() {
+    let h = Home::new();
+    h.init();
+    let key = "q7".repeat(6);
+    let keyed = format!("password:\n\n{key}\n");
+    let clean = format!("{:<1$}\n", "plover plover", keyed.len() - 1);
+    h.put("working-memory/-p/a.md", &clean);
+    h.run(&["index"]);
+    assert!(h.run(&["search", "plover"]).contains("a.md"));
+    let path = h.vault.path().join("working-memory/-p/a.md");
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    // The same size and time, as a file the rule alone now reads differently.
+    let pad = text.len() - keyed.len();
+    std::fs::write(&path, format!("{keyed}{}", " ".repeat(pad))).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(before)
+        .unwrap();
+    rusqlite::Connection::open(h.home.path().join("data/index.db"))
+        .unwrap()
+        .execute("UPDATE meta SET value = '6' WHERE key = 'rules'", [])
+        .unwrap();
+    h.run(&["index"]);
+    assert!(!h.run(&["search", "plover"]).contains("a.md"));
+}

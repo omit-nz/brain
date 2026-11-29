@@ -664,6 +664,14 @@ fn credentials() -> Vec<String> {
 }
 
 const ORDINARY: &[&str] = &[
+    // Ordinary markdown after a label and a blank line.
+    "Never commit the secret:\n\n**Why:** it leaks.",
+    "The token:\n\n2026-11-29 rotated.",
+    "Password:\n\n------",
+    "secret:\n\n###### Notes",
+    "## The secret:\n\nPractice.",
+    "password:\n\n[Reference doc](x.md)",
+    "The token:\n\n~~~bash\nexport it\n~~~",
     // A fence after a label is where an example starts, not a value.
     "Set the token:\n\n```bash\nexport it\n```",
     "API token:\n```json",
@@ -776,6 +784,27 @@ fn a_value_after_blank_lines_is_a_secret() {
         format!("password:\n\n{v}"),
         format!("**API key:**\n \n\t\n{v}\n"),
         format!("GITHUB_TOKEN=\r\n\r\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+        assert!(!listed_summary(&text).contains(&v), "{text:?}");
+    }
+}
+
+/// A fence is one more line between a name and its value, never the value itself.
+#[test]
+fn a_fenced_or_backticked_value_is_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("API token:\n{f}bash\n{v}\n{f}"),
+        format!("The secret:\n{f}env\n{v}\n{f}"),
+        format!("password:\n{f}\n{v}\n{f}"),
+        format!("password:\n~~~\n{v}\n~~~"),
+        format!("password:\n\n{f}text\n\n{v}\n{f}"),
+        format!("password: {f}{v}{f}"),
+        format!("token:\n{f}{v}{f}"),
+        format!("**API key:** {f}{v}{f}"),
+        format!("password = {f}{v}{f}"),
     ] {
         assert!(holds_secret(&text), "{text:?}");
         assert!(!listed_summary(&text).contains(&v), "{text:?}");

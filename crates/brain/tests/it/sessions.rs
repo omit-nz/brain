@@ -1107,3 +1107,26 @@ fn a_delete_takes_no_day_to_come() {
     h.run(&["transcripts", "run"]);
     assert_eq!(exchanges(&h), 1);
 }
+
+#[test]
+fn a_delete_of_today_says_nothing_later_today_is_read() {
+    let h = ready();
+    let said = h.run(&[
+        "transcripts",
+        "delete",
+        "--from",
+        &today(0),
+        "--to",
+        &today(0),
+    ]);
+    assert!(said.contains("later today"), "{said}");
+    let said = h.run(&[
+        "transcripts",
+        "delete",
+        "--from",
+        &today(2),
+        "--to",
+        &today(1),
+    ]);
+    assert!(!said.contains("later today"), "{said}");
+}

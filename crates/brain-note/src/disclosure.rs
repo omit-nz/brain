@@ -143,7 +143,7 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // A name given a value: `DB_PASSWORD=v`, `**API key:** v`, `'token' => v`. No word
         // boundary before the name, so `accessToken` counts. The value is capped so that looking
         // again behind a placeholder stays linear; `find_secret` takes a real one to its end.
-        r#"(?i)(?P<name>password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*[^\S\n]*(?:\n[^\S\n]*)*(?P<value>["']?[^\s"']{6,256})"#,
+        r#"(?i)(?P<name>password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*[^\S\n]*(?:\n[^\S\n]*)*(?:(?:```|~~~)[^\n`~]*\n(?:[^\S\n]*\n)*[^\S\n]*)?(?P<value>["']?[^\s"']{6,256})"#,
         r"(?i)\bAuthorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}",
     ]
     .iter()
@@ -198,6 +198,17 @@ static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
     ];
     let shapes = format!(r"^(?:{}|(?:{})[`)\]:]*$)", start.join("|"), whole.join("|"));
     Regex::new(&shapes).expect("placeholder pattern")
+});
+
+/// The line that opens a fenced block, with its language: never what a name was given.
+static FENCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:```|~~~)[\w+#.{}-]*$").expect("fence pattern"));
+
+/// What markdown starts a new paragraph with after a name and a blank line: a bold label, a
+/// heading, a rule, a date, a link, or a sentence of one word.
+static NEW_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\*\*[^*]*:?\*{0,2}|#{1,6}|-{3,}|\d{4}-\d{2}-\d{2}|\[.*|[A-Z][a-z]+\.)$")
+        .expect("block pattern")
 });
 
 /// A call whose arguments go on past a space.
@@ -257,8 +268,13 @@ fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
     if keyed_address(bare) {
         return false;
     }
-    // A fence opens an example; it is not what a name was given.
-    raw.starts_with("```")
+    // Nothing after it on its line closes it again, so it only opens a block.
+    let rest = text[value.end..].split('\n').next().unwrap_or_default();
+    let fence = FENCE.is_match(raw) && !rest.contains(['`', '~']);
+    // Two line breaks: a blank line lies between, and markdown starts a new block there.
+    let new_block = between.matches('\n').count() >= 2 && NEW_BLOCK.is_match(raw);
+    fence
+        || new_block
         || prose
         || phrase
         || rule
@@ -360,4 +376,4 @@ pub fn listed_summary(body: &str) -> String {
 
 /// The version of how a note is read: frontmatter, places and disclosure. It goes up with every
 /// change to what a note parses to, and an index built under another version rereads every note.
-pub const RULES: u32 = 6;
+pub const RULES: u32 = 7;
