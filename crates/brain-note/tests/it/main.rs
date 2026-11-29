@@ -813,6 +813,40 @@ fn a_value_behind_an_unclosed_quote_is_a_secret() {
     }
 }
 
+/// A name and its fence inside a list or a quotation, a comment opening the block, and a quote
+/// left alone on the name's line.
+#[test]
+fn a_value_behind_a_marker_a_comment_or_a_lone_quote_is_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("- password:\n- {f}\n  {v}\n  {f}"),
+        format!("password:\n* {f}sh\n  {v}\n  {f}"),
+        format!("1. password:\n2. {f}\n   {v}\n   {f}"),
+        format!("> password:\n> {f}\n> {v}\n> {f}"),
+        format!(">> password:\r\n>> {f}\r\n>> {v}"),
+        format!("password:\n{f}\n# prod\n{v}\n{f}"),
+        format!("password:\n{f}\n// prod\n# second\n{v}\n{f}"),
+        format!("password: {f}\n# prod\n{v}\n{f}"),
+        format!("password: \"\n{v}\nnoted"),
+        format!("password:'\n{v}"),
+        format!("password = \"\"\"\n{v}\n\"\"\""),
+        format!("'password' => \"\n{v}\n\""),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        "- Token:\n- Rotate it monthly".to_string(),
+        "> API key:\n> stored in the office safe".to_string(),
+        format!("Token:\n{f}sh\n# refresh it\nexport KILN_DIR=out\n{f}"),
+        "password:\n# Rotation of credentials".to_string(),
+        "the password is \"\nkept elsewhere".to_string(),
+        "token = \"\"".to_string(),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+}
+
 #[test]
 fn ordinary_text_holds_no_secret() {
     for &text in ORDINARY {

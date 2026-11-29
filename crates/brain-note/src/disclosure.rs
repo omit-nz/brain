@@ -304,33 +304,74 @@ fn unix_lines(text: &str) -> String {
 }
 
 /// Whether `text` holds what looks like a credential: as written, with its blank lines out, or
-/// with its code fences out too, so a name and a value either keeps apart are one. Each read
-/// only adds: what an earlier one holds is never let through.
+/// with what Markdown and code put between a name and its value out too (see `plain`). Each
+/// read only adds: what an earlier one holds is never let through.
 pub fn holds_secret(text: &str) -> bool {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tight = lines.join("\n");
-    let unfenced: Vec<&str> = lines.into_iter().filter_map(unfenced).collect();
-    let unfenced = unfenced.join("\n");
+    let plain = plain(&lines);
     holds_secret_as_written(text)
         || holds_secret_as_written(&tight)
-        || (unfenced != tight && holds_secret_as_written(&unfenced))
+        || (plain != tight && holds_secret_as_written(&plain))
 }
 
-/// `line` without a code fence: nothing of a line that is one, and the rest of a line that ends
-/// by opening one, as `password: ```sh` does.
-fn unfenced(line: &str) -> Option<&str> {
-    let fence = |l: &str| l.ends_with("```") || l.ends_with("~~~");
-    if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-        return None;
+/// `lines` without quotation markers, code fences, the comments a fenced block opens with, and
+/// a fence or quote left open at a line's end, as `password: ```sh` and `password: "` do.
+fn plain(lines: &[&str]) -> String {
+    let mut out = Vec::new();
+    let mut opening = false;
+    for line in lines {
+        let line = unquoted(line);
+        let item = unlisted(line.trim_start());
+        if item.starts_with("```") || item.starts_with("~~~") {
+            opening = true;
+            continue;
+        }
+        let code = line.trim_start();
+        if opening && (code.starts_with('#') || code.starts_with("//")) {
+            continue;
+        }
+        let head = without_opener(line);
+        opening = head.len() < line.len();
+        out.push(head);
     }
-    let head = line
-        .trim_end()
-        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-_#.".contains(c));
-    Some(if fence(head) {
-        head.trim_end_matches(['`', '~'])
+    out.join("\n")
+}
+
+/// `line` without the `>` of a quotation.
+fn unquoted(mut line: &str) -> &str {
+    while let Some(rest) = line.trim_start().strip_prefix('>') {
+        line = rest.strip_prefix(' ').unwrap_or(rest);
+    }
+    line
+}
+
+/// `line` without a list item's marker.
+fn unlisted(line: &str) -> &str {
+    let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let marker = if number.len() < line.len() {
+        number.strip_prefix(['.', ')'])
     } else {
-        line
-    })
+        line.strip_prefix(['-', '*', '+'])
+    };
+    marker.and_then(|m| m.strip_prefix(' ')).unwrap_or(line)
+}
+
+/// `line` up to a fence it ends by opening, or a quote it leaves right after a name's
+/// separator.
+fn without_opener(line: &str) -> &str {
+    let end = line.trim_end();
+    let language = |c: char| c.is_ascii_alphanumeric() || "+-_#.".contains(c);
+    let fence = end.trim_end_matches(language);
+    if fence.ends_with("```") || fence.ends_with("~~~") {
+        return fence.trim_end_matches(['`', '~']);
+    }
+    let quote = end.trim_end_matches(['"', '\'']);
+    let separator = quote.trim_end();
+    if quote.len() < end.len() && (separator.ends_with([':', '=']) || separator.ends_with("=>")) {
+        return separator;
+    }
+    line
 }
 
 /// The first of [`holds_secret`]'s reads alone.
@@ -352,4 +393,4 @@ pub fn is_withheld(text: &str) -> bool {
 
 /// The version of how a note is read: frontmatter, places and disclosure. It goes up with every
 /// change to what a note parses to, and an index built under another version rereads every note.
-pub const RULES: u32 = 8;
+pub const RULES: u32 = 9;
