@@ -11,6 +11,7 @@ mod follow;
 mod gaps;
 mod hook;
 mod import;
+mod inbox;
 mod mcp;
 mod offer;
 mod room;

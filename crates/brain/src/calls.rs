@@ -44,6 +44,10 @@ pub fn counted_if_given<S: Serializer>(text: &Option<String>, s: S) -> Result<S:
     }
 }
 
+pub fn counted_each<S: Serializer>(texts: &[String], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(texts.iter().map(|text| count(text)))
+}
+
 /// Records one call and the reply it got, returning the writer when it is still at work. What
 /// cannot be written is said and never changes the reply.
 pub fn record(

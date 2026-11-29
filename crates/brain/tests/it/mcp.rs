@@ -113,6 +113,13 @@ impl Mcp {
         }
     }
 
+    /// One tool as the server lists it.
+    pub(crate) fn tool(&mut self, name: &str) -> Value {
+        let listed = self.request("tools/list", json!({}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        tools.iter().find(|t| t["name"] == name).unwrap().clone()
+    }
+
     fn call(&mut self, tool: &str, args: Value) -> Value {
         self.request("tools/call", json!({"name": tool, "arguments": args}))
     }
@@ -160,7 +167,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_eleven_tools() {
+fn the_server_lists_the_thirteen_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -174,6 +181,8 @@ fn the_server_lists_the_eleven_tools() {
             "confirm",
             "correct",
             "due",
+            "inbox",
+            "keep",
             "room_list",
             "room_new",
             "room_post",
@@ -1056,6 +1065,11 @@ fn flood() -> Home {
             &"é".repeat(4_000),
         );
     }
+    put(
+        format!("0-inbox/{deep}.md"),
+        format!("title: {title}\n"),
+        &format!("{body}\n{body}\n{body}\n"),
+    );
     let indexed = h.run(&["index"]);
     assert!(indexed.contains(" 0 ids written"), "{indexed}");
     h
@@ -1107,6 +1121,12 @@ fn no_tool_can_flood_a_session() {
         ("room_post", json!({"text": huge})),
         ("room_post", json!({"room": huge, "text": "x"})),
         ("room_new", json!({"as": huge})),
+        ("inbox", json!({})),
+        ("inbox", json!({"not_now": [huge]})),
+        (
+            "keep",
+            json!({"target": huge, "seen": huge, "answer": "skip"}),
+        ),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -1153,7 +1173,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 11] {
+fn each_tool(word: &str) -> [(&'static str, Value); 13] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1166,6 +1186,11 @@ fn each_tool(word: &str) -> [(&'static str, Value); 11] {
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
         ("tutorial", json!({})),
+        ("inbox", json!({"not_now": [word]})),
+        (
+            "keep",
+            json!({"target": word, "seen": word, "answer": "keep"}),
+        ),
     ]
 }
 

@@ -108,13 +108,24 @@ fn no_note_text_is_kept() {
     let read = ok(&mut m, "room_new", json!({"as": "other"}));
     assert!(read.contains("saffron lynx"), "{read}");
     ok(&mut m, "room_list", json!({}));
+    ok(&mut m, "inbox", json!({"not_now": ["velvet otter"]}));
+    let (refused, _) = m.text(
+        "keep",
+        json!({"target": "velvet otter", "seen": "0", "answer": "skip"}),
+    );
+    assert!(refused.contains("not waiting"), "{refused}");
     drop(m);
     let held = calls(&h);
-    assert_eq!(held.len(), 8, "{held:?}");
+    assert_eq!(held.len(), 10, "{held:?}");
     let of = |tool: &str| held.iter().find(|c| c["tool"] == tool).unwrap();
     assert_eq!(
         of("capture")["args"],
         json!({"text": "15 characters", "title": "15 characters", "kind": "rule"})
+    );
+    assert_eq!(of("inbox")["args"], json!({"not_now": ["12 characters"]}));
+    assert_eq!(
+        of("keep")["args"],
+        json!({"target": "12 characters", "seen": "0", "answer": "skip"})
     );
     assert_eq!(
         of("correct")["args"],

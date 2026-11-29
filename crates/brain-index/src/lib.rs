@@ -13,7 +13,7 @@ pub mod sessions;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use brain_note::Kind;
+use brain_note::{Kind, Note, Place, Vault};
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder};
@@ -169,7 +169,7 @@ impl Index {
 
     /// Every kept note, newest said first and the undated last.
     pub fn newest(&self, today: jiff::civil::Date, limit: usize) -> anyhow::Result<Vec<Shown>> {
-        self.shown("TRUE", [], today, limit)
+        self.shown(KEPT, [], today, limit)
     }
 
     /// The kept notes of `owner`, or of nobody, that have no review date and that no note
@@ -183,13 +183,38 @@ impl Index {
         let named = self.named("notes", today)?;
         let overtaken = recent::overtakers(&named);
         let mut out = self.shown(
-            "n.review IS NULL AND (n.owner IS NULL OR n.owner = ?1)",
+            &format!("{KEPT} AND n.review IS NULL AND (n.owner IS NULL OR n.owner = ?1)"),
             [owner],
             today,
             usize::MAX,
         )?;
         out.retain(|note| !overtaken.contains_key(note.path.as_str()));
         out.truncate(limit);
+        Ok(out)
+    }
+
+    /// The inbox notes of `owner`, or of nobody, that still read as they were indexed, oldest
+    /// said first and the undated last. A note whose owner or frontmatter cannot be read is
+    /// indexed as nobody's to sort, so it is never here.
+    pub fn waiting(
+        &self,
+        vault: &Vault,
+        owner: &str,
+        today: jiff::civil::Date,
+    ) -> anyhow::Result<Vec<Shown>> {
+        let mut out = self.shown(
+            "n.place = 'inbox' AND (n.owner IS NULL OR n.owner = ?1)",
+            [owner],
+            today,
+            usize::MAX,
+        )?;
+        out.retain(|note| {
+            let rel = Path::new(&note.path);
+            vault
+                .read(rel)
+                .is_ok_and(|raw| Note::parse(rel, &raw, Place::Inbox).hash[..] == note.hash[..])
+        });
+        out.sort_by_key(|note| (note.said.is_none(), note.said, note.path.clone()));
         Ok(out)
     }
 
@@ -201,9 +226,9 @@ impl Index {
         limit: usize,
     ) -> anyhow::Result<Vec<Shown>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.note_uuid, n.path, n.title, n.kind, n.said, c.body
+            "SELECT n.note_uuid, n.path, n.title, n.kind, n.said, c.body, n.hash
              FROM notes n JOIN notes_content c ON c.id = n.id
-             WHERE n.place = 'kept' AND n.path NOT LIKE 'rooms/%' AND {only}"
+             WHERE {only}"
         ))?;
         let rows = st.query_map(params, |r| {
             Ok(Shown {
@@ -213,6 +238,7 @@ impl Index {
                 kind: Kind::parse(&r.get::<_, String>(3)?),
                 said: recent::said(r.get::<_, Option<String>>(4)?.as_deref(), today),
                 body: r.get(5)?,
+                hash: r.get(6)?,
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
@@ -263,8 +289,10 @@ impl Index {
     }
 }
 
-/// A kept note as it is shown to the person, room posts apart: its body is the indexed one, never
-/// read again.
+/// The kept notes a person is shown: room posts apart.
+const KEPT: &str = "n.place = 'kept' AND n.path NOT LIKE 'rooms/%'";
+
+/// A note as it is shown to the person: its body is the indexed one, never read again.
 #[derive(Debug, Clone)]
 pub struct Shown {
     pub note_uuid: Option<uuid::Uuid>,
@@ -273,6 +301,8 @@ pub struct Shown {
     pub kind: Kind,
     pub said: Option<jiff::civil::Date>,
     pub body: String,
+    /// Of the whole file as indexed.
+    pub hash: Vec<u8>,
 }
 
 /// A kept note and the day it was written.

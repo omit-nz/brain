@@ -1,6 +1,7 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Nine tools: search my brain, search
-//! the company, capture, correct, due, room_post, room_new and room_list for the person's
-//! sessions to talk through a room, and setup. With no config it writes nothing and its tools say
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Thirteen tools: search my brain,
+//! search the company, capture, correct, confirm, due, inbox and keep for what waits to be
+//! kept, room_post, room_new and room_list for the person's sessions to talk through a room,
+//! tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
@@ -14,7 +15,7 @@ use std::time::SystemTime;
 use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
-use brain_index::{Due, Hit, Index, Query, Scope, embed, is_gap, sessions};
+use brain_index::{Due, Hit, Index, Query, Scope, Shown, embed, is_gap, sessions};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
@@ -38,6 +39,7 @@ use crate::capture::{self, Capture};
 use crate::config::Config;
 use crate::daemon::writer_lock;
 use crate::import::{self, Ledger};
+use crate::inbox::{self, Dest};
 use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
@@ -83,6 +85,11 @@ A tool whose reply is only how to set brain up has no result until brain is set 
 
 const NO_DAEMON: &str =
     "brain's daemon is not running, so notes changed since the last index are missing; ";
+const NOTHING_WAITING: &str = "Nothing is waiting in the inbox.";
+/// The most notes one pass through the inbox can leave for later.
+const LEFT_MOST: usize = 200;
+/// In hex digits, how much of a note's hash says which words were shown.
+const SEEN: usize = 12;
 const GAP: &str = "Nothing in your brain answers this yet; it is logged as a gap.";
 const MAX_QUERY: usize = 2_000;
 /// In bytes, about 8,000 tokens: the most one tool reply holds, so none can flood a session.
@@ -467,6 +474,41 @@ struct ConfirmArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct InboxArgs {
+    /// The ids or paths of notes the person was not sure about, so they are not shown again.
+    #[serde(default, serialize_with = "calls::counted_each")]
+    not_now: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Answer {
+    Keep,
+    Skip,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct KeepArgs {
+    /// The id or path of the note `inbox` showed.
+    #[serde(serialize_with = "calls::counted")]
+    target: String,
+    /// The `seen` that `inbox` gave with it.
+    seen: String,
+    /// The person's answer to that note.
+    answer: Answer,
+}
+
+/// Whether `target` names `note`, by its path or its id.
+fn names(target: &str, note: &Shown) -> bool {
+    target == note.path || note.note_uuid.is_some_and(|id| target == id.to_string())
+}
+
+fn seen(note: &Shown) -> String {
+    let hex: String = note.hash.iter().map(|b| format!("{b:02x}")).collect();
+    hex.chars().take(SEEN).collect()
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct TutorialArgs {
     /// The step wanted, 1 to 4: the next one unless given.
     step: Option<u8>,
@@ -749,6 +791,94 @@ impl Server {
                 }
                 (out, shown)
             })
+        })
+        .await
+    }
+
+    #[tool(description = "The next note waiting in the inbox, for the person to keep or skip.")]
+    async fn inbox(&self, Parameters(a): Parameters<InboxArgs>) -> Result<String, String> {
+        self.blocking("inbox", a, |s, a| {
+            anyhow::ensure!(
+                a.not_now.len() <= LEFT_MOST,
+                "at most {LEFT_MOST} notes can be left for later"
+            );
+            let (vault, me) = s.current()?;
+            let waiting = s
+                .index_of(&vault)?
+                .waiting(&vault, &me, s.clock.today())?;
+            let next = waiting
+                .iter()
+                .find(|note| !a.not_now.iter().any(|left| names(left, note)));
+            let said = match next {
+                Some(note) => format!(
+                    "{} waiting in the inbox.\n<note{}{}>\n{}\n</note>\nShow them these words, then \
+                     ask whether to keep it. Yes or no: call keep with its id or path, \
+                     seen=\"{}\" and their answer. Not sure: call inbox with it added to not_now.",
+                    waiting.len(),
+                    attrs(note.note_uuid, &note.path, &note.title, Some(note.kind)),
+                    note.said
+                        .map_or_else(String::new, |day| format!(" said=\"{day}\"")),
+                    cut(&note.body, REPLY_BYTES / 2),
+                    seen(note)
+                ),
+                None if waiting.is_empty() => NOTHING_WAITING.to_string(),
+                None => format!("No others are waiting; {} left for later.", waiting.len()),
+            };
+            Ok(if Lock::is_held(&s.lock) {
+                said
+            } else {
+                format!("{NO_DAEMON}{}.\n{said}", service::HOW_TO_START)
+            })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Keep or skip one inbox note. Only on the person's answer to that note, after showing it."
+    )]
+    async fn keep(&self, Parameters(a): Parameters<KeepArgs>) -> Result<String, String> {
+        self.blocking("keep", a, |s, a| {
+            let config = Config::load(&s.dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            let today = s.clock.today();
+            let waiting = s.index_of(&vault)?.waiting(&vault, &config.me, today)?;
+            let note = waiting
+                .iter()
+                .find(|note| names(&a.target, note) && seen(note) == a.seen)
+                .with_context(|| {
+                    format!(
+                        "{} is not waiting in the inbox as it was shown; call inbox again",
+                        a.target
+                    )
+                })?;
+            let (said, event) = match a.answer {
+                Answer::Keep => {
+                    let kept = inbox::keep(
+                        &s.dirs,
+                        &vault,
+                        &config.me,
+                        today,
+                        config.review_days(),
+                        &note.path,
+                        Dest::Fleeting,
+                    )?;
+                    let again = kept
+                        .review
+                        .map_or_else(String::new, |day| format!(" brain asks again on {day}."));
+                    let named = fence_ref(kept.id, &kept.path, &kept.title, None);
+                    (format!("Kept: {named}.{again}"), Event::CaptureKept)
+                }
+                Answer::Skip => {
+                    let at = inbox::skip(&vault, &config.me, &note.path)?;
+                    let named = fence_ref(note.note_uuid, &at, &note.title, None);
+                    (
+                        format!("Skipped: {named}. It is set aside, not deleted."),
+                        Event::CaptureSkipped,
+                    )
+                }
+            };
+            usage::count(&s.activity, today, event, Some(s.door));
+            Ok(format!("{said} Call inbox for the next."))
         })
         .await
     }
