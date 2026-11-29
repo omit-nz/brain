@@ -1,4 +1,5 @@
 mod dates;
+mod exemptions;
 mod gate;
 mod prose;
 mod vault;
