@@ -1,5 +1,5 @@
-//! The one place a connection to any of brain's databases opens: the index and the activity
-//! store.
+//! The one place a connection to any of brain's databases opens: the index, the activity store
+//! and the sessions store.
 
 use std::path::Path;
 
@@ -76,13 +76,33 @@ fn version(conn: &Connection, migrations: &[&str]) -> anyhow::Result<usize> {
         0
     };
     if version > migrations.len() {
-        bail!(
-            "this database has schema version {version}, newer than this brain's {}; update brain",
-            migrations.len()
-        );
+        return Err(Newer {
+            found: version,
+            ours: migrations.len(),
+        }
+        .into());
     }
     Ok(version)
 }
+
+/// A database a newer brain wrote: refused, and nothing is wrong with it.
+#[derive(Debug)]
+pub struct Newer {
+    found: usize,
+    ours: usize,
+}
+
+impl std::fmt::Display for Newer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "this database has schema version {}, newer than this brain's {}; update brain",
+            self.found, self.ours
+        )
+    }
+}
+
+impl std::error::Error for Newer {}
 
 fn migrate(conn: &mut Connection, migrations: &[&str]) -> anyhow::Result<()> {
     // A database already up to date is only read, so opening it never waits on a writer.

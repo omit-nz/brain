@@ -1,5 +1,6 @@
 //! The index: one SQLite file of notes, their text and links, rebuilt from the vault alone. Beside
-//! it, the activity store keeps what the index cannot rebuild: counts and gaps.
+//! it, two stores keep what the index cannot rebuild: the activity store (counts and gaps) and
+//! what was said in past sessions.
 
 pub mod activity;
 pub mod db;
@@ -7,6 +8,7 @@ pub mod embed;
 mod recent;
 mod reindex;
 mod search;
+pub mod sessions;
 
 use std::collections::BTreeMap;
 use std::path::Path;

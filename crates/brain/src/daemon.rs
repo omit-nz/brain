@@ -2,6 +2,7 @@
 //! watches the vault and brings the index up to date after any change that can matter, so a
 //! saved note is searchable seconds later. `brain index` and `brain import` defer to it.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use notify_debouncer_full::{DebounceEventResult, NoCache};
 use crate::config::Config;
 use crate::import::{self, Archive, Followed, Written};
 use crate::out::terminal;
+use crate::sessions;
 use crate::{gaps, plugin, usage};
 
 pub const WRITER_LOCK: &str = "writer.lock";
@@ -39,6 +41,9 @@ const EMBED_BATCH: usize = 32;
 const RECHECK_EVERY: Duration = Duration::from_secs(3600);
 const SEND_EVERY: Duration = Duration::from_secs(3600);
 const FOLLOW_EVERY: Duration = Duration::from_secs(60);
+const SESSIONS_EVERY: Duration = Duration::from_secs(60);
+/// Between two batches of a backlog, so a long first read leaves the computer some of itself.
+const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
@@ -73,6 +78,42 @@ fn follow_every() -> Duration {
     hurried
         .and_then(|ms| ms.parse().ok())
         .map_or(FOLLOW_EVERY, Duration::from_millis)
+}
+
+/// How often past sessions are looked at once none is waiting; a debug build lets a test hurry
+/// it.
+fn sessions_every() -> Duration {
+    let hurried = cfg!(debug_assertions)
+        .then(|| std::env::var("BRAIN_TEST_SESSIONS_EVERY_MS").ok())
+        .flatten();
+    hurried
+        .and_then(|ms| ms.parse().ok())
+        .map_or(SESSIONS_EVERY, Duration::from_millis)
+}
+
+/// One batch of past sessions, and how long to wait for the next. Each failure is said once,
+/// and none stops anything else.
+fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> Duration {
+    let passed = sessions::projects()
+        .and_then(|projects| sessions::pass(dirs, &projects, clock.now(), sessions::BATCH_BYTES));
+    let (news, failures, left) = match &passed {
+        Ok(p) => (p.news(), p.failures().collect(), p.left),
+        Err(e) => (None, vec![format!("{e:#}")], 0),
+    };
+    if let Some(news) = news {
+        eprintln!("{}", terminal(&news));
+    }
+    for failure in failures {
+        let line = format!("sessions: {failure}");
+        if said.insert(line.clone()) {
+            eprintln!("{}", terminal(&line));
+        }
+    }
+    if left > 0 {
+        BATCH_APART
+    } else {
+        sessions_every()
+    }
 }
 
 /// One pass over the followed auto-memory, when one is followed and no other command holds the
@@ -260,6 +301,8 @@ fn serve(
     let mut last_update: Option<Instant> = None;
     let mut last_follow: Option<Instant> = None;
     let mut follow_said = None;
+    let mut next_sessions = Instant::now();
+    let mut sessions_said = HashSet::new();
     let mut next = Instant::now();
     loop {
         // An unreadable config is a passing state, not another vault.
@@ -341,6 +384,9 @@ fn serve(
             }
             follow_said = said;
         }
+        if Instant::now() >= next_sessions {
+            next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
+        }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {
             embedding = match idx.embed_batch(&**p, EMBED_BATCH) {
@@ -375,6 +421,7 @@ fn serve(
             let followed = last_follow.map(|t| follow_every().saturating_sub(t.elapsed()));
             next.saturating_duration_since(Instant::now())
                 .min(followed.unwrap_or_default())
+                .min(next_sessions.saturating_duration_since(Instant::now()))
         };
         let mut events = Vec::new();
         match rx.recv_timeout(wait) {

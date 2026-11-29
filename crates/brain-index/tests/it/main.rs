@@ -3,6 +3,7 @@ mod edges;
 mod embed;
 mod latest;
 mod search;
+mod sessions;
 
 use std::fs;
 use std::path::{Path, PathBuf};

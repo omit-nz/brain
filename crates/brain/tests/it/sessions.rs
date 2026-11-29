@@ -1,0 +1,1109 @@
+//! Past sessions: what is read, when, and that off, pause, a left out folder and the key check
+//! hold. Every session here is invented, under the test's own home folder.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use brain_platform::clock::{Clock, SystemClock};
+use serde_json::{Value, json};
+
+use super::Home;
+use super::daemon::{Daemon, until};
+use super::import::link_dir;
+
+/// A minute, an hour, a day.
+const MINUTE: i64 = 60;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+pub(crate) fn projects(h: &Home) -> PathBuf {
+    h.user.path().join(".claude").join("projects")
+}
+
+pub(crate) fn ago(seconds: i64) -> jiff::Timestamp {
+    SystemClock
+        .now()
+        .checked_sub(jiff::SignedDuration::from_secs(seconds))
+        .unwrap()
+}
+
+/// A question and its answer as Claude Code records them, said `at`.
+pub(crate) fn turn(
+    session: &str,
+    uuid: &str,
+    cwd: &str,
+    at: jiff::Timestamp,
+    q: &str,
+    a: &str,
+) -> String {
+    let record = |kind: &str, uuid: String, content: Value| {
+        json!({
+            "type": kind, "uuid": uuid, "sessionId": session, "timestamp": at.to_string(),
+            "cwd": cwd, "isSidechain": false,
+            "message": {"role": kind, "content": content}
+        })
+    };
+    let asked = record("user", format!("{uuid}-q"), json!(q));
+    let said = record(
+        "assistant",
+        format!("{uuid}-a"),
+        json!([{"type": "text", "text": a}]),
+    );
+    format!("{asked}\n{said}\n")
+}
+
+/// How long ago `path` last changed, as the pass sees it.
+fn settle(path: &Path, seconds: u64) {
+    let at: SystemTime = SystemClock
+        .now()
+        .checked_sub(jiff::SignedDuration::from_secs(seconds as i64))
+        .unwrap()
+        .into();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+/// Writes `<projects>/<folder>/<name>.jsonl`, last changed an hour ago.
+pub(crate) fn session(h: &Home, folder: &str, name: &str, text: &str) -> PathBuf {
+    let path = projects(h).join(folder).join(format!("{name}.jsonl"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+    settle(&path, HOUR as u64);
+    path
+}
+
+/// `/work/<name>` as this system writes a full path, so a folder named to a command is the one
+/// a session records.
+pub(crate) fn work(name: &str) -> String {
+    match cfg!(windows) {
+        true => format!(r"C:\work\{name}"),
+        false => format!("/work/{name}"),
+    }
+}
+
+/// Takes away, or gives back, the right to open `path`, where a system has one to take.
+fn shut(path: &Path, closed: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if closed { 0o000 } else { 0o600 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, closed);
+}
+
+fn glaze(session: &str, word: &str) -> String {
+    turn(
+        session,
+        &format!("{session}-{word}"),
+        "/work/kiln",
+        ago(HOUR),
+        &format!("where is the {word} glaze"),
+        "on the top shelf",
+    )
+}
+
+fn found(h: &Home, query: &str) -> String {
+    h.run(&["transcripts", "search", query])
+}
+
+fn sessions_json(h: &Home) -> Value {
+    h.json(&["status", "--json"])["sessions"].clone()
+}
+
+fn ready() -> Home {
+    let h = Home::new();
+    h.init();
+    h.run(&["transcripts", "on"]);
+    h
+}
+
+/// Every file under `root`, with its bytes and when it last changed.
+fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let changed = fs::metadata(&path).unwrap().modified().unwrap();
+                out.push((path.clone(), fs::read(&path).unwrap(), changed));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_pass_reads_no_session_until_switched_on() {
+    let h = Home::new();
+    h.init();
+    let path = session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    // Off, no file is opened: one that could not be would be named.
+    shut(&path, true);
+    let said = h.run(&["transcripts", "run"]);
+    assert!(!said.contains("s1.jsonl"), "{said}");
+    shut(&path, false);
+    assert!(!found(&h, "celadon").contains("top shelf"));
+    assert_eq!(sessions_json(&h)["reading"], "off");
+    let said = h.run(&["transcripts", "on"]);
+    assert!(said.contains("best effort"), "{said}");
+    let said = h.run(&["transcripts", "run"]);
+    assert!(said.contains("1 exchange"), "{said}");
+    assert!(found(&h, "celadon").contains("top shelf"));
+}
+
+#[test]
+fn a_session_is_read_once_it_is_quiet() {
+    let h = ready();
+    let path = session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    settle(&path, 9 * MINUTE as u64);
+    h.run(&["transcripts", "run"]);
+    assert!(!found(&h, "celadon").contains("top shelf"));
+    settle(&path, 11 * MINUTE as u64);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("top shelf"));
+    // An answer appended later is there once the file is quiet again.
+    let more = glaze("s1", "tenmoku");
+    fs::write(&path, format!("{}{more}", glaze("s1", "celadon"))).unwrap();
+    h.run(&["transcripts", "run"]);
+    assert!(!found(&h, "tenmoku").contains("top shelf"));
+    settle(&path, 11 * MINUTE as u64);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "tenmoku").contains("top shelf"));
+    // A file last changed before the window is not opened, whatever it holds.
+    let old = session(&h, "-work-kiln", "s2", &glaze("s2", "shino"));
+    settle(&old, 91 * DAY as u64);
+    let said = h.run(&["transcripts", "run"]);
+    assert!(said.contains("read 0 session files"), "{said}");
+}
+
+#[test]
+fn a_linked_session_is_not_read() {
+    let h = ready();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let away = elsewhere.path().join("away");
+    fs::create_dir_all(&away).unwrap();
+    fs::write(away.join("s2.jsonl"), glaze("s2", "tenmoku")).unwrap();
+    settle(&away.join("s2.jsonl"), HOUR as u64);
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    link_dir(&away, &projects(&h).join("-linked"));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        away.join("s2.jsonl"),
+        projects(&h).join("-work-kiln").join("s2.jsonl"),
+    )
+    .unwrap();
+    // An hour on, so the link itself is as quiet as the file it names.
+    let later = ago(-HOUR).to_string();
+    let said = h.run(&["--now", &later, "transcripts", "run"]);
+    assert!(said.contains("read 1 session file:"), "{said}");
+    assert!(found(&h, "celadon").contains("top shelf"));
+    assert!(!found(&h, "tenmoku").contains("top shelf"));
+}
+
+#[test]
+fn a_nested_agent_file_is_read_only_once_ticked() {
+    let h = ready();
+    // A sidechain record in the session's own file waits for the tick too.
+    let aside = glaze("s1", "shino").replace("\"isSidechain\":false", "\"isSidechain\":true");
+    let main = format!("{}{aside}", glaze("s1", "celadon"));
+    session(&h, "-work-kiln", "s1", &main);
+    let nested = projects(&h).join("-work-kiln/s1/subagents/agent-1.jsonl");
+    fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    fs::write(&nested, glaze("s1", "tenmoku")).unwrap();
+    settle(&nested, HOUR as u64);
+    let said = h.run(&["transcripts", "run"]);
+    assert!(said.contains("read 1 session file:"), "{said}");
+    assert!(!found(&h, "tenmoku").contains("top shelf"));
+    assert!(!found(&h, "shino").contains("top shelf"));
+    let said = h.run(&["transcripts", "status"]);
+    assert!(said.contains("1 agent file"), "{said}");
+    h.run(&["transcripts", "agents", "on"]);
+    h.run(&["transcripts", "run"]);
+    let hits = found(&h, "tenmoku");
+    assert!(
+        hits.contains("tenmoku") && hits.contains("(agent)"),
+        "{hits}"
+    );
+    assert!(found(&h, "shino").contains("(agent)"));
+    h.run(&["transcripts", "agents", "off"]);
+    assert!(!found(&h, "tenmoku").contains("top shelf"));
+    assert!(found(&h, "celadon").contains("top shelf"));
+}
+
+#[test]
+fn a_left_out_project_is_not_read() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let real = work.path().canonicalize().unwrap();
+    let kiln = real.join("kiln");
+    let worktree = kiln.join(".claude/worktrees/a");
+    fs::create_dir_all(&worktree).unwrap();
+    let said = turn(
+        "s1",
+        "u1",
+        &worktree.display().to_string(),
+        ago(HOUR),
+        "where is the celadon glaze",
+        "on the top shelf",
+    );
+    session(&h, "-kiln", "s1", &said);
+    session(&h, "-loom", "s2", &glaze("s2", "tenmoku"));
+    // Named by way of a link, it is still the folder the sessions name.
+    let by_link = real.join("by-link");
+    link_dir(&kiln, &by_link);
+    h.run(&["transcripts", "skip", &by_link.display().to_string()]);
+    h.run(&["transcripts", "run"]);
+    assert!(!found(&h, "celadon").contains("top shelf"));
+    assert!(found(&h, "tenmoku").contains("top shelf"));
+    let status = h.run(&["transcripts", "status"]);
+    assert!(status.contains("left out"), "{status}");
+    h.run(&["transcripts", "unskip", &by_link.display().to_string()]);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("top shelf"));
+}
+
+#[test]
+fn a_paused_pass_reads_nothing_and_still_prunes() {
+    let h = ready();
+    let old = turn(
+        "s1",
+        "u1",
+        "/work/kiln",
+        ago(30 * DAY),
+        "where is the celadon glaze",
+        "on the top shelf",
+    );
+    session(&h, "-work-kiln", "s1", &old);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("top shelf"));
+    h.run(&["transcripts", "pause"]);
+    h.run(&["transcripts", "keep", "7"]);
+    session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
+    h.run(&["transcripts", "run"]);
+    assert!(!found(&h, "celadon").contains("top shelf"), "not pruned");
+    assert!(
+        !found(&h, "tenmoku").contains("top shelf"),
+        "read while paused"
+    );
+    assert_eq!(sessions_json(&h)["reading"], "paused");
+    h.run(&["transcripts", "resume"]);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "tenmoku").contains("top shelf"));
+}
+
+#[test]
+fn a_pass_changes_nothing_under_the_projects_folder() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    let before = tree(&projects(&h));
+    h.run(&["transcripts", "agents", "on"]);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(tree(&projects(&h)), before);
+}
+
+#[test]
+fn a_pass_adds_no_note_and_no_index_row() {
+    let h = ready();
+    h.run(&["index"]);
+    let vault = tree(h.vault.path());
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    h.run(&["index"]);
+    assert_eq!(h.json(&["status", "--json"])["notes"], 0);
+    assert_eq!(tree(h.vault.path()), vault);
+    assert!(!h.run(&["search", "celadon"]).contains("top shelf"));
+}
+
+#[cfg(unix)]
+#[test]
+fn one_unreadable_file_never_stops_the_pass() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = ready();
+    let shut = session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    // One still changing, which is not due and not counted.
+    settle(&session(&h, "-work-kiln", "s3", &glaze("s3", "shino")), 0);
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&shut).is_ok() {
+        return; // root reads it anyway
+    }
+    let said = h.run(&["transcripts", "run"]);
+    assert!(said.contains("s2.jsonl"), "{said}");
+    // Neither is left to read, so nothing waits on them.
+    assert!(said.contains("0 still to read"), "{said}");
+    assert!(found(&h, "celadon").contains("top shelf"));
+    // The daemon tries it at each pass and says so once.
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    until(
+        "the failure said",
+        || d.stderr().contains("s2.jsonl"),
+        || d.stderr(),
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(d.stderr().matches("s2.jsonl").count(), 1, "{}", d.stderr());
+}
+
+#[test]
+fn a_key_is_never_in_the_store() {
+    let h = ready();
+    let key = "q7".repeat(6);
+    for (name, word) in [("s1", "celadon"), ("s2", "tenmoku")] {
+        let said = turn(
+            name,
+            name,
+            "/work/kiln",
+            ago(HOUR),
+            &format!("the {word} login is password={key}"),
+            "noted",
+        );
+        session(
+            &h,
+            "-work-kiln",
+            name,
+            &format!("{said}{}", glaze(name, word)),
+        );
+    }
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("top shelf"));
+    for file in ["transcripts.db", "transcripts.db-wal"] {
+        let bytes = fs::read(h.home.path().join("data").join(file)).unwrap_or_default();
+        assert!(
+            !bytes.windows(key.len()).any(|w| w == key.as_bytes()),
+            "{file} holds the key"
+        );
+    }
+    assert_eq!(sessions_json(&h)["withheld"], 2);
+}
+
+#[test]
+fn a_garbage_store_is_named_and_notes_still_answer() {
+    let h = Home::new();
+    h.init();
+    fs::write(
+        h.vault.path().join("kiln.md"),
+        "the kiln log is by the door\n",
+    )
+    .unwrap();
+    h.run(&["index"]);
+    fs::create_dir_all(h.home.path().join("data")).unwrap();
+    fs::write(
+        h.home.path().join("data/transcripts.db"),
+        "not a database".repeat(300),
+    )
+    .unwrap();
+    let status = h.run(&["status"]);
+    assert!(status.contains("brain transcripts reset"), "{status}");
+    assert!(h.run(&["search", "kiln log"]).contains("kiln.md"));
+    assert!(sessions_json(&h)["unreadable"].is_string());
+    let said = h.run(&["transcripts", "reset"]);
+    assert!(said.contains("off"), "{said}");
+    assert_eq!(sessions_json(&h)["reading"], "off");
+    // The old file is moved aside, not removed.
+    let kept = fs::read_dir(h.home.path().join("data"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| fs::read(e.path()).is_ok_and(|b| b.starts_with(b"not a database")));
+    assert!(kept);
+}
+
+#[test]
+fn status_counts_sessions_and_what_was_left_out() {
+    let h = ready();
+    let key = "q7".repeat(6);
+    let keyed = turn(
+        "s2",
+        "k",
+        "/work/kiln",
+        ago(HOUR),
+        &format!("password={key}"),
+        "ok",
+    );
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    session(
+        &h,
+        "-work-kiln",
+        "s2",
+        &format!("{keyed}{}", glaze("s2", "tenmoku")),
+    );
+    h.run(&["transcripts", "run"]);
+    session(&h, "-work-kiln", "s3", &glaze("s3", "shino"));
+    let status = h.run(&["status"]);
+    let line = "sessions: 2 exchanges from 2 sessions, 1 turn left out for what looks like a key \
+                (a best-effort check); read while the daemon runs";
+    assert!(status.contains(line), "{status}");
+    assert!(status.contains("1 session file still to read"), "{status}");
+    assert!(status.contains("outlive their session files"), "{status}");
+    assert_eq!(
+        sessions_json(&h),
+        json!({"reading": "on", "exchanges": 2, "sessions": 2, "withheld": 1, "to_read": 1})
+    );
+    h.run(&["transcripts", "off"]);
+    let status = h.run(&["status"]);
+    assert!(status.contains("; off"), "{status}");
+    assert_eq!(sessions_json(&h)["to_read"], 0);
+}
+
+#[test]
+fn off_holds_while_a_daemon_runs() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    until(
+        "the first session read",
+        || sessions_json(&h)["exchanges"] == 1,
+        || d.stderr(),
+    );
+    h.run(&["transcripts", "off"]);
+    session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(sessions_json(&h)["exchanges"], 1, "{}", d.stderr());
+}
+
+#[test]
+fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
+    let h = ready();
+    // Three files of five megabytes: one pass takes two, the next the third.
+    let padding = "word ".repeat(1024 * 1024);
+    for (i, name) in ["s1", "s2", "s3"].iter().enumerate() {
+        let said = turn(
+            name,
+            name,
+            "/work/kiln",
+            ago(HOUR),
+            &format!("question {i}"),
+            &padding[..padding.len() - 100],
+        );
+        session(&h, "-work-kiln", name, &said);
+    }
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "60000")]);
+    until(
+        "every session read",
+        || sessions_json(&h)["exchanges"] == 3,
+        || d.stderr(),
+    );
+    let batches = d
+        .stderr()
+        .lines()
+        .filter(|l| l.starts_with("sessions: read"))
+        .count();
+    assert_eq!(batches, 2, "{}", d.stderr());
+    fs::write(h.vault.path().join("kiln.md"), "the kiln log\n").unwrap();
+    until(
+        "the new note indexed",
+        || h.json(&["status", "--json"])["notes"] == 1,
+        || d.stderr(),
+    );
+}
+
+/// `count` sessions over folders of long names, read into the store.
+fn many(h: &Home, count: usize, folders: usize) -> Vec<(String, String)> {
+    let mut made = Vec::new();
+    for n in 0..count {
+        let name = format!("0195f2e0-0000-7000-8000-{n:012}");
+        let cwd = format!("/work/{}-{:02}", "long-folder-name".repeat(14), n % folders);
+        let said = turn(&name, &name, &cwd, ago(HOUR), "the celadon glaze", "noted");
+        session(h, "-work", &name, &said);
+        made.push((name, cwd));
+    }
+    h.run(&["transcripts", "run"]);
+    made
+}
+
+fn exchanges(h: &Home) -> u64 {
+    sessions_json(h)["exchanges"].as_u64().unwrap()
+}
+
+fn today(offset: i64) -> String {
+    ago(offset * DAY)
+        .to_zoned(jiff::tz::TimeZone::system())
+        .date()
+        .to_string()
+}
+
+#[test]
+fn a_delete_preview_stays_under_its_cap() {
+    let h = ready();
+    let made = many(&h, 200, 50);
+    let range = [today(2), today(0)];
+    let said = h.run(&[
+        "transcripts",
+        "delete",
+        "--from",
+        &range[0],
+        "--to",
+        &range[1],
+    ]);
+    assert!(said.chars().count() < 2_000, "{}", said.chars().count());
+    assert!(said.contains("200 exchanges from 200 sessions"), "{said}");
+    assert!(said.contains("and 40 more"), "{said}");
+    assert!(said.contains("and 190 more"), "{said}");
+    for stays in ["session files", "notes", "memories", "quotes"] {
+        assert!(said.contains(stays), "{stays}: {said}");
+    }
+    let list = said
+        .lines()
+        .find_map(|l| l.strip_prefix("the full list: "))
+        .unwrap_or_else(|| panic!("{said}"));
+    let list = fs::read_to_string(list).unwrap();
+    for (name, cwd) in made {
+        assert!(list.contains(&name) && list.contains(&cwd), "{name}");
+    }
+}
+
+#[test]
+fn a_delete_without_apply_changes_nothing() {
+    let h = ready();
+    many(&h, 3, 1);
+    for which in [
+        vec![
+            "--session".to_string(),
+            "0195f2e0-0000-7000-8000-000000000001".into(),
+        ],
+        vec!["--from".into(), today(2), "--to".into(), today(0)],
+    ] {
+        let mut args = vec!["transcripts", "delete"];
+        args.extend(which.iter().map(String::as_str));
+        let said = h.run(&args);
+        assert!(said.contains("nothing deleted"), "{said}");
+        assert_eq!(exchanges(&h), 3);
+    }
+}
+
+#[test]
+fn a_delete_takes_a_session_or_days_under_a_folder() {
+    let h = ready();
+    let in_kiln = |name: &str, word: &str| {
+        let q = format!("where is the {word} glaze");
+        turn(name, name, &work("kiln"), ago(HOUR), &q, "on the top shelf")
+    };
+    session(&h, "-work-kiln", "s1", &in_kiln("s1", "celadon"));
+    session(&h, "-work-kiln", "s2", &in_kiln("s2", "tenmoku"));
+    let loom = turn(
+        "s3",
+        "u3",
+        &work("loom"),
+        ago(HOUR),
+        "the shino glaze",
+        "noted",
+    );
+    session(&h, "-work-loom", "s3", &loom);
+    h.run(&["transcripts", "run"]);
+    let said = h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    assert!(said.contains("deleted 1 exchange from 1 session"), "{said}");
+    assert!(!found(&h, "celadon").contains("top shelf"));
+    assert_eq!(exchanges(&h), 2);
+    let (from, to) = (today(2), today(0));
+    h.run(&[
+        "transcripts",
+        "delete",
+        "--from",
+        &from,
+        "--to",
+        &to,
+        "--folder",
+        &work("kiln"),
+        "--apply",
+    ]);
+    assert_eq!(exchanges(&h), 1);
+    assert!(found(&h, "shino").contains("noted"));
+}
+
+#[test]
+fn a_deleted_session_is_never_read_again() {
+    let h = ready();
+    // Deleted before any of it was read.
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0);
+    // And what is said in it later.
+    let more = format!("{}{}", glaze("s1", "celadon"), glaze("s1", "tenmoku"));
+    session(&h, "-work-kiln", "s1", &more);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0);
+}
+
+#[test]
+fn a_delete_holds_while_a_daemon_runs() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    until("the session read", || exchanges(&h) == 1, || d.stderr());
+    h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    let path = session(&h, "-work-kiln", "s1", &glaze("s1", "tenmoku"));
+    settle(&path, HOUR as u64);
+    session(&h, "-work-kiln", "s2", &glaze("s2", "shino"));
+    until(
+        "the other session read",
+        || exchanges(&h) == 1,
+        || d.stderr(),
+    );
+    assert!(!found(&h, "tenmoku").contains("top shelf"));
+    assert!(found(&h, "shino").contains("top shelf"));
+}
+
+#[test]
+fn a_delete_purges_the_calls_that_named_it() {
+    let h = ready();
+    h.run(&["index"]);
+    let said = turn(
+        "s1",
+        "u1",
+        "/work/kiln",
+        ago(HOUR),
+        "where is the celadon glaze kept",
+        "The celadon glaze is kept on the top shelf of the kiln shed.",
+    );
+    session(&h, "-work-kiln", "s1", &said);
+    h.run(&["transcripts", "run"]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = super::mcp::Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
+    let (text, _) = m.text(
+        "search_my_brain",
+        json!({"query": "where is the celadon glaze kept"}),
+    );
+    assert!(text.contains("<session "), "{text}");
+    drop(m);
+    let named = || -> i64 {
+        rusqlite::Connection::open(h.home.path().join("data/traces.db"))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM span_sources WHERE source = 'session:s1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(named(), 1);
+    h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    assert_eq!(named(), 0);
+}
+
+/// One question about `word` and its answer, as session `session` records it. The records are
+/// named after `word`, so a copy under another session id holds the same ones.
+fn copy_of(session: &str, word: &str, cwd: &str) -> String {
+    let q = format!("where is the {word} glaze");
+    turn(session, word, cwd, ago(HOUR), &q, "on the top shelf")
+}
+
+fn delete_s1(h: &Home) -> String {
+    h.run(&["transcripts", "delete", "--session", "s1", "--apply"])
+}
+
+/// Claude Code copies a resumed or forked session's records into a new file under a new session
+/// id. A delete holds against that copy, whatever had been read of the session by then.
+#[test]
+fn a_delete_holds_against_a_copy_under_a_new_session_id() {
+    // Deleted while still live, so none of it had been read.
+    let h = ready();
+    let live = session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", "/work/kiln"),
+    );
+    settle(&live, 0);
+    delete_s1(&h);
+    session(
+        &h,
+        "-work-kiln",
+        "s9",
+        &copy_of("s9", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0, "unread");
+
+    // Said after the session was last read.
+    let h = ready();
+    let path = session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    let both = |s: &str| {
+        let more = copy_of(s, "tenmoku", "/work/kiln");
+        format!("{}{more}", copy_of(s, "celadon", "/work/kiln"))
+    };
+    fs::write(&path, both("s1")).unwrap();
+    delete_s1(&h);
+    session(&h, "-work-kiln", "s9", &both("s9"));
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0, "the unread end");
+
+    // The copy was read first: the delete takes it too.
+    let h = ready();
+    let live = session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", "/work/kiln"),
+    );
+    settle(&live, 0);
+    session(
+        &h,
+        "-work-kiln",
+        "s9",
+        &copy_of("s9", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 1);
+    let said = delete_s1(&h);
+    assert!(said.contains("deleted 1 exchange"), "{said}");
+    assert!(said.contains("shares its history"), "{said}");
+    assert_eq!(exchanges(&h), 0, "read first");
+
+    // Said after the delete, and then copied. The copy is newer, so it is read first.
+    let h = ready();
+    let path = session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    delete_s1(&h);
+    fs::write(&path, both("s1")).unwrap();
+    settle(&path, 0);
+    session(&h, "-work-kiln", "s9", &both("s9"));
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0, "appended after");
+}
+
+/// A copy carries the folder it was resumed in, so a delete of days under a folder takes the
+/// records themselves.
+#[test]
+fn a_delete_of_days_under_a_folder_holds_against_a_copy_elsewhere() {
+    let h = ready();
+    let live = session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", &work("kiln")),
+    );
+    settle(&live, 0);
+    let (from, to) = (today(2), today(0));
+    let folder = work("kiln");
+    h.run(&[
+        "transcripts",
+        "delete",
+        "--from",
+        &from,
+        "--to",
+        &to,
+        "--folder",
+        &folder,
+        "--apply",
+    ]);
+    session(
+        &h,
+        "-work-loom",
+        "s9",
+        &copy_of("s9", "celadon", &work("loom")),
+    );
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0);
+}
+
+#[test]
+fn a_delete_says_what_it_could_not_cover() {
+    let h = ready();
+    let said = h.run(&["transcripts", "delete", "--session", "nothing", "--apply"]);
+    assert!(said.contains("no session file"), "{said}");
+    // A session whose file is gone can still have a copy that was never read.
+    let path = session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    fs::remove_file(&path).unwrap();
+    let said = delete_s1(&h);
+    assert!(said.contains("copy"), "{said}");
+    #[cfg(unix)]
+    {
+        let path = session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
+        shut(&path, true);
+        if fs::read(&path).is_err() {
+            let said = h.run(&["transcripts", "delete", "--session", "s2", "--apply"]);
+            assert!(
+                said.contains("could not read") && said.contains("s2.jsonl"),
+                "{said}"
+            );
+        }
+        shut(&path, false);
+    }
+}
+
+fn store_holds(h: &Home, needle: &str) -> bool {
+    ["transcripts.db", "transcripts.db-wal"].iter().any(|file| {
+        let bytes = fs::read(h.home.path().join("data").join(file)).unwrap_or_default();
+        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+    })
+}
+
+/// A session is titled from its first question. Deleted or aged out, that question goes with the
+/// title, and a later read of the same file does not bring it back.
+#[test]
+fn a_title_never_outlives_the_words_it_was_made_from() {
+    let asked = |uuid: &str, at: i64, q: &str| turn("s1", uuid, "/work/kiln", ago(at), q, "noted");
+    let made = json!({"type": "ai-title", "aiTitle": "About the plover", "sessionId": "s1"});
+    for ai in ["", &format!("{made}\n")] {
+        let h = ready();
+        let first = asked("u1", 3 * DAY, "my first question names plover quietly");
+        let second = asked("u2", HOUR, "where is the glaze");
+        let path = session(&h, "-work-kiln", "s1", &format!("{first}{ai}{second}"));
+        h.run(&["transcripts", "run"]);
+        assert!(found(&h, "glaze").contains("plover"));
+        let day = today(3);
+        h.run(&[
+            "transcripts",
+            "delete",
+            "--from",
+            &day,
+            "--to",
+            &day,
+            "--apply",
+        ]);
+        assert!(!found(&h, "glaze").contains("plover"), "{ai}");
+        assert!(!store_holds(&h, "plover"), "{ai}");
+        let third = asked("u3", HOUR, "and the kiln");
+        fs::write(&path, format!("{first}{ai}{second}{third}")).unwrap();
+        settle(&path, HOUR as u64);
+        h.run(&["transcripts", "run"]);
+        assert!(!found(&h, "glaze").contains("plover"), "read again {ai}");
+        assert!(!store_holds(&h, "plover"), "read again {ai}");
+    }
+    let h = ready();
+    let first = asked("u1", 30 * DAY, "an old question about the wombat burrow");
+    let second = asked("u2", HOUR, "where is the glaze");
+    session(&h, "-work-kiln", "s1", &format!("{first}{second}"));
+    h.run(&["transcripts", "run"]);
+    h.run(&["transcripts", "keep", "7"]);
+    h.run(&["transcripts", "run"]);
+    let hits = found(&h, "glaze");
+    assert!(hits.contains("glaze") && !hits.contains("wombat"), "{hits}");
+    assert!(!store_holds(&h, "wombat"));
+}
+
+/// Holds a read of the store open, so its log cannot be emptied.
+fn reader(h: &Home) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(h.home.path().join("data/transcripts.db")).unwrap();
+    conn.execute_batch("BEGIN").unwrap();
+    conn.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    conn
+}
+
+#[test]
+fn every_removal_a_person_asks_for_says_when_the_log_was_kept() {
+    let h = ready();
+    session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", &work("kiln")),
+    );
+    let aside = copy_of("s2", "shino", &work("loom"));
+    let aside = aside.replace("\"isSidechain\":false", "\"isSidechain\":true");
+    session(&h, "-work-loom", "s2", &aside);
+    h.run(&["transcripts", "agents", "on"]);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 2);
+    let held = reader(&h);
+    let said = h.run(&["transcripts", "skip", &work("kiln")]);
+    assert!(said.contains("may stay in its log"), "{said}");
+    drop(held);
+    let held = reader(&h);
+    let said = h.run(&["transcripts", "agents", "off"]);
+    assert!(said.contains("may stay in its log"), "{said}");
+    drop(held);
+}
+
+#[test]
+fn a_delete_leaves_no_list_of_what_it_took() {
+    let h = ready();
+    many(&h, 1, 1);
+    let id = "0195f2e0-0000-7000-8000-000000000000";
+    h.run(&["transcripts", "delete", "--session", id]);
+    let list = h.home.path().join("data/transcripts-delete-preview.txt");
+    assert!(fs::read_to_string(&list).unwrap().contains(id));
+    h.run(&["transcripts", "delete", "--session", id, "--apply"]);
+    assert_eq!(fs::read_to_string(&list).unwrap_or_default(), "");
+}
+
+#[test]
+fn a_store_from_a_newer_brain_is_never_set_aside() {
+    let h = ready();
+    let store = h.home.path().join("data/transcripts.db");
+    rusqlite::Connection::open(&store)
+        .unwrap()
+        .execute(
+            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+    let status = h.run(&["status"]);
+    assert!(status.contains("update brain"), "{status}");
+    assert!(!status.contains("transcripts reset"), "{status}");
+    let out = h.brain().args(["transcripts", "reset"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("update brain"));
+    assert!(store.exists());
+}
+
+/// A reset starts an empty store, and what was deleted or left out stays so.
+#[test]
+fn a_reset_keeps_what_was_deleted_and_left_out() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    session(
+        &h,
+        "-work-loom",
+        "s2",
+        &copy_of("s2", "tenmoku", &work("loom")),
+    );
+    h.run(&["transcripts", "run"]);
+    delete_s1(&h);
+    h.run(&["transcripts", "skip", &work("loom")]);
+    let said = h.run(&["transcripts", "reset"]);
+    assert!(said.contains("stays deleted"), "{said}");
+    h.run(&["transcripts", "on"]);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0);
+    let status = h.run(&["transcripts", "status"]);
+    assert!(status.contains("left out"), "{status}");
+    // A store that cannot be read gives nothing back, and the reset says so.
+    let data = h.home.path().join("data");
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("transcripts.db{end}")));
+    }
+    fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
+    let said = h.run(&["transcripts", "reset"]);
+    assert!(said.contains("can be read again"), "{said}");
+}
+
+/// Windows matches a folder whatever its case; the folders a session records have the case they
+/// have on disk.
+#[cfg(windows)]
+#[test]
+fn a_folder_typed_in_another_case_is_still_left_out() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let real = work.path().canonicalize().unwrap().display().to_string();
+    let real = real.strip_prefix(r"\\?\").unwrap_or(&real);
+    let kiln = format!(r"{real}\Kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    session(&h, "-kiln", "s1", &copy_of("s1", "celadon", &kiln));
+    h.run(&["transcripts", "skip", &format!(r"{real}\kILN")]);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0);
+}
+
+/// The ids of what is said after a delete are taken while reading is off too: the file may be
+/// gone by the time it is on again.
+#[test]
+fn a_deleted_session_is_followed_while_reading_is_off() {
+    let h = ready();
+    let path = session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    delete_s1(&h);
+    h.run(&["transcripts", "off"]);
+    fs::write(&path, copy_of("s1", "tenmoku", "/work/kiln")).unwrap();
+    h.run(&["transcripts", "run"]);
+    fs::remove_file(&path).unwrap();
+    h.run(&["transcripts", "on"]);
+    session(
+        &h,
+        "-work-kiln",
+        "s9",
+        &copy_of("s9", "tenmoku", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 0);
+}
+
+/// Deleting a resumed copy takes the history it copied, from the original too, and says so before
+/// anything is applied.
+#[test]
+fn a_delete_of_a_copy_says_it_reaches_the_original() {
+    let h = ready();
+    session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    session(
+        &h,
+        "-work-kiln",
+        "s9",
+        &copy_of("s9", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    let said = h.run(&["transcripts", "delete", "--session", "s9"]);
+    assert!(
+        said.contains("from 2 sessions") && said.contains("s1"),
+        "{said}"
+    );
+    assert!(said.contains("shares its history"), "{said}");
+
+    // The original not yet read: its history still goes, so that is still said.
+    let h = ready();
+    let live = session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", "/work/kiln"),
+    );
+    settle(&live, 0);
+    session(
+        &h,
+        "-work-kiln",
+        "s9",
+        &copy_of("s9", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    let said = h.run(&["transcripts", "delete", "--session", "s9"]);
+    assert!(said.contains("shares its history"), "{said}");
+}
+
+/// A day not yet over cannot be taken for good in advance: nothing said on it would ever be read.
+#[test]
+fn a_delete_takes_no_day_to_come() {
+    let h = ready();
+    let (from, to) = (today(1), today(-1));
+    let out = h
+        .brain()
+        .args([
+            "transcripts",
+            "delete",
+            "--from",
+            &from,
+            "--to",
+            &to,
+            "--apply",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("later than today"));
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 1);
+}

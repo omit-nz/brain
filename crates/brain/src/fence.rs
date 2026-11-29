@@ -5,6 +5,9 @@ use brain_note::Kind;
 
 use crate::out::terminal;
 
+/// The most of a note's or a session's own text one element holds.
+const BODY_CHARS: usize = 4_000;
+
 /// The most of a note's title a list of notes shows.
 pub const TITLE_CHARS: usize = 200;
 
@@ -43,4 +46,24 @@ pub fn attrs(id: Option<uuid::Uuid>, path: &str, title: &str, kind: Option<Kind>
 /// A note named without its body.
 pub fn fence_ref(id: Option<uuid::Uuid>, path: &str, title: &str, kind: Option<Kind>) -> String {
     format!("<note{} />", attrs(id, path, title, kind))
+}
+
+/// `body` escaped, cut at 4,000 characters and to at most `room` bytes.
+pub fn cut(body: &str, room: usize) -> String {
+    let body = body.trim_end();
+    let end = body.char_indices().nth(BODY_CHARS).map(|(i, _)| i);
+    let mut out = escape(&body[..end.unwrap_or(body.len())]);
+    if end.is_none() && out.len() <= room {
+        return out;
+    }
+    let mut at = out.floor_char_boundary(room.saturating_sub(3));
+    // Never half an entity: every `&` of escaped text starts one.
+    if let Some(amp) = out[..at].rfind('&')
+        && !out[amp..at].contains(';')
+    {
+        at = amp;
+    }
+    out.truncate(at);
+    out.push_str("...");
+    out
 }

@@ -39,3 +39,7 @@ A fence with trailing spaces (`--- `) is still a fence, so a note whose editor l
 ## The listed summary
 
 A listed note sends its title and the first paragraph of its body. The whole body is scrubbed of credentials first (API keys and tokens of known shapes, private key blocks, passwords in URLs, webhook addresses that carry a key, and a value given to a name such as `password` or `token`, unless it reads as a placeholder or as the next word of a sentence), so a secret that a paragraph break would split is still caught. A private key block with no end line is removed to the end of the text. The paragraph is then cut to 300 characters at a word boundary, ending in `...` when cut.
+
+## Past sessions
+
+What was said in past sessions is not a note. It is held apart, private to the person: `search_my_brain` may answer from it, inside `<session>` tags, and `search_company` never does. It is never shared or sent.
