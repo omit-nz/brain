@@ -1492,6 +1492,12 @@ mod tests {
 
     /// Spans that name an installed extension, which clap does not know.
     const EXTENSIONS: &[&str] = &["brain meet"];
+    /// Whether `span` runs an extension, whose own arguments clap does not know either.
+    fn runs_an_extension(span: &str) -> bool {
+        EXTENSIONS
+            .iter()
+            .any(|e| span == *e || span.starts_with(&format!("{e} ")))
+    }
 
     /// Every `` `brain ...` `` in `text`, without the backticks.
     fn spans(text: &str) -> impl Iterator<Item = &str> {
@@ -1560,7 +1566,7 @@ mod tests {
     fn the_readme_names_the_commands_the_cli_has() {
         let cli = Cli::command();
         let unknown: Vec<&str> = spans(README)
-            .filter(|s| !EXTENSIONS.contains(s) && named(&cli, s).is_none())
+            .filter(|s| !runs_an_extension(s) && named(&cli, s).is_none())
             .collect();
         assert_eq!(unknown, Vec::<&str>::new(), "named, and not a command");
         let (_, rest) = README.split_once("\n## Commands\n").expect("## Commands");
