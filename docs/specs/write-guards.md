@@ -49,16 +49,16 @@ A guard reports what a write added, never what the note already held. The patch 
 
 ## The dash rule
 
-A dash is exempt inside fenced code, inline code, a wikilink, a Markdown link target or a bare web address, and on a line that starts `Source:`, `Sources:` or `Related:`. Frontmatter, the title in it included, is not checked.
+A dash is exempt inside fenced code (in a quote too), inline code, a wikilink, a Markdown link target or a bare web address, and on a line that starts `Source:`, `Sources:` or `Related:`. Frontmatter, the title in it included, is not checked.
 
 The offered fix, for each dash:
 
 - between two digits, an en dash (spaces or not) or an em dash with no spaces: a hyphen with no spaces (`11-17`);
 - alone in a table cell: a hyphen;
 - between words (a letter, digit, closing bracket, quote, backtick, `*` or `_` before it, and a letter, digit, opening bracket, quote, backtick, `*` or `_` after it): `, ` in place of the dash and the spaces round it. The AI may prefer a colon or a full stop;
-- anywhere else, such as at the start or end of a line: no offer.
+- anywhere else, such as at the start or end of a line (after a quote mark, list bullet, checkbox or callout tag included): no offer.
 
-A corrected line is offered only when every dash on the line has a fix.
+A corrected line is offered only when every dash on the line has a fix, and never for a line indented as code is (four spaces or a tab, not a list item).
 
 ## What it says
 

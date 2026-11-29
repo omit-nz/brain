@@ -62,6 +62,18 @@ fn dash_offers() {
         ("a \u{2014} b, and 1\u{2013}2", Some("a, b, and 1-2")),
         ("a \u{2014} b \u{2014}", None),
         ("caf\u{e9} \u{2014} \u{e9}lan", Some("caf\u{e9}, \u{e9}lan")),
+        ("* \u{2014} item", None),
+        ("- \u{2014} item", None),
+        ("1. \u{2014} item", None),
+        ("- [ ] \u{2014} task", None),
+        ("> [!note] \u{2014} Title", None),
+        ("> > \u{2014} said", None),
+        ("# \u{2014} Heading", None),
+        ("- [x] done \u{2014} then", Some("- [x] done, then")),
+        ("> a \u{2014} b", Some("> a, b")),
+        ("    echo \"a \u{2014} b\"", None),
+        ("\tx \u{2014} y", None),
+        ("    - a \u{2014} b", Some("    - a, b")),
     ] {
         assert_eq!(new(line, &d), vec![dash(1, line, offer)], "{line:?}");
     }
@@ -80,6 +92,10 @@ fn exempt_dashes() {
         "  Sources: a \u{2014} b",
         "Related: a \u{2014} b",
         "```\na \u{2014} b\n```",
+        "> ```\n> a \u{2014} b\n> ```",
+        "x `foo\nbar \u{2014} baz` y",
+        "[w](https://x.test/A_(b)\u{2013}c)",
+        "see www.x.test/a\u{2013}b",
         "---\ntitle: a \u{2014} b\n---\nok",
     ] {
         assert_eq!(new(text, &d), vec![], "{text:?}");
@@ -190,14 +206,13 @@ fn a_removed_line_belongs_to_the_key_above_it() {
 }
 
 #[test]
-fn a_fix_that_would_not_fit_the_excerpt_is_not_offered() {
-    let d = rules(true, &[]);
+fn a_long_excerpt_holds_the_whole_fix() {
     let (word, gap) = ("a".repeat(200), " ".repeat(90));
     let line = format!("{word}{gap}{EM}{gap}b");
-    let Problem::Dash { new: offer, .. } = new(&line, &d).remove(0).problem else {
-        panic!("not a dash");
-    };
-    assert_eq!(offer, None);
+    let fixed = fix_dashes(&line);
+    let (_, old, offer) = &fixed.changed[0];
+    assert!(line.contains(old.as_str()), "{old}");
+    assert!(old.contains(EM) && offer == ", ", "{offer:?}");
 }
 
 #[test]
@@ -289,4 +304,125 @@ fn caller_words_are_all_body() {
     let fixed = fix_dashes("---\na \u{2014} b\n---\n");
     assert_eq!(fixed.text, "---\na, b\n---\n");
     assert_eq!(fixed.changed[0].0, 2);
+}
+
+#[test]
+fn removing_a_whole_key_touches_no_other() {
+    let r = rules(false, &["source"]);
+    let h = hunk(1, 1, &[" ---", " source:", "-aliases:", "-  - a", " ---"]);
+    assert_eq!(patched("---\nsource:\n---\n", &[h], &r), vec![]);
+}
+
+#[test]
+fn a_blank_or_comment_line_belongs_to_no_key() {
+    let r = Rules::default();
+    let text = "---\nkind: web\n# c\n\ndate: soon\n\n---\n";
+    let h = hunk(2, 2, &[" kind: web", "+# c", "+", " date: soon", "+"]);
+    assert_eq!(patched(text, &[h], &r), vec![]);
+}
+
+#[test]
+fn removing_the_opening_fence_judges_whole() {
+    let r = rules(false, &["source"]);
+    let h = hunk(1, 1, &["----", " kind: web"]);
+    assert_eq!(
+        patched("kind: web\n---\n", &[h], &r),
+        vec![missing("source")]
+    );
+}
+
+#[test]
+fn a_value_brain_cannot_know_is_not_missing() {
+    let r = rules(false, &["source"]);
+    assert_eq!(new("---\nsource: |\n  x\n---\n", &r), vec![]);
+    assert_eq!(new("---\nsource: a\nsource: b\n---\n", &r).len(), 1);
+}
+
+#[test]
+fn empty_spellings() {
+    let r = rules(false, &[]);
+    for fm in ["kind: \"\"", "kind: ''", "kind: # none yet"] {
+        assert_eq!(new(&format!("---\n{fm}\n---\n"), &r), vec![], "{fm}");
+    }
+    assert_eq!(
+        new("---\nsource: \"  \"\n---\n", &rules(false, &["source"])),
+        vec![missing("source")]
+    );
+    assert_eq!(
+        new(
+            "---\ndate: 2026-01-01\ndate: 2026-01-01\ndate: 2026-01-01\n---\n",
+            &r
+        ),
+        vec![at(3, Problem::Twice("date".into()))]
+    );
+}
+
+#[test]
+fn only_body_dashes_count_towards_a_hunk() {
+    let d = rules(true, &[]);
+    let text = "---\ntitle: a \u{2014} b\n---\nold \u{2014} line x\n";
+    let h = hunk(
+        1,
+        1,
+        &[
+            " ---",
+            "+title: a \u{2014} b",
+            " ---",
+            "-old \u{2014} line",
+            "+old \u{2014} line x",
+        ],
+    );
+    assert_eq!(patched(text, &[h], &d), vec![]);
+}
+
+#[test]
+fn a_removed_line_keeps_the_key_it_had_before_the_write() {
+    let r = rules(false, &["tags", "other"]);
+    let h = hunk(2, 2, &[" tags:", "+other: x", "-  - a"]);
+    assert_eq!(
+        patched("---\ntags:\nother: x\n---\n", &[h], &r),
+        vec![missing("tags")]
+    );
+}
+
+#[test]
+fn a_dash_taken_from_frontmatter_does_not_pay_for_one_added_to_the_body() {
+    let d = rules(true, &[]);
+    let h = hunk(
+        2,
+        2,
+        &["-title: a \u{2014} b", "+title: t", " ---", "+c \u{2014} d"],
+    );
+    assert_eq!(
+        patched("---\ntitle: t\n---\nc \u{2014} d\n", &[h], &d),
+        vec![dash(4, "c \u{2014} d", Some("c, d"))]
+    );
+}
+
+#[test]
+fn a_dash_added_in_code_does_not_report_the_old_one_beside_it() {
+    let d = rules(true, &[]);
+    let text = "```\nx \u{2014} y\n```\nold \u{2014} line x\n";
+    let h = hunk(
+        2,
+        2,
+        &[
+            "+x \u{2014} y",
+            " ```",
+            "-old \u{2014} line",
+            "+old \u{2014} line x",
+        ],
+    );
+    assert_eq!(patched(text, &[h], &d), vec![]);
+}
+
+#[test]
+fn a_stray_backtick_hides_nothing_past_its_paragraph() {
+    let d = rules(true, &[]);
+    for text in [
+        "a `x\n\nb \u{2014} c` d",
+        "a `x\n```\ny\n```\nb \u{2014} c` d",
+    ] {
+        assert_eq!(new(text, &d).len(), 1, "{text:?}");
+    }
 }

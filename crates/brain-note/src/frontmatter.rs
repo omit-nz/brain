@@ -44,7 +44,7 @@ fn lines_of(text: &str) -> Vec<&str> {
 }
 
 /// `---` alone on its line; trailing spaces and tabs an editor left behind still count.
-fn is_fence(line: &str) -> bool {
+pub(crate) fn is_fence(line: &str) -> bool {
     line.trim_end() == "---"
 }
 
@@ -137,7 +137,7 @@ fn names_key(line: &str, key: &str) -> bool {
 }
 
 /// Lines that continue the key on the line before: indented lines and block list items.
-fn continues(line: &str) -> bool {
+pub(crate) fn continues(line: &str) -> bool {
     line.starts_with([' ', '\t']) || line.starts_with("- ") || line.trim_end() == "-"
 }
 

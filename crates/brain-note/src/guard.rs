@@ -9,7 +9,9 @@ use jiff::civil::Date;
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::frontmatter::{FmError, Frontmatter, Split, Value, key_of, text_of};
+use crate::frontmatter::{
+    FmError, Frontmatter, Split, Value, continues, is_fence, key_of, text_of,
+};
 use crate::prose::prose_lines;
 
 /// A line over this many characters is offered as the part round its first dash.
@@ -18,10 +20,17 @@ const ROUND: usize = 60;
 
 /// Where a dash is not the writer's own: inline code, a wikilink, a link's target, a bare address.
 static MASKS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"``(?:[^`]|`[^`])*``|`[^`]*`|\[\[[^\]]*\]\]|\]\([^)]*\)|[A-Za-z][A-Za-z0-9+.-]*://\S+",
-    )
+    Regex::new(concat!(
+        r"``(?:[^`]|`[^`])*``|`[^`]*`|\[\[[^\]]*\]\]|\]\((?:[^()]|\([^()]*\))*\)",
+        r"|(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)\S+"
+    ))
     .expect("the pattern is fixed")
+});
+
+/// What marks a line as a quote, a list item, a task or a callout: no words of its own.
+static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\s*>)*\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[^\]]\]\s+|\[![^\]]*\][+-]?\s*)?")
+        .expect("the pattern is fixed")
 });
 
 /// The rules the person switched on. The ones brain needs to read a note are always on.
@@ -72,46 +81,51 @@ struct Change<'a> {
     new: usize,
     old: usize,
     text: &'a str,
+    /// The nearest key the hunk shows above the line, on the line's own side of the change.
+    under: Option<&'a str>,
 }
 
 fn changes(hunk: &Hunk) -> Vec<Change<'_>> {
     let (mut old, mut new) = (hunk.old_start, hunk.new_start);
     let mut out = Vec::new();
+    let (mut old_key, mut new_key) = (None, None);
     for line in &hunk.lines {
         let mut chars = line.chars();
         let (mark, text) = (chars.next(), chars.as_str().trim_end_matches('\r'));
         match mark {
             Some('+') => {
+                new_key = key_of(text).or(new_key);
                 out.push(Change {
                     added: true,
                     new,
                     old,
                     text,
+                    under: new_key,
                 });
                 new += 1;
             }
             Some('-') => {
+                old_key = key_of(text).or(old_key);
                 out.push(Change {
                     added: false,
                     new,
                     old,
                     text,
+                    under: old_key,
                 });
                 old += 1;
             }
             // `\ No newline at end of file` is about the line before it, and is not one.
             Some('\\') => {}
             _ => {
+                old_key = key_of(text).or(old_key);
+                new_key = key_of(text).or(new_key);
                 old += 1;
                 new += 1;
             }
         }
     }
     out
-}
-
-fn is_fence(line: &str) -> bool {
-    line.trim_end() == "---"
 }
 
 pub fn check(text: &str, wrote: &Wrote<'_>, rules: &Rules) -> Vec<Finding> {
@@ -140,25 +154,32 @@ pub fn check(text: &str, wrote: &Wrote<'_>, rules: &Rules) -> Vec<Finding> {
         Ok(fm) => frontmatter(fm.as_ref(), whole, all(), rules, &mut out),
     }
     if rules.dashes {
-        let body_after = text[..text.len() - split.body.len()].matches('\n').count();
+        let before = text[..text.len() - split.body.len()].matches('\n').count();
+        let body = prose_of(split.body);
         let reached: Option<HashSet<usize>> = (!new).then(|| {
-            let count = |lines: &[Change], added: bool| -> usize {
-                let of = lines.iter().filter(|c| c.added == added);
-                of.map(|c| unmasked(c.text).len()).sum()
-            };
+            let prose: HashSet<usize> = body.iter().map(|l| before + l.at + 1).collect();
             changed
                 .iter()
-                .filter(|hunk| count(hunk, true) > count(hunk, false))
+                .filter(|hunk| {
+                    // Only the body's own words count: not frontmatter, not code.
+                    let count = |added: bool| -> usize {
+                        let of = hunk.iter().filter(|c| c.added == added && c.new > before);
+                        of.filter(|c| !added || prose.contains(&c.new))
+                            .map(|c| unmasked(c.text, &masks(c.text)).len())
+                            .sum()
+                    };
+                    count(true) > count(false)
+                })
                 .flat_map(|hunk| hunk.iter().filter(|c| c.added).map(|c| c.new))
                 .collect()
         });
-        for (i, line) in prose_lines(split.body) {
-            let at = body_after + i + 1;
+        for line in &body {
+            let at = before + line.at + 1;
             if reached.as_ref().is_some_and(|r| !r.contains(&at)) {
                 continue;
             }
             if let Some(dashes) = dash_line(line) {
-                let (old, new) = dashes.shown(line);
+                let (old, new) = dashes.shown(line.text);
                 out.push(Finding {
                     line: at,
                     problem: Problem::Dash { old, new },
@@ -191,8 +212,14 @@ fn frontmatter<'a>(
             true => *line <= c.new,
             false => *line < c.new,
         };
-        let own = key_of(c.text);
-        let Some(key) = own.or_else(|| keys.iter().rev().find(above).map(|(_, k)| *k)) else {
+        // A blank line or a comment is no part of any key.
+        if key_of(c.text).is_none() && !continues(c.text) {
+            continue;
+        }
+        let Some(key) = c
+            .under
+            .or_else(|| keys.iter().rev().find(above).map(|(_, k)| *k))
+        else {
             continue;
         };
         if c.added {
@@ -220,7 +247,7 @@ fn frontmatter<'a>(
                 continue;
             }
             let value = fm.get(key);
-            let empty = value == Some(Value::Text(String::new()));
+            let blank = value == Some(Value::Text(String::new()));
             let text = text_of(value);
             let bad = match key {
                 // Read as `Note::parse` reads them.
@@ -232,8 +259,13 @@ fn frontmatter<'a>(
                     .and_then(|t| t.parse::<Date>().ok())
                     .is_none()
                     .then_some(Problem::Review),
-                _ => (!empty && !matches!(text.as_deref(), Some("knowledge" | "rule" | "history")))
-                    .then_some(Problem::Kind),
+                // No kind at all, however that is written, reads as knowledge.
+                _ => match text.as_deref() {
+                    Some("" | "knowledge" | "rule" | "history") => None,
+                    Some(t) if t.starts_with('#') => None,
+                    None if blank => None,
+                    _ => Some(Problem::Kind),
+                },
             };
             if let Some(problem) = bad {
                 report(line, problem);
@@ -255,9 +287,66 @@ fn frontmatter<'a>(
     }
 }
 
-/// Where the dashes of a line are, outside the places a dash is not the writer's own. A line
-/// that names its source or its relations has none.
-fn unmasked(line: &str) -> Vec<(usize, char)> {
+/// A line of a body outside its code blocks, with the parts of it no dash rule reads.
+struct Prose<'a> {
+    /// Counted from 0 in the body.
+    at: usize,
+    text: &'a str,
+    masks: Vec<Range<usize>>,
+}
+
+fn masks(text: &str) -> Vec<Range<usize>> {
+    MASKS.find_iter(text).map(|m| m.range()).collect()
+}
+
+/// The lines of `body` that are words. A fence inside a quote is a fence still, and code, a
+/// link or a name may run over the lines of one paragraph.
+fn prose_of(body: &str) -> Vec<Prose<'_>> {
+    let lines: Vec<&str> = body.lines().collect();
+    let unquoted: Vec<&str> = lines
+        .iter()
+        .map(|l| {
+            let mut rest = *l;
+            while let Some(inside) = rest.trim_start().strip_prefix('>') {
+                rest = inside;
+            }
+            rest
+        })
+        .collect();
+    let joined = unquoted.join("\n");
+    let words: Vec<usize> = prose_lines(&joined).map(|(i, _)| i).collect();
+    let mut out = Vec::with_capacity(words.len());
+    let mut from = 0;
+    while from < words.len() {
+        let mut to = from + 1;
+        while to < words.len()
+            && words[to] == words[to - 1] + 1
+            && !unquoted[words[to]].trim().is_empty()
+            && !unquoted[words[to - 1]].trim().is_empty()
+        {
+            to += 1;
+        }
+        let paragraph: Vec<&str> = words[from..to].iter().map(|&i| lines[i]).collect();
+        let found = masks(&paragraph.join("\n"));
+        let mut start = 0;
+        for (&at, &text) in words[from..to].iter().zip(&paragraph) {
+            let end = start + text.len();
+            let masks = found
+                .iter()
+                .filter(|m| m.start < end && m.end > start)
+                .map(|m| m.start.saturating_sub(start)..m.end.min(end) - start)
+                .collect();
+            out.push(Prose { at, text, masks });
+            start = end + 1;
+        }
+        from = to;
+    }
+    out
+}
+
+/// Where the dashes of a line are, outside `masks`. A line that names its source or its
+/// relations has none.
+fn unmasked(line: &str, masks: &[Range<usize>]) -> Vec<(usize, char)> {
     let start = line.trim_start();
     if ["Source:", "Sources:", "Related:"]
         .iter()
@@ -265,11 +354,18 @@ fn unmasked(line: &str) -> Vec<(usize, char)> {
     {
         return Vec::new();
     }
-    let masks: Vec<Range<usize>> = MASKS.find_iter(line).map(|m| m.range()).collect();
     line.char_indices()
         .filter(|(_, c)| matches!(c, '\u{2013}' | '\u{2014}'))
         .filter(|(at, _)| !masks.iter().any(|m| m.contains(at)))
         .collect()
+}
+
+/// Indented as code is, and not a list item, which is indented to nest it.
+fn may_be_code(line: &str) -> bool {
+    let text = line.trim_start_matches([' ', '\t']);
+    let indent = &line[..line.len() - text.len()];
+    let item = MARKERS.find(text).is_some_and(|m| !m.is_empty());
+    (indent.contains('\t') || indent.len() >= 4) && !item
 }
 
 struct Edit {
@@ -281,7 +377,11 @@ struct Edit {
 fn offer(line: &str, at: usize, dash: char) -> Option<Edit> {
     let after = at + dash.len_utf8();
     let (left, right) = (line[..at].trim_end(), line[after..].trim_start());
-    let (l, r) = (left.chars().next_back()?, right.chars().next());
+    let words = MARKERS.find(line).map_or(0, |m| m.end());
+    let (l, r) = (
+        left.get(words..)?.chars().next_back()?,
+        right.chars().next(),
+    );
     let spaced = left.len()..line.len() - right.len();
     if l == '|' && r.is_none_or(|r| r == '|') {
         return Some(Edit {
@@ -311,10 +411,18 @@ struct Dashes {
     edits: Option<Vec<Edit>>,
 }
 
-fn dash_line(line: &str) -> Option<Dashes> {
-    let found = unmasked(line);
+fn dash_line(line: &Prose<'_>) -> Option<Dashes> {
+    let found = unmasked(line.text, &line.masks);
     let first = found.first()?.0;
-    let edits = found.iter().map(|&(at, c)| offer(line, at, c)).collect();
+    // What may be code is said, and never rewritten.
+    let edits = (!may_be_code(line.text))
+        .then(|| {
+            found
+                .iter()
+                .map(|&(at, c)| offer(line.text, at, c))
+                .collect()
+        })
+        .flatten();
     Some(Dashes { first, edits })
 }
 
@@ -336,14 +444,17 @@ impl Dashes {
         }
         let starts: Vec<usize> = line.char_indices().map(|(i, _)| i).collect();
         let dash = starts.partition_point(|&i| i < self.first);
-        let from = starts[dash.saturating_sub(ROUND)];
-        let to = starts.get(dash + 1 + ROUND).copied().unwrap_or(line.len());
-        let new = self.edits.as_deref().and_then(|edits| {
-            let first = edits.first()?;
-            (from <= first.over.start && first.over.end <= to).then(|| {
-                let (before, after) = (&line[from..first.over.start], &line[first.over.end..to]);
-                format!("{before}{}{after}", first.with)
-            })
+        let mut from = starts[dash.saturating_sub(ROUND)];
+        let mut to = starts.get(dash + 1 + ROUND).copied().unwrap_or(line.len());
+        // The part shown holds the whole of the fix it offers.
+        let edit = self.edits.as_deref().and_then(<[Edit]>::first);
+        if let Some(edit) = edit {
+            from = from.min(edit.over.start);
+            to = to.max(edit.over.end);
+        }
+        let new = edit.map(|edit| {
+            let (before, after) = (&line[from..edit.over.start], &line[edit.over.end..to]);
+            format!("{before}{}{after}", edit.with)
         });
         (line[from..to].to_string(), new)
     }
@@ -363,8 +474,9 @@ pub struct Fixed {
 pub fn fix_dashes(text: &str) -> Fixed {
     let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
     let mut out = Fixed::default();
-    for (i, line) in prose_lines(text) {
-        let Some(dashes) = dash_line(line) else {
+    for words in prose_of(text) {
+        let (i, line) = (words.at, words.text);
+        let Some(dashes) = dash_line(&words) else {
             continue;
         };
         let (old, new) = dashes.shown(line);
