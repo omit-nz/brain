@@ -384,6 +384,12 @@ fn reader(dirs: &Dirs, config: &Config) -> anyhow::Result<Index> {
     Ok(idx)
 }
 
+/// Whether brain has a command of its own called `name`, which no extension may take over.
+pub fn is_command(name: &str) -> bool {
+    use clap::CommandFactory;
+    name == "help" || Cli::command().find_subcommand(name).is_some()
+}
+
 pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let clock: Box<dyn Clock> = match cli.now {
         Some(t) => Box::new(FixedClock(t)),

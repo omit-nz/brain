@@ -6,6 +6,9 @@ mod capture;
 mod connect;
 mod daemon;
 mod due;
+// Extensions in the tests are shell scripts.
+#[cfg(unix)]
+mod extension;
 mod follow;
 mod gaps;
 mod hook;
