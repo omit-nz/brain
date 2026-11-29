@@ -28,6 +28,7 @@ use crate::mcp;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
+use crate::plugin;
 use crate::room;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
@@ -204,6 +205,9 @@ enum Command {
     /// Print the folder an install lives in, for scripts/install.sh.
     #[command(hide = true)]
     InstallDir,
+    /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
+    #[command(hide = true)]
+    PluginRefresh,
 }
 
 #[derive(Args)]
@@ -495,6 +499,7 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", update::install_dir(&dirs.bin).display());
             Ok(())
         }
+        Command::PluginRefresh => plugin::refresh(dirs),
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
@@ -1037,6 +1042,16 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Only the new release holds the new plugin files, so it is the one that writes them.
+fn refresh_with(new: &Path) -> anyhow::Result<()> {
+    let status = std::process::Command::new(new)
+        .arg("plugin-refresh")
+        .status()
+        .with_context(|| format!("running {}", new.display()))?;
+    anyhow::ensure!(status.success(), "{} failed ({status})", new.display());
+    Ok(())
+}
+
 fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyhow::Result<()> {
     let version = env!("CARGO_PKG_VERSION");
     // Each wait is named before it starts, so a slow line never reads as a hang.
@@ -1066,6 +1081,14 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
+        if plugin::written(dirs)
+            && let Err(e) = refresh_with(&current.join(update::exe_name()))
+        {
+            eprintln!(
+                "{}",
+                terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
+            );
+        }
         if launchctl().restart_if_loaded()? {
             println!("restarted the daemon");
         }
