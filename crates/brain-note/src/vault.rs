@@ -87,7 +87,7 @@ impl Layout {
     pub fn in_memory<'a>(&self, rel: &'a Path) -> Option<&'a Path> {
         let mut parts = rel.components();
         parts.nth(self.memory.components().count().checked_sub(1)?)?;
-        self.is_memory(rel).then(|| parts.as_path())
+        self.is_memory(rel).then_some(parts.as_path())
     }
 }
 

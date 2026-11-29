@@ -132,6 +132,8 @@ impl fmt::Display for Report {
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+
     use super::*;
 
     /// macOS and Windows disks ignore case: `Working-Memory/` is memory and `0-Inbox/` the inbox.
@@ -144,9 +146,9 @@ mod tests {
             "3-permanent/twin.md",
         ];
         for path in notes {
-            let path = dir.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "no source\n").unwrap();
+            let path = Path::new(path);
+            create_dir_private(&dir.path().join(path.parent().unwrap())).unwrap();
+            write_atomic(dir.path(), path, b"no source\n", Privacy::Normal).unwrap();
         }
         let vault = Vault::open(dir.path()).unwrap();
         let scope = notes.iter().map(|p| p.to_string()).collect();

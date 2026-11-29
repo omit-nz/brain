@@ -496,14 +496,21 @@ pub fn settle(ledger: &mut Ledger, dst: &Vault, written: &[String]) -> anyhow::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_platform::fs::create_dir_private;
 
     /// macOS and Windows disks ignore case, so a copy under `Working-Memory/` is a memory's copy.
     #[test]
     fn a_memory_copy_is_followed_in_any_case_of_its_folder() {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("projects");
-        std::fs::create_dir_all(from.join("kiln/memory")).unwrap();
-        std::fs::write(from.join("kiln/memory/one.md"), "revised\n").unwrap();
+        create_dir_private(&from.join("kiln/memory")).unwrap();
+        write_atomic(
+            &from,
+            Path::new("kiln/memory/one.md"),
+            b"revised\n",
+            Privacy::Normal,
+        )
+        .unwrap();
         let vault = Vault::open(dir.path()).unwrap();
         let ledger: Ledger = serde_json::from_value(serde_json::json!({
             "memory/kiln/one.md": {
