@@ -305,8 +305,8 @@ fn unix_lines(text: &str) -> String {
 
 /// Whether `text` holds what looks like a credential: as written, with its blank lines out, or
 /// in the next line of content after a name that was given nothing on its own line. Each read
-/// only adds. [`holds_secret_carried`] is the one rule for what stands between a name and its
-/// value: a new kind of markup goes into [`content`], never into a read of its own.
+/// only adds. `holds_secret_carried` is the one rule for what stands between a name and its
+/// value: a new kind of markup goes into `content`, never into a read of its own.
 pub fn holds_secret(text: &str) -> bool {
     let tight: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     holds_secret_as_written(text)
@@ -331,26 +331,34 @@ static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
 /// so many names before one long line cost no more.
 fn holds_secret_carried(text: &str) -> bool {
     let start = |line: &str| line[..line.floor_char_boundary(CARRIED)].to_string();
-    let mut next: Option<(String, String)> = None;
+    // The ways the next line of content reads as a value: stripped, as it stands, and, for a
+    // header's scheme, joined to what follows it.
+    let mut next: [Option<String>; 3] = Default::default();
     text.lines().rev().any(|line| {
-        let holds = next.as_ref().is_some_and(|(as_it_stands, stripped)| {
-            carries(line, stripped) || (as_it_stands != stripped && carries(line, as_it_stands))
-        });
+        let holds = next.iter().flatten().any(|value| carries(line, value));
         if let Some(stripped) = content(line) {
-            // A header's scheme alone on its line also goes with what follows it.
-            let scheme = stripped.trim_end().eq_ignore_ascii_case("basic");
-            let stripped = match next.take() {
-                Some((_, value)) if scheme => start(&format!("Basic {value}")),
-                _ => start(stripped),
-            };
-            next = Some((start(line.trim_start()), stripped));
+            // The scheme stands alone on its line, or with only a fence opened after it.
+            let scheme = stripped
+                .split(['`', '~'])
+                .next()
+                .is_some_and(|word| word.trim_end().eq_ignore_ascii_case("basic"));
+            let joined = next[0]
+                .as_ref()
+                .filter(|_| scheme)
+                .map(|value| start(&format!("Basic {value}")));
+            let as_it_stands = line.trim_start();
+            next = [
+                Some(start(stripped)),
+                (as_it_stands != stripped).then(|| start(as_it_stands)),
+                joined,
+            ];
         }
         holds
     })
 }
 
-/// Past the longest value the patterns read at once, which is 256.
-const CARRIED: usize = 320;
+/// As long as the longest value the patterns read at once: 256 characters of up to four bytes.
+const CARRIED: usize = 1024;
 
 /// Whether `line` gives a name nothing and `value`, said after it, would be its secret.
 fn carries(line: &str, value: &str) -> bool {

@@ -876,14 +876,43 @@ fn a_split_header_and_a_joined_word_are_still_secrets() {
     }
 }
 
-/// Only the start of a value's line is read, so many names before one long line stay cheap. A
-/// phrase that closes past that start reads as unclosed, which holds it.
+/// A fence opened on the scheme's own line splits a header as a fence on a line of its own does.
 #[test]
-fn only_the_start_of_a_carried_line_is_read() {
+fn a_scheme_that_opens_a_fence_is_still_a_header() {
+    let v = "q7".repeat(12);
     let f = "`".repeat(3);
-    let phrase = |words: usize| format!("password:\n{f}\n\"refresh {}\"", "the ".repeat(words));
-    assert!(!holds_secret(&phrase(4)));
-    assert!(holds_secret(&phrase(400)));
+    for text in [
+        format!("Authorization:\nBasic {f}\n{v}"),
+        format!("Authorization:\nBasic{f}\n{v}"),
+        format!("Authorization:\nBasic {f}sh\n{v}"),
+        format!("Authorization:\nBasic ~~~\n{v}"),
+        format!("Authorization:\n> Basic {f}\n> {v}"),
+        format!("Authorization: {f}\nBasic {f}\n{v}"),
+        // The line as the value of the name before it is read too.
+        format!("password:\n> Basic{f}sh"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A carried line is read as far as the longest value the patterns take, counted in characters
+/// of any width, so a key late in a value is seen and a quoted phrase is seen to close.
+#[test]
+fn a_carried_line_is_read_to_the_longest_value() {
+    let f = "`".repeat(3);
+    let key = "aB3".repeat(6);
+    for text in [
+        format!(
+            "token:\n{f}\nhttps://example.test/{}/{key}",
+            "あ".repeat(100)
+        ),
+        format!("password =>\n{f}\n{}1", "é".repeat(170)),
+        format!("Authorization:\n{f}\nBasic{}{key}", " ".repeat(320)),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    let phrase = format!("password:\n  \"Passwords {}long\",", "must be ".repeat(41));
+    assert!(!holds_secret(&phrase), "{phrase:?}");
 }
 
 /// A name and its fence inside a list or a quotation, a comment opening the block, and a quote
