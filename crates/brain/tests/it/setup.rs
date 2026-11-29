@@ -1010,3 +1010,36 @@ fn setup_says_when_what_it_left_out_may_stay_in_the_log() {
     let said = ran(&h, &["--leave-out", &work("kiln")], "");
     assert!(said.contains("may stay in its log"), "{said}");
 }
+
+/// Auto stops and asks before it runs anything: told and run in one turn, models ran first.
+#[test]
+fn auto_asks_before_it_runs_anything() {
+    let command =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/setup.md"))
+            .unwrap();
+    let step = |holds: &str| {
+        command
+            .lines()
+            .find(|l| l.contains(holds))
+            .unwrap_or_else(|| panic!("no step holds {holds:?}"))
+    };
+    let ask = step("In auto, ask before you run anything");
+    for said in [
+        "end your turn",
+        "reads their past Claude Code sessions",
+        "as soon as setup finishes",
+        "brain transcripts off",
+        "go, or go without reading past sessions?",
+        "Run nothing until they answer",
+        "--sessions off",
+    ] {
+        assert!(ask.contains(said), "{said}: {ask}");
+    }
+    let run = step("setup --auto`");
+    assert!(command.find(ask) < command.find(run), "{command}");
+    // Asked only which mode, they hear the same before they choose.
+    assert!(
+        step("Pick the mode").contains("say what auto does"),
+        "{command}"
+    );
+}
