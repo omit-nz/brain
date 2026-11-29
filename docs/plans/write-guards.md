@@ -57,6 +57,7 @@ none
 ## Handoffs
 
 - chief of staff: at release, a minor bump over the last tag (A4 takes 0.3.0), and add the owner's `[guards]` table to the installed config.
+- chief of staff: ledger for the next setup slice: setup offers note guards as one plain yes/no, so nobody edits config to get them (their ruling at approval, 30 Nov 2026).
 - brain build 18: told which files this branch touches; merge their A4 into this branch before the PR.
 
 ## Library contract
