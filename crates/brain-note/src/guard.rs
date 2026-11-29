@@ -321,7 +321,6 @@ fn prose_of(body: &str) -> Vec<Prose<'_>> {
         let mut to = from + 1;
         while to < words.len()
             && words[to] == words[to - 1] + 1
-            && !unquoted[words[to]].trim().is_empty()
             && !unquoted[words[to - 1]].trim().is_empty()
         {
             to += 1;
