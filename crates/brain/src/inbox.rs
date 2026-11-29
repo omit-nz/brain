@@ -1,14 +1,19 @@
-//! The inbox: what was captured and not yet kept. Keeping moves a note out unchanged; skipping
-//! archives it. Nothing here deletes.
+//! The inbox: what was captured and not yet kept. Keeping records that the person kept the note
+//! and moves it out; skipping archives it. Nothing here deletes.
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use brain_note::gate::{self, GateFacts};
-use brain_note::{Entry, Note, Place, Split, Value, Vault, rel_key};
-use brain_platform::fs::{archive, rename_within};
+use brain_note::{Entry, Note, Place, Split, Value, Vault, owner, rel_key};
+use brain_platform::dirs::Dirs;
+use brain_platform::fs::{Lock, archive, archive_name, is_link, rename_within};
 use clap::ValueEnum;
+use jiff::ToSpan;
+use jiff::civil::Date;
 
+use crate::capture::confirmed;
+use crate::import;
 use crate::out::terminal;
 
 /// learning-loop's folders a kept note moves to.
@@ -129,21 +134,101 @@ pub fn list(vault: &Vault) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<()> {
+/// A note just kept, where it now is; it has a review date unless its frontmatter cannot be read.
+pub struct Kept {
+    pub path: String,
+    pub id: Option<uuid::Uuid>,
+    pub title: String,
+    pub review: Option<Date>,
+}
+
+/// What `me` may keep or skip: their own note, or nobody's.
+fn theirs_to_sort(split: &Split<'_>, me: &str, rel: &Path) -> anyhow::Result<()> {
+    ensure!(
+        owner(split).is_none_or(|name| name == me),
+        "{} is another person's note, or its owner cannot be read",
+        rel_key(rel)
+    );
+    Ok(())
+}
+
+/// Moves the inbox note `target` into `to`, saying first, in the note, that `me` kept it `today`:
+/// confirmed, a review `days` on, and private unless it says otherwise. The words are written
+/// while the note is still in the inbox and it moves last, so a keep cut short is still waiting.
+/// A note whose frontmatter cannot be read is private as it stands, and moves unchanged.
+pub fn keep(
+    dirs: &Dirs,
+    vault: &Vault,
+    me: &str,
+    today: Date,
+    days: i64,
+    target: &str,
+    to: Dest,
+) -> anyhow::Result<Kept> {
     let item = find(vault, target)?;
     let Some(name) = item.rel.file_name() else {
         bail!("{} has no file name", rel_key(&item.rel));
     };
-    let dest = Path::new(to.folder()).join(name);
+    let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
+    let raw = vault
+        .read(&item.rel)
+        .map_err(|why| anyhow::anyhow!("{}: {}", rel_key(&item.rel), why.describe()))?;
+    let folder = vault.root.join(to.folder());
+    // Found out before the note is written, so a keep that cannot move changes nothing.
+    ensure!(
+        !is_link(&folder) && (folder.is_dir() || !folder.exists()),
+        "{} is not a folder brain can move a note into",
+        to.folder()
+    );
+    let dest = archive_name(&vault.root, Path::new(name), Path::new(to.folder()), |_| {
+        false
+    });
+    let split = Split::parse(&raw);
+    let mut review = None;
+    if split.fm.is_ok() {
+        theirs_to_sort(&split, me, &item.rel)?;
+        let on = today.checked_add(days.days())?;
+        let text = private(&confirmed(&raw, me, today, on)?)?;
+        import::rewrite_one(dirs, vault, item.rel.clone(), raw, text)?;
+        review = Some(on);
+    }
     rename_within(&vault.root, &item.rel, &dest)
         .with_context(|| format!("moving {} to {}", rel_key(&item.rel), rel_key(&dest)))?;
-    println!("{}", terminal(&format!("kept: {}", rel_key(&dest))));
-    Ok(())
+    Ok(Kept {
+        path: rel_key(&dest),
+        id: item.id,
+        title: item.title,
+        review,
+    })
 }
 
-pub fn skip(vault: &Vault, target: &str) -> anyhow::Result<()> {
+/// `raw`, which has frontmatter, saying it is private where it says nothing about who sees it: a
+/// kept note is not shared until its person has been asked.
+fn private(raw: &str) -> anyhow::Result<String> {
+    let mut split = Split::parse(raw);
+    if let Ok(Some(fm)) = split.fm.as_mut()
+        && fm.get("visibility").is_none()
+        && !fm.misplaced("visibility")
+    {
+        fm.set("visibility", "private")
+            .map_err(|_| anyhow::anyhow!("its frontmatter cannot take visibility"))?;
+    }
+    Ok(split.render())
+}
+
+/// Archives the inbox note `target`, and says where it went.
+pub fn skip(vault: &Vault, me: &str, target: &str) -> anyhow::Result<String> {
     let item = find(vault, target)?;
-    let moved = archive(&vault.root, &item.rel, &vault.layout.archive)?;
-    println!("{}", terminal(&format!("archived: {}", rel_key(&moved))));
-    Ok(())
+    let raw = vault
+        .read(&item.rel)
+        .map_err(|why| anyhow::anyhow!("{}: {}", rel_key(&item.rel), why.describe()))?;
+    let split = Split::parse(&raw);
+    if split.fm.is_ok() {
+        theirs_to_sort(&split, me, &item.rel)?;
+    }
+    Ok(rel_key(&archive(
+        &vault.root,
+        &item.rel,
+        &vault.layout.archive,
+    )?))
 }

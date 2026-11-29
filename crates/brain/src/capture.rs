@@ -197,7 +197,7 @@ pub fn confirm(
 }
 
 /// `raw` saying it was confirmed `today` and is to be asked about on `review`.
-fn confirmed(raw: &str, me: &str, today: Date, review: Date) -> anyhow::Result<String> {
+pub(crate) fn confirmed(raw: &str, me: &str, today: Date, review: Date) -> anyhow::Result<String> {
     let mut split = Split::parse(raw);
     ensure!(split.fm.is_ok(), "its frontmatter cannot be read");
     // As the index reads it, so what the tutorial offers is what this takes.
