@@ -40,12 +40,22 @@ struct AppleTranscriber: Transcriber {
 /// Hugging Face on first use; the audio stays here.
 struct FluidDiariser: Diariser {
     func prepare() async throws {
-        try await OfflineDiarizerManager().prepareModels()
+        try await quietly { try await OfflineDiarizerManager().prepareModels() }
     }
 
     func turns(_ audio: URL) async throws -> [Turn] {
-        // The library writes timing lines straight to stderr, which would bury what brain meet says.
-        // A failure is thrown, so nothing meant for the person is lost.
+        let result: DiarizationResult
+        do {
+            result = try await quietly { try await OfflineDiarizerManager().process(audio) }
+        } catch OfflineDiarizationError.noSpeechDetected {
+            return []
+        }
+        return result.segments.map { Turn(speaker: $0.speakerId, start: TimeInterval($0.startTimeSeconds), end: TimeInterval($0.endTimeSeconds)) }
+    }
+
+    /// The library writes timing lines straight to stderr, which would bury what brain meet says.
+    /// A failure is thrown, so nothing meant for the person is lost.
+    private func quietly<T>(_ work: () async throws -> T) async rethrows -> T {
         let kept = dup(STDERR_FILENO)
         let null = open("/dev/null", O_WRONLY)
         dup2(null, STDERR_FILENO)
@@ -54,12 +64,6 @@ struct FluidDiariser: Diariser {
             close(kept)
             close(null)
         }
-        let result: DiarizationResult
-        do {
-            result = try await OfflineDiarizerManager().process(audio)
-        } catch OfflineDiarizationError.noSpeechDetected {
-            return []
-        }
-        return result.segments.map { Turn(speaker: $0.speakerId, start: TimeInterval($0.startTimeSeconds), end: TimeInterval($0.endTimeSeconds)) }
+        return try await work()
     }
 }
