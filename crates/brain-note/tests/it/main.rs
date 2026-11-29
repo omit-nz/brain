@@ -876,6 +876,22 @@ fn a_split_header_and_a_joined_word_are_still_secrets() {
     }
 }
 
+/// A fence a line ends by opening is no part of what the line gives a name, so it cannot make a
+/// short value after an arrow long enough to pass as a stand-in.
+#[test]
+fn a_fence_opened_at_the_end_of_a_line_is_read_past() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password=>Basic{f}\n{v}"),
+        format!("token =>admin {f}sh\n{v}"),
+        format!("> secret=>Basic ~~~\n> {v}"),
+        format!("- api_key => note\n\npwd=>basic{f}\n{f}\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
 /// A fence opened on the scheme's own line splits a header as a fence on a line of its own does.
 #[test]
 fn a_scheme_that_opens_a_fence_is_still_a_header() {

@@ -303,15 +303,34 @@ fn unix_lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// Whether `text` holds what looks like a credential: as written, with its blank lines out, or
-/// in the next line of content after a name that was given nothing on its own line. Each read
-/// only adds. `holds_secret_carried` is the one rule for what stands between a name and its
-/// value: a new kind of markup goes into `content`, never into a read of its own.
+/// Whether `text` holds what looks like a credential: as written, with its blank lines out, with
+/// the fences its lines end by opening cut off too, or in the next line of content after a name
+/// that was given nothing on its own line. Each read only adds. `holds_secret_carried` is the one
+/// rule for what stands between a name and its value: a new kind of markup goes into `content`,
+/// never into a read of its own.
 pub fn holds_secret(text: &str) -> bool {
-    let tight: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tight = lines.join("\n");
+    let cut: Vec<&str> = lines.iter().map(|l| before_fence(l)).collect();
+    let cut = cut.join("\n");
     holds_secret_as_written(text)
-        || holds_secret_as_written(&tight.join("\n"))
+        || holds_secret_as_written(&tight)
+        || (cut != tight && holds_secret_as_written(&cut))
         || holds_secret_carried(text)
+}
+
+/// `line` up to the fence it ends by opening, as `password: ```sh` does. A line that is only a
+/// fence stays whole.
+fn before_fence(line: &str) -> &str {
+    let language = |c: char| c.is_ascii_alphanumeric() || "+-_#.".contains(c);
+    let fenced = line.trim_end().trim_end_matches(language);
+    let head = fenced.trim_end_matches(['`', '~']);
+    let opens = fenced.ends_with("```") || fenced.ends_with("~~~");
+    if opens && !head.trim().is_empty() {
+        head
+    } else {
+        line
+    }
 }
 
 /// A line that ends with a name and its separator, or with the word a header's value follows,
