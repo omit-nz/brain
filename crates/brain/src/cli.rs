@@ -456,7 +456,7 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 Ok(())
             }
         },
-        Command::Memory { action } => memory_cmd(dirs, action),
+        Command::Memory { action } => memory_cmd(dirs, &*clock, action),
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json),
         Command::Mcp {
@@ -524,7 +524,7 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     }
 }
 
-fn memory_cmd(dirs: &Dirs, action: MemoryAction) -> anyhow::Result<()> {
+fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::Result<()> {
     let config = match action {
         MemoryAction::Unfollow => {
             Config::edit(dirs, |config| config.memory.off())?;
@@ -546,7 +546,7 @@ fn memory_cmd(dirs: &Dirs, action: MemoryAction) -> anyhow::Result<()> {
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let w = Written::for_memory(&config.me, &vault);
-    let done = import::sync(dirs, &vault, followed, &w, |vault| {
+    let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
         if writer.is_some() {
             let r = index(dirs)?.reindex(vault)?;
             daemon::forget(dirs, &r);

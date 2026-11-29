@@ -41,6 +41,11 @@ pub struct Change {
 }
 
 impl Change {
+    /// `rel`, reading `raw`, to read `text`.
+    pub(super) fn new(rel: PathBuf, raw: String, text: String) -> Change {
+        Change { rel, raw, text }
+    }
+
     pub fn path(&self) -> String {
         rel_key(&self.rel)
     }

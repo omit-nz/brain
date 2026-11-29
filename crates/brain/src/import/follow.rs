@@ -8,12 +8,16 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::bail;
-use brain_note::{Skip, Vault, rel_key};
+use brain_note::{Skip, Split, Vault, is_withheld, rel_key};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{is_link, rename_within, set_modified};
+use brain_platform::fs::{
+    Privacy, archive_name, is_link, rename_within, set_modified, write_atomic,
+};
 use brain_reflex::trace::{Call, Kind, Reply};
+use jiff::civil::Date;
 use serde_json::json;
 
+use super::review;
 use super::{Archive, Ledger, Written, classify_sources, hash, memory, settle, write_one};
 use crate::daemon;
 
@@ -80,6 +84,7 @@ pub fn sync(
     vault: &Vault,
     followed: &Path,
     w: &Written<'_>,
+    today: Date,
     index: impl FnOnce(&Vault) -> anyhow::Result<()>,
 ) -> anyhow::Result<Followed> {
     // A vault that is not there would be made again, empty but for the memories.
@@ -131,6 +136,17 @@ pub fn sync(
         .iter()
         .filter_map(|s| Some((s.key.clone(), s.dst_rel.clone(), s.modified?)))
         .collect();
+    let stamps: Vec<Stamp> = all
+        .iter()
+        .filter_map(|s| {
+            Some(Stamp {
+                key: s.key.clone(),
+                rel: s.dst_rel.clone(),
+                src_hash: hash(s.raw.as_bytes()),
+                day: memory::modified(&s.raw)?,
+            })
+        })
+        .collect();
     let mut written = Vec::new();
     let (all, returning) =
         archive.restore(vault, followed, all, &mut ledger, &mut written, &mut out);
@@ -179,6 +195,16 @@ pub fn sync(
             entry.missing = false;
         }
     }
+    date_copies(
+        dirs,
+        vault,
+        today,
+        &stamps,
+        &mut ledger,
+        &mut archive,
+        &mut written,
+        &mut out,
+    )?;
     date_back(vault, &ledger, &dated);
     archive_due(
         dirs,
@@ -198,6 +224,99 @@ pub fn sync(
         ledger.save(dirs)?;
     }
     Ok(out)
+}
+
+/// A memory that says when it was changed, and where its copy is.
+struct Stamp {
+    key: String,
+    rel: PathBuf,
+    src_hash: String,
+    day: String,
+}
+
+/// Gives each copy made before copies said when their memory was changed that one line, and
+/// leaves the rest of it. Only a copy brain's record accepts, of a source unchanged, holding words.
+/// What is to be written is counted and listed before it is, and every record is saved accepting
+/// the new bytes before a note holds them.
+#[allow(clippy::too_many_arguments)]
+fn date_copies(
+    dirs: &Dirs,
+    vault: &Vault,
+    today: Date,
+    stamps: &[Stamp],
+    ledger: &mut Ledger,
+    archive: &mut Archive,
+    written: &mut Vec<String>,
+    out: &mut Followed,
+) -> anyhow::Result<()> {
+    let mut changes = Vec::new();
+    let mut keys = Vec::new();
+    for stamp in stamps {
+        let Some(entry) = ledger.current(&stamp.key, &vault.root) else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read_to_string(vault.root.join(&stamp.rel)) else {
+            continue;
+        };
+        if entry.src_hash != stamp.src_hash
+            || !entry.copy.accepts(&hash(raw.as_bytes()))
+            || is_withheld(&raw)
+        {
+            continue;
+        }
+        let mut split = Split::parse(&raw);
+        let Ok(Some(fm)) = split.fm.as_mut() else {
+            continue;
+        };
+        if fm.get("modified").is_some() || fm.set("modified", &stamp.day).is_err() {
+            continue;
+        }
+        let text = split.render();
+        keys.push((rel_key(&stamp.rel), stamp.key.clone()));
+        changes.push(review::Change::new(stamp.rel.clone(), raw, text));
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let mut paths: Vec<String> = changes.iter().map(|c| format!("{}\n", c.path())).collect();
+    paths.sort();
+    let name = format!("dated-copies-{today}.txt");
+    let name = archive_name(&dirs.data, Path::new(&name), Path::new(""), |_| false);
+    write_atomic(
+        &dirs.data,
+        &name,
+        paths.concat().as_bytes(),
+        Privacy::Private,
+    )?;
+    let copies = match changes.len() {
+        1 => "1 copy".to_string(),
+        n => format!("{n} copies"),
+    };
+    println!(
+        "dating {copies} with their memory's own date; {} lists them",
+        crate::out::terminal(&dirs.data.join(&name).display().to_string())
+    );
+    let done = review::write(
+        vault,
+        &changes,
+        ledger,
+        archive,
+        &mut |ledger| ledger.save(dirs),
+        &mut |archive| archive.save(dirs),
+    );
+    for (path, key) in keys {
+        if done.done.contains(&path) {
+            out.updated.push(path);
+            written.push(key);
+        }
+    }
+    for left in done.left {
+        out.skipped.push(match left {
+            review::Left::Saved(path) => (path, "changed while it was being dated".into()),
+            review::Left::Refused(path, why) => (path, why),
+        });
+    }
+    done.stopped
 }
 
 /// A copy brain made that says it changed after its source did, as one made before copies took

@@ -5,8 +5,122 @@ use std::fs;
 
 use serde_json::Value;
 
-use super::{Projects, copy, follow};
-use crate::{Home, changed_at, set_changed};
+use super::{Projects, copy, copy_path, follow};
+use crate::{Home, changed_at, digest, set_changed};
+
+const LINE: &str = "modified: 2026-03-04\n";
+
+/// Followed memories whose copies and records are as 0.2.14 left them: no `modified` line.
+fn copied_before(names: &[&str]) -> (Home, Projects) {
+    let words: Vec<(&str, &str)> = names.iter().map(|n| (*n, "egret nests")).collect();
+    let (h, p) = followed(&words);
+    let path = h.home.path().join("data/import-ledger.json");
+    let mut ledger: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for name in names {
+        let copied = copy_path(h.vault.path(), name);
+        let before = copy(&h, name).unwrap().replace(LINE, "");
+        fs::write(&copied, &before).unwrap();
+        let entry = &mut ledger[format!("memory/-proj/{name}.md")];
+        entry["dst_hash"] = digest(before.as_bytes()).into();
+        entry.as_object_mut().unwrap().remove("was");
+        set_changed(&copied, "2026-01-01T12:00:00Z");
+        set_changed(&p.file(name), "2026-01-01T12:00:00Z");
+    }
+    fs::write(&path, serde_json::to_string(&ledger).unwrap()).unwrap();
+    h.run(&["index"]);
+    (h, p)
+}
+
+fn run_pass(h: &Home) -> String {
+    h.run(&["--now", "2026-11-29T00:00:00Z", "memory", "run"])
+}
+
+fn lists(h: &Home) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(h.home.path().join("data"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("dated-copies-"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_copy_made_before_gets_its_date_once() {
+    let (h, _p) = copied_before(&["one", "two", "three"]);
+    let before = copy(&h, "one").unwrap();
+    let at = changed_at(&copy_path(h.vault.path(), "one"));
+    assert_eq!(said(&h, "egret", ONE), None);
+    let out = run_pass(&h);
+    assert!(
+        out.contains("dating 3 copies with their memory's own date"),
+        "{out}"
+    );
+    let after = copy(&h, "one").unwrap();
+    assert_eq!(after.replace(LINE, ""), before);
+    assert!(after.contains(LINE), "{after}");
+    assert_eq!(changed_at(&copy_path(h.vault.path(), "one")), at);
+    assert_eq!(said(&h, "egret", ONE).as_deref(), Some("2026-03-04"));
+    assert_eq!(lists(&h), ["dated-copies-2026-11-29.txt"]);
+    let listed = h.home.path().join("data/dated-copies-2026-11-29.txt");
+    assert_eq!(
+        fs::read_to_string(listed).unwrap(),
+        "working-memory/-proj/one.md\nworking-memory/-proj/three.md\n\
+         working-memory/-proj/two.md\n"
+    );
+    let again = run_pass(&h);
+    assert!(!again.contains("dating"), "{again}");
+    assert!(again.contains("0 updated"), "{again}");
+    assert_eq!(lists(&h).len(), 1);
+}
+
+/// The list is there before any note is written, and a pass killed part-way leaves every copy
+/// following its source.
+#[test]
+fn a_pass_cut_while_dating_loses_no_copy() {
+    for written in ["0", "1"] {
+        let (h, p) = copied_before(&["one", "two", "three"]);
+        let out = h
+            .brain()
+            .env("BRAIN_TEST_ABORT_AFTER_CLEARED", written)
+            .args(["--now", "2026-11-29T00:00:00Z", "memory", "run"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(lists(&h).len(), 1);
+        run_pass(&h);
+        for name in ["one", "two", "three"] {
+            assert!(copy(&h, name).unwrap().contains(LINE), "{name}");
+            stamped(&p, name, "egret moved");
+            let out = run_pass(&h);
+            assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn an_edited_copy_gets_no_date() {
+    let (h, _p) = copied_before(&["one"]);
+    let edited = format!("{}my own line\n", copy(&h, "one").unwrap());
+    fs::write(copy_path(h.vault.path(), "one"), &edited).unwrap();
+    let out = run_pass(&h);
+    assert!(!out.contains("dating"), "{out}");
+    assert_eq!(copy(&h, "one").unwrap(), edited);
+}
+
+#[test]
+fn a_withheld_stub_gets_no_date() {
+    let key = "q7".repeat(6);
+    let words = format!("password: {key}");
+    let (h, _p) = followed(&[("one", &words)]);
+    let stub = copy(&h, "one").unwrap();
+    assert!(!stub.contains("modified"), "{stub}");
+    for _ in 0..2 {
+        let out = run_pass(&h);
+        assert!(!out.contains("dating"), "{out}");
+    }
+    assert_eq!(copy(&h, "one").unwrap(), stub);
+}
 
 /// A memory that says when only in Claude Code's own `modified` line.
 fn stamped(p: &Projects, name: &str, words: &str) {
@@ -137,4 +251,24 @@ fn an_undated_note_stays_undated() {
     assert_eq!(said(&h, "egret", "undated.md"), None);
     h.run(&["index"]);
     assert_eq!(said(&h, "egret", "undated.md"), None);
+}
+
+/// A memory that changed and could not be copied keeps its old words undated: the new day is not
+/// theirs.
+#[test]
+fn an_old_copy_gets_no_date_from_a_changed_memory() {
+    let (h, p) = copied_before(&["one"]);
+    let before = copy(&h, "one").unwrap();
+    // A title over two lines, which no copy can hold.
+    fs::write(
+        p.file("one"),
+        "---\nname: egret\rnests\nmetadata:\n  modified: 2026-05-06\n---\n",
+    )
+    .unwrap();
+    let out = run_pass(&h);
+    assert!(
+        out.contains("1 skipped") && !out.contains("dating"),
+        "{out}"
+    );
+    assert_eq!(copy(&h, "one").unwrap(), before);
 }
