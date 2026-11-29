@@ -11,6 +11,7 @@ A note gets one of three disclosures:
 ## Where the note sits
 
 - A note in the inbox is private. A note is shared only once its person keeps it.
+- For now keeping leaves a note private: brain writes `visibility: private` into a kept note that says nothing, until it can ask whether it is for the person or the team.
 - A note in the person's private folder is private, whatever its frontmatter says.
 - A kept note anywhere else is decided by its frontmatter.
 

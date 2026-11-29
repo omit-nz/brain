@@ -4,7 +4,7 @@
 
 use anyhow::{Context, ensure};
 use brain_index::{Index, Shown};
-use brain_note::{Entry, Place, Vault, holds_secret, is_withheld};
+use brain_note::{Entry, Vault, holds_secret, is_withheld};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use jiff::Timestamp;
@@ -150,18 +150,11 @@ fn stands(
         },
         Err(_) => "cannot be read",
     };
-    let inbox = vault
-        .walk()
-        .filter(|e| {
-            matches!(
-                e,
-                Entry::Note {
-                    place: Place::Inbox,
-                    ..
-                }
-            )
-        })
-        .count();
+    let inbox = index.waiting(vault, &config.me, today)?.len();
+    let offer = match inbox {
+        0 => "",
+        _ => " Offer to go through them with inbox.",
+    };
     let due = index
         .due(&config.me, today)
         .context("counting what is due")?
@@ -169,7 +162,7 @@ fn stands(
     Ok(format!(
         "Step 4 of 4: what brain reads now.\nNotes: {}.\nAuto-memory: {memory}.\nPast sessions: \
          {past}.\nIn the inbox: {inbox}. Due for review: {due}. Guided run: reached step {}.\n\
-         Tell them this in a few plain sentences, and that they can ask brain anything from here.",
+         Tell them this in a few plain sentences, and that they can ask brain anything from here.{offer}",
         index.stats()?.notes,
         reached.unwrap_or(0)
     ))

@@ -251,3 +251,61 @@ fn not_now_has_a_bound() {
     let (said, failed) = server(&h).text("inbox", json!({ "not_now": left }));
     assert!(failed && said.contains("at most 200"), "{said}");
 }
+
+#[test]
+fn due_counts_the_inbox() {
+    let h = home(&[]);
+    let (said, _) = server(&h).text("due", json!({}));
+    assert!(!said.contains("inbox"), "{said}");
+    h.put(FEB, &note("02", "egret"));
+    h.run(&["index"]);
+    let (said, _) = server(&h).text("due", json!({}));
+    assert!(said.ends_with("\nIn the inbox: 1."), "{said}");
+    h.put(
+        "3-permanent/due.md",
+        "---\nowner: robin\nreview: 2020-01-01\n---\nold\n",
+    );
+    h.run(&["index"]);
+    let (said, _) = server(&h).text("due", json!({}));
+    assert!(said.contains("Due for review: 1 now"), "{said}");
+    assert!(said.contains("In the inbox: 1."), "{said}");
+}
+
+#[test]
+fn step_four_offers_the_inbox_only_when_something_waits() {
+    let h = home(&[("0-inbox/theirs.md", "---\nowner: sam\n---\ntheirs\n")]);
+    let step = |h: &Home| server(h).text("tutorial", json!({"step": 4})).0;
+    let said = step(&h);
+    assert!(said.contains("In the inbox: 0."), "{said}");
+    assert!(!said.contains("go through"), "{said}");
+    h.put(FEB, &note("02", "egret"));
+    h.run(&["index"]);
+    let said = step(&h);
+    assert!(said.contains("In the inbox: 1."), "{said}");
+    assert!(
+        said.ends_with("Offer to go through them with inbox."),
+        "{said}"
+    );
+}
+
+#[test]
+fn no_inbox_reply_names_a_command() {
+    let h = two();
+    let held = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let mut m = server(&h);
+    let mut replies = vec![
+        inbox(&mut m, &[]),
+        m.text("due", json!({})).0,
+        m.text("tutorial", json!({"step": 4})).0,
+    ];
+    replies.push(answer(&mut m, FEB, "keep"));
+    replies.push(answer(&mut m, MAR, "skip"));
+    replies.push(inbox(&mut m, &[]));
+    drop(held);
+    for said in replies {
+        assert!(
+            !said.contains("`brain") && !said.contains("/brain:"),
+            "{said}"
+        );
+    }
+}

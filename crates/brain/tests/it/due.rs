@@ -177,7 +177,7 @@ fn correcting_a_listed_note_takes_it_off() {
     );
     assert!(!err, "{text}");
     h.run(&["index"]);
-    assert_eq!(due(&h), "Nothing of theirs is due.");
+    assert_eq!(due(&h), "Nothing of theirs is due.\nIn the inbox: 1.");
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn only_the_persons_own_kept_notes_are_listed() {
         ("0-inbox/said.md", note(1, OPEN)),
         ("Working-Memory/-proj/copy.md", note(1, OPEN)),
     ]);
-    assert_eq!(due(&h), "Nothing of theirs is due.");
+    assert_eq!(due(&h), "Nothing of theirs is due.\nIn the inbox: 1.");
 }
 
 /// A vault import marks nearly every note private to the company, and they are still the

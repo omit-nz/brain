@@ -1,9 +1,11 @@
-//! What a Claude Code session starts with: the notes due for review and the memory indexes the
-//! person named. It judges nothing, so it is not a reflex and is not shadowed.
+//! What a Claude Code session starts with: the notes due for review, the memory indexes the
+//! person named, and how many notes wait in the inbox. It judges nothing, so it is not a reflex
+//! and is not shadowed.
 
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
+use brain_note::Vault;
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,9 @@ const CLOSE: &str = "</brain-notes>";
 struct Due {
     shown: Vec<Overdue>,
     all: usize,
+    /// Notes waiting in the inbox; a trace from before they were counted holds none.
+    #[serde(default)]
+    waiting: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,6 +62,11 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         }
         let due = index.due(&env.me, today.parse()?)?;
         let all = due.len();
+        // A vault that cannot be opened has nothing to offer; what is due still shows.
+        let waiting = match Vault::open(&env.vault) {
+            Ok(vault) => index.waiting(&vault, &env.me, today.parse()?)?.len(),
+            Err(_) => 0,
+        };
         // Only what is shown is read into the trace: thousands can be due at once.
         let shown: Vec<Overdue> = due
             .into_iter()
@@ -71,7 +81,14 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             .iter()
             .filter_map(|d| d.id.as_ref().map(|id| format!("note:{id}")))
             .collect();
-        Ok((Due { shown, all }, sources))
+        Ok((
+            Due {
+                shown,
+                all,
+                waiting,
+            },
+            sources,
+        ))
     })?;
     let folders: Vec<String> = cx.read("indexes", &Value::Null, |env| {
         let folders = env
@@ -100,7 +117,8 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         })?;
         indexes.extend(text.map(|t| (file.display().to_string(), t)));
     }
-    Ok((due.all > 0 || !indexes.is_empty()).then(|| assemble(&due, &indexes)))
+    let any = due.all > 0 || due.waiting > 0 || !indexes.is_empty();
+    Ok(any.then(|| assemble(&due, &indexes)))
 }
 
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot
@@ -185,7 +203,24 @@ fn project_root(cwd: &Path) -> PathBuf {
     cwd.to_path_buf()
 }
 
+/// brain's own line about the inbox, outside the fence: what is inside it is called data.
+fn offer(waiting: usize) -> Option<String> {
+    let notes = match waiting {
+        0 => return None,
+        1 => "1 note waits".to_string(),
+        n => format!("{n} notes wait"),
+    };
+    Some(format!(
+        "brain: {notes} in their inbox. Offer once to go through them with the inbox tool."
+    ))
+}
+
 fn assemble(due: &Due, indexes: &[(String, String)]) -> String {
+    let offer = offer(due.waiting);
+    if due.all == 0 && indexes.is_empty() {
+        return offer.unwrap_or_default();
+    }
+    let after = offer.map_or_else(String::new, |line| format!("\n{line}"));
     let mut out = OPEN.to_string();
     if due.all > 0 {
         out.push_str("Notes due for review:\n");
@@ -203,10 +238,12 @@ fn assemble(due: &Due, indexes: &[(String, String)]) -> String {
     }
     for (i, (path, text)) in indexes.iter().enumerate() {
         // Each index gets an even share of what is left, so a long one never crowds out the next.
-        let share = MOST.saturating_sub(out.len() + CLOSE.len()) / (indexes.len() - i);
+        let share =
+            MOST.saturating_sub(out.len() + CLOSE.len() + after.len()) / (indexes.len() - i);
         out.push_str(&section(&escape(path), &escape(text), share));
     }
     out.push_str(CLOSE);
+    out.push_str(&after);
     out
 }
 
@@ -232,5 +269,16 @@ fn section(path: &str, text: &str, room: usize) -> String {
         out
     } else {
         String::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_brief_trace_replays() {
+        let old: Due = serde_json::from_str(r#"{"shown":[],"all":1}"#).unwrap();
+        assert_eq!((old.all, old.waiting), (1, 0));
     }
 }
