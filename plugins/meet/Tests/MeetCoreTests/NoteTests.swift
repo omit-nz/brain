@@ -93,7 +93,7 @@ private func folders() throws -> (Folders, URL) {
     #expect(text.hasSuffix("Nothing was heard.\n"))
 }
 
-@Test func hostileNamesStillParse() {
+@Test func hostileNamesAreEscapedOnOneLine() {
     let text = note(session(URL(fileURLWithPath: "/n"), with: ["A \"B\": [C]", "x\r\ny\\"]), lines: [], timeZone: auckland)
     #expect(text.contains("\nwith: [\"A \\\"B\\\": [C]\", \"x y\\\\\"]\n"))
 }

@@ -762,8 +762,23 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
                 found.push(format!("{name}: {word}"));
             }
         }
-        if name != "main.swift" && text.contains("Process()") {
-            found.push(format!("{name}: Process()"));
+        for word in [
+            "Process.run",
+            "Process.launchedProcess",
+            "NSTask",
+            "popen(",
+            "posix_spawn",
+            "system(",
+        ] {
+            if text.contains(word) {
+                found.push(format!("{name}: {word}"));
+            }
+        }
+        // One program is started, by `main.swift`, to play the sound `check` listens for.
+        let started = text.matches("Process()").count();
+        let allowed = usize::from(name == "main.swift" && text.contains("\"/usr/bin/afplay\""));
+        if started > allowed {
+            found.push(format!("{name}: starts a program"));
         }
     }
     found
@@ -775,20 +790,27 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
 fn brain_meet_names_no_network_client() {
     assert_eq!(reaching_out(&meet_sources()), Vec::<String>::new());
     let strays = [
-        (
-            PathBuf::from("A.swift"),
-            "URLSession.shared.data(from: u)".to_string(),
-        ),
-        (PathBuf::from("B.swift"), "import Network".to_string()),
-        (PathBuf::from("C.swift"), "let p = Process()".to_string()),
-        (PathBuf::from("main.swift"), "let p = Process()".to_string()),
-    ];
+        ("A.swift", "URLSession.shared.data(from: u)"),
+        ("B.swift", "import Network"),
+        ("C.swift", "let p = Process()"),
+        ("main.swift", "\"/usr/bin/afplay\" let p = Process()"),
+        ("main.swift", "\"/usr/bin/afplay\" Process() Process()"),
+        ("main.swift", "let p = Process()"),
+        ("D.swift", "try Process.run(u, arguments: [])"),
+        ("E.swift", "system(\"curl x\") posix_spawn"),
+    ]
+    .map(|(name, text)| (PathBuf::from(name), text.to_string()));
     assert_eq!(
         reaching_out(&strays),
         [
             "A.swift: URLSession",
             "B.swift: import Network",
-            "C.swift: Process()"
+            "C.swift: starts a program",
+            "main.swift: starts a program",
+            "main.swift: starts a program",
+            "D.swift: Process.run",
+            "E.swift: posix_spawn",
+            "E.swift: system(",
         ]
     );
 }

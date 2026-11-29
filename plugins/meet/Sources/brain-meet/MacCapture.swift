@@ -8,6 +8,11 @@ struct NoMicrophone: LocalizedError {
     }
 }
 
+/// Touched only on the capture queue.
+private final class Once: @unchecked Sendable {
+    var said = false
+}
+
 /// The microphone and the Mac's own sound, each to its track. A change of input or output restarts
 /// that side; the track pads the gap.
 final class MacCapture: Capture, @unchecked Sendable {
@@ -18,7 +23,8 @@ final class MacCapture: Capture, @unchecked Sendable {
     private var tracks: [Side: TrackWriter] = [:]
     private var events: (@Sendable (CaptureEvent) -> Void)?
     private var observer: NSObjectProtocol?
-    private var listener: AudioObjectPropertyListenerBlock?
+    private var listeners: [(AudioObjectPropertySelector, AudioObjectPropertyListenerBlock)] = []
+    private lazy var revivals: [Side: Revival] = [.you: Revival(queue: queue), .them: Revival(queue: queue)]
 
     func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws {
         // A refused microphone records silence rather than failing, so it is asked about first.
@@ -72,27 +78,41 @@ final class MacCapture: Capture, @unchecked Sendable {
     }
 
     private func watchDevices() {
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.restart(.them) }
-        var property = address(kAudioHardwarePropertyDefaultOutputDevice)
-        AudioObjectAddPropertyListenerBlock(system, &property, queue, listener)
-        self.listener = listener
+        let watched: [(AudioObjectPropertySelector, Side)] = [
+            (kAudioHardwarePropertyDefaultInputDevice, .you), (kAudioHardwarePropertyDefaultOutputDevice, .them),
+        ]
+        for (selector, side) in watched {
+            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.restart(side) }
+            var property = address(selector)
+            AudioObjectAddPropertyListenerBlock(system, &property, queue, listener)
+            listeners.append((selector, listener))
+        }
     }
 
     private func restart(_ side: Side) {
         queue.async { [self] in
             guard !tracks.isEmpty else { return }
-            do {
-                switch side {
-                case .you:
-                    stopMicrophone()
-                    try startMicrophone()
-                case .them:
-                    others.stop()
-                    try startOthers()
+            let once = Once()
+            revivals[side]?.revive { [self] in
+                guard !tracks.isEmpty else { return true }
+                do {
+                    switch side {
+                    case .you:
+                        stopMicrophone()
+                        try startMicrophone()
+                    case .them:
+                        others.stop()
+                        try startOthers()
+                    }
+                    return true
+                } catch {
+                    // Said once; the silence warning stays on the status line until it works.
+                    if !once.said {
+                        once.said = true
+                        FileHandle.standardError.write(Data("\nbrain meet: the \(side.rawValue) side did not restart, trying again: \(error.localizedDescription)\n".utf8))
+                    }
+                    return false
                 }
-            } catch {
-                // The silence warning is what the person sees; the other side carries on.
-                FileHandle.standardError.write(Data("\nbrain meet: the \(side.rawValue) side did not restart: \(error.localizedDescription)\n".utf8))
             }
         }
     }
@@ -106,11 +126,12 @@ final class MacCapture: Capture, @unchecked Sendable {
     }
 
     private func teardown() {
-        if let listener {
-            var property = address(kAudioHardwarePropertyDefaultOutputDevice)
+        for (selector, listener) in listeners {
+            var property = address(selector)
             AudioObjectRemovePropertyListenerBlock(system, &property, queue, listener)
-            self.listener = nil
         }
+        listeners = []
+        revivals.values.forEach { $0.stop() }
         stopMicrophone()
         others.stop()
         others = SystemAudio()

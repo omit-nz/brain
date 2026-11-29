@@ -1,10 +1,9 @@
 import AVFoundation
-import MeetCore
 
 /// One side of the call: 16 kHz mono 16-bit PCM in CAF, which stays readable up to its last write
 /// if the process dies. Each buffer is placed by when it was heard, so a gap is written as silence.
-final class TrackWriter: @unchecked Sendable {
-    static let rate = 16_000.0
+public final class TrackWriter: @unchecked Sendable {
+    public static let rate = 16_000.0
 
     private let side: Side
     private let zero: TimeInterval
@@ -18,7 +17,7 @@ final class TrackWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var closed = false
 
-    init(_ url: URL, side: Side, zero: TimeInterval, events: @escaping @Sendable (CaptureEvent) -> Void) throws {
+    public init(_ url: URL, side: Side, zero: TimeInterval, events: @escaping @Sendable (CaptureEvent) -> Void) throws {
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: Self.rate, AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
@@ -31,7 +30,7 @@ final class TrackWriter: @unchecked Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    func write(_ buffer: AVAudioPCMBuffer, hostTime: UInt64) {
+    public func write(_ buffer: AVAudioPCMBuffer, hostTime: UInt64) {
         lock.lock()
         defer { lock.unlock() }
         guard !closed, buffer.frameLength > 0 else { return }
@@ -52,7 +51,7 @@ final class TrackWriter: @unchecked Sendable {
         events(.level(side, samples.reduce(0) { max($0, abs($1)) }))
     }
 
-    func close() {
+    public func close() {
         lock.lock()
         defer { lock.unlock() }
         closed = true

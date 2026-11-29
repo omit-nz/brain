@@ -167,10 +167,20 @@ public func retry(env: Env, terminal: Terminal, finisher: Finisher) async -> Int
     return code
 }
 
-/// `brain meet drop`: deletes whatever was never written up.
+/// `brain meet drop`: deletes whatever was never written up, once a person says so.
 public func drop(env: Env, terminal: Terminal) async -> Int32 {
+    guard terminal.interactive else {
+        terminal.say("brain meet drop deletes recordings, so run it in a terminal.")
+        return 1
+    }
+    let folders = unfinished(in: env.work)
+    let plural = folders.count == 1 ? "" : "s"
+    if !folders.isEmpty && !yes(terminal.ask("Delete \(folders.count) unfinished recording\(plural)? [y/N] ")) {
+        terminal.say("Nothing was deleted.")
+        return 0
+    }
     var dropped = 0
-    for folder in unfinished(in: env.work) {
+    for folder in folders {
         do {
             try FileManager.default.removeItem(at: folder)
             dropped += 1
@@ -228,13 +238,16 @@ private func newSession(in work: URL, at: Date) throws -> (URL, FileLock) {
     return (folder, lock)
 }
 
-private func statusLine(elapsed: TimeInterval, peaks: [Side: Float], silent: [Side], devices: [Side: String]) -> String {
+/// One row of an 80 column window: a silent side shows its device in place of its meter.
+func statusLine(elapsed: TimeInterval, peaks: [Side: Float], silent: [Side], devices: [Side: String]) -> String {
     let seconds = Int(elapsed)
     let clock = String(format: "%d:%02d", seconds / 60, seconds % 60)
-    let meters = [Side.you, Side.them].map { side in
+    let sides = [Side.you, Side.them].map { side in
+        if silent.contains(side) {
+            return "\(side.rawValue) silent: \((devices[side] ?? "no device").prefix(20))"
+        }
         let bars = Int((min(1, Double(peaks[side] ?? 0).squareRoot()) * 8).rounded())
         return "\(side.rawValue) [\(String(repeating: "#", count: bars))\(String(repeating: ".", count: 8 - bars))]"
     }
-    let warnings = silent.map { "\($0.rawValue) silent: \(devices[$0] ?? "no device")" }
-    return ([clock] + meters + warnings).joined(separator: "  ")
+    return ([clock] + sides).joined(separator: "  ")
 }

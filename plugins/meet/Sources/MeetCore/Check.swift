@@ -24,11 +24,19 @@ private final class Levels: @unchecked Sendable {
 /// `brain meet check`: records a few seconds while another program plays a sound, and says whether
 /// each side was heard. The audio is deleted however this ends.
 public func check(
-    terminal: Terminal, capture: Capture, playSound: @escaping @Sendable () async throws -> Void,
+    terminal: Terminal, capture: Capture, prepare: @Sendable () async throws -> Void = {},
+    playSound: @escaping @Sendable () async throws -> Void,
     pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 ) async -> Int32 {
     guard terminal.interactive else {
         terminal.say("brain meet check records, so run it in a terminal.")
+        return 1
+    }
+    // What a call needs is fetched ahead of it.
+    do {
+        try await prepare()
+    } catch {
+        terminal.say("brain meet check could not fetch what transcription needs: \(error.localizedDescription)")
         return 1
     }
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("brain-meet-check-\(UUID().uuidString)")

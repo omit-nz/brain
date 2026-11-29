@@ -186,7 +186,7 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
 @Test func dropDeletesWhatWasNeverWrittenUp() async throws {
     let folders = try Folders()
     try folders.left("a", started: Clock().now())
-    #expect(await drop(env: folders.env, terminal: FakeTerminal()) == 0)
+    #expect(await drop(env: folders.env, terminal: FakeTerminal(["y"])) == 0)
     #expect(folders.sessions.isEmpty)
 }
 

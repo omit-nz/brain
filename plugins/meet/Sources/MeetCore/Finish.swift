@@ -45,6 +45,12 @@ public struct Engines: Finisher {
             theirs = try await transcriber.transcribe(them, locale: Locale(identifier: "en_US"))
             turns = try await diariser.turns(them)
         }
+        // A call that died has no end on record: its length is what its tracks hold.
+        var session = session
+        if session.ended == nil {
+            let length = max(try seconds(you) + (session.youOffset ?? 0), try seconds(them) + (session.themOffset ?? 0))
+            session.ended = session.started + length
+        }
         let said = lines(
             you: yours, youOffset: session.youOffset ?? 0, them: theirs, turns: turns,
             themOffset: session.themOffset ?? 0, me: session.me, with: session.with)
@@ -55,7 +61,12 @@ public struct Engines: Finisher {
     }
 
     private func hasAudio(_ track: URL) throws -> Bool {
-        guard FileManager.default.fileExists(atPath: track.path) else { return false }
-        return try AVAudioFile(forReading: track).length > 0
+        try seconds(track) > 0
+    }
+
+    private func seconds(_ track: URL) throws -> TimeInterval {
+        guard FileManager.default.fileExists(atPath: track.path) else { return 0 }
+        let file = try AVAudioFile(forReading: track)
+        return Double(file.length) / file.fileFormat.sampleRate
     }
 }

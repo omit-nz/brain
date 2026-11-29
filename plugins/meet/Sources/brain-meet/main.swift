@@ -11,7 +11,7 @@ private func playSound() async throws {
 }
 
 /// Everything a call needs fetched, ahead of it.
-private func fetch() async throws {
+@Sendable private func fetch() async throws {
     print("Fetching what transcription needs, once.")
     for locale in ["en_NZ", "en_US"] {
         try await AppleTranscriber().prepare(Locale(identifier: locale))
@@ -24,13 +24,7 @@ let terminal = SystemTerminal()
 let arguments = Array(CommandLine.arguments.dropFirst())
 
 if arguments == ["check"] {
-    do {
-        try await fetch()
-    } catch {
-        print("brain meet check could not fetch what transcription needs: \(error.localizedDescription)")
-        exit(1)
-    }
-    exit(await check(terminal: terminal, capture: MacCapture(), playSound: playSound))
+    exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))
 }
 guard arguments.count <= 1, [nil, "retry", "drop"].contains(arguments.first) else {
     print("usage: brain meet [--no-ai | check | retry | drop]")

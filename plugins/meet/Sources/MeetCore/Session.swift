@@ -80,7 +80,9 @@ public func unfinished(in work: URL) -> [URL] {
 /// Removes audio of a call that was never written up once it is seven days old.
 public func expire(in work: URL, now: Date) {
     for folder in unfinished(in: work) {
+        // A session that cannot be read still ages, by its folder.
         let started = (try? Session.read(folder))?.started
+            ?? (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date
         if let started, now.timeIntervalSince(started) > 7 * 86400 {
             try? FileManager.default.removeItem(at: folder)
         }
