@@ -9,7 +9,7 @@ These replace the write checks of the plugin brain succeeds, which refused the s
 - A `Write` or `Edit` Claude Code makes, through a `PostToolUse` hook with the matcher `Write|Edit` that runs `brain hook post-write` after the file is on disk. It checks the file only when it is a `.md` file inside the notes folder that the vault walk would read: not a dot folder or file, an underscore folder, the archive, a link, a file over 2 MiB or bytes that are not UTF-8. Memory copies (`working-memory/`) are left alone too.
 - The `capture` and `correct` tools of `brain mcp`, before they write.
 
-A note changed any other way (a shell command, an editor, sync, `brain capture` or `brain correct` typed by the person) is not checked.
+A note changed any other way (a shell command, an editor, sync, `brain add` or `brain correct` typed by the person) is not checked.
 
 ## The rules
 
@@ -19,9 +19,9 @@ Always on, because brain itself loses something when they break:
 |---|---|---|
 | unclosed | an opening `---` with no closing one | add the closing `---` |
 | twice | a key written twice at column zero | remove one of the two |
-| date | a `date` whose first ten characters are not `YYYY-MM-DD` (empty and lists included) | write it as `YYYY-MM-DD` |
-| review | a `review` that is not exactly `YYYY-MM-DD` (empty and lists included) | write it as `YYYY-MM-DD` |
-| kind | a `kind` other than `knowledge`, `rule` or `history` | use one of the three |
+| date | a `date` whose first ten characters brain cannot read as a date (empty and lists included) | write it as `YYYY-MM-DD` |
+| review | a `review` brain cannot read as a date (empty and lists included) | write it as `YYYY-MM-DD` |
+| kind | a `kind` that is not empty and not `knowledge`, `rule` or `history` | use one of the three |
 
 Off until the config asks:
 
@@ -33,15 +33,17 @@ require_in = ["0-inbox", "3-permanent"]
 ```
 
 - `dashes`: no em or en dash in the body.
-- `require`: these frontmatter keys are present and not empty, in the folders `require_in` names (every checked note when it is empty). A missing `date` is offered as today's. A key whose value brain cannot know is named and never filled in. `capture` and `correct` write their own frontmatter, so `require` does not apply to them.
+- `require`: these frontmatter keys are present and not empty, in the folders `require_in` names (every checked note when it is empty). A key is missing when it is absent, blank, `""` or an empty list. A missing `date` is offered as today's. A key whose value brain cannot know is named and never filled in. `capture` and `correct` write their own frontmatter, so `require` does not apply to them.
 
 ## Only what the write brought
 
 A guard reports what a write added, never what the note already held. The patch Claude Code reports (`structuredPatch`) says which lines the write added and removed; context lines never count.
 
-- A new note is judged whole. New means `type` is `create`, or there is no original file and no patch, or the write added or removed the opening `---` on line 1.
+- A new note is judged whole. New means `type` is `create`, or there is no original file and the patch is there and empty. A payload without a patch is not judged.
+- A write that added or removed the opening `---` on line 1 is judged whole for the frontmatter rules only: the body keeps its old words.
+- A key's lines are its own line and the lines that continue it.
 - unclosed: a changed line is `---`.
-- twice, date, review, kind: the write added a line for that key inside the frontmatter.
+- twice, date, review, kind: the write added a line for that key inside the frontmatter. `twice` names the second one.
 - require: the write added or removed a line for that key inside the frontmatter.
 - dashes: only in a hunk that adds more dashes than it removes, and then on each added body line of that hunk that holds one.
 
@@ -51,7 +53,7 @@ A dash is exempt inside fenced code, inline code, a wikilink, a Markdown link ta
 
 The offered fix, for each dash:
 
-- between two digits, spaces or not: a hyphen with no spaces (`11-17`);
+- between two digits, an en dash (spaces or not) or an em dash with no spaces: a hyphen with no spaces (`11-17`);
 - alone in a table cell: a hyphen;
 - between words (a letter, digit, closing bracket, quote, backtick, `*` or `_` before it, and a letter, digit, opening bracket, quote, backtick, `*` or `_` after it): `, ` in place of the dash and the spaces round it. The AI may prefer a colon or a full stop;
 - anywhere else, such as at the start or end of a line: no offer.
@@ -60,11 +62,11 @@ A corrected line is offered only when every dash on the line has a fix.
 
 ## What it says
 
-To the AI, as added context: that the save went through, the file, and each problem with its line number (line 1 for a missing key or an unclosed block) and its offer; then to apply the fix and tell the person in one line. A dash offer shows the line and the corrected line, or for a line over 200 characters the part round the dash. Words quoted from the note, and its path, are fenced and escaped as note text is everywhere in brain, and marked as data. At most ten problems, then a count of the rest. Nothing at all when there is nothing wrong.
+To the AI, as added context: that the save went through, the file, and each problem with its line number (line 1 for a missing key or an unclosed block) and its offer; then to apply the fix and tell the person in one line. A dash offer shows the line and the corrected line. For a line over 200 characters it shows the part round the first dash, 60 characters each side, before and after that one fix. Words quoted from the note (a key's name included), and its path, are fenced and escaped as note text is everywhere in brain, and marked as data; the message says that `&amp;`, `&lt;`, `&gt;` and `&quot;` stand for `&`, `<`, `>` and `"`. At most ten problems, then a count of the rest. Nothing at all when there is nothing wrong.
 
 ## brain's own tools
 
-With `dashes = true`, `capture` and `correct` apply the offered fixes to the words the caller passed (the text, not the title, and nothing brain adds itself) before writing them, and the reply says each line it changed. Dashes with no offer stay and are listed. The always-on rules cannot fire here: brain writes that frontmatter.
+With `dashes = true`, `capture` and `correct` apply the offered fixes to the words the caller passed (the text, not the title, and nothing brain adds itself) before writing them, and the reply says each line it changed. Dashes with no offer stay and are listed. The reply lists at most ten lines, bounded as above, then a count. The always-on rules cannot fire here: brain writes that frontmatter.
 
 ## Limits
 
@@ -80,3 +82,5 @@ With `dashes = true`, `capture` and `correct` apply the offered fixes to the wor
 - Refusing the save.
 - Broken wikilink and file name warnings, which belong to a health report rather than a write.
 - Duplicate tags and `status` values, which fired almost never.
+- Asking at setup whether to switch the opt-in rules on. They are set in the config.
+- Checking later whether the advice was followed.
