@@ -243,10 +243,16 @@ fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
         .trim_start_matches(['"', '\'', '`', '*'])
         .trim_end_matches(['"', '\'', '`', '*', ',', ';', '.']);
     // A quoted phrase is not one value: it goes on past a space and closes on its own line.
-    let rest = text[value.end..].split('\n').next().unwrap_or_default();
-    let phrase = raw.starts_with(['"', '\''])
-        && rest.starts_with(char::is_whitespace)
-        && rest.contains(&raw[..1]);
+    // The next such quote decides, and one with a word against it opens or sits inside one.
+    let phrase = raw.starts_with(['"', '\'']) && {
+        let (rest, quote) = (&text[value.end..], raw.as_bytes()[0]);
+        let end = rest.bytes().position(|b| b == quote || b == b'\n');
+        rest.starts_with(char::is_whitespace)
+            && end.is_some_and(|at| {
+                let rest = &rest.as_bytes()[at..];
+                rest[0] == quote && !rest.get(1).is_some_and(u8::is_ascii_alphanumeric)
+            })
+    };
     let between = &text[name.end..value.start];
     let prose = between.ends_with(char::is_whitespace)
         && (between.contains(':') || between.contains(" ="))
@@ -314,17 +320,30 @@ fn unix_lines(text: &str) -> String {
 /// only adds: what an earlier one holds is never let through. [`listed_summary`] scrubs the
 /// first alone.
 pub fn holds_secret(text: &str) -> bool {
-    let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tight = lines.join("\n");
-    lines.retain(|l| !is_code_fence(l));
+    let unfenced: Vec<&str> = lines.into_iter().filter_map(unfenced).collect();
+    let unfenced = unfenced.join("\n");
     holds_secret_as_written(text)
         || holds_secret_as_written(&tight)
-        || holds_secret_as_written(&lines.join("\n"))
+        || (unfenced != tight && holds_secret_as_written(&unfenced))
 }
 
-fn is_code_fence(line: &str) -> bool {
-    let line = line.trim_start();
-    line.starts_with("```") || line.starts_with("~~~")
+/// `line` without a code fence: nothing of a line that is one, and the rest of a line that ends
+/// by opening one, as `password: ```sh` does.
+fn unfenced(line: &str) -> Option<&str> {
+    let fence = |l: &str| l.ends_with("```") || l.ends_with("~~~");
+    if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+        return None;
+    }
+    let head = line
+        .trim_end()
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-_#.".contains(c));
+    Some(if fence(head) {
+        head.trim_end_matches(['`', '~'])
+    } else {
+        line
+    })
 }
 
 /// The first of [`holds_secret`]'s reads alone.

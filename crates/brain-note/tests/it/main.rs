@@ -801,7 +801,10 @@ fn a_value_in_a_code_fence_after_a_name_is_a_secret() {
         format!("**API key:**\n{f}sh\n{v}\n{f}"),
         format!("token:\n  {f}\n  {v}\n  {f}"),
         format!("secret:\n~~~\n{v}\n~~~"),
-        format!("password:\n{f}{f}\n{v}\n{f}{f}"),
+        format!("password:\n{f}`\n{v}\n{f}`"),
+        format!("password: {f}\n{v}\n{f}"),
+        format!("password: {f}sh\n{v}\n{f}"),
+        format!("**API key:** ~~~\n{v}\n~~~"),
     ] {
         assert!(holds_secret(&text), "{text:?}");
     }
@@ -826,6 +829,9 @@ fn a_value_behind_an_unclosed_quote_is_a_secret() {
         format!("password: \"{v}\r\nnoted"),
         format!("password: \"{v}\n\nit said \"noted\""),
         format!("token = \"{v} and no end"),
+        format!("password: '{v} isn't set"),
+        format!("password: \"{v} for the \"admin\" user"),
+        format!("{{\"password\": \"{v}, \"user\": \"kiln\"}}"),
         format!("password:\n\"{v}\n\nnoted"),
     ] {
         assert!(holds_secret(&text), "{text:?}");
