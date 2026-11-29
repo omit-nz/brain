@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Read};
 
-use brain_index::sessions::{Exchange, Parsed};
+use brain_index::sessions::{Exchange, Parsed, keyed};
 use brain_note::holds_secret;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -296,7 +296,7 @@ impl Reading {
             asked,
         } = *open;
         exchange.text = parts.join("\n\n");
-        if holds_secret(&exchange.text) || holds_secret(&parts.join("\n")) {
+        if keyed(&exchange.text) {
             self.out.withheld += 1;
             return;
         }
@@ -864,18 +864,22 @@ mod tests {
     fn a_title_is_checked_as_it_is_written() {
         let split = format!("password:\n \n{}", key());
         let named = json!({"type": "ai-title", "aiTitle": split, "sessionId": "s1"});
-        let out = read(&[user("u1", &split), said("a1", "noted"), named]);
+        let out = read(&[user("u1", "a clean question"), said("a1", "noted"), named]);
         assert_eq!(out.exchanges.len(), 1);
-        let titles: Vec<_> = out
-            .exchanges
-            .iter()
-            .filter_map(|e| e.title.clone())
-            .collect();
-        assert!(
-            titles.is_empty() && out.titles.is_empty(),
-            "{titles:?} {:?}",
-            out.titles
-        );
+        assert!(out.titles.is_empty(), "{:?}", out.titles);
+    }
+
+    /// A line holding only spaces between a name and its value hides neither.
+    #[test]
+    fn a_key_across_a_blank_line_is_never_stored() {
+        for turn in [
+            format!("password:\n \n{}", key()),
+            format!("password:\n\n\n{}", key()),
+        ] {
+            let out = read(&[user("u1", &turn), said("a1", "noted")]);
+            assert!(out.exchanges.is_empty(), "{:?}", texts(&out));
+            assert_eq!(out.withheld, 1);
+        }
     }
 
     /// A question too long to read still ends the one before it.

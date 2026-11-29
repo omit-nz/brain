@@ -161,9 +161,7 @@ impl Sessions {
 
     fn scrub(&mut self, version: &str) -> anyhow::Result<()> {
         let tx = write(&mut self.conn)?;
-        let ids = ids_where(&tx, "SELECT id, text FROM exchanges", |text| {
-            holds_secret(text)
-        })?;
+        let ids = ids_where(&tx, "SELECT id, text FROM exchanges", keyed)?;
         let mut removed = remove(&tx, &ids)?;
         let titled = ids_where(
             &tx,
@@ -560,6 +558,13 @@ impl Sessions {
     }
 }
 
+/// Whether what was said holds a key, also read without its blank lines: the rule reads across
+/// one line break, and a blank line between a name and its value would otherwise hide both.
+pub fn keyed(text: &str) -> bool {
+    let tight: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    holds_secret(text) || holds_secret(&tight.join("\n"))
+}
+
 /// An immediate transaction: what is read in it cannot change before what is written.
 fn write(conn: &mut Connection) -> anyhow::Result<Transaction<'_>> {
     Ok(conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
@@ -824,6 +829,11 @@ fn matching(
         if named || copied.contains(&id) {
             ids.push(id);
             sessions.insert(session);
+            // Every session it was said in, so a copy's delete names the one it copied.
+            let mut under = conn.prepare_cached("SELECT session FROM seen WHERE exchange = ?1")?;
+            for seen in under.query_map([id], |r| r.get(0))? {
+                sessions.insert(seen?);
+            }
             let folder = cwd.unwrap_or_else(|| "(no folder)".into());
             *out.by_folder.entry(folder).or_insert(0) += 1;
         }

@@ -1036,3 +1036,74 @@ fn a_deleted_session_is_followed_while_reading_is_off() {
     h.run(&["transcripts", "run"]);
     assert_eq!(exchanges(&h), 0);
 }
+
+/// Deleting a resumed copy takes the history it copied, from the original too, and says so before
+/// anything is applied.
+#[test]
+fn a_delete_of_a_copy_says_it_reaches_the_original() {
+    let h = ready();
+    session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    session(
+        &h,
+        "-work-kiln",
+        "s9",
+        &copy_of("s9", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    let said = h.run(&["transcripts", "delete", "--session", "s9"]);
+    assert!(
+        said.contains("from 2 sessions") && said.contains("s1"),
+        "{said}"
+    );
+    assert!(said.contains("shares its history"), "{said}");
+
+    // The original not yet read: its history still goes, so that is still said.
+    let h = ready();
+    let live = session(
+        &h,
+        "-work-kiln",
+        "s1",
+        &copy_of("s1", "celadon", "/work/kiln"),
+    );
+    settle(&live, 0);
+    session(
+        &h,
+        "-work-kiln",
+        "s9",
+        &copy_of("s9", "celadon", "/work/kiln"),
+    );
+    h.run(&["transcripts", "run"]);
+    let said = h.run(&["transcripts", "delete", "--session", "s9"]);
+    assert!(said.contains("shares its history"), "{said}");
+}
+
+/// A day not yet over cannot be taken for good in advance: nothing said on it would ever be read.
+#[test]
+fn a_delete_takes_no_day_to_come() {
+    let h = ready();
+    let (from, to) = (today(1), today(-1));
+    let out = h
+        .brain()
+        .args([
+            "transcripts",
+            "delete",
+            "--from",
+            &from,
+            "--to",
+            &to,
+            "--apply",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("later than today"));
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    assert_eq!(exchanges(&h), 1);
+}

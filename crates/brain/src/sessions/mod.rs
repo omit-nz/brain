@@ -527,6 +527,9 @@ fn delete(
 ) -> anyhow::Result<String> {
     let which = match (&args.session, args.from, args.to) {
         (Some(session), _, _) => Which::Session(session.clone()),
+        (None, Some(_), Some(to)) if to > day_of(now) => bail!(
+            "--to is later than today: nothing said on a day to come would ever be read again"
+        ),
         (None, Some(from), Some(to)) => Which::Days {
             from,
             to,
@@ -585,7 +588,7 @@ fn delete(
 /// What a delete reaches beyond what was named, and what it cannot reach.
 fn covered(session: Option<&str>, gone: &Gone, all: &Deleted) -> Vec<String> {
     let mut notes = Vec::new();
-    if let Some(session) = session {
+    if session.is_some() {
         if gone.files == 0 && all.exchanges == 0 {
             notes.push("no session file and nothing stored has that id.".into());
         } else if gone.files == 0 {
@@ -595,11 +598,12 @@ fn covered(session: Option<&str>, gone: &Gone, all: &Deleted) -> Vec<String> {
                     .into(),
             );
         }
-        if all.sessions.iter().any(|s| s != session) {
-            notes.push(
-                "a resumed or forked copy shares its history, which goes with it.".to_string(),
-            );
-        }
+        // Said whatever is stored: the other side of a copy may not have been read yet.
+        notes.push(
+            "a session resumed or forked from another shares its history, which goes with it, from \
+             the other one too."
+                .to_string(),
+        );
     }
     let unread = gone.unread.iter().take(NAMED).map(|(path, why)| {
         format!(
