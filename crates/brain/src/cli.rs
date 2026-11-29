@@ -264,7 +264,7 @@ struct LearningLoop {
 
 #[derive(Subcommand)]
 enum InboxAction {
-    /// Move a note out of the inbox, unchanged.
+    /// Keep a note: move it out of the inbox, marked as kept and private.
     Keep {
         /// The note's id or its path in the vault.
         target: String,
@@ -509,17 +509,21 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             from: ImportFrom::ClearReviewDates(args),
         } => clear_review_dates(dirs, clock.today(), args),
         Command::Inbox { action } => {
-            let vault = Vault::open(&Config::load(dirs)?.vault)?;
-            let (result, event) = match action {
+            let config = Config::load(dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            let (said, event) = match action {
                 None => return inbox::list(&vault),
                 Some(InboxAction::Keep { target, to }) => {
-                    (inbox::keep(&vault, &target, to), Event::CaptureKept)
+                    let kept =
+                        inbox::keep(dirs, &config, &vault, clock.today(), &target, to, None)?;
+                    (format!("kept: {}", kept.path), Event::CaptureKept)
                 }
                 Some(InboxAction::Skip { target }) => {
-                    (inbox::skip(&vault, &target), Event::CaptureSkipped)
+                    let at = inbox::skip(dirs, &vault, &config.me, &target, None)?;
+                    (format!("archived: {at}"), Event::CaptureSkipped)
                 }
             };
-            result?;
+            println!("{}", terminal(&said));
             usage::count(&usage::store(dirs), clock.today(), event, Some(Door::Cli));
             Ok(())
         }

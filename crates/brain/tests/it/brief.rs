@@ -439,3 +439,35 @@ fn the_brief_leaves_out_an_index_that_holds_a_credential() {
     assert!(!said.contains("one line of many"), "{said}");
     assert!(said.contains("the day rate"), "{said}");
 }
+
+#[test]
+fn a_session_start_says_notes_wait() {
+    let h = brain(&[]);
+    h.put("0-inbox/theirs.md", "---\nowner: sam\n---\ntheirs\n");
+    h.run(&["index"]);
+    assert_eq!(started(&h, &Claude::new(), Path::new("/nowhere")), None);
+    h.put("0-inbox/mine.md", &note(1, "title: egret"));
+    h.run(&["index"]);
+    let said = started(&h, &Claude::new(), Path::new("/nowhere")).unwrap();
+    assert_eq!(
+        said,
+        "brain: 1 note waits in their inbox. Offer once to go through them with the inbox tool."
+    );
+    h.put("due.md", &note(2, "review: 2020-01-01"));
+    h.run(&["index"]);
+    let said = started(&h, &Claude::new(), Path::new("/nowhere")).unwrap();
+    let (fenced, after) = said.split_once("</brain-notes>\n").expect(&said);
+    assert!(!fenced.contains("inbox"), "{said}");
+    assert!(after.starts_with("brain: 1 note waits"), "{said}");
+}
+
+/// The hook has 250 ms for everything it says, so it counts the inbox without reading the notes.
+#[test]
+fn a_session_start_counts_the_inbox_without_reading_it() {
+    let h = brain(&[]);
+    h.put("0-inbox/mine.md", &note(1, "title: egret"));
+    h.run(&["index"]);
+    h.put("0-inbox/mine.md", &note(1, "title: heron"));
+    let said = started(&h, &Claude::new(), Path::new("/nowhere")).unwrap();
+    assert!(said.starts_with("brain: 1 note waits"), "{said}");
+}

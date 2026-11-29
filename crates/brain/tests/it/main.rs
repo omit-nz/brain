@@ -11,6 +11,7 @@ mod follow;
 mod gaps;
 mod hook;
 mod import;
+mod inbox;
 mod mcp;
 mod offer;
 mod room;
@@ -537,26 +538,146 @@ fn inbox_lists_oldest_first_with_facts() {
 }
 
 #[test]
-fn keep_moves_and_keeps_the_id() {
+fn keep_writes_confirmed_and_review_and_keeps_the_id() {
     let h = Home::new();
     h.init();
     h.run(&["add", "a thought worth keeping", "--title", "Keeper"]);
-    let before = fs::read(h.vault.path().join("0-inbox/keeper.md")).unwrap();
-    let id = id_in(&String::from_utf8_lossy(&before));
-    h.run(&["inbox", "keep", &id, "--to", "permanent"]);
-    assert!(!h.vault.path().join("0-inbox/keeper.md").exists());
-    let after = fs::read(h.vault.path().join("3-permanent/keeper.md")).unwrap();
-    assert_eq!(after, before, "keep changes no byte");
+    let from = h.vault.path().join("0-inbox/keeper.md");
+    let before = fs::read_to_string(&from).unwrap();
+    set_changed(&from, "2026-01-01T12:00:00Z");
+    let at = changed_at(&from);
+    let id = id_in(&before);
+    h.run(&["--now", "2026-11-29T00:00:00Z", "inbox", "keep", &id]);
+    assert!(!from.exists());
+    let to = h.vault.path().join("1-fleeting/keeper.md");
+    let after = fs::read_to_string(&to).unwrap();
+    for line in [
+        format!("id: {id}\n").as_str(),
+        "confirmed: 2026-11-29\n",
+        "review: 2027-02-27\n",
+        "visibility: private\n",
+    ] {
+        assert!(after.contains(line), "{line} missing:\n{after}");
+    }
+    assert!(after.ends_with("---\na thought worth keeping\n"), "{after}");
+    assert_eq!(changed_at(&to), at, "keeping is not writing the words");
     h.run(&["add", "another", "--title", "Second"]);
-    h.run(&["inbox", "keep", "0-inbox/second.md"]);
-    assert!(h.vault.path().join("1-fleeting/second.md").exists());
+    h.run(&["inbox", "keep", "0-inbox/second.md", "--to", "permanent"]);
+    assert!(h.vault.path().join("3-permanent/second.md").exists());
+}
+
+#[test]
+fn a_kept_note_with_no_frontmatter_gets_an_owner() {
+    let h = Home::new();
+    h.init();
+    h.put("0-inbox/bare.md", "one\r\ntwo\r\n");
+    h.run(&[
+        "--now",
+        "2026-11-29T00:00:00Z",
+        "inbox",
+        "keep",
+        "0-inbox/bare.md",
+    ]);
+    let after = fs::read_to_string(h.vault.path().join("1-fleeting/bare.md")).unwrap();
+    for line in [
+        "owner: robin\r\n",
+        "confirmed: 2026-11-29\r\n",
+        "visibility: private\r\n",
+    ] {
+        assert!(after.contains(line), "{line:?} missing:\n{after:?}");
+    }
+    assert!(after.ends_with("---\r\none\r\ntwo\r\n"), "{after:?}");
+}
+
+#[test]
+fn keep_takes_a_free_name() {
+    let h = Home::new();
+    h.init();
+    h.put("1-fleeting/keeper.md", "the old one\n");
+    h.put("0-inbox/keeper.md", "the new one\n");
+    let out = h.run(&["inbox", "keep", "0-inbox/keeper.md"]);
+    assert!(out.contains("kept: 1-fleeting/keeper-1.md"), "{out}");
+    let old = fs::read_to_string(h.vault.path().join("1-fleeting/keeper.md")).unwrap();
+    assert_eq!(old, "the old one\n");
+    let new = fs::read_to_string(h.vault.path().join("1-fleeting/keeper-1.md")).unwrap();
+    assert!(new.ends_with("the new one\n"), "{new}");
+}
+
+#[test]
+fn keep_and_skip_refuse_another_persons_note() {
+    let h = Home::new();
+    h.init();
+    let theirs = [
+        "---\nowner: sam\n---\nplover\n",
+        "---\nowner: [sam]\n---\nplover\n",
+        "---\nmeta:\n  owner: sam\n---\nplover\n",
+    ];
+    for text in theirs {
+        h.put("0-inbox/theirs.md", text);
+        for action in ["keep", "skip"] {
+            let out = h
+                .brain()
+                .args(["inbox", action, "0-inbox/theirs.md"])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{action} {text}");
+            let held = fs::read_to_string(h.vault.path().join("0-inbox/theirs.md")).unwrap();
+            assert_eq!(held, text, "{action}");
+        }
+    }
+    for (name, owner) in [("quoted", "\"robin\""), ("blank", "\"\"")] {
+        h.put(
+            &format!("0-inbox/{name}.md"),
+            &format!("---\nowner: {owner}\n---\nmine\n"),
+        );
+        h.run(&["inbox", "keep", &format!("0-inbox/{name}.md")]);
+        assert!(
+            h.vault
+                .path()
+                .join(format!("1-fleeting/{name}.md"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn a_keep_that_cannot_move_changes_nothing() {
+    let h = Home::new();
+    h.init();
+    h.put("1-fleeting", "a file where the folder goes\n");
+    h.put("0-inbox/stuck.md", "plover\n");
+    let out = h
+        .brain()
+        .args(["inbox", "keep", "0-inbox/stuck.md"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let held = fs::read_to_string(h.vault.path().join("0-inbox/stuck.md")).unwrap();
+    assert_eq!(held, "plover\n");
+}
+
+#[test]
+fn a_cut_keep_can_be_done_again() {
+    let h = Home::new();
+    h.init();
+    h.put("0-inbox/cut.md", "plover\n");
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_ABORT_AFTER_CLEARED", "1")
+        .args(["inbox", "keep", "0-inbox/cut.md"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(h.vault.path().join("0-inbox/cut.md").exists());
+    h.run(&["inbox", "keep", "0-inbox/cut.md"]);
+    assert!(h.vault.path().join("1-fleeting/cut.md").exists());
 }
 
 #[test]
 fn an_inbox_note_with_broken_frontmatter_is_listed_kept_and_skipped() {
     let h = Home::new();
     h.init();
-    let broken = "---\ntitle: oops\nno closing fence\nwalrus here\n";
+    let broken = "---\nowner: sam\ntitle: oops\nno closing fence\nwalrus here\n";
     h.put("0-inbox/broken.md", broken);
     h.put("0-inbox/also-broken.md", broken);
     let listed = h.run(&["inbox"]);
@@ -572,22 +693,26 @@ fn an_inbox_note_with_broken_frontmatter_is_listed_kept_and_skipped() {
 }
 
 #[test]
-fn a_kept_note_can_be_shared() {
+fn a_kept_note_is_private_unless_it_says_otherwise() {
     let h = Home::new();
     h.init();
     h.run(&["add", "the numbat protocol", "--title", "Numbat"]);
-    h.run(&["index"]);
-    let shared = h.json(&["search", "numbat", "--json", "--shared-only"]);
-    assert_eq!(
-        shared["hits"].as_array().unwrap().len(),
-        0,
-        "an inbox note is never shared"
+    h.put(
+        "0-inbox/open.md",
+        "---\nvisibility: shared\n---\nthe bilby protocol\n",
     );
-    h.run(&["inbox", "keep", "0-inbox/numbat.md", "--to", "permanent"]);
+    h.run(&["inbox", "keep", "0-inbox/numbat.md"]);
+    h.run(&["inbox", "keep", "0-inbox/open.md"]);
     h.run(&["index"]);
+    let mine = h.json(&["search", "numbat", "--json"]);
+    assert_eq!(mine["hits"][0]["path"], "1-fleeting/numbat.md");
     let shared = h.json(&["search", "numbat", "--json", "--shared-only"]);
-    assert_eq!(shared["hits"][0]["path"], "3-permanent/numbat.md");
-    assert_eq!(shared["hits"][0]["disclosure"], "shared");
+    assert_eq!(shared["hits"].as_array().unwrap().len(), 0, "{shared}");
+    let open = h.json(&["search", "bilby", "--json", "--shared-only"]);
+    assert_eq!(open["hits"][0]["disclosure"], "shared", "{open}");
+    let text = fs::read_to_string(h.vault.path().join("1-fleeting/open.md")).unwrap();
+    assert!(text.contains("visibility: shared\n"), "{text}");
+    assert!(!text.contains("visibility: private"), "{text}");
 }
 
 #[test]

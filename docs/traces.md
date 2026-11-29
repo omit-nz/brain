@@ -35,6 +35,8 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
 - `verdicts.db`, beside it: one row per reflex per hook, with what it picked and any label you
   give it. The daemon drops a row with no label after 90 days.
 
+What `inbox` and `keep` name a note by is kept as its length, as a capture's words are, since a note's file is named from them.
+
 A tool call that was answered from a past session also names it, as `session:<id>`, beside the
 notes; the session's words are not kept in the run. `brain transcripts delete` purges the calls
 that named a session it deletes.

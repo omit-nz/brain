@@ -5,7 +5,7 @@ Leave a brain at home. brain keeps a folder of your Markdown notes searchable on
 ## What works today (0.2.10)
 
 - Search over your notes on your own computer, by words, meaning and links. It returns nothing rather than a weak match, says when each note it finds was written, marks one that another note corrects or supersedes, orders by date when you ask for the latest decision, says for a copy whose source it has recorded whether that file has changed since, and keeps the questions nothing answered (`brain gaps`).
-- Claude Code and Claude Desktop search your notes, capture new ones into an inbox, correct a note and list what is due for review.
+- Claude Code and Claude Desktop search your notes, capture new ones into an inbox, keep or skip what waits there, one yes or no at a time, correct a note and list what is due for review.
 - A background daemon indexes a note soon after you save it (macOS; on Linux you run `brain daemon` yourself).
 - Rooms, so AI sessions on one computer can leave each other messages.
 - A Claude Code plugin: a session starts with the notes due for review and the memory indexes you name. What brain reads and decides at each hook is kept on your computer ([docs/traces.md](docs/traces.md) says what, and when it is dropped).
@@ -57,6 +57,8 @@ When a project's memory folder becomes a link to another project's, its copies m
 
 ## Limits
 
+- A kept note stays private until you say otherwise, in its `visibility` line: brain does not ask yet. A note whose line already shares it stays shared, and the question in chat says so. (`a_kept_note_is_private_unless_it_says_otherwise`, `the_question_says_when_keeping_shares_the_note`)
+- In chat the inbox is one note and one answer at a time, and a yes is to the words shown: a note changed since is refused. A note brain cannot read the owner or frontmatter of is not shown there; `brain inbox` lists it. (`keep_touches_one_note`, `a_note_changed_since_shown_is_not_kept`, `keep_refuses_what_is_not_waiting`)
 - Only a kept note of yours, or of nobody's, can be marked still true: not one in the inbox or under `private/`, which brain would never ask about again, and not a room post, and not one whose owner brain cannot read. (`confirm_refuses_what_is_not_the_persons_to_confirm`, `a_room_post_is_neither_offered_nor_confirmed`, `confirm_never_replaces_an_owner_it_cannot_read`, `an_owner_past_a_blank_or_comment_line_is_still_an_owner`)
 - A copy of a memory you marked still true loses that when the memory changes: the words are new. (`a_confirmed_copy_still_follows_its_source`)
 - A project's memory folder moved before the old name is linked to the new one gets new copies, ones you had removed included. The old copies are archived, or kept if you edited them, and the archived ones come back if you move the folder back. (`a_folder_moved_with_no_link_is_copied_anew`)
@@ -75,10 +77,10 @@ When a project's memory folder becomes a link to another project's, its copies m
 
 ## Connect your AI
 
-- Claude Code: `brain connect claude-code`. It runs Claude Code's own `claude mcp remove` and `claude mcp add` for a user-scope server named `brain`, so it replaces any server of that name you added yourself, and it writes no file of Claude Code's itself; start a new session afterwards. It also installs a plugin through `claude plugin`, from a folder in brain's own data folder, with four hooks that each call `brain hook`, and the commands `/brain:setup`, `/brain:tutorial` (also `/brain:walkthrough` and `/brain:guide`) and `/brain:help`. Setup run there for the first time goes on into the tutorial: four short steps on your own notes, each a question you answer in chat. Before brain is set up its eleven tools only say how to start setup. A hook answers within 250 ms or says nothing, and never blocks a session. A session starts with the notes due for review; name a memory folder with `--index <folder>` and its `MEMORY.md` is shown too, unless it looks like it holds a key or password. What brain records about each one is in [docs/traces.md](docs/traces.md).
+- Claude Code: `brain connect claude-code`. It runs Claude Code's own `claude mcp remove` and `claude mcp add` for a user-scope server named `brain`, so it replaces any server of that name you added yourself, and it writes no file of Claude Code's itself; start a new session afterwards. It also installs a plugin through `claude plugin`, from a folder in brain's own data folder, with four hooks that each call `brain hook`, and the commands `/brain:setup`, `/brain:tutorial` (also `/brain:walkthrough` and `/brain:guide`) and `/brain:help`. Setup run there for the first time goes on into the tutorial: four short steps on your own notes, each a question you answer in chat. Before brain is set up its thirteen tools only say how to start setup. A hook answers within 250 ms or says nothing, and never blocks a session. A session starts with the notes due for review and how many wait in the inbox; name a memory folder with `--index <folder>` and its `MEMORY.md` is shown too, unless it looks like it holds a key or password. What brain records about each one is in [docs/traces.md](docs/traces.md).
 - Claude Desktop: open `brain-<version>.mcpb` from the release page. The extension's copy of brain hands every connection to the brain you installed, so it needs the install above first.
 
-Both reach your notes through the same eleven tools: search your brain, search only the notes that are not private, capture, correct, say a note is still true, due, three for rooms, setup, and the guided first run.
+Both reach your notes through the same thirteen tools: search your brain, search only the notes that are not private, capture, show what waits in the inbox, keep or skip it, correct, say a note is still true, due, three for rooms, setup, and the guided first run.
 
 ## Rooms
 

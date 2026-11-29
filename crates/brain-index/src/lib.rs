@@ -10,10 +10,10 @@ mod reindex;
 mod search;
 pub mod sessions;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use brain_note::Kind;
+use brain_note::{Entry, Kind, Note, Place, Vault, rel_key};
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder};
@@ -169,7 +169,7 @@ impl Index {
 
     /// Every kept note, newest said first and the undated last.
     pub fn newest(&self, today: jiff::civil::Date, limit: usize) -> anyhow::Result<Vec<Shown>> {
-        self.shown("TRUE", [], today, limit)
+        self.shown(KEPT, [], today, limit)
     }
 
     /// The kept notes of `owner`, or of nobody, that have no review date and that no note
@@ -183,7 +183,7 @@ impl Index {
         let named = self.named("notes", today)?;
         let overtaken = recent::overtakers(&named);
         let mut out = self.shown(
-            "n.review IS NULL AND (n.owner IS NULL OR n.owner = ?1)",
+            &format!("{KEPT} AND n.review IS NULL AND (n.owner IS NULL OR n.owner = ?1)"),
             [owner],
             today,
             usize::MAX,
@@ -191,6 +191,62 @@ impl Index {
         out.retain(|note| !overtaken.contains_key(note.path.as_str()));
         out.truncate(limit);
         Ok(out)
+    }
+
+    /// What waits in the inbox for `owner`: their notes, or nobody's, that still read as they
+    /// were indexed, oldest said first and the undated last, and how many files the index has yet
+    /// to read as they are. A note whose owner or frontmatter cannot be read reads as
+    /// nobody's to sort, so it is never in either.
+    pub fn inbox(
+        &self,
+        vault: &Vault,
+        owner: &str,
+        today: jiff::civil::Date,
+    ) -> anyhow::Result<Inbox> {
+        let mut st = self
+            .conn
+            .prepare("SELECT path, hash FROM notes WHERE place = 'inbox'")?;
+        let indexed: HashMap<String, Vec<u8>> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let (mut read, mut unread) = (HashSet::new(), 0);
+        for entry in vault.walk() {
+            let Entry::Note {
+                rel,
+                place: Place::Inbox,
+            } = entry
+            else {
+                continue;
+            };
+            let Ok(raw) = vault.read(&rel) else { continue };
+            let key = rel_key(&rel);
+            let now = Note::parse(&rel, &raw, Place::Inbox);
+            if indexed
+                .get(&key)
+                .is_some_and(|hash| now.hash[..] == hash[..])
+            {
+                read.insert(key);
+            } else if now.owner.is_none_or(|name| name == owner) {
+                unread += 1;
+            }
+        }
+        let mut waiting = self.shown(SORTABLE, [owner], today, usize::MAX)?;
+        waiting.retain(|note| read.contains(&note.path));
+        waiting.sort_by_key(|note| (note.said.is_none(), note.said, note.path.clone()));
+        Ok(Inbox { waiting, unread })
+    }
+
+    /// How many notes wait in the inbox for `owner`, by the index and which of its files are
+    /// still there: no note is read, for a caller with no time to read them.
+    pub fn inbox_count(&self, root: &Path, owner: &str) -> anyhow::Result<usize> {
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT n.path FROM notes n WHERE {SORTABLE}"))?;
+        let mut count = 0;
+        for path in st.query_map([owner], |r| r.get::<_, String>(0))? {
+            count += usize::from(root.join(path?).is_file());
+        }
+        Ok(count)
     }
 
     fn shown(
@@ -201,9 +257,9 @@ impl Index {
         limit: usize,
     ) -> anyhow::Result<Vec<Shown>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.note_uuid, n.path, n.title, n.kind, n.said, c.body
+            "SELECT n.note_uuid, n.path, n.title, n.kind, n.said, c.body, n.hash
              FROM notes n JOIN notes_content c ON c.id = n.id
-             WHERE n.place = 'kept' AND n.path NOT LIKE 'rooms/%' AND {only}"
+             WHERE {only}"
         ))?;
         let rows = st.query_map(params, |r| {
             Ok(Shown {
@@ -213,6 +269,7 @@ impl Index {
                 kind: Kind::parse(&r.get::<_, String>(3)?),
                 said: recent::said(r.get::<_, Option<String>>(4)?.as_deref(), today),
                 body: r.get(5)?,
+                hash: r.get(6)?,
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
@@ -263,8 +320,13 @@ impl Index {
     }
 }
 
-/// A kept note as it is shown to the person, room posts apart: its body is the indexed one, never
-/// read again.
+/// The inbox notes `?1` may keep or skip.
+const SORTABLE: &str = "n.place = 'inbox' AND (n.owner IS NULL OR n.owner = ?1)";
+
+/// The kept notes a person is shown: room posts apart.
+const KEPT: &str = "n.place = 'kept' AND n.path NOT LIKE 'rooms/%'";
+
+/// A note as it is shown to the person: its body is the indexed one, never read again.
 #[derive(Debug, Clone)]
 pub struct Shown {
     pub note_uuid: Option<uuid::Uuid>,
@@ -273,6 +335,22 @@ pub struct Shown {
     pub kind: Kind,
     pub said: Option<jiff::civil::Date>,
     pub body: String,
+    /// Of the whole file as indexed.
+    pub hash: Vec<u8>,
+}
+
+/// What waits in a person's inbox.
+#[derive(Debug)]
+pub struct Inbox {
+    pub waiting: Vec<Shown>,
+    /// Files there that the index has not read as they are.
+    pub unread: usize,
+}
+
+impl Inbox {
+    pub fn count(&self) -> usize {
+        self.waiting.len() + self.unread
+    }
 }
 
 /// A kept note and the day it was written.
