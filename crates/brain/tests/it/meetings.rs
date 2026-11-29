@@ -32,7 +32,7 @@ with: ["Zebedee Quill"]
 END
 "#;
 
-const QUESTION: &str = "Is anyone on this call an omit client? [y/N] ";
+const QUESTION: &str = "Is anyone on this call an omit client? [y/n] ";
 
 fn set_up() -> Home {
     let h = Home::new();
@@ -155,7 +155,7 @@ fn a_held_meeting_reaches_no_model_facing_surface() {
 fn an_ai_readable_meeting_is_found_by_the_persons_own_search_only() {
     let h = set_up();
     ai(&h, true);
-    ran(&meet(&h, &[], "\n"));
+    ran(&meet(&h, &[], "n\n"));
     assert_eq!(last_notes(&h).unwrap(), readable(&h));
     let s = surfaces(&h);
     assert!(s.mine.contains("quokkaphrase is agreed"), "{}", s.mine);
@@ -208,7 +208,6 @@ fn a_yes_or_a_no_is_taken_in_either_case_and_length() {
         ("YES\n", true),
         ("n\n", false),
         ("No\n", false),
-        ("\n", false),
     ] {
         let h = set_up();
         ai(&h, true);
@@ -225,6 +224,17 @@ fn an_unclear_answer_is_asked_again() {
     let h = set_up();
     ai(&h, true);
     let out = meet(&h, &[], "maybe\ny\n");
+    ran(&out);
+    assert_eq!(said(&out).matches(QUESTION).count(), 2, "{out:?}");
+    assert_eq!(last_notes(&h).unwrap(), held(&h));
+}
+
+/// Neither answer is taken for the person: Enter alone is asked again.
+#[test]
+fn enter_alone_is_asked_again() {
+    let h = set_up();
+    ai(&h, true);
+    let out = meet(&h, &[], "\ny\n");
     ran(&out);
     assert_eq!(said(&out).matches(QUESTION).count(), 2, "{out:?}");
     assert_eq!(last_notes(&h).unwrap(), held(&h));
@@ -261,7 +271,7 @@ fn changing_the_setting_moves_nothing() {
     let kept = held(&h).join("2026-12-02-1400-meeting.md");
     assert!(kept.is_file());
     ai(&h, true);
-    ran(&meet(&h, &[], "\n"));
+    ran(&meet(&h, &[], "n\n"));
     let shared = readable(&h).join("2026-12-02-1400-meeting.md");
     assert!(kept.is_file() && shared.is_file());
     ai(&h, false);

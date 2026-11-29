@@ -27,7 +27,7 @@ const FOLDER: &str = "meetings";
 /// What brain-meet is asked to do besides record. None of these starts a call, so none asks.
 const NOT_RECORDING: [&str; 3] = ["check", "retry", "drop"];
 
-const QUESTION: &str = "Is anyone on this call an omit client? [y/N] ";
+const QUESTION: &str = "Is anyone on this call an omit client? [y/n] ";
 
 pub fn held(dirs: &Dirs) -> PathBuf {
     extension::home(dirs, NAME).join("notes")
@@ -76,7 +76,7 @@ fn client(input: &mut impl BufRead) -> anyhow::Result<bool> {
         }
         match line.trim().to_ascii_lowercase().as_str() {
             "y" | "yes" => return Ok(true),
-            "" | "n" | "no" => return Ok(false),
+            "n" | "no" => return Ok(false),
             _ => {}
         }
     }
