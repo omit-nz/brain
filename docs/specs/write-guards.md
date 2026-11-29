@@ -1,0 +1,82 @@
+# Write guards
+
+brain checks the notes an AI writes. A guard never stops a save: it says what is wrong and offers the fix.
+
+These replace the write checks of the plugin brain succeeds, which refused the save instead.
+
+## What a guard sees
+
+- A `Write` or `Edit` Claude Code makes, through a `PostToolUse` hook with the matcher `Write|Edit` that runs `brain hook post-write` after the file is on disk. It checks the file only when it is a `.md` file inside the notes folder that the vault walk would read: not a dot folder or file, an underscore folder, the archive, a link, a file over 2 MiB or bytes that are not UTF-8. Memory copies (`working-memory/`) are left alone too.
+- The `capture` and `correct` tools of `brain mcp`, before they write.
+
+A note changed any other way (a shell command, an editor, sync, `brain capture` or `brain correct` typed by the person) is not checked.
+
+## The rules
+
+Always on, because brain itself loses something when they break:
+
+| Rule | Reported when brain would see | Offer |
+|---|---|---|
+| unclosed | an opening `---` with no closing one | add the closing `---` |
+| twice | a key written twice at column zero | remove one of the two |
+| date | a `date` whose first ten characters are not `YYYY-MM-DD` (empty and lists included) | write it as `YYYY-MM-DD` |
+| review | a `review` that is not exactly `YYYY-MM-DD` (empty and lists included) | write it as `YYYY-MM-DD` |
+| kind | a `kind` other than `knowledge`, `rule` or `history` | use one of the three |
+
+Off until the config asks:
+
+```toml
+[guards]
+dashes = true
+require = ["tags", "date", "source"]
+require_in = ["0-inbox", "3-permanent"]
+```
+
+- `dashes`: no em or en dash in the body.
+- `require`: these frontmatter keys are present and not empty, in the folders `require_in` names (every checked note when it is empty). A missing `date` is offered as today's. A key whose value brain cannot know is named and never filled in. `capture` and `correct` write their own frontmatter, so `require` does not apply to them.
+
+## Only what the write brought
+
+A guard reports what a write added, never what the note already held. The patch Claude Code reports (`structuredPatch`) says which lines the write added and removed; context lines never count.
+
+- A new note is judged whole. New means `type` is `create`, or there is no original file and no patch, or the write added or removed the opening `---` on line 1.
+- unclosed: a changed line is `---`.
+- twice, date, review, kind: the write added a line for that key inside the frontmatter.
+- require: the write added or removed a line for that key inside the frontmatter.
+- dashes: only in a hunk that adds more dashes than it removes, and then on each added body line of that hunk that holds one.
+
+## The dash rule
+
+A dash is exempt inside fenced code, inline code, a wikilink, a Markdown link target or a bare web address, and on a line that starts `Source:`, `Sources:` or `Related:`. Frontmatter, the title in it included, is not checked.
+
+The offered fix, for each dash:
+
+- between two digits, spaces or not: a hyphen with no spaces (`11-17`);
+- alone in a table cell: a hyphen;
+- between words (a letter, digit, closing bracket, quote, backtick, `*` or `_` before it, and a letter, digit, opening bracket, quote, backtick, `*` or `_` after it): `, ` in place of the dash and the spaces round it. The AI may prefer a colon or a full stop;
+- anywhere else, such as at the start or end of a line: no offer.
+
+A corrected line is offered only when every dash on the line has a fix.
+
+## What it says
+
+To the AI, as added context: that the save went through, the file, and each problem with its line number (line 1 for a missing key or an unclosed block) and its offer; then to apply the fix and tell the person in one line. A dash offer shows the line and the corrected line, or for a line over 200 characters the part round the dash. Words quoted from the note, and its path, are fenced and escaped as note text is everywhere in brain, and marked as data. At most ten problems, then a count of the rest. Nothing at all when there is nothing wrong.
+
+## brain's own tools
+
+With `dashes = true`, `capture` and `correct` apply the offered fixes to the words the caller passed (the text, not the title, and nothing brain adds itself) before writing them, and the reply says each line it changed. Dashes with no offer stay and are listed. The always-on rules cannot fire here: brain writes that frontmatter.
+
+## Limits
+
+- The hook answers within 250 ms or says nothing, as every brain hook does, and always exits 0.
+- `post-write` is not a reflex: it does not go through the reflex engine and records nothing, no trace, no verdict and no copy of any text, because its payload holds whole files, most of them not notes. `ARCHITECTURE.md` and `docs/traces.md` say so.
+- Before brain is set up it says and writes nothing.
+- The plugin has five hooks where it had four; the repo rule, the connect test and the README that name four change with it.
+- A release older than this one that saves the config drops the `[guards]` table.
+
+## Not ported
+
+- The near-duplicate check. In use it never warned and often ran out of time, and a replay of new notes against older ones found no pair that should have been one note. It comes back only if a later replay finds some.
+- Refusing the save.
+- Broken wikilink and file name warnings, which belong to a health report rather than a write.
+- Duplicate tags and `status` values, which fired almost never.
