@@ -371,3 +371,27 @@ fn a_daemon_leaves_the_inbox_alone() {
     assert_eq!((read(&h, FEB), read(&h, MAR)), held);
     assert!(h.vault.path().join(APR).exists());
 }
+
+/// A note that already says who sees it keeps saying so once kept, so the question says what a
+/// yes does.
+#[test]
+fn the_question_says_when_keeping_shares_the_note() {
+    let says = |visibility: &str| {
+        let text = format!("---\nowner: robin\n{visibility}---\negret\n");
+        let h = home(&[(FEB, &text)]);
+        inbox(&mut server(&h), &[])
+    };
+    for shared in ["visibility: shared\n", "visibility: \"public\"\n"] {
+        let said = says(shared);
+        assert!(said.contains("keeping it shares it"), "{said}");
+    }
+    let listed = says("visibility: listed\n");
+    assert!(listed.contains("title and a short summary"), "{listed}");
+    for private in ["", "visibility: private\n", "visibility: pubic\n"] {
+        let said = says(private);
+        assert!(
+            !said.contains("shares") && !said.contains("summary"),
+            "{said}"
+        );
+    }
+}

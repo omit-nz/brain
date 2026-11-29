@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use brain_note::gate::{self, GateFacts};
-use brain_note::{Entry, Note, Place, Split, Value, Vault, owner, rel_key};
+use brain_note::{Disclosure, Entry, Note, Place, Split, Value, Vault, disclosure, owner, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, archive, archive_name, is_link, rename_within};
 use clap::ValueEnum;
@@ -228,6 +228,14 @@ fn read_as(vault: &Vault, rel: &Path, shown: Option<&str>) -> anyhow::Result<Str
         rel_key(rel)
     );
     Ok(raw)
+}
+
+/// What others will see of the note `raw` once it is kept, when that is anything: only what it
+/// says itself, since keeping makes a note that says nothing private.
+pub fn shares(raw: &str) -> Option<Disclosure> {
+    let split = Split::parse(raw);
+    let declared = matches!(&split.fm, Ok(Some(fm)) if fm.get("visibility").is_some());
+    Some(disclosure(&split, Place::Kept)).filter(|seen| declared && *seen != Disclosure::Private)
 }
 
 /// Archives the inbox note `target`, and says where it went.

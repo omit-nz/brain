@@ -7,7 +7,7 @@
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
@@ -16,7 +16,7 @@ use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::{Due, Hit, Inbox, Index, Query, Scope, Shown, embed, is_gap, sessions};
-use brain_note::{Kind, Vault};
+use brain_note::{Disclosure, Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -818,9 +818,24 @@ impl Server {
                 .iter()
                 .find(|note| !a.not_now.iter().any(|left| names(left, note)));
             let said = match next {
-                Some(note) => format!(
+                Some(note) => {
+                    let raw = vault
+                        .read(Path::new(&note.path))
+                        .map_err(|why| anyhow::anyhow!("{}: {}", note.path, why.describe()))?;
+                    let then = match inbox::shares(&raw) {
+                        Some(Disclosure::Shared) => {
+                            " This note says it is shared, so keeping it shares it: tell them \
+                             that when you ask."
+                        }
+                        Some(Disclosure::Listed) => {
+                            " This note says it is listed, so keeping it lets others see its \
+                             title and a short summary: tell them that when you ask."
+                        }
+                        _ => "",
+                    };
+                    format!(
                     "{} waiting in the inbox.\n<note{}{}>\n{}\n</note>\nShow them these words, then \
-                     ask whether to keep it. Yes or no: call keep with its id or path, \
+                     ask whether to keep it.{then} Yes or no: call keep with its id or path, \
                      seen=\"{}\" and their answer. Not sure: call inbox with it added to not_now.",
                     waiting.len(),
                     attrs(note.note_uuid, &note.path, &note.title, Some(note.kind)),
@@ -828,7 +843,8 @@ impl Server {
                         .map_or_else(String::new, |day| format!(" said=\"{day}\"")),
                     cut(&note.body, REPLY_BYTES / 2),
                     seen(note)
-                ),
+                    )
+                }
                 None if unread > 0 => {
                     let notes = if unread == 1 { "note" } else { "notes" };
                     format!(

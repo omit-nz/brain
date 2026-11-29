@@ -57,7 +57,7 @@ When a project's memory folder becomes a link to another project's, its copies m
 
 ## Limits
 
-- A kept note stays private until you say otherwise, in its `visibility` line: brain does not ask yet. (`a_kept_note_is_private_unless_it_says_otherwise`)
+- A kept note stays private until you say otherwise, in its `visibility` line: brain does not ask yet. A note whose line already shares it stays shared, and the question in chat says so. (`a_kept_note_is_private_unless_it_says_otherwise`, `the_question_says_when_keeping_shares_the_note`)
 - In chat the inbox is one note and one answer at a time, and a yes is to the words shown: a note changed since is refused. A note brain cannot read the owner or frontmatter of is not shown there; `brain inbox` lists it. (`keep_touches_one_note`, `a_note_changed_since_shown_is_not_kept`, `keep_refuses_what_is_not_waiting`)
 - Only a kept note of yours, or of nobody's, can be marked still true: not one in the inbox or under `private/`, which brain would never ask about again, and not a room post, and not one whose owner brain cannot read. (`confirm_refuses_what_is_not_the_persons_to_confirm`, `a_room_post_is_neither_offered_nor_confirmed`, `confirm_never_replaces_an_owner_it_cannot_read`, `an_owner_past_a_blank_or_comment_line_is_still_an_owner`)
 - A copy of a memory you marked still true loses that when the memory changes: the words are new. (`a_confirmed_copy_still_follows_its_source`)
