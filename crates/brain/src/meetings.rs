@@ -1,4 +1,5 @@
-//! Where a meeting's note goes, and with it who may read it.
+//! Meetings: where a note goes, and with it who may read it, and `brain meetings`, which lists
+//! them and opens one without printing a name or a word of it.
 //!
 //! A note under the vault is an ordinary private note: the person's own search finds it, and so
 //! does an AI answering from their notes. A note held under brain's data folder is read by
@@ -6,10 +7,13 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain_note::{Split, Value};
 use brain_platform::dirs::Dirs;
+use brain_platform::editor;
+use brain_platform::fs::is_link;
 
 use crate::config::Config;
 use crate::extension;
@@ -76,4 +80,93 @@ fn client(input: &mut impl BufRead) -> anyhow::Result<bool> {
             _ => {}
         }
     }
+}
+
+/// A meeting note, as much of it as is ever said aloud.
+struct Meeting {
+    /// `YYYY-MM-DD-HHMM`, from the file's name.
+    stamp: String,
+    /// Which of the calls in that minute this was.
+    nth: u32,
+    path: PathBuf,
+}
+
+impl Meeting {
+    /// `YYYY-MM-DD-HHMM-meeting.md`, or with `-2` and on for later calls in the same minute.
+    fn named(path: &Path) -> Option<Meeting> {
+        let name = path.file_name()?.to_str()?.strip_suffix(".md")?;
+        let (stamp, rest) = name.split_once("-meeting")?;
+        let shaped = stamp.len() == 15
+            && stamp.char_indices().all(|(i, c)| match i {
+                4 | 7 | 10 => c == '-',
+                _ => c.is_ascii_digit(),
+            });
+        let nth = match rest {
+            "" => 1,
+            rest => rest.strip_prefix('-')?.parse().ok()?,
+        };
+        shaped.then(|| Meeting {
+            stamp: stamp.to_string(),
+            nth,
+            path: path.to_path_buf(),
+        })
+    }
+
+    fn minutes(&self) -> Option<u32> {
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        match Split::parse(&text).fm.ok()??.get("minutes")? {
+            Value::Text(v) => v.trim().parse().ok(),
+            _ => None,
+        }
+    }
+
+    fn line(&self, n: usize) -> String {
+        let (day, time) = self.stamp.split_at(10);
+        let minutes = self
+            .minutes()
+            .map_or_else(|| "?".to_string(), |m| m.to_string());
+        format!("{n}  {day} {}:{}  {minutes} min", &time[1..3], &time[3..])
+    }
+}
+
+/// Every meeting note, held or in the vault, newest first.
+fn all(dirs: &Dirs, config: &Config) -> Vec<Meeting> {
+    let mut found: Vec<Meeting> = [held(dirs), readable(config)]
+        .iter()
+        .filter(|folder| !is_link(folder))
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| !is_link(path))
+        .filter_map(|path| Meeting::named(&path))
+        .collect();
+    found.sort_by(|a, b| (&b.stamp, b.nth).cmp(&(&a.stamp, a.nth)));
+    found
+}
+
+/// `brain meetings`: date, time and length, and nothing a meeting holds.
+pub fn list(dirs: &Dirs, config: &Config) {
+    let meetings = all(dirs, config);
+    if meetings.is_empty() {
+        println!("no meetings yet");
+    }
+    for (i, meeting) in meetings.iter().enumerate() {
+        println!("{}", meeting.line(i + 1));
+    }
+}
+
+/// `brain meetings open`: the nth newest, in TextEdit.
+pub fn open(dirs: &Dirs, config: &Config, n: u32) -> anyhow::Result<()> {
+    let meetings = all(dirs, config);
+    let meeting = usize::try_from(n)
+        .ok()
+        .and_then(|n| meetings.get(n.checked_sub(1)?))
+        .with_context(|| format!("there is no meeting {n}; `brain meetings` lists them"))?;
+    // Debug builds only, so no installed brain can be told to run something on a transcript.
+    let instead = cfg!(debug_assertions)
+        .then(|| std::env::var_os("BRAIN_OPEN"))
+        .flatten()
+        .map(PathBuf::from);
+    editor::open_text(instead.as_deref(), &meeting.path).context("opening the meeting")
 }

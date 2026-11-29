@@ -4,6 +4,7 @@ pub mod account;
 pub mod clock;
 pub mod codesign;
 pub mod dirs;
+pub mod editor;
 pub mod fs;
 pub mod process;
 pub mod service;

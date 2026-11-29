@@ -277,3 +277,130 @@ fn the_setting_survives_a_config_save() {
     let text = fs::read_to_string(config(&h)).unwrap();
     assert!(text.contains("[meetings]\nai = true"), "{text}");
 }
+
+/// A note as brain-meet leaves it, in `folder`.
+fn note(folder: &std::path::Path, name: &str, minutes: u32) -> PathBuf {
+    fs::create_dir_all(folder).unwrap();
+    let path = folder.join(name);
+    let text = format!(
+        "---\nkind: history\nvisibility: private\nminutes: {minutes}\nwith: [\"Zebedee Quill\"]\n---\n\n\
+         **Zebedee Quill** (0:00): the quokkaphrase is agreed.\n"
+    );
+    fs::write(&path, text).unwrap();
+    path
+}
+
+/// One held meeting and one readable, older and newer.
+fn two() -> (Home, PathBuf, PathBuf) {
+    let h = set_up();
+    let older = note(&held(&h), "2026-12-02-1400-meeting.md", 3);
+    let newer = note(&readable(&h), "2026-12-03-0930-meeting.md", 12);
+    (h, older, newer)
+}
+
+/// `BRAIN_OPEN` as a script that keeps the arguments it was run with, one to a line.
+fn opener(h: &Home) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = h.user.path().join("opener");
+    let got = h.user.path().join("opened");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", got.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    (script, got)
+}
+
+fn open(h: &Home, args: &[&str]) -> (Output, Vec<String>) {
+    let (script, got) = opener(h);
+    let out = h
+        .brain()
+        .args(["meetings", "open"])
+        .args(args)
+        .env("BRAIN_OPEN", script)
+        .output()
+        .unwrap();
+    let argv = fs::read_to_string(got)
+        .map(|s| s.lines().map(str::to_string).collect())
+        .unwrap_or_default();
+    (out, argv)
+}
+
+#[test]
+fn meetings_lists_both_places_newest_first() {
+    let (h, ..) = two();
+    // A second call in the same minute is the newer of the two.
+    note(&held(&h), "2026-12-02-1400-meeting-2.md", 4);
+    note(&held(&h), "not-a-meeting.md", 9);
+    assert_eq!(
+        h.run(&["meetings"]),
+        "1  2026-12-03 09:30  12 min\n2  2026-12-02 14:00  4 min\n3  2026-12-02 14:00  3 min\n"
+    );
+}
+
+#[test]
+fn with_none_meetings_says_so() {
+    assert_eq!(set_up().run(&["meetings"]), "no meetings yet\n");
+}
+
+#[test]
+fn meetings_print_no_name_and_no_text() {
+    let (h, ..) = two();
+    let listed = h.run(&["meetings"]);
+    let (out, _) = open(&h, &["2"]);
+    ran(&out);
+    for text in [listed, said(&out)] {
+        for secret in ["Zebedee", "quokkaphrase", "meeting.md"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+}
+
+#[test]
+fn open_hands_the_nth_newest_to_textedit() {
+    let (h, older, _) = two();
+    let (out, argv) = open(&h, &["2"]);
+    ran(&out);
+    assert_eq!(argv, ["-a", "TextEdit", older.to_str().unwrap()]);
+}
+
+#[test]
+fn open_with_no_number_takes_the_newest() {
+    let (h, _, newer) = two();
+    let (out, argv) = open(&h, &[]);
+    ran(&out);
+    assert_eq!(argv, ["-a", "TextEdit", newer.to_str().unwrap()]);
+}
+
+#[test]
+fn open_with_no_such_meeting_says_so() {
+    let (h, ..) = two();
+    let (out, argv) = open(&h, &["3"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(said(&out).contains("there is no meeting 3"), "{out:?}");
+    assert!(argv.is_empty());
+}
+
+#[test]
+fn a_link_in_a_meetings_folder_is_not_a_meeting() {
+    let h = set_up();
+    let elsewhere = h.user.path().join("elsewhere.md");
+    fs::write(&elsewhere, "---\nminutes: 5\n---\n").unwrap();
+    fs::create_dir_all(held(&h)).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, held(&h).join("2026-12-04-1000-meeting.md")).unwrap();
+    assert_eq!(h.run(&["meetings"]), "no meetings yet\n");
+}
+
+#[test]
+fn an_editor_that_fails_is_said() {
+    let (h, ..) = two();
+    let out = h
+        .brain()
+        .args(["meetings", "open"])
+        .env("BRAIN_OPEN", "/usr/bin/false")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(said(&out).contains("opening the meeting"), "{out:?}");
+}
