@@ -393,6 +393,21 @@ fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn init_over_a_stopped_brain_starts_nothing() {
+    let s = Setup::new(true);
+    let vault = s.h.vault.path().to_str().unwrap().to_string();
+    let init = ["init", "--me", "robin", "--vault", &vault];
+    installed(&s, &init);
+    installed(&s, &["stop"]);
+    let before = s.stub.calls().len();
+    let out = installed(&s, &init);
+    let calls = s.stub.calls().split_off(before);
+    assert!(calls.iter().all(|c| c.starts_with("print ")), "{calls:?}");
+    assert!(out.contains("brain's daemon is not running"), "{out}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn setup_leaves_a_stopped_daemon_stopped() {
     let s = Setup::new(true);
     s.h.init_without_setup();

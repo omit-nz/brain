@@ -612,7 +612,9 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
     let vault = setup::make_vault(&root, named)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
     // quietly switching usage sending back on.
+    let mut first = false;
     Config::update(dirs, |before| {
+        first = before.is_none();
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
         config.vault = vault.root.clone();
         config.me = me.clone();
@@ -625,7 +627,12 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
             vault.root.display()
         ))
     );
-    start_daemon(dirs);
+    // A brain that already had a config may have a daemon the person stopped.
+    if first {
+        start_daemon(dirs);
+    } else {
+        restart_daemon(dirs);
+    }
     Ok(())
 }
 
