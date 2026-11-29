@@ -1,0 +1,257 @@
+import Foundation
+import Testing
+
+@testable import MeetCore
+
+private let name = "Zebedee Quill"
+private let line = "Say this to them: \"Mind if I record this? It's for my notes, and my AI assistant helps me write them up.\""
+private let consent = "Has everyone on the call agreed to being recorded? [y/N] "
+private let who = "Who else is on the call? (names, comma separated, or Enter) "
+
+private func run(_ folders: Folders, _ terminal: FakeTerminal, _ capture: FakeCapture, _ finisher: FakeFinisher, clock: Clock = Clock()) async -> Int32 {
+    await record(env: folders.env, terminal: terminal, capture: capture, finisher: finisher, now: clock.now, tick: .milliseconds(5))
+}
+
+@Test(arguments: [["", ""], ["n", ""], ["maybe", ""], ["yes", ""], []])
+func noAnswerRecordsNothing(_ answers: [String]) async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(answers)
+    #expect(await run(folders, terminal, capture, FakeFinisher()) == 0)
+    #expect(capture.starts == 0)
+    #expect(folders.sessions.isEmpty)
+    #expect(terminal.said.contains("Nothing was recorded."))
+}
+
+@Test func nonTerminalRunsNothing() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    #expect(await run(folders, FakeTerminal(["y", ""], interactive: false), capture, FakeFinisher()) == 1)
+    #expect(capture.starts == 0)
+}
+
+@Test func consentIsOnDiskBeforeCapture() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    _ = await run(folders, FakeTerminal(["Y", "\(name), Ana ,"]), capture, FakeFinisher())
+    let session = try #require(capture.atStart)
+    #expect(session.with == [name, "Ana"])
+    #expect(session.me == "robin")
+    #expect(session.notes == folders.env.notes.path)
+}
+
+@Test func discardLeavesNoAudioAndNoNames() async throws {
+    let folders = try Folders()
+    let finisher = FakeFinisher()
+    #expect(await run(folders, FakeTerminal(["y", name], key: .discard), FakeCapture(), finisher) == 0)
+    #expect(folders.sessions.isEmpty)
+    #expect(finisher.finished.isEmpty)
+}
+
+@Test func hangupKeepsTheAudio() async throws {
+    let folders = try Folders()
+    let finisher = FakeFinisher()
+    let capture = FakeCapture()
+    #expect(await run(folders, FakeTerminal(["y", ""], key: .keep), capture, finisher) == 0)
+    #expect(capture.stops == 1)
+    #expect(finisher.finished.isEmpty)
+    let folder = folders.env.work.appendingPathComponent(try #require(folders.sessions.first))
+    for file in ["you.caf", "them.caf", "session.json"] {
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(file).path))
+    }
+}
+
+@Test func aFailedTranscriptionKeepsTheAudioAndRetryFindsItsOffsets() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    capture.events = [.started(.you, offset: 0.5), .started(.them, offset: 1.25)]
+    let finisher = FakeFinisher()
+    finisher.fails = true
+    let terminal = FakeTerminal(["y", ""])
+    #expect(await run(folders, terminal, capture, finisher) == 1)
+    #expect(folders.sessions.count == 1)
+    finisher.fails = false
+    #expect(await retry(env: folders.env, terminal: terminal, finisher: finisher) == 0)
+    let session = try #require(finisher.finished.last)
+    #expect(session.youOffset == 0.5)
+    #expect(session.themOffset == 1.25)
+    #expect(folders.sessions.isEmpty)
+}
+
+@Test func aWrittenNoteRemovesTheSession() async throws {
+    let folders = try Folders()
+    let terminal = FakeTerminal(["y", name])
+    #expect(await run(folders, terminal, FakeCapture(), FakeFinisher()) == 0)
+    #expect(folders.sessions.isEmpty)
+    #expect(terminal.said.contains("Saved. Open it with: brain meetings open"))
+}
+
+@Test func anUnfinishedSessionIsOfferedByTimeOnly() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    try folders.left("old", started: clock.now() - 3600, with: [name])
+    let terminal = FakeTerminal(["n", "n"])
+    _ = await run(folders, terminal, FakeCapture(), FakeFinisher(), clock: clock)
+    let offer = try #require(terminal.said.first { $0.hasPrefix("A recording from ") })
+    #expect(offer.hasSuffix(" was never written up. Transcribe it now? [y/N] "))
+    #expect(!offer.contains(name))
+    #expect(folders.sessions == ["old"])
+}
+
+@Test func unfinishedAudioOlderThanSevenDaysGoes() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    try folders.left("old", started: clock.now() - 8 * 86400)
+    try folders.left("recent", started: clock.now() - 6 * 86400)
+    expire(in: folders.env.work, now: clock.now())
+    #expect(folders.sessions == ["recent"])
+}
+
+@Test func silentSidesAreNamedAfterFifteenSeconds() {
+    var watch = SilenceWatch(start: 0)
+    watch.note(.you, peak: 0.5, at: 10)
+    watch.note(.them, peak: 0, at: 14)
+    #expect(watch.tick(at: 14.9) == [])
+    // `them` sent only silence; a side that sends no level at all is the same.
+    #expect(watch.tick(at: 15) == [.them])
+    #expect(watch.tick(at: 25) == [.you, .them])
+}
+
+@Test func fifteenSilentSecondsWarnsAndNamesTheDevice() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    capture.events = [.device(.you, "Yeti"), .device(.them, "ASUS speakers")]
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    terminal.onStatus = { status, terminal in
+        if status.contains("silent") { terminal.press(.stop) } else { clock.advance(16) }
+    }
+    _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
+    #expect(terminal.everything.contains("them silent: ASUS speakers"))
+    #expect(terminal.everything.contains("you silent: Yeti"))
+}
+
+@Test func aNewDeviceIsNamedAndRecordingCarriesOn() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    capture.events = [.device(.you, "Yeti"), .device(.you, "AirPods")]
+    let terminal = FakeTerminal(["y", ""])
+    let finisher = FakeFinisher()
+    _ = await run(folders, terminal, capture, finisher)
+    #expect(terminal.said.contains("you: now listening to AirPods"))
+    #expect(finisher.finished.count == 1)
+}
+
+@Test func aFailedStartLeavesNoSession() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    capture.fails = true
+    let terminal = FakeTerminal(["y", name])
+    let finisher = FakeFinisher()
+    #expect(await run(folders, terminal, capture, finisher) == 1)
+    #expect(terminal.everything.contains("no microphone here"))
+    #expect(folders.sessions.isEmpty)
+    #expect(finisher.finished.isEmpty)
+}
+
+@Test func offsetsAreOnDiskBeforeStop() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    capture.events = [.started(.you, offset: 0.25)]
+    _ = await run(folders, FakeTerminal(["y", ""]), capture, FakeFinisher())
+    #expect(capture.atStop?.youOffset == 0.25)
+}
+
+@Test func theWordsAskedAreExactly() async throws {
+    let folders = try Folders()
+    let terminal = FakeTerminal(["y", ""])
+    _ = await run(folders, terminal, FakeCapture(), FakeFinisher())
+    for words in [line, consent, who, "Recording. Enter stops and transcribes. d then Enter stops and deletes."] {
+        #expect(terminal.said.contains(words), "\(words)")
+    }
+}
+
+@Test func aHeldSessionIsNotOfferedDroppedOrExpired() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    let folder = try folders.left("live", started: clock.now() - 9 * 86400)
+    let held = try #require(FileLock(folder))
+    #expect(unfinished(in: folders.env.work).isEmpty)
+    expire(in: folders.env.work, now: clock.now())
+    #expect(await drop(env: folders.env, terminal: FakeTerminal()) == 0)
+    #expect(folders.sessions == ["live"])
+    _ = held
+}
+
+@Test func dropDeletesWhatWasNeverWrittenUp() async throws {
+    let folders = try Folders()
+    try folders.left("a", started: Clock().now())
+    #expect(await drop(env: folders.env, terminal: FakeTerminal()) == 0)
+    #expect(folders.sessions.isEmpty)
+}
+
+@Test func anOfferedHeldCallStaysHeld() async throws {
+    let folders = try Folders()
+    let chosen = folders.root.appendingPathComponent("held")
+    try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+    try folders.left("old", started: Clock().now(), notes: chosen)
+    let finisher = FakeFinisher()
+    _ = await run(folders, FakeTerminal(["y", "n"]), FakeCapture(), finisher)
+    #expect(finisher.finished.map(\.notes) == [chosen.path])
+}
+
+@Test func nothingPrintedHoldsANameOrText() async throws {
+    let folders = try Folders()
+    let finisher = FakeFinisher()
+    finisher.fails = true
+    let terminal = FakeTerminal(["y", name])
+    _ = await run(folders, terminal, FakeCapture(), finisher)
+    _ = await retry(env: folders.env, terminal: terminal, finisher: finisher)
+    _ = await drop(env: folders.env, terminal: terminal)
+    #expect(!terminal.everything.contains("Zebedee"))
+}
+
+@Test func checkSaysWhetherEachSideWasHeard() async throws {
+    let capture = FakeCapture()
+    capture.events = [.device(.you, "Yeti"), .device(.them, "ASUS"), .level(.you, 0.4), .level(.them, 0)]
+    let terminal = FakeTerminal(key: nil)
+    let code = await check(terminal: terminal, capture: capture, playSound: {}, pause: { _ in })
+    #expect(code == 1)
+    #expect(terminal.said.contains("you: heard (Yeti)"))
+    #expect(terminal.said.contains("them: SILENT (ASUS)"))
+}
+
+@Test func checkRefusesANonTerminalAndKeepsNoAudio() async throws {
+    let refused = FakeCapture()
+    #expect(await check(terminal: FakeTerminal(interactive: false), capture: refused, playSound: {}, pause: { _ in }) == 1)
+    #expect(refused.starts == 0)
+    for key in [Key?.none, .keep] {
+        let capture = FakeCapture()
+        let code = await check(terminal: FakeTerminal(key: key), capture: capture, playSound: {}, pause: { _ in
+            if key != nil { try? await Task.sleep(for: .seconds(5)) }
+        })
+        #expect(code == (key == nil ? 1 : 130))
+        #expect(capture.stops == 1)
+        let folder = try #require(capture.folder)
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+}
+
+@Test func aNewRunExpiresOldAudioBeforeOfferingAny() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    try folders.left("old", started: clock.now() - 8 * 86400)
+    let terminal = FakeTerminal(["n"])
+    _ = await run(folders, terminal, FakeCapture(), FakeFinisher(), clock: clock)
+    #expect(folders.sessions.isEmpty)
+    #expect(!terminal.said.contains { $0.hasPrefix("A recording from ") })
+}
+
+@Test func enterDoesNotCutACheckShort() async throws {
+    let capture = FakeCapture()
+    capture.events = [.level(.you, 0.4), .level(.them, 0.4)]
+    let code = await check(terminal: FakeTerminal(key: .stop), capture: capture, playSound: {}, pause: { _ in
+        try? await Task.sleep(for: .milliseconds(20))
+    })
+    #expect(code == 0)
+}
