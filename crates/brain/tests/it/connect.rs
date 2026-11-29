@@ -581,3 +581,35 @@ fn connect_saves_the_indexes_a_session_starts_with() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("/no/such/folder"));
 }
+
+/// A command file as `connect` wrote it.
+fn written_command(h: &Home, name: &str) -> String {
+    fs::read_to_string(plugin(h).join(format!("brain/commands/{name}.md"))).unwrap()
+}
+
+fn connected() -> Home {
+    let h = Home::new();
+    h.init();
+    install(&h);
+    let stub = stub_claude();
+    let home = tempfile::tempdir().unwrap();
+    assert!(connect(&h, stub.path(), home.path()).status.success());
+    h
+}
+
+#[test]
+fn every_tutorial_alias_starts_the_same_tutorial() {
+    let h = connected();
+    let tutorial = written_command(&h, "tutorial");
+    assert!(tutorial.contains("`tutorial` tool"), "{tutorial}");
+    for alias in ["walkthrough", "guide"] {
+        assert_eq!(written_command(&h, alias), tutorial, "{alias}");
+    }
+    assert!(written_command(&h, "help").contains("one next step"));
+}
+
+#[test]
+fn setup_ends_by_starting_the_tutorial() {
+    let setup = written_command(&connected(), "setup");
+    assert!(setup.contains("`tutorial` tool with step 1"), "{setup}");
+}

@@ -724,3 +724,32 @@ fn no_command_file_puts_an_answer_in_double_quotes() {
     let stray = [(PathBuf::from("a.md"), "`--me \"<name>\"`".to_string())];
     assert_eq!(doubling(&stray), ["a.md"]);
 }
+
+/// Help answers what the person is doing, and is not a list of commands.
+#[test]
+fn the_help_command_text_names_at_most_one_command() {
+    let named = |text: &str| -> std::collections::BTreeSet<String> {
+        ["/brain:", "{{brain}}"]
+            .iter()
+            .flat_map(|mark| {
+                text.match_indices(mark).map(|(at, _)| {
+                    text[at..]
+                        .split(['`', ' ', '\n', ',', '.'])
+                        .next()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+            })
+            .collect()
+    };
+    let help = plugin_files()
+        .into_iter()
+        .find(|(path, _)| path.ends_with("help.md"))
+        .expect("plugin/help.md")
+        .1;
+    assert!(named(&help).len() <= 1, "{:?}", named(&help));
+    assert_eq!(
+        named("/brain:setup, then /brain:tutorial or /brain:setup.").len(),
+        2
+    );
+}
