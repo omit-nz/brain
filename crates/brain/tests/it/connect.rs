@@ -614,4 +614,9 @@ fn every_tutorial_alias_starts_the_same_tutorial() {
 fn setup_ends_by_starting_the_tutorial() {
     let setup = written_command(&connected(), "setup");
     assert!(setup.contains("`tutorial` tool with step 1"), "{setup}");
+    // "That last one" is the sessions question, so nothing is asked between them.
+    assert!(
+        setup.contains("reads their past Claude Code sessions. Say with that last one"),
+        "{setup}"
+    );
 }

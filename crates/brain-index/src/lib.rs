@@ -203,7 +203,7 @@ impl Index {
         let mut st = self.conn.prepare(&format!(
             "SELECT n.note_uuid, n.path, n.title, n.kind, n.said, c.body
              FROM notes n JOIN notes_content c ON c.id = n.id
-             WHERE n.place = 'kept' AND {only}"
+             WHERE n.place = 'kept' AND n.path NOT LIKE 'rooms/%' AND {only}"
         ))?;
         let rows = st.query_map(params, |r| {
             Ok(Shown {
@@ -263,7 +263,8 @@ impl Index {
     }
 }
 
-/// A kept note as it is shown to the person: its body is the indexed one, never read again.
+/// A kept note as it is shown to the person, room posts apart: its body is the indexed one, never
+/// read again.
 #[derive(Debug, Clone)]
 pub struct Shown {
     pub note_uuid: Option<uuid::Uuid>,

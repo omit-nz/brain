@@ -272,6 +272,7 @@ fn date_copies(
             continue;
         }
         let text = split.render();
+        ledger.reads(vault, &stamp.rel, &hash(raw.as_bytes()));
         keys.push((rel_key(&stamp.rel), stamp.key.clone()));
         changes.push(review::Change::new(stamp.rel.clone(), raw, text));
     }
@@ -281,21 +282,20 @@ fn date_copies(
     let mut paths: Vec<String> = changes.iter().map(|c| format!("{}\n", c.path())).collect();
     paths.sort();
     let name = format!("dated-copies-{today}.txt");
-    let name = archive_name(&dirs.data, Path::new(&name), Path::new(""), |_| false);
-    write_atomic(
-        &dirs.data,
-        &name,
-        paths.concat().as_bytes(),
-        Privacy::Private,
-    )?;
-    let copies = match changes.len() {
-        1 => "1 copy".to_string(),
-        n => format!("{n} copies"),
-    };
-    println!(
-        "dating {copies} with their memory's own date; {} lists them",
-        crate::out::terminal(&dirs.data.join(&name).display().to_string())
-    );
+    let listed = paths.concat();
+    // A write refused on every pass is said and listed once, not once a pass.
+    if std::fs::read_to_string(dirs.data.join(&name)).ok().as_ref() != Some(&listed) {
+        let name = archive_name(&dirs.data, Path::new(&name), Path::new(""), |_| false);
+        write_atomic(&dirs.data, &name, listed.as_bytes(), Privacy::Private)?;
+        let copies = match changes.len() {
+            1 => "1 copy".to_string(),
+            n => format!("{n} copies"),
+        };
+        println!(
+            "dating {copies} with their memory's own date; {} lists them",
+            crate::out::terminal(&dirs.data.join(&name).display().to_string())
+        );
+    }
     let done = review::write(
         vault,
         &changes,

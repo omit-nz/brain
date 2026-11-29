@@ -272,3 +272,68 @@ fn an_old_copy_gets_no_date_from_a_changed_memory() {
     );
     assert_eq!(copy(&h, "one").unwrap(), before);
 }
+
+/// A dating cut short leaves a record of bytes never written. A "still true" before the next
+/// pass is recorded over what the copy holds, so it still follows.
+#[test]
+fn a_confirm_after_a_cut_dating_still_follows() {
+    let (h, p) = copied_before(&["one"]);
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_ABORT_AFTER_CLEARED", "0")
+        .args(["--now", "2026-11-29T00:00:00Z", "memory", "run"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let mut m = crate::mcp::Mcp::spawn(&h, &[], &["--now", "2026-11-29T00:00:00Z"]);
+    let (said, failed) = m.text("confirm", serde_json::json!({ "target": ONE }));
+    assert!(!failed, "{said}");
+    run_pass(&h);
+    stamped(&p, "one", "egret moved");
+    let out = run_pass(&h);
+    assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
+}
+
+/// A write refused on every pass is listed once, not once a pass.
+#[cfg(unix)]
+#[test]
+fn a_dating_refused_again_makes_no_second_list() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, _p) = copied_before(&["one"]);
+    let folder = h.vault.path().join("working-memory/-proj");
+    let allow = |mode: u32| {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o500);
+    for _ in 0..3 {
+        run_pass(&h);
+    }
+    let made = lists(&h);
+    allow(0o700);
+    assert_eq!(made, ["dated-copies-2026-11-29.txt"]);
+}
+
+/// A record left saying what was about to be written, the copy still as it was: dating it
+/// records over what is there.
+#[test]
+fn dating_after_another_cut_rewrite_still_follows() {
+    let (h, p) = copied_before(&["one"]);
+    let path = h.home.path().join("data/import-ledger.json");
+    let mut ledger: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let entry = &mut ledger["memory/-proj/one.md"];
+    entry["was"] = entry["dst_hash"].clone();
+    entry["dst_hash"] = digest(b"never written").into();
+    fs::write(&path, serde_json::to_string(&ledger).unwrap()).unwrap();
+    // Killed once the note is written, before the pass could record what is there.
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_ABORT_AFTER_CLEARED", "1")
+        .args(["--now", "2026-11-29T00:00:00Z", "memory", "run"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(copy(&h, "one").unwrap().contains(LINE));
+    stamped(&p, "one", "egret moved");
+    let out = run_pass(&h);
+    assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
+}

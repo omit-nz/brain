@@ -7,13 +7,14 @@ use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use brain_index::{Index, Noted};
-use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Place, Split, Vault, rel_key, text_of};
+use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Place, Split, Value, Vault, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
 use jiff::ToSpan;
 use jiff::civil::Date;
 
 use crate::import;
+use crate::room;
 
 pub struct Capture<'a> {
     pub text: &'a str,
@@ -173,6 +174,11 @@ pub fn confirm(
         "{} is not a kept note, so brain would never ask about it again",
         noted.path
     );
+    ensure!(
+        !rel.starts_with(room::ROOMS),
+        "{} is a room post, another session's message",
+        noted.path
+    );
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
     let raw = vault
         .read(&rel)
@@ -192,19 +198,24 @@ pub fn confirm(
 fn confirmed(raw: &str, me: &str, today: Date, review: Date) -> anyhow::Result<String> {
     let mut split = Split::parse(raw);
     ensure!(split.fm.is_ok(), "its frontmatter cannot be read");
-    let owner = match &split.fm {
-        Ok(Some(fm)) => text_of(fm.get("owner")),
-        _ => None,
+    // A list, a link or a nested key is somebody too: only a blank or missing owner is nobody.
+    let (nobody, mine) = match &split.fm {
+        Ok(Some(fm)) => match fm.get("owner") {
+            Some(Value::Text(owner)) => (owner.trim().is_empty(), owner == me),
+            Some(_) => (false, false),
+            None => (!fm.misplaced("owner"), false),
+        },
+        _ => (true, false),
     };
     ensure!(
-        owner.as_deref().is_none_or(|owner| owner == me),
-        "it is another person's note"
+        nobody || mine,
+        "it is another person's note, or its owner cannot be read"
     );
     let mut fields = vec![
         ("confirmed", today.to_string()),
         ("review", review.to_string()),
     ];
-    if owner.is_none() {
+    if nobody {
         fields.insert(0, ("owner", me.to_string()));
     }
     let refused = || anyhow::anyhow!("its frontmatter cannot take the dates");

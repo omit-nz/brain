@@ -217,6 +217,7 @@ pub fn rewrite_one(
 ) -> anyhow::Result<()> {
     let (before, before_archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
     let (mut ledger, mut archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
+    ledger.reads(vault, &rel, &hash(raw.as_bytes()));
     let change = [Change::new(rel, raw, text)];
     let out = write(
         vault,

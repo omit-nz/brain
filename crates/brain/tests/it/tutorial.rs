@@ -235,3 +235,68 @@ fn the_tutorial_names_no_command() {
         assert!(!said.contains('`'), "{n}: {said}");
     }
 }
+
+/// Notes the first step does not list, in the inbox or under `private/`, are still notes read.
+#[test]
+fn notes_that_are_not_listed_do_not_read_as_still_reading() {
+    for rel in ["0-inbox/captured.md", "private/apart.md"] {
+        let h = home(&[(rel, TEXT)]);
+        let held = writing(&h);
+        let said = step(&mut server(&h), Some(1));
+        drop(held);
+        assert!(said.contains("holds no notes yet"), "{rel}: {said}");
+    }
+}
+
+/// A post is another session's message, not a note to ask the person about.
+#[test]
+fn a_room_post_is_neither_offered_nor_confirmed() {
+    let h = home(&[]);
+    let mut m = server(&h);
+    let (posted, failed) = m.text("room_post", json!({"text": "egret in the reeds"}));
+    assert!(!failed, "{posted}");
+    h.run(&["index"]);
+    for n in [1, 3] {
+        let said = step(&mut m, Some(n));
+        assert!(!said.contains("rooms/"), "{said}");
+    }
+    let post = fs::read_dir(h.vault.path().join("rooms/squads"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let target = format!("rooms/squads/{}", post.to_str().unwrap());
+    let (said, failed) = m.text("confirm", json!({ "target": target }));
+    assert!(failed && said.contains("post"), "{said}");
+}
+
+/// A memory withheld for what looks like a key is in no step.
+#[test]
+fn a_withheld_memory_is_in_no_step() {
+    let key = "q7".repeat(6);
+    let h = home(&[(
+        "working-memory/-p/key.md",
+        &format!("heron password: {key}\n"),
+    )]);
+    let mut m = server(&h);
+    for n in 1..=4 {
+        let said = step(&mut m, Some(n));
+        assert!(!said.contains(&key) && !said.contains("key.md"), "{said}");
+    }
+}
+
+/// A memory withheld for what looks like a key is never indexed, so waiting for it never ends.
+#[test]
+fn a_withheld_memory_alone_does_not_read_as_still_reading() {
+    let (h, projects) = following_a_memory();
+    let key = "q7".repeat(6);
+    let memory = projects.path().join("-proj/memory/one.md");
+    fs::write(memory, format!("password: {key}\n")).unwrap();
+    h.run(&["memory", "run"]);
+    h.run(&["index"]);
+    let held = writing(&h);
+    let said = step(&mut server(&h), Some(1));
+    drop(held);
+    assert!(said.contains("holds no notes yet"), "{said}");
+}

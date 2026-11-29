@@ -247,3 +247,36 @@ fn review_days_is_read_and_held_in_bounds() {
     let config = fs::read_to_string(&path).unwrap();
     assert!(config.contains("days = 30"), "{config}");
 }
+
+/// Whoever a note says it belongs to, in whatever shape, it is not replaced.
+#[test]
+fn confirm_never_replaces_an_owner_it_cannot_read() {
+    let notes = [
+        ("3-permanent/list.md", "---\nowner:\n  - sam\n---\negret\n"),
+        ("3-permanent/flow.md", "---\nowner: [sam]\n---\negret\n"),
+        ("3-permanent/linked.md", "---\nowner: [[Sam]]\n---\negret\n"),
+        (
+            "3-permanent/under.md",
+            "---\nmeta:\n  owner: sam\n---\negret\n",
+        ),
+    ];
+    let h = home(&notes);
+    for (rel, _) in notes {
+        let held = read(&h, rel);
+        let (said, failed) = confirm(&h, TODAY, rel);
+        assert!(failed, "{rel}: {said}");
+        assert_eq!(read(&h, rel), held, "{rel}");
+    }
+}
+
+#[test]
+fn confirm_refuses_a_withheld_stub() {
+    let (h, _projects, source) = followed();
+    let key = "q7".repeat(6);
+    remember(&source, &format!("password: {key}"));
+    h.run(&["memory", "run"]);
+    let stub = read(&h, COPY);
+    let (said, failed) = confirm(&h, TODAY, COPY);
+    assert!(failed, "{said}");
+    assert_eq!(read(&h, COPY), stub);
+}

@@ -4,7 +4,7 @@
 
 use anyhow::{Context, ensure};
 use brain_index::{Index, Shown};
-use brain_note::{Entry, Place, Vault};
+use brain_note::{Entry, Place, Vault, holds_secret, is_withheld};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use jiff::Timestamp;
@@ -54,7 +54,7 @@ pub fn step(
                      with search_my_brain and name the note. Then call tutorial with step 2.",
                     refs.join("\n")
                 )
-            } else if still_reading(dirs, config, vault) {
+            } else if index.stats()?.notes == 0 && still_reading(dirs, config, vault) {
                 remember = None;
                 "Step 1 of 4: brain is still reading what is on this computer. Say so, and call \
                  tutorial with step 1 again in a few minutes."
@@ -99,15 +99,33 @@ fn named(note: &Shown) -> String {
     fence_ref(note.note_uuid, &note.path, &note.title, Some(note.kind))
 }
 
-/// Whether an empty index is one the daemon has yet to fill.
+/// Whether the daemon has something to fill an empty index with: a note the index will take, or,
+/// with none in the vault yet, a memory to copy.
 fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
-    Lock::is_held(&writer_lock(dirs))
-        && (config
+    if !Lock::is_held(&writer_lock(dirs)) {
+        return false;
+    }
+    let mut notes = vault
+        .walk()
+        .filter_map(|e| match e {
+            Entry::Note { rel, .. } => Some(rel),
+            _ => None,
+        })
+        .peekable();
+    if notes.peek().is_none() {
+        return config
             .memory
             .projects
             .as_deref()
-            .is_some_and(import::any_memory)
-            || vault.walk().any(|e| matches!(e, Entry::Note { .. })))
+            .is_some_and(import::any_memory);
+    }
+    // The index never takes a memory that holds a key, or the note saying one was withheld.
+    notes.any(|rel| {
+        !(vault.layout.is_memory(&rel)
+            && vault
+                .read(&rel)
+                .is_ok_and(|raw| holds_secret(&raw) || is_withheld(&raw)))
+    })
 }
 
 /// Step four: what brain reads and holds.
