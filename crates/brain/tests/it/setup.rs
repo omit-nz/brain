@@ -1195,3 +1195,21 @@ fn a_folder_brain_wrote_in_is_taken_afresh() {
     fs::remove_dir_all(h.home.path().join("config")).unwrap();
     ran(&h, &["--vault", h.vault.path().to_str().unwrap()], "");
 }
+
+/// `typo/../notes` opens as `notes` once making the folder has made `typo`.
+#[test]
+fn a_way_through_a_missing_folder_reaches_no_found_notes() {
+    let h = Home::new();
+    h.put("notes/a.md", "a note\n");
+    let before = tree(h.vault.path());
+    let through = h.vault.path().join("typo").join("..").join("notes");
+    let outs = [
+        init(&h, h.user.path(), Some(&through)),
+        setup(&h, &["--vault", through.to_str().unwrap()], ""),
+    ];
+    for out in outs {
+        assert_eq!(out.status.code(), Some(1));
+    }
+    assert_eq!(tree(h.vault.path()), before);
+    assert!(!set_up(&h));
+}

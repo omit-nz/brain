@@ -2,7 +2,7 @@
 //! last, so whoever finds it finds the folder and the index in place.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use brain_index::Index;
@@ -434,6 +434,12 @@ pub fn check_vault(root: &Path, named: bool, configured: Option<&Path>) -> anyho
             root.display()
         );
     }
+    // Making `typo/../notes` makes `typo`, and only then does it open as `notes`: unchecked.
+    ensure!(
+        root.exists() || !root.components().any(|part| part == Component::ParentDir),
+        "{} is not there; give the notes folder as a path without `..`",
+        root.display()
+    );
     if configured.is_none_or(|old| resolved(root) != resolved(old)) {
         ensure!(
             !holds_found_notes(root),
