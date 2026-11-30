@@ -814,6 +814,78 @@ fn a_value_behind_an_unclosed_quote_is_a_secret() {
     }
 }
 
+/// A name and its fence inside a list or a quotation, a comment opening the block, and a quote
+/// left alone on the name's line.
+#[test]
+fn a_value_behind_a_marker_a_comment_or_a_lone_quote_is_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("- password:\n- {f}\n  {v}\n  {f}"),
+        format!("password:\n* {f}sh\n  {v}\n  {f}"),
+        format!("1. password:\n2. {f}\n   {v}\n   {f}"),
+        format!("> password:\n> {f}\n> {v}\n> {f}"),
+        format!(">> password:\r\n>> {f}\r\n>> {v}"),
+        format!("password:\n{f}\n# prod\n{v}\n{f}"),
+        format!("password:\n{f}\n// prod\n# second\n{v}\n{f}"),
+        format!("password: {f}\n# prod\n{v}\n{f}"),
+        format!("password: \"\n{v}\nnoted"),
+        format!("password:'\n{v}"),
+        format!("password = \"\"\"\n{v}\n\"\"\""),
+        format!("'password' => \"\n{v}\n\""),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        "- Token:\n- Rotate it monthly".to_string(),
+        "> API key:\n> stored in the office safe".to_string(),
+        format!("Token:\n{f}sh\n# refresh it\nexport KILN_DIR=out\n{f}"),
+        "password:\n# Rotation of credentials".to_string(),
+        "the password is \"\nkept elsewhere".to_string(),
+        "token = \"\"".to_string(),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+}
+
+/// What the fence read holds stays held, whatever the marker read takes out.
+#[test]
+fn a_value_that_looks_like_a_marker_or_a_comment_is_still_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password:\n{f}\n#{v}\n{f}"),
+        format!("password:\n~~~\n//{v}\n~~~"),
+        format!("{f}sh\nls\n{f}\n## password:\n{f}\n{v}\n{f}"),
+        format!("password:\n{f}\n>{v}\n{f}"),
+        format!("> password:\n>\n> {v}"),
+        format!("> password:\n>\n> {f}\n> {v}\n> {f}"),
+        format!("password: \"\n#{v}\n\""),
+        format!("> password:\n> {f}\n> #{v}\n> {f}"),
+        format!("password:\n-   {f}\n    {v}"),
+        format!("password:\n1.  {f}\n    {v}"),
+        format!("password:\n-\t{f}\n{v}"),
+        format!("**password:** \"\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A comment is read past only where it opens a block, and a quote only where it opens a value.
+#[test]
+fn a_comment_or_a_closing_quote_elsewhere_joins_nothing() {
+    let f = "`".repeat(3);
+    for text in [
+        "password:\n# prod\nSunshine.".to_string(),
+        format!("{f}\nexport A\n{f}\npassword:\n# prod\nSunshine."),
+        "case \"token:\"\ncontinue".to_string(),
+        "printf \"API token: \"\nstty_restore".to_string(),
+        "labelled \"password:\"\nContinue".to_string(),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+}
+
 #[test]
 fn ordinary_text_holds_no_secret() {
     for &text in ORDINARY {
