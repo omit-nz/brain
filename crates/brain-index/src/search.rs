@@ -14,7 +14,8 @@ use ll_core::embed::EmbeddingProvider;
 use ll_core::graph::{GraphEdges, personalized_pagerank};
 use ll_core::rerank::rerank;
 use ll_core::scoring::{
-    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, try_fts_bm25_query,
+    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, fts_escape,
+    try_fts_bm25_query,
 };
 use rusqlite::OptionalExtension;
 
@@ -67,7 +68,8 @@ pub struct Found {
     pub hits: Vec<Hit>,
     /// Whether any note matched a word of the question, the loose OR fallback included.
     pub words: bool,
-    /// Whether the cross-encoder judged the hits, so only those at or above `RERANK_FLOOR` remain.
+    /// Whether the cross-encoder judged the hits, so only those at or above `RERANK_FLOOR` remain,
+    /// and, for a search of `TOPIC_WORDS` or fewer, those holding every word of it.
     pub reranked: bool,
 }
 
@@ -77,9 +79,14 @@ pub struct Found {
 /// questions and dropped 8 of 9 the vault cannot answer.
 pub const RERANK_FLOOR: f64 = 0.0;
 
-/// What a search means, decided here once for every door: reranked, a gap when no hit is left
-/// above the floor, whatever words matched, since the loose word fallback matches nearly any
-/// question on a large vault; otherwise a gap when no word matched.
+/// A search of this many words or fewer names a topic and asks no question. The cross-encoder
+/// judges whether a passage answers a question, and scores most notes about a bare topic below the
+/// floor, so for such a search a note holding every word of it stays as well.
+const TOPIC_WORDS: usize = 3;
+
+/// What a search means, decided here once for every door: reranked, a gap when the judging left no
+/// hit, whatever words matched, since the loose word fallback matches nearly any question on a
+/// large vault; otherwise a gap when no word matched.
 pub fn is_gap(found: &Found) -> bool {
     if found.reranked {
         found.hits.is_empty()
@@ -269,6 +276,11 @@ impl Index {
                 .map(|h| (h.path.clone(), format!("{}\n{}", h.title, h.body)))
                 .collect();
             let order = rerank(text, &docs, docs.len());
+            let about = if text.split(' ').count() <= TOPIC_WORDS {
+                self.holding_all(text, config)?
+            } else {
+                HashSet::new()
+            };
             // A cross-encoder that scored nothing (its model would not load) leaves the fused
             // order, judged by words as an unreranked search is.
             if pool.is_empty() || !order.is_empty() {
@@ -276,7 +288,7 @@ impl Index {
                 let mut head: Vec<Option<Hit>> = pool.into_iter().map(Some).collect();
                 hits = order
                     .iter()
-                    .filter(|r| r.score >= RERANK_FLOOR)
+                    .filter(|r| r.score >= RERANK_FLOOR || about.contains(&r.path))
                     .filter_map(|r| {
                         head[r.index].take().map(|mut h| {
                             h.score = r.score;
@@ -290,6 +302,16 @@ impl Index {
 
         found.hits = hits;
         Ok((found, judged))
+    }
+
+    /// The paths in the scope's view of the notes holding every word of `text`.
+    fn holding_all(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
+        let (fts, items) = (config.fts_table, config.items_table);
+        let mut st = self.conn.prepare(&format!(
+            "SELECT n.path FROM {fts} JOIN {items} n ON n.id = {fts}.rowid WHERE {fts} MATCH ?1"
+        ))?;
+        let paths = st.query_map([fts_escape(text)], |r| r.get(0))?;
+        Ok(paths.collect::<Result<_, _>>()?)
     }
 
     /// The note at `path` as a hit, when the scope's view holds it and the query takes its kind.

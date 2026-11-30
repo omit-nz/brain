@@ -1,4 +1,4 @@
-use brain_index::{Found, Hit, Query, Scope, is_gap};
+use brain_index::{Found, Hit, Index, Query, Scope, is_gap};
 use brain_note::{Kind, Place};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 
@@ -177,6 +177,70 @@ fn a_reranked_search_with_no_answer_is_a_gap() {
     let mut q = query("what is the capital of France");
     q.rerank = true;
     let found = idx.search(&q, None).unwrap();
+    assert!(found.words);
+    assert_eq!(paths(&found.hits), Vec::<&str>::new());
+    assert!(is_gap(&found));
+}
+
+/// Invented notes about one small business, none of which "answers" a bare word.
+fn topics() -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put(
+        "meeting.md",
+        "# Meeting notes with the plumber\n\nThe plumber wants a booking form. They asked for a meeting next Thursday to see a draft.\n",
+    );
+    f.put(
+        "website.md",
+        "# Website launch checklist\n\nCheck the contact form, the map, the opening hours and the page titles before a website goes live.\n",
+    );
+    f.put(
+        "orchard.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    );
+    let mut idx = f.index();
+    idx.reindex(&f.vault()).unwrap();
+    (f, idx)
+}
+
+fn judged(idx: &Index, text: &str) -> Found {
+    let mut q = query(text);
+    q.rerank = true;
+    idx.search(&q, None).unwrap()
+}
+
+/// A few bare words are no question for the cross-encoder, which scores most notes about them
+/// below the floor: a note holding every one of them is kept.
+#[test]
+fn a_reranked_search_of_a_few_words_keeps_the_notes_holding_them() {
+    let (_f, idx) = topics();
+    for (words, path) in [
+        ("meeting", "meeting.md"),
+        ("website", "website.md"),
+        ("website checklist", "website.md"),
+        ("form map page", "website.md"),
+    ] {
+        let found = judged(&idx, words);
+        assert_eq!(paths(&found.hits), vec![path], "{words}");
+        assert!(!is_gap(&found), "{words}");
+    }
+}
+
+/// Every word, not any: a note sharing only one of a few words is still judged on the floor.
+#[test]
+fn a_few_words_no_note_holds_together_are_a_gap() {
+    let (_f, idx) = topics();
+    for words in ["meeting zeppelin", "scuba diving lessons"] {
+        let found = judged(&idx, words);
+        assert_eq!(paths(&found.hits), Vec::<&str>::new(), "{words}");
+        assert!(is_gap(&found), "{words}");
+    }
+}
+
+/// From four words on, a search is a question and the floor alone judges it.
+#[test]
+fn a_longer_search_is_judged_on_the_floor_though_a_note_holds_every_word() {
+    let (_f, idx) = topics();
+    let found = judged(&idx, "form map page live");
     assert!(found.words);
     assert_eq!(paths(&found.hits), Vec::<&str>::new());
     assert!(is_gap(&found));
