@@ -313,6 +313,8 @@ impl Sessions {
         if judge {
             crate::embed::runtime().context("reranking needs ONNX Runtime")?;
         }
+        // SQLite reads a NUL as the end of a string, so it parts words as a space does.
+        let query = &query.replace('\0', " ");
         let words = fts_escape_or(query);
         if words.is_empty() {
             return Ok(Vec::new());

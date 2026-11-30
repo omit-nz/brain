@@ -194,6 +194,14 @@ fn a_short_search_keeps_the_exchanges_holding_its_words() {
     }
 }
 
+/// An AI tool can send any text, and SQLite reads a NUL as the end of a string.
+#[test]
+fn a_nul_in_a_query_separates_words() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "where is the glaze")]);
+    assert_eq!(t.texts("glaze\0shelf").len(), 1);
+}
+
 #[test]
 fn reading_again_replaces_an_exchange() {
     let mut t = Store::new();

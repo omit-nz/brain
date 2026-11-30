@@ -178,7 +178,12 @@ impl Index {
         if q.rerank {
             crate::embed::runtime().context("reranking needs ONNX Runtime")?;
         }
-        let text = q.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // SQLite reads a NUL as the end of a string, so it parts words as a space does.
+        let words = q.text.split(|c: char| c.is_whitespace() || c == '\0');
+        let text = words
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         if text.is_empty() {
             return Ok(Found {
                 hits: Vec::new(),
