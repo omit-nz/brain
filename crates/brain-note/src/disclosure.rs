@@ -304,19 +304,24 @@ fn unix_lines(text: &str) -> String {
 }
 
 /// Whether `text` holds what looks like a credential: as written, with its blank lines out, with
-/// its code fences out too (see `unfenced`), or with what else Markdown and code put between a
-/// name and its value out (see `plain`). Each read only adds: what an earlier one holds is never
-/// let through, so a new shape is a new read and no earlier one changes.
+/// its code fences out too (see `unfenced`), with what else Markdown and code put between a name
+/// and its value out (see `plain`), or in the next line of content after a name that was given
+/// nothing on its own line (`holds_secret_carried`). Each read only adds: what an earlier one
+/// holds is never let through, so a new shape never changes an earlier read.
 pub fn holds_secret(text: &str) -> bool {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tight = lines.join("\n");
     let unfenced: Vec<&str> = lines.iter().filter_map(|l| unfenced(l)).collect();
     let unfenced = unfenced.join("\n");
     let plain = plain(&lines);
+    // The fence and marker reads stay beside the later-line rule, so that nothing 0.2.17 held is
+    // let go, by construction. They can go once `holds_secret_carried` alone shows no loss against
+    // them on a differential run over made-up input. New markup goes into `content`, not here.
     holds_secret_as_written(text)
         || holds_secret_as_written(&tight)
         || (unfenced != tight && holds_secret_as_written(&unfenced))
         || (plain != unfenced && holds_secret_as_written(&plain))
+        || holds_secret_carried(text)
 }
 
 /// `line` without a code fence: nothing of a line that is one, and the rest of a line that ends
@@ -414,6 +419,102 @@ fn without_lone_quote(line: &str) -> &str {
     }
 }
 
+/// A line that ends with a name and its separator, or with the word a header's value follows,
+/// then at most what opens a value elsewhere: a quote, a code fence or a YAML block mark. `head`
+/// is the line up to the separator.
+static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?P<head>.*?(?:(?:password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret|authorization)",
+        r#"["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*|authorization:[^\S\n]*basic|bearer))[^\S\n]*"#,
+        r#"(?P<opens>["']+|(?:`{3,}|~{3,})[\w+#.-]*|[|>][+-]?\d?)?[^\S\n]*$"#,
+    ))
+    .expect("empty value pattern")
+});
+
+/// Whether the line of content after a name given nothing holds a value for it. Read from the
+/// last line up, so each line is looked at once, and only the start of a value's line is read,
+/// so many names before one long line cost no more.
+fn holds_secret_carried(text: &str) -> bool {
+    let start = |line: &str| line[..line.floor_char_boundary(CARRIED)].to_string();
+    // The ways the next line of content reads as a value: stripped, as it stands, and, for a
+    // header's scheme, joined to what follows it.
+    let mut next: [Option<String>; 3] = Default::default();
+    text.lines().rev().any(|line| {
+        let holds = next.iter().flatten().any(|value| carries(line, value));
+        if let Some(stripped) = content(line) {
+            // The scheme stands alone on its line, or with only a fence opened after it.
+            let scheme = unfenced(stripped)
+                .is_some_and(|word| word.trim_end().eq_ignore_ascii_case("basic"));
+            let joined = next[0]
+                .as_ref()
+                .filter(|_| scheme)
+                .map(|value| start(&format!("Basic {value}")));
+            let as_it_stands = line.trim_start();
+            next = [
+                Some(start(stripped)),
+                (as_it_stands != stripped).then(|| start(as_it_stands)),
+                joined,
+            ];
+        }
+        holds
+    })
+}
+
+/// As long as the longest value the patterns read at once: 256 characters of up to four bytes.
+const CARRIED: usize = 1024;
+
+/// Whether `line` gives a name nothing and `value`, said after it, would be its secret.
+fn carries(line: &str, value: &str) -> bool {
+    let Some(found) = EMPTY.captures(line) else {
+        return false;
+    };
+    // A quote that closes a string, as in `case "token:"`, makes an even count of its kind.
+    let closes = found.name("opens").is_some_and(|opens| {
+        let quote = opens.as_str().chars().next();
+        quote.is_some_and(|q| matches!(q, '"' | '\'') && line.matches(q).count() % 2 == 0)
+    });
+    // A fence's backticks, left after the separator, are no part of the name.
+    let head = found["head"].trim_end_matches(['`', '~']);
+    !closes && holds_secret_as_written(&format!("{head} {value}"))
+}
+
+/// What `line` says once the markup it leads with is off, or `None` for a line of markup alone:
+/// blank, a fence, a comment or an opening quote.
+fn content(line: &str) -> Option<&str> {
+    let mut rest = line.trim_start();
+    loop {
+        let number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        let marked = if number.len() < rest.len() {
+            number.strip_prefix(['.', ')'])
+        } else {
+            rest.strip_prefix(['-', '*', '+'])
+        };
+        let next = match rest.strip_prefix('>') {
+            Some(quoted) => quoted,
+            None => match marked.filter(|m| m.starts_with([' ', '\t'])) {
+                Some(item) => item,
+                None => break,
+            },
+        };
+        rest = next.trim_start();
+    }
+    let comment = ["#", "//", "--", ";", "<!--", "%", "REM"]
+        .iter()
+        .any(|leader| {
+            rest.strip_prefix(leader).is_some_and(|after| {
+                let after = after.trim_start_matches(['#', '/', '-']);
+                after.is_empty() || after.starts_with(char::is_whitespace)
+            })
+        });
+    let markup = rest.starts_with("```")
+        || rest.starts_with("~~~")
+        || rest
+            .trim_end()
+            .chars()
+            .all(|c| matches!(c, '"' | '\'' | '|' | '>'));
+    (!comment && !markup).then_some(rest)
+}
+
 /// The first of [`holds_secret`]'s reads alone.
 pub fn holds_secret_as_written(text: &str) -> bool {
     let text = unix_lines(text);
@@ -433,4 +534,4 @@ pub fn is_withheld(text: &str) -> bool {
 
 /// The version of how a note is read: frontmatter, places and disclosure. It goes up with every
 /// change to what a note parses to, and an index built under another version rereads every note.
-pub const RULES: u32 = 9;
+pub const RULES: u32 = 10;

@@ -814,6 +814,190 @@ fn a_value_behind_an_unclosed_quote_is_a_secret() {
     }
 }
 
+/// Comment lines and YAML block marks between a name and its value are read past.
+#[test]
+fn a_value_after_comments_or_a_block_mark_is_a_secret() {
+    let v = "q7".repeat(6);
+    for text in [
+        format!("password:\n# prod\n{v}"),
+        format!("password: |\n  {v}"),
+        format!("password: >-\n  {v}"),
+        format!("password:\n- {v}"),
+        format!("password:\n<!-- prod -->\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// What an earlier release held and the first form of the one rule let through: a value that
+/// starts like markup, a longer fence, and a header's value on a later line.
+#[test]
+fn a_value_that_starts_like_markup_or_follows_a_header_is_a_secret() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        "password:\n\n>abc12".to_string(),
+        format!("password:\n{f}\n>abc12"),
+        format!("password: {f}`\n{v}"),
+        format!("password:~~~~\n{v}"),
+        format!("Authorization: Basic\n>{v}"),
+        format!("Authorization: {f}\nBasic {v}"),
+        format!("Authorization:{f}`sh\nBasic {v}"),
+        format!("Authorization:{f}\nBasic {v}"),
+        format!("Authorization: Basic{f}\n{v}"),
+        format!("Bearer\n{f}\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A header split over three lines, a header's word inside a longer one, and a run of quotes.
+#[test]
+fn a_split_header_and_a_joined_word_are_still_secrets() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("Authorization:\n{f}\nBasic\n{v}"),
+        format!("Authorization:\nBasic\n{f}\n{v}"),
+        format!("> Authorization:\n> Basic\n> {v}"),
+        format!("OAuthBearer\n{f}\n{v}"),
+        format!("X_Bearer\n{f}\n{v}"),
+        format!("password: \"\"\"\"\"\n{v}"),
+        // A value that is itself the scheme's word stays a value of the name before it.
+        format!("password: {f}\n>Basic\nab"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        "Who holds a token:\n\n| Client | Lifetime |\n|---|---|",
+        "  secret:\n    | StripeConfig\n    | null;",
+        "a torchbearer\nCarries it",
+    ] {
+        assert!(!holds_secret(text), "{text:?}");
+    }
+}
+
+/// A fence a line ends by opening is no part of what the line gives a name, so it cannot make a
+/// short value after an arrow long enough to pass as a stand-in.
+#[test]
+fn a_fence_opened_at_the_end_of_a_line_is_read_past() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password=>Basic{f}\n{v}"),
+        format!("token =>admin{f}sh\n{v}"),
+        format!("> secret=>Basic~~~\n> {v}"),
+        format!("- api_key => note\n\npwd=>basic{f}\n{f}\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// The read with fences cut off leaves out a line that is only a fence, so cutting the fence a
+/// name's line ends by opening does not hand the name the next one, and marks after a fence are
+/// still a name's value.
+#[test]
+fn the_read_with_fences_cut_off_leaves_out_fence_lines() {
+    let f = "`".repeat(3);
+    for text in [
+        format!("token: {f}\n{f}env"),
+        format!("The field is labelled password: ~~~\n{f}text"),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        format!("passphrase:\n{f}\n>>>>>>"),
+        format!("token=\n{f}\n>>>>>>"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A backtick or a tilde after the scheme's word is no fence, so what follows stays prose.
+#[test]
+fn a_scheme_word_in_a_sentence_is_not_a_header() {
+    for text in [
+        "Authorization:\nBasic `user:password` pairs are refused.\nCertificates are required.",
+        "Supported authorization:\n- Basic `user:pass`\n- Delegated access",
+        "Authorization:\nBasic~\nmetadata goes here",
+    ] {
+        assert!(!holds_secret(text), "{text:?}");
+    }
+}
+
+/// A comment between a name and its value, which only the later-line rule reads past, so each
+/// input here rests on one part of it: the joined header, the scheme that opens a fence, a long run
+/// of quotes, the line as it stands, and the header's word inside a longer one.
+#[test]
+fn each_part_of_the_later_line_rule_holds_what_the_other_reads_do_not() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("Authorization:\n-- c\nBasic\n{v}"),
+        format!("Authorization:\nBasic {f}\n-- c\n{v}"),
+        format!("password: \"\"\"\"\"\n-- c\n{v}"),
+        "password:\n-- c\n>abc12".to_string(),
+        format!("OAuthBearer\n-- c\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A fence written with both of its marks is still a fence, before the value or on the line that
+/// names it.
+#[test]
+fn a_fence_of_mixed_marks_is_still_a_fence() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password: `~~~\n# prod\n{v}"),
+        format!("Authorization:Basic`~~~\n>{v}"),
+        format!("Authorization:\n>Basic{f}\n`~~~\n{v}"),
+        format!("secret= `~~~\n> {v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A fence opened on the scheme's own line splits a header as a fence on a line of its own does.
+#[test]
+fn a_scheme_that_opens_a_fence_is_still_a_header() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("Authorization:\nBasic {f}\n{v}"),
+        format!("Authorization:\nBasic{f}\n{v}"),
+        format!("Authorization:\nBasic {f}sh\n{v}"),
+        format!("Authorization:\nBasic ~~~\n{v}"),
+        format!("Authorization:\n> Basic {f}\n> {v}"),
+        format!("Authorization: {f}\nBasic {f}\n{v}"),
+        // The line as the value of the name before it is read too.
+        format!("password:\n> Basic{f}sh"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A carried line is read as far as the longest value the patterns take, counted in characters
+/// of any width, so a key late in a value is seen and a quoted phrase is seen to close.
+#[test]
+fn a_carried_line_is_read_to_the_longest_value() {
+    let f = "`".repeat(3);
+    let key = "aB3".repeat(6);
+    for text in [
+        format!(
+            "token:\n{f}\nhttps://example.test/{}/{key}",
+            "あ".repeat(100)
+        ),
+        format!("password =>\n{f}\n{}1", "é".repeat(170)),
+        format!("Authorization:\n{f}\nBasic{}{key}", " ".repeat(320)),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    let phrase = format!("password:\n  \"Passwords {}long\",", "must be ".repeat(41));
+    assert!(!holds_secret(&phrase), "{phrase:?}");
+}
+
 /// A name and its fence inside a list or a quotation, a comment opening the block, and a quote
 /// left alone on the name's line.
 #[test]
@@ -871,13 +1055,10 @@ fn a_value_that_looks_like_a_marker_or_a_comment_is_still_a_secret() {
     }
 }
 
-/// A comment is read past only where it opens a block, and a quote only where it opens a value.
+/// A quote that closes a string opens no value.
 #[test]
-fn a_comment_or_a_closing_quote_elsewhere_joins_nothing() {
-    let f = "`".repeat(3);
+fn a_closing_quote_joins_nothing() {
     for text in [
-        "password:\n# prod\nSunshine.".to_string(),
-        format!("{f}\nexport A\n{f}\npassword:\n# prod\nSunshine."),
         "case \"token:\"\ncontinue".to_string(),
         "printf \"API token: \"\nstty_restore".to_string(),
         "labelled \"password:\"\nContinue".to_string(),
