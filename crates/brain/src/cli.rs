@@ -609,7 +609,9 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         Some(v) => v,
         None => std::env::current_dir()?,
     };
-    let vault = setup::make_vault(&root, named)?;
+    let configured = Config::find(dirs)?.map(|config| config.vault);
+    setup::check_vault(&root, named, configured.as_deref())?;
+    let vault = setup::make_vault(&root)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
     // quietly switching usage sending back on.
     Config::update(dirs, |before| {

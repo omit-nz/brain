@@ -1043,3 +1043,201 @@ fn auto_asks_before_it_runs_anything() {
         "{command}"
     );
 }
+
+const FOUND: &str = "pointing brain at notes you already keep comes in a later release; for now \
+                     brain starts you a fresh notes folder";
+
+const THEIRS: &str = "---\nid: 0197b1c2-0000-7000-8000-000000000001\n---\nalready numbered\n";
+
+/// Every folder and file under `root`, with each file's bytes.
+fn tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.push((path.clone(), None));
+            found.extend(tree(&path));
+        } else {
+            found.push((path.clone(), Some(fs::read(&path).unwrap())));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `brain init` over `vault`, run from `cwd`; `None` leaves `--vault` off.
+fn init(h: &Home, cwd: &Path, vault: Option<&Path>) -> Output {
+    let mut c = h.command();
+    c.current_dir(cwd).args(["init", "--me", "robin"]);
+    if let Some(vault) = vault {
+        c.arg("--vault").arg(vault);
+    }
+    c.output().unwrap()
+}
+
+#[test]
+fn init_refuses_notes_brain_did_not_make() {
+    for (rel, text) in [
+        ("a.md", "no frontmatter\n"),
+        ("deep/er/b.md", "---\ntitle: b\n---\nx\n"),
+        ("private/c.md", "private\n"),
+        ("working-memory/d.md", "a memory nobody numbered\n"),
+        ("e.md", "---\nid: 12\n---\nanother tool's id\n"),
+        ("f.md", "---\ntitle: [\n---\nbroken\n"),
+    ] {
+        let h = Home::new();
+        h.put("numbered.md", THEIRS);
+        h.put(rel, text);
+        let vault = h.vault.path();
+        let before = tree(vault);
+        let elsewhere = h.user.path();
+        let outs = [
+            ("init --vault", init(&h, elsewhere, Some(vault))),
+            ("init", init(&h, vault, None)),
+            (
+                "setup",
+                setup(&h, &["--vault", vault.to_str().unwrap()], ""),
+            ),
+        ];
+        for (how, out) in outs {
+            assert_eq!(out.status.code(), Some(1), "{how} {rel}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                format!("brain: {FOUND}\n"),
+                "{how} {rel}"
+            );
+        }
+        assert_eq!(tree(vault), before, "{rel}");
+        assert!(!set_up(&h), "{rel}");
+        assert!(!h.home.path().join("data/index.db").exists(), "{rel}");
+    }
+}
+
+/// Guided setup refuses as soon as it has the folder, with nothing more to ask.
+#[test]
+fn guided_setup_refuses_found_notes_before_asking_the_rest() {
+    let h = Home::new();
+    h.put("a.md", "a note\n");
+    let answers = format!("\n{}\n", h.vault.path().display());
+    let out = setup(&h, &["--guided"], &answers);
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(!said.contains("usage counts"), "{said}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains(FOUND));
+}
+
+#[test]
+fn a_folder_with_no_notes_but_brains_is_taken() {
+    // Empty, holding only what brain never reads, and holding notes that carry ids.
+    for files in [
+        &[][..],
+        &[
+            (".trash/x.md", "hidden\n"),
+            ("_templates/y.md", "a template\n"),
+            ("_archive/z.md", "archived\n"),
+            ("photo.txt", "not a note\n"),
+        ],
+        &[
+            ("a.md", THEIRS),
+            (".obsidian/app.json", "{}"),
+            (
+                "private/b.md",
+                "---\nid: 0197b1c2-0000-7000-8000-000000000002\n---\n",
+            ),
+        ],
+    ] {
+        for by_setup in [false, true] {
+            let h = Home::new();
+            for (rel, text) in files {
+                h.put(rel, text);
+            }
+            let vault = h.vault.path();
+            if by_setup {
+                ran(&h, &["--vault", vault.to_str().unwrap()], "");
+            } else {
+                let out = init(&h, vault, None);
+                assert!(
+                    out.status.success(),
+                    "{files:?}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            assert_eq!(vault_of(&h), real(vault), "{files:?}");
+            for (rel, text) in files {
+                assert_eq!(fs::read_to_string(vault.join(rel)).unwrap(), *text);
+            }
+        }
+    }
+}
+
+/// The folder already set up is taken as it is, whatever it holds.
+#[test]
+fn the_folder_already_set_up_is_not_refused() {
+    let h = Home::new();
+    h.init_without_setup();
+    h.put("new.md", "written since, with no id yet\n");
+    let vault = h.vault.path();
+    ran(&h, &["--auto"], "");
+    ran(&h, &["--vault", vault.to_str().unwrap()], "");
+    let out = init(&h, vault, None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A folder brain made and wrote in is brain's still, set up afresh.
+#[test]
+fn a_folder_brain_wrote_in_is_taken_afresh() {
+    let h = Home::new();
+    h.init();
+    h.run(&["add", "the shop opens at nine"]);
+    fs::remove_dir_all(h.home.path().join("config")).unwrap();
+    ran(&h, &["--vault", h.vault.path().to_str().unwrap()], "");
+}
+
+/// `typo/../notes` opens as `notes` once making the folder has made `typo`.
+#[test]
+fn a_way_through_a_missing_folder_reaches_no_found_notes() {
+    let h = Home::new();
+    h.put("notes/a.md", "a note\n");
+    let before = tree(h.vault.path());
+    let through = h.vault.path().join("typo").join("..").join("notes");
+    let outs = [
+        init(&h, h.user.path(), Some(&through)),
+        setup(&h, &["--vault", through.to_str().unwrap()], ""),
+    ];
+    for out in outs {
+        assert_eq!(out.status.code(), Some(1));
+    }
+    assert_eq!(tree(h.vault.path()), before);
+    assert!(!set_up(&h));
+}
+
+/// Notes written there later would be given ids, so an Obsidian vault is theirs before its first
+/// note. One whose notes all hold ids is brain's, and so is the folder already set up.
+#[test]
+fn an_obsidian_vault_with_no_notes_is_refused() {
+    let h = Home::new();
+    h.put(".obsidian/app.json", "{}");
+    let vault = h.vault.path();
+    let before = tree(vault);
+    for out in [
+        init(&h, vault, None),
+        setup(&h, &["--vault", vault.to_str().unwrap()], ""),
+    ] {
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("brain: {FOUND}\n")
+        );
+    }
+    assert_eq!(tree(vault), before);
+    assert!(!set_up(&h));
+
+    let set = Home::new();
+    set.init_without_setup();
+    set.put(".obsidian/app.json", "{}");
+    ran(&set, &["--auto"], "");
+}
