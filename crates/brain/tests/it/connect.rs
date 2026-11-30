@@ -623,3 +623,20 @@ fn setup_ends_by_starting_the_tutorial() {
         "{setup}"
     );
 }
+
+/// The check of a written note runs from the plugin, which only `connect` writes.
+#[test]
+fn status_says_when_the_hooks_were_never_connected() {
+    let h = Home::new();
+    h.init();
+    let said = "Claude Code hooks are not connected, so notes written by Claude Code are not \
+                checked; run `brain connect claude-code`";
+    let before = h.run(&["status"]);
+    assert!(before.lines().any(|l| l == said), "{before}");
+    install(&h);
+    let stub = stub_claude();
+    let home = tempfile::tempdir().unwrap();
+    assert!(connect(&h, stub.path(), home.path()).status.success());
+    let after = h.run(&["status"]);
+    assert!(!after.contains("hooks are not connected"), "{after}");
+}
