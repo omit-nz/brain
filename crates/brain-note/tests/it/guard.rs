@@ -284,6 +284,23 @@ fn long_lines_are_cut_round_the_first_dash() {
     assert!(line.contains(&old));
 }
 
+/// A fix takes out the whitespace round its dash, so past the part shown there is none to offer.
+#[test]
+fn a_dash_in_a_sea_of_spaces_is_shown_short_and_not_offered() {
+    let d = rules(true, &[]);
+    let gap = " ".repeat(50_000);
+    let line = format!("a{gap}{EM}{gap}b");
+    let Problem::Dash { old, new: offer } = new(&line, &d).remove(0).problem else {
+        panic!("not a dash");
+    };
+    assert_eq!(offer, None);
+    assert!(old.chars().count() <= 121, "{}", old.len());
+    let fixed = fix_dashes(&line);
+    assert_eq!(fixed.text, line);
+    assert!(fixed.changed.is_empty());
+    assert_eq!(fixed.left.len(), 1);
+}
+
 #[test]
 fn fix_dashes_changes_only_what_it_offers() {
     let text = "a \u{2014} b\r\n\u{2014} Author\r\n```\r\nc \u{2014} d\r\n```\r\n";

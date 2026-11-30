@@ -382,6 +382,11 @@ fn offer(line: &str, at: usize, dash: char) -> Option<Edit> {
         right.chars().next(),
     );
     let spaced = left.len()..line.len() - right.len();
+    // The part shown holds all a fix takes out, so one that takes out more than a line's worth
+    // is not offered.
+    if spaced.len() > LONG {
+        return None;
+    }
     if l == '|' && r.is_none_or(|r| r == '|') {
         return Some(Edit {
             over: at..after,

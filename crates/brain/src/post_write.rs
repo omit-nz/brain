@@ -99,7 +99,7 @@ fn message(rel: &Path, found: &[Finding], today: Date) -> String {
          &quot; stand for & < > \".\n\
          {}\n\
          Apply the fixes with Edit, then tell the person in one line what you changed.",
-        escape(&rel.to_string_lossy()),
+        escape(&rel.to_string_lossy().replace(['\n', '\r'], " ")),
         capped(lines)
     )
 }
@@ -120,12 +120,13 @@ pub fn quoted(words: &str) -> String {
 }
 
 fn problem(finding: &Finding, today: Date) -> String {
-    let key = |k: &str| escape(&k.chars().take(TITLE_CHARS).collect::<String>());
+    let cut = |k: &str| k.chars().take(TITLE_CHARS).collect::<String>();
     let what = match &finding.problem {
         Problem::Unclosed => {
             "the frontmatter opens with --- and never closes. Add the closing ---.".to_string()
         }
-        Problem::Twice(k) => format!("`{}` is written twice. Remove one.", key(k)),
+        // The note's own key, so quoted as its words are.
+        Problem::Twice(k) => format!("{} is written twice. Remove one.", quoted(&cut(k))),
         Problem::Date => "`date` is not a date brain reads. Write it as YYYY-MM-DD.".to_string(),
         Problem::Review => {
             "`review` is not a date brain reads. Write it as YYYY-MM-DD.".to_string()
@@ -137,7 +138,7 @@ fn problem(finding: &Finding, today: Date) -> String {
         Problem::Missing(k) => format!(
             "`{}` is missing. Its value is not brain's to invent: add it from what you know, \
              or ask.",
-            key(k)
+            escape(&cut(k))
         ),
         Problem::Dash {
             old,

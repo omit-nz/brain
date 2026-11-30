@@ -52,7 +52,9 @@ pub struct GuardsConfig {
 impl GuardsConfig {
     /// The rules for the note at `rel` in the vault.
     pub fn rules(&self, rel: &Path) -> Rules {
-        let required = self.require_in.is_empty() || self.require_in.iter().any(|f| under(rel, f));
+        // `./notes` names the folder `notes` does.
+        let held = |f: &PathBuf| under(rel, f.strip_prefix(".").unwrap_or(f));
+        let required = self.require_in.is_empty() || self.require_in.iter().any(held);
         Rules {
             dashes: self.dashes,
             require: match required {

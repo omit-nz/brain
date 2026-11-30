@@ -58,11 +58,11 @@ The offered fix, for each dash:
 - between words (a letter, digit, closing bracket, quote, backtick, `*` or `_` before it, and a letter, digit, opening bracket, quote, backtick, `*` or `_` after it): `, ` in place of the dash and the spaces round it. The AI may prefer a colon or a full stop;
 - anywhere else, such as at the start or end of a line (after a quote mark, list bullet, checkbox or callout tag included): no offer.
 
-A corrected line is offered only when every dash on the line has a fix, and never for a line indented as code is (four spaces or a tab, not a list item).
+A fix is not offered when the dash and the spaces round it come to more than 200 bytes. A corrected line is offered only when every dash on the line has a fix, and never for a line indented as code is (four spaces or a tab, not a list item).
 
 ## What it says
 
-To the AI, as added context: that the save went through, the file, and each problem with its line number (line 1 for a missing key or an unclosed block) and its offer; then to apply the fix and tell the person in one line. A dash offer shows the line and the corrected line. For a line over 200 characters it shows the part round the first dash, 60 characters each side, before and after that one fix. Words quoted from the note (a key's name included), and its path, are fenced and escaped as note text is everywhere in brain, and marked as data; the message says that `&amp;`, `&lt;`, `&gt;` and `&quot;` stand for `&`, `<`, `>` and `"`. At most ten problems, then a count of the rest. Nothing at all when there is nothing wrong.
+To the AI, as added context: that the save went through, the file, and each problem with its line number (line 1 for a missing key or an unclosed block) and its offer; then to apply the fix and tell the person in one line. A dash offer shows the line and the corrected line. For a line over 200 characters it shows the part round the first dash, 60 characters each side (and all that fix takes out), before and after that one fix. Words quoted from the note (a key's name included), and its path, are fenced and escaped as note text is everywhere in brain, and marked as data; the message says that `&amp;`, `&lt;`, `&gt;` and `&quot;` stand for `&`, `<`, `>` and `"`. At most ten problems, then a count of the rest. Nothing at all when there is nothing wrong.
 
 ## brain's own tools
 
