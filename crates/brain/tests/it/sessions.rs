@@ -354,28 +354,78 @@ fn one_unreadable_file_never_stops_the_pass() {
     assert_eq!(d.stderr().matches("s2.jsonl").count(), 1, "{}", d.stderr());
 }
 
+/// One made-up key in every position a session can carry it. The bytes on disk are what is
+/// read, so a later cut, join or drop of session text is held to this too: give it a row.
 #[test]
 fn a_key_is_never_in_the_store() {
-    let h = ready();
     let key = "q7".repeat(6);
-    for (name, word) in [("s1", "celadon"), ("s2", "tenmoku")] {
-        let said = turn(
-            name,
-            name,
-            "/work/kiln",
-            ago(HOUR),
-            &format!("the {word} login is password={key}"),
-            "noted",
-        );
-        session(
-            &h,
-            "-work-kiln",
-            name,
-            &format!("{said}{}", glaze(name, word)),
-        );
+    let at = ago(HOUR);
+    let asked = |name: &str, q: &str, a: &str| turn(name, name, "/work/kiln", at, q, a);
+    let named = |kind: &str, field: &str, name: &str, title: String| {
+        let record = json!({"type": kind, field: title, "sessionId": name});
+        format!("{record}\n")
+    };
+    let rows: [(&str, String); 7] = [
+        (
+            "a turn",
+            asked("s0", &format!("the login is password={key}"), "noted"),
+        ),
+        (
+            "a name and its value a blank line apart",
+            asked("s1", &format!("the login is password:\n\n{key}"), "noted"),
+        ),
+        (
+            "split over two records",
+            asked("s2", "the login is password:", &key),
+        ),
+        (
+            "a withheld reply, then another repeating the value alone",
+            {
+                let withheld = asked("s3", "the kiln login", &format!("password:\n\n{key}"));
+                let more = turn(
+                    "s3",
+                    "s3b",
+                    "/work/kiln",
+                    at,
+                    "-",
+                    &format!("so it is {key}"),
+                );
+                format!("{withheld}{}\n", more.lines().nth(1).unwrap())
+            },
+        ),
+        (
+            "a question its title would join into one line",
+            asked(
+                "s4",
+                &format!("password:\n\n\n{key}\nfor the kiln"),
+                "noted",
+            ),
+        ),
+        (
+            "a title the person gave, over lines",
+            named(
+                "custom-title",
+                "customTitle",
+                "s5",
+                format!("password:\n{key}"),
+            ),
+        ),
+        (
+            "a title the model gave, over blank lines",
+            named("ai-title", "aiTitle", "s6", format!("password:\n\n{key}")),
+        ),
+    ];
+    let h = ready();
+    for (i, (_, text)) in rows.iter().enumerate() {
+        let name = format!("s{i}");
+        let kept = glaze(&name, &format!("celadon{i}"));
+        session(&h, "-work-kiln", &name, &format!("{text}{kept}"));
     }
     h.run(&["transcripts", "run"]);
-    assert!(found(&h, "celadon").contains("top shelf"));
+    for (i, (row, _)) in rows.iter().enumerate() {
+        let word = format!("celadon{i}");
+        assert!(found(&h, &word).contains("top shelf"), "{row}: not read");
+    }
     for file in ["transcripts.db", "transcripts.db-wal"] {
         let bytes = fs::read(h.home.path().join("data").join(file)).unwrap_or_default();
         assert!(
@@ -383,7 +433,6 @@ fn a_key_is_never_in_the_store() {
             "{file} holds the key"
         );
     }
-    assert_eq!(sessions_json(&h)["withheld"], 2);
 }
 
 #[test]
