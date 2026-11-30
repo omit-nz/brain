@@ -16,6 +16,7 @@ const LAYERS: &[&str] = &[
     "brain-usage",
 ];
 const DB_RS: &str = "crates/brain-index/src/db.rs";
+const VAULT_RS: &str = "crates/brain-note/src/vault.rs";
 
 const PLATFORM: &str = "brain-platform";
 const FS_RS: &str = "crates/brain-platform/src/fs.rs";
@@ -553,4 +554,110 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
         manifest("brain-repo-rules", "[dev-dependencies]\ntoml = \"0.9\"\n"),
     ];
     assert_eq!(layers(&fine), Vec::<String>::new());
+}
+
+/// The folders `Layout` names, each compared only through its case-folding methods: macOS and
+/// Windows disks ignore case, so `Working-Memory/` is the memory folder.
+const FOLDERS: &[&str] = &["inbox", "private", "archive", "memory"];
+
+/// What stands inside the parenthesis that opens at the start of `rest`.
+fn argument(rest: &str) -> &str {
+    let mut depth = 0;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &rest[..i];
+                }
+            }
+            _ => {}
+        }
+    }
+    rest
+}
+
+/// Whether `text` holds `name` as a whole word.
+fn mentions(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name)
+        .any(|(at, _)| !text[..at].ends_with(word) && !text[at + name.len()..].starts_with(word))
+}
+
+/// Comparisons of a path with a layout folder, or with a local bound to one.
+fn folder_compares(sources: &[Source]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources.iter().filter(|s| s.path != VAULT_RS) {
+        let mut names: Vec<String> = FOLDERS.iter().map(|f| format!("layout.{f}")).collect();
+        let bound: Vec<String> = s
+            .text
+            .lines()
+            .filter(|l| names.iter().any(|n| mentions(l, n)))
+            .filter_map(|l| l.trim_start().strip_prefix("let "))
+            .map(|l| {
+                l.trim_start_matches("mut ")
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect()
+            })
+            .collect();
+        names.extend(bound);
+        let hit = |text: &str| names.iter().any(|n| mentions(text, n));
+        for method in [".starts_with(", ".strip_prefix(", ".ends_with("] {
+            for (at, _) in s.text.match_indices(method) {
+                let on = s.text[..at].trim_end();
+                if hit(argument(&s.text[at + method.len() - 1..]))
+                    || names.iter().any(|n| on.ends_with(n.as_str()))
+                {
+                    let line = s.text[..at].matches('\n').count() + 1;
+                    out.push(format!("{}:{line}: {method}) on a layout folder", s.path));
+                }
+            }
+        }
+        for (i, line) in s.text.lines().enumerate() {
+            if (line.contains(" == ") || line.contains(" != ")) && hit(line) {
+                out.push(format!("{}:{}: a layout folder compared", s.path, i + 1));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn layout_folders_are_compared_only_without_case() {
+    assert_eq!(folder_compares(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn the_folder_scan_catches_a_case_sensitive_compare() {
+    let caught = [
+        "!rel.starts_with(&dst.layout.memory)",
+        "path.strip_prefix(&vault.layout.memory).ok()?",
+        "vault.layout.archive.ends_with(name)",
+        "first == vault.layout.private.as_os_str()",
+        "rel.starts_with(\n    &self.layout.inbox,\n)",
+        "let inbox = rel_key(&dst.layout.inbox);\np.starts_with(&format!(\"{inbox}/\"))",
+    ];
+    for code in caught {
+        let fixture = [src("brain", "crates/brain/src/a.rs", code)];
+        assert!(
+            !folder_compares(&fixture).is_empty(),
+            "{code} passed the folder scan"
+        );
+    }
+    let fine = [
+        src(
+            "brain-note",
+            VAULT_RS,
+            "rel.starts_with(&self.layout.memory)",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/a.rs",
+            "let inbox = &vault.layout.inbox;\nlet rel = inbox.join(name);\n\
+             if vault.layout.is_memory(rel) {}\nname.starts_with(\"note\")",
+        ),
+    ];
+    assert_eq!(folder_compares(&fine), Vec::<String>::new());
 }

@@ -94,6 +94,26 @@ jobs:
           worker-build --release
           test -f build/index.js
 
+  # A version that does not match its commits is refused before it can be tagged; release.yml
+  # asks again of the tag.
+  semver:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - run: bash scripts/semver.test.sh
+      - name: A version not yet tagged is the next one
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          git rev-parse -q --verify "refs/tags/v$version" >/dev/null || scripts/semver.sh release "$version"
+      # HEAD is the PR merged into its base, so the base is its first parent.
+      - name: The title and commits say what they release
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: scripts/semver.sh pr "$TITLE" HEAD^1
+
   repo:
     runs-on: ubuntu-24.04
     steps:
@@ -106,7 +126,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - run: shellcheck scripts/*.sh pkg/scripts/postinstall
+      - run: shellcheck scripts/*.sh pkg/scripts/postinstall .githooks/pre-commit
+      - run: bash scripts/test.test.sh
       - run: bash scripts/release-key.test.sh
       - run: bash scripts/install.test.sh
       - run: npm ci --ignore-scripts --prefix mcpb/tool
