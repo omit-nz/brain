@@ -309,6 +309,13 @@ fn a_short_search_of_only_common_words_is_judged_on_the_floor() {
     }
 }
 
+/// An AI tool can send any text, and SQLite reads a NUL as the end of a string.
+#[test]
+fn a_nul_in_a_query_separates_words() {
+    let (_f, idx) = topics();
+    assert_eq!(paths(&judged(&idx, "form\0map").hits), vec!["website.md"]);
+}
+
 #[test]
 fn rerank_without_a_runtime_is_refused() {
     let f = Fixture::new();
