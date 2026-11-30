@@ -727,8 +727,8 @@ fn no_command_file_puts_an_answer_in_double_quotes() {
 
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
-    7,
-    "326e4d12249364262258958a9adbc706a7af7e2925786fde115fe5c13aac756c",
+    8,
+    "ef94b390675f931e379031029a7ea18b82568d3b9dfb49f9c45606f689fce3f8",
 );
 
 /// `RULES` as `disclosure.rs` declares it, and the SHA-256 of its key rule: the shapes through
