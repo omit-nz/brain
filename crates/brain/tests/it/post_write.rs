@@ -250,6 +250,40 @@ fn more_than_ten_are_counted() {
     );
 }
 
+/// Claude Code moves added context past 10,000 characters out of the model's sight.
+#[test]
+fn the_message_stays_in_what_the_model_reads() {
+    let h = dashed();
+    let line = format!("{} a {EM} b\n", "\"&".repeat(90));
+    let said = said(&wrote(&h, "a.md", &line.repeat(13)));
+    assert!(said.len() < 10_000, "{}", said.len());
+    assert!(said.contains("- line 1:"), "{said}");
+    assert!(said.contains(" more.\nApply the fixes"), "{said}");
+}
+
+/// A folder written as a path from the root is the same folder; one outside the notes is said.
+#[test]
+fn require_in_takes_a_full_path_and_status_names_one_outside() {
+    let h = guarded("require = [\"source\"]");
+    let root = h.vault.path().canonicalize().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let with =
+        |folder: &str| fs::write(&path, format!("{config}require_in = [{folder:?}]\n")).unwrap();
+    with(root.join("3-permanent").to_str().unwrap());
+    said(&wrote(&h, "3-permanent/a.md", "x\n"));
+    quiet(&wrote(&h, "0-inbox/a.md", "x\n"));
+    assert!(!h.run(&["status"]).contains("require_in"));
+    with("../elsewhere");
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains(
+            "[guards] require_in names ../elsewhere, which is no folder inside your notes folder"
+        ),
+        "{status}"
+    );
+}
+
 #[test]
 fn require_applies_only_in_its_folders() {
     let h = guarded("require = [\"source\"]\nrequire_in = [\"3-permanent\"]");

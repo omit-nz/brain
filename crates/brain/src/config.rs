@@ -1,5 +1,5 @@
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain_note::guard::Rules;
@@ -52,10 +52,20 @@ pub struct GuardsConfig {
 }
 
 impl GuardsConfig {
-    /// The rules for the note at `rel` in the vault.
-    pub fn rules(&self, rel: &Path) -> Rules {
-        // `./notes` names the folder `notes` does.
-        let held = |f: &PathBuf| under(rel, f.strip_prefix(".").unwrap_or(f));
+    /// The folder inside `vault` that a `require_in` entry names, if it names one there: written
+    /// from the vault, from `.` or from the root of the disk.
+    fn folder<'a>(vault: &Path, entry: &'a Path) -> Option<&'a Path> {
+        let entry = entry.strip_prefix(vault).unwrap_or(entry);
+        let entry = entry.strip_prefix(".").unwrap_or(entry);
+        let inside = entry
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        inside.then_some(entry)
+    }
+
+    /// The rules for the note at `rel` in `vault`.
+    pub fn rules(&self, vault: &Path, rel: &Path) -> Rules {
+        let held = |f: &PathBuf| GuardsConfig::folder(vault, f).is_some_and(|f| under(rel, f));
         let required = self.require_in.is_empty() || self.require_in.iter().any(held);
         Rules {
             dashes: self.dashes,
@@ -207,15 +217,28 @@ impl Config {
         }
     }
 
-    /// What to say of a setting brain does not use as written.
-    pub fn out_of_bounds(&self) -> Option<String> {
-        let days = self.review.days.filter(|d| !REVIEW_RANGE.contains(d))?;
-        Some(format!(
-            "[review] days = {days} is outside {} to {}; brain uses {}",
-            REVIEW_RANGE.start(),
-            REVIEW_RANGE.end(),
-            self.review_days()
-        ))
+    /// What to say of each setting brain does not use as written.
+    pub fn out_of_bounds(&self) -> Vec<String> {
+        let days = self.review.days.filter(|d| !REVIEW_RANGE.contains(d));
+        let days = days.map(|days| {
+            format!(
+                "[review] days = {days} is outside {} to {}; brain uses {}",
+                REVIEW_RANGE.start(),
+                REVIEW_RANGE.end(),
+                self.review_days()
+            )
+        });
+        let folders = self.guards.require_in.iter();
+        let folders = folders
+            .filter(|f| GuardsConfig::folder(&self.vault, f).is_none())
+            .map(|f| {
+                format!(
+                    "[guards] require_in names {}, which is no folder inside your notes folder; \
+                     brain checks no note for it",
+                    f.display()
+                )
+            });
+        days.into_iter().chain(folders).collect()
     }
 
     /// The config, or `None` when there is none yet; one that cannot be read is an error.

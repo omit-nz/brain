@@ -301,6 +301,72 @@ fn a_dash_in_a_sea_of_spaces_is_shown_short_and_not_offered() {
     assert_eq!(fixed.left.len(), 1);
 }
 
+/// A comma would change what these say: a close en dash joins, and a dash close on one side
+/// only is a minus sign or something brain cannot punctuate.
+#[test]
+fn a_fix_never_turns_a_range_or_a_minus_into_a_list() {
+    for (words, saved) in [
+        ("open Mon\u{2013}Fri", "open Mon-Fri"),
+        ("9am\u{2013}5pm", "9am-5pm"),
+        ("Q1\u{2013}Q3", "Q1-Q3"),
+        ("Nov 30\u{2013}Dec 2", "Nov 30-Dec 2"),
+        (
+            "the Michelson\u{2013}Morley test",
+            "the Michelson-Morley test",
+        ),
+        (
+            "the low was \u{2013}5 overnight",
+            "the low was \u{2013}5 overnight",
+        ),
+        ("the low was 5 \u{2013}3", "the low was 5 \u{2013}3"),
+        ("this \u{2014}that", "this \u{2014}that"),
+        ("this \u{2013} that", "this, that"),
+    ] {
+        assert_eq!(fix_dashes(words).text, saved, "{words}");
+    }
+}
+
+/// A dash named in quotes is the subject, not punctuation.
+#[test]
+fn a_quoted_dash_is_left_alone() {
+    for words in [
+        "Never write \"\u{2014}\" in a note",
+        "the character \"\u{2014}\" is banned",
+        "it's '\u{2014}' here",
+        "He said \"\u{2014}wait\"",
+    ] {
+        assert_eq!(fix_dashes(words).text, words);
+    }
+    assert_eq!(
+        fix_dashes("\"yes\" \u{2014} \"no\"").text,
+        "\"yes\", \"no\""
+    );
+}
+
+#[test]
+fn markup_that_holds_code_is_left_alone() {
+    for words in [
+        "- > ```\n  > a \u{2014} b\n  > ```\n",
+        "<code>a \u{2014} b</code>",
+        "<pre>\na \u{2014} b\n</pre>",
+        "<!-- a \u{2014} b -->",
+        "[text][ref\u{2014}x]",
+    ] {
+        let fixed = fix_dashes(words);
+        assert_eq!(fixed.text, words);
+        assert!(fixed.left.is_empty(), "{words}");
+    }
+}
+
+/// One long paragraph of masked words is read once, not once for each of its lines.
+#[test]
+fn a_long_paragraph_is_read_in_one_pass() {
+    let words = "`a` x\n".repeat(60_000);
+    let start = std::time::Instant::now();
+    assert!(fix_dashes(&words).changed.is_empty());
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
 #[test]
 fn fix_dashes_changes_only_what_it_offers() {
     let text = "a \u{2014} b\r\n\u{2014} Author\r\n```\r\nc \u{2014} d\r\n```\r\n";

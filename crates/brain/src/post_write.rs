@@ -19,6 +19,9 @@ use crate::config::Config;
 
 /// The most lines a reply or a hook lists before it counts the rest.
 const LISTED: usize = 10;
+/// The most those lines take, in bytes: Claude Code shows the model no added context past 10,000
+/// characters.
+const LISTED_BYTES: usize = 8_000;
 
 #[derive(Deserialize)]
 struct Payload {
@@ -64,7 +67,7 @@ pub fn say(dirs: &Dirs, payload: &str) -> anyhow::Result<Option<String>> {
         true => Wrote::New,
         false => Wrote::Patch(&response.structured_patch),
     };
-    let found = guard::check(&text, &wrote, &config.guards.rules(&rel));
+    let found = guard::check(&text, &wrote, &config.guards.rules(&vault.root, &rel));
     Ok((!found.is_empty()).then(|| {
         json!({
             "hookSpecificOutput": {
@@ -106,8 +109,15 @@ fn message(rel: &Path, found: &[Finding], today: Date) -> String {
 
 /// The first of `lines`, then a count of the rest.
 pub fn capped(mut lines: Vec<String>) -> String {
-    let more = lines.len().saturating_sub(LISTED);
-    lines.truncate(LISTED);
+    let mut size = 0;
+    let fit = lines.iter().take_while(|line| {
+        size += line.len();
+        size <= LISTED_BYTES
+    });
+    // The first is said however long it is.
+    let listed = fit.count().clamp(1, LISTED).min(lines.len());
+    let more = lines.len() - listed;
+    lines.truncate(listed);
     if more > 0 {
         lines.push(format!("...and {more} more."));
     }

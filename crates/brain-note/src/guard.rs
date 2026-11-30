@@ -18,11 +18,13 @@ use crate::prose::prose_lines;
 const LONG: usize = 200;
 const ROUND: usize = 60;
 
-/// Where a dash is not the writer's own: inline code, a wikilink, a link's target, a bare address.
+/// Where a dash is not the writer's own: inline code, a wikilink, a link's target or label, a
+/// bare address, an HTML comment or code element.
 static MASKS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"``(?:[^`]|`[^`])*``|`[^`]*`|\[\[[^\]]*\]\]|\]\((?:[^()]|\([^()]*\))*\)",
-        r"|(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)\S+"
+        r"|(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)\S+",
+        r"|<!--(?s:.*?)-->|<code\b[^>]*>(?s:.*?)</code>|<pre\b[^>]*>(?s:.*?)</pre>|\]\[[^\]]*\]"
     ))
     .expect("the pattern is fixed")
 });
@@ -31,6 +33,11 @@ static MASKS: LazyLock<Regex> = LazyLock::new(|| {
 static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:\s*>)*\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[^\]]\]\s+|\[![^\]]*\][+-]?\s*)?")
         .expect("the pattern is fixed")
+});
+
+/// What puts a line inside a quote, in a list item or not.
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\s*(?:(?:[-*+]|\d+[.)])\s+)?>)+").expect("the pattern is fixed")
 });
 
 /// The rules the person switched on. The ones brain needs to read a note are always on.
@@ -161,7 +168,8 @@ pub fn check(text: &str, wrote: &Wrote<'_>, rules: &Rules) -> Vec<Finding> {
             changed
                 .iter()
                 .filter(|hunk| {
-                    // Only the body's own words count: not frontmatter, not code.
+                    // Of what was added only the body's words count, not code. What was taken
+                    // out counts wherever it was, which errs to saying nothing.
                     let count = |added: bool| -> usize {
                         let of = hunk.iter().filter(|c| c.added == added && c.new > before);
                         of.filter(|c| !added || prose.contains(&c.new))
@@ -305,13 +313,7 @@ fn prose_of(body: &str) -> Vec<Prose<'_>> {
     let lines: Vec<&str> = body.lines().collect();
     let unquoted: Vec<&str> = lines
         .iter()
-        .map(|l| {
-            let mut rest = *l;
-            while let Some(inside) = rest.trim_start().strip_prefix('>') {
-                rest = inside;
-            }
-            rest
-        })
+        .map(|l| QUOTED.find(l).map_or(*l, |m| &l[m.end()..]))
         .collect();
     let joined = unquoted.join("\n");
     let words: Vec<usize> = prose_lines(&joined).map(|(i, _)| i).collect();
@@ -327,12 +329,16 @@ fn prose_of(body: &str) -> Vec<Prose<'_>> {
         }
         let paragraph: Vec<&str> = words[from..to].iter().map(|&i| lines[i]).collect();
         let found = masks(&paragraph.join("\n"));
-        let mut start = 0;
+        // The masks are in order, so each line starts where the one before left off.
+        let (mut start, mut next) = (0, 0);
         for (&at, &text) in words[from..to].iter().zip(&paragraph) {
             let end = start + text.len();
-            let masks = found
+            while found.get(next).is_some_and(|m| m.end <= start) {
+                next += 1;
+            }
+            let masks = found[next..]
                 .iter()
-                .filter(|m| m.start < end && m.end > start)
+                .take_while(|m| m.start < end)
                 .map(|m| m.start.saturating_sub(start)..m.end.min(end) - start)
                 .collect();
             out.push(Prose { at, text, masks });
@@ -355,7 +361,10 @@ fn unmasked(line: &str, masks: &[Range<usize>]) -> Vec<(usize, char)> {
     }
     line.char_indices()
         .filter(|(_, c)| matches!(c, '\u{2013}' | '\u{2014}'))
-        .filter(|(at, _)| !masks.iter().any(|m| m.contains(at)))
+        .filter(|(at, _)| {
+            let next = masks.partition_point(|m| m.end <= *at);
+            !masks.get(next).is_some_and(|m| m.contains(at))
+        })
         .collect()
 }
 
@@ -394,18 +403,28 @@ fn offer(line: &str, at: usize, dash: char) -> Option<Edit> {
         });
     }
     let r = r?;
-    // An en dash between numbers is a range however it is spaced; an em dash only when close.
-    if l.is_ascii_digit() && r.is_ascii_digit() && (dash == '\u{2013}' || spaced == (at..after)) {
-        return Some(Edit {
-            over: spaced,
-            with: "-",
-        });
+    // Close on one side only: a minus sign, or something brain cannot punctuate.
+    if (spaced.start < at) != (spaced.end > after) {
+        return None;
+    }
+    // A straight quote ends words only with some before it, and opens them only with some after.
+    let straight = |c: char| matches!(c, '"' | '\'' | '`');
+    let words_in = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+    if (straight(l) && !words_in(left.chars().rev().nth(1)))
+        || (straight(r) && !words_in(right.chars().nth(1)))
+    {
+        return None;
     }
     let ends = |c: char| c.is_alphanumeric() || ")]}\"'`*_\u{2019}\u{201d}".contains(c);
     let opens = |c: char| c.is_alphanumeric() || "([{\"'`*_\u{2018}\u{201c}".contains(c);
+    // An en dash between numbers is a range however it is spaced, and a close one joins any two
+    // words; an em dash is a range only between numbers it is close to.
+    let close = spaced == (at..after);
+    let digits = l.is_ascii_digit() && r.is_ascii_digit();
+    let joins = (dash == '\u{2013}' && (close || digits)) || (close && digits);
     (ends(l) && opens(r)).then_some(Edit {
         over: spaced,
-        with: ", ",
+        with: if joins { "-" } else { ", " },
     })
 }
 

@@ -33,7 +33,7 @@ require_in = ["0-inbox", "3-permanent"]
 ```
 
 - `dashes`: no em or en dash in the body.
-- `require`: these frontmatter keys are present and not empty, in the folders `require_in` names (every checked note when it is empty). A key is missing when it is absent, blank, `""` or an empty list. A missing `date` is offered as today's. A key whose value brain cannot know is named and never filled in. `capture` and `correct` write their own frontmatter, so `require` does not apply to them.
+- `require`: these frontmatter keys are present and not empty, in the folders `require_in` names (every checked note when it is empty). A key is missing when it is absent, blank, `""` or an empty list. A folder in `require_in` is written from the notes folder or as a full path into it; `brain status` names one that is neither. A missing `date` is offered as today's. A key whose value brain cannot know is named and never filled in. `capture` and `correct` write their own frontmatter, so `require` does not apply to them.
 
 ## Only what the write brought
 
@@ -49,11 +49,14 @@ A guard reports what a write added, never what the note already held. The patch 
 
 ## The dash rule
 
-A dash is exempt inside fenced code (in a quote too), inline code, a wikilink, a Markdown link target or a bare web address, and on a line that starts `Source:`, `Sources:` or `Related:`. Frontmatter, the title in it included, is not checked.
+A dash is exempt inside fenced code (in a quote too), inline code, a wikilink, a Markdown link target or label, a bare web address, an HTML comment or `<code>` or `<pre>` element, and on a line that starts `Source:`, `Sources:` or `Related:`. Frontmatter, the title in it included, is not checked.
 
 The offered fix, for each dash:
 
 - between two digits, an en dash (spaces or not) or an em dash with no spaces: a hyphen with no spaces (`11-17`);
+- an en dash with no spaces between two words: a hyphen (`Mon-Fri`);
+- a space on one side only, such as a minus sign: no offer;
+- beside a straight quote that has no words on its own far side, as a dash named in quotes does: no offer;
 - alone in a table cell: a hyphen;
 - between words (a letter, digit, closing bracket, quote, backtick, `*` or `_` before it, and a letter, digit, opening bracket, quote, backtick, `*` or `_` after it): `, ` in place of the dash and the spaces round it. The AI may prefer a colon or a full stop;
 - anywhere else, such as at the start or end of a line (after a quote mark, list bullet, checkbox or callout tag included): no offer.
@@ -62,11 +65,11 @@ A fix is not offered when the dash and the spaces round it come to more than 200
 
 ## What it says
 
-To the AI, as added context: that the save went through, the file, and each problem with its line number (line 1 for a missing key or an unclosed block) and its offer; then to apply the fix and tell the person in one line. A dash offer shows the line and the corrected line. For a line over 200 characters it shows the part round the first dash, 60 characters each side (and all that fix takes out), before and after that one fix. Words quoted from the note (a key's name included), and its path, are fenced and escaped as note text is everywhere in brain, and marked as data; the message says that `&amp;`, `&lt;`, `&gt;` and `&quot;` stand for `&`, `<`, `>` and `"`. At most ten problems, then a count of the rest. Nothing at all when there is nothing wrong.
+To the AI, as added context: that the save went through, the file, and each problem with its line number (line 1 for a missing key or an unclosed block) and its offer; then to apply the fix and tell the person in one line. A dash offer shows the line and the corrected line. For a line over 200 characters it shows the part round the first dash, 60 characters each side (and all that fix takes out), before and after that one fix. Words quoted from the note (a key's name included), and its path, are fenced and escaped as note text is everywhere in brain, and marked as data; the message says that `&amp;`, `&lt;`, `&gt;` and `&quot;` stand for `&`, `<`, `>` and `"`. At most ten problems and 8,000 bytes of them, then a count of the rest. Nothing at all when there is nothing wrong.
 
 ## brain's own tools
 
-With `dashes = true`, `capture` and `correct` apply the offered fixes to the words the caller passed (the text, not the title, and nothing brain adds itself) before writing them, and the reply says each line it changed. Dashes with no offer stay and are listed. The reply lists at most ten lines, bounded as above, then a count. The always-on rules cannot fire here: brain writes that frontmatter.
+With `dashes = true`, `capture` and `correct` apply the offered fixes to the words the caller passed (the text, not the title, and nothing brain adds itself) before writing them, and the reply says each line it changed and asks the AI to tell the person. Dashes with no offer stay and are listed. The reply lists at most ten lines, bounded as above, then a count. The always-on rules cannot fire here: brain writes that frontmatter.
 
 ## Limits
 
