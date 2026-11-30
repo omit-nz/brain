@@ -9,6 +9,8 @@ use brain_platform::fs::{Lock, Privacy, write_atomic};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+use crate::setup::resolved;
+
 /// Days from a note's creation, or a person's "still true", to its next review, unless set.
 pub const REVIEW_DAYS: i64 = 90;
 /// What `[review] days` may be.
@@ -54,9 +56,15 @@ pub struct GuardsConfig {
 impl GuardsConfig {
     /// The folder inside `vault` that a `require_in` entry names, if it names one there: written
     /// from the vault, from `.` or from the root of the disk.
-    fn folder<'a>(vault: &Path, entry: &'a Path) -> Option<&'a Path> {
-        let entry = entry.strip_prefix(vault).unwrap_or(entry);
-        let entry = entry.strip_prefix(".").unwrap_or(entry);
+    fn folder(vault: &Path, entry: &Path) -> Option<PathBuf> {
+        // A full path as typed is not always the spelling brain keeps.
+        let entry = match entry.is_absolute() {
+            true => resolved(entry)
+                .strip_prefix(resolved(vault))
+                .ok()?
+                .to_path_buf(),
+            false => entry.strip_prefix(".").unwrap_or(entry).to_path_buf(),
+        };
         let inside = entry
             .components()
             .all(|c| matches!(c, Component::Normal(_)));
@@ -65,7 +73,7 @@ impl GuardsConfig {
 
     /// The rules for the note at `rel` in `vault`.
     pub fn rules(&self, vault: &Path, rel: &Path) -> Rules {
-        let held = |f: &PathBuf| GuardsConfig::folder(vault, f).is_some_and(|f| under(rel, f));
+        let held = |f: &PathBuf| GuardsConfig::folder(vault, f).is_some_and(|f| under(rel, &f));
         let required = self.require_in.is_empty() || self.require_in.iter().any(held);
         Rules {
             dashes: self.dashes,

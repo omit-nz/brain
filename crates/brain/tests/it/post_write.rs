@@ -282,6 +282,16 @@ fn require_in_takes_a_full_path_and_status_names_one_outside() {
     said(&wrote(&h, "3-permanent/a.md", "x\n"));
     quiet(&wrote(&h, "0-inbox/a.md", "x\n"));
     assert!(!h.run(&["status"]).contains("require_in"));
+    // As a person types it, which is not the form brain keeps it in.
+    #[cfg(unix)]
+    {
+        let alias = h.user.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        with(alias.join("3-permanent").to_str().unwrap());
+        said(&wrote(&h, "3-permanent/a.md", "x\n"));
+        quiet(&wrote(&h, "0-inbox/a.md", "x\n"));
+        assert!(!h.run(&["status"]).contains("require_in"));
+    }
     with("../elsewhere");
     let status = h.run(&["status"]);
     assert!(
