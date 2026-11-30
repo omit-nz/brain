@@ -14,7 +14,8 @@ use ll_core::embed::EmbeddingProvider;
 use ll_core::graph::{GraphEdges, personalized_pagerank};
 use ll_core::rerank::rerank;
 use ll_core::scoring::{
-    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, try_fts_bm25_query,
+    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, fts_escape_or,
+    try_fts_bm25_query,
 };
 use rusqlite::OptionalExtension;
 
@@ -67,19 +68,26 @@ pub struct Found {
     pub hits: Vec<Hit>,
     /// Whether any note matched a word of the question, the loose OR fallback included.
     pub words: bool,
-    /// Whether the cross-encoder judged the hits, so only those at or above `RERANK_FLOOR` remain.
+    /// Whether the cross-encoder judged the hits, so only those at or above `RERANK_FLOOR` remain,
+    /// and, when the person typed `TOPIC_WORDS` or fewer, those holding every word judged.
     pub reranked: bool,
 }
 
-/// The cross-encoder score below which a hit does not answer the question. Fitted on Robin's
+/// The cross-encoder score below which a hit does not answer a question (a search of more than
+/// `TOPIC_WORDS` words; see there for shorter ones). Fitted on Robin's
 /// fifteen questions in Part 2's Live check (2026-11-26): vector similarity could not tell an
 /// answer from a near topic (the groups overlapped), while a cut at 0 here kept 3 of 4 answerable
 /// questions and dropped 8 of 9 the vault cannot answer.
 pub const RERANK_FLOOR: f64 = 0.0;
 
-/// What a search means, decided here once for every door: reranked, a gap when no hit is left
-/// above the floor, whatever words matched, since the loose word fallback matches nearly any
-/// question on a large vault; otherwise a gap when no word matched.
+/// A search of this many words or fewer is read as a topic, not a question. The cross-encoder
+/// judges whether a passage answers a question, and scores most notes about a bare topic below the
+/// floor, so for such a search a note holding every word of it that names something stays as well.
+const TOPIC_WORDS: usize = 3;
+
+/// What a search means, decided here once for every door: reranked, a gap when the judging left no
+/// hit, whatever words matched, since the loose word fallback matches nearly any question on a
+/// large vault; otherwise a gap when no word matched.
 pub fn is_gap(found: &Found) -> bool {
     if found.reranked {
         found.hits.is_empty()
@@ -157,7 +165,13 @@ impl Index {
                 reranked: false,
             });
         }
-        let (mut found, judged) = self.judged(&text, q, provider, &[])?;
+        // Decided on what the person typed, never on a topic cut out of it below. A dash or a
+        // stray mark is not a word.
+        let words = text
+            .split(' ')
+            .filter(|w| w.chars().any(char::is_alphanumeric));
+        let short = words.count() <= TOPIC_WORDS;
+        let (mut found, judged) = self.judged(&text, short, q, provider, &[])?;
         // Asking for the latest: the topic is also asked on its own, since a question's framing
         // can leave every note under the floor, and the answer is ordered by date.
         if found.reranked
@@ -166,7 +180,7 @@ impl Index {
             if let Some(topic) = topic {
                 // The whole question may have found a note the topic alone ranks too low to
                 // judge, as in a long note about many things, so those are judged on it too.
-                let (about, _) = self.judged(&topic, q, provider, &judged)?;
+                let (about, _) = self.judged(&topic, short, q, provider, &judged)?;
                 if about.reranked {
                     for hit in about.hits {
                         if !found.hits.iter().any(|h| h.path == hit.path) {
@@ -184,10 +198,12 @@ impl Index {
     }
 
     /// Every hit for `text`, ranked, and judged by the cross-encoder when the query asks, with the
-    /// paths it judged: the top of the ranking and each of `also`.
+    /// paths it judged: the top of the ranking and each of `also`. A `short` search also keeps the
+    /// judged notes `holding_all` of `text`.
     fn judged(
         &self,
         text: &str,
+        short: bool,
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
         also: &[String],
@@ -269,6 +285,11 @@ impl Index {
                 .map(|h| (h.path.clone(), format!("{}\n{}", h.title, h.body)))
                 .collect();
             let order = rerank(text, &docs, docs.len());
+            let holding = if short {
+                self.holding_all(text, config)?
+            } else {
+                HashSet::new()
+            };
             // A cross-encoder that scored nothing (its model would not load) leaves the fused
             // order, judged by words as an unreranked search is.
             if pool.is_empty() || !order.is_empty() {
@@ -276,7 +297,7 @@ impl Index {
                 let mut head: Vec<Option<Hit>> = pool.into_iter().map(Some).collect();
                 hits = order
                     .iter()
-                    .filter(|r| r.score >= RERANK_FLOOR)
+                    .filter(|r| r.score >= RERANK_FLOOR || holding.contains(&r.path))
                     .filter_map(|r| {
                         head[r.index].take().map(|mut h| {
                             h.score = r.score;
@@ -290,6 +311,28 @@ impl Index {
 
         found.hits = hits;
         Ok((found, judged))
+    }
+
+    /// The paths in the scope's view of the notes holding every word of `text` that names
+    /// something: none when it holds only words such as "what" and "the".
+    fn holding_all(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
+        // `fts_escape_or` holds the one list of such words and compares whole tokens, so the marks
+        // around each come off first. It joins what is left with OR, and every one is wanted here;
+        // a token has no space in it, so only the joins read " OR ".
+        let words: Vec<&str> = text
+            .split(' ')
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+            .collect();
+        let every = fts_escape_or(&words.join(" ")).replace(" OR ", " ");
+        if every.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let (fts, items) = (config.fts_table, config.items_table);
+        let mut st = self.conn.prepare(&format!(
+            "SELECT n.path FROM {fts} JOIN {items} n ON n.id = {fts}.rowid WHERE {fts} MATCH ?1"
+        ))?;
+        let paths = st.query_map([every], |r| r.get(0))?;
+        Ok(paths.collect::<Result<_, _>>()?)
     }
 
     /// The note at `path` as a hit, when the scope's view holds it and the query takes its kind.

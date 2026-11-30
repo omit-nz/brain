@@ -13,6 +13,20 @@ use super::{Source, Written, follow::source_of};
 
 /// Every memory file to import, in a stable order. A project or memory folder that is a link is
 /// skipped as one, so a tree reached twice is read once.
+/// Whether a project under `root` holds a memory file, by names alone.
+pub fn any(root: &Path) -> bool {
+    let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+    listed(root).any(|project| {
+        listed(&project.path().join("memory"))
+            .any(|file| wanted(&file.file_name().to_string_lossy()))
+    })
+}
+
+/// A memory's file name: Markdown, not the index and not one set aside.
+fn wanted(name: &str) -> bool {
+    name.ends_with(".md") && name != "MEMORY.md" && !name.starts_with(['_', '.'])
+}
+
 pub fn sources(
     root: &Path,
     dst_folder: &Path,
@@ -53,9 +67,7 @@ pub fn sources(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let wanted =
-                fname.ends_with(".md") && fname != "MEMORY.md" && !fname.starts_with(['_', '.']);
-            if !wanted || file.is_dir() {
+            if !wanted(&fname) || file.is_dir() {
                 continue;
             }
             let key = format!("memory/{name}/{fname}");
@@ -127,17 +139,26 @@ pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> 
     // With frontmatter that never closes, the body is the whole file.
     let own = split.body.trim_start_matches(['\n', '\r']);
     let body = format!("{head}\n\n{own}");
-    render(
-        s,
-        id,
-        &[
-            ("title", &title),
-            ("kind", kind.as_str()),
-            ("visibility", "private"),
-            ("owner", w.me),
-        ],
-        &body,
-    )
+    let changed = modified(&s.raw);
+    let mut fields = vec![
+        ("title", title.as_str()),
+        ("kind", kind.as_str()),
+        ("visibility", "private"),
+        ("owner", w.me),
+    ];
+    fields.extend(changed.as_deref().map(|day| ("modified", day)));
+    render(s, id, &fields, &body)
+}
+
+/// The day the memory says it was last changed: its own `modified`, or Claude Code's under
+/// `metadata`. Never the file's time, which a copy or a checkout resets.
+pub(super) fn modified(raw: &str) -> Option<String> {
+    let split = Split::parse(raw);
+    let fm = split.fm.as_ref().ok()?.as_ref()?;
+    let said = text(fm.get("modified")).or_else(|| text(fm.get_path(&["metadata", "modified"])))?;
+    let day = said.get(..10)?;
+    day.parse::<jiff::civil::Date>().ok()?;
+    Some(day.to_string())
 }
 
 fn stem(s: &Source) -> String {

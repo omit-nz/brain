@@ -29,6 +29,7 @@ use crate::meetings;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
+use crate::plugin;
 use crate::room;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
@@ -210,6 +211,9 @@ enum Command {
     /// Print the folder an install lives in, for scripts/install.sh.
     #[command(hide = true)]
     InstallDir,
+    /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
+    #[command(hide = true)]
+    PluginRefresh,
 }
 
 #[derive(Args)]
@@ -435,7 +439,8 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 kind: kind.map(Kind::from),
                 corrects: None,
             };
-            let w = capture::write(&vault, &config.me, clock.today(), &c)?;
+            let days = config.review_days();
+            let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
             println!("{}", terminal(&w.rel));
             let cli = Some(Door::Cli);
             usage::count(
@@ -451,7 +456,8 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let vault = Vault::open(&config.vault)?;
             let today = clock.today();
             let idx = reader(dirs, &config)?;
-            let (w, _) = capture::correct(&vault, &idx, &config.me, today, &target, &text)?;
+            let days = config.review_days();
+            let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
             println!("{}", terminal(&w.rel));
             usage::count(
                 &usage::store(dirs),
@@ -481,7 +487,7 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 Ok(())
             }
         },
-        Command::Memory { action } => memory_cmd(dirs, action),
+        Command::Memory { action } => memory_cmd(dirs, &*clock, action),
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json),
         Command::Mcp {
@@ -524,6 +530,7 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", update::install_dir(&dirs.bin).display());
             Ok(())
         }
+        Command::PluginRefresh => plugin::refresh(dirs),
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
@@ -548,7 +555,7 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     }
 }
 
-fn memory_cmd(dirs: &Dirs, action: MemoryAction) -> anyhow::Result<()> {
+fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::Result<()> {
     let config = match action {
         MemoryAction::Unfollow => {
             Config::edit(dirs, |config| config.memory.off())?;
@@ -570,7 +577,7 @@ fn memory_cmd(dirs: &Dirs, action: MemoryAction) -> anyhow::Result<()> {
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let w = Written::for_memory(&config.me, &vault);
-    let done = import::sync(dirs, &vault, followed, &w, |vault| {
+    let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
         if writer.is_some() {
             let r = index(dirs)?.reindex(vault)?;
             daemon::forget(dirs, &r);
@@ -638,10 +645,14 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         Some(v) => v,
         None => std::env::current_dir()?,
     };
-    let vault = setup::make_vault(&root, named)?;
+    let configured = Config::find(dirs)?.map(|config| config.vault);
+    setup::check_vault(&root, named, configured.as_deref())?;
+    let vault = setup::make_vault(&root)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
     // quietly switching usage sending back on.
+    let mut first = false;
     Config::update(dirs, |before| {
+        first = before.is_none();
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
         config.vault = vault.root.clone();
         config.me = me.clone();
@@ -654,7 +665,12 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
             vault.root.display()
         ))
     );
-    start_daemon(dirs);
+    // A brain that already had a config may have a daemon the person stopped.
+    if first {
+        start_daemon(dirs);
+    } else {
+        restart_daemon(dirs);
+    }
     Ok(())
 }
 
@@ -1059,6 +1075,16 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Only the new release holds the new plugin files, so it is the one that writes them.
+fn refresh_with(new: &Path) -> anyhow::Result<()> {
+    let status = std::process::Command::new(new)
+        .arg("plugin-refresh")
+        .status()
+        .with_context(|| format!("running {}", new.display()))?;
+    anyhow::ensure!(status.success(), "{} failed ({status})", new.display());
+    Ok(())
+}
+
 fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyhow::Result<()> {
     let version = env!("CARGO_PKG_VERSION");
     // Each wait is named before it starts, so a slow line never reads as a hang.
@@ -1088,6 +1114,14 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
+        if plugin::written(dirs)
+            && let Err(e) = refresh_with(&current.join(update::exe_name()))
+        {
+            eprintln!(
+                "{}",
+                terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
+            );
+        }
         if launchctl().restart_if_loaded()? {
             println!("restarted the daemon");
         }
@@ -1231,6 +1265,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         Ok(held) => lines.extend(held.lines()),
         Err(e) => lines.push(sessions::unreadable(e)),
     }
+    lines.extend(config.out_of_bounds());
     lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());
@@ -1376,7 +1411,8 @@ fn clear_review_dates(
     if let Some(day) = a.imported_on.iter().find(|day| **day > today) {
         anyhow::bail!("{day} is still to come, so no import ran on it; nothing changed");
     }
-    let vault = Vault::open(&Config::load(dirs)?.vault)?;
+    let config = Config::load(dirs)?;
+    let vault = Vault::open(&config.vault)?;
     // A vault out of reach would read as one with nothing to clear.
     std::fs::read_dir(&vault.root).with_context(|| {
         format!(
@@ -1390,7 +1426,14 @@ fn clear_review_dates(
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let mut ledger = Ledger::load(dirs)?;
     let mut archive = Archive::load(dirs)?;
-    let plan = import::plan_clearing(&vault, &ledger, &archive, &a.imported_on, today);
+    let plan = import::plan_clearing(
+        &vault,
+        &ledger,
+        &archive,
+        &a.imported_on,
+        today,
+        config.review_days(),
+    );
     // A preview counts every change as one it would make.
     let mut done: Vec<String> = plan.changes.iter().map(|c| c.path()).collect();
     let (mut left, mut stopped, mut indexed) = (Vec::new(), Ok(()), Ok(()));
@@ -1399,7 +1442,7 @@ fn clear_review_dates(
             "clearing {}; if this is interrupted, run the same command again",
             plural(plan.changes.len(), "review date")
         );
-        let out = import::write_clearing(
+        let out = import::write_over(
             &vault,
             &plan.changes,
             &mut ledger,

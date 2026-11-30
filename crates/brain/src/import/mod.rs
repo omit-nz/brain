@@ -28,8 +28,9 @@ pub use archived::{Archive, archived_line};
 pub use blocklist::Blocklist;
 pub use follow::{Followed, sync};
 use hashes::Hashes;
+pub use memory::any as any_memory;
 pub use report::report;
-pub use review::{Left, plan as plan_clearing, write as write_clearing};
+pub use review::{Left, plan as plan_clearing, rewrite_one, write_over};
 
 pub const LEDGER: &str = "import-ledger.json";
 /// Held by whoever reads, changes and saves the ledger.
@@ -107,7 +108,7 @@ impl Ledger {
         let (entry, source) = match self.current(&format!("vault/{path}"), &vault.root) {
             Some(entry) => (entry, entry.from.as_ref()?.join(path)),
             None => {
-                let rest = Path::new(path).strip_prefix(&vault.layout.memory).ok()?;
+                let rest = vault.layout.in_memory(Path::new(path))?;
                 let key = format!("memory/{}", rel_key(rest));
                 let entry = self.current(&key, &vault.root)?;
                 (entry, follow::source_of(entry.from.as_ref()?, &key))
@@ -156,6 +157,15 @@ impl Ledger {
             changed |= entry.copy.rewrite(from, to);
         }
         changed
+    }
+
+    /// Notes that the copy at `rel` in `vault` reads `now`, before brain rewrites it.
+    fn reads(&mut self, vault: &Vault, rel: &Path, now: &str) {
+        for (key, entry) in &mut self.0 {
+            if entry.of(&vault.root) && copy_at(key, &vault.layout).as_deref() == Some(rel) {
+                entry.copy.reads(now);
+            }
+        }
     }
 
     pub fn save(&self, dirs: &Dirs) -> anyhow::Result<()> {
@@ -465,6 +475,15 @@ fn write_one(
     Ok(())
 }
 
+/// Where in the vault the copy a ledger key names is.
+fn copy_at(key: &str, layout: &Layout) -> Option<PathBuf> {
+    match key.split_once('/') {
+        Some(("vault", rel)) => Some(PathBuf::from(rel)),
+        Some(("memory", rest)) => Some(layout.memory.join(rest)),
+        _ => None,
+    }
+}
+
 /// Records each written copy's bytes as they are now, after the index rewrote any id, so
 /// brain's own write never reads as the person's edit on the next import.
 pub fn settle(ledger: &mut Ledger, dst: &Vault, written: &[String]) -> anyhow::Result<()> {
@@ -472,10 +491,8 @@ pub fn settle(ledger: &mut Ledger, dst: &Vault, written: &[String]) -> anyhow::R
         let Some(entry) = ledger.0.get_mut(key) else {
             continue;
         };
-        let rel = match key.split_once('/') {
-            Some(("vault", rel)) => PathBuf::from(rel),
-            Some(("memory", rest)) => dst.layout.memory.join(rest),
-            _ => continue,
+        let Some(rel) = copy_at(key, &dst.layout) else {
+            continue;
         };
         if let Ok(bytes) = std::fs::read(dst.root.join(&rel)) {
             // A copy the record already accepts, as one restored and not yet written, keeps
@@ -496,6 +513,35 @@ pub fn settle(ledger: &mut Ledger, dst: &Vault, written: &[String]) -> anyhow::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_platform::fs::create_dir_private;
+
+    /// macOS and Windows disks ignore case, so a copy under `Working-Memory/` is a memory's copy.
+    #[test]
+    fn a_memory_copy_is_followed_in_any_case_of_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("projects");
+        create_dir_private(&from.join("kiln/memory")).unwrap();
+        write_atomic(
+            &from,
+            Path::new("kiln/memory/one.md"),
+            b"revised\n",
+            Privacy::Normal,
+        )
+        .unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "memory/kiln/one.md": {
+                "id": null, "src_hash": "old", "dst_hash": "", "was": "",
+                "from": from, "vault": vault.root
+            }
+        }))
+        .unwrap();
+        assert!(
+            ledger
+                .moved_on(&vault, "Working-Memory/kiln/one.md")
+                .is_some()
+        );
+    }
 
     /// A copy brain has just read from disk is the only thing its record stands for: the hash it
     /// was rewritten from is no file's any more.

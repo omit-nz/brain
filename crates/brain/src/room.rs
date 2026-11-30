@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::capture::slug;
 
 pub const DEFAULT_ROOM: &str = "squads";
-const ROOMS: &str = "rooms";
+pub(crate) const ROOMS: &str = "rooms";
 const TITLE_CHARS: usize = 80;
 const MAX_TITLE_CHARS: usize = 200;
 /// Posts shown by one `new`.

@@ -2,11 +2,11 @@
 //! last, so whoever finds it finds the folder and the index in place.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use brain_index::Index;
-use brain_note::Vault;
+use brain_note::{Entry, Note, Vault};
 use brain_platform::account;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
@@ -55,6 +55,9 @@ pub struct SetupArgs {
     /// How many days of sessions to keep (7 to 365).
     #[arg(long)]
     session_days: Option<u16>,
+    /// How many days until a note is checked again (7 to 365).
+    #[arg(long, value_parser = clap::value_parser!(u16).range(7..=365))]
+    review_days: Option<u16>,
 }
 
 pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()> {
@@ -96,7 +99,8 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         None => None,
     };
     let vault_given = given.is_some();
-    let root = notes_folder(dirs, &home, given, configured)?;
+    let root = notes_folder(dirs, &home, given, configured.clone())?;
+    check_vault(&root, true, configured.as_deref())?;
 
     let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
     let said_no = before.as_ref().is_some_and(|c| c.memory.off);
@@ -136,9 +140,14 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     };
     // A store that cannot be read is named in the report, and nothing is asked or written of it.
     let past = past_choices(dirs, clock, &home, guided, past);
+    // Asked last, so answers written for the questions before it still reach them.
+    let review_days = match args.review_days {
+        None if guided => ask_days(before.as_ref())?,
+        days => days,
+    };
 
     create_dir_private(&dirs.data)?;
-    let vault = make_vault(&root, true)?;
+    let vault = make_vault(&root)?;
     Index::open(&dirs.data.join("index.db"))?;
     {
         let held = Lock::acquire(&dirs.data.join(offer::LOCK))?;
@@ -177,6 +186,9 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         }
         if let Some(send) = send {
             config.usage.send = matches!(send, Switch::On);
+        }
+        if review_days.is_some() {
+            config.review.days = review_days;
         }
         config.setup.ran = Some(clock.today());
         Ok(config)
@@ -291,6 +303,24 @@ fn past_choices(
         )?;
     }
     Ok(past)
+}
+
+/// `None` for Enter, which keeps what is there, and for no more input.
+fn ask_days(before: Option<&Config>) -> anyhow::Result<Option<u16>> {
+    let kept = before.map_or(crate::config::REVIEW_DAYS, Config::review_days);
+    loop {
+        let answer = ask(
+            "Days until a note is checked again (7 to 365)",
+            &kept.to_string(),
+        )?;
+        match answer.as_deref() {
+            None | Some("") => return Ok(None),
+            Some(typed) => match typed.parse() {
+                Ok(days @ 7..=365) => return Ok(Some(days)),
+                _ => println!("type a number from 7 to 365"),
+            },
+        }
+    }
 }
 
 /// A typed answer meets no shell.
@@ -411,11 +441,12 @@ pub fn followable(projects: &Path) -> Option<PathBuf> {
     projects.canonicalize().ok().filter(|p| p.is_dir())
 }
 
-/// `root` as a vault, with the folders brain keeps in one. brain writes an id into every note
-/// under its vault, so a folder holding far more than notes is refused; a git repository only
-/// when the folder was not `named`, since a notes folder synced with git is a vault once its
-/// owner names it.
-pub fn make_vault(root: &Path, named: bool) -> anyhow::Result<Vault> {
+/// Refuses a folder brain must not take as its vault, writing nothing. brain writes an id into
+/// every note under its vault, so a folder holding far more than notes is refused (a git
+/// repository only when the folder was not `named`, since a notes folder synced with git is a
+/// vault once its owner names it), and so is one that is the person's own, unless it is the vault
+/// already `configured`.
+pub fn check_vault(root: &Path, named: bool, configured: Option<&Path>) -> anyhow::Result<()> {
     let what = if std::env::home_dir().is_some_and(|home| resolved(root) == resolved(&home)) {
         Some("your home folder")
     } else if !named && root.join(".git").exists() {
@@ -432,6 +463,46 @@ pub fn make_vault(root: &Path, named: bool) -> anyhow::Result<Vault> {
             root.display()
         );
     }
+    // Making `typo/../notes` makes `typo`, and only then does it open as `notes`: unchecked.
+    ensure!(
+        root.exists() || !root.components().any(|part| part == Component::ParentDir),
+        "{} is not there; give the notes folder as a path without `..`",
+        root.display()
+    );
+    if configured.is_none_or(|old| resolved(root) != resolved(old)) {
+        ensure!(
+            !is_found(root),
+            "pointing brain at notes you already keep comes in a later release; for now brain \
+             starts you a fresh notes folder"
+        );
+    }
+    Ok(())
+}
+
+/// Whether `root` is the person's own: its walk reads a note holding no id, or it is an Obsidian
+/// vault with no note yet. A folder that cannot be opened is neither, and `make_vault` says what
+/// is wrong with it.
+fn is_found(root: &Path) -> bool {
+    let Ok(vault) = Vault::open(root) else {
+        return false;
+    };
+    let mut empty = true;
+    let unnumbered = vault.walk().any(|entry| match entry {
+        Entry::Note { rel, place } => {
+            empty = false;
+            vault
+                .read(&rel)
+                .ok()
+                .and_then(|raw| Note::parse(&rel, &raw, place).id)
+                .is_none()
+        }
+        Entry::Skipped { .. } => false,
+    });
+    unnumbered || (empty && vault.root.join(".obsidian").is_dir())
+}
+
+/// `root` as a vault, with the folders brain keeps in one, once `check_vault` has passed it.
+pub fn make_vault(root: &Path) -> anyhow::Result<Vault> {
     if !root.exists() {
         create_dir_private(root)?;
     }

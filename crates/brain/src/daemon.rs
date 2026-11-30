@@ -132,7 +132,7 @@ fn follow_memory(
     };
     let vault = Vault::open(&config.vault)?;
     let w = Written::for_memory(&config.me, &vault);
-    let done = import::sync(dirs, &vault, followed, &w, |vault| {
+    let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
         // The whole vault is read, so a note someone is typing gets no id here either.
         let now = clock.now();
         let r = idx.reindex_settled(vault, now.checked_sub(SETTLE)?, now)?;

@@ -20,6 +20,7 @@ mod room;
 mod runtime;
 mod sessions;
 mod setup;
+mod tutorial;
 mod usage;
 
 use std::process::ExitCode;

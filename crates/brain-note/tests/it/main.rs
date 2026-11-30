@@ -1,4 +1,5 @@
 mod dates;
+mod exemptions;
 mod gate;
 mod prose;
 mod vault;
@@ -9,7 +10,7 @@ use std::path::Path;
 
 use brain_note::{
     Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, holds_secret,
-    holds_secret_as_written, listed_summary, rel_key, wikilinks,
+    holds_secret_as_written, rel_key, wikilinks,
 };
 
 fn disc(raw: &str, place: Place) -> Disclosure {
@@ -130,28 +131,6 @@ fn broken_frontmatter_withholds() {
     assert!(split.fm.is_err());
     assert_eq!(split.body, raw);
     assert_eq!(disclosure(&split, Place::Kept), Disclosure::Private);
-}
-
-#[test]
-fn the_listed_summary_is_scrubbed_and_capped() {
-    let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
-    let pat = "ghp_abcdefghijklmnopqrstuvwxyz0123456789AB";
-    let s = listed_summary(&format!("Use {key} and {pat} here.\n\nSecond paragraph."));
-    assert_eq!(s, "Use [REDACTED] and [REDACTED] here.");
-
-    let long = "word ".repeat(100);
-    let cut = listed_summary(&long);
-    assert!(cut.chars().count() <= 303, "{} chars", cut.chars().count());
-    assert!(cut.ends_with("..."));
-}
-
-#[test]
-fn a_secret_cut_by_the_cap_is_still_redacted() {
-    let base64 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7".repeat(8);
-    let pem = format!("-----BEGIN PRIVATE KEY-----\n{base64}\n-----END PRIVATE KEY-----");
-    let body = format!("{} {pem} tail", "lead ".repeat(50));
-    let s = listed_summary(&body);
-    assert!(!s.contains("MIIEvQIBADAN"), "key material leaked: {s}");
 }
 
 #[test]
@@ -391,26 +370,18 @@ fn armour(edge: &str, label: &str) -> String {
 }
 
 #[test]
-fn a_pem_block_split_by_a_blank_line_is_redacted() {
+fn a_pem_block_split_by_a_blank_line_is_a_secret() {
     let (begin, end) = (armour("BEGIN", "PRIVATE"), armour("END", "PRIVATE"));
     let body = format!("{begin}\nMIIEvQIBADANBgkqhkiG\n\nw0BAQEFAASCBKcwggSj\n{end}\n");
-    let s = listed_summary(&body);
-    assert!(!s.contains("BEGIN") && !s.contains("MIIEvQ"), "{s}");
+    assert!(holds_secret(&body));
 }
 
 #[test]
-fn an_unterminated_pem_block_is_redacted() {
+fn an_unterminated_pem_block_is_a_secret() {
     let begin = armour("BEGIN", "RSA PRIVATE");
-    let body = format!("Key below\n{begin}\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nmore");
-    let s = listed_summary(&body);
-    assert!(!s.contains("MIIEvQ") && !s.contains("BEGIN"), "{s}");
-    assert!(s.starts_with("Key below"), "{s}");
-}
-
-#[test]
-fn a_crlf_or_blank_led_body_gives_its_first_paragraph() {
-    assert_eq!(listed_summary("One line.\r\n\r\nSecond.\r\n"), "One line.");
-    assert_eq!(listed_summary("\n\nFirst.\n\nSecond.\n"), "First.");
+    assert!(holds_secret(&format!(
+        "Key below\n{begin}\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nmore"
+    )));
 }
 
 #[test]
@@ -748,12 +719,10 @@ const ORDINARY: &[&str] = &[
 ];
 
 #[test]
-fn a_value_longer_than_the_match_is_scrubbed_to_its_end() {
+fn a_value_longer_than_the_match_is_a_secret() {
     let long = "aB3".repeat(200);
     for text in [format!("password={long}"), format!("\"token\": \"{long}\"")] {
         assert!(holds_secret(&text), "{}", &text[..20]);
-        let s = listed_summary(&text);
-        assert!(s.contains("[REDACTED]") && !s.contains("aB3"), "{s}");
     }
 }
 
@@ -789,21 +758,318 @@ fn a_value_after_blank_lines_is_a_secret() {
     assert!(holds_secret_as_written(&format!("password:\n{v}")));
 }
 
+/// A code fence between a name and its value, with or without a language.
 #[test]
-fn ordinary_text_holds_no_secret() {
-    for &text in ORDINARY {
-        assert!(!holds_secret(text), "{text}");
+fn a_value_in_a_code_fence_after_a_name_is_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password:\n{f}\n{v}\n{f}"),
+        format!("password:\n\n{f}\n\n{v}\n{f}"),
+        format!("password:\r\n{f}\r\n{v}\r\n{f}"),
+        format!("**API key:**\n{f}sh\n{v}\n{f}"),
+        format!("token:\n  {f}\n  {v}\n  {f}"),
+        format!("secret:\n~~~\n{v}\n~~~"),
+        format!("password:\n{f}`\n{v}\n{f}`"),
+        format!("password: {f}\n{v}\n{f}"),
+        format!("password: {f}sh\n{v}\n{f}"),
+        format!("**API key:** ~~~\n{v}\n~~~"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        format!("API key:\n{f}\n{f}"),
+        format!("Token:\n{f}sh\nexport KILN_DIR=out\n{f}"),
+        format!("password:\n{f}\n<your-password>\n{f}"),
+        format!("the build token is rotated\n{f}\n{v}\n{f}"),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A quoted phrase closes on its own line; a quote that does not is one value's.
+#[test]
+fn a_value_behind_an_unclosed_quote_is_a_secret() {
+    let v = "q7".repeat(6);
+    for text in [
+        format!("password: \"{v}\nnoted"),
+        format!("password: '{v}\nnoted"),
+        format!("password: \"{v} \nnoted"),
+        format!("password: \"{v}\r\nnoted"),
+        format!("password: \"{v}\n\nit said \"noted\""),
+        format!("token = \"{v} and no end"),
+        format!("password: '{v} isn't set"),
+        format!("password: \"{v} for the \"admin\" user"),
+        format!("{{\"password\": \"{v}, \"user\": \"kiln\"}}"),
+        format!("password:\n\"{v}\n\nnoted"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        "token = \"refresh the page\"",
+        "password: 'ask at the desk', then wait",
+        "token = \"refresh the page\"\nnoted",
+    ] {
+        assert!(!holds_secret(text), "{text:?}");
+    }
+}
+
+/// Comment lines and YAML block marks between a name and its value are read past.
+#[test]
+fn a_value_after_comments_or_a_block_mark_is_a_secret() {
+    let v = "q7".repeat(6);
+    for text in [
+        format!("password:\n# prod\n{v}"),
+        format!("password: |\n  {v}"),
+        format!("password: >-\n  {v}"),
+        format!("password:\n- {v}"),
+        format!("password:\n<!-- prod -->\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// What an earlier release held and the first form of the one rule let through: a value that
+/// starts like markup, a longer fence, and a header's value on a later line.
+#[test]
+fn a_value_that_starts_like_markup_or_follows_a_header_is_a_secret() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        "password:\n\n>abc12".to_string(),
+        format!("password:\n{f}\n>abc12"),
+        format!("password: {f}`\n{v}"),
+        format!("password:~~~~\n{v}"),
+        format!("Authorization: Basic\n>{v}"),
+        format!("Authorization: {f}\nBasic {v}"),
+        format!("Authorization:{f}`sh\nBasic {v}"),
+        format!("Authorization:{f}\nBasic {v}"),
+        format!("Authorization: Basic{f}\n{v}"),
+        format!("Bearer\n{f}\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A header split over three lines, a header's word inside a longer one, and a run of quotes.
+#[test]
+fn a_split_header_and_a_joined_word_are_still_secrets() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("Authorization:\n{f}\nBasic\n{v}"),
+        format!("Authorization:\nBasic\n{f}\n{v}"),
+        format!("> Authorization:\n> Basic\n> {v}"),
+        format!("OAuthBearer\n{f}\n{v}"),
+        format!("X_Bearer\n{f}\n{v}"),
+        format!("password: \"\"\"\"\"\n{v}"),
+        // A value that is itself the scheme's word stays a value of the name before it.
+        format!("password: {f}\n>Basic\nab"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        "Who holds a token:\n\n| Client | Lifetime |\n|---|---|",
+        "  secret:\n    | StripeConfig\n    | null;",
+        "a torchbearer\nCarries it",
+    ] {
+        assert!(!holds_secret(text), "{text:?}");
+    }
+}
+
+/// A fence a line ends by opening is no part of what the line gives a name, so it cannot make a
+/// short value after an arrow long enough to pass as a stand-in.
+#[test]
+fn a_fence_opened_at_the_end_of_a_line_is_read_past() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password=>Basic{f}\n{v}"),
+        format!("token =>admin{f}sh\n{v}"),
+        format!("> secret=>Basic~~~\n> {v}"),
+        format!("- api_key => note\n\npwd=>basic{f}\n{f}\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// The read with fences cut off leaves out a line that is only a fence, so cutting the fence a
+/// name's line ends by opening does not hand the name the next one, and marks after a fence are
+/// still a name's value.
+#[test]
+fn the_read_with_fences_cut_off_leaves_out_fence_lines() {
+    let f = "`".repeat(3);
+    for text in [
+        format!("token: {f}\n{f}env"),
+        format!("The field is labelled password: ~~~\n{f}text"),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        format!("passphrase:\n{f}\n>>>>>>"),
+        format!("token=\n{f}\n>>>>>>"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A backtick or a tilde after the scheme's word is no fence, so what follows stays prose.
+#[test]
+fn a_scheme_word_in_a_sentence_is_not_a_header() {
+    for text in [
+        "Authorization:\nBasic `user:password` pairs are refused.\nCertificates are required.",
+        "Supported authorization:\n- Basic `user:pass`\n- Delegated access",
+        "Authorization:\nBasic~\nmetadata goes here",
+    ] {
+        assert!(!holds_secret(text), "{text:?}");
+    }
+}
+
+/// A comment between a name and its value, which only the later-line rule reads past, so each
+/// input here rests on one part of it: the joined header, the scheme that opens a fence, a long run
+/// of quotes, the line as it stands, and the header's word inside a longer one.
+#[test]
+fn each_part_of_the_later_line_rule_holds_what_the_other_reads_do_not() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("Authorization:\n-- c\nBasic\n{v}"),
+        format!("Authorization:\nBasic {f}\n-- c\n{v}"),
+        format!("password: \"\"\"\"\"\n-- c\n{v}"),
+        "password:\n-- c\n>abc12".to_string(),
+        format!("OAuthBearer\n-- c\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A fence written with both of its marks is still a fence, before the value or on the line that
+/// names it.
+#[test]
+fn a_fence_of_mixed_marks_is_still_a_fence() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password: `~~~\n# prod\n{v}"),
+        format!("Authorization:Basic`~~~\n>{v}"),
+        format!("Authorization:\n>Basic{f}\n`~~~\n{v}"),
+        format!("secret= `~~~\n> {v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A fence opened on the scheme's own line splits a header as a fence on a line of its own does.
+#[test]
+fn a_scheme_that_opens_a_fence_is_still_a_header() {
+    let v = "q7".repeat(12);
+    let f = "`".repeat(3);
+    for text in [
+        format!("Authorization:\nBasic {f}\n{v}"),
+        format!("Authorization:\nBasic{f}\n{v}"),
+        format!("Authorization:\nBasic {f}sh\n{v}"),
+        format!("Authorization:\nBasic ~~~\n{v}"),
+        format!("Authorization:\n> Basic {f}\n> {v}"),
+        format!("Authorization: {f}\nBasic {f}\n{v}"),
+        // The line as the value of the name before it is read too.
+        format!("password:\n> Basic{f}sh"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A carried line is read as far as the longest value the patterns take, counted in characters
+/// of any width, so a key late in a value is seen and a quoted phrase is seen to close.
+#[test]
+fn a_carried_line_is_read_to_the_longest_value() {
+    let f = "`".repeat(3);
+    let key = "aB3".repeat(6);
+    for text in [
+        format!(
+            "token:\n{f}\nhttps://example.test/{}/{key}",
+            "あ".repeat(100)
+        ),
+        format!("password =>\n{f}\n{}1", "é".repeat(170)),
+        format!("Authorization:\n{f}\nBasic{}{key}", " ".repeat(320)),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    let phrase = format!("password:\n  \"Passwords {}long\",", "must be ".repeat(41));
+    assert!(!holds_secret(&phrase), "{phrase:?}");
+}
+
+/// A name and its fence inside a list or a quotation, a comment opening the block, and a quote
+/// left alone on the name's line.
+#[test]
+fn a_value_behind_a_marker_a_comment_or_a_lone_quote_is_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("- password:\n- {f}\n  {v}\n  {f}"),
+        format!("password:\n* {f}sh\n  {v}\n  {f}"),
+        format!("1. password:\n2. {f}\n   {v}\n   {f}"),
+        format!("> password:\n> {f}\n> {v}\n> {f}"),
+        format!(">> password:\r\n>> {f}\r\n>> {v}"),
+        format!("password:\n{f}\n# prod\n{v}\n{f}"),
+        format!("password:\n{f}\n// prod\n# second\n{v}\n{f}"),
+        format!("password: {f}\n# prod\n{v}\n{f}"),
+        format!("password: \"\n{v}\nnoted"),
+        format!("password:'\n{v}"),
+        format!("password = \"\"\"\n{v}\n\"\"\""),
+        format!("'password' => \"\n{v}\n\""),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        "- Token:\n- Rotate it monthly".to_string(),
+        "> API key:\n> stored in the office safe".to_string(),
+        format!("Token:\n{f}sh\n# refresh it\nexport KILN_DIR=out\n{f}"),
+        "password:\n# Rotation of credentials".to_string(),
+        "the password is \"\nkept elsewhere".to_string(),
+        "token = \"\"".to_string(),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+}
+
+/// What the fence read holds stays held, whatever the marker read takes out.
+#[test]
+fn a_value_that_looks_like_a_marker_or_a_comment_is_still_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password:\n{f}\n#{v}\n{f}"),
+        format!("password:\n~~~\n//{v}\n~~~"),
+        format!("{f}sh\nls\n{f}\n## password:\n{f}\n{v}\n{f}"),
+        format!("password:\n{f}\n>{v}\n{f}"),
+        format!("> password:\n>\n> {v}"),
+        format!("> password:\n>\n> {f}\n> {v}\n> {f}"),
+        format!("password: \"\n#{v}\n\""),
+        format!("> password:\n> {f}\n> #{v}\n> {f}"),
+        format!("password:\n-   {f}\n    {v}"),
+        format!("password:\n1.  {f}\n    {v}"),
+        format!("password:\n-\t{f}\n{v}"),
+        format!("**password:** \"\n{v}"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A quote that closes a string opens no value.
+#[test]
+fn a_closing_quote_joins_nothing() {
+    for text in [
+        "case \"token:\"\ncontinue".to_string(),
+        "printf \"API token: \"\nstty_restore".to_string(),
+        "labelled \"password:\"\nContinue".to_string(),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
     }
 }
 
 #[test]
-fn holds_secret_is_the_patterns_listed_summary_scrubs() {
-    for text in credentials() {
-        let s = listed_summary(&text);
-        assert!(s.contains("[REDACTED]"), "{text}: {s}");
-    }
+fn ordinary_text_holds_no_secret() {
     for &text in ORDINARY {
-        let s = listed_summary(text);
-        assert!(!s.contains("[REDACTED]"), "{text}: {s}");
+        assert!(!holds_secret(text), "{text}");
     }
 }

@@ -157,9 +157,11 @@ fn parse_value(rest: &str, following: &[String]) -> Value {
         );
     }
     if v.is_empty() {
+        // YAML reads past blank and comment lines to what a key holds.
         let block: Vec<&str> = following
             .iter()
             .map(|l| l.trim_end_matches(['\r', '\n']))
+            .filter(|l| !matches!(l.trim_start().chars().next(), None | Some('#')))
             .take_while(|l| continues(l))
             .collect();
         let items: Vec<String> = block

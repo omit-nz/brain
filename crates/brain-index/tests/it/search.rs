@@ -1,4 +1,4 @@
-use brain_index::{Found, Hit, Query, Scope, is_gap};
+use brain_index::{Found, Hit, Index, Query, Scope, is_gap};
 use brain_note::{Kind, Place};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 
@@ -180,6 +180,133 @@ fn a_reranked_search_with_no_answer_is_a_gap() {
     assert!(found.words);
     assert_eq!(paths(&found.hits), Vec::<&str>::new());
     assert!(is_gap(&found));
+}
+
+/// Invented notes about one small business, none of which "answers" a bare word.
+fn topics() -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put(
+        "meeting.md",
+        "# Meeting notes with the plumber\n\nThe plumber wants a booking form. They asked for a meeting next Thursday to see a draft.\n",
+    );
+    f.put(
+        "website.md",
+        "# Website launch checklist\n\nCheck the contact form, the map, the opening hours and the page titles before a website goes live.\n",
+    );
+    f.put(
+        "orchard.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    );
+    let mut idx = f.index();
+    idx.reindex(&f.vault()).unwrap();
+    (f, idx)
+}
+
+fn judged(idx: &Index, text: &str) -> Found {
+    let mut q = query(text);
+    q.rerank = true;
+    idx.search(&q, None).unwrap()
+}
+
+/// A few bare words are no question for the cross-encoder, which scores most notes about them
+/// below the floor: a note holding every one of them is kept.
+#[test]
+fn a_reranked_search_of_a_few_words_keeps_the_notes_holding_them() {
+    let (_f, idx) = topics();
+    for (words, path) in [
+        ("meeting", "meeting.md"),
+        ("website", "website.md"),
+        ("map form", "website.md"),
+        ("form map page", "website.md"),
+    ] {
+        let found = judged(&idx, words);
+        assert_eq!(paths(&found.hits), vec![path], "{words}");
+        assert!(!is_gap(&found), "{words}");
+    }
+}
+
+/// Every word, not any: a note sharing only one of a few words is still judged on the floor.
+#[test]
+fn a_few_words_no_note_holds_together_are_a_gap() {
+    let (_f, idx) = topics();
+    for words in ["meeting zeppelin", "scuba diving lessons"] {
+        let found = judged(&idx, words);
+        assert_eq!(paths(&found.hits), Vec::<&str>::new(), "{words}");
+        assert!(is_gap(&found), "{words}");
+    }
+}
+
+/// From four words on, a search is a question and the floor alone judges it.
+#[test]
+fn a_longer_search_is_judged_on_the_floor_though_a_note_holds_every_word() {
+    let (_f, idx) = topics();
+    let found = judged(&idx, "form map page live");
+    assert!(found.words);
+    assert_eq!(paths(&found.hits), Vec::<&str>::new());
+    assert!(is_gap(&found));
+}
+
+/// Short is what the person typed: a long question for the latest, whose topic alone is a word or
+/// three, is still judged on the floor.
+#[test]
+fn a_long_question_for_the_latest_does_not_become_a_short_search_by_its_topic() {
+    let (_f, idx) = topics();
+    let found = judged(&idx, "what is the latest update on website");
+    assert_eq!(paths(&found.hits), Vec::<&str>::new());
+    assert!(is_gap(&found));
+}
+
+/// A dash or a stray mark between words is not a word.
+#[test]
+fn punctuation_on_its_own_is_not_counted_as_a_word() {
+    let (_f, idx) = topics();
+    let found = judged(&idx, "form - map page");
+    assert_eq!(paths(&found.hits), vec!["website.md"]);
+}
+
+#[test]
+fn a_short_shared_only_search_never_keeps_a_private_note() {
+    let f = Fixture::new();
+    f.put(
+        "private.md",
+        "---\nvisibility: private\n---\n# Meeting notes with the plumber\n\nThey asked for a meeting next Thursday.\n",
+    );
+    let mut idx = f.index();
+    idx.reindex(&f.vault()).unwrap();
+    assert_eq!(paths(&judged(&idx, "meeting").hits), vec!["private.md"]);
+    let mut q = query("meeting");
+    q.rerank = true;
+    q.scope = Scope::SharedOnly;
+    assert_eq!(
+        paths(&idx.search(&q, None).unwrap().hits),
+        Vec::<&str>::new()
+    );
+}
+
+/// A word such as "the" or "our" says nothing about the topic, so a note need not hold it.
+#[test]
+fn a_short_search_asks_only_for_the_words_that_name_something() {
+    let (_f, idx) = topics();
+    let found = judged(&idx, "our map form");
+    assert_eq!(paths(&found.hits), vec!["website.md"]);
+}
+
+/// With nothing but such words there is no topic, so the floor alone judges.
+#[test]
+fn a_short_search_of_only_common_words_is_judged_on_the_floor() {
+    let f = Fixture::new();
+    f.put(
+        "orchard.md",
+        "# Orchard pruning\n\nWhat it needs is a dry day in July. Prune the apple trees while they are dormant.\n",
+    );
+    let mut idx = f.index();
+    idx.reindex(&f.vault()).unwrap();
+    for words in ["what is it", "What is it?", "the"] {
+        let found = judged(&idx, words);
+        assert!(found.words, "{words}");
+        assert_eq!(paths(&found.hits), Vec::<&str>::new(), "{words}");
+        assert!(is_gap(&found), "{words}");
+    }
 }
 
 #[test]

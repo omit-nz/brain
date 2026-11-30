@@ -7,8 +7,10 @@ use brain_platform::fs::{Lock, Privacy, write_atomic};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-/// Days from a note's creation to its first review.
+/// Days from a note's creation, or a person's "still true", to its next review, unless set.
 pub const REVIEW_DAYS: i64 = 90;
+/// What `[review] days` may be.
+const REVIEW_RANGE: std::ops::RangeInclusive<u16> = 7..=365;
 
 pub(crate) const FILE: &str = "config.toml";
 
@@ -29,6 +31,8 @@ pub struct Config {
     pub setup: SetupConfig,
     #[serde(default, skip_serializing_if = "MeetingsConfig::is_default")]
     pub meetings: MeetingsConfig,
+    #[serde(default, skip_serializing_if = "ReviewConfig::is_default")]
+    pub review: ReviewConfig,
 }
 
 /// What may be done with recorded meetings.
@@ -43,6 +47,19 @@ pub struct MeetingsConfig {
 impl MeetingsConfig {
     fn is_default(&self) -> bool {
         *self == MeetingsConfig::default()
+    }
+}
+
+/// How often a note is checked again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReviewConfig {
+    pub days: Option<u16>,
+}
+
+impl ReviewConfig {
+    fn is_default(&self) -> bool {
+        *self == ReviewConfig::default()
     }
 }
 
@@ -139,7 +156,29 @@ impl Config {
             memory: MemoryConfig::default(),
             setup: SetupConfig::default(),
             meetings: MeetingsConfig::default(),
+            review: ReviewConfig::default(),
         }
+    }
+
+    /// `[review] days`, held in its bounds.
+    pub fn review_days(&self) -> i64 {
+        match self.review.days {
+            Some(days) => days
+                .clamp(*REVIEW_RANGE.start(), *REVIEW_RANGE.end())
+                .into(),
+            None => REVIEW_DAYS,
+        }
+    }
+
+    /// What to say of a setting brain does not use as written.
+    pub fn out_of_bounds(&self) -> Option<String> {
+        let days = self.review.days.filter(|d| !REVIEW_RANGE.contains(d))?;
+        Some(format!(
+            "[review] days = {days} is outside {} to {}; brain uses {}",
+            REVIEW_RANGE.start(),
+            REVIEW_RANGE.end(),
+            self.review_days()
+        ))
     }
 
     /// The config, or `None` when there is none yet; one that cannot be read is an error.
