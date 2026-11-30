@@ -2,16 +2,19 @@
 //! corrects. The CLI and the MCP server both write through here.
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use brain_index::{Index, Noted};
-use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Split, Vault, rel_key};
-use brain_platform::fs::{Privacy, create_new};
+use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Place, Split, Vault, owner, rel_key};
+use brain_platform::dirs::Dirs;
+use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
 use jiff::ToSpan;
 use jiff::civil::Date;
 
-use crate::config::REVIEW_DAYS;
+use crate::import;
+use crate::room;
 
 pub struct Capture<'a> {
     pub text: &'a str,
@@ -49,8 +52,14 @@ pub struct Written {
 /// Writes `c` as a new inbox note owned by `me`. Its name is the slug of its title (or text),
 /// then `-1`, `-2` and on, taking the first name no file holds, so two captures at one moment
 /// never overwrite each other.
-pub fn write(vault: &Vault, me: &str, today: Date, c: &Capture<'_>) -> anyhow::Result<Written> {
-    let review = today.checked_add(REVIEW_DAYS.days())?;
+pub fn write(
+    vault: &Vault,
+    me: &str,
+    today: Date,
+    days: i64,
+    c: &Capture<'_>,
+) -> anyhow::Result<Written> {
+    let review = today.checked_add(days.days())?;
     let id = uuid::Uuid::now_v7();
     let mut fm =
         Frontmatter::new_with("id", &id.to_string(), "\n").map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -113,6 +122,7 @@ pub fn correct(
     index: &Index,
     me: &str,
     today: Date,
+    days: i64,
     target: &str,
     text: &str,
 ) -> anyhow::Result<(Written, Noted)> {
@@ -131,6 +141,7 @@ pub fn correct(
         vault,
         me,
         today,
+        days,
         &Capture {
             text: &format!("{}\n\nCorrects [[{stem}]].", text.trim_end()),
             title: Some(&title),
@@ -139,4 +150,82 @@ pub fn correct(
         },
     )?;
     Ok((written, noted))
+}
+
+/// Records the person's word that the indexed note `target` (an id or a vault path) still holds:
+/// when they said so, and a review `days` on. Only a kept note of theirs, or of nobody's, which
+/// is what `due` lists. A copy brain made stays one it follows: the record takes the new bytes
+/// before the note does.
+pub fn confirm(
+    dirs: &Dirs,
+    vault: &Vault,
+    index: &Index,
+    me: &str,
+    today: Date,
+    days: i64,
+    target: &str,
+) -> anyhow::Result<(Noted, Date)> {
+    let noted = index
+        .lookup(target)?
+        .with_context(|| format!("no note is {target}"))?;
+    let rel = PathBuf::from(&noted.path);
+    ensure!(
+        vault.layout.place(&rel) == Place::Kept,
+        "{} is not a kept note, so brain would never ask about it again",
+        noted.path
+    );
+    ensure!(
+        !rel.components()
+            .next()
+            .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(room::ROOMS)),
+        "{} is a room post, another session's message",
+        noted.path
+    );
+    let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
+    let raw = vault
+        .read(&rel)
+        .map_err(|why| anyhow::anyhow!("{}: {}", noted.path, why.describe()))?;
+    let review = today.checked_add(days.days())?;
+    let text = confirmed(&raw, me, today, review).with_context(|| noted.path.clone())?;
+    let changed = std::fs::metadata(vault.root.join(&rel))?.modified()?;
+    import::rewrite_one(dirs, vault, rel.clone(), raw, text)?;
+    // The new dates can be the size of the old, and the index tells a change by size and time.
+    // Earlier, never later: a copy's time is when its words were last written.
+    set_modified(&vault.root, &rel, changed - Duration::from_micros(1))
+        .with_context(|| format!("dating {}", noted.path))?;
+    Ok((noted, review))
+}
+
+/// `raw` saying it was confirmed `today` and is to be asked about on `review`.
+fn confirmed(raw: &str, me: &str, today: Date, review: Date) -> anyhow::Result<String> {
+    let mut split = Split::parse(raw);
+    ensure!(split.fm.is_ok(), "its frontmatter cannot be read");
+    // As the index reads it, so what the tutorial offers is what this takes.
+    let theirs = owner(&split);
+    ensure!(
+        theirs.as_deref().is_none_or(|name| name == me),
+        "it is another person's note, or its owner cannot be read"
+    );
+    let mut fields = vec![
+        ("confirmed", today.to_string()),
+        ("review", review.to_string()),
+    ];
+    if theirs.is_none() {
+        fields.insert(0, ("owner", me.to_string()));
+    }
+    let refused = || anyhow::anyhow!("its frontmatter cannot take the dates");
+    if !matches!(split.fm, Ok(Some(_))) {
+        let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+        let (key, value) = fields.remove(0);
+        split.fm = Ok(Some(
+            Frontmatter::new_with(key, &value, eol).map_err(|_| refused())?,
+        ));
+    }
+    let Ok(Some(fm)) = split.fm.as_mut() else {
+        return Err(refused());
+    };
+    for (key, value) in fields {
+        fm.set(key, &value).map_err(|_| refused())?;
+    }
+    Ok(split.render())
 }

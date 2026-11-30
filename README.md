@@ -39,7 +39,7 @@ Then `brain update` moves you to each new release once its signature checks. [do
 
 ## Auto-memory
 
-`brain memory follow ~/.claude/projects` keeps brain's copies of Claude Code's auto-memory in step: the daemon looks every minute, rewrites a copy whose source changed, and archives a copy whose source it has seen there and two looks in a row then found gone. A copy you have edited is left as it is, a copy you have removed stays removed, and a followed folder that is missing or empty changes nothing. `brain memory run` makes one pass now, and `brain memory unfollow` stops. `brain setup` follows it too, unless you have said no (`--memory off`, an `off` in guided setup, or `brain memory unfollow`) or brain has copied memory before with nothing followed now; nothing starts following on an update. A release before 0.2.11 that writes the config forgets a recorded no.
+`brain memory follow ~/.claude/projects` keeps brain's copies of Claude Code's auto-memory in step: the daemon looks every minute, rewrites a copy whose source changed, and archives a copy whose source it has seen there and two looks in a row then found gone. A copy you have edited is left as it is, a copy you have removed stays removed, and a followed folder that is missing or empty changes nothing. `brain memory run` makes one pass now, and `brain memory unfollow` stops. `brain setup` follows it too, unless you have said no (`--memory off`, an `off` in guided setup, or `brain memory unfollow`) or brain has copied memory before with nothing followed now; nothing starts following on an update. A copy takes the day its memory says it was changed. A copy made before 0.3.0 is given that one line on the first pass after the update: brain says how many, and lists them in `dated-copies-<date>.txt` in its data folder before it writes them. A release before 0.2.11 that writes the config forgets a recorded no.
 
 The followed folder is `[memory] projects` in the config. Releases up to 0.2.11 look for `[memory] follow`, so a daemon of theirs left running copies nothing a newer brain chose to follow; restart it after an update. Going back to one stops following, and `brain memory follow <projects folder>` starts it again.
 
@@ -57,6 +57,8 @@ When a project's memory folder becomes a link to another project's, its copies m
 
 ## Limits
 
+- Only a kept note of yours, or of nobody's, can be marked still true: not one in the inbox or under `private/`, which brain would never ask about again, and not a room post, and not one whose owner brain cannot read. (`confirm_refuses_what_is_not_the_persons_to_confirm`, `a_room_post_is_neither_offered_nor_confirmed`, `confirm_never_replaces_an_owner_it_cannot_read`, `an_owner_past_a_blank_or_comment_line_is_still_an_owner`)
+- A copy of a memory you marked still true loses that when the memory changes: the words are new. (`a_confirmed_copy_still_follows_its_source`)
 - A project's memory folder moved before the old name is linked to the new one gets new copies, ones you had removed included. The old copies are archived, or kept if you edited them, and the archived ones come back if you move the folder back. (`a_folder_moved_with_no_link_is_copied_anew`)
 - Do not rename or switch your notes folder once brain has followed memory, even after `brain memory unfollow`: copies made before stop following their sources, ones you had removed can be copied again, memories archived before are not brought back, and there is no supported way yet to tie them back. (`a_renamed_vault_folder_stops_following_its_copies`)
 - `brain import` run between a memory folder's move and the next pass copies that project again under its new name. (`an_import_between_a_move_and_the_first_follow_copies_the_project_again`)
@@ -73,10 +75,10 @@ When a project's memory folder becomes a link to another project's, its copies m
 
 ## Connect your AI
 
-- Claude Code: `brain connect claude-code`. It runs Claude Code's own `claude mcp remove` and `claude mcp add` for a user-scope server named `brain`, so it replaces any server of that name you added yourself, and it writes no file of Claude Code's itself; start a new session afterwards. It also installs a plugin through `claude plugin`, from a folder in brain's own data folder, with four hooks that each call `brain hook`, and a `/brain:setup` command. Before brain is set up its nine tools only say how to start setup. A hook answers within 250 ms or says nothing, and never blocks a session. A session starts with the notes due for review; name a memory folder with `--index <folder>` and its `MEMORY.md` is shown too, unless it looks like it holds a key or password. What brain records about each one is in [docs/traces.md](docs/traces.md).
+- Claude Code: `brain connect claude-code`. It runs Claude Code's own `claude mcp remove` and `claude mcp add` for a user-scope server named `brain`, so it replaces any server of that name you added yourself, and it writes no file of Claude Code's itself; start a new session afterwards. It also installs a plugin through `claude plugin`, from a folder in brain's own data folder, with four hooks that each call `brain hook`, and the commands `/brain:setup`, `/brain:tutorial` (also `/brain:walkthrough` and `/brain:guide`) and `/brain:help`. Setup run there for the first time goes on into the tutorial: four short steps on your own notes, each a question you answer in chat. Before brain is set up its eleven tools only say how to start setup. A hook answers within 250 ms or says nothing, and never blocks a session. A session starts with the notes due for review; name a memory folder with `--index <folder>` and its `MEMORY.md` is shown too, unless it looks like it holds a key or password. What brain records about each one is in [docs/traces.md](docs/traces.md).
 - Claude Desktop: open `brain-<version>.mcpb` from the release page. The extension's copy of brain hands every connection to the brain you installed, so it needs the install above first.
 
-Both reach your notes through the same nine tools: search your brain, search only the notes that are not private, capture, correct, due, three for rooms, and setup.
+Both reach your notes through the same eleven tools: search your brain, search only the notes that are not private, capture, correct, say a note is still true, due, three for rooms, setup, and the guided first run.
 
 ## Rooms
 
@@ -96,8 +98,8 @@ A room lets your AI sessions leave each other messages on this computer, even se
 - `brain transcripts keep`, `brain transcripts skip`, `brain transcripts unskip`, `brain transcripts agents`: what of them is kept.
 - `brain transcripts run`, `brain transcripts search`, `brain transcripts reset`: read what is due now, search it, set the store aside.
 - `brain transcripts delete`: take a session or days out for good; it only says what it would take until `--apply`.
-- `brain import learning-loop`: copy another brain's notes in. A copy gets no review date.
-- `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`.
+- `brain import learning-loop`: copy another brain's notes in. A copy gets no review date until you say it is still true: then brain asks again in 90 days, or `[review] days` in `config.toml` (7 to 365).
+- `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`. A date you confirmed stays.
 - `brain room post`, `brain room new`, `brain room list`: leave and read messages between sessions.
 - `brain usage`, `brain usage on`, `brain usage off`: see and set what omit is sent.
 - `brain setup reminders`: turn brain's reminder to run setup off or on.

@@ -28,8 +28,9 @@ pub use archived::{Archive, archived_line};
 pub use blocklist::Blocklist;
 pub use follow::{Followed, sync};
 use hashes::Hashes;
+pub use memory::any as any_memory;
 pub use report::report;
-pub use review::{Left, plan as plan_clearing, write as write_clearing};
+pub use review::{Left, plan as plan_clearing, rewrite_one, write_over};
 
 pub const LEDGER: &str = "import-ledger.json";
 /// Held by whoever reads, changes and saves the ledger.
@@ -156,6 +157,15 @@ impl Ledger {
             changed |= entry.copy.rewrite(from, to);
         }
         changed
+    }
+
+    /// Notes that the copy at `rel` in `vault` reads `now`, before brain rewrites it.
+    fn reads(&mut self, vault: &Vault, rel: &Path, now: &str) {
+        for (key, entry) in &mut self.0 {
+            if entry.of(&vault.root) && copy_at(key, &vault.layout).as_deref() == Some(rel) {
+                entry.copy.reads(now);
+            }
+        }
     }
 
     pub fn save(&self, dirs: &Dirs) -> anyhow::Result<()> {
@@ -465,6 +475,15 @@ fn write_one(
     Ok(())
 }
 
+/// Where in the vault the copy a ledger key names is.
+fn copy_at(key: &str, layout: &Layout) -> Option<PathBuf> {
+    match key.split_once('/') {
+        Some(("vault", rel)) => Some(PathBuf::from(rel)),
+        Some(("memory", rest)) => Some(layout.memory.join(rest)),
+        _ => None,
+    }
+}
+
 /// Records each written copy's bytes as they are now, after the index rewrote any id, so
 /// brain's own write never reads as the person's edit on the next import.
 pub fn settle(ledger: &mut Ledger, dst: &Vault, written: &[String]) -> anyhow::Result<()> {
@@ -472,10 +491,8 @@ pub fn settle(ledger: &mut Ledger, dst: &Vault, written: &[String]) -> anyhow::R
         let Some(entry) = ledger.0.get_mut(key) else {
             continue;
         };
-        let rel = match key.split_once('/') {
-            Some(("vault", rel)) => PathBuf::from(rel),
-            Some(("memory", rest)) => dst.layout.memory.join(rest),
-            _ => continue,
+        let Some(rel) = copy_at(key, &dst.layout) else {
+            continue;
         };
         if let Ok(bytes) = std::fs::read(dst.root.join(&rel)) {
             // A copy the record already accepts, as one restored and not yet written, keeps

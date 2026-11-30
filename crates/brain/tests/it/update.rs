@@ -45,7 +45,7 @@ pub(crate) fn archive_holding(
 }
 
 /// `archive`, with `exe` as the release's brain and `runtime` as its runtime library.
-fn archive_of(
+pub(super) fn archive_of(
     dir: &Path,
     version: &str,
     signers: &[SigningKey],
