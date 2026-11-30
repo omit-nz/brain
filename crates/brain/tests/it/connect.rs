@@ -121,10 +121,13 @@ fn connect_installs_the_plugin_beside_the_mcp_server() {
         ("UserPromptSubmit", "prompt"),
         ("Stop", "stop"),
         ("SessionEnd", "session-end"),
+        ("PostToolUse", "post-write"),
     ] {
         let expected = format!("'{}' hook {point} || true", exe.display());
         assert_eq!(command(&h, event), expected);
     }
+    let hooks = json(plugin(&h).join("brain/hooks/hooks.json"));
+    assert_eq!(hooks["hooks"]["PostToolUse"][0]["matcher"], "Write|Edit");
     let skill = fs::read_to_string(plugin(&h).join("brain/skills/brain/SKILL.md")).unwrap();
     assert!(skill.starts_with("---\nname: brain\n"), "{skill}");
     let setup = fs::read_to_string(plugin(&h).join("brain/commands/setup.md")).unwrap();

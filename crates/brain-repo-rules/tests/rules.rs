@@ -394,21 +394,25 @@ fn thick_door(files: &[(PathBuf, String)]) -> Vec<String> {
         }
         let hooks: serde_json::Value = serde_json::from_str(text).expect("hooks.json is JSON");
         let expected = [
-            ("SessionStart", "session-start"),
-            ("UserPromptSubmit", "prompt"),
-            ("Stop", "stop"),
-            ("SessionEnd", "session-end"),
+            ("SessionStart", "session-start", None),
+            ("UserPromptSubmit", "prompt", None),
+            ("Stop", "stop", None),
+            ("SessionEnd", "session-end", None),
+            ("PostToolUse", "post-write", Some("Write|Edit")),
         ];
         let events = hooks["hooks"].as_object().expect("hooks");
         if events.len() != expected.len() {
-            out.push("the four events, and no other".to_string());
+            out.push("the five events, and no other".to_string());
         }
-        for (event, point) in expected {
+        for (event, point, matcher) in expected {
             // `|| true`: a hook that exits 2 blocks the prompt, whatever binary answers it.
             let command = format!("'{{{{brain}}}}' hook {point} || true");
-            let all = serde_json::json!([{ "hooks": [
+            let mut all = serde_json::json!([{ "hooks": [
                 { "type": "command", "command": command, "timeout": 5 }
             ] }]);
+            if let Some(matcher) = matcher {
+                all[0]["matcher"] = matcher.into();
+            }
             if events.get(event) != Some(&all) {
                 out.push(format!("{event} is not the one call `{command}`"));
             }
@@ -429,7 +433,7 @@ fn the_plugin_is_a_thin_door() {
             r#"{"hooks":{"SessionStart":[]}}"#.to_string(),
         ),
     ];
-    assert_eq!(thick_door(&thick).len(), 6);
+    assert_eq!(thick_door(&thick).len(), 7);
 }
 
 #[test]

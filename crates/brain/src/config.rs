@@ -2,6 +2,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain_note::guard::Rules;
+use brain_note::under;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, write_atomic};
 use jiff::civil::Date;
@@ -31,6 +33,38 @@ pub struct Config {
     pub setup: SetupConfig,
     #[serde(default, skip_serializing_if = "ReviewConfig::is_default")]
     pub review: ReviewConfig,
+    #[serde(default, skip_serializing_if = "GuardsConfig::is_default")]
+    pub guards: GuardsConfig,
+}
+
+/// The checks of a written note that are off until asked for.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuardsConfig {
+    /// No em or en dash in a note's words.
+    pub dashes: bool,
+    /// Frontmatter keys a note has, and not empty.
+    pub require: Vec<String>,
+    /// The folders `require` holds in; every folder when empty.
+    pub require_in: Vec<PathBuf>,
+}
+
+impl GuardsConfig {
+    /// The rules for the note at `rel` in the vault.
+    pub fn rules(&self, rel: &Path) -> Rules {
+        let required = self.require_in.is_empty() || self.require_in.iter().any(|f| under(rel, f));
+        Rules {
+            dashes: self.dashes,
+            require: match required {
+                true => self.require.clone(),
+                false => Vec::new(),
+            },
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == GuardsConfig::default()
+    }
 }
 
 /// How often a note is checked again.
@@ -139,6 +173,7 @@ impl Config {
             memory: MemoryConfig::default(),
             setup: SetupConfig::default(),
             review: ReviewConfig::default(),
+            guards: GuardsConfig::default(),
         }
     }
 

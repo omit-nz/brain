@@ -14,6 +14,7 @@ mod mcp;
 mod offer;
 mod open;
 mod plugin;
+mod post_write;
 mod room;
 mod runtime;
 mod sessions;

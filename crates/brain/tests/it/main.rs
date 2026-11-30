@@ -13,6 +13,7 @@ mod hook;
 mod import;
 mod mcp;
 mod offer;
+mod post_write;
 mod room;
 mod service;
 mod sessions;
