@@ -30,6 +30,36 @@ fn a_layout_folder_in_another_case_keeps_its_place() {
     );
 }
 
+/// A file the walk would not yield is not one a guard may read either.
+#[test]
+fn walks_agrees_with_the_walk() {
+    let root = tempfile::tempdir().unwrap();
+    let rels = [
+        "a.md",
+        "n/b.md",
+        ".x/a.md",
+        "_x/a.md",
+        "_archive/a.md",
+        ".a.md",
+        "a.txt",
+        "x/_a.md",
+        "_a.md",
+    ];
+    for rel in rels {
+        put(root.path(), rel, "x\n");
+    }
+    let vault = Vault::open(root.path()).unwrap();
+    let walked: Vec<String> = notes(&vault).into_iter().map(|(rel, _)| rel).collect();
+    for rel in rels {
+        assert_eq!(
+            vault.walks(Path::new(rel)),
+            walked.iter().any(|w| w == rel),
+            "{rel}"
+        );
+    }
+    assert!(vault.walks(Path::new("a.md")) && !vault.walks(Path::new("_x/a.md")));
+}
+
 fn put(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();

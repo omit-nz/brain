@@ -373,7 +373,7 @@ fn ask_switch(
 
 /// `path` with as much of it as exists resolved, so two spellings of one folder compare equal
 /// even while it is not there: a link on the way, or the form Windows keeps a path in.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     path.canonicalize()
         .unwrap_or_else(|_| match (path.parent(), path.file_name()) {
             (Some(parent), Some(name)) => resolved(parent).join(name),

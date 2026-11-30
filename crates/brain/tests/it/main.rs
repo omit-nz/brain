@@ -18,6 +18,7 @@ mod mcp;
 #[cfg(unix)]
 mod meetings;
 mod offer;
+mod post_write;
 mod room;
 mod service;
 mod sessions;

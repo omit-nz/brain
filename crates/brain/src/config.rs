@@ -1,11 +1,15 @@
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain_note::guard::Rules;
+use brain_note::under;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, write_atomic};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
+
+use crate::setup::resolved;
 
 /// Days from a note's creation, or a person's "still true", to its next review, unless set.
 pub const REVIEW_DAYS: i64 = 90;
@@ -33,6 +37,56 @@ pub struct Config {
     pub meetings: MeetingsConfig,
     #[serde(default, skip_serializing_if = "ReviewConfig::is_default")]
     pub review: ReviewConfig,
+    #[serde(default, skip_serializing_if = "GuardsConfig::is_default")]
+    pub guards: GuardsConfig,
+}
+
+/// The checks of a written note that are off until asked for.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuardsConfig {
+    /// No em or en dash in a note's words.
+    pub dashes: bool,
+    /// Frontmatter keys a note has, and not empty.
+    pub require: Vec<String>,
+    /// The folders `require` holds in; every folder when empty.
+    pub require_in: Vec<PathBuf>,
+}
+
+impl GuardsConfig {
+    /// The folder inside `vault` that a `require_in` entry names, if it names one there: written
+    /// from the vault, from `.` or from the root of the disk.
+    fn folder(vault: &Path, entry: &Path) -> Option<PathBuf> {
+        // A full path as typed is not always the spelling brain keeps.
+        let entry = match entry.is_absolute() {
+            true => resolved(entry)
+                .strip_prefix(resolved(vault))
+                .ok()?
+                .to_path_buf(),
+            false => entry.strip_prefix(".").unwrap_or(entry).to_path_buf(),
+        };
+        let inside = entry
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        inside.then_some(entry)
+    }
+
+    /// The rules for the note at `rel` in `vault`.
+    pub fn rules(&self, vault: &Path, rel: &Path) -> Rules {
+        let held = |f: &PathBuf| GuardsConfig::folder(vault, f).is_some_and(|f| under(rel, &f));
+        let required = self.require_in.is_empty() || self.require_in.iter().any(held);
+        Rules {
+            dashes: self.dashes,
+            require: match required {
+                true => self.require.clone(),
+                false => Vec::new(),
+            },
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == GuardsConfig::default()
+    }
 }
 
 /// What may be done with recorded meetings.
@@ -157,6 +211,7 @@ impl Config {
             setup: SetupConfig::default(),
             meetings: MeetingsConfig::default(),
             review: ReviewConfig::default(),
+            guards: GuardsConfig::default(),
         }
     }
 
@@ -170,15 +225,28 @@ impl Config {
         }
     }
 
-    /// What to say of a setting brain does not use as written.
-    pub fn out_of_bounds(&self) -> Option<String> {
-        let days = self.review.days.filter(|d| !REVIEW_RANGE.contains(d))?;
-        Some(format!(
-            "[review] days = {days} is outside {} to {}; brain uses {}",
-            REVIEW_RANGE.start(),
-            REVIEW_RANGE.end(),
-            self.review_days()
-        ))
+    /// What to say of each setting brain does not use as written.
+    pub fn out_of_bounds(&self) -> Vec<String> {
+        let days = self.review.days.filter(|d| !REVIEW_RANGE.contains(d));
+        let days = days.map(|days| {
+            format!(
+                "[review] days = {days} is outside {} to {}; brain uses {}",
+                REVIEW_RANGE.start(),
+                REVIEW_RANGE.end(),
+                self.review_days()
+            )
+        });
+        let folders = self.guards.require_in.iter();
+        let folders = folders
+            .filter(|f| GuardsConfig::folder(&self.vault, f).is_none())
+            .map(|f| {
+                format!(
+                    "[guards] require_in names {}, which is no folder inside your notes folder; \
+                     brain checks no note for it",
+                    f.display()
+                )
+            });
+        days.into_iter().chain(folders).collect()
     }
 
     /// The config, or `None` when there is none yet; one that cannot be read is an error.

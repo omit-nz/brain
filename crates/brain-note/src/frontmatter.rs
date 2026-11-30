@@ -44,7 +44,7 @@ fn lines_of(text: &str) -> Vec<&str> {
 }
 
 /// `---` alone on its line; trailing spaces and tabs an editor left behind still count.
-fn is_fence(line: &str) -> bool {
+pub(crate) fn is_fence(line: &str) -> bool {
     line.trim_end() == "---"
 }
 
@@ -104,6 +104,14 @@ impl<'a> Split<'a> {
     }
 }
 
+/// The key `line` writes at column zero, if it writes one.
+pub(crate) fn key_of(line: &str) -> Option<&str> {
+    if line.starts_with([' ', '\t', '#']) || line.starts_with("- ") {
+        return None;
+    }
+    line.split_once(':').map(|(key, _)| key)
+}
+
 /// `key:` at column zero, returning what follows the colon.
 fn value_after<'l>(line: &'l str, key: &str) -> Option<&'l str> {
     line.strip_prefix(key)?.strip_prefix(':')
@@ -129,7 +137,7 @@ fn names_key(line: &str, key: &str) -> bool {
 }
 
 /// Lines that continue the key on the line before: indented lines and block list items.
-fn continues(line: &str) -> bool {
+pub(crate) fn continues(line: &str) -> bool {
     line.starts_with([' ', '\t']) || line.starts_with("- ") || line.trim_end() == "-"
 }
 
@@ -243,6 +251,16 @@ impl Frontmatter {
                 Some(words.join(" ")).filter(|t| !t.is_empty())
             }
         }
+    }
+
+    /// Each key written at column zero, with the line of the note it is on.
+    pub fn keys(&self) -> impl Iterator<Item = (usize, &str)> {
+        (self.lines.iter().enumerate()).filter_map(|(i, l)| Some((i + 2, key_of(l)?)))
+    }
+
+    /// The line of the note the closing fence is on.
+    pub fn close_line(&self) -> usize {
+        self.lines.len() + 2
     }
 
     /// One level of block mapping: `get_path(&["metadata", "type"])`.

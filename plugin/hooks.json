@@ -11,6 +11,9 @@
     ],
     "SessionEnd": [
       { "hooks": [{ "type": "command", "command": "'{{brain}}' hook session-end || true", "timeout": 5 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Write|Edit", "hooks": [{ "type": "command", "command": "'{{brain}}' hook post-write || true", "timeout": 5 }] }
     ]
   }
 }

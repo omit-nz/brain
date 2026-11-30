@@ -18,6 +18,7 @@ use crate::brief;
 use crate::config::Config;
 use crate::offer;
 use crate::out::terminal;
+use crate::post_write;
 
 /// What a hook may add to a prompt.
 pub const BUDGET: Duration = Duration::from_millis(250);
@@ -34,14 +35,25 @@ fn widened() -> Option<Duration> {
 }
 
 pub fn main(word: Option<String>) -> ExitCode {
-    let Some(point) = word.as_deref().and_then(Point::parse) else {
-        return ExitCode::SUCCESS;
-    };
+    match word.as_deref() {
+        // Not a point of the reflex engine: it records nothing.
+        Some("post-write") => within("post-write", post_write),
+        word => match word.and_then(Point::parse) {
+            Some(point) => within(point.as_str(), move || run(point)),
+            None => ExitCode::SUCCESS,
+        },
+    }
+}
+
+/// Says what `run` returns if it returns within the budget, and exits 0 whatever it does.
+fn within(
+    name: &str,
+    run: impl FnOnce() -> anyhow::Result<Option<String>> + Send + 'static,
+) -> ExitCode {
     // One line, never the panic's own message: it could quote the prompt.
     std::panic::set_hook(Box::new(|_| eprintln!("brain: the hook panicked")));
     let (done, waiting) = mpsc::channel();
-    std::thread::spawn(move || done.send(run(point)));
-    let name = point.as_str();
+    std::thread::spawn(move || done.send(run()));
     match waiting.recv_timeout(widened().unwrap_or(BUDGET)) {
         Ok(Ok(Some(out))) => {
             // Claude Code may have stopped reading; that is not an error of the session's.
@@ -57,12 +69,21 @@ pub fn main(word: Option<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn payload() -> std::io::Result<String> {
+    let mut payload = String::new();
+    std::io::stdin().read_to_string(&mut payload)?;
+    Ok(payload)
+}
+
+fn post_write() -> anyhow::Result<Option<String>> {
+    let dirs = Dirs::resolve()?;
+    post_write::say(&dirs, &payload()?)
+}
+
 fn run(point: Point) -> anyhow::Result<Option<String>> {
     let dirs = Dirs::resolve()?;
     // Read first: `brain connect` probes with no payload, and that must write nothing.
-    let mut payload = String::new();
-    std::io::stdin().read_to_string(&mut payload)?;
-    let payload = serde_json::from_str(&payload).context("the payload is not JSON")?;
+    let payload = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
     let Some(config) = Config::find(&dirs)? else {
         return offer::before_setup(&dirs.data, &SystemClock, point);
     };
