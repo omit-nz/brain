@@ -69,17 +69,18 @@ pub struct Found {
     /// Whether any note matched a word of the question, the loose OR fallback included.
     pub words: bool,
     /// Whether the cross-encoder judged the hits, so only those at or above `RERANK_FLOOR` remain,
-    /// and, for a search of `TOPIC_WORDS` or fewer, those holding every word of it.
+    /// and, when the person typed `TOPIC_WORDS` or fewer, those holding every word judged.
     pub reranked: bool,
 }
 
-/// The cross-encoder score below which a hit does not answer the question. Fitted on Robin's
+/// The cross-encoder score below which a hit does not answer a question (a search of more than
+/// `TOPIC_WORDS` words; see there for shorter ones). Fitted on Robin's
 /// fifteen questions in Part 2's Live check (2026-11-26): vector similarity could not tell an
 /// answer from a near topic (the groups overlapped), while a cut at 0 here kept 3 of 4 answerable
 /// questions and dropped 8 of 9 the vault cannot answer.
 pub const RERANK_FLOOR: f64 = 0.0;
 
-/// A search of this many words or fewer names a topic and asks no question. The cross-encoder
+/// A search of this many words or fewer is read as a topic, not a question. The cross-encoder
 /// judges whether a passage answers a question, and scores most notes about a bare topic below the
 /// floor, so for such a search a note holding every word of it stays as well.
 const TOPIC_WORDS: usize = 3;
@@ -164,7 +165,13 @@ impl Index {
                 reranked: false,
             });
         }
-        let (mut found, judged) = self.judged(&text, q, provider, &[])?;
+        // Decided on what the person typed, never on a topic cut out of it below. A dash or a
+        // stray mark is not a word.
+        let words = text
+            .split(' ')
+            .filter(|w| w.chars().any(char::is_alphanumeric));
+        let short = words.count() <= TOPIC_WORDS;
+        let (mut found, judged) = self.judged(&text, short, q, provider, &[])?;
         // Asking for the latest: the topic is also asked on its own, since a question's framing
         // can leave every note under the floor, and the answer is ordered by date.
         if found.reranked
@@ -173,7 +180,7 @@ impl Index {
             if let Some(topic) = topic {
                 // The whole question may have found a note the topic alone ranks too low to
                 // judge, as in a long note about many things, so those are judged on it too.
-                let (about, _) = self.judged(&topic, q, provider, &judged)?;
+                let (about, _) = self.judged(&topic, short, q, provider, &judged)?;
                 if about.reranked {
                     for hit in about.hits {
                         if !found.hits.iter().any(|h| h.path == hit.path) {
@@ -191,10 +198,12 @@ impl Index {
     }
 
     /// Every hit for `text`, ranked, and judged by the cross-encoder when the query asks, with the
-    /// paths it judged: the top of the ranking and each of `also`.
+    /// paths it judged: the top of the ranking and each of `also`. A `short` search also keeps the
+    /// judged notes holding every word of `text`.
     fn judged(
         &self,
         text: &str,
+        short: bool,
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
         also: &[String],
@@ -276,7 +285,7 @@ impl Index {
                 .map(|h| (h.path.clone(), format!("{}\n{}", h.title, h.body)))
                 .collect();
             let order = rerank(text, &docs, docs.len());
-            let about = if text.split(' ').count() <= TOPIC_WORDS {
+            let holding = if short {
                 self.holding_all(text, config)?
             } else {
                 HashSet::new()
@@ -288,7 +297,7 @@ impl Index {
                 let mut head: Vec<Option<Hit>> = pool.into_iter().map(Some).collect();
                 hits = order
                     .iter()
-                    .filter(|r| r.score >= RERANK_FLOOR || about.contains(&r.path))
+                    .filter(|r| r.score >= RERANK_FLOOR || holding.contains(&r.path))
                     .filter_map(|r| {
                         head[r.index].take().map(|mut h| {
                             h.score = r.score;

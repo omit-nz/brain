@@ -216,7 +216,7 @@ fn a_reranked_search_of_a_few_words_keeps_the_notes_holding_them() {
     for (words, path) in [
         ("meeting", "meeting.md"),
         ("website", "website.md"),
-        ("website checklist", "website.md"),
+        ("map form", "website.md"),
         ("form map page", "website.md"),
     ] {
         let found = judged(&idx, words);
@@ -244,6 +244,43 @@ fn a_longer_search_is_judged_on_the_floor_though_a_note_holds_every_word() {
     assert!(found.words);
     assert_eq!(paths(&found.hits), Vec::<&str>::new());
     assert!(is_gap(&found));
+}
+
+/// Short is what the person typed: a long question for the latest, whose topic alone is a word or
+/// three, is still judged on the floor.
+#[test]
+fn a_long_question_for_the_latest_does_not_become_a_short_search_by_its_topic() {
+    let (_f, idx) = topics();
+    let found = judged(&idx, "what is the latest update on website");
+    assert_eq!(paths(&found.hits), Vec::<&str>::new());
+    assert!(is_gap(&found));
+}
+
+/// A dash or a stray mark between words is not a word.
+#[test]
+fn punctuation_on_its_own_is_not_counted_as_a_word() {
+    let (_f, idx) = topics();
+    let found = judged(&idx, "form - map page");
+    assert_eq!(paths(&found.hits), vec!["website.md"]);
+}
+
+#[test]
+fn a_short_shared_only_search_never_keeps_a_private_note() {
+    let f = Fixture::new();
+    f.put(
+        "private.md",
+        "---\nvisibility: private\n---\n# Meeting notes with the plumber\n\nThey asked for a meeting next Thursday.\n",
+    );
+    let mut idx = f.index();
+    idx.reindex(&f.vault()).unwrap();
+    assert_eq!(paths(&judged(&idx, "meeting").hits), vec!["private.md"]);
+    let mut q = query("meeting");
+    q.rerank = true;
+    q.scope = Scope::SharedOnly;
+    assert_eq!(
+        paths(&idx.search(&q, None).unwrap().hits),
+        Vec::<&str>::new()
+    );
 }
 
 #[test]
