@@ -183,7 +183,13 @@ fn a_short_search_keeps_the_exchanges_holding_its_words() {
     for words in ["meeting", "our - meeting", "booking form thursday"] {
         assert_eq!(found(words), ["s1"], "{words}");
     }
-    for words in ["meeting zeppelin", "next draft will form", "what is the"] {
+    // "the?" reaches the judging, unlike "what is the", and names nothing to hold.
+    for words in [
+        "meeting zeppelin",
+        "next draft will form",
+        "what is the",
+        "the?",
+    ] {
         assert_eq!(found(words), Vec::<String>::new(), "{words}");
     }
 }

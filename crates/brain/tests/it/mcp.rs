@@ -1408,6 +1408,24 @@ fn search_answers_from_a_past_session() {
     assert_eq!(named, 1);
 }
 
+/// A bare word is under the floor for most of what holds it, in a past session as in a note.
+#[test]
+fn a_one_word_search_answers_from_a_past_session() {
+    let h = with_sessions(
+        &[],
+        &[(
+            "s1",
+            "/work/site",
+            "the plumber wants a booking form and asked for a meeting next Thursday",
+            "I will draft it",
+        )],
+    );
+    let mut m = reranking(&h);
+    let text = search(&mut m, "search_my_brain", "meeting");
+    assert!(text.contains("<session id=\"s1\""), "{text}");
+    assert!(!search(&mut m, "search_company", "meeting").contains("<session"));
+}
+
 #[test]
 fn a_transcript_never_reaches_search_company() {
     let h = one_session();
