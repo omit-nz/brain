@@ -231,6 +231,28 @@ fn a_busy_trace_store_never_holds_a_reply() {
     );
 }
 
+/// A reply does not wait for a slow record, so each record must still follow the one before it.
+#[test]
+fn records_written_late_keep_the_order_of_their_calls() {
+    let h = one_note();
+    let mut m = Mcp::start(&h);
+    m.text("room_list", json!({}));
+    let held = db(&h);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for days in [1, 2, 3] {
+        m.text("due", json!({"within_days": days}));
+    }
+    held.execute_batch("COMMIT").unwrap();
+    drop(m);
+    let listed: Vec<u64> = calls(&h)
+        .iter()
+        .filter_map(|c| c["args"]["within_days"].as_u64())
+        .collect();
+    // A slow runner can hold the lock past the store's own wait, which drops the oldest record.
+    // The order of the rest is what is asked.
+    assert!(listed == [3, 2, 1] || listed == [3, 2], "{listed:?}");
+}
+
 /// A captured note's file is named from its own words, so a path is words of a note too.
 #[test]
 fn a_corrected_note_is_kept_as_a_source_and_never_by_name() {
