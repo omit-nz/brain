@@ -10,7 +10,7 @@ use std::path::Path;
 
 use brain_note::{
     Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, holds_secret,
-    holds_secret_as_written, listed_summary, rel_key, wikilinks,
+    holds_secret_as_written, rel_key, wikilinks,
 };
 
 fn disc(raw: &str, place: Place) -> Disclosure {
@@ -131,28 +131,6 @@ fn broken_frontmatter_withholds() {
     assert!(split.fm.is_err());
     assert_eq!(split.body, raw);
     assert_eq!(disclosure(&split, Place::Kept), Disclosure::Private);
-}
-
-#[test]
-fn the_listed_summary_is_scrubbed_and_capped() {
-    let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
-    let pat = "ghp_abcdefghijklmnopqrstuvwxyz0123456789AB";
-    let s = listed_summary(&format!("Use {key} and {pat} here.\n\nSecond paragraph."));
-    assert_eq!(s, "Use [REDACTED] and [REDACTED] here.");
-
-    let long = "word ".repeat(100);
-    let cut = listed_summary(&long);
-    assert!(cut.chars().count() <= 303, "{} chars", cut.chars().count());
-    assert!(cut.ends_with("..."));
-}
-
-#[test]
-fn a_secret_cut_by_the_cap_is_still_redacted() {
-    let base64 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7".repeat(8);
-    let pem = format!("-----BEGIN PRIVATE KEY-----\n{base64}\n-----END PRIVATE KEY-----");
-    let body = format!("{} {pem} tail", "lead ".repeat(50));
-    let s = listed_summary(&body);
-    assert!(!s.contains("MIIEvQIBADAN"), "key material leaked: {s}");
 }
 
 #[test]
@@ -392,26 +370,18 @@ fn armour(edge: &str, label: &str) -> String {
 }
 
 #[test]
-fn a_pem_block_split_by_a_blank_line_is_redacted() {
+fn a_pem_block_split_by_a_blank_line_is_a_secret() {
     let (begin, end) = (armour("BEGIN", "PRIVATE"), armour("END", "PRIVATE"));
     let body = format!("{begin}\nMIIEvQIBADANBgkqhkiG\n\nw0BAQEFAASCBKcwggSj\n{end}\n");
-    let s = listed_summary(&body);
-    assert!(!s.contains("BEGIN") && !s.contains("MIIEvQ"), "{s}");
+    assert!(holds_secret(&body));
 }
 
 #[test]
-fn an_unterminated_pem_block_is_redacted() {
+fn an_unterminated_pem_block_is_a_secret() {
     let begin = armour("BEGIN", "RSA PRIVATE");
-    let body = format!("Key below\n{begin}\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nmore");
-    let s = listed_summary(&body);
-    assert!(!s.contains("MIIEvQ") && !s.contains("BEGIN"), "{s}");
-    assert!(s.starts_with("Key below"), "{s}");
-}
-
-#[test]
-fn a_crlf_or_blank_led_body_gives_its_first_paragraph() {
-    assert_eq!(listed_summary("One line.\r\n\r\nSecond.\r\n"), "One line.");
-    assert_eq!(listed_summary("\n\nFirst.\n\nSecond.\n"), "First.");
+    assert!(holds_secret(&format!(
+        "Key below\n{begin}\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nmore"
+    )));
 }
 
 #[test]
@@ -749,12 +719,10 @@ const ORDINARY: &[&str] = &[
 ];
 
 #[test]
-fn a_value_longer_than_the_match_is_scrubbed_to_its_end() {
+fn a_value_longer_than_the_match_is_a_secret() {
     let long = "aB3".repeat(200);
     for text in [format!("password={long}"), format!("\"token\": \"{long}\"")] {
         assert!(holds_secret(&text), "{}", &text[..20]);
-        let s = listed_summary(&text);
-        assert!(s.contains("[REDACTED]") && !s.contains("aB3"), "{s}");
     }
 }
 
@@ -790,21 +758,65 @@ fn a_value_after_blank_lines_is_a_secret() {
     assert!(holds_secret_as_written(&format!("password:\n{v}")));
 }
 
+/// A code fence between a name and its value, with or without a language.
 #[test]
-fn ordinary_text_holds_no_secret() {
-    for &text in ORDINARY {
-        assert!(!holds_secret(text), "{text}");
+fn a_value_in_a_code_fence_after_a_name_is_a_secret() {
+    let v = "q7".repeat(6);
+    let f = "`".repeat(3);
+    for text in [
+        format!("password:\n{f}\n{v}\n{f}"),
+        format!("password:\n\n{f}\n\n{v}\n{f}"),
+        format!("password:\r\n{f}\r\n{v}\r\n{f}"),
+        format!("**API key:**\n{f}sh\n{v}\n{f}"),
+        format!("token:\n  {f}\n  {v}\n  {f}"),
+        format!("secret:\n~~~\n{v}\n~~~"),
+        format!("password:\n{f}`\n{v}\n{f}`"),
+        format!("password: {f}\n{v}\n{f}"),
+        format!("password: {f}sh\n{v}\n{f}"),
+        format!("**API key:** ~~~\n{v}\n~~~"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        format!("API key:\n{f}\n{f}"),
+        format!("Token:\n{f}sh\nexport KILN_DIR=out\n{f}"),
+        format!("password:\n{f}\n<your-password>\n{f}"),
+        format!("the build token is rotated\n{f}\n{v}\n{f}"),
+    ] {
+        assert!(!holds_secret(&text), "{text:?}");
+    }
+}
+
+/// A quoted phrase closes on its own line; a quote that does not is one value's.
+#[test]
+fn a_value_behind_an_unclosed_quote_is_a_secret() {
+    let v = "q7".repeat(6);
+    for text in [
+        format!("password: \"{v}\nnoted"),
+        format!("password: '{v}\nnoted"),
+        format!("password: \"{v} \nnoted"),
+        format!("password: \"{v}\r\nnoted"),
+        format!("password: \"{v}\n\nit said \"noted\""),
+        format!("token = \"{v} and no end"),
+        format!("password: '{v} isn't set"),
+        format!("password: \"{v} for the \"admin\" user"),
+        format!("{{\"password\": \"{v}, \"user\": \"kiln\"}}"),
+        format!("password:\n\"{v}\n\nnoted"),
+    ] {
+        assert!(holds_secret(&text), "{text:?}");
+    }
+    for text in [
+        "token = \"refresh the page\"",
+        "password: 'ask at the desk', then wait",
+        "token = \"refresh the page\"\nnoted",
+    ] {
+        assert!(!holds_secret(text), "{text:?}");
     }
 }
 
 #[test]
-fn holds_secret_is_the_patterns_listed_summary_scrubs() {
-    for text in credentials() {
-        let s = listed_summary(&text);
-        assert!(s.contains("[REDACTED]"), "{text}: {s}");
-    }
+fn ordinary_text_holds_no_secret() {
     for &text in ORDINARY {
-        let s = listed_summary(text);
-        assert!(!s.contains("[REDACTED]"), "{text}: {s}");
+        assert!(!holds_secret(text), "{text}");
     }
 }

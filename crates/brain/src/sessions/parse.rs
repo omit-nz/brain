@@ -898,6 +898,18 @@ mod tests {
         assert_eq!(out.withheld, 1);
     }
 
+    #[test]
+    fn a_key_in_a_bare_fence_takes_the_exchange_and_every_repeat() {
+        let fence = "`".repeat(3);
+        let out = read(&[
+            user("u1", "kiln login question"),
+            said("a1", &format!("password:\n{fence}\n{}\n{fence}", key())),
+            said("a2", &format!("kiln again, it is {} for admin", key())),
+        ]);
+        assert!(out.exchanges.is_empty(), "{:?}", texts(&out));
+        assert_eq!(out.withheld, 1);
+    }
+
     /// A question too long to read still ends the one before it.
     #[test]
     fn an_oversized_question_files_no_answer_under_the_one_before() {

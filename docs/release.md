@@ -34,7 +34,7 @@ The daemon checks for a newer release after its first pass at start, and then on
 
 ## Cutting a release
 
-1. Set `version` under `[workspace.package]` in `Cargo.toml`; every crate takes the workspace version (`every_crate_takes_the_workspace_version`). Commit through a PR.
+1. Set `version` under `[workspace.package]` in `Cargo.toml`; every crate takes the workspace version (`every_crate_takes_the_workspace_version`). Commit through a PR. The version is not a choice: `scripts/semver.sh` works it out from the commits since the last tag, and CI and the release refuse any other (below).
 2. Run the search gate on a Mac that holds the labelled cases, which are private and never in this repository: `cargo build --release -p brain`, then `scripts/eval-search.py <cases.jsonl> --candidate target/release/brain --last <previous version>`. It asks every case of both releases, each over its own copy of the vault and index, and prints case ids and results only. A case is asked as a search, unless it records that the assistant called `due`: then `brain due` is run with that call's window, every expected note must be among the oldest 20 due or the notes listed as left open, and no note that must not be presented as current may be there. A blocked result stops the release: a case the last release passed now fails, or a case required for this version fails. A case with no expected note is reported as not measured, unless it is asked through `due` and names a note that must not be there.
 3. Tag the merged commit `v<version>` and push the tag.
 4. `.github/workflows/release.yml` runs:
@@ -50,6 +50,12 @@ The daemon checks for a newer release after its first pass at start, and then on
 The Apple secrets on `omit-nz/brain` are `MACOS_APP_CERT_P12` and `MACOS_APP_CERT_PASSWORD` (the Developer ID Application identity, as a base64 `.p12`), `MACOS_INSTALLER_CERT_P12` and `MACOS_INSTALLER_CERT_PASSWORD` (the Developer ID Installer identity), `MCPB_CERT` and `MCPB_KEY` (the Application identity as PEM), and the notary API key as `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. omit sets them from its own 1Password vault. The team id is not a secret: it is `crates/brain/src/keys/team_id`.
 
 A release that fails any job stays a draft. Delete the draft and the tag, fix, and tag again.
+
+## The version
+
+Before 1.0, a feature (`feat`) or a breaking change bumps the minor and anything else the patch. From 1.0 a breaking change bumps the major, a feature the minor and anything else the patch. A change is breaking when its subject has `!` before the colon (`feat!: ...`) or its body has a `BREAKING CHANGE:` line, and each one becomes a `Breaking:` line in the release's notes. Going to 1.0 itself is a change to `scripts/semver.sh`.
+
+Every commit subject and PR title reads `type: summary` or `type(scope): summary`, with type one of `feat`, `fix`, `test`, `refactor`, `docs`, `style`, `perf`, `chore`, `ci`, `build`, `revert`, `spec` or `plan`. CI's `semver` job refuses a PR with any other, or with a title that asks for a smaller bump than its commits. A subject with no type that is already on `main` counts as a feature. The same job refuses a `Cargo.toml` version that is not yet tagged and is not the next one, and `release.yml` asks again of the tag.
 
 ## Checking a brain release yourself
 
@@ -74,7 +80,7 @@ The release key's public half is `crates/brain/src/keys/release.pub`, 32 bytes, 
 
 ## Rolling back
 
-`brain update` only moves to a newer version. To roll back, cut a new release from the last good commit with a higher version number, so every install moves forward onto it. To take a bad release away before many installs reach it, mark it a draft again in GitHub; installs and updates then see the release before it as the newest.
+`brain update` only moves to a newer version. To roll back, cut a new release from the last good commit with the next patch version after the bad one, so every install moves forward onto it. To take a bad release away before many installs reach it, mark it a draft again in GitHub; installs and updates then see the release before it as the newest.
 
 To put one machine back on an older release, run `scripts/install.sh <older version>`.
 
