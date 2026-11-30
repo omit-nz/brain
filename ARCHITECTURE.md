@@ -12,6 +12,8 @@ Each crate depends only on the crates below it.
 - `brain`: the binary. The CLI, the learning-loop import, the inbox, updates, the daemon, the MCP server and `brain hook`, which answers Claude Code's hooks inside 250 ms and always exits 0. `brain hook post-write` (`post_write`) checks the note a `Write` or `Edit` saved with `brain_note::guard`; it is not a reflex and records nothing, because its payload holds whole files, most of them not notes.
 - `brain-usage`: omit's usage endpoint, a Cloudflare Worker. Its library turns a report `brain_report::accept` took into upserts of counts, tested natively on SQLite; its `shell` module, compiled only for `target_arch = "wasm32"`, is the Worker around them over D1. `target_arch` names a build target, not an operating system, so this cfg is not platform code and the rule that keeps platform cfg in `brain-platform` does not bar it. CI's `wasm` job is the only lint and build that sees the shell.
 
+An extension is a program a person installs at `plugins/<name>/brain-<name>` in brain's data folder, which `brain <name>` runs in brain's place (`crates/brain/src/extension.rs`). It is given `BRAIN_NOTES` (where finished notes go, which is brain's choice and decides who may read them), `BRAIN_WORK` (its own folder) and `BRAIN_ME`. It runs as the person, so this is not a sandbox. It lives in the data folder because an update replaces the whole install folder. brain's own commands always win.
+
 `brain-repo-rules` holds no code. Its tests read the repository itself and fail when a repo rule breaks.
 
 ## Processes

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>nz.omit.brain.meet</string>
+    <key>CFBundleName</key>
+    <string>brain-meet</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>brain records a call you started, after everyone on it agreed.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>brain records a call you started, after everyone on it agreed.</string>
+</dict>
+</plist>

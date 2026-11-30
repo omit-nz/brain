@@ -1,0 +1,90 @@
+import Foundation
+
+/// The folders and name brain gives `brain meet`.
+public struct Env: Sendable {
+    public let notes: URL
+    public let work: URL
+    public let me: String
+
+    public init(notes: URL, work: URL, me: String) {
+        self.notes = notes
+        self.work = work
+        self.me = me
+    }
+
+    public static func from(_ variables: [String: String]) -> Env? {
+        guard let notes = variables["BRAIN_NOTES"], let work = variables["BRAIN_WORK"], let me = variables["BRAIN_ME"] else { return nil }
+        return Env(notes: URL(fileURLWithPath: notes), work: URL(fileURLWithPath: work), me: me)
+    }
+}
+
+/// One recording, from the consent to its note, kept beside its audio.
+public struct Session: Codable, Sendable {
+    public var started: Date
+    public var consentAt: Date
+    public var me: String
+    public var with: [String]
+    /// The notes folder brain chose for this call. Its note goes nowhere else.
+    public var notes: String
+    public var youOffset: Double?
+    public var themOffset: Double?
+    public var ended: Date?
+
+    public init(started: Date, consentAt: Date, me: String, with: [String], notes: String) {
+        self.started = started
+        self.consentAt = consentAt
+        self.me = me
+        self.with = with
+        self.notes = notes
+    }
+
+    static let file = "session.json"
+
+    public static func read(_ folder: URL) throws -> Session {
+        try JSONDecoder().decode(Session.self, from: Data(contentsOf: folder.appendingPathComponent(file)))
+    }
+
+    public func save(_ folder: URL) throws {
+        let url = folder.appendingPathComponent(Self.file)
+        try JSONEncoder().encode(self).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
+/// Held while a session is recorded or written up, so no other run touches it. The system frees it
+/// when the process ends, however it ends.
+public final class FileLock {
+    private let descriptor: Int32
+
+    public init?(_ folder: URL) {
+        let descriptor = open(folder.appendingPathComponent("lock").path, O_CREAT | O_RDWR, 0o600)
+        if descriptor < 0 { return nil }
+        if flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            close(descriptor)
+            return nil
+        }
+        self.descriptor = descriptor
+    }
+
+    deinit { close(descriptor) }
+}
+
+/// Sessions left on disk that nothing is working on, oldest first.
+public func unfinished(in work: URL) -> [URL] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []
+    return names.sorted().map { work.appendingPathComponent($0) }.filter { folder in
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(Session.file).path) && FileLock(folder) != nil
+    }
+}
+
+/// Removes audio of a call that was never written up once it is seven days old.
+public func expire(in work: URL, now: Date) {
+    for folder in unfinished(in: work) {
+        // A session that cannot be read still ages, by its folder.
+        let started = (try? Session.read(folder))?.started
+            ?? (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date
+        if let started, now.timeIntervalSince(started) > 7 * 86400 {
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+}
