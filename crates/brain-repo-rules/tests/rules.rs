@@ -681,6 +681,116 @@ fn the_readme_names_unbuilt_parts_only_as_planned() {
     assert_eq!(claimed, Vec::<&str>::new());
 }
 
+/// A version in the README's "What works today" heading is the workspace's, so the page never
+/// says an older release is the current one. With no version there is nothing to keep in step.
+fn stale_heading(readme: &str, version: &str) -> Option<String> {
+    let heading = readme
+        .lines()
+        .find(|l| l.starts_with("## What works today"))?;
+    let rest = heading.trim_start_matches("## What works today").trim();
+    (!rest.is_empty() && rest != format!("({version})")).then(|| heading.to_string())
+}
+
+#[test]
+fn the_readme_heading_names_no_older_release() {
+    let readme = fs::read_to_string(root().join("README.md")).unwrap();
+    let ws = toml_at(&root().join("Cargo.toml"));
+    let version = ws["workspace"]["package"]["version"].as_str().unwrap();
+    assert!(readme.contains("\n## What works today"), "no such heading");
+    assert_eq!(stale_heading(&readme, version), None);
+}
+
+#[test]
+fn a_stale_readme_heading_is_found() {
+    assert!(stale_heading("## What works today (0.2.10)\n", "0.4.0").is_some());
+    assert!(stale_heading("## What works today (0.4.0)\n", "0.4.0").is_none());
+    assert!(stale_heading("## What works today\n", "0.4.0").is_none());
+}
+
+/// brain is pre-1.0, and its releases are not flagged as GitHub pre-releases once checked, so
+/// the README says the first and not the second.
+#[test]
+fn the_readme_says_what_stage_brain_is_at() {
+    let readme = fs::read_to_string(root().join("README.md")).unwrap();
+    let version = toml_at(&root().join("Cargo.toml"))["workspace"]["package"]["version"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!readme.contains("marked pre-release"));
+    assert_eq!(
+        version.starts_with("0."),
+        readme.contains("brain is pre-1.0 and early."),
+        "the README's stage does not match version {version}"
+    );
+}
+
+/// A release's notes are written from its pull requests, and it is published only once a step
+/// that cannot be passed over has seen its body hold them.
+fn published_with_notes(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let steps = |job: &str| {
+        docs[0]["jobs"][job]["steps"]
+            .as_vec()
+            .ok_or(format!("{job}: no steps"))
+    };
+    let lines = |step: &Yaml| -> Vec<String> {
+        let run = step["run"].as_str().unwrap_or("");
+        let joined = run.replace("\\\n", " ");
+        joined.lines().map(|l| l.trim().to_string()).collect()
+    };
+    let drafted: Vec<String> = steps("draft")?.iter().flat_map(&lines).collect();
+    if !drafted
+        .iter()
+        .any(|l| l.starts_with("notes=$(scripts/release-notes.sh write "))
+    {
+        return Err("the notes are not written from the pull requests".into());
+    }
+    if !drafted
+        .iter()
+        .any(|l| l.starts_with("gh release create ") && l.contains("$notes\""))
+    {
+        return Err("the draft is not given the notes".into());
+    }
+    let verify = steps("verify")?;
+    let check = verify.iter().position(|s| {
+        lines(s) == [r#"scripts/release-notes.sh check "$GITHUB_REF_NAME""#]
+            && s["if"].is_badvalue()
+            && s["continue-on-error"].is_badvalue()
+    });
+    let publish = verify
+        .iter()
+        .position(|s| lines(s).iter().any(|l| l.contains("--draft=false")));
+    match (check, publish) {
+        (Some(c), Some(p)) if c < p && verify[p]["if"].is_badvalue() => Ok(()),
+        _ => Err("the release is published without checking its body".into()),
+    }
+}
+
+#[test]
+fn a_release_is_published_with_notes() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(published_with_notes(&workflow), Ok(()));
+}
+
+#[test]
+fn a_release_published_without_notes_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let check = r#"run: scripts/release-notes.sh check "$GITHUB_REF_NAME""#;
+    let passed_over = format!("continue-on-error: true\n        {check}");
+    let ignored = format!("{check} || true");
+    for (from, to) in [
+        ("notes=$(scripts/release-notes.sh write ", "notes=$(echo "),
+        ("$notes\" dist/*", "\" dist/*"),
+        (check, "run: 'true'"),
+        (check, ignored.as_str()),
+        (check, passed_over.as_str()),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(published_with_notes(&planted).is_err(), "{to} passed");
+    }
+}
+
 /// The limits in `readme` that no test pins: a bullet under `## Limits` naming none in its closing
 /// brackets, and a name there that is no `#[test]` in `sources`.
 fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {

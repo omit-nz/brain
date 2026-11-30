@@ -84,6 +84,14 @@ impl Mcp {
         self.stdin = None;
     }
 
+    /// Hangs up and says how long the server took to go.
+    pub(crate) fn time_to_exit(&mut self) -> std::time::Duration {
+        let hung_up = std::time::Instant::now();
+        self.hang_up();
+        self.exited();
+        hung_up.elapsed()
+    }
+
     pub(crate) fn exited(&mut self) {
         self.child.wait().unwrap();
     }

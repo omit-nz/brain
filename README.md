@@ -2,7 +2,7 @@
 
 Leave a brain at home. brain keeps a folder of your Markdown notes searchable on your own computer, and gives your AI tool the same search, so it answers from what you have written down. A Rust daemon and command line with a local MCP server. Apache-2.0. Built by [omit](https://omit.nz).
 
-## What works today (0.2.10)
+## What works today
 
 - Search over your notes on your own computer, by words, meaning and links. To a question it returns nothing rather than a weak match, and for three words or fewer it also lists notes holding every one of them, common words such as "the" aside. It says when each note it finds was written, marks one that another note corrects or supersedes, orders by date when you ask for the latest decision, says for a copy whose source it has recorded whether that file has changed since, and keeps the questions nothing answered (`brain gaps`).
 - Claude Code and Claude Desktop search your notes, capture new ones into an inbox, correct a note and list what is due for review.
@@ -14,7 +14,7 @@ Leave a brain at home. brain keeps a folder of your Markdown notes searchable on
 - `brain setup`, and `/brain:setup` in Claude Code: your notes folder, the index and the settings in one step.
 - Signed releases and updates.
 
-brain is early, and its releases are marked pre-release. A Mac with Apple silicon is the platform it is used on. Linux and Windows builds are published and tested in CI; connecting an AI tool is not supported on Windows yet.
+brain is pre-1.0 and early. A Mac with Apple silicon is the platform it is used on. Linux and Windows builds are published and tested in CI; connecting an AI tool is not supported on Windows yet.
 
 ## Planned, not built
 
