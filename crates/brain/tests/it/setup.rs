@@ -1132,13 +1132,14 @@ fn a_folder_with_no_notes_but_brains_is_taken() {
     for files in [
         &[][..],
         &[
-            (".obsidian/x.md", "hidden\n"),
+            (".trash/x.md", "hidden\n"),
             ("_templates/y.md", "a template\n"),
             ("_archive/z.md", "archived\n"),
             ("photo.txt", "not a note\n"),
         ],
         &[
             ("a.md", THEIRS),
+            (".obsidian/app.json", "{}"),
             (
                 "private/b.md",
                 "---\nid: 0197b1c2-0000-7000-8000-000000000002\n---\n",
@@ -1212,4 +1213,31 @@ fn a_way_through_a_missing_folder_reaches_no_found_notes() {
     }
     assert_eq!(tree(h.vault.path()), before);
     assert!(!set_up(&h));
+}
+
+/// Notes written there later would be given ids, so an Obsidian vault is theirs before its first
+/// note. One whose notes all hold ids is brain's, and so is the folder already set up.
+#[test]
+fn an_obsidian_vault_with_no_notes_is_refused() {
+    let h = Home::new();
+    h.put(".obsidian/app.json", "{}");
+    let vault = h.vault.path();
+    let before = tree(vault);
+    for out in [
+        init(&h, vault, None),
+        setup(&h, &["--vault", vault.to_str().unwrap()], ""),
+    ] {
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("brain: {FOUND}\n")
+        );
+    }
+    assert_eq!(tree(vault), before);
+    assert!(!set_up(&h));
+
+    let set = Home::new();
+    set.init_without_setup();
+    set.put(".obsidian/app.json", "{}");
+    ran(&set, &["--auto"], "");
 }

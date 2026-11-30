@@ -27,7 +27,7 @@ None of these exist yet, and the plans can change.
 
 ## Install
 
-On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs. macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under. Then run `brain setup`, which makes your notes folder and starts the daemon. Pointing brain at notes you already keep comes in a later release: until then `brain setup` and `brain init` refuse a folder, other than the one already set up, that holds notes brain did not make. Or run `brain connect claude-code` first and then `/brain:setup` in Claude Code.
+On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs. macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under. Then run `brain setup`, which makes your notes folder and starts the daemon. Pointing brain at notes you already keep comes in a later release: until then `brain setup` and `brain init` refuse a folder, other than the one already set up, that holds notes brain did not make, or an Obsidian folder with no notes yet. Or run `brain connect claude-code` first and then `/brain:setup` in Claude Code.
 
 On Linux (x86_64), and for CI and scripted installs:
 

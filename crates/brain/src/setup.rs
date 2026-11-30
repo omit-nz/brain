@@ -415,8 +415,8 @@ pub fn followable(projects: &Path) -> Option<PathBuf> {
 /// Refuses a folder brain must not take as its vault, writing nothing. brain writes an id into
 /// every note under its vault, so a folder holding far more than notes is refused (a git
 /// repository only when the folder was not `named`, since a notes folder synced with git is a
-/// vault once its owner names it), and so is one holding a note without an id, unless it is the
-/// vault already `configured`.
+/// vault once its owner names it), and so is one that is the person's own, unless it is the vault already
+/// `configured`.
 pub fn check_vault(root: &Path, named: bool, configured: Option<&Path>) -> anyhow::Result<()> {
     let what = if std::env::home_dir().is_some_and(|home| resolved(root) == resolved(&home)) {
         Some("your home folder")
@@ -442,7 +442,7 @@ pub fn check_vault(root: &Path, named: bool, configured: Option<&Path>) -> anyho
     );
     if configured.is_none_or(|old| resolved(root) != resolved(old)) {
         ensure!(
-            !holds_found_notes(root),
+            !is_found(root),
             "pointing brain at notes you already keep comes in a later release; for now brain \
              starts you a fresh notes folder"
         );
@@ -450,20 +450,26 @@ pub fn check_vault(root: &Path, named: bool, configured: Option<&Path>) -> anyho
     Ok(())
 }
 
-/// Whether a note brain did not make is under `root`: one its walk reads that holds no id. A
-/// folder that cannot be opened holds none, and `make_vault` says what is wrong with it.
-fn holds_found_notes(root: &Path) -> bool {
+/// Whether `root` is the person's own: its walk reads a note holding no id, or it is an Obsidian
+/// vault with no note yet. A folder that cannot be opened is neither, and `make_vault` says what
+/// is wrong with it.
+fn is_found(root: &Path) -> bool {
     let Ok(vault) = Vault::open(root) else {
         return false;
     };
-    vault.walk().any(|entry| match entry {
-        Entry::Note { rel, place } => vault
-            .read(&rel)
-            .ok()
-            .and_then(|raw| Note::parse(&rel, &raw, place).id)
-            .is_none(),
+    let mut empty = true;
+    let unnumbered = vault.walk().any(|entry| match entry {
+        Entry::Note { rel, place } => {
+            empty = false;
+            vault
+                .read(&rel)
+                .ok()
+                .and_then(|raw| Note::parse(&rel, &raw, place).id)
+                .is_none()
+        }
         Entry::Skipped { .. } => false,
-    })
+    });
+    unnumbered || (empty && vault.root.join(".obsidian").is_dir())
 }
 
 /// `root` as a vault, with the folders brain keeps in one, once `check_vault` has passed it.
