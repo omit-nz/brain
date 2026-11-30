@@ -55,6 +55,9 @@ pub struct SetupArgs {
     /// How many days of sessions to keep (7 to 365).
     #[arg(long)]
     session_days: Option<u16>,
+    /// How many days until a note is checked again (7 to 365).
+    #[arg(long, value_parser = clap::value_parser!(u16).range(7..=365))]
+    review_days: Option<u16>,
 }
 
 pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()> {
@@ -137,6 +140,11 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     };
     // A store that cannot be read is named in the report, and nothing is asked or written of it.
     let past = past_choices(dirs, clock, &home, guided, past);
+    // Asked last, so answers written for the questions before it still reach them.
+    let review_days = match args.review_days {
+        None if guided => ask_days(before.as_ref())?,
+        days => days,
+    };
 
     create_dir_private(&dirs.data)?;
     let vault = make_vault(&root)?;
@@ -178,6 +186,9 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         }
         if let Some(send) = send {
             config.usage.send = matches!(send, Switch::On);
+        }
+        if review_days.is_some() {
+            config.review.days = review_days;
         }
         config.setup.ran = Some(clock.today());
         Ok(config)
@@ -292,6 +303,24 @@ fn past_choices(
         )?;
     }
     Ok(past)
+}
+
+/// `None` for Enter, which keeps what is there, and for no more input.
+fn ask_days(before: Option<&Config>) -> anyhow::Result<Option<u16>> {
+    let kept = before.map_or(crate::config::REVIEW_DAYS, Config::review_days);
+    loop {
+        let answer = ask(
+            "Days until a note is checked again (7 to 365)",
+            &kept.to_string(),
+        )?;
+        match answer.as_deref() {
+            None | Some("") => return Ok(None),
+            Some(typed) => match typed.parse() {
+                Ok(days @ 7..=365) => return Ok(Some(days)),
+                _ => println!("type a number from 7 to 365"),
+            },
+        }
+    }
 }
 
 /// A typed answer meets no shell.

@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::Home;
+#[cfg(unix)]
+use super::update::archive_of;
 use super::update::{archive, key, public};
 
 /// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
@@ -200,6 +202,76 @@ fn newer_release(dir: &Path) -> String {
     public(&k).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A newer release whose brain is a script: it adds its arguments to the stub's calls, so their
+/// order against launchctl's shows, and exits `code`.
+#[cfg(unix)]
+fn newer_script(s: &Setup, dir: &Path, code: u8) -> String {
+    let k = key(7);
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexit {code}\n",
+        s.stub.dir.path().join("calls").display()
+    );
+    archive_of(
+        dir,
+        "9.9.9",
+        std::slice::from_ref(&k),
+        script.as_bytes(),
+        b"runtime 9.9.9",
+    );
+    public(&k).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn update_has_the_new_release_write_the_plugin() {
+    let s = Setup::new(true);
+    fs::create_dir_all(s.h.home.path().join("data/claude-plugin")).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_script(&s, releases.path(), 0);
+    let out = update_from(&s, releases.path(), &hex);
+    assert!(out.status.success());
+    let calls = s.stub.calls();
+    assert_eq!(calls.first().map(String::as_str), Some("plugin-refresh"));
+    #[cfg(target_os = "macos")]
+    assert!(
+        calls[1..].iter().any(|c| c.starts_with("kickstart")),
+        "{calls:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plugin_the_new_release_cannot_write_does_not_fail_the_update() {
+    let s = Setup::new(true);
+    fs::create_dir_all(s.h.home.path().join("data/claude-plugin")).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_script(&s, releases.path(), 3);
+    let out = update_from(&s, releases.path(), &hex);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("the Claude Code plugin was not updated"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_with_no_plugin_runs_nothing() {
+    let s = Setup::new(true);
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_script(&s, releases.path(), 0);
+    assert!(update_from(&s, releases.path(), &hex).status.success());
+    assert!(!s.stub.calls().contains(&"plugin-refresh".to_string()));
+}
+
+#[test]
+fn plugin_refresh_writes_only_a_plugin_that_was_there() {
+    let s = Setup::new(true);
+    assert!(s.brain(&["plugin-refresh"]).status.success());
+    assert!(!s.h.home.path().join("data/claude-plugin").exists());
+}
+
 fn update_from(s: &Setup, releases: &Path, hex: &str) -> std::process::Output {
     s.h.brain()
         .env("HOME", s.user.path())
@@ -389,6 +461,21 @@ fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
         "{calls:?}"
     );
     assert!(out.contains("brain's daemon restarted"), "{out}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn init_over_a_stopped_brain_starts_nothing() {
+    let s = Setup::new(true);
+    let vault = s.h.vault.path().to_str().unwrap().to_string();
+    let init = ["init", "--me", "robin", "--vault", &vault];
+    installed(&s, &init);
+    installed(&s, &["stop"]);
+    let before = s.stub.calls().len();
+    let out = installed(&s, &init);
+    let calls = s.stub.calls().split_off(before);
+    assert!(calls.iter().all(|c| c.starts_with("print ")), "{calls:?}");
+    assert!(out.contains("brain's daemon is not running"), "{out}");
 }
 
 #[cfg(target_os = "macos")]
