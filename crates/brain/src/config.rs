@@ -29,8 +29,25 @@ pub struct Config {
     pub memory: MemoryConfig,
     #[serde(default, skip_serializing_if = "SetupConfig::is_default")]
     pub setup: SetupConfig,
+    #[serde(default, skip_serializing_if = "MeetingsConfig::is_default")]
+    pub meetings: MeetingsConfig,
     #[serde(default, skip_serializing_if = "ReviewConfig::is_default")]
     pub review: ReviewConfig,
+}
+
+/// What may be done with recorded meetings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeetingsConfig {
+    /// A meeting with no client on it is written into the vault, where the person's AI may read
+    /// it. Off unless written: it is theirs to say.
+    pub ai: bool,
+}
+
+impl MeetingsConfig {
+    fn is_default(&self) -> bool {
+        *self == MeetingsConfig::default()
+    }
 }
 
 /// How often a note is checked again.
@@ -138,6 +155,7 @@ impl Config {
             session: SessionConfig::default(),
             memory: MemoryConfig::default(),
             setup: SetupConfig::default(),
+            meetings: MeetingsConfig::default(),
             review: ReviewConfig::default(),
         }
     }

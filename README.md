@@ -92,6 +92,7 @@ A room lets your AI sessions leave each other messages on this computer, even se
 - `brain index`, `brain search`, `brain show`, `brain gaps`, `brain due`: index now, search, print a note, list unanswered questions, the oldest 20 notes due for review (`--all` for every one) and recent notes with something left open.
 - `brain add`, `brain correct`, `brain inbox`, `brain inbox keep`, `brain inbox skip`: write a note into the inbox, correct one, and work through the inbox.
 - `brain connect`, `brain mcp`: connect an AI tool, and serve it.
+- `brain meetings`, `brain meetings open`: list your recorded meetings by date and length, and open one in TextEdit. brain prints no name and no word of them. `brain meet` records one, once the meet extension is installed: from a checkout, `scripts/install-meet.sh` builds and installs it (macOS 26 on Apple Silicon). Then `brain meet check` proves both sides are heard, `brain meet --no-ai` records a call your AI will not see, and `brain meet retry` and `brain meet drop` deal with one that was never written up.
 - `brain calls`: the last tool calls your AI tools made and what each asked. No reply and no captured text is kept.
 - `brain memory follow`, `brain memory run`, `brain memory unfollow`: follow Claude Code's auto-memory.
 - `brain transcripts status`, `brain transcripts on`, `brain transcripts off`, `brain transcripts pause`, `brain transcripts resume`: whether past sessions are read.

@@ -1,0 +1,165 @@
+import AVFoundation
+import Foundation
+import Testing
+
+@testable import MeetCore
+
+private let auckland = TimeZone(identifier: "Pacific/Auckland")!
+/// 2 December 2026 14:00:00 in Auckland.
+private let started = Date(timeIntervalSince1970: 1_796_173_200)
+
+private func session(_ notes: URL, with: [String] = ["Ana"]) -> Session {
+    var session = Session(started: started, consentAt: started - 19, me: "robin", with: with, notes: notes.path)
+    session.ended = started + 32 * 60
+    session.youOffset = 0
+    session.themOffset = 0
+    return session
+}
+
+/// Records what it was asked for, and says what a test gives it.
+private final class FakeTranscriber: Transcriber, @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var asked: [String] = []
+    var heard: [String: [Heard]] = [:]
+    var fails = false
+
+    func transcribe(_ audio: URL, locale: Locale) async throws -> [Heard] {
+        lock.withLock { asked.append("\(audio.lastPathComponent) \(locale.identifier)") }
+        if fails { throw CocoaError(.fileReadCorruptFile) }
+        return heard[audio.lastPathComponent] ?? []
+    }
+}
+
+private final class FakeDiariser: Diariser, @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var asked: [String] = []
+    var found: [Turn] = []
+
+    func turns(_ audio: URL) async throws -> [Turn] {
+        lock.withLock { asked.append(audio.lastPathComponent) }
+        return found
+    }
+}
+
+/// A track of synthetic silence, `frames` long.
+private func track(_ url: URL, frames: AVAudioFrameCount) throws {
+    let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
+    let file = try AVAudioFile(forWriting: url, settings: settings)
+    if frames > 0 {
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
+        buffer.frameLength = frames
+        try file.write(from: buffer)
+    }
+    file.close()
+}
+
+private func folders() throws -> (Folders, URL) {
+    let folders = try Folders()
+    let session = folders.env.work.appendingPathComponent("s")
+    try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+    try track(session.appendingPathComponent("you.caf"), frames: 1600)
+    try track(session.appendingPathComponent("them.caf"), frames: 1600)
+    return (folders, session)
+}
+
+@Test func theNoteReadsAsTheSpecShowsIt() throws {
+    let text = note(
+        session(URL(fileURLWithPath: "/n")),
+        lines: [Line(speaker: "robin", start: 0, text: "hello"), Line(speaker: "Ana", start: 67, text: "hi")], timeZone: auckland)
+    #expect(text == """
+        ---
+        kind: history
+        visibility: private
+        started: 2026-12-02T14:00:00+13:00
+        minutes: 32
+        consent: "confirmed by robin at 2026-12-02T13:59:41+13:00, before recording started"
+        asked: "Mind if I record this? It's for my notes, and my AI assistant helps me write them up."
+        with: ["Ana"]
+        speakers: 2
+        ---
+
+        # Meeting, 2 December 2026 14:00
+
+        **robin** (0:00): hello
+
+        **Ana** (1:07): hi
+
+        """)
+}
+
+@Test func aSilentCallSaysSo() {
+    let text = note(session(URL(fileURLWithPath: "/n"), with: []), lines: [], timeZone: auckland)
+    #expect(text.contains("with: []\nspeakers: 0\n"))
+    #expect(text.hasSuffix("Nothing was heard.\n"))
+}
+
+@Test func hostileNamesAreEscapedOnOneLine() {
+    let text = note(session(URL(fileURLWithPath: "/n"), with: ["A \"B\": [C]", "x\r\ny\\"]), lines: [], timeZone: auckland)
+    #expect(text.contains("\nwith: [\"A \\\"B\\\": [C]\", \"x y\\\\\"]\n"))
+}
+
+@Test func aSecondNoteInTheMinuteGetsASuffix() throws {
+    let (folders, _) = try folders()
+    let first = try writeNote("one", started: started, into: folders.env.notes, timeZone: auckland)
+    let second = try writeNote("two", started: started, into: folders.env.notes, timeZone: auckland)
+    #expect(first.lastPathComponent == "2026-12-02-1400-meeting.md")
+    #expect(second.lastPathComponent == "2026-12-02-1400-meeting-2.md")
+    #expect(try String(contentsOf: first, encoding: .utf8) == "one")
+    let mode = try FileManager.default.attributesOfItem(atPath: first.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+}
+
+@Test func eachSideIsHeardInItsOwnEnglish() async throws {
+    let (folders, folder) = try folders()
+    let transcriber = FakeTranscriber()
+    transcriber.heard = ["you.caf": [Heard(text: "hello", start: 0, end: 1)], "them.caf": [Heard(text: "hi", start: 2, end: 3)]]
+    let diariser = FakeDiariser()
+    diariser.found = [Turn(speaker: "A", start: 2, end: 3)]
+    let written = try await Engines(transcriber: transcriber, diariser: diariser, timeZone: auckland).finish(folder, session(folders.env.notes))
+    #expect(transcriber.asked.sorted() == ["them.caf en_US", "you.caf en_NZ"])
+    #expect(diariser.asked == ["them.caf"])
+    let text = try String(contentsOf: written, encoding: .utf8)
+    #expect(text.contains("**robin** (0:00): hello\n\n**Ana** (0:02): hi\n"))
+}
+
+@Test func anEmptyTrackReachesNeitherEngine() async throws {
+    let (folders, folder) = try folders()
+    try track(folder.appendingPathComponent("them.caf"), frames: 0)
+    try FileManager.default.removeItem(at: folder.appendingPathComponent("you.caf"))
+    let transcriber = FakeTranscriber()
+    let diariser = FakeDiariser()
+    _ = try await Engines(transcriber: transcriber, diariser: diariser, timeZone: auckland).finish(folder, session(folders.env.notes))
+    #expect(transcriber.asked.isEmpty)
+    #expect(diariser.asked.isEmpty)
+}
+
+@Test func aFailedTrackWritesNoNote() async throws {
+    let (folders, folder) = try folders()
+    let transcriber = FakeTranscriber()
+    transcriber.fails = true
+    await #expect(throws: (any Error).self) {
+        try await Engines(transcriber: transcriber, diariser: FakeDiariser(), timeZone: auckland).finish(folder, session(folders.env.notes))
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folders.env.notes.path).isEmpty)
+}
+
+@Test func retryWritesWhereTheCallWasChosen() async throws {
+    let (folders, folder) = try folders()
+    let chosen = folders.root.appendingPathComponent("chosen")
+    try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+    try session(chosen).save(folder)
+    let finisher = Engines(transcriber: FakeTranscriber(), diariser: FakeDiariser(), timeZone: auckland)
+    #expect(await retry(env: folders.env, terminal: FakeTerminal(), finisher: finisher) == 0)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: chosen.path).count == 1)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folders.env.notes.path).isEmpty)
+}
+
+@Test func aNotesFolderWhoseParentIsGoneKeepsTheAudio() async throws {
+    let (folders, folder) = try folders()
+    try session(folders.root.appendingPathComponent("moved/meetings")).save(folder)
+    let finisher = Engines(transcriber: FakeTranscriber(), diariser: FakeDiariser(), timeZone: auckland)
+    let terminal = FakeTerminal()
+    #expect(await retry(env: folders.env, terminal: terminal, finisher: finisher) == 1)
+    #expect(terminal.everything.contains("is gone"))
+    #expect(folders.sessions == ["s"])
+}

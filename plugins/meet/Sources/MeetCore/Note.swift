@@ -1,0 +1,67 @@
+import Foundation
+
+/// The line said to the other people before recording.
+public let consentLine = "Mind if I record this? It's for my notes, and my AI assistant helps me write them up."
+
+private func date(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_NZ_POSIX")
+    formatter.timeZone = timeZone
+    formatter.dateFormat = format
+    return formatter
+}
+
+/// A YAML double-quoted string on one line, whatever a person typed.
+private func quoted(_ text: String) -> String {
+    let flat = text.components(separatedBy: .controlCharacters).filter { !$0.isEmpty }.joined(separator: " ")
+    return "\"" + flat.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+}
+
+/// The meeting's note. `kind` and `visibility` make it brain's: history, and private.
+public func note(_ session: Session, lines: [Line], timeZone: TimeZone = .current) -> String {
+    let stamp = date("yyyy-MM-dd'T'HH:mm:ssxxx", timeZone)
+    let minutes = Int(((session.ended ?? session.started).timeIntervalSince(session.started) / 60).rounded())
+    let speakers = Set(lines.map(\.speaker)).count
+    var text = """
+        ---
+        kind: history
+        visibility: private
+        started: \(stamp.string(from: session.started))
+        minutes: \(minutes)
+        consent: \(quoted("confirmed by \(session.me) at \(stamp.string(from: session.consentAt)), before recording started"))
+        asked: \(quoted(consentLine))
+        with: [\(session.with.map(quoted).joined(separator: ", "))]
+        speakers: \(speakers)
+        ---
+
+        # Meeting, \(date("d MMMM yyyy HH:mm", timeZone).string(from: session.started))
+
+
+        """
+    for line in lines {
+        let at = Int(line.start)
+        text += "**\(line.speaker)** (\(at / 60):\(String(format: "%02d", at % 60))): \(line.text)\n\n"
+    }
+    if lines.isEmpty { text += "Nothing was heard.\n" }
+    // The last line ends the file with one newline.
+    while text.hasSuffix("\n") { text.removeLast() }
+    return text + "\n"
+}
+
+/// Writes a new note, never over one that is there: a second call in a minute gets `-2`.
+public func writeNote(_ text: String, started: Date, into folder: URL, timeZone: TimeZone = .current) throws -> URL {
+    let stamp = date("yyyy-MM-dd-HHmm", timeZone).string(from: started)
+    var nth = 1
+    while true {
+        let url = folder.appendingPathComponent("\(stamp)-meeting\(nth == 1 ? "" : "-\(nth)").md")
+        let descriptor = open(url.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        if descriptor >= 0 {
+            let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            try file.write(contentsOf: Data(text.utf8))
+            try file.close()
+            return url
+        }
+        guard errno == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        nth += 1
+    }
+}

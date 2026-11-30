@@ -7,11 +7,16 @@ mod confirm;
 mod connect;
 mod daemon;
 mod due;
+// Extensions in the tests are shell scripts.
+#[cfg(unix)]
+mod extension;
 mod follow;
 mod gaps;
 mod hook;
 mod import;
 mod mcp;
+#[cfg(unix)]
+mod meetings;
 mod offer;
 mod room;
 mod service;
@@ -50,7 +55,9 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     c.env("HOME", user)
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
-        .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"));
+        .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
+        // No test opens an app of whoever runs it.
+        .env("BRAIN_OPEN", user.join("no-open"));
     c
 }
 

@@ -12,7 +12,7 @@ const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// GitHub-hosted runner labels a public repo may use. A self-hosted runner would let a
 /// public pull request run code on omit's own machines.
-const HOSTED: &[&str] = &["macos-15", "ubuntu-24.04", "windows-2025"];
+const HOSTED: &[&str] = &["macos-15", "macos-26", "ubuntu-24.04", "windows-2025"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -569,7 +569,9 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         }
     }
     files.extend(plugin_files());
+    files.extend(meet_sources());
     let mut pages: Vec<PathBuf> = [
+        "plugins/meet/Info.plist",
         "README.md",
         "SECURITY.md",
         "ARCHITECTURE.md",
@@ -784,6 +786,94 @@ fn no_command_file_puts_an_answer_in_double_quotes() {
     assert_eq!(doubling(&plugin_files()), Vec::<String>::new());
     let stray = [(PathBuf::from("a.md"), "`--me \"<name>\"`".to_string())];
     assert_eq!(doubling(&stray), ["a.md"]);
+}
+
+/// Every Swift source of brain-meet, with its text.
+fn meet_sources() -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    for target in fs::read_dir(root().join("plugins/meet/Sources")).expect("plugins/meet") {
+        for entry in fs::read_dir(target.unwrap().path()).unwrap() {
+            let path = entry.unwrap().path();
+            let text = fs::read_to_string(&path).unwrap();
+            files.push((path, text));
+        }
+    }
+    files
+}
+
+/// Each source of brain-meet that could reach the network, or start another program anywhere but
+/// where it plays the sound `check` listens for.
+fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
+    const NETWORK: [&str; 9] = [
+        "URLSession",
+        "NSURLConnection",
+        "import Network",
+        "NWConnection",
+        "NWListener",
+        "CFSocket",
+        "CFStream",
+        "http://",
+        "https://",
+    ];
+    let mut found = Vec::new();
+    for (path, text) in files {
+        let name = path.file_name().unwrap().to_string_lossy();
+        for word in NETWORK {
+            if text.contains(word) {
+                found.push(format!("{name}: {word}"));
+            }
+        }
+        for word in [
+            "Process.run",
+            "Process.launchedProcess",
+            "NSTask",
+            "popen(",
+            "posix_spawn",
+            "system(",
+        ] {
+            if text.contains(word) {
+                found.push(format!("{name}: {word}"));
+            }
+        }
+        // One program is started, by `main.swift`, to play the sound `check` listens for.
+        let started = text.matches("Process()").count();
+        let allowed = usize::from(name == "main.swift" && text.contains("\"/usr/bin/afplay\""));
+        if started > allowed {
+            found.push(format!("{name}: starts a program"));
+        }
+    }
+    found
+}
+
+/// What brain-meet fetches is the speaker models and Apple's speech assets, both through the
+/// libraries; its own code sends no audio and no text anywhere.
+#[test]
+fn brain_meet_names_no_network_client() {
+    assert_eq!(reaching_out(&meet_sources()), Vec::<String>::new());
+    let strays = [
+        ("A.swift", "URLSession.shared.data(from: u)"),
+        ("B.swift", "import Network"),
+        ("C.swift", "let p = Process()"),
+        ("main.swift", "\"/usr/bin/afplay\" let p = Process()"),
+        ("main.swift", "\"/usr/bin/afplay\" Process() Process()"),
+        ("main.swift", "let p = Process()"),
+        ("D.swift", "try Process.run(u, arguments: [])"),
+        ("E.swift", "system(\"curl x\") posix_spawn"),
+    ]
+    .map(|(name, text)| (PathBuf::from(name), text.to_string()));
+    assert_eq!(
+        reaching_out(&strays),
+        [
+            "A.swift: URLSession",
+            "B.swift: import Network",
+            "C.swift: starts a program",
+            "main.swift: starts a program",
+            "main.swift: starts a program",
+            "D.swift: Process.run",
+            "E.swift: posix_spawn",
+            "E.swift: system(",
+        ]
+    );
 }
 
 /// Help answers what the person is doing, and is not a list of commands.

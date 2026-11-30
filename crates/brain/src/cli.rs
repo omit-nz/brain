@@ -25,6 +25,7 @@ use crate::gaps;
 use crate::import::{self, Archive, Blocklist, Ledger, Left, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
+use crate::meetings;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -76,6 +77,11 @@ enum Command {
     Gaps {
         #[arg(long)]
         json: bool,
+    },
+    /// Your recorded meetings, newest first: when, and how long.
+    Meetings {
+        #[command(subcommand)]
+        action: Option<MeetingsAction>,
     },
     /// The tool calls AI tools made of brain lately, newest first, with what each asked.
     Calls {
@@ -315,6 +321,15 @@ enum MemoryAction {
 }
 
 #[derive(Subcommand)]
+enum MeetingsAction {
+    /// Open one in TextEdit: the newest, or the number `brain meetings` gives it.
+    Open {
+        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+        n: Option<u32>,
+    },
+}
+
+#[derive(Subcommand)]
 enum SetupAction {
     /// Turn brain's reminder to run setup off or on.
     Reminders { state: Switch },
@@ -388,6 +403,12 @@ fn reader(dirs: &Dirs, config: &Config) -> anyhow::Result<Index> {
     Ok(idx)
 }
 
+/// Whether brain has a command of its own called `name`, which no extension may take over.
+pub fn is_command(name: &str) -> bool {
+    use clap::CommandFactory;
+    name == "help" || Cli::command().find_subcommand(name).is_some()
+}
+
 pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let clock: Box<dyn Clock> = match cli.now {
         Some(t) => Box::new(FixedClock(t)),
@@ -401,6 +422,14 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s),
         Command::Gaps { json } => list_gaps(dirs, &*clock, json),
         Command::Calls { last, json } => list_calls(dirs, last, json),
+        Command::Meetings { action } => {
+            let config = Config::load(dirs)?;
+            match action {
+                None => meetings::list(dirs, &config),
+                Some(MeetingsAction::Open { n }) => meetings::open(dirs, &config, n.unwrap_or(1))?,
+            }
+            Ok(())
+        }
         Command::Add { text, title, kind } => {
             let config = Config::load(dirs)?;
             let vault = Vault::open(&config.vault)?;
@@ -1504,6 +1533,15 @@ mod tests {
 
     const README: &str = include_str!("../../../README.md");
 
+    /// Spans that name an installed extension, which clap does not know.
+    const EXTENSIONS: &[&str] = &["brain meet"];
+    /// Whether `span` runs an extension, whose own arguments clap does not know either.
+    fn runs_an_extension(span: &str) -> bool {
+        EXTENSIONS
+            .iter()
+            .any(|e| span == *e || span.starts_with(&format!("{e} ")))
+    }
+
     /// Every `` `brain ...` `` in `text`, without the backticks.
     fn spans(text: &str) -> impl Iterator<Item = &str> {
         text.split('`')
@@ -1570,7 +1608,9 @@ mod tests {
     #[test]
     fn the_readme_names_the_commands_the_cli_has() {
         let cli = Cli::command();
-        let unknown: Vec<&str> = spans(README).filter(|s| named(&cli, s).is_none()).collect();
+        let unknown: Vec<&str> = spans(README)
+            .filter(|s| !runs_an_extension(s) && named(&cli, s).is_none())
+            .collect();
         assert_eq!(unknown, Vec::<&str>::new(), "named, and not a command");
         let (_, rest) = README.split_once("\n## Commands\n").expect("## Commands");
         let list = rest.split_once("\n## ").map_or(rest, |(list, _)| list);
