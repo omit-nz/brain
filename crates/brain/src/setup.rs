@@ -415,8 +415,8 @@ pub fn followable(projects: &Path) -> Option<PathBuf> {
 /// Refuses a folder brain must not take as its vault, writing nothing. brain writes an id into
 /// every note under its vault, so a folder holding far more than notes is refused (a git
 /// repository only when the folder was not `named`, since a notes folder synced with git is a
-/// vault once its owner names it), and so is one that is the person's own, unless it is the vault already
-/// `configured`.
+/// vault once its owner names it), and so is one that is the person's own, unless it is the vault
+/// already `configured`.
 pub fn check_vault(root: &Path, named: bool, configured: Option<&Path>) -> anyhow::Result<()> {
     let what = if std::env::home_dir().is_some_and(|home| resolved(root) == resolved(&home)) {
         Some("your home folder")
