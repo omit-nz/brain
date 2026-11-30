@@ -724,3 +724,51 @@ fn no_command_file_puts_an_answer_in_double_quotes() {
     let stray = [(PathBuf::from("a.md"), "`--me \"<name>\"`".to_string())];
     assert_eq!(doubling(&stray), ["a.md"]);
 }
+
+/// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
+const RULE_PIN: (u32, &str) = (
+    8,
+    "ef94b390675f931e379031029a7ea18b82568d3b9dfb49f9c45606f689fce3f8",
+);
+
+/// `RULES` as `disclosure.rs` declares it, and the SHA-256 of its key rule: the shapes through
+/// the code that reads them, comments included, with LF line ends.
+fn rule_pin(source: &str) -> (u32, String) {
+    let source = source.replace("\r\n", "\n");
+    let from = source
+        .find("/// The credential shapes brain knows")
+        .expect("where the key rule starts");
+    let to = source
+        .find("/// The frontmatter of a note brain wrote")
+        .expect("where the key rule ends");
+    let rules = source
+        .split_once("pub const RULES: u32 = ")
+        .and_then(|(_, rest)| rest.split_once(';'))
+        .and_then(|(n, _)| n.parse().ok())
+        .expect("RULES");
+    let hash = Sha256::digest(&source.as_bytes()[from..to]);
+    (rules, hash.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[test]
+fn a_change_to_the_key_rule_comes_with_rules() {
+    let source = fs::read_to_string(root().join("crates/brain-note/src/disclosure.rs")).unwrap();
+    let (rules, hash) = rule_pin(&source);
+    assert_eq!(
+        (rules, hash.as_str()),
+        RULE_PIN,
+        "the key rule or RULES changed. If any text can now be judged differently, raise RULES in \
+         disclosure.rs, so an index built before rereads every note. Then set RULE_PIN to \
+         ({rules}, \"{hash}\"), with the new RULES"
+    );
+}
+
+#[test]
+fn the_pin_moves_with_the_rule_and_with_rules() {
+    let source = "/// The credential shapes brain knows\nr\"a\"\n\
+                  /// The frontmatter of a note brain wrote\npub const RULES: u32 = 3;\n";
+    let pin = rule_pin(source);
+    assert_ne!(rule_pin(&source.replace("r\"a\"", "r\"b\"")).1, pin.1);
+    assert_ne!(rule_pin(&source.replace("= 3", "= 4")).0, pin.0);
+    assert_eq!(rule_pin(&source.replace('\n', "\r\n")), pin);
+}

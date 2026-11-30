@@ -107,7 +107,7 @@ impl Ledger {
         let (entry, source) = match self.current(&format!("vault/{path}"), &vault.root) {
             Some(entry) => (entry, entry.from.as_ref()?.join(path)),
             None => {
-                let rest = Path::new(path).strip_prefix(&vault.layout.memory).ok()?;
+                let rest = vault.layout.in_memory(Path::new(path))?;
                 let key = format!("memory/{}", rel_key(rest));
                 let entry = self.current(&key, &vault.root)?;
                 (entry, follow::source_of(entry.from.as_ref()?, &key))
@@ -496,6 +496,35 @@ pub fn settle(ledger: &mut Ledger, dst: &Vault, written: &[String]) -> anyhow::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_platform::fs::create_dir_private;
+
+    /// macOS and Windows disks ignore case, so a copy under `Working-Memory/` is a memory's copy.
+    #[test]
+    fn a_memory_copy_is_followed_in_any_case_of_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("projects");
+        create_dir_private(&from.join("kiln/memory")).unwrap();
+        write_atomic(
+            &from,
+            Path::new("kiln/memory/one.md"),
+            b"revised\n",
+            Privacy::Normal,
+        )
+        .unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "memory/kiln/one.md": {
+                "id": null, "src_hash": "old", "dst_hash": "", "was": "",
+                "from": from, "vault": vault.root
+            }
+        }))
+        .unwrap();
+        assert!(
+            ledger
+                .moved_on(&vault, "Working-Memory/kiln/one.md")
+                .is_some()
+        );
+    }
 
     /// A copy brain has just read from disk is the only thing its record stands for: the hash it
     /// was rewritten from is no file's any more.
