@@ -2,7 +2,7 @@
 //! is not a cache, and what a person deletes from it stays deleted: nothing of it is left in the
 //! file or its log, and a tombstone keeps it from being read again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -15,6 +15,7 @@ use ll_core::scoring::fts_escape_or;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::db::Newer;
+use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
 
 const MIGRATIONS: &[&str] = &[include_str!("../migrations/sessions/0001_sessions.sql")];
@@ -306,7 +307,8 @@ impl Sessions {
     }
 
     /// The exchanges that answer `query`, best first: those sharing a word, judged by the
-    /// cross-encoder when `judge` asks.
+    /// cross-encoder when `judge` asks. As in a search of notes, a query that names a topic also
+    /// keeps the judged exchanges holding every word of it that names something.
     pub fn search(&self, query: &str, limit: usize, judge: bool) -> anyhow::Result<Vec<Hit>> {
         if judge {
             crate::embed::runtime().context("reranking needs ONNX Runtime")?;
@@ -321,7 +323,7 @@ impl Sessions {
                     ifnull(t.title, (SELECT f.title FROM exchanges f
                                      WHERE f.session = e.session AND f.title IS NOT NULL
                                      ORDER BY f.at LIMIT 1)),
-                    e.at, e.agent, e.text
+                    e.at, e.agent, e.text, e.id
              FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
              LEFT JOIN titles t ON t.session = e.session
              WHERE exchanges_fts MATCH ?1 ORDER BY bm25(exchanges_fts), e.at DESC LIMIT ?2",
@@ -338,11 +340,14 @@ impl Sessions {
                     score: None,
                 },
                 r.get::<_, i64>(3)?,
+                r.get::<_, i64>(6)?,
             ))
         })?;
         let mut hits = Vec::new();
+        let mut ids = Vec::new();
         for row in rows {
-            let (mut hit, at) = row?;
+            let (mut hit, at, id) = row?;
+            ids.push(id);
             hit.at = Timestamp::from_millisecond(at)?;
             hits.push(hit);
         }
@@ -356,12 +361,20 @@ impl Sessions {
                 })
                 .collect();
             let order = rerank(query, &docs, docs.len());
+            let holding = match every_word(query).filter(|_| is_topic(query)) {
+                Some(every) => self
+                    .conn
+                    .prepare("SELECT rowid FROM exchanges_fts WHERE exchanges_fts MATCH ?1")?
+                    .query_map([every], |r| r.get(0))?
+                    .collect::<Result<HashSet<i64>, _>>()?,
+                None => HashSet::new(),
+            };
             // A cross-encoder that scored nothing leaves the word order, unjudged.
             if !order.is_empty() {
                 let mut found: Vec<Option<Hit>> = hits.into_iter().map(Some).collect();
                 hits = order
                     .iter()
-                    .filter(|r| r.score >= RERANK_FLOOR)
+                    .filter(|r| r.score >= RERANK_FLOOR || holding.contains(&ids[r.index]))
                     .filter_map(|r| {
                         found[r.index].take().map(|mut h| {
                             h.score = Some(r.score as f32);

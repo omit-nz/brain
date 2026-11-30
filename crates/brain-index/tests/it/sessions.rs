@@ -153,6 +153,41 @@ fn an_unrelated_exchange_falls_below_the_floor() {
     assert!(hits[0].score.is_some_and(|score| score >= 0.0));
 }
 
+/// Notes' rule for a short search holds for past sessions too: three words or fewer keep the
+/// exchanges holding every one that names something, though the cross-encoder puts them under the
+/// floor. Anything longer, or a word none holds, is judged as before.
+#[test]
+fn a_short_search_keeps_the_exchanges_holding_its_words() {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            ex(
+                "u1",
+                "s1",
+                20,
+                "the plumber wants a booking form and asked for a meeting next Thursday\n\nI will draft it",
+            ),
+            ex("u2", "s2", 21, "prune the apple trees in July\n\nnoted"),
+        ],
+    );
+    let found = |words: &str| -> Vec<String> {
+        let hits = t.s.search(words, 10, true).unwrap();
+        assert!(hits.iter().all(|h| h.score.is_some()), "{words}");
+        hits.into_iter().map(|h| h.session).collect()
+    };
+    for words in ["meeting", "our - meeting", "booking form thursday"] {
+        assert_eq!(found(words), ["s1"], "{words}");
+    }
+    for words in ["meeting zeppelin", "next draft will form", "what is the"] {
+        assert_eq!(found(words), Vec::<String>::new(), "{words}");
+    }
+}
+
 #[test]
 fn reading_again_replaces_an_exchange() {
     let mut t = Store::new();
