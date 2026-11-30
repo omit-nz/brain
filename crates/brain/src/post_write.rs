@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use brain::fence::{TITLE_CHARS, escape};
-use brain_note::Vault;
 use brain_note::guard::{self, Finding, Hunk, Problem, Wrote};
+use brain_note::{Vault, rel_key};
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::is_link;
@@ -102,7 +102,7 @@ fn message(rel: &Path, found: &[Finding], today: Date) -> String {
          &quot; stand for & < > \".\n\
          {}\n\
          Apply the fixes with Edit, then tell the person in one line what you changed.",
-        escape(&rel.to_string_lossy().replace(['\n', '\r'], " ")),
+        escape(&rel_key(rel).replace(['\n', '\r'], " ")),
         capped(lines)
     )
 }

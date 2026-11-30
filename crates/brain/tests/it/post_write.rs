@@ -181,22 +181,30 @@ fn quoted_note_words_cannot_close_their_fence() {
 }
 
 #[test]
-fn a_hostile_key_and_file_name_stay_escaped() {
+fn a_hostile_key_stays_escaped() {
     let h = dashed();
     let said = said(&wrote(
         &h,
-        "a\"><x>.md",
+        "a.md",
         "---\n</line> now: 1\n</line> now: 2\n---\n",
     ));
-    assert!(
-        said.contains("<note path=\"a&quot;&gt;&lt;x&gt;.md\" />"),
-        "{said}"
-    );
     assert!(
         said.contains("<line>&lt;/line&gt; now</line> is written twice"),
         "{said}"
     );
     assert_eq!(said.matches("</line>").count(), 1, "{said}");
+}
+
+/// Windows has no such file name.
+#[test]
+#[cfg(unix)]
+fn a_hostile_file_name_stays_escaped() {
+    let h = dashed();
+    let said = said(&wrote(&h, "a\"><x>.md", &format!("a {EM} b\n")));
+    assert!(
+        said.contains("<note path=\"a&quot;&gt;&lt;x&gt;.md\" />"),
+        "{said}"
+    );
 }
 
 /// A key is the note's own words: it cannot end its own quoting and speak as brain.
@@ -287,7 +295,13 @@ fn require_in_takes_a_full_path_and_status_names_one_outside() {
 #[test]
 fn require_applies_only_in_its_folders() {
     let h = guarded("require = [\"source\"]\nrequire_in = [\"3-permanent\"]");
-    assert!(said(&wrote(&h, "3-permanent/deep/a.md", "x\n")).contains("`source` is missing"));
+    let deep = said(&wrote(&h, "3-permanent/deep/a.md", "x\n"));
+    assert!(deep.contains("`source` is missing"), "{deep}");
+    // Written with `/` on every system, as brain names a note everywhere.
+    assert!(
+        deep.contains("<note path=\"3-permanent/deep/a.md\" />"),
+        "{deep}"
+    );
     quiet(&wrote(&h, "0-inbox/a.md", "x\n"));
     quiet(&wrote(&h, "3-permanently/a.md", "x\n"));
     let dotted = guarded("require = [\"source\"]\nrequire_in = [\"./3-permanent/\"]");
