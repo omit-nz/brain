@@ -107,8 +107,6 @@ fn normalise(raw: &str) -> String {
     v.trim().to_ascii_lowercase()
 }
 
-const LISTED_CHARS: usize = 300;
-
 /// The credential shapes brain knows: learning-loop's, bounded and widened. Not every secret; a
 /// key written in prose with no name before it passes. The group named `value` is what a name was
 /// given, which may only stand in for a secret.
@@ -142,7 +140,7 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@",
         // A name given a value: `DB_PASSWORD=v`, `**API key:** v`, `'token' => v`. No word
         // boundary before the name, so `accessToken` counts. The value is capped so that looking
-        // again behind a placeholder stays linear; `find_secret` takes a real one to its end.
+        // again behind a placeholder stays linear.
         r#"(?i)(?P<name>password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*[^\S\n]*(?:\n[^\S\n]*)?(?P<value>["']?[^\s"']{6,256})"#,
         r"(?i)\bAuthorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}",
     ]
@@ -242,8 +240,17 @@ fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
     let bare = raw
         .trim_start_matches(['"', '\'', '`', '*'])
         .trim_end_matches(['"', '\'', '`', '*', ',', ';', '.']);
-    // A quoted phrase is not one value.
-    let phrase = raw.starts_with(['"', '\'']) && text[value.end..].starts_with(char::is_whitespace);
+    // A quoted phrase is not one value: it goes on past a space and closes on its own line.
+    // The next such quote decides, and one with a word against it opens or sits inside one.
+    let phrase = raw.starts_with(['"', '\'']) && {
+        let (rest, quote) = (&text[value.end..], raw.as_bytes()[0]);
+        let end = rest.bytes().position(|b| b == quote || b == b'\n');
+        rest.starts_with(char::is_whitespace)
+            && end.is_some_and(|at| {
+                let rest = &rest.as_bytes()[at..];
+                rest[0] == quote && !rest.get(1).is_some_and(u8::is_ascii_alphanumeric)
+            })
+    };
     let between = &text[name.end..value.start];
     let prose = between.ends_with(char::is_whitespace)
         && (between.contains(':') || between.contains(" ="))
@@ -275,49 +282,61 @@ fn runs_on(text: &str, at: usize) -> bool {
         .is_some_and(|c| !c.is_whitespace() && c != '"' && c != '\'')
 }
 
-/// The first secret `re` finds in `text` from `from` on. A name whose value only stands in for
-/// one is passed over, and the search goes on right after the name, so a pair written against
-/// it is still read.
-fn find_secret(re: &Regex, text: &str, mut from: usize) -> Option<Range<usize>> {
-    loop {
-        let found = re.captures_at(text, from)?;
-        let all = found.get(0)?.range();
+/// Whether `re` finds a secret in `text`. A name whose value only stands in for one is passed
+/// over, and the search goes on right after the name, so a pair written against it is still read.
+fn find_secret(re: &Regex, text: &str) -> bool {
+    let mut from = 0;
+    while let Some(found) = re.captures_at(text, from) {
         let (Some(name), Some(value)) = (found.name("name"), found.name("value")) else {
-            return Some(all);
+            return true;
         };
         // A value cut off by the cap is no placeholder, whatever its start looks like.
-        let cut = runs_on(text, value.end());
-        if !cut && stands_in(text, name.range(), value.range()) {
-            from = name.end();
-            continue;
+        if runs_on(text, value.end()) || !stands_in(text, name.range(), value.range()) {
+            return true;
         }
-        let mut end = all.end;
-        while runs_on(text, end) {
-            end += text[end..].chars().next().map_or(1, char::len_utf8);
-        }
-        if text[end..].starts_with(['"', '\'']) {
-            end += 1;
-        }
-        return Some(all.start..end);
+        from = name.end();
     }
+    false
 }
 
 fn unix_lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// Whether `text` holds what looks like a credential: as written, or with its blank lines out,
-/// so a name, a blank line and its value are one. The second read only adds: what the first
-/// holds is never let through. [`listed_summary`] scrubs the first and cuts at a blank line.
+/// Whether `text` holds what looks like a credential: as written, with its blank lines out, or
+/// with its code fences out too, so a name and a value either keeps apart are one. Each read
+/// only adds: what an earlier one holds is never let through.
 pub fn holds_secret(text: &str) -> bool {
-    let tight: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    holds_secret_as_written(text) || holds_secret_as_written(&tight.join("\n"))
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tight = lines.join("\n");
+    let unfenced: Vec<&str> = lines.into_iter().filter_map(unfenced).collect();
+    let unfenced = unfenced.join("\n");
+    holds_secret_as_written(text)
+        || holds_secret_as_written(&tight)
+        || (unfenced != tight && holds_secret_as_written(&unfenced))
+}
+
+/// `line` without a code fence: nothing of a line that is one, and the rest of a line that ends
+/// by opening one, as `password: ```sh` does.
+fn unfenced(line: &str) -> Option<&str> {
+    let fence = |l: &str| l.ends_with("```") || l.ends_with("~~~");
+    if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+        return None;
+    }
+    let head = line
+        .trim_end()
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-_#.".contains(c));
+    Some(if fence(head) {
+        head.trim_end_matches(['`', '~'])
+    } else {
+        line
+    })
 }
 
 /// The first of [`holds_secret`]'s reads alone.
 pub fn holds_secret_as_written(text: &str) -> bool {
     let text = unix_lines(text);
-    SECRETS.iter().any(|re| find_secret(re, &text, 0).is_some())
+    SECRETS.iter().any(|re| find_secret(re, &text))
 }
 
 /// The frontmatter of a note brain wrote in place of a memory it did not copy.
@@ -331,39 +350,6 @@ pub fn is_withheld(text: &str) -> bool {
         .is_some_and(|value| value == WITHHELD.1)
 }
 
-fn scrub(re: &Regex, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut done = 0;
-    while let Some(found) = find_secret(re, text, done) {
-        out.push_str(&text[done..found.start]);
-        out.push_str("[REDACTED]");
-        done = found.end;
-    }
-    out.push_str(&text[done..]);
-    out
-}
-
-/// The first paragraph of the scrubbed body, then cut: the whole body is scrubbed first, so a
-/// secret that a paragraph break or the cut would split is still caught by its full pattern.
-pub fn listed_summary(body: &str) -> String {
-    let mut text = unix_lines(body);
-    for re in SECRETS.iter() {
-        text = scrub(re, &text);
-    }
-    let s = text.trim_start().split("\n\n").next().unwrap_or("").trim();
-    if s.chars().count() <= LISTED_CHARS {
-        return s.to_string();
-    }
-    let end = s
-        .char_indices()
-        .nth(LISTED_CHARS)
-        .map(|(i, _)| i)
-        .unwrap_or(s.len());
-    let cut = &s[..end];
-    let cut = cut.rfind(' ').map(|i| &cut[..i]).unwrap_or(cut);
-    format!("{cut}...")
-}
-
 /// The version of how a note is read: frontmatter, places and disclosure. It goes up with every
 /// change to what a note parses to, and an index built under another version rereads every note.
-pub const RULES: u32 = 7;
+pub const RULES: u32 = 8;
