@@ -29,6 +29,15 @@ impl Hashes {
         self.accepts(&other.written) || other.was.as_deref().is_some_and(|was| self.accepts(was))
     }
 
+    /// The file this record is of reads `now`. Where that is what it was, the rewrite recorded
+    /// never happened, and the next one is recorded over what is there. Only for the record of
+    /// that file: by hash alone, `written` may be another's.
+    pub fn reads(&mut self, now: &str) {
+        if self.was.as_deref() == Some(now) {
+            *self = Hashes::of(now.to_string());
+        }
+    }
+
     /// Records brain's rewrite of the file from `from` to `to`, before it is made. A record
     /// that accepts `from` only as what it was stays as it is: it accepts the file already, and
     /// the hash it would give up may be another file's. Says whether anything changed.

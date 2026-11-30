@@ -74,6 +74,35 @@ fn search_with_the_runtime_lists_only_what_answers() {
     assert_eq!(paths, ["answer.md"], "{found}");
 }
 
+/// A bare word the notes plainly hold is listed with the runtime too, and logs no gap.
+#[test]
+fn a_one_word_search_with_the_runtime_lists_the_note_holding_it() {
+    let ort = std::env::var_os("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let h = Home::new();
+    h.init();
+    h.put(
+        "meeting.md",
+        "# Meeting notes with the plumber\n\nThe plumber wants a booking form. They asked for a meeting next Thursday to see a draft.\n",
+    );
+    h.run(&["index"]);
+    let out = h
+        .brain()
+        .env("ORT_DYLIB_PATH", &ort)
+        .args(["search", "--json", "meeting"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let found: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(found["gap"], false, "{found}");
+    assert_eq!(found["hits"][0]["path"], "meeting.md", "{found}");
+    assert!(open_gaps(&h).is_empty());
+}
+
 #[test]
 fn a_search_with_nothing_above_the_floor_logs_a_gap() {
     let h = Home::new();

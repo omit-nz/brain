@@ -107,8 +107,6 @@ fn normalise(raw: &str) -> String {
     v.trim().to_ascii_lowercase()
 }
 
-const LISTED_CHARS: usize = 300;
-
 /// The credential shapes brain knows: learning-loop's, bounded and widened. Not every secret; a
 /// key written in prose with no name before it passes. The group named `value` is what a name was
 /// given, which may only stand in for a secret.
@@ -142,7 +140,7 @@ static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@",
         // A name given a value: `DB_PASSWORD=v`, `**API key:** v`, `'token' => v`. No word
         // boundary before the name, so `accessToken` counts. The value is capped so that looking
-        // again behind a placeholder stays linear; `find_secret` takes a real one to its end.
+        // again behind a placeholder stays linear.
         r#"(?i)(?P<name>password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret)["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*[^\S\n]*(?:\n[^\S\n]*)?(?P<value>["']?[^\s"']{6,256})"#,
         r"(?i)\bAuthorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}",
     ]
@@ -242,8 +240,17 @@ fn stands_in(text: &str, name: Range<usize>, value: Range<usize>) -> bool {
     let bare = raw
         .trim_start_matches(['"', '\'', '`', '*'])
         .trim_end_matches(['"', '\'', '`', '*', ',', ';', '.']);
-    // A quoted phrase is not one value.
-    let phrase = raw.starts_with(['"', '\'']) && text[value.end..].starts_with(char::is_whitespace);
+    // A quoted phrase is not one value: it goes on past a space and closes on its own line.
+    // The next such quote decides, and one with a word against it opens or sits inside one.
+    let phrase = raw.starts_with(['"', '\'']) && {
+        let (rest, quote) = (&text[value.end..], raw.as_bytes()[0]);
+        let end = rest.bytes().position(|b| b == quote || b == b'\n');
+        rest.starts_with(char::is_whitespace)
+            && end.is_some_and(|at| {
+                let rest = &rest.as_bytes()[at..];
+                rest[0] == quote && !rest.get(1).is_some_and(u8::is_ascii_alphanumeric)
+            })
+    };
     let between = &text[name.end..value.start];
     let prose = between.ends_with(char::is_whitespace)
         && (between.contains(':') || between.contains(" ="))
@@ -275,49 +282,243 @@ fn runs_on(text: &str, at: usize) -> bool {
         .is_some_and(|c| !c.is_whitespace() && c != '"' && c != '\'')
 }
 
-/// The first secret `re` finds in `text` from `from` on. A name whose value only stands in for
-/// one is passed over, and the search goes on right after the name, so a pair written against
-/// it is still read.
-fn find_secret(re: &Regex, text: &str, mut from: usize) -> Option<Range<usize>> {
-    loop {
-        let found = re.captures_at(text, from)?;
-        let all = found.get(0)?.range();
+/// Whether `re` finds a secret in `text`. A name whose value only stands in for one is passed
+/// over, and the search goes on right after the name, so a pair written against it is still read.
+fn find_secret(re: &Regex, text: &str) -> bool {
+    let mut from = 0;
+    while let Some(found) = re.captures_at(text, from) {
         let (Some(name), Some(value)) = (found.name("name"), found.name("value")) else {
-            return Some(all);
+            return true;
         };
         // A value cut off by the cap is no placeholder, whatever its start looks like.
-        let cut = runs_on(text, value.end());
-        if !cut && stands_in(text, name.range(), value.range()) {
-            from = name.end();
-            continue;
+        if runs_on(text, value.end()) || !stands_in(text, name.range(), value.range()) {
+            return true;
         }
-        let mut end = all.end;
-        while runs_on(text, end) {
-            end += text[end..].chars().next().map_or(1, char::len_utf8);
-        }
-        if text[end..].starts_with(['"', '\'']) {
-            end += 1;
-        }
-        return Some(all.start..end);
+        from = name.end();
     }
+    false
 }
 
 fn unix_lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// Whether `text` holds what looks like a credential: as written, or with its blank lines out,
-/// so a name, a blank line and its value are one. The second read only adds: what the first
-/// holds is never let through. [`listed_summary`] scrubs the first and cuts at a blank line.
+/// Whether `text` holds what looks like a credential: as written, with its blank lines out, with
+/// its code fences out too (see `unfenced`), with what else Markdown and code put between a name
+/// and its value out (see `plain`), or in the next line of content after a name that was given
+/// nothing on its own line (`holds_secret_carried`). Each read only adds: what an earlier one
+/// holds is never let through, so a new shape never changes an earlier read.
 pub fn holds_secret(text: &str) -> bool {
-    let tight: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    holds_secret_as_written(text) || holds_secret_as_written(&tight.join("\n"))
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tight = lines.join("\n");
+    let unfenced: Vec<&str> = lines.iter().filter_map(|l| unfenced(l)).collect();
+    let unfenced = unfenced.join("\n");
+    let plain = plain(&lines);
+    // The fence and marker reads stay beside the later-line rule, so that nothing 0.2.17 held is
+    // let go, by construction. They can go once `holds_secret_carried` alone shows no loss against
+    // them on a differential run over made-up input. New markup goes into `content`, not here.
+    holds_secret_as_written(text)
+        || holds_secret_as_written(&tight)
+        || (unfenced != tight && holds_secret_as_written(&unfenced))
+        || (plain != unfenced && holds_secret_as_written(&plain))
+        || holds_secret_carried(text)
+}
+
+/// `line` without a code fence: nothing of a line that is one, and the rest of a line that ends
+/// by opening one, as `password: ```sh` does.
+fn unfenced(line: &str) -> Option<&str> {
+    if is_fence(line.trim_start()) {
+        return None;
+    }
+    Some(without_fence_opener(line).unwrap_or(line))
+}
+
+fn is_fence(line: &str) -> bool {
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
+/// `line` up to the fence it ends by opening.
+fn without_fence_opener(line: &str) -> Option<&str> {
+    let language = |c: char| c.is_ascii_alphanumeric() || "+-_#.".contains(c);
+    let head = line.trim_end().trim_end_matches(language);
+    (head.ends_with("```") || head.ends_with("~~~")).then(|| head.trim_end_matches(['`', '~']))
+}
+
+/// `lines` without quotation markers, code fences, those in list items too, the comments a
+/// fenced block opens with, and a quote left open after a name's separator.
+fn plain(lines: &[&str]) -> String {
+    let mut out = Vec::new();
+    let mut opening = false;
+    for line in lines {
+        let line = unquoted(line);
+        let code = line.trim_start();
+        if code.is_empty() {
+            continue;
+        }
+        if is_fence(unlisted(code)) {
+            opening = true;
+            continue;
+        }
+        if opening && is_comment(code) {
+            continue;
+        }
+        let head = without_fence_opener(line);
+        opening = head.is_some();
+        out.push(head.unwrap_or_else(|| without_lone_quote(line)));
+    }
+    out.join("\n")
+}
+
+/// `line` without the `>` of a quotation.
+fn unquoted(mut line: &str) -> &str {
+    while let Some(rest) = line.trim_start().strip_prefix('>') {
+        line = rest.strip_prefix(' ').unwrap_or(rest);
+    }
+    line
+}
+
+/// `line` without a list item's marker.
+fn unlisted(line: &str) -> &str {
+    let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let marker = if number.len() < line.len() {
+        number.strip_prefix(['.', ')'])
+    } else {
+        line.strip_prefix(['-', '*', '+'])
+    };
+    marker
+        .filter(|rest| rest.starts_with([' ', '\t']))
+        .map_or(line, str::trim_start)
+}
+
+/// A `#` or `//` comment: its marker stands apart, so a value that starts with one is not it.
+fn is_comment(line: &str) -> bool {
+    let after = match line.strip_prefix("//") {
+        Some(rest) => rest.trim_start_matches('/'),
+        None if line.starts_with('#') => line.trim_start_matches('#'),
+        None => return false,
+    };
+    after.is_empty() || after.starts_with(char::is_whitespace)
+}
+
+/// `line` without the quote that opens a value on a later line, as `password: "` does. One that
+/// closes a string, as in `case "token:"`, makes an even count of its kind.
+fn without_lone_quote(line: &str) -> &str {
+    let end = line.trim_end();
+    let head = end.trim_end_matches(['"', '\'']);
+    let separator = head.trim_end();
+    let named = separator.trim_end_matches(['*', '_', '`']);
+    let opens = end[head.len()..]
+        .chars()
+        .next()
+        .is_some_and(|quote| end.matches(quote).count() % 2 == 1);
+    let after_separator = named.ends_with([':', '=']) || named.ends_with("=>");
+    if opens && after_separator {
+        separator
+    } else {
+        line
+    }
+}
+
+/// A line that ends with a name and its separator, or with the word a header's value follows,
+/// then at most what opens a value elsewhere: a quote, a code fence or a YAML block mark. `head`
+/// is the line up to the separator.
+static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?P<head>.*?(?:(?:password|passwd|passphrase|pwd|secret[_ -]?access[_ -]?key|secret[_ -]?key|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|client[_ -]?secret|authorization)",
+        r#"["'*_`]*[^\S\n]*(?:=>|[:=])[*_`]*|authorization:[^\S\n]*basic|bearer))[^\S\n]*"#,
+        r#"(?P<opens>["']+|(?:`{3,}|~{3,})[\w+#.-]*|[|>][+-]?\d?)?[^\S\n]*$"#,
+    ))
+    .expect("empty value pattern")
+});
+
+/// Whether the line of content after a name given nothing holds a value for it. Read from the
+/// last line up, so each line is looked at once, and only the start of a value's line is read,
+/// so many names before one long line cost no more.
+fn holds_secret_carried(text: &str) -> bool {
+    let start = |line: &str| line[..line.floor_char_boundary(CARRIED)].to_string();
+    // The ways the next line of content reads as a value: stripped, as it stands, and, for a
+    // header's scheme, joined to what follows it.
+    let mut next: [Option<String>; 3] = Default::default();
+    text.lines().rev().any(|line| {
+        let holds = next.iter().flatten().any(|value| carries(line, value));
+        if let Some(stripped) = content(line) {
+            // The scheme stands alone on its line, or with only a fence opened after it.
+            let scheme = unfenced(stripped)
+                .is_some_and(|word| word.trim_end().eq_ignore_ascii_case("basic"));
+            let joined = next[0]
+                .as_ref()
+                .filter(|_| scheme)
+                .map(|value| start(&format!("Basic {value}")));
+            let as_it_stands = line.trim_start();
+            next = [
+                Some(start(stripped)),
+                (as_it_stands != stripped).then(|| start(as_it_stands)),
+                joined,
+            ];
+        }
+        holds
+    })
+}
+
+/// As long as the longest value the patterns read at once: 256 characters of up to four bytes.
+const CARRIED: usize = 1024;
+
+/// Whether `line` gives a name nothing and `value`, said after it, would be its secret.
+fn carries(line: &str, value: &str) -> bool {
+    let Some(found) = EMPTY.captures(line) else {
+        return false;
+    };
+    // A quote that closes a string, as in `case "token:"`, makes an even count of its kind.
+    let closes = found.name("opens").is_some_and(|opens| {
+        let quote = opens.as_str().chars().next();
+        quote.is_some_and(|q| matches!(q, '"' | '\'') && line.matches(q).count() % 2 == 0)
+    });
+    // A fence's backticks, left after the separator, are no part of the name.
+    let head = found["head"].trim_end_matches(['`', '~']);
+    !closes && holds_secret_as_written(&format!("{head} {value}"))
+}
+
+/// What `line` says once the markup it leads with is off, or `None` for a line of markup alone:
+/// blank, a fence, a comment or an opening quote.
+fn content(line: &str) -> Option<&str> {
+    let mut rest = line.trim_start();
+    loop {
+        let number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        let marked = if number.len() < rest.len() {
+            number.strip_prefix(['.', ')'])
+        } else {
+            rest.strip_prefix(['-', '*', '+'])
+        };
+        let next = match rest.strip_prefix('>') {
+            Some(quoted) => quoted,
+            None => match marked.filter(|m| m.starts_with([' ', '\t'])) {
+                Some(item) => item,
+                None => break,
+            },
+        };
+        rest = next.trim_start();
+    }
+    let comment = ["#", "//", "--", ";", "<!--", "%", "REM"]
+        .iter()
+        .any(|leader| {
+            rest.strip_prefix(leader).is_some_and(|after| {
+                let after = after.trim_start_matches(['#', '/', '-']);
+                after.is_empty() || after.starts_with(char::is_whitespace)
+            })
+        });
+    let markup = rest.starts_with("```")
+        || rest.starts_with("~~~")
+        || rest
+            .trim_end()
+            .chars()
+            .all(|c| matches!(c, '"' | '\'' | '|' | '>'));
+    (!comment && !markup).then_some(rest)
 }
 
 /// The first of [`holds_secret`]'s reads alone.
 pub fn holds_secret_as_written(text: &str) -> bool {
     let text = unix_lines(text);
-    SECRETS.iter().any(|re| find_secret(re, &text, 0).is_some())
+    SECRETS.iter().any(|re| find_secret(re, &text))
 }
 
 /// The frontmatter of a note brain wrote in place of a memory it did not copy.
@@ -331,39 +532,6 @@ pub fn is_withheld(text: &str) -> bool {
         .is_some_and(|value| value == WITHHELD.1)
 }
 
-fn scrub(re: &Regex, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut done = 0;
-    while let Some(found) = find_secret(re, text, done) {
-        out.push_str(&text[done..found.start]);
-        out.push_str("[REDACTED]");
-        done = found.end;
-    }
-    out.push_str(&text[done..]);
-    out
-}
-
-/// The first paragraph of the scrubbed body, then cut: the whole body is scrubbed first, so a
-/// secret that a paragraph break or the cut would split is still caught by its full pattern.
-pub fn listed_summary(body: &str) -> String {
-    let mut text = unix_lines(body);
-    for re in SECRETS.iter() {
-        text = scrub(re, &text);
-    }
-    let s = text.trim_start().split("\n\n").next().unwrap_or("").trim();
-    if s.chars().count() <= LISTED_CHARS {
-        return s.to_string();
-    }
-    let end = s
-        .char_indices()
-        .nth(LISTED_CHARS)
-        .map(|(i, _)| i)
-        .unwrap_or(s.len());
-    let cut = &s[..end];
-    let cut = cut.rfind(' ').map(|i| &cut[..i]).unwrap_or(cut);
-    format!("{cut}...")
-}
-
 /// The version of how a note is read: frontmatter, places and disclosure. It goes up with every
 /// change to what a note parses to, and an index built under another version rereads every note.
-pub const RULES: u32 = 7;
+pub const RULES: u32 = 11;

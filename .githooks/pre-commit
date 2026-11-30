@@ -1,0 +1,10 @@
+#!/bin/sh
+# Format and lint, as CI runs them, when a commit stages Rust or what configures its build.
+# Turn it on once in a clone, and its worktrees share it: git config core.hooksPath .githooks
+set -eu
+
+built='(\.rs|(^|/)(Cargo\.toml|Cargo\.lock|clippy\.toml|rustfmt\.toml|rust-toolchain\.toml))$'
+if git diff --cached --name-only | grep -qE "$built"; then
+  cargo fmt --all --check
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+fi

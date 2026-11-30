@@ -34,7 +34,7 @@ The daemon checks for a newer release after its first pass at start, and then on
 
 ## Cutting a release
 
-1. Set `version` under `[workspace.package]` in `Cargo.toml`; every crate takes the workspace version (`every_crate_takes_the_workspace_version`). Commit through a PR.
+1. Set `version` under `[workspace.package]` in `Cargo.toml`; every crate takes the workspace version (`every_crate_takes_the_workspace_version`). Commit through a PR. The version is not a choice: `scripts/semver.sh` works it out from the commits since the last tag, and CI and the release refuse any other (below).
 2. Run the search gate on a Mac that holds the labelled cases, which are private and never in this repository: `cargo build --release -p brain`, then `scripts/eval-search.py <cases.jsonl> --candidate target/release/brain --last <previous version>`. It asks every case of both releases, each over its own copy of the vault and index, and prints case ids and results only. A case is asked as a search, unless it records that the assistant called `due`: then `brain due` is run with that call's window, every expected note must be among the oldest 20 due or the notes listed as left open, and no note that must not be presented as current may be there. A blocked result stops the release: a case the last release passed now fails, or a case required for this version fails. A case with no expected note is reported as not measured, unless it is asked through `due` and names a note that must not be there.
 3. Tag the merged commit `v<version>` and push the tag.
 4. `.github/workflows/release.yml` runs:
@@ -47,9 +47,17 @@ The daemon checks for a newer release after its first pass at start, and then on
    - `verify`, on macOS, builds `brain` from the tag, refuses to go on if its release key is the placeholder, downloads every asset of the draft, checks `SHA256SUMS`, runs `brain release-verify` on every archive (the same check clients run, so a signature that verifies only where it was made fails here), checks the `.mcpb`, then checks Apple's signatures as a Mac would (`pkgutil --check-signature`, `spctl --assess --type install`, `stapler validate` on `brain.pkg`; the notarised requirement and the update check's own requirements on the macOS `brain` and runtime library, kept the same as the update check's by `the_release_checks_what_an_update_checks`) and every attestation, and only then publishes the release as a pre-release.
 5. Run the release's Live check (the plan's, or at least an update from the previous release on a Mac), then mark it the latest: `gh release edit v<version> --repo omit-nz/brain --latest --prerelease=false`. Installs and updates take a pre-release already; marking it latest moves GitHub's latest-release link to it.
 
-The Apple secrets on `omit-nz/brain` are `MACOS_APP_CERT_P12` and `MACOS_APP_CERT_PASSWORD` (the Developer ID Application identity, as a base64 `.p12`), `MACOS_INSTALLER_CERT_P12` and `MACOS_INSTALLER_CERT_PASSWORD` (the Developer ID Installer identity), `MCPB_CERT` and `MCPB_KEY` (the Application identity as PEM), and the notary API key as `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. omit sets them from its own 1Password vault. The team id is not a secret: it is `crates/brain/src/keys/team_id`.
+Every signing secret lives in the `release` environment of `omit-nz/brain`, never among the repository's secrets. The environment admits only `v*` tags, which only a repository admin can create, so a branch's workflow cannot read a key; `signing_secrets_are_read_only_in_the_release_environment` holds each job that reads one to that environment. It has no required reviewers, so a tag releases without a second person.
+
+The Apple secrets there are `MACOS_APP_CERT_P12` and `MACOS_APP_CERT_PASSWORD` (the Developer ID Application identity, as a base64 `.p12`), `MACOS_INSTALLER_CERT_P12` and `MACOS_INSTALLER_CERT_PASSWORD` (the Developer ID Installer identity), `MCPB_CERT` and `MCPB_KEY` (the Application identity as PEM), and the notary API key as `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. omit sets them from its own 1Password vault. The team id is not a secret: it is `crates/brain/src/keys/team_id`.
 
 A release that fails any job stays a draft. Delete the draft and the tag, fix, and tag again.
+
+## The version
+
+Before 1.0, a feature (`feat`) or a breaking change bumps the minor and anything else the patch. From 1.0 a breaking change bumps the major, a feature the minor and anything else the patch. A change is breaking when its subject has `!` before the colon (`feat!: ...`) or its body has a `BREAKING CHANGE:` line, and each one becomes a `Breaking:` line in the release's notes. Going to 1.0 itself is a change to `scripts/semver.sh`.
+
+Every commit subject and PR title reads `type: summary` or `type(scope): summary`, with type one of `feat`, `fix`, `test`, `refactor`, `docs`, `style`, `perf`, `chore`, `ci`, `build`, `revert`, `spec` or `plan`. CI's `semver` job refuses a PR with any other, or with a title that asks for a smaller bump than its commits. A subject with no type that is already on `main` counts as a feature. The same job refuses a `Cargo.toml` version that is not yet tagged and is not the next one, and `release.yml` asks again of the tag.
 
 ## Checking a brain release yourself
 
@@ -74,7 +82,7 @@ The release key's public half is `crates/brain/src/keys/release.pub`, 32 bytes, 
 
 ## Rolling back
 
-`brain update` only moves to a newer version. To roll back, cut a new release from the last good commit with a higher version number, so every install moves forward onto it. To take a bad release away before many installs reach it, mark it a draft again in GitHub; installs and updates then see the release before it as the newest.
+`brain update` only moves to a newer version. To roll back, cut a new release from the last good commit with the next patch version after the bad one, so every install moves forward onto it. To take a bad release away before many installs reach it, mark it a draft again in GitHub; installs and updates then see the release before it as the newest.
 
 To put one machine back on an older release, run `scripts/install.sh <older version>`.
 
@@ -82,15 +90,15 @@ After `brain import clear-review-dates`, before going back past 0.2.7, run `scri
 
 ## The signing key
 
-The key is a zipsign ed25519 key pair. `scripts/release-key.sh init` makes it once: the private key goes base64-encoded to 1Password (item `brain release signing key`, vault `Omit-Infra`) and to the repo secret `RELEASE_SIGNING_KEY`, both on stdin only, and the public key is written to `crates/brain/src/keys/release.pub` to be committed. The script never puts the private key in an argument, on stdout or on stderr, and removes its temporary folder on exit; `scripts/release-key.test.sh` pins that with stubs for `zipsign`, `op` and `gh`.
+The key is a zipsign ed25519 key pair. `scripts/release-key.sh init` makes it once: the private key goes base64-encoded to 1Password (item `brain release signing key`, vault `Omit-Infra`) and to the `release` environment's secret `RELEASE_SIGNING_KEY`, both on stdin only, and the public key is written to `crates/brain/src/keys/release.pub` to be committed. The script never puts the private key in an argument, on stdout or on stderr, and removes its temporary folder on exit; `scripts/release-key.test.sh` pins that with stubs for `zipsign`, `op` and `gh`.
 
-Before it makes anything, `init` refuses when the public key file is not the placeholder, when 1Password already holds an item with that title, or when the repo already has `RELEASE_SIGNING_KEY`, so a second run from another checkout cannot replace a key a build already trusts.
+Before it makes anything, `init` refuses when the public key file is not the placeholder, when 1Password already holds an item with that title, or when the environment already has `RELEASE_SIGNING_KEY`, so a second run from another checkout cannot replace a key a build already trusts.
 
 `scripts/release-key.sh rotate` makes a new key while keeping the old one for one release: it needs exactly one `brain release signing key` item, copies that old private key from 1Password into `RELEASE_SIGNING_KEY_PREVIOUS`, sets the new key as `RELEASE_SIGNING_KEY`, writes the new public key, renames the old 1Password item as retired, and stores the new key under the plain title. The next release is signed by both keys and its binary trusts only the new one, so installs that trust only the old key can still take it. Once that release is out, delete `RELEASE_SIGNING_KEY_PREVIOUS`. If the old key leaked, rotate anyway. A Mac still refuses any update its Apple signature does not tie to omit's team; treat every Linux install as untrusted until it has been reinstalled with `install.sh`.
 
 ### A run that stopped
 
-Both commands store the new key first as `brain release signing key (pending)` and give it the plain title only as their last step, after the repo secrets and `release.pub` are written. While a pending item exists, every run refuses. To repair:
+Both commands store the new key first as `brain release signing key (pending)` and give it the plain title only as their last step, after the environment's secrets and `release.pub` are written. While a pending item exists, every run refuses. To repair:
 
 - If `release.pub` did not change, the run stopped before or at setting `RELEASE_SIGNING_KEY`. Delete the pending item in 1Password and run the same command again. A rotate that stopped here already copied the old key to `RELEASE_SIGNING_KEY_PREVIOUS`, and the next run copies the same old key again.
 - If `release.pub` changed, every secret was set and only the renames are left. After a rotate, rename the old item to `brain release signing key (retired <date>)` if that has not happened, then rename the pending item to `brain release signing key`. After an init, rename the pending item.

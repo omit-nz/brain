@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::Path;
 
 use brain_note::gate;
 use brain_note::{Disclosure, Entry, Note, Place, Split, Value, Vault, rel_key};
@@ -62,7 +63,7 @@ pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>) -> Report {
             Disclosure::Listed => r.listed += 1,
             Disclosure::Private => r.private += 1,
         }
-        if !rel.starts_with(&dst.layout.memory) && !gate::facts(&note, &split).has_source {
+        if !dst.layout.is_memory(&rel) && !gate::facts(&note, &split).has_source {
             r.missing_source.push(key.clone());
         }
         if place == Place::Inbox {
@@ -86,12 +87,13 @@ pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>) -> Report {
         .filter(|(_, t)| !stems.contains(t))
         .map(|(from, t)| format!("{from} -> [[{t}]]"))
         .collect();
-    let inbox = rel_key(&dst.layout.inbox);
     let mut ghosts: Vec<String> = names
         .into_values()
         .filter(|paths| {
             paths.iter().any(|p| scope.contains(p))
-                && paths.iter().any(|p| p.starts_with(&format!("{inbox}/")))
+                && paths
+                    .iter()
+                    .any(|p| dst.layout.place(Path::new(p)) == Place::Inbox)
                 && paths
                     .iter()
                     .any(|p| p.starts_with(&format!("{}/", Dest::Permanent.folder())))
@@ -125,5 +127,33 @@ impl fmt::Display for Report {
             "visibility: {} shared, {} listed, {} private",
             self.shared, self.listed, self.private
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+
+    use super::*;
+
+    /// macOS and Windows disks ignore case: `Working-Memory/` is memory and `0-Inbox/` the inbox.
+    #[test]
+    fn layout_folders_are_read_in_any_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = [
+            "Working-Memory/aside.md",
+            "0-Inbox/twin.md",
+            "3-permanent/twin.md",
+        ];
+        for path in notes {
+            let path = Path::new(path);
+            create_dir_private(&dir.path().join(path.parent().unwrap())).unwrap();
+            write_atomic(dir.path(), path, b"no source\n", Privacy::Normal).unwrap();
+        }
+        let vault = Vault::open(dir.path()).unwrap();
+        let scope = notes.iter().map(|p| p.to_string()).collect();
+        let r = report(&vault, jiff::civil::date(2026, 11, 30), &scope);
+        assert_eq!(r.missing_source, ["0-Inbox/twin.md", "3-permanent/twin.md"]);
+        assert_eq!(r.ghosts, ["0-Inbox/twin.md and 3-permanent/twin.md"]);
     }
 }

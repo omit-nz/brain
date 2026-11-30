@@ -13,7 +13,7 @@ use crate::connect;
 const FOLDER: &str = "claude-plugin";
 
 /// Each file's template and where it goes in the folder.
-const FILES: [(&str, &str); 5] = [
+const FILES: [(&str, &str); 9] = [
     (
         ".claude-plugin/marketplace.json",
         include_str!("../../../plugin/marketplace.json"),
@@ -33,6 +33,23 @@ const FILES: [(&str, &str); 5] = [
     (
         "brain/commands/setup.md",
         include_str!("../../../plugin/setup.md"),
+    ),
+    // One tutorial under its three names: the plugin has no alias to lean on.
+    (
+        "brain/commands/tutorial.md",
+        include_str!("../../../plugin/tutorial.md"),
+    ),
+    (
+        "brain/commands/walkthrough.md",
+        include_str!("../../../plugin/tutorial.md"),
+    ),
+    (
+        "brain/commands/guide.md",
+        include_str!("../../../plugin/tutorial.md"),
+    ),
+    (
+        "brain/commands/help.md",
+        include_str!("../../../plugin/help.md"),
     ),
 ];
 

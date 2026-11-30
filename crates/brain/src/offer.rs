@@ -34,6 +34,8 @@ struct State {
     offered_at: Option<Timestamp>,
     snoozed_until: Option<Timestamp>,
     reminders_off: bool,
+    /// The step of the guided first run last reached.
+    tutorial: Option<u8>,
 }
 
 /// The state, the default one when there is no file; `InvalidData` for one that does not parse.
@@ -69,6 +71,20 @@ fn edit<T>(
         write_atomic(data, Path::new(FILE), text.as_bytes(), Privacy::Private)?;
     }
     Ok(Some(out))
+}
+
+/// The step of the guided first run last reached; none when the state cannot be read.
+pub fn reached(data: &Path) -> Option<u8> {
+    read(data).ok()?.tutorial
+}
+
+/// Remembers `step`, unless another process holds the lock: a reply never waits for it.
+pub fn reach(data: &Path, clock: &dyn Clock, step: u8) -> anyhow::Result<()> {
+    create_dir_private(data)?;
+    if let Some(held) = Lock::try_acquire(&data.join(LOCK))? {
+        edit(data, clock, &held, |state| state.tutorial = Some(step))?;
+    }
+    Ok(())
 }
 
 /// Whether setup may be offered: not switched off and not snoozed. A state that cannot be read
