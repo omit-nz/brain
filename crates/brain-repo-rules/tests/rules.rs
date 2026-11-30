@@ -262,6 +262,67 @@ fn self_hosted_labels_are_refused() {
     assert_eq!(hosted_only(ok), Ok(()));
 }
 
+/// Whether any value under `node` reads the `secrets` context.
+fn reads_a_secret(node: &Yaml) -> bool {
+    match node {
+        Yaml::String(s) => ["secrets.", "secrets[", "(secrets)"]
+            .iter()
+            .any(|shape| s.contains(shape)),
+        Yaml::Array(items) => items.iter().any(reads_a_secret),
+        Yaml::Hash(map) => map.values().any(reads_a_secret),
+        _ => false,
+    }
+}
+
+/// The signing secrets live in the `release` environment, which only `v*` tags may enter, so a
+/// job reads one only from there, and nothing outside a job reads one.
+fn secrets_stay_in_release(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    for (key, value) in docs[0].as_hash().ok_or("not a mapping")? {
+        if key.as_str() != Some("jobs") && reads_a_secret(value) {
+            return Err(format!("{key:?} reads a secret outside a job"));
+        }
+    }
+    for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+        if reads_a_secret(job) && job["environment"].as_str() != Some("release") {
+            let name = name.as_str().unwrap_or("?");
+            return Err(format!(
+                "{name} reads a secret outside the release environment"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn signing_secrets_are_read_only_in_the_release_environment() {
+    let dir = root().join(".github/workflows");
+    for entry in fs::read_dir(&dir).expect(".github/workflows") {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "yml" || e == "yaml") {
+            secrets_stay_in_release(&fs::read_to_string(&path).unwrap())
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+    }
+}
+
+#[test]
+fn a_secret_outside_the_release_environment_is_found() {
+    let job = |environment: &str| {
+        format!(
+            "jobs:\n  a:\n{environment}    steps:\n      - env:\n          K: ${{{{ secrets.KEY }}}}\n"
+        )
+    };
+    assert!(secrets_stay_in_release(&job("")).is_err());
+    assert!(secrets_stay_in_release(&job("    environment: preview\n")).is_err());
+    assert_eq!(
+        secrets_stay_in_release(&job("    environment: release\n")),
+        Ok(())
+    );
+    let top = "env:\n  K: ${{ secrets.KEY }}\njobs:\n  a:\n    steps: []\n";
+    assert!(secrets_stay_in_release(top).is_err());
+}
+
 /// Every `.rs` file under `dir`, as (path, text).
 fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     for entry in fs::read_dir(dir).unwrap() {
