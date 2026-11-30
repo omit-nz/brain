@@ -253,6 +253,37 @@ fn records_written_late_keep_the_order_of_their_calls() {
     assert!(listed == [3, 2, 1] || listed == [3, 2], "{listed:?}");
 }
 
+/// A client that quits waits on brain for one bounded time, however many records a locked store
+/// has left queued, and is told how many were not written.
+#[test]
+fn a_locked_store_holds_the_exit_once_not_once_per_record() {
+    let h = one_note();
+    let mut m = Mcp::start(&h);
+    m.text("room_list", json!({}));
+    let held = db(&h);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for _ in 0..4 {
+        m.text("room_list", json!({}));
+    }
+    // Each queued record waits five seconds for the store: one after another, past fifteen.
+    let took = m.time_to_exit();
+    assert!(took < Duration::from_secs(11), "{took:?}");
+    let said = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+    assert!(said.contains("call records not written: 4"), "{said}");
+}
+
+/// A record that failed is as unwritten as one never reached.
+#[test]
+fn a_record_that_failed_is_counted_at_exit() {
+    let h = one_note();
+    fs::create_dir_all(h.home.path().join("data").join(TRACES)).unwrap();
+    let mut m = Mcp::start(&h);
+    m.text("room_list", json!({}));
+    m.time_to_exit();
+    let said = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+    assert!(said.contains("call records not written: 1"), "{said}");
+}
+
 /// A captured note's file is named from its own words, so a path is words of a note too.
 #[test]
 fn a_corrected_note_is_kept_as_a_source_and_never_by_name() {

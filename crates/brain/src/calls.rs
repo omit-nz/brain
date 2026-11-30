@@ -3,8 +3,11 @@
 //! the call's sources, so a note that is removed takes the calls that named it with it.
 
 use std::collections::BTreeSet;
+use std::io::Write;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -24,6 +27,10 @@ const RUN: &str = "mcp";
 /// How long a reply waits for its own record: another writer holding the store is waited on for
 /// five seconds, and a reply is not.
 const WAIT: Duration = Duration::from_secs(1);
+
+/// How long the server's exit waits for the queue, all of it: one record's own wait for a held
+/// store, and a second more.
+const LAST_WAIT: Duration = Duration::from_secs(6);
 
 /// The most characters an argument is kept with; longer is no question or name.
 const LONGEST: usize = 2_000;
@@ -46,28 +53,38 @@ pub fn counted_if_given<S: Serializer>(text: &Option<String>, s: S) -> Result<S:
 
 /// Writes the records of calls on one thread, one at a time in the order sent, so calls are listed
 /// in that order however long the store is busy.
-pub struct Records(mpsc::Sender<Job>);
+pub struct Records {
+    jobs: mpsc::Sender<Job>,
+    /// Calls queued and not written: still waiting, or failed.
+    unwritten: Arc<AtomicUsize>,
+}
 
 type Job = Box<dyn FnOnce() + Send>;
 
 impl Records {
     pub fn start() -> std::io::Result<Records> {
         let (jobs, queue) = mpsc::channel::<Job>();
-        thread::Builder::new().spawn(move || queue.into_iter().for_each(|job| job()))?;
-        Ok(Records(jobs))
+        thread::Builder::new().spawn(move || {
+            for job in queue {
+                // One record that panics costs itself, and the next is still written.
+                let _ = panic::catch_unwind(AssertUnwindSafe(job));
+            }
+        })?;
+        Ok(Records {
+            jobs,
+            unwritten: Arc::default(),
+        })
     }
 
-    /// Queues `job`; what comes back hears when it has run. A writer that is gone drops the job,
-    /// which ends the wait at once.
+    /// Queues `job`; what comes back hears when it has run. A job that panics ends the wait at
+    /// once.
     fn queue(&self, job: impl FnOnce() + Send + 'static) -> mpsc::Receiver<()> {
         let (done, waiting) = mpsc::channel();
-        let sent = self.0.send(Box::new(move || {
+        // The writer lasts as long as `jobs`, so the send cannot fail.
+        let _ = self.jobs.send(Box::new(move || {
             job();
             let _ = done.send(());
         }));
-        if sent.is_err() {
-            eprintln!("brain: calls are no longer traced");
-        }
         waiting
     }
 
@@ -95,6 +112,8 @@ impl Records {
         let request = json!({ "door": door, "args": args });
         let response = json!({ "bytes": reply.len(), "error": failed });
         let sources = named(reply);
+        let unwritten = Arc::clone(&self.unwritten);
+        unwritten.fetch_add(1, Ordering::SeqCst);
         let written = self.queue(move || {
             let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
             let mut call = Call::new(Kind::Tool, tool, &request);
@@ -103,16 +122,28 @@ impl Records {
             let mut run = brain_reflex::record(&data, RUN);
             // A recording run answers with what it was given, so there is nothing to read back.
             let _ = run.call(call, || Ok(Reply::new(response)));
-            if let Err(e) = run.finish() {
-                eprintln!("brain: this {tool} call was not traced: {e}");
+            // A store that would not open gives a run that records nothing and finishes well.
+            let recording = run.id().is_some();
+            match run.finish() {
+                Ok(()) if recording => {
+                    unwritten.fetch_sub(1, Ordering::SeqCst);
+                }
+                Ok(()) => {}
+                Err(e) => eprintln!("brain: this {tool} call was not traced: {e}"),
             }
         });
         let _ = written.recv_timeout(WAIT);
     }
 
-    /// Waits until every record queued has been written.
+    /// Waits for the records still queued, for one bounded time in all, and says how many calls
+    /// were left unwritten.
     pub fn flush(&self) {
-        let _ = self.queue(|| {}).recv();
+        let _ = self.queue(|| {}).recv_timeout(LAST_WAIT);
+        let left = self.unwritten.load(Ordering::SeqCst);
+        if left > 0 {
+            // A client that has quit may have closed stderr, which is no reason to panic.
+            let _ = writeln!(std::io::stderr(), "brain: call records not written: {left}");
+        }
     }
 }
 
@@ -193,4 +224,18 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Records;
+
+    #[test]
+    fn a_record_that_panics_leaves_the_writer_for_the_next() {
+        let records = Records::start().unwrap();
+        let _ = records
+            .queue(|| panic!("a record that cannot be written"))
+            .recv();
+        assert!(records.queue(|| {}).recv().is_ok());
+    }
 }
