@@ -235,7 +235,8 @@ fn init_refuses_a_home_folder_or_a_code_repository() {
 fn a_named_vault_holding_git_is_accepted() {
     let h = Home::new();
     fs::create_dir_all(h.vault.path().join(".git")).unwrap();
-    h.put("a.md", "a note\n");
+    let note = "---\nid: 0197b1c2-0000-7000-8000-000000000001\n---\na note\n";
+    h.put("a.md", note);
     let elsewhere = tempfile::tempdir().unwrap();
     let out = h
         .brain()
@@ -257,13 +258,14 @@ fn a_named_vault_holding_git_is_accepted() {
     assert!(h.vault.path().join("0-inbox").is_dir());
     assert_eq!(
         fs::read_to_string(h.vault.path().join("a.md")).unwrap(),
-        "a note\n"
+        note
     );
 }
 
 #[test]
 fn init_never_touches_existing_notes() {
     let h = Home::new();
+    h.init();
     let notes = [
         ("a.md", "no frontmatter\n"),
         ("private/b.md", "---\ntitle: b\n---\nx\n"),
@@ -271,7 +273,8 @@ fn init_never_touches_existing_notes() {
     for (rel, text) in notes {
         h.put(rel, text);
     }
-    h.init();
+    let vault = h.vault.path().to_str().unwrap();
+    h.run(&["init", "--me", "robin", "--vault", vault]);
     for (rel, text) in notes {
         assert_eq!(fs::read_to_string(h.vault.path().join(rel)).unwrap(), text);
     }
