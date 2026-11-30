@@ -7,8 +7,8 @@
 #                           them to the new one
 #
 # The private key is written once, into a private temporary folder that is removed on exit. It
-# reaches 1Password (item "brain release signing key", vault Omit-Infra) and the repo secret
-# RELEASE_SIGNING_KEY only on stdin, base64-encoded, and never appears in an argument, on stdout
+# reaches 1Password (item "brain release signing key", vault Omit-Infra) and the release
+# environment's secret RELEASE_SIGNING_KEY only on stdin, base64-encoded, and never appears in an argument, on stdout
 # or on stderr: op and gh run with their output discarded, since either may echo what it was
 # given. The public key is written to crates/brain/src/keys/release.pub for you to commit.
 #
@@ -53,7 +53,7 @@ items_titled() {
 }
 repo_has_secret() {
   local list
-  list=$(gh secret list --repo "$repo" 2>/dev/null) || die "gh cannot list the secrets of $repo"
+  list=$(gh secret list --repo "$repo" --env release 2>/dev/null) || die "gh cannot list the secrets of $repo"
   awk '{ print $1 }' <<<"$list" | grep -qx "$1"
 }
 
@@ -79,10 +79,10 @@ quiet zipsign gen-key "$dir/private" "$dir/public" || die "zipsign could not mak
 
 if [ "$mode" = rotate ]; then
   op read "op://$vault/$item/password" 2>/dev/null |
-    quiet gh secret set RELEASE_SIGNING_KEY_PREVIOUS --repo "$repo" ||
+    quiet gh secret set RELEASE_SIGNING_KEY_PREVIOUS --repo "$repo" --env release ||
     die "could not copy the old key to RELEASE_SIGNING_KEY_PREVIOUS"
 fi
-base64 <"$dir/private" | tr -d '\n' | quiet gh secret set RELEASE_SIGNING_KEY --repo "$repo" ||
+base64 <"$dir/private" | tr -d '\n' | quiet gh secret set RELEASE_SIGNING_KEY --repo "$repo" --env release ||
   die "gh could not set RELEASE_SIGNING_KEY"
 cp "$dir/public" "$pub"
 if [ "$mode" = rotate ]; then
@@ -94,5 +94,5 @@ quiet op item edit "$pending" --vault "$vault" --title "$item" || die "could not
 echo "Release key made. Commit $pub; 1Password holds the private key as \"$item\" in $vault."
 if [ "$mode" = rotate ]; then
   echo "The next release is signed by both keys. After it is out, delete RELEASE_SIGNING_KEY_PREVIOUS:"
-  echo "  gh secret delete RELEASE_SIGNING_KEY_PREVIOUS --repo $repo"
+  echo "  gh secret delete RELEASE_SIGNING_KEY_PREVIOUS --repo $repo --env release"
 fi

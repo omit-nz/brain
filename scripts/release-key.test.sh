@@ -65,6 +65,8 @@ EOF
   cat >"$box/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "gh $*" >>"$LOG/argv"
+# brain's secrets live in the release environment, so a call that does not name it is wrong.
+case " $* " in *" --env release "*) ;; *) echo "gh: no --env release" >&2; exit 2 ;; esac
 case "$1 $2" in
   "secret list") sed 's/$/\t2026-11-25T00:00:00Z/' "$LOG/secrets" ;;
   "secret set")
@@ -131,7 +133,7 @@ the_key_script_never_prints_the_key() {
   never_printed "$t" "$(key_n 1)"
   check "$t" "grep -rqF '$(b64 "$(key_n 1)")' '$LOG'/op-stdin.*"
   check "$t" "[ \"\$(set_stdin RELEASE_SIGNING_KEY)\" = '$(b64 "$(key_n 1)")' ]"
-  check "$t" "grep -q 'gh secret set RELEASE_SIGNING_KEY --repo omit-nz/brain' '$LOG/argv'"
+  check "$t" "grep -q 'gh secret set RELEASE_SIGNING_KEY --repo omit-nz/brain --env release' '$LOG/argv'"
   check "$t" "[ \"\$(cat '$LOG/items')\" = '$item' ]"
   check "$t" "[ \"\$(cat '$box/repo/crates/brain/src/keys/release.pub')\" = '$(pub_n 1)' ]"
   clean_tmp "$t"
@@ -199,6 +201,7 @@ rotate_keeps_the_old_key_for_one_release() {
   check "$t" "grep -q '^$item (retired ' '$LOG/items'"
   check "$t" "! grep -q 'pending' '$LOG/items'"
   check "$t" "[ \"\$(cat '$box/repo/crates/brain/src/keys/release.pub')\" = '$(pub_n 1)' ]"
+  check "$t" "grep -q 'gh secret delete RELEASE_SIGNING_KEY_PREVIOUS --repo omit-nz/brain --env release' '$box/out'"
   clean_tmp "$t"
 }
 

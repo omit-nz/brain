@@ -76,6 +76,7 @@ jobs:
   macos-sign:
     needs: build
     runs-on: macos-15
+    environment: release
     permissions:
       contents: read
     steps:
@@ -150,6 +151,7 @@ jobs:
   mcpb-sign:
     needs: mcpb
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: read
     steps:
@@ -185,6 +187,7 @@ jobs:
   sign:
     needs: [build, macos-sign, mcpb-sign]
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: read
     steps:
