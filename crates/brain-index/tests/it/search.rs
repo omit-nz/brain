@@ -283,6 +283,32 @@ fn a_short_shared_only_search_never_keeps_a_private_note() {
     );
 }
 
+/// A word such as "the" or "our" says nothing about the topic, so a note need not hold it.
+#[test]
+fn a_short_search_asks_only_for_the_words_that_name_something() {
+    let (_f, idx) = topics();
+    let found = judged(&idx, "our map form");
+    assert_eq!(paths(&found.hits), vec!["website.md"]);
+}
+
+/// With nothing but such words there is no topic, so the floor alone judges.
+#[test]
+fn a_short_search_of_only_common_words_is_judged_on_the_floor() {
+    let f = Fixture::new();
+    f.put(
+        "orchard.md",
+        "# Orchard pruning\n\nWhat it needs is a dry day in July. Prune the apple trees while they are dormant.\n",
+    );
+    let mut idx = f.index();
+    idx.reindex(&f.vault()).unwrap();
+    for words in ["what is it", "What is it?", "the"] {
+        let found = judged(&idx, words);
+        assert!(found.words, "{words}");
+        assert_eq!(paths(&found.hits), Vec::<&str>::new(), "{words}");
+        assert!(is_gap(&found), "{words}");
+    }
+}
+
 #[test]
 fn rerank_without_a_runtime_is_refused() {
     let f = Fixture::new();

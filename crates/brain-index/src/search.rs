@@ -14,7 +14,7 @@ use ll_core::embed::EmbeddingProvider;
 use ll_core::graph::{GraphEdges, personalized_pagerank};
 use ll_core::rerank::rerank;
 use ll_core::scoring::{
-    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, fts_escape,
+    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, fts_escape_or,
     try_fts_bm25_query,
 };
 use rusqlite::OptionalExtension;
@@ -82,7 +82,7 @@ pub const RERANK_FLOOR: f64 = 0.0;
 
 /// A search of this many words or fewer is read as a topic, not a question. The cross-encoder
 /// judges whether a passage answers a question, and scores most notes about a bare topic below the
-/// floor, so for such a search a note holding every word of it stays as well.
+/// floor, so for such a search a note holding every word of it that names something stays as well.
 const TOPIC_WORDS: usize = 3;
 
 /// What a search means, decided here once for every door: reranked, a gap when the judging left no
@@ -199,7 +199,7 @@ impl Index {
 
     /// Every hit for `text`, ranked, and judged by the cross-encoder when the query asks, with the
     /// paths it judged: the top of the ranking and each of `also`. A `short` search also keeps the
-    /// judged notes holding every word of `text`.
+    /// judged notes `holding_all` of `text`.
     fn judged(
         &self,
         text: &str,
@@ -313,13 +313,25 @@ impl Index {
         Ok((found, judged))
     }
 
-    /// The paths in the scope's view of the notes holding every word of `text`.
+    /// The paths in the scope's view of the notes holding every word of `text` that names
+    /// something: none when it holds only words such as "what" and "the".
     fn holding_all(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
+        // `fts_escape_or` holds the one list of such words and compares whole tokens, so the marks
+        // around each come off first. It joins what is left with OR, and every one is wanted here;
+        // a token has no space in it, so only the joins read " OR ".
+        let words: Vec<&str> = text
+            .split(' ')
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+            .collect();
+        let every = fts_escape_or(&words.join(" ")).replace(" OR ", " ");
+        if every.is_empty() {
+            return Ok(HashSet::new());
+        }
         let (fts, items) = (config.fts_table, config.items_table);
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path FROM {fts} JOIN {items} n ON n.id = {fts}.rowid WHERE {fts} MATCH ?1"
         ))?;
-        let paths = st.query_map([fts_escape(text)], |r| r.get(0))?;
+        let paths = st.query_map([every], |r| r.get(0))?;
         Ok(paths.collect::<Result<_, _>>()?)
     }
 
