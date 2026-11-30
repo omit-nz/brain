@@ -85,6 +85,27 @@ pub const RERANK_FLOOR: f64 = 0.0;
 /// floor, so for such a search a note holding every word of it that names something stays as well.
 const TOPIC_WORDS: usize = 3;
 
+/// Whether what the person typed names a topic. A dash or a stray mark is not a word.
+pub(crate) fn is_topic(typed: &str) -> bool {
+    let words = typed
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphanumeric));
+    words.count() <= TOPIC_WORDS
+}
+
+/// The FTS expression asking for every word of `text` that names something, or `None` when it holds
+/// only words such as "what" and "the". `fts_escape_or` has the one list of those and compares
+/// whole tokens, so the marks around each come off first. It joins what is left with OR; a token
+/// has no space in it, so only the joins read " OR ".
+pub(crate) fn every_word(text: &str) -> Option<String> {
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .collect();
+    let every = fts_escape_or(&words.join(" ")).replace(" OR ", " ");
+    (!every.is_empty()).then_some(every)
+}
+
 /// What a search means, decided here once for every door: reranked, a gap when the judging left no
 /// hit, whatever words matched, since the loose word fallback matches nearly any question on a
 /// large vault; otherwise a gap when no word matched.
@@ -157,7 +178,12 @@ impl Index {
         if q.rerank {
             crate::embed::runtime().context("reranking needs ONNX Runtime")?;
         }
-        let text = q.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // SQLite reads a NUL as the end of a string, so it parts words as a space does.
+        let words = q.text.split(|c: char| c.is_whitespace() || c == '\0');
+        let text = words
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         if text.is_empty() {
             return Ok(Found {
                 hits: Vec::new(),
@@ -165,12 +191,8 @@ impl Index {
                 reranked: false,
             });
         }
-        // Decided on what the person typed, never on a topic cut out of it below. A dash or a
-        // stray mark is not a word.
-        let words = text
-            .split(' ')
-            .filter(|w| w.chars().any(char::is_alphanumeric));
-        let short = words.count() <= TOPIC_WORDS;
+        // Decided on what the person typed, never on a topic cut out of it below.
+        let short = is_topic(&text);
         let (mut found, judged) = self.judged(&text, short, q, provider, &[])?;
         // Asking for the latest: the topic is also asked on its own, since a question's framing
         // can leave every note under the floor, and the answer is ordered by date.
@@ -316,17 +338,9 @@ impl Index {
     /// The paths in the scope's view of the notes holding every word of `text` that names
     /// something: none when it holds only words such as "what" and "the".
     fn holding_all(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
-        // `fts_escape_or` holds the one list of such words and compares whole tokens, so the marks
-        // around each come off first. It joins what is left with OR, and every one is wanted here;
-        // a token has no space in it, so only the joins read " OR ".
-        let words: Vec<&str> = text
-            .split(' ')
-            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-            .collect();
-        let every = fts_escape_or(&words.join(" ")).replace(" OR ", " ");
-        if every.is_empty() {
+        let Some(every) = every_word(text) else {
             return Ok(HashSet::new());
-        }
+        };
         let (fts, items) = (config.fts_table, config.items_table);
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path FROM {fts} JOIN {items} n ON n.id = {fts}.rowid WHERE {fts} MATCH ?1"
