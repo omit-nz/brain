@@ -4,6 +4,7 @@
 #   semver.sh release <version>    <version> is the one bump that the commits since the last
 #                                  release tag ask for. Prints a "Breaking:" line for each
 #                                  breaking commit, for the release notes.
+#   semver.sh previous             prints the release tag before the one on HEAD.
 #   semver.sh pr <title> <base>    the title and every commit since <base> read "type: summary",
 #                                  and the title, which a squash leaves as the only subject,
 #                                  asks for no smaller a bump than the commits do.
@@ -45,13 +46,18 @@ highest() {
   echo "$top"
 }
 
-release() {
-  local version=$1 here previous major minor patch bump want sha subject body
+previous() {
+  local here
   # The tag being released sits on HEAD, so it is not an earlier release.
   here=$(git tag --points-at HEAD)
-  previous=$(git tag --list 'v*' --sort=-v:refname |
+  git tag --list 'v*' --sort=-v:refname |
     grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
-    grep -vxF -e "${here:-none}" | head -n1) || die "no earlier release tag; fetch the whole history and its tags"
+    grep -vxF -e "${here:-none}" | head -n1 || die "no earlier release tag; fetch the whole history and its tags"
+}
+
+release() {
+  local version=$1 previous major minor patch bump want sha subject body
+  previous=$(previous)
 
   IFS=. read -r major minor patch <<<"${previous#v}"
   bump=$(highest "$previous..HEAD")
@@ -91,6 +97,7 @@ pr() {
 
 case ${1:-} in
   release) release "${2:?usage: semver.sh release <version>}" ;;
+  previous) previous ;;
   pr) pr "${2:?usage: semver.sh pr <title> <base>}" "${3:?usage: semver.sh pr <title> <base>}" ;;
-  *) die "usage: semver.sh release <version> | pr <title> <base>" ;;
+  *) die "usage: semver.sh release <version> | previous | pr <title> <base>" ;;
 esac
