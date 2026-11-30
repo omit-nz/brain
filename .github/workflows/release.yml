@@ -270,6 +270,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -306,9 +307,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The release's notes are its breaking changes, one line each.
-          notes=$(scripts/semver.sh release "${GITHUB_REF_NAME#v}")
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "$notes" dist/*
+          # The release's notes are its breaking changes, one line each, then its pull requests.
+          breaking=$(scripts/semver.sh release "${GITHUB_REF_NAME#v}")
+          previous=$(scripts/semver.sh previous)
+          notes=$(scripts/release-notes.sh write "$previous" HEAD)
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "${breaking:+$breaking$'\n\n'}$notes" dist/*
 
   verify:
     needs: draft
@@ -374,6 +378,10 @@ jobs:
             gh attestation verify "$f" -R "$GITHUB_REPOSITORY" --bundle "brain-$version.sigstore.json" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
           done
+      - name: The release has notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-notes.sh check "$GITHUB_REF_NAME"
       # Published as a pre-release: installs and updates take it, but the latest-release link
       # moves only when omit marks it latest after its Live check (docs/release.md).
       - name: Publish

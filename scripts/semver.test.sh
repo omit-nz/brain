@@ -90,6 +90,15 @@ commit "feat: one"
 git tag -a v0.3.0 -m v0.3.0
 expect 0 "the tag being released is not its own previous release" release 0.3.0
 
+repo 0.2.14
+commit "fix: one"
+git tag -a v0.2.15 -m v0.2.15
+expect 0 "previous names the release before the tag on HEAD" previous
+says out "v0.2.14"
+commit "fix: two"
+expect 0 "and the last release when HEAD has no tag" previous
+says out "v0.2.15"
+
 # A rollback: the next release is cut from the last good commit, behind the bad tag.
 repo 0.2.14
 commit "feat: bad"

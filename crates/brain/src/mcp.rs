@@ -8,7 +8,6 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::thread::JoinHandle;
 use std::time::SystemTime;
 
 use anyhow::Context;
@@ -269,8 +268,7 @@ struct State {
     activity: PathBuf,
     door: Door,
     clock: Box<dyn Clock>,
-    /// Records still being written when their reply went.
-    late: Mutex<Vec<JoinHandle<()>>>,
+    records: calls::Records,
 }
 
 impl State {
@@ -585,7 +583,7 @@ impl Server {
                 Ok(text) => (text, false),
                 Err(text) => (text, true),
             };
-            let late = calls::record(
+            state.records.record(
                 &state.dirs.data,
                 state.door.as_str(),
                 tool,
@@ -593,9 +591,6 @@ impl Server {
                 reply,
                 failed,
             );
-            let mut kept = state.late.lock().unwrap_or_else(PoisonError::into_inner);
-            kept.retain(|writer| !writer.is_finished());
-            kept.extend(late);
             out
         })
         .await
@@ -930,7 +925,7 @@ pub fn run(
         activity: dirs.data.join("activity.db"),
         door,
         clock,
-        late: Mutex::new(Vec::new()),
+        records: calls::Records::start()?,
     };
     let server = Server {
         state: Arc::new(state),
@@ -948,10 +943,7 @@ pub fn run(
             anyhow::Ok(())
         })?;
     // The client may quit as soon as it has its reply; its record is still brain's to write.
-    let late = std::mem::take(&mut *state.late.lock().unwrap_or_else(PoisonError::into_inner));
-    for writer in late {
-        let _ = writer.join();
-    }
+    state.records.flush();
     Ok(())
 }
 
