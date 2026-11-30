@@ -1266,6 +1266,14 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
+    // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
+    if !plugin::written(dirs) {
+        lines.push(
+            "Claude Code hooks are not connected, so notes written by Claude Code are not \
+             checked; run `brain connect claude-code`"
+                .into(),
+        );
+    }
     lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());
