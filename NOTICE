@@ -4,6 +4,10 @@ Copyright 2026 omit
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 The omit name and marks are not licensed.
 
+brain's screen store is encrypted with SQLCipher (Zetetic, BSD-style licence), built with the
+OpenSSL it vendors (Apache License 2.0). The screen capture it keeps is ported from desk, also by
+omit, under the same Apache License 2.0.
+
 brain-meet (plugins/meet) builds in:
 
 - FluidAudio, by Fluid Inference, Apache License 2.0.
