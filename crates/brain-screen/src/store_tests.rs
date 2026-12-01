@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use brain_index::db;
+use brain_platform::fs::{Privacy, write_atomic};
 use brain_platform::screen::AppType;
 use rusqlite::Connection;
 
@@ -275,11 +276,11 @@ fn seen_app_uses_catalogue_defaults_and_the_never_file_overrides_case_insensitiv
 #[test]
 fn a_never_file_that_cannot_be_read_stops_capture_rather_than_recording_everything() {
     let (_d, dir, store) = open();
-    brain_platform::fs::write_atomic(
-        &dir,
+    write_atomic(
+        \&dir,
         Path::new("never.json"),
         b"{ not json",
-        brain_platform::fs::Privacy::Private,
+        Privacy::Private,
     )
     .unwrap();
     assert!(store.seen_app(NOTES, "Notes").is_err());
