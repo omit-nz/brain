@@ -1,21 +1,21 @@
 # brain's menu bar: screen context and calls move out of desk
 
-Status: designed, not built. 2 December 2026. Written against brain `origin/main` at 0.5.1 (`1bcbbdb`), omit-monorepo `origin/main` at `f9ec3043e`, and the own store spec (`docs/specs/2026-11-30-own-store.md` on the `own-store` worktree branch, not merged). One cold review folded (`docs/reviews/2026-12-02-brain-menu-bar-spec-review-1.md`): no blockers, nine important and five minor findings, all taken; none changed a call.
+Status: designed, all six calls decided (2 December 2026, as recommended), build started. 2 December 2026. Written against brain `origin/main` at 0.5.1 (`1bcbbdb`), omit-monorepo `origin/main` at `f9ec3043e`, and the own store spec (`docs/specs/2026-11-30-own-store.md` on the `own-store` worktree branch, not merged). One cold review folded (`docs/reviews/2026-12-02-brain-menu-bar-spec-review-1.md`): no blockers, nine important and five minor findings, all taken; none changed a call.
 
 Robin, 2 December 2026: "we should really replace [desk's menu bar screen context] with the brain asap".
 
-This spec asks for Robin's calls before any code: it moves capture of his screen, and his 33,606 or more existing screen segments, into brain. That is a privacy change touching his real data, so the standing go does not cover it.
+This spec moves capture of Robin's screen, and his 33,606 or more existing screen segments, into brain. That is a privacy change touching his real data, so the standing go does not cover the switch (slice 4): it runs on his go.
 
 ## Robin's calls
 
-Each line is a question; the recommendation comes first. A yes takes it.
+Decided 2 December 2026: all six as recommended (the first option of each). The other options are kept so the reasoning stays readable. Do not reopen these.
 
-1. **desk's existing screen history:** move it into brain, where the 90 day expiry and the delete buttons keep working on it (recommended); or keep desk's file where it is; or delete it at the switch.
-2. **Parity first:** port desk's capture as it works today, and build the better capture of the brain design (Firefox, events, episodes) in its own spec afterwards (recommended); or build the better capture before desk is switched off.
-3. **Encrypt the screen store from the first slice,** with a key in the Keychain that only programs signed by omit's team can read (recommended); or owner-only file modes alone, as brain's other stores have.
-4. **Clients and the no-AI list:** copy desk's client list, with its no-AI marks and domains, into brain once at the switch, then keep it by hand in brain until omit's CRM can send it (recommended); or leave brain with no client list, which loses client hours and leaves the no-AI list behind in desk.
-5. **Searching screen history:** none on day one, so nothing that reads screen text has a door yet, and a search window only the person can open gets its own spec (recommended); or build that window before desk is switched off.
-6. **Client hours as a command:** `brain screen hours` prints client names and minutes, never screen text, and an agent's shell can run it like any command (recommended); or client hours shown only in the menu, which still cannot stop a shell that runs what the menu runs.
+1. **desk's existing screen history:** move it into brain, where the 90 day expiry and the delete buttons keep working on it ((DECIDED, recommended)); or keep desk's file where it is; or delete it at the switch.
+2. **Parity first:** port desk's capture as it works today, and build the better capture of the brain design (Firefox, events, episodes) in its own spec afterwards ((DECIDED, recommended)); or build the better capture before desk is switched off.
+3. **Encrypt the screen store from the first slice,** with a key in the Keychain that only programs signed by omit's team can read ((DECIDED, recommended)); or owner-only file modes alone, as brain's other stores have.
+4. **Clients and the no-AI list:** copy desk's client list, with its no-AI marks and domains, into brain once at the switch, then keep it by hand in brain until omit's CRM can send it ((DECIDED, recommended)); or leave brain with no client list, which loses client hours and leaves the no-AI list behind in desk.
+5. **Searching screen history:** none on day one, so nothing that reads screen text has a door yet, and a search window only the person can open gets its own spec ((DECIDED, recommended)); or build that window before desk is switched off.
+6. **Client hours as a command:** `brain screen hours` prints client names and minutes, never screen text, and an agent's shell can run it like any command ((DECIDED, recommended)); or client hours shown only in the menu, which still cannot stop a shell that runs what the menu runs.
 
 ## Done means
 
