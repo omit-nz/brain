@@ -382,6 +382,7 @@ Branch `menu-bar-5-calls` from 3.
 - Create: `plugins/menu/Sources/brain-menu/CallPanel.swift`, `plugins/menu/Sources/MenuCore/CallModel.swift`, tests
 
 - [ ] **Step 1:** Failing tests: `record_disabled_until_client_answered`, `cancel_starts_nothing`, `stop_and_delete_asks_first` ("Delete this recording? Nothing is kept."), `unwritten_recording_offers_write_up_and_delete`, `call_state_overrides_the_icon`, `check_runs_through_the_protocol`.
+- [ ] **Step 1b:** Failing tests: `menu_recording_asks_for_microphone_and_system_audio_itself` (the app requests both permissions before the first recording and, when either is missing, refuses to start naming it, so a call never depends on which terminal launched it), `a_side_silent_from_the_start_warns_in_the_menu` (the protocol's `status` carries the silent side and the menu shows it until it is heard; the CLI log warning shipped separately as PR 48).
 - [ ] **Step 2:** Implement from the spec's panel text word for word; CI; subagent review (sonnet) of S5.T2 (consent); final opus review; tell the chief. Live step 6 (a 30 second call) waits for Robin's go.
 
 ---
