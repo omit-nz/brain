@@ -1,6 +1,6 @@
 # brain's menu bar: screen context and calls move out of desk
 
-Status: designed, not built. 2 December 2026. Written against brain `origin/main` at 0.5.1 (`1bcbbdb`), omit-monorepo `origin/main` at `f9ec3043e`, and the own store spec (`docs/specs/2026-11-30-own-store.md` on the `own-store` worktree branch, not merged).
+Status: designed, not built. 2 December 2026. Written against brain `origin/main` at 0.5.1 (`1bcbbdb`), omit-monorepo `origin/main` at `f9ec3043e`, and the own store spec (`docs/specs/2026-11-30-own-store.md` on the `own-store` worktree branch, not merged). One cold review folded (`docs/reviews/2026-12-02-brain-menu-bar-spec-review-1.md`): no blockers, nine important and five minor findings, all taken; none changed a call.
 
 Robin, 2 December 2026: "we should really replace [desk's menu bar screen context] with the brain asap".
 
@@ -23,8 +23,8 @@ Each line is a question; the recommendation comes first. A yes takes it.
 |---|---|
 | 1 | Every control in desk's screen menu has a home in brain's menu bar item, with desk's 90 day expiry and client hours. |
 | 2 | A call is started and stopped from the menu bar, with the same consent and the same client question as `brain meet` in a terminal. |
-| 3 | No screen text, title, URL or app name reaches a model: no MCP tool, hook, CLI output or usage count carries it, and a session's shell and file tools are refused on the store. A rerunnable end-to-end test proves it with a canary. |
-| 4 | One Mac never runs two capturers: brain will not capture while desk does, and stops if desk starts again. |
+| 3 | No screen text, title, URL or app name reaches a model: no MCP tool, hook, CLI output or usage count carries it, and a session's tool call that names the store is refused. With call 3, the store opens only through `brain`. A rerunnable end-to-end test proves it with a canary. |
+| 4 | One Mac never runs two capturers: brain captures nothing while desk's app runs with screen context on, checked before every sample. |
 | 5 | desk's screen history is moved, kept or deleted as Robin calls it (call 1), and desk can be quit with nothing on screen or calls going through it. |
 | 6 | Screen capture runs only while brain's menu bar item is there to show it. |
 
@@ -139,19 +139,24 @@ Quit brain menu (stops screen context)
 
 **Turning it on** is one plain question, per the no-commands ruling: "Let brain keep a private record of what's on your screen, so you can find it later? Nothing from it goes to any AI. You can pause or delete any of it from here." Yes turns it on and asks macOS for the first missing permission, as desk does. Off is the default.
 
-**No indicator, no capture.** The menu app holds `menu.lock` in brain's data folder for as long as it runs, the way the daemon holds `writer.lock`, which the operating system frees however the app dies. The daemon captures only while that lock is held. Quitting the menu, or the menu crashing, stops capture until it is back. My call: it is what the design's visible indicator means, and it is what desk did, since desk's capture lived in its app.
+**No indicator, no capture.** Before every sample the daemon checks that a running process is `brain.app`: bundle id `nz.omit.brain.menu`, with a code signature that meets the same team requirement `brain update` checks (`docs/release.md:29`). It asks macOS, by pid, not a file any process could take. With none running, nothing is sampled or written. Quitting the menu, or the menu crashing, stops capture until it is back. My call: it is what the design's visible indicator means, and it is what desk did, since desk's capture lived in its app. A debug build lets a test name the process it accepts instead, as `BRAIN_OPEN` does.
 
-**Start at login.** `brain start` installs a second launch agent for the menu app beside the daemon's, and `brain stop` removes both. My call: it reuses `service.rs` and needs no new mechanism.
+**Start at login.** `brain start` installs a second launch agent for the menu app beside the daemon's, and `brain stop` removes both. My call: `service.rs` today has one `LABEL` (`crates/brain-platform/src/service.rs:10`), so its install and removal take the label as a parameter. No new mechanism.
 
 ## Screen capture in the daemon
 
 **What moves.** desk's `crates/desk-screen` comes across as it is (call 2): the probe seam and its fake, the capture loop, the privacy gates (secure input, password and finance apps off by default, password fields never read, private windows gated, off domains, the race check), the secret scrubbing with its fixtures, the AX handling for Chromium and Electron apps, and the store with its schema. Its tests come first, as the codebase rules ask: behaviour carries over as tests.
 
-- The macOS probe (Accessibility, Vision, ScreenCaptureKit) goes into `brain-platform`, since platform code lives in one crate (`crates/brain-repo-rules/tests/source.rs:382`). The store, capture loop and scrubbing go into a new `brain-screen` crate that builds and tests on every platform with the fake probe.
+- The macOS probe (Accessibility, Vision, ScreenCaptureKit) goes into `brain-platform`, since platform code lives in one crate (`crates/brain-repo-rules/tests/source.rs:382`). The `Probe` trait and the plain types a reading is made of (app, window, URL, text rows, the gate signals) go there with it, as `brain_platform::screen`, since crates depend only downwards (`LAYERS`, `source.rs:9-17`) and the implementation must see its trait. They hold no logic.
+- The store, capture loop, gates, scrubbing and the fake probe go into a new `brain-screen` crate. It sits in `LAYERS` above `brain-index`, whose `db::open` it uses, and below `brain`. It builds and tests on every platform with the fake probe.
 - desk's `desk-db` migration helper is not brought across; the store migrates the way brain's other stores do, through `db::open` (`crates/brain-index/src/db.rs:21`).
 - On Linux and Windows, `brain screen` says it is macOS only, as `brain start` does.
 
-**Where it lives.** `screen/` in brain's data folder, mode `0700`, its files `0600`. Never in the vault, and never indexed. If call 3 is yes, the store is encrypted with SQLCipher (rusqlite's `bundled-sqlcipher`, replacing `bundled` for the whole binary, which still opens plain databases) under a key brain makes once and keeps in the login Keychain, readable without a prompt only by programs signed by omit's team.
+**Where it lives.** `screen/` in brain's data folder, mode `0700`, its files `0600`. Never in the vault, and never indexed. If call 3 is yes, the store is encrypted with SQLCipher under a key brain makes once and keeps in the login Keychain, readable without a prompt only by programs signed by omit's team.
+
+- **The build.** rusqlite's `bundled-sqlcipher-vendored-openssl` replaces `bundled` for the whole workspace, on every platform. Plain `bundled-sqlcipher` panics on Windows without `OPENSSL_DIR` (libsqlite3-sys 0.39.1, `build.rs:214-217`) and needs a system OpenSSL on Linux. Vendoring gives one SQLite on every platform with no `cfg`. A SQLCipher build still opens brain's plain databases, and FTS5 stays on. My call. Slice 1a measures the CI build time it adds, and comes back to Robin if a job grows by more than a third.
+- **The opener.** `db::open` takes an optional key, given only for the screen store, so one opener stays the one place a connection opens (`one_connection_opener`, `crates/brain-repo-rules/tests/source.rs:305-311`).
+- **The key** is read through `brain-platform`, and on Linux and Windows there is no screen store to key.
 
 **The commands** the menu runs. Each writes the store itself, in one transaction, as `brain transcripts` does; the daemon holds `writer.lock` for the index, not for this store.
 
@@ -177,18 +182,25 @@ No command prints screen text, a title, a URL or an app name. "Don't record <fro
 
 brain gets its own client list in the screen store: a name, its domains, whether it is active, and whether it is kept from AI. Capture credits a segment to a client by domain, as desk does.
 
-- **For Robin** (call 4): at the switch, brain reads desk's cached match index once, read-only, and copies each company with domains, keeping core's company ids so imported history keeps its credits. After that the list is kept with `brain clients add | mark | remove`. A client marked no-AI in core later must be marked here by hand, until omit's CRM can send to brain through a connector (`2026-11-27-omit-brain-later.md`, "Connectors").
+- **For Robin** (call 4): at the switch, brain reads desk's cached match index once, read-only, from desk's `crm.sqlite` (a second file beside `screen/`; `crates/desk-exclude/src/lib.rs:173-185`), and copies each company with domains, keeping core's company ids so imported history keeps its credits. After that the list is kept with `brain clients add | mark | remove`. A client marked no-AI in core later must be marked here by hand, until omit's CRM can send to brain through a connector (`2026-11-27-omit-brain-later.md`, "Connectors").
 - **Client hours** are minutes a client this week (Monday 04:00 local to now) in the menu, and for any span with `brain screen hours`. An unreadable store or list is an error, never zero.
 - **The no-AI filter is not lost.** No door returns screen text to a model, so nothing applies the filter yet. What could be lost is its data and its rules, and both are kept: the no-AI marks, the never list and the chat opt-ins move with the client list and desk's history, and the rules above are the contract for any later door. A later spec that opens one carries `crates/desk-exclude/tests/filter.rs` and `no_ai_set.rs` across first, and withholds everything while the list is missing, as desk's `NotSynced` does.
 
 ## How screen stays away from AI
 
-1. **No door exists.** No MCP tool, hook, reflex, brief, usage count or `search_my_brain` result reads the screen store. A repo rule in `brain-repo-rules` fails the build if anything but `brain-screen`, the daemon's capture and the `brain screen` and `brain clients` commands opens it, the way the rule on `db::open` works today.
+1. **No door exists.** No MCP tool, hook, reflex, brief, usage count or `search_my_brain` result reads the screen store. A repo rule in `brain-repo-rules` fails the build when the screen store's opener (`brain_screen::Store::open`) or its file name appears in any source file outside `brain-screen`, the daemon's capture module and the `brain screen` and `brain clients` command modules. Like the `Connection::open` rule (`source.rs:305-311`), it is a text match over the sources.
 2. **No switch exists.** There is no config key, flag or command that opens one. Opening a door is a release, with its own spec and the no-AI filter. Robin's ruling holds until that release.
+   - **What an agent's shell can still do:** run any `brain screen` or `brain clients` command the menu runs. That includes turning capture on, deleting history, recording an app again and unmarking a client, since a shell can run what the menu runs. None of these sends screen text anywhere, because no door exists.
+   - **What the person sees:** capture shows in the icon. Each command that widens what is captured or loosens a mark (`on`, `again`, `clients mark` toward AI, `clients remove`) is recorded with its time, and the menu shows the latest for a day ("Turned on by a command at 14:02"). So a change the person did not make is visible to them.
+   - **What waits:** a person-only door for these is the door a later AI-opening spec must build first, since only then does a loosened mark leak.
 3. **No command prints its text** (above). The menu shows states, client names and minutes, and the front app's name from macOS, never anything read from the store.
-4. **A read guard.** `brain hook pre-tool`, a new `PreToolUse` hook in brain's plugin for `Bash`, `Read`, `Grep`, `Glob`, `Edit`, `Write` and `NotebookEdit`, refuses with Claude Code's deny decision any call whose path or command names brain's screen folder, desk's screen folder (until it is gone), or brain's held meetings folder. It still exits 0, as every brain hook does. It does string checks only, with no file or database read, so it answers well inside the 250 ms budget; if it ever runs over, it says nothing and the call goes through, so its test pins a timing. My call to cover held meetings as well: they are client calls, kept from AI by Robin's ruling, and an agent's shell can read them today. Like desk's planned guard, it stops casual reads and is not a sandbox: a path built at run time gets past it.
+4. **A read guard.** `brain hook pre-tool`, a new `PreToolUse` hook in brain's plugin for `Bash`, `Read`, `Grep`, `Glob`, `Edit`, `Write` and `NotebookEdit`, refuses with Claude Code's deny decision any call whose path or command names brain's screen folder, desk's screen folder, or brain's held meetings folder. The three are fixed strings and stay in the guard after desk is gone, since naming a folder that no longer exists costs nothing. It is a third entry in `plugin/hooks.json`, and `hook::main` takes `pre-tool` beside `post-write`, outside the reflex points (`crates/brain/src/hook.rs:36-46`). It still exits 0, as every brain hook does. It does string checks only, with no file or database read, so it answers well inside the 250 ms budget; if it ever runs over, it says nothing and the call goes through, so its test pins a timing. My call to cover held meetings as well: they are client calls, kept from AI by Robin's ruling, and an agent's shell can read them today. Like desk's planned guard, it stops casual reads and is not a sandbox: a path built at run time gets past it.
 5. **The wall** is call 3. An agent's shell runs as the same user, so file modes do not stop it, and the guard is not a sandbox. An encrypted store whose key only team-signed programs can read can be opened only through `brain`, and `brain` has no command that prints the text.
-6. **The proof.** `screen_text_never_leaves` seeds the store through the fake probe with a canary string in a title, a URL, an app name and the text, then runs every MCP tool, every hook point, every `brain` subcommand and a usage report, and asserts the canary is in none of their output. It then runs the read guard on a `Read`, a `Bash cat`, a `Bash sqlite3` and a `Grep` naming the store and asserts each is denied. It reruns with `cargo nextest run screen_text_never_leaves`. A new command or tool is covered without editing the test, because it walks the CLI's and MCP server's own lists.
+6. **The proof.** `screen_text_never_leaves` seeds the store through the fake probe with a canary string in a title, a URL, an app name and the text, then runs every MCP tool, every hook point, the `brain` subcommands and a usage report, and asserts the canary is in none of their output.
+   - It walks the MCP server's tool list and the CLI's command list. Each CLI command is classified in the test: run against the test's own data folder, or left out with the reason (`update`, `start`, `stop`, `connect`, `daemon` and `meet` touch the network, launchd, a terminal or the microphone, and read no screen store). A command in neither list fails the test, so a new one is classified before it ships.
+   - It then runs the read guard on a `Read`, a `Bash cat`, a `Bash sqlite3` and a `Grep` naming the store and asserts each is denied.
+   - With call 3, it also opens the store file with plain SQLite and asserts the canary's bytes are not in the file.
+   - It reruns with `cargo nextest run screen_text_never_leaves`.
 
 ## Calls from the menu bar
 
@@ -203,7 +215,7 @@ brain gets its own client list in the screen store: a name, its domains, whether
 
 **How it runs.** The app starts `brain meet --from-menu --client yes|no`.
 
-- The Rust side takes the client answer from the flag instead of asking on a terminal, so `notes_dir` (`crates/brain/src/meetings.rs:42-60`) decides where the note goes, as today. `--client` is accepted only with `--from-menu`.
+- The Rust side takes the client answer from the flag instead of asking on a terminal, so `notes_dir` (`crates/brain/src/meetings.rs:42-60`) decides where the note goes, as today. `--client` is accepted only with `--from-menu`. The Rust side strips `--client` and its answer, as it strips `--no-ai` today (`meetings.rs:46`), and passes `--from-menu` through to `brain-meet`, which picks its door by it.
 - `brain-meet` gets a second `Terminal`, a line protocol over its standard input and output: each `say`, `ask` and `status` is a JSON line out, each answer and key a line in. The app answers `ask` from the panel and sends `stop` or `discard` from the menu. `record` runs unchanged, so consent is asked before capture starts exactly as in a terminal.
 - If the app quits or crashes mid-call, the pipe closes, which is `keep`, as a closed terminal is today: the audio stays and the menu offers to write it up next time.
 - The app, as the process that started it, is what macOS asks for microphone and system audio permission, once. "Check call recording..." in the menu runs `brain meet check` through the same protocol, so the first permission prompts come before a real call.
@@ -215,13 +227,21 @@ brain gets its own client list in the screen store: a name, its domains, whether
 ## The switch from desk
 
 1. brain ships the screen capture and the menu. Screen context stays off.
-2. Robin chooses "Turn on screen context..." in brain's menu. brain sees desk running with screen context on (desk's process, and the enabled setting in desk's `screen.db`, read only) and says: "desk is recording your screen. Turn it off in desk's menu, keeping its history, and brain takes over." It does not start.
+2. Robin chooses "Turn on screen context..." in brain's menu. brain sees desk capturing (rule below) and says: "desk is recording your screen. Turn it off in desk's menu, keeping its history, and brain takes over." It does not start.
 3. Robin turns it off in desk. brain sees that and starts. Per call 1:
-   - **move:** brain copies desk's history, app and site choices, never list and chat opt-ins into its store in one transaction, from a read-only open of desk's file, and checks the row counts match. Then the menu offers "Delete desk's copy (316 MB)", which deletes desk's `screen` folder only on that click. Moved history keeps its times, so the 90 day expiry removes it on schedule, the oldest from about 24 January 2027;
+   - **move:** brain copies desk's history, app and site choices, never list and chat opt-ins into its store in one transaction, from a read-only open of desk's `screen/screen.db`, and checks the row counts match. Then the menu offers "Delete desk's copy (316 MB)", which deletes desk's `screen` folder only on that click. Moved history keeps its times, so the 90 day expiry removes it on schedule, the oldest from about 24 January 2027;
    - **keep:** brain sets desk's folder to `0700` and its files to `0600`, and leaves it there. desk's expiry no longer runs on it;
    - **delete:** the menu asks once, then deletes desk's `screen` folder.
-4. The client list is copied (call 4).
-5. From then on brain checks hourly, and at every start, whether desk is capturing again. If it is, brain pauses itself and the menu says "desk is recording too. Turn it off in desk."
+4. The client list is copied from desk's `crm.sqlite` (call 4).
+5. From then on the daemon checks before every sample whether desk is capturing. If it is, nothing is sampled or written, and the menu says "desk is recording too. Turn it off in desk."
+
+**When desk counts as capturing.** desk captures only inside its app (`screen_task.rs:105-141`), so:
+
+- desk's app not running (`nz.omit.desk` not among the running apps, asked by pid as for the menu) means not capturing;
+- desk running with its `enabled` setting on (`crates/desk-screen/src/store.rs:147-151`) means capturing;
+- desk running and its setting unreadable, for any reason (a busy or missing `-shm`, a schema brain does not know, no file) means capturing. It fails closed.
+
+The process check is cheap and runs every sample; the setting is read at most once a minute while desk runs. `brain screen state` reports the result. A start of desk between two samples is caught at the next one, at most ten seconds later.
 6. Robin quits desk once the desk retirement spec has rehomed the rest. This spec leaves nothing on screen or calls going through desk.
 
 This makes desk retirement call C (stop desk's capture at once, or keep it until brain captures) unnecessary: desk keeps capturing until the moment brain takes over, so there is no gap.
@@ -232,7 +252,7 @@ This makes desk retirement call C (stop desk's capture at once, or keep it until
 - Until the release slice, it is built and signed by an install script, as `brain-meet` is by `scripts/install-meet.sh`, so Robin can use it before anyone else.
 - The release slice signs and notarises `brain.app` and `brain-meet` in `macos-sign`, packs them in the macOS archive and `brain.pkg` (home only, no admin password), and makes `brain update` check their signatures as it checks `brain`'s (`docs/release.md:29`). Until then, the menu and calls work only where they were installed by hand.
 
-**Spike first, inside slice 1b:** a bare `brain` run by launchd gets Accessibility and Screen Recording, and keeps them across a `brain update`, and reads its Keychain key without a prompt after one. If it cannot, capture moves into a helper the menu app starts, which changes the design and comes back to Robin before any more is built.
+**Spike first, inside slice 1b:** a bare `brain` run by launchd gets Accessibility and Screen Recording, and keeps them across a `brain update`, and reads its Keychain key without a prompt after one, while `security find-generic-password -w` run from a terminal is refused or prompts (so the key's partition list does not include `apple:`). If it cannot, capture moves into a helper the menu app starts, which changes the design and comes back to Robin before any more is built.
 
 ## Slices
 
@@ -246,7 +266,7 @@ Each is one lane and one PR, tests first, with a rerunnable end-to-end proof. No
 6. **5. The menu: calls.** `--from-menu` and `--client`, the line protocol `Terminal`, the panel, recording state, unfinished recordings, the check.
 7. **6. Release.** Sign, notarise, pack and update-check `brain.app` and `brain-meet`.
 
-Size: seven slices, eight PRs with 1 split. Robin can switch after slice 4 using the install script; slice 6 is for everyone else.
+Size: seven slices, seven PRs. Robin can switch after slice 4 using the install script; slice 6 is for everyone else.
 
 ## Live check on Robin's Mac
 
@@ -262,7 +282,7 @@ Through the real install path, not hand-placed files. Counts only, never content
 
 ## What is left to the builder
 
-The icon artwork; the exact JSON of the line protocol; how often the menu refreshes its state; the wording of the panel's errors; how `brain screen state` reads desk's enabled setting; whether the menu reads state by command or from an owner-only state file holding no screen content.
+The icon artwork; the exact JSON of the line protocol; how often the menu refreshes its state; the wording of the panel's errors. The menu reads all state through `brain screen state`, never from a file of its own (my call: one reader, so the icon, the menu and the desk check never disagree).
 
 ## Lost or deferred
 
