@@ -305,6 +305,7 @@ dependencies = [
  "directories",
  "jiff",
  "rustix",
+ "serde",
  "tempfile",
 ]
 

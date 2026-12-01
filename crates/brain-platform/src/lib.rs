@@ -7,6 +7,7 @@ pub mod dirs;
 pub mod editor;
 pub mod fs;
 pub mod process;
+pub mod screen;
 pub mod service;
 
 /// A switch only a test sets: the value of environment variable `name` in a debug build, `None`
