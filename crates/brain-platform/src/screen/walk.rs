@@ -52,7 +52,7 @@ pub struct WindowText {
 }
 
 const SECURE: &str = "AXSecureTextField";
-pub(crate) const SKIPPED: &[&str] = &[SECURE, "AXTextField"];
+pub const SKIPPED: &[&str] = &[SECURE, "AXTextField"];
 const TEXT_ROLES: &[&str] = &["AXStaticText", "AXTextArea"];
 
 pub fn walk<N: AxNode>(
@@ -81,12 +81,11 @@ pub fn walk<N: AxNode>(
                 .flatten()
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty());
-            if let Some(domain) = collect_links_for.filter(|_| role == "AXLink") {
-                if let Some(link) = node.url().and_then(|u| link_key(domain, &u)) {
-                    if !out.links.contains(&link) {
-                        out.links.push(link);
-                    }
-                }
+            if let Some(domain) = collect_links_for.filter(|_| role == "AXLink")
+                && let Some(link) = node.url().and_then(|u| link_key(domain, &u))
+                && !out.links.contains(&link)
+            {
+                out.links.push(link);
             }
             let whole_area = role == "AXTextArea" && text.is_some();
             pieces.extend(text);
@@ -126,7 +125,7 @@ fn link_key(domain: &str, url: &str) -> Option<(LinkKind, String)> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn url_on_domain(url: &str, domain: &str) -> bool {
+pub fn url_on_domain(url: &str, domain: &str) -> bool {
     split_web_url(url).is_some_and(|(host, _)| on_domain(&host, domain))
 }
 

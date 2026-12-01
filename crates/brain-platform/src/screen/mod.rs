@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub use catalogue::*;
 pub use probe::{FakeProbe, Frontmost, Privacy, Probe};
-pub use walk::{AxNode, Search, WalkBudget, WindowText, find, walk};
+pub use walk::{AxNode, SKIPPED, Search, WalkBudget, WindowText, find, url_on_domain, walk};
 
 /// What kind of page a link on screen points at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,4 +1,4 @@
-use brain_platform::screen::{find, walk, AxNode, LinkKind, Search, WalkBudget};
+use brain_platform::screen::{AxNode, LinkKind, Search, WalkBudget, find, walk};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -174,10 +174,11 @@ fn walk_skips_secure_subrole_subtree() {
         let out = walk(&root, &roomy(), Some("linkedin.com"));
 
         assert_eq!(out.text, "Sign in to GitHub\nForgot password?");
-        assert!(t
-            .reads_of("pw")
-            .iter()
-            .all(|r| r == "pw.role" || r == "pw.subrole"));
+        assert!(
+            t.reads_of("pw")
+                .iter()
+                .all(|r| r == "pw.role" || r == "pw.subrole")
+        );
         assert!(t.reads_of("pwtext").is_empty());
     }
 }
@@ -240,7 +241,10 @@ fn walk_collects_linkedin_profile_links_only_when_asked() {
                         t.node("company", "AXLink"),
                         "https://www.linkedin.com/company/microsoft/about/?trk=feed-actor-name",
                     ),
-                    link(t.node("school", "AXLink"), "https://www.linkedin.com/school/uoa/"),
+                    link(
+                        t.node("school", "AXLink"),
+                        "https://www.linkedin.com/school/uoa/",
+                    ),
                     link(
                         t.node("escaped", "AXLink"),
                         "https://www.linkedin.com/in/ivan-marco-tvrdei%C4%87-b8b6461b/",

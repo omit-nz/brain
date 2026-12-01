@@ -348,6 +348,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-screen"
+version = "0.5.1"
+dependencies = [
+ "anyhow",
+ "brain-index",
+ "brain-platform",
+ "jiff",
+ "rusqlite",
+ "serde",
+ "sha2 0.11.1",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "brain-usage"
 version = "0.5.1"
 dependencies = [
