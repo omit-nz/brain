@@ -1,3 +1,4 @@
+mod fs_tree;
 mod screen_walk;
 use std::fs;
 use std::io::ErrorKind;

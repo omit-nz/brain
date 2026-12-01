@@ -201,7 +201,7 @@ pub const WEBMAIL_DOMAINS: &[&str] = &[
     "mail.proton.me",
 ];
 
-pub(crate) fn normalise_host(host: &str) -> String {
+pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
         Some((h, port)) if !h.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) => h,
         _ => host,
