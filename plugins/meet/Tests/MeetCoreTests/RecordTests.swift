@@ -131,6 +131,49 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     #expect(terminal.everything.contains("you silent: Yeti"))
 }
 
+/// A terminal without Microphone permission records digital silence; the in-place status row is
+/// easy to miss, so the warning goes into the log, and again every minute while it lasts.
+@Test func aSilentSideIsWarnedInTheLogAndAgainEveryMinute() async throws {
+    final class Steps: @unchecked Sendable { var n = 0 }
+    let steps = Steps()
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    capture.events = [.device(.you, "MacBook Pro Microphone"), .device(.them, "ASUS speakers")]
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    terminal.onStatus = { _, terminal in
+        steps.n += 1
+        switch steps.n {
+        case 1: clock.advance(16)
+        case 2: clock.advance(30)
+        case 3: clock.advance(31)
+        default: terminal.press(.stop)
+        }
+    }
+    _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
+    let warnings = terminal.said.filter { $0.hasPrefix("you: nothing heard") }
+    #expect(warnings.count == 2)
+    #expect(warnings.first?.contains("MacBook Pro Microphone") == true)
+    #expect(warnings.first?.contains("Privacy & Security, Microphone") == true)
+    #expect(terminal.said.filter { $0.hasPrefix("them: nothing heard") }.count == 2)
+}
+
+@Test func aSideThatIsHeardIsNeverWarnedAbout() async throws {
+    final class Steps: @unchecked Sendable { var n = 0 }
+    let steps = Steps()
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    capture.events = [.level(.you, 0.5), .level(.them, 0.5)]
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    terminal.onStatus = { _, terminal in
+        steps.n += 1
+        if steps.n == 1 { clock.advance(10) } else { terminal.press(.stop) }
+    }
+    _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
+    #expect(!terminal.everything.contains("nothing heard"))
+}
+
 @Test func aNewDeviceIsNamedAndRecordingCarriesOn() async throws {
     let folders = try Folders()
     let capture = FakeCapture()
