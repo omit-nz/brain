@@ -7,9 +7,11 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
 
 @Test func aSecondCheckWithinFiveSecondsWaits() {
     var panel = Panel(permission: .systemAudio, alreadyGranted: false)
-    #expect(panel.begin(at: t0))
+    let first = panel.begin(at: t0)
+    #expect(first)
     panel.finish(.notHeard)
-    #expect(!panel.begin(at: t0 + 4.9))
+    let again = panel.begin(at: t0 + 4.9)
+    #expect(!again)
     #expect(panel.state == .notHeard)
 }
 
@@ -17,7 +19,8 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
     var panel = Panel(permission: .systemAudio, alreadyGranted: false)
     _ = panel.begin(at: t0)
     panel.finish(.notHeard)
-    #expect(panel.begin(at: t0 + 5))
+    let ran = panel.begin(at: t0 + 5)
+    #expect(ran)
     #expect(panel.state == .playing)
 }
 
@@ -26,7 +29,8 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
     #expect(panel.canCheck)
     _ = panel.begin(at: t0)
     #expect(!panel.canCheck)
-    #expect(!panel.begin(at: t0 + 60))
+    let ran = panel.begin(at: t0 + 60)
+    #expect(!ran)
 }
 
 @Test func anAlreadyGrantedPanelClosesItself() {
