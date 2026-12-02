@@ -1,0 +1,76 @@
+import Foundation
+import Testing
+
+@testable import MeetCore
+
+private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
+
+@Test func aSecondCheckWithinFiveSecondsWaits() {
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    #expect(panel.begin(at: t0))
+    panel.finish(.notHeard)
+    #expect(!panel.begin(at: t0 + 4.9))
+    #expect(panel.state == .notHeard)
+}
+
+@Test func aCheckAfterFiveSecondsRuns() {
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    _ = panel.begin(at: t0)
+    panel.finish(.notHeard)
+    #expect(panel.begin(at: t0 + 5))
+    #expect(panel.state == .playing)
+}
+
+@Test func playingDisablesCheckAgain() {
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    #expect(panel.canCheck)
+    _ = panel.begin(at: t0)
+    #expect(!panel.canCheck)
+    #expect(!panel.begin(at: t0 + 60))
+}
+
+@Test func anAlreadyGrantedPanelClosesItself() {
+    let panel = Panel(permission: .systemAudio, alreadyGranted: true)
+    #expect(panel.state == .alreadyOn)
+    #expect(panel.closesItself)
+}
+
+@Test func aHeardPanelWaitsForDone() {
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    _ = panel.begin(at: t0)
+    panel.finish(.granted)
+    #expect(panel.state == .heard)
+    #expect(!panel.closesItself)
+}
+
+@Test func notHeardAndSoundOffHaveDifferentWords() {
+    var heard = Panel(permission: .systemAudio, alreadyGranted: false)
+    _ = heard.begin(at: t0)
+    heard.finish(.notHeard)
+    var muted = Panel(permission: .systemAudio, alreadyGranted: false)
+    _ = muted.begin(at: t0)
+    muted.finish(.soundOff)
+    #expect(heard.status != muted.status)
+    #expect(muted.status.contains("sound is off"))
+}
+
+@Test func theMicrophoneHasOnlyTheSwitchStep() {
+    #expect(Panel(permission: .microphone, alreadyGranted: false).steps == ["Switch it on"])
+    #expect(Panel(permission: .systemAudio, alreadyGranted: false).steps.count == 2)
+}
+
+@Test func statusWordsAreTheSpecsExactly() {
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    #expect(panel.status == "Listening for a test tone")
+    _ = panel.begin(at: t0)
+    #expect(panel.status == "Playing a short tone")
+    panel.finish(.notHeard)
+    #expect(panel.status == "No tone yet. Check brain is switched on and your sound is up.")
+    _ = panel.begin(at: t0 + 6)
+    panel.finish(.soundOff)
+    #expect(panel.status == "Your sound is off. Turn it up and brain will check again.")
+    _ = panel.begin(at: t0 + 12)
+    panel.finish(.granted)
+    #expect(panel.status == "")
+    #expect(Panel(permission: .systemAudio, alreadyGranted: true).status == "Nothing to do. brain can already hear your calls.")
+}
