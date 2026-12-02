@@ -35,7 +35,7 @@ Codebase care:
 - Invariant: one list. `Permission` is the only place that names a pane or a permission's public name. Prevents a second hand list. Binds: T7.
 - Invariant: the people answer is one place, the `People` protocol. Prevents a second consent rule. Binds: T4, T7.
 - Registry classes: none matched beyond `CODING_STANDARDS.md`, read in task 8.
-- Docs that move with the code: `README.md` line 97 area (`brain meetings`), `docs/omit/specs/2026-12-03-brain-iphone-calls.md` (T8).
+- Docs that move with the code: the spec's status line (T8). The README stays as released: it says only what a release does (VISION principle 8), so the release adds its `brain meet calls` line.
 
 ## Review Focus
 
@@ -201,8 +201,8 @@ Decision order for one recording (one named test per row; a row ends the key):
 ### Task 8: Docs, checks and the live check list
 
 **Files:**
-- Modify: `README.md` (the `brain meetings` line: calls listed; `brain meet calls`), `docs/omit/specs/2026-12-03-brain-iphone-calls.md` (status line: built, what waits)
+- Modify: `docs/omit/specs/2026-12-03-brain-iphone-calls.md` (status line: built, what waits)
 
 - [ ] **Step 1: Run** the package scripts: `cargo nextest run`, `cargo clippy --all-targets`, `swift test` in `plugins/meet`, and the repo's dash and attribution check named in `CODING_STANDARDS.md`. Expected: all pass.
-- [ ] **Step 2: Update** the README line and the spec status.
-- [ ] **Step 3: Commit** `docs: brain meet calls and call notes in the README`.
+- [ ] **Step 2: Update** the spec status.
+- [ ] **Step 3: Commit** `docs: the iPhone calls spec says what is built`.
