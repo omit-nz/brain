@@ -229,6 +229,6 @@ private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
     _ = await record(
         env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: FakePermissions().permissions,
         now: clock.now, tick: .milliseconds(5))
-    #expect(terminal.said.contains("them silent: no device"))
+    #expect(terminal.everything.contains("them silent: no device"))
     #expect(!terminal.said.contains(Permission.systemAudio.missing))
 }
