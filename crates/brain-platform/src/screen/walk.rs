@@ -133,7 +133,7 @@ fn on_domain(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
-pub(crate) fn split_web_url(url: &str) -> Option<(String, &str)> {
+pub fn split_web_url(url: &str) -> Option<(String, &str)> {
     let url = url.trim();
     let (scheme, rest) = url.split_once("://")?;
     if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
