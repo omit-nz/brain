@@ -151,8 +151,6 @@ impl Sessions {
     /// it first drops what now looks like holding one.
     pub fn open(path: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
         let conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
-        conn.pragma_update(None, "secure_delete", "ON")
-            .with_context(|| format!("opening {}", path.display()))?;
         let mut sessions = Sessions { conn, now };
         if meta(&sessions.conn, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;

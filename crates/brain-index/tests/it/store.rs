@@ -1774,3 +1774,49 @@ fn a_confirmation_a_pass_reads_keeps_its_words() {
         "a command confirmed it since"
     );
 }
+
+/// Once a gone note's path is hashed, no file brain keeps beside its copies holds its name or the
+/// words it was confirmed with, even while a daemon holds the index open; the daily copies age out
+/// on their own.
+#[test]
+fn a_hashed_path_is_in_no_file_of_the_data_folder() {
+    let f = Fixture::new();
+    let name = "zqxvltk";
+    let word = "qzxgatk";
+    f.put(
+        &format!("{name}.md"),
+        &format!("---\nconfirmed: 2026-11-01\n---\nthe {word} code\n"),
+    );
+    f.put("b.md", "the spare key\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let id: uuid::Uuid = f.record_of(&format!("{name}.md")).unwrap().parse().unwrap();
+    fs::remove_file(f.vault.path().join(format!("{name}.md"))).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    let store = Store::open(f.data.path()).unwrap();
+    store.mark_purged(&[id]).unwrap();
+    assert_eq!(
+        store
+            .hash_gone_paths(
+                &[id],
+                crate::now() + jiff::SignedDuration::from_hours(24 * 8)
+            )
+            .unwrap(),
+        1
+    );
+    for secret in [name, word] {
+        let held: Vec<String> = fs::read_dir(f.data.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .filter(|p| {
+                let bytes = fs::read(p).unwrap();
+                bytes.windows(secret.len()).any(|w| w == secret.as_bytes())
+            })
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(held.is_empty(), "{secret} is still in {held:?}");
+    }
+    drop(idx);
+}

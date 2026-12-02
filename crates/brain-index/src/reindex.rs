@@ -408,6 +408,10 @@ impl Index {
             )?;
         }
         tx.commit()?;
+        // A note's words and path leave the WAL too, not only its table.
+        if !missed.is_empty() || !unsearched.is_empty() {
+            crate::db::forget_wal(&self.conn, "main")?;
+        }
 
         let model: Option<String> = self
             .conn

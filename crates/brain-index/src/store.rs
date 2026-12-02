@@ -168,6 +168,9 @@ impl Store {
             }
         }
         tx.commit()?;
+        if !due.is_empty() {
+            db::forget_wal(&self.conn, "main")?;
+        }
         Ok(due.len())
     }
 }

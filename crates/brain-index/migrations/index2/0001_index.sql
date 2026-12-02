@@ -40,6 +40,8 @@ CREATE VIRTUAL TABLE notes_fts USING fts5(
     content_rowid = 'id',
     tokenize = 'porter unicode61 remove_diacritics 1'
 );
+-- A note's words leave the search index when its row goes, not at the next merge.
+INSERT INTO notes_fts(notes_fts, rank) VALUES ('secure-delete', 1);
 
 CREATE TRIGGER notes_content_ai AFTER INSERT ON notes_content BEGIN
     INSERT INTO notes_fts(rowid, title, tags, body)
