@@ -1,0 +1,9 @@
+robin@mac ~/dev/omit $ env | grep -E 'AWS|STRIPE|DATABASE|GITHUB|EDITOR'
+AWS_ACCESS_KEY_ID=[SECRET]
+AWS_SECRET_ACCESS_KEY=[SECRET]
+STRIPE_SECRET_KEY=[SECRET]
+DATABASE_URL=postgres://localhost:5432/omit
+GITHUB_TOKEN=[SECRET]
+EDITOR=nvim
+robin@mac ~/dev/omit $ git log --oneline -1
+2a30fd4 vault: daily snapshot 2026-10-24

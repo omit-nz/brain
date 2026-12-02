@@ -11,7 +11,7 @@ repository = "https://github.com/omit-nz/brain"
 
 [workspace.dependencies]
 ll-core = { version = "=0.2.3", features = ["bge"] }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled-sqlcipher-vendored-openssl"] }
 uuid = { version = "1", features = ["v7"] }
 jiff = { version = "0.2", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }

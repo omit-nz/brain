@@ -1,5 +1,6 @@
-//! Every file write and move brain makes. Nothing here deletes: taking a file away is a move into
-//! the archive, so nothing is lost without its owner saying so.
+//! Every file write and move brain makes. Taking a file away is a move into the archive, so
+//! nothing is lost without its owner saying so; the one exception is `remove_tree`, which deletes
+//! a store a person asked to be gone (the screen store), where an archive would defeat the ask.
 
 use std::fs;
 use std::io::{self, ErrorKind, Write};
@@ -292,4 +293,76 @@ fn lock_file(path: &Path) -> io::Result<fs::File> {
     };
     ensure_private_file(dir, Path::new(name))?;
     fs::OpenOptions::new().read(true).write(true).open(path)
+}
+
+/// Deletes `path` and everything under it. It refuses a link, so a delete never leaves the folder
+/// it was pointed at, and a path already gone is not an error.
+pub fn remove_tree(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} is a link, not a folder to delete", path.display()),
+        )),
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Copies a file or a folder to `to`, every folder owner-only and every file private.
+pub fn copy_private(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::metadata(from)?.is_dir() {
+        create_dir_private(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_private(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(from, to)?;
+        set_private_tree(to)
+    }
+}
+
+/// Makes `path` owner-only: folders `0700`, files `0600`, all the way down. On Windows the ACL of
+/// the person's profile is what keeps a file private, so this does nothing there.
+pub fn set_private_tree(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::symlink_metadata(path)?;
+        if meta.is_dir() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            for entry in fs::read_dir(path)? {
+                set_private_tree(&entry?.path())?;
+            }
+        } else if meta.is_file() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Keeps a folder out of Time Machine and other backups, as macOS marks it. Elsewhere there is
+/// nothing to mark.
+pub fn exclude_from_backup(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("/usr/bin/tmutil")
+            .arg("addexclusion")
+            .arg(path)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "excluding {} from backup failed",
+                path.display()
+            )));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+    Ok(())
 }

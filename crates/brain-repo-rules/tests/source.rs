@@ -11,6 +11,7 @@ const LAYERS: &[&str] = &[
     "brain-platform",
     "brain-note",
     "brain-index",
+    "brain-screen",
     "brain-reflex",
     "brain",
     "brain-usage",
@@ -317,6 +318,12 @@ fn one_connection_opener() {
         "let c = rusqlite::Connection::open(path)?;",
     )];
     assert_eq!(connection_openers(&stray).len(), 1);
+    let flagged = [src(
+        "brain-screen",
+        "crates/brain-screen/src/desk.rs",
+        "rusqlite::Connection::open_with_flags(path, flags)?;",
+    )];
+    assert_eq!(connection_openers(&flagged).len(), 1);
     let home = [src("brain-index", DB_RS, "Connection::open(path)")];
     assert_eq!(connection_openers(&home), Vec::<String>::new());
 }
@@ -660,4 +667,39 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
         ),
     ];
     assert_eq!(folder_compares(&fine), Vec::<String>::new());
+}
+
+/// A debug-only switch for the screen store or the menu is read through `debug_env`, which is
+/// `None` in a release build, so no release can be loosened by an environment variable.
+fn screen_test_env(sources: &[Source]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|s| {
+            (s.text.contains("\"BRAIN_TEST_SCREEN") || s.text.contains("\"BRAIN_TEST_MENU"))
+                && !s.text.contains("debug_env(")
+        })
+        .map(|s| {
+            format!(
+                "{}: a BRAIN_TEST_SCREEN or BRAIN_TEST_MENU switch outside debug_env",
+                s.path
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn test_env_only_through_debug_env() {
+    assert_eq!(screen_test_env(&repo_sources()), Vec::<String>::new());
+    let raw = [src(
+        "brain-screen",
+        "crates/brain-screen/src/key.rs",
+        "std::env::var(\"BRAIN_TEST_SCREEN_KEY\")",
+    )];
+    assert_eq!(screen_test_env(&raw).len(), 1);
+    let ok = [src(
+        "brain-platform",
+        "crates/brain-platform/src/screen/key.rs",
+        "debug_env(\"BRAIN_TEST_SCREEN_KEY\")",
+    )];
+    assert_eq!(screen_test_env(&ok), Vec::<String>::new());
 }

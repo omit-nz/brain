@@ -1,0 +1,23 @@
+[package]
+name = "brain-screen"
+description = "The screen store: what brain keeps of what was on screen, encrypted, with its capture loop, gates and scrubbing. Nothing here reads it back as text."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brain-index = { path = "../brain-index" }
+brain-platform = { path = "../brain-platform" }
+jiff.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+brain-index = { path = "../brain-index" }
+tempfile.workspace = true

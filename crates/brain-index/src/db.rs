@@ -19,6 +19,20 @@ pub const INDEX_MIGRATIONS: &[&str] = &[
 /// share one file and one migration. A database from a newer brain is refused rather than read
 /// wrong.
 pub fn open(path: &Path, migrations: &[&str]) -> anyhow::Result<Connection> {
+    open_with(path, migrations, None)
+}
+
+/// `open` for an encrypted database. `PRAGMA key` is the first statement on the connection, as
+/// SQLCipher requires, so nothing else runs against a file it cannot yet read.
+pub fn open_keyed(path: &Path, migrations: &[&str], key: &[u8; 32]) -> anyhow::Result<Connection> {
+    open_with(path, migrations, Some(key))
+}
+
+fn open_with(
+    path: &Path,
+    migrations: &[&str],
+    key: Option<&[u8; 32]>,
+) -> anyhow::Result<Connection> {
     let (dir, name) = match (path.parent(), path.file_name()) {
         (Some(dir), Some(name)) => (dir, name),
         _ => bail!("{} is not a file path", path.display()),
@@ -26,12 +40,46 @@ pub fn open(path: &Path, migrations: &[&str]) -> anyhow::Result<Connection> {
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
     let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    if let Some(key) = key {
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        conn.pragma_update(None, "key", format!("x'{hex}'"))
+            .with_context(|| format!("keying {}", path.display()))?;
+    }
     conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
-    use_wal(&conn)?;
+    use_wal(&conn).with_context(|| format!("opening {}", path.display()))?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     migrate(&mut conn, migrations).with_context(|| format!("migrating {}", path.display()))?;
     Ok(conn)
+}
+
+/// Opens a database another program owns, to read only: never creates the file, its folder or a
+/// shared-memory file, and never writes. SQLite then cannot see a write-ahead log, so a database
+/// with an unmerged one is refused rather than read as it was before that log.
+pub fn open_readonly(path: &Path) -> anyhow::Result<Connection> {
+    let wal = {
+        let mut w = path.as_os_str().to_owned();
+        w.push("-wal");
+        std::path::PathBuf::from(w)
+    };
+    if std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
+        bail!(
+            "{} has a write-ahead log that is not merged yet",
+            path.display()
+        );
+    }
+    let path_text = path
+        .to_str()
+        .with_context(|| format!("{} is not UTF-8", path.display()))?;
+    let uri = format!(
+        "file:{}?immutable=1",
+        path_text
+            .replace('%', "%25")
+            .replace('?', "%3f")
+            .replace('#', "%23")
+    );
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+    Connection::open_with_flags(uri, flags).with_context(|| format!("opening {}", path.display()))
 }
 
 const BUSY_MS: u64 = 5000;
