@@ -105,7 +105,6 @@ pub(crate) const DUE_SHOWN: usize = 20;
 /// In bytes: a tool result an AI's client takes whole, since a review queue can hold thousands.
 const DUE_BYTES: usize = 9_500;
 
-/// The notes left open, newest first, as many as are shown and fit in half the reply.
 /// The notes brain lost track of, within a quarter of what `due` may say.
 fn lost_part(lost: &[Lost]) -> String {
     let mut out = String::new();
@@ -130,6 +129,7 @@ fn lost_part(lost: &[Lost]) -> String {
     out
 }
 
+/// The notes left open, newest first, as many as are shown and fit in half the reply.
 fn open_part(open: &Open) -> String {
     let mut out = String::new();
     if !open.notes.is_empty() {

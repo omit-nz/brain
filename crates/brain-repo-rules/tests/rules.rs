@@ -1102,7 +1102,8 @@ const TOLD: &[&str] = &[
     "supersessions",
 ];
 
-/// Whether a store migration drops, renames or rewrites anything a person told brain.
+/// Whether a store migration does anything but add: a statement may only create, add a column,
+/// insert a row, or update columns no person told.
 fn removes_told(sql: &str) -> bool {
     let sql: String = sql
         .lines()
@@ -1115,11 +1116,14 @@ fn removes_told(sql: &str) -> bool {
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .filter(|w| !w.is_empty())
             .collect();
-        let rewrites = matches!(words.first(), Some(&"update" | &"delete"));
-        words.contains(&"drop")
-            || words.contains(&"rename")
-            || words.starts_with(&["delete", "from", "notes"])
-            || (rewrites && words.iter().any(|w| TOLD.contains(w)))
+        let adds = match words.first() {
+            None | Some(&"create") => true,
+            Some(&"alter") => words.contains(&"add"),
+            Some(&"insert") => words.get(1) == Some(&"into"),
+            Some(&"update") => !words.iter().any(|w| TOLD.contains(w)),
+            Some(_) => false,
+        };
+        !adds
     })
 }
 
@@ -1149,12 +1153,18 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "DELETE FROM history WHERE 1;",
         "DELETE FROM notes;",
         "CREATE TABLE x (a TEXT);\nDROP TABLE supersessions;",
+        "DELETE FROM main.notes;",
+        "DELETE FROM vaults;",
+        "REPLACE INTO notes(id) VALUES ('x');",
+        "INSERT OR REPLACE INTO notes(id) VALUES ('x');",
+        "WITH x AS (SELECT 1) UPDATE notes SET owner = NULL;",
     ] {
         assert!(removes_told(planted), "{planted}");
     }
     for fine in [
         "ALTER TABLE notes ADD COLUMN x TEXT;",
         "UPDATE notes SET size = 0;",
+        "INSERT INTO meta(key, value) VALUES ('a', 'b');",
         "-- drop nothing\nCREATE INDEX a ON notes(path);",
     ] {
         assert!(!removes_told(fine), "{fine}");

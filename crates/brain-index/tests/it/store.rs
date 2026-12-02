@@ -1307,6 +1307,24 @@ fn the_attached_store_syncs_fully() {
     assert!(!missing.exists());
 }
 
+/// A data folder named in any shape its platform allows is attached: a path that starts with two
+/// slashes, and on Windows the `\\?\` form `canonicalize` gives.
+#[test]
+fn the_store_attaches_from_a_folder_named_any_way() {
+    let f = Fixture::new();
+    drop(f.index());
+    let conn = Connection::open(f.db()).unwrap();
+    let mut shapes = vec![];
+    #[cfg(unix)]
+    shapes.push(PathBuf::from(format!("/{}", f.store_db().display())));
+    #[cfg(windows)]
+    shapes.push(fs::canonicalize(f.store_db()).unwrap());
+    for (i, path) in shapes.iter().enumerate() {
+        db::attach(&conn, path, &format!("s{i}"), MIGRATIONS)
+            .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+    }
+}
+
 // The daily copies, and a lost store restored from them.
 
 fn day(n: i64) -> jiff::civil::Date {
@@ -1819,4 +1837,31 @@ fn a_hashed_path_is_in_no_file_of_the_data_folder() {
         assert!(held.is_empty(), "{secret} is still in {held:?}");
     }
     drop(idx);
+}
+
+/// A copy named for a day still to come, made while the clock ran ahead, ages out like any other
+/// rather than staying for good.
+#[test]
+fn a_copy_from_a_clock_set_ahead_ages_out() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert!(store::copy_today(f.data.path(), day(400)).unwrap());
+    assert!(store::copy_today(f.data.path(), day(0)).unwrap());
+    assert_eq!(copy_names(&f), [format!("{}.db", day(0))]);
+}
+
+/// A vault a pass meets first is marked made by brain by the same rule as the upgrade's.
+#[test]
+fn a_vault_the_pass_meets_first_is_made_by_the_upgrades_rule() {
+    let made = |folders: &[&str]| -> bool {
+        let f = Fixture::new();
+        for folder in folders {
+            fs::create_dir(f.vault.path().join(folder)).unwrap();
+        }
+        pass(&f);
+        one(&f.store(), "SELECT made FROM vaults", [])
+    };
+    assert!(made(&["0-inbox", "working-memory"]));
+    assert!(!made(&["0-inbox"]));
 }

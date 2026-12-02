@@ -114,9 +114,17 @@ pub fn attach(
 /// A `file:` URI for `path` that opens it read and write and never makes it. Every byte but
 /// `A-Za-z0-9-._~/:` is percent-encoded, so a folder named with `#`, `?` or `%` names that folder.
 fn uri(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    // A Windows path, `C:/...`, takes a third slash: `file:///C:/...`.
-    let lead = if text.starts_with('/') { "" } else { "///" };
+    let text = path.to_string_lossy();
+    // Windows' verbatim forms, `\\?\C:\...` and `\\?\UNC\server\...`, in their plain spelling.
+    let text = match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+        (Some(unc), _) => format!(r"\\{unc}"),
+        (None, Some(local)) => local.to_owned(),
+        (None, None) => text.into_owned(),
+    }
+    .replace('\\', "/");
+    // The authority is always empty, so the path is all of it: `/a` is `file:///a`, a share
+    // `//server/a` is `file:////server/a`, and `C:/a` takes its own slash, `file:///C:/a`.
+    let lead = if text.starts_with('/') { "//" } else { "///" };
     let mut out = format!("file:{lead}");
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) || b == b':' {
@@ -150,14 +158,25 @@ pub fn open_memory() -> anyhow::Result<Connection> {
 pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     conn.close().map_err(|(_, e)| e)?;
-    for path in [to, built] {
-        for end in ["-wal", "-shm"] {
-            let mut name = path.as_os_str().to_owned();
-            name.push(end);
-            remove(Path::new(&name))?;
-        }
-    }
+    remove_logs(to)?;
+    remove_logs(built)?;
     replace_file(built, to).with_context(|| format!("putting {} in place", to.display()))
+}
+
+/// Removes the database at `path` and the `-wal` and `-shm` beside it.
+pub fn clear(path: &Path) -> anyhow::Result<()> {
+    remove(path)?;
+    remove_logs(path)
+}
+
+/// Removes the `-wal` and `-shm` beside `path`.
+fn remove_logs(path: &Path) -> anyhow::Result<()> {
+    for end in ["-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(end);
+        remove(Path::new(&name))?;
+    }
+    Ok(())
 }
 
 /// The copy of `path` kept before the migration from `version`.

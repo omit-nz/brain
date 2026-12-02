@@ -45,12 +45,8 @@ impl Index {
     /// A new index beside the store, built under a temporary name that the upgrade renames into
     /// place once a pass has filled it; a leftover from a cut run is started again.
     pub fn building(data: &Path) -> anyhow::Result<Index> {
-        let built = data.join(format!("{}.building", files::INDEX));
-        for end in ["", "-wal", "-shm"] {
-            let mut name = built.clone().into_os_string();
-            name.push(end);
-            brain_platform::fs::remove(Path::new(&name))?;
-        }
+        let built = data.join(files::building(files::INDEX));
+        db::clear(&built)?;
         let conn = db::open(&built, db::INDEX_MIGRATIONS, db::Durability::Normal)?;
         Index::with_store(conn, data)
     }

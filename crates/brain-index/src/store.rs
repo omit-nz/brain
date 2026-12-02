@@ -186,7 +186,8 @@ fn hashed(path: &str) -> String {
 }
 
 /// Makes today's copy of the store in `store-copies/` unless it is there, and removes the copies
-/// more than seven days older and any a cut run left half made. `true` when it made one.
+/// more than seven days older, any named for a day to come (a clock once set ahead would keep
+/// those for good) and any a cut run left half made. `true` when it made one.
 pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     let dir = data.join(files::COPIES);
     create_dir_private(&dir)?;
@@ -194,7 +195,7 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     for entry in fs::read_dir(&dir)? {
         let path = entry?.path();
         let stale = match day_of(&path) {
-            Some(day) => day < oldest,
+            Some(day) => day < oldest || day > today,
             None => path.to_string_lossy().contains(".tmp."),
         };
         if stale {
@@ -240,20 +241,18 @@ pub fn restore(data: &Path) -> anyhow::Result<Restored> {
         Err(e) => return Err(e.into()),
     };
     copies.sort_by_key(|c| std::cmp::Reverse(c.0));
-    let built = data.join(format!("{}.building", files::STORE));
+    let built = data.join(files::building(files::STORE));
     for (day, copy) in copies {
         let Some(conn) = whole(&copy) else {
             continue;
         };
-        for end in ["", "-wal", "-shm"] {
-            remove(Path::new(&format!("{}{end}", built.display())))?;
-        }
+        db::clear(&built)?;
         db::vacuum_into(&conn, &built)?;
         drop(conn);
         let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
         db::seal(conn, &built, &data.join(files::STORE))?;
-        let migrated = format!("{}.building.v", files::STORE);
+        let migrated = format!("{}.v", files::building(files::STORE));
         for entry in fs::read_dir(data)? {
             let entry = entry?;
             if entry.file_name().to_string_lossy().starts_with(&migrated) {

@@ -520,29 +520,17 @@ impl Index {
     /// The store's id of the vault at `root` and its home source, made the first time (P2). A
     /// record of another vault is never walked here, so never marked gone.
     fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
-        let root = root.to_string_lossy();
         let tx = self.conn.transaction()?;
         let held: Option<String> = tx
             .query_row(
                 "SELECT id FROM store.vaults WHERE path = ?1",
-                [&*root],
+                [&*root.to_string_lossy()],
                 |r| r.get(0),
             )
             .optional()?;
         let vault = match held {
             Some(id) => id,
-            None => {
-                let id = Uuid::now_v7().to_string();
-                tx.execute(
-                    "INSERT INTO store.vaults(id, path, save_folder, made) VALUES (?1, ?2, '0-inbox', 0)",
-                    params![id, root],
-                )?;
-                tx.execute(
-                    "INSERT INTO store.sources(vault, kind, name, path) VALUES (?1, 'home', 'home', ?2)",
-                    params![id, root],
-                )?;
-                id
-            }
+            None => new_vault(&tx, root)?,
         };
         let source: i64 = tx.query_row(
             "SELECT id FROM store.sources WHERE vault = ?1 AND kind = 'home'",
@@ -706,6 +694,22 @@ fn said(n: &Note) -> (Option<String>, Option<String>) {
         (!dates.is_empty()).then(|| dates.join(" ")),
         (!n.said_from.is_empty()).then(|| n.said_from.join(" ")),
     )
+}
+
+/// A vault's row and its home source, made by brain when it holds brain's two folders. Its id.
+pub(crate) fn new_vault(tx: &Transaction<'_>, root: &Path) -> anyhow::Result<String> {
+    let id = Uuid::now_v7().to_string();
+    let made = root.join("0-inbox").is_dir() && root.join("working-memory").is_dir();
+    let root = root.to_string_lossy();
+    tx.execute(
+        "INSERT INTO store.vaults(id, path, save_folder, made) VALUES (?1, ?2, '0-inbox', ?3)",
+        params![id, root, made],
+    )?;
+    tx.execute(
+        "INSERT INTO store.sources(vault, kind, name, path) VALUES (?1, 'home', 'home', ?2)",
+        params![id, root],
+    )?;
+    Ok(id)
 }
 
 /// C1: a new record.

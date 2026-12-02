@@ -7,8 +7,6 @@ use std::str::Chars;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 
-/// What a reader says while brain has no record of the notes to answer from: a writer holding
-/// `writer.lock` is making it, or none is running to make it.
 /// Names a note brain lost track of: `name` is its path as the reader is shown one.
 pub fn lost(name: &str, l: &brain_index::store::Lost) -> String {
     let what = match l.what.split_last() {
@@ -20,6 +18,8 @@ pub fn lost(name: &str, l: &brain_index::store::Lost) -> String {
     format!("brain lost track of {name}, which you had {what}; it went {day}.")
 }
 
+/// What a reader says while brain has no record of the notes to answer from: a writer holding
+/// `writer.lock` is making it, or none is running to make it.
 pub fn updating(dirs: &Dirs) -> String {
     if Lock::is_held(&dirs.data.join(brain_index::files::WRITER_LOCK)) {
         return "brain is updating its record of your notes; ask again in a moment".into();

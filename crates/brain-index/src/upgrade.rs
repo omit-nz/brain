@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::db::{self, Durability};
 use crate::embed::{RECIPE, input};
-use crate::reindex::{abort_at, insert, sha256, stat};
+use crate::reindex::{abort_at, insert, new_vault, sha256, stat};
 use crate::{Index, files, store};
 
 /// What an upgrade kept.
@@ -81,7 +81,7 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     for entry in fs::read_dir(data)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
         let ours = [files::STORE, files::INDEX].iter().any(|f| {
-            name.starts_with(&format!("{f}.building"))
+            name.starts_with(&files::building(f))
                 || name.starts_with(&format!("{f}.")) && name.contains(".tmp.")
         });
         if ours {
@@ -100,16 +100,6 @@ fn made(data: &Path) -> anyhow::Result<()> {
     )?)
 }
 
-/// Clears `path` and its `-wal` and `-shm`, left by a cut run.
-fn clear(path: &Path) -> anyhow::Result<()> {
-    for end in ["", "-wal", "-shm"] {
-        let mut name = path.as_os_str().to_owned();
-        name.push(end);
-        remove(Path::new(&name))?;
-    }
-    Ok(())
-}
-
 /// A note as the pass's W5 reads it.
 struct Read {
     path: String,
@@ -122,8 +112,8 @@ struct Read {
 /// U2: a record for every note the walk reads, built under a temporary name and renamed into
 /// place whole. Returns the records made and how many kept their file's id.
 fn build_store(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<(usize, usize)> {
-    let built = data.join(format!("{}.building", files::STORE));
-    clear(&built)?;
+    let built = data.join(files::building(files::STORE));
+    db::clear(&built)?;
     drop(db::open(&built, store::MIGRATIONS, Durability::Full)?);
     let held = old_holders(data)?;
     let notes = read(vault);
@@ -146,18 +136,7 @@ fn build_store(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<(us
     let mut conn = db::open_memory()?;
     db::attach(&conn, &built, "store", store::MIGRATIONS)?;
     let tx = conn.transaction()?;
-    let root = vault.root.to_string_lossy();
-    let vault_id = Uuid::now_v7().to_string();
-    let made_here =
-        vault.root.join("0-inbox").is_dir() && vault.root.join("working-memory").is_dir();
-    tx.execute(
-        "INSERT INTO store.vaults(id, path, save_folder, made) VALUES (?1, ?2, '0-inbox', ?3)",
-        params![vault_id, root, made_here],
-    )?;
-    tx.execute(
-        "INSERT INTO store.sources(vault, kind, name, path) VALUES (?1, 'home', 'home', ?2)",
-        params![vault_id, root],
-    )?;
+    new_vault(&tx, &vault.root)?;
     let source = tx.last_insert_rowid();
     let mut kept = 0;
     for (i, r) in notes.iter().enumerate() {
@@ -287,7 +266,7 @@ fn build_index(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<usi
     }
     idx.reindex(vault, now)?;
     abort_at("index-built");
-    let built = data.join(format!("{}.building", files::INDEX));
+    let built = data.join(files::building(files::INDEX));
     db::seal(idx.conn, &built, &data.join(files::INDEX))?;
     Ok(kept)
 }
