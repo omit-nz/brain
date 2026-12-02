@@ -2,9 +2,13 @@
 //! and its history. It is never rebuilt, so it syncs every commit and is copied before a migration.
 
 use std::fmt;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use brain_platform::fs::FileId;
+use anyhow::Context;
+use brain_platform::fs::{FileId, create_dir_private, remove};
+use jiff::Span;
+use jiff::civil::Date;
 use rusqlite::Connection;
 use uuid::Uuid;
 
@@ -50,6 +54,95 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Makes today's copy of the store in `store-copies/` unless it is there, and removes the copies
+/// more than seven days older and any a cut run left half made. `true` when it made one.
+pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
+    let dir = data.join(files::COPIES);
+    create_dir_private(&dir)?;
+    let oldest = today.checked_sub(Span::new().days(7))?;
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        let stale = match day_of(&path) {
+            Some(day) => day < oldest,
+            None => path.to_string_lossy().contains(".tmp."),
+        };
+        if stale {
+            remove(&path)?;
+        }
+    }
+    let to = dir.join(format!("{today}.db"));
+    if to.exists() {
+        return Ok(false);
+    }
+    db::vacuum_into(&Store::open(data)?.conn, &to)
+        .context("copying brain's record of your notes")?;
+    Ok(true)
+}
+
+/// The day a copy was made, from its name.
+fn day_of(path: &Path) -> Option<Date> {
+    path.file_name()?
+        .to_str()?
+        .strip_suffix(".db")?
+        .parse()
+        .ok()
+}
+
+/// Where a lost store came back from.
+#[derive(Debug)]
+pub enum Restored {
+    FromCopy(Date),
+    /// No copy could be read.
+    Fresh,
+}
+
+/// Puts the newest copy that reads whole in place of a lost store, migrated to this release's
+/// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
+/// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
+pub fn restore(data: &Path) -> anyhow::Result<Restored> {
+    let mut copies: Vec<(Date, PathBuf)> = match fs::read_dir(data.join(files::COPIES)) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter_map(|path| Some((day_of(&path)?, path)))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    copies.sort_by(|a, b| b.0.cmp(&a.0));
+    let built = data.join(format!("{}.building", files::STORE));
+    for (day, copy) in copies {
+        let Some(conn) = whole(&copy) else {
+            continue;
+        };
+        for end in ["", "-wal", "-shm"] {
+            remove(Path::new(&format!("{}{end}", built.display())))?;
+        }
+        db::vacuum_into(&conn, &built)?;
+        drop(conn);
+        let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
+        conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        db::seal(conn, &built, &data.join(files::STORE))?;
+        let migrated = format!("{}.building.v", files::STORE);
+        for entry in fs::read_dir(data)? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(&migrated) {
+                remove(&entry.path())?;
+            }
+        }
+        return Ok(Restored::FromCopy(day));
+    }
+    Ok(Restored::Fresh)
+}
+
+/// A copy opened to read, when SQLite finds it whole.
+fn whole(path: &Path) -> Option<Connection> {
+    let conn = db::open_read_only(path).ok()??;
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .ok()?;
+    (check == "ok").then_some(conn)
 }
 
 /// A file identity as the store's `volume`, `file_id` and `birth_ns` columns hold it: all three or

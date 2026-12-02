@@ -116,6 +116,67 @@ fn search_finds_a_note_after_it_is_renamed_with_no_daemon() {
     assert_eq!(hits[0]["id"], before["hits"][0]["id"]);
 }
 
+#[test]
+fn a_running_daemon_keeps_a_copy_of_the_store() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    d.wait_for_passes(1);
+    let copies = h.home.path().join("data").join(files::COPIES);
+    until(
+        "a copy of the store",
+        || fs::read_dir(&copies).is_ok_and(|mut d| d.next().is_some()),
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn a_restored_store_is_said() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    let data = h.home.path().join("data");
+    let store = data.join(files::STORE);
+    fs::create_dir(data.join(files::COPIES)).unwrap();
+    let copy = data.join(files::COPIES).join("2026-11-30.db");
+    Connection::open(&store)
+        .unwrap()
+        .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+        .unwrap();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", store.display()));
+    }
+    let out = h.brain().args(["index"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("brain restored its record of your notes from its copy of 2026-11-30"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_lost_store_with_no_copy_is_said() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    let store = h.home.path().join("data").join(files::STORE);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", store.display()));
+    }
+    let out = h.brain().args(["index"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("brain could not read its record of your notes and started a fresh one"),
+        "{said}"
+    );
+    assert!(store.is_file());
+}
+
 fn record_ids(h: &Home) -> Vec<String> {
     let c = Connection::open(h.home.path().join("data").join(files::STORE)).unwrap();
     let mut st = c.prepare("SELECT id FROM notes").unwrap();

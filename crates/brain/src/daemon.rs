@@ -352,6 +352,10 @@ fn serve(
                 if let Err(e) = brain_reflex::prune(&dirs.data, clock.now()) {
                     eprintln!("{}", terminal(&format!("pruning traces failed: {e:#}")));
                 }
+                // One a day: a copy already made today is kept as it is.
+                if let Err(e) = brain_index::store::copy_today(&dirs.data, clock.today()) {
+                    eprintln!("{}", terminal(&format!("{e:#}")));
+                }
                 match usage::send_due(dirs, &idx, &**clock) {
                     Ok(s) => eprintln!("{}", s.line()),
                     Err(e) => eprintln!("{}", terminal(&format!("usage: sending failed: {e:#}"))),

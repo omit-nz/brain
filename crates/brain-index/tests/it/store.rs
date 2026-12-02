@@ -1289,3 +1289,172 @@ fn the_attached_store_syncs_fully() {
     assert!(err.downcast_ref::<Updating>().is_some(), "{err:#}");
     assert!(!missing.exists());
 }
+
+// The daily copies, and a lost store restored from them.
+
+fn day(n: i64) -> jiff::civil::Date {
+    jiff::civil::date(2026, 11, 1)
+        .checked_add(jiff::Span::new().days(n))
+        .unwrap()
+}
+
+fn copy_names(f: &Fixture) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(f.data.path().join(files::COPIES))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The store gone, as a disk fault or a person's hand leaves it.
+fn lose_store(f: &Fixture) {
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", f.store_db().display()));
+    }
+}
+
+fn record_ids(f: &Fixture) -> Vec<String> {
+    let c = f.store();
+    let mut st = c.prepare("SELECT id FROM notes ORDER BY path").unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn the_daemon_keeps_today_and_seven_days_of_copies() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    for n in 0..10 {
+        assert!(store::copy_today(f.data.path(), day(n)).unwrap(), "day {n}");
+        if n == 0 {
+            // A copy a cut run left half made holds words with no day to age out by.
+            let half = format!("{}.db.tmp.999", day(5));
+            fs::write(f.data.path().join(files::COPIES).join(half), "x").unwrap();
+        }
+    }
+    assert!(
+        !store::copy_today(f.data.path(), day(9)).unwrap(),
+        "one a day"
+    );
+    let kept: Vec<String> = (2..10).map(|n| format!("{}.db", day(n))).collect();
+    assert_eq!(copy_names(&f), kept);
+}
+
+#[test]
+fn a_lost_store_is_restored_from_the_latest_copy() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha words\n");
+    f.put("b.md", "beta words\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let embedder = brain_index::HashEmbedder::new(8);
+    idx.embed_pending(&embedder, 10, crate::today()).unwrap();
+    f.store()
+        .execute("UPDATE vaults SET shared_folder = 'notes/'", [])
+        .unwrap();
+    store::copy_today(f.data.path(), day(0)).unwrap();
+    let copied = record_ids(&f);
+    f.put("c.md", "gamma words\n");
+    f.pass(&mut idx);
+    idx.embed_pending(&embedder, 10, crate::today()).unwrap();
+    drop(idx);
+    lose_store(&f);
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    assert_eq!(
+        record_ids(&f),
+        copied,
+        "the copy's records, not the later one"
+    );
+    let shared: Option<String> = one(&f.store(), "SELECT shared_folder FROM vaults", []);
+    assert_eq!(shared, None, "the shared folder is never restored");
+    let mut idx = Index::open(f.data.path()).unwrap();
+    f.pass(&mut idx);
+    for word in ["alpha", "beta", "gamma"] {
+        assert_eq!(f.fts(word).len(), 1, "{word}");
+    }
+    assert_eq!(idx.stats().unwrap().pending, 0, "the vectors were kept");
+}
+
+#[test]
+fn an_unreadable_copy_is_passed_over() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    // An older copy that reads, which the newer one is taken over.
+    store::copy_today(f.data.path(), day(-1)).unwrap();
+    f.put("b.md", "beta\n");
+    f.pass(&mut idx);
+    store::copy_today(f.data.path(), day(0)).unwrap();
+    let copied = record_ids(&f);
+    f.put("c.md", "gamma\n");
+    f.pass(&mut idx);
+    store::copy_today(f.data.path(), day(1)).unwrap();
+    drop(idx);
+    let newest = f
+        .data
+        .path()
+        .join(files::COPIES)
+        .join(format!("{}.db", day(1)));
+    fs::write(newest, b"0123456789").unwrap();
+    lose_store(&f);
+    assert!(matches!(
+        store::restore(f.data.path()).unwrap(),
+        store::Restored::FromCopy(d) if d == day(0)
+    ));
+    assert_eq!(record_ids(&f), copied);
+}
+
+/// A copy that opens and reads, but that SQLite's own check finds damaged.
+#[test]
+fn a_damaged_copy_is_passed_over() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    store::copy_today(f.data.path(), day(0)).unwrap();
+    let copied = record_ids(&f);
+    f.put("c.md", "gamma\n");
+    f.pass(&mut idx);
+    store::copy_today(f.data.path(), day(1)).unwrap();
+    drop(idx);
+    let newest = f
+        .data
+        .path()
+        .join(files::COPIES)
+        .join(format!("{}.db", day(1)));
+    // An index whose definition no longer matches its rows: every query still answers.
+    Connection::open(&newest)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE z(a, b); INSERT INTO z VALUES (1, 2), (3, 4);
+             CREATE INDEX zi ON z(a);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = 'CREATE INDEX zi ON z(b)' WHERE name = 'zi';",
+        )
+        .unwrap();
+    lose_store(&f);
+    assert!(matches!(
+        store::restore(f.data.path()).unwrap(),
+        store::Restored::FromCopy(d) if d == day(0)
+    ));
+    assert_eq!(record_ids(&f), copied);
+}
+
+#[test]
+fn with_no_copy_brain_says_it_starts_fresh() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    fs::write(f.data.path().join(files::MADE), "").unwrap();
+    lose_store(&f);
+    assert!(matches!(
+        store::restore(f.data.path()).unwrap(),
+        store::Restored::Fresh
+    ));
+    assert!(!f.store_db().exists());
+}

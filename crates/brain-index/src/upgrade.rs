@@ -33,13 +33,27 @@ pub struct Upgraded {
 /// index; a new vault's files are made, not upgraded.
 pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Option<Upgraded>> {
     let at = |name: &str| data.join(name);
-    let old = at(files::OLD_INDEX).is_file();
+    // One a 0.6.0 reader made again holds no notes, and is no release to upgrade from.
+    let old = old_notes(data);
     let mut up = None::<Upgraded>;
     // U0. A run cut between the store's rename and its marker.
     if at(files::STORE).is_file() && !at(files::MADE).exists() {
         made(data)?;
     }
-    // U1 is the restore of a lost store from its copies (plan 1, Task 7).
+    // U1. A store this folder shows it had, by its marker or its copies, with no old index to
+    // migrate from.
+    let had = at(files::MADE).exists()
+        || fs::read_dir(at(files::COPIES)).is_ok_and(|mut d| d.next().is_some());
+    if !at(files::STORE).is_file() && had && !old {
+        match store::restore(data)? {
+            store::Restored::FromCopy(day) => {
+                eprintln!("brain restored its record of your notes from its copy of {day}");
+            }
+            store::Restored::Fresh => {
+                eprintln!("brain could not read its record of your notes and started a fresh one")
+            }
+        }
+    }
     // U2.
     if !at(files::STORE).is_file() {
         let (records, ids_kept) = build_store(data, vault, now)?;
@@ -194,6 +208,15 @@ fn old_holders(data: &Path) -> anyhow::Result<HashMap<Uuid, String>> {
 
 fn open_old(data: &Path) -> anyhow::Result<Option<Connection>> {
     db::open_read_only(&data.join(files::OLD_INDEX))
+}
+
+/// Whether an older release's index holds a note.
+fn old_notes(data: &Path) -> bool {
+    let Ok(Some(old)) = open_old(data) else {
+        return false;
+    };
+    old.query_row("SELECT EXISTS (SELECT 1 FROM notes)", [], |r| r.get(0))
+        .unwrap_or(false)
 }
 
 /// Every note the walk reads, as the pass reads it: a copy of an assistant's memory holding a

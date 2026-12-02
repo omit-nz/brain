@@ -165,20 +165,24 @@ fn copy_of(path: &Path, version: usize) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Copies the database `conn` holds to `copy_of(path, version)`, through an owner-only file of
-/// this process's own: `VACUUM INTO` writes into an empty file that exists, so the copy is never
-/// readable by others, and refuses one that holds anything, so a leftover never blocks it.
+/// Copies the database `conn` holds to `copy_of(path, version)`.
 fn keep_copy(conn: &Connection, path: &Path, version: usize) -> anyhow::Result<()> {
-    let to = copy_of(path, version);
+    vacuum_into(conn, &copy_of(path, version))
+        .with_context(|| format!("copying {} before migrating it", path.display()))
+}
+
+/// Copies the database `conn` holds to `to`, through an owner-only file of this process's own:
+/// `VACUUM INTO` writes into an empty file that exists, so the copy is never readable by others,
+/// and refuses one that holds anything, so a leftover never blocks it.
+pub(crate) fn vacuum_into(conn: &Connection, to: &Path) -> anyhow::Result<()> {
     let mut tmp = to.as_os_str().to_owned();
     tmp.push(format!(".tmp.{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let (dir, name) = (tmp.parent().unwrap_or(Path::new(".")), tmp.file_name());
     remove(&tmp)?;
     ensure_private_file(dir, Path::new(name.context("a database path has a name")?))?;
-    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
-        .with_context(|| format!("copying {} before migrating it", path.display()))?;
-    replace_file(&tmp, &to)?;
+    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+    replace_file(&tmp, to)?;
     Ok(())
 }
 

@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use brain_index::HashEmbedder;
 use brain_index::store::Updating;
 use brain_index::upgrade::ready;
-use brain_index::{Index, files};
+use brain_index::{Index, db, files};
 use brain_note::{Note, Place, Vault};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use rusqlite::{Connection, params};
@@ -476,11 +476,34 @@ fn an_old_index_found_later_is_removed() {
     assert!(!data_file(&f, files::OLD_INDEX).exists());
 }
 
+/// A 0.6.0 reader still running makes `index.db` again, with no notes: the store it lost is
+/// restored from its copy, not built anew under new ids.
+#[test]
+fn an_empty_old_index_does_not_stop_a_restore() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    f.put("b.md", "beta\n");
+    upgrade(&f);
+    brain_index::store::copy_today(f.data.path(), crate::today()).unwrap();
+    let ids = record_ids(&f);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", data_file(&f, files::STORE).display()));
+    }
+    old_brain(&f, &[]);
+    upgrade(&f);
+    assert_eq!(record_ids(&f), ids);
+}
+
 #[test]
 fn a_store_marker_beside_an_old_index_migrates() {
     let f = Fixture::new();
     with_six(&f);
     fs::write(data_file(&f, files::MADE), "").unwrap();
+    // A daily copy too: an index.db with notes still migrates (spec: "always migrates").
+    let copies = data_file(&f, files::COPIES);
+    fs::create_dir(&copies).unwrap();
+    let copy = copies.join(format!("{}.db", crate::today()));
+    drop(db::open(&copy, brain_index::store::MIGRATIONS, db::Durability::Full).unwrap());
     let up = upgrade(&f).expect("built from the walk");
     assert_eq!(up.ids_kept, 3);
 }
