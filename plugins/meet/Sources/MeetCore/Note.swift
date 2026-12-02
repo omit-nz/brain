@@ -3,7 +3,7 @@ import Foundation
 /// The line said to the other people before recording.
 public let consentLine = "Mind if I record this? It's for my notes, and my AI assistant helps me write them up."
 
-private func date(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
+func date(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_NZ_POSIX")
     formatter.timeZone = timeZone
@@ -12,7 +12,7 @@ private func date(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
 }
 
 /// A YAML double-quoted string on one line, whatever a person typed.
-private func quoted(_ text: String) -> String {
+func quoted(_ text: String) -> String {
     let flat = text.components(separatedBy: .controlCharacters).filter { !$0.isEmpty }.joined(separator: " ")
     return "\"" + flat.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
 }
