@@ -168,7 +168,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_eleven_tools() {
+fn the_server_lists_the_twelve_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -185,6 +185,7 @@ fn the_server_lists_the_eleven_tools() {
             "room_list",
             "room_new",
             "room_post",
+            "room_read",
             "search_company",
             "search_my_brain",
             "setup",
@@ -780,6 +781,39 @@ fn a_room_post_reaches_another_reader_once() {
 }
 
 #[test]
+fn room_read_returns_the_last_posts_newest_last_and_shows_nothing_as_seen() {
+    let h = indexed(&[]);
+    for (i, title) in ["first", "second", "third"].iter().enumerate() {
+        h.put(
+            &format!("rooms/squads/20261126T08000{i}Z-p.md"),
+            &format!("---\nauthor: lane\ntitle: {title}\nposted: 2026-11-26T08:00:0{i}Z\n---\nbody {title}\n"),
+        );
+    }
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_read", json!({"last": 2}));
+    assert!(!err, "{text}");
+    assert_eq!(text.matches("<post ").count(), 2, "{text}");
+    assert!(
+        text.find("title=\"second\"").unwrap() < text.find("title=\"third\"").unwrap(),
+        "{text}"
+    );
+    assert!(!text.contains("title=\"first\""), "{text}");
+    assert!(text.contains("posted=\"2026-11-26T08:00:02Z\""), "{text}");
+    assert!(
+        text.ends_with("\n1 older not shown; ask for more with last."),
+        "{text}"
+    );
+    let (text, _) = m.text("room_new", json!({}));
+    assert_eq!(
+        text.matches("<post ").count(),
+        3,
+        "reading marked none seen: {text}"
+    );
+    let (text, err) = m.text("room_read", json!({"last": 0}));
+    assert!(err, "{text}");
+}
+
+#[test]
 fn a_per_call_as_reads_and_posts_apart() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
@@ -1103,6 +1137,7 @@ fn no_tool_can_flood_a_session() {
         ("setup", json!({})),
         ("room_new", json!({})),
         ("room_new", json!({"room": "accented"})),
+        ("room_read", json!({"room": "accented", "last": 50})),
         ("capture", json!({"text": huge, "title": huge})),
         (
             "correct",

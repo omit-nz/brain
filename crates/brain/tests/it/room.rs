@@ -241,6 +241,36 @@ fn titles(out: &str) -> Vec<String> {
 }
 
 #[test]
+fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
+    let h = home();
+    for (i, t) in ["A", "B", "C"].iter().enumerate() {
+        room(
+            &h,
+            &format!("2026-11-26T08:00:0{i}Z"),
+            &["post", &format!("{t} body"), "--title", t, "--as", "chief"],
+        );
+    }
+    let out = room(&h, T, &["read", "--last", "2"]);
+    assert_eq!(titles(&out), ["B", "C"], "{out}");
+    assert!(
+        out.contains("2026-11-26T08:00:01Z  chief  B\n    B body\n"),
+        "{out}"
+    );
+    assert!(out.contains("1 older not shown"), "{out}");
+    let all = room(&h, T, &["read"]);
+    assert_eq!(titles(&all), ["A", "B", "C"], "{all}");
+    // Reading is not being shown: `new` still has all three for a reader.
+    let new = room(&h, T, &["new", "--as", "chief"]);
+    assert_eq!(titles(&new), ["A", "B", "C"], "{new}");
+    assert_eq!(
+        room(&h, T, &["read", "--room", "ops"]).trim(),
+        "nothing in ops"
+    );
+    let err = refused(&h, &["read", "--last", "0"]);
+    assert!(err.contains("1 to 50"), "{err}");
+}
+
+#[test]
 fn new_shows_each_post_once_per_reader() {
     let h = home();
     room(&h, T, &["post", "a body", "--title", "A", "--as", "chief"]);

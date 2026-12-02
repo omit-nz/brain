@@ -1,5 +1,5 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Nine tools: search my brain, search
-//! the company, capture, correct, due, room_post, room_new and room_list for the person's
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twelve tools: search my brain, search
+//! the company, capture, correct, due, confirm, room_post, room_new, room_read and room_list for the person's
 //! sessions to talk through a room, and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
@@ -541,6 +541,14 @@ struct RoomNewArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct RoomReadArgs {
+    /// The room: squads unless given.
+    room: Option<String>,
+    /// How many of the newest posts, 1 to 50: 10 unless given.
+    last: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct RoomListArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -787,6 +795,48 @@ impl Server {
                 }
                 (out, shown)
             })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The newest posts in a room, newest last, whether or not this session has been shown them."
+    )]
+    async fn room_read(&self, Parameters(a): Parameters<RoomReadArgs>) -> Result<String, String> {
+        self.blocking("room_read", a, |s, a| {
+            let (vault, _) = s.current()?;
+            let name = a.room.as_deref().unwrap_or(room::DEFAULT_ROOM);
+            let last = a.last.map_or(room::READ_DEFAULT, |n| n as usize);
+            let page = room::read_last(&vault, name, last)?;
+            if page.posts.is_empty() {
+                return Ok(format!("Nothing in {}.", escape(name)));
+            }
+            // Over the reply's budget the oldest are the ones left out, so the newest always show.
+            let fenced: Vec<String> = page.posts.iter().map(fence_post).collect();
+            let mut out = format!("Last in {}, newest last:", escape(name));
+            let mut used = out.len();
+            let mut shown = 0;
+            for f in fenced.iter().rev() {
+                if shown > 0 && used + 1 + f.len() > REPLY_BYTES - MORE_BYTES {
+                    break;
+                }
+                used += 1 + f.len();
+                shown += 1;
+            }
+            for f in &fenced[fenced.len() - shown..] {
+                out.push('\n');
+                out.push_str(f);
+            }
+            let older = fenced.len() - shown + page.more;
+            if older > 0 {
+                out.push_str(&format!("\n{older} older not shown"));
+                out.push_str(if last < room::PAGE {
+                    "; ask for more with last."
+                } else {
+                    "."
+                });
+            }
+            Ok(out)
         })
         .await
     }
