@@ -239,6 +239,7 @@ fn long(word: &str) -> String {
     )
 }
 
+#[cfg(unix)]
 fn later(path: &Path, secs: u64) {
     let file = fs::File::options().write(true).open(path).unwrap();
     let at = fs::metadata(path).unwrap().modified().unwrap() + Duration::from_secs(secs);
