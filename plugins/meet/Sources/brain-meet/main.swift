@@ -43,11 +43,17 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments == ["permissions"] {
     runPermissionsPanel()
 }
+if arguments == ["permissions", "calls"] {
+    runPermissionsPanel(Permission.callNotes)
+}
+if arguments == ["calls"] {
+    exit(await runCalls(environment: ProcessInfo.processInfo.environment, engines: AppleTranscriber()))
+}
 if arguments == ["check"] {
     exit(await check(terminal: terminal, capture: MacCapture(), holder: Holder.current.name, outputAudible: outputIsAudible, prepare: fetch, playSound: playSound))
 }
 guard arguments.count <= 1, [nil, "retry", "drop"].contains(arguments.first) else {
-    print("usage: brain meet [--no-ai | check | permissions | retry | drop]")
+    print("usage: brain meet [--no-ai | check | permissions [calls] | calls | retry | drop]")
     exit(2)
 }
 guard let env = Env.from(ProcessInfo.processInfo.environment) else {

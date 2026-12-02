@@ -18,6 +18,7 @@ printf '%s' "$BRAIN_NOTES" > "$BRAIN_HOME/last-notes"
 printf '%s' "$*" > "$BRAIN_HOME/last-args"
 printf '%s' "$BRAIN_HELD" > "$BRAIN_HOME/last-held"
 printf '%s' "$BRAIN_AI" > "$BRAIN_HOME/last-ai"
+printf '%s' "$BRAIN_BIN" > "$BRAIN_HOME/last-bin"
 cat > "$BRAIN_NOTES/2026-12-02-1400-meeting.md" <<'END'
 ---
 kind: history
@@ -431,6 +432,11 @@ fn calls_asks_nothing_and_is_given_both_folders() {
     assert_eq!(last_notes(&h).unwrap(), readable(&h));
     assert_eq!(PathBuf::from(kept(&h, "last-held")), held(&h));
     assert_eq!(kept(&h, "last-ai"), "1");
+    assert!(
+        kept(&h, "last-bin").ends_with("brain"),
+        "{}",
+        kept(&h, "last-bin")
+    );
 }
 
 #[test]

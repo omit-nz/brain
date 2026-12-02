@@ -64,6 +64,7 @@ pub fn run(
         let held = meetings::held(dirs);
         fs::create_dir_private(&held).with_context(|| format!("creating {}", held.display()))?;
         envs.push(("BRAIN_HELD", held.into()));
+        envs.push(("BRAIN_BIN", std::env::current_exe()?.into()));
         envs.push((
             "BRAIN_AI",
             if config.meetings.ai { "1" } else { "0" }.into(),

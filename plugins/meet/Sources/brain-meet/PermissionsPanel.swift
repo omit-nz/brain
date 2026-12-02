@@ -235,6 +235,7 @@ private final class PermissionsWindow {
     }
 
     private func test() async -> Verdict {
+        if permission == .fullDiskAccess { return readsNotesHeader(notesContainer) ? .granted : .notHeard }
         if permission == .systemAudio {
             return await testSystemAudio(capture: MacCapture(), outputAudible: outputIsAudible, playSound: playSound)
         }
@@ -259,10 +260,10 @@ private final class PermissionsWindow {
 /// `brain-meet permissions`: the microphone first, then system audio, one panel each for what is not working. Exits 0 when both
 /// work. System audio is tested through the microphone, so it waits for it.
 @MainActor
-func runPermissionsPanel() {
+func runPermissionsPanel(_ queue: [Permission] = Permission.recording) {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    var queue = Permission.allCases
+    var queue = queue
     var failed = false
     var current: PermissionsWindow?
     func next() {
@@ -274,7 +275,9 @@ func runPermissionsPanel() {
         }
         Task { @MainActor in
             let opening: Verdict
-            if permission == .microphone {
+            if permission == .fullDiskAccess {
+                opening = readsNotesHeader(notesContainer) ? .granted : .notHeard
+            } else if permission == .microphone {
                 opening = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized ? .granted : .notHeard
             } else {
                 opening = await testSystemAudio(capture: MacCapture(), outputAudible: outputIsAudible, playSound: playSound)
