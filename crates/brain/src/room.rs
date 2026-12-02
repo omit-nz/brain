@@ -196,11 +196,15 @@ pub struct Post {
     pub read: Result<Message, String>,
 }
 
-/// One `new`: the oldest posts the reader has not been shown, and how many more wait.
+/// One `new`: the oldest posts the reader has not been shown, and how many more wait. One `read`:
+/// the newest posts, and how many older ones are left out.
 pub struct Page {
     pub posts: Vec<Post>,
     pub more: usize,
 }
+
+/// Posts one `read` gives when not told how many.
+pub const READ_DEFAULT: usize = 10;
 
 /// A post as its frontmatter says; one written without frontmatter (by hand, in a notes app) is
 /// its text, its time read from its file name and its title its first line.
@@ -299,6 +303,28 @@ pub fn read_new<T>(
             .with_context(|| format!("saving what this reader has seen, {}", at.display()))?;
     }
     Ok(out)
+}
+
+/// The last `last` posts in `room`, oldest of them first, whoever has been shown them: no
+/// reader's seen set is read or written, so a read takes nothing from `new`.
+pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page> {
+    check_room(room)?;
+    anyhow::ensure!(
+        (1..=PAGE).contains(&last),
+        "last is a number of posts, 1 to {PAGE}"
+    );
+    let names = post_names(vault, room)?;
+    let more = names.len().saturating_sub(last);
+    let posts = names
+        .iter()
+        .skip(more)
+        .map(|file| Post {
+            read: read_post(vault, room, file),
+            rel: rel_key(&folder(room).join(file)),
+            file: file.clone(),
+        })
+        .collect();
+    Ok(Page { posts, more })
 }
 
 pub struct RoomInfo {

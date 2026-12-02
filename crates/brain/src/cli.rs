@@ -306,6 +306,14 @@ enum RoomAction {
         #[arg(long = "as")]
         reader: Option<String>,
     },
+    /// The last posts in a room, newest last, whoever has read them; none counts as shown.
+    Read {
+        #[arg(long, default_value = room::DEFAULT_ROOM)]
+        room: String,
+        /// How many posts, 1 to 50.
+        #[arg(long, default_value_t = room::READ_DEFAULT)]
+        last: usize,
+    },
     /// The rooms, with how many posts each holds and when the newest came.
     List,
 }
@@ -854,6 +862,21 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
     Ok(())
 }
 
+/// A page's posts as lines: time, author and title, then the body indented.
+fn post_lines(page: &room::Page) -> Vec<String> {
+    let mut lines = Vec::new();
+    for p in &page.posts {
+        match &p.read {
+            Ok(m) => {
+                lines.push(format!("{}  {}  {}", m.posted, m.author, m.title));
+                lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
+            }
+            Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
+        }
+    }
+    lines
+}
+
 fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
@@ -871,16 +894,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);
             let text = room::read_new(&vault, &dirs.data, &name, &reader, |page| {
-                let mut lines = Vec::new();
-                for p in &page.posts {
-                    match &p.read {
-                        Ok(m) => {
-                            lines.push(format!("{}  {}  {}", m.posted, m.author, m.title));
-                            lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
-                        }
-                        Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
-                    }
-                }
+                let mut lines = post_lines(page);
                 if page.posts.is_empty() {
                     lines.push(format!("nothing new in {name}"));
                 }
@@ -893,6 +907,17 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 (lines.join("\n"), page.posts.len())
             })?;
             println!("{}", terminal(&text));
+        }
+        RoomAction::Read { room: name, last } => {
+            let page = room::read_last(&vault, &name, last)?;
+            let mut lines = post_lines(&page);
+            if page.posts.is_empty() {
+                lines.push(format!("nothing in {name}"));
+            }
+            if page.more > 0 {
+                lines.push(format!("{} older not shown", page.more));
+            }
+            println!("{}", terminal(&lines.join("\n")));
         }
         RoomAction::List => {
             let rooms = room::list(&vault)?;
