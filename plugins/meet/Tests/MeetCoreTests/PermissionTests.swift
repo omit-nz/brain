@@ -278,8 +278,8 @@ private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
     let terminal = FakeTerminal(["n"])
     _ = await record(env: folders.env, terminal: terminal, capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
     #expect(terminal.said.contains(Permission.systemAudio.missing(holder: "Rex")))
-    #expect(terminal.everything.contains("Switch Rex on"))
-    #expect(!terminal.everything.contains("Switch brain on"))
+    #expect(terminal.everything.contains("switch Rex on"))
+    #expect(!terminal.everything.contains("switch brain on"))
     #expect(Panel(permission: .systemAudio, alreadyGranted: false, holder: "Rex").steps[0] == "Drag Rex into System Audio Recording")
 }
 
@@ -288,7 +288,7 @@ private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
     capture.events = [.level(.you, 0), .level(.them, 0.4)]
     let terminal = FakeTerminal(key: nil)
     _ = await check(terminal: terminal, capture: capture, playSound: {}, pause: { _ in })
-    #expect(!terminal.everything.contains("Switch brain on"))
+    #expect(!terminal.everything.contains("switch brain on"))
 }
 
 @Test func aMutedOutputStopsACheckBeforeItRecords() async {

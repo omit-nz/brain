@@ -21,16 +21,16 @@ public enum Permission: CaseIterable, Sendable {
     /// Said mid-call about a side that has made no sound yet: a quiet side is not proof of a missing permission.
     public func quiet(holder: String) -> String {
         switch self {
-        case .microphone: "\(holder) has heard nothing from you yet. If you have been talking, check Microphone in System Settings, Privacy & Security."
-        case .systemAudio: "\(holder) has heard nothing from the other side yet. If they have been talking, check System Audio Recording in System Settings, Privacy & Security."
+        case .microphone: "Nothing heard from you yet. If you have been talking, check Microphone is switched on for \(holder) in System Settings, Privacy & Security."
+        case .systemAudio: "Nothing heard from the other side yet. If they have been talking, check System Audio Recording is switched on for \(holder) in System Settings, Privacy & Security."
         }
     }
 
     /// Said when the permission is not working.
     public func missing(holder: String) -> String {
         switch self {
-        case .microphone: "\(holder) cannot hear you. Switch \(holder) on under Microphone in System Settings, Privacy & Security."
-        case .systemAudio: "\(holder) cannot hear the call. Switch \(holder) on under System Audio Recording in System Settings, Privacy & Security."
+        case .microphone: "No sound from you: switch \(holder) on under Microphone in System Settings, Privacy & Security."
+        case .systemAudio: "No sound from the call: switch \(holder) on under System Audio Recording in System Settings, Privacy & Security."
         }
     }
 }

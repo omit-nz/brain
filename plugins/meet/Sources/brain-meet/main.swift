@@ -44,7 +44,7 @@ if arguments == ["permissions"] {
     runPermissionsPanel()
 }
 if arguments == ["check"] {
-    exit(await check(terminal: terminal, capture: MacCapture(), holder: Holder.current.name, prepare: fetch, playSound: playSound))
+    exit(await check(terminal: terminal, capture: MacCapture(), holder: Holder.current.name, outputAudible: outputIsAudible, prepare: fetch, playSound: playSound))
 }
 guard arguments.count <= 1, [nil, "retry", "drop"].contains(arguments.first) else {
     print("usage: brain meet [--no-ai | check | permissions | retry | drop]")

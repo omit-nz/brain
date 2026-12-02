@@ -49,7 +49,7 @@ none
 
 - `brain.app` itself and the daemon starting calls through it: the menu bar spec's slice; this plan ships `brain-meet permissions` and learns, by the spike, what the app must do.
 - Screen Recording and Accessibility rows: they arrive with screen context (spec slice 4); the table takes them as two rows.
-- A `brain status` line for permissions: no Rust change in this PR.
+- A `brain status` line for permissions: the only Rust change is `permissions` in the launcher's non-recording list (`meetings.rs`), so it asks no client question.
 - Per-channel output volume (a device with no master volume reads as audible).
 - The flying ghost icon on drop: a motion detail the spec calls optional.
 

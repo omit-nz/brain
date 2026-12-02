@@ -21,7 +21,8 @@ private final class DragIcon: NSView, NSDraggingSource {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let item = NSDraggingItem(pasteboardWriter: Holder.current.url as NSURL)
+        guard let url = Holder.current.url else { return }
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
         item.setDraggingFrame(bounds, contents: NSImage(size: bounds.size, flipped: true) { _ in self.draw(self.bounds); return true })
         beginDraggingSession(with: [item], event: event, source: self)
     }
@@ -51,6 +52,13 @@ private final class FloatingPanel: NSPanel {
     return field
 }
 
+@MainActor private func retitle(_ button: NSButton, _ title: String, primary: Bool, key: String) {
+    button.layer?.borderColor = paper.withAlphaComponent(primary ? 1 : 0.55).cgColor
+    button.layer?.backgroundColor = primary ? paper.cgColor : nil
+    button.attributedTitle = NSAttributedString(
+        string: "\(title)  \(key)", attributes: [.foregroundColor: primary ? ink : paper, .font: NSFont.systemFont(ofSize: 13, weight: primary ? .semibold : .regular)])
+}
+
 @MainActor private func button(_ title: String, primary: Bool, key: String) -> NSButton {
     let button = NSButton(title: "\(title)  \(key)", target: nil, action: nil)
     button.isBordered = false
@@ -76,13 +84,19 @@ private final class PermissionsWindow {
     private let ring = CAShapeLayer()
     private let again = button("Check again", primary: true, key: "return")
     private let later = button("Not now", primary: false, key: "esc")
-    private let done: () -> Void
+    private let done: (Bool) -> Void
     private var finished = false
+    private var timer: Timer?
+    private var observer: NSObjectProtocol?
+    private var ticks = 0
 
-    init(permission: Permission, alreadyGranted: Bool, done: @escaping () -> Void) {
+    /// `opening` is what a first test found before the panel showed: a sound that was off or a check that could not run
+    /// shows as that, and says nothing of a grant.
+    init(permission: Permission, opening: Verdict, done: @escaping (Bool) -> Void) {
         self.permission = permission
         self.done = done
-        panel = Panel(permission: permission, alreadyGranted: alreadyGranted, holder: Holder.current.name)
+        panel = Panel(permission: permission, alreadyGranted: opening == .granted, holder: Holder.current.name)
+        if opening == .soundOff || opening == .couldNotTest { panel.finish(opening) }
         window = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 296, height: 256), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.level = .floating
@@ -145,6 +159,9 @@ private final class PermissionsWindow {
         status.stringValue = panel.status
         again.isEnabled = panel.canCheck
         again.alphaValue = panel.canCheck ? 1 : 0.45
+        let finishedOK = panel.state == .heard || panel.state == .alreadyOn
+        retitle(again, finishedOK ? "Done" : "Check again", primary: true, key: "return")
+        later.isHidden = finishedOK
         let closed = panel.state == .heard || panel.state == .alreadyOn
         ring.strokeColor = (panel.state == .notHeard ? amber : paper).cgColor
         ring.strokeStart = 0
@@ -165,15 +182,31 @@ private final class PermissionsWindow {
     }
 
     func show() {
-        window.setFrame(window.frame, display: false)
         dock()
         window.makeKeyAndOrderFront(nil)
         if panel.state == .alreadyOn { return }
-        NSWorkspace.shared.open(permission.pane)
-        Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.dock() } }
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+        if permission == .microphone && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            // macOS asks first; a list with no row for this app would only confuse.
+            primary()
+        } else if panel.state == .waiting {
+            NSWorkspace.shared.open(permission.pane)
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        observer = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             if app?.bundleIdentifier == "com.apple.systempreferences" { MainActor.assumeIsolated { self?.primary() } }
+        }
+    }
+
+    /// Every quarter second the panel follows System Settings; a muted output is watched for being turned up, and the microphone
+    /// is read every two seconds, which is the only way to see a switch flipped there.
+    private func tick() {
+        dock()
+        ticks += 1
+        if panel.state == .soundOff && outputIsAudible() { primary() }
+        if permission == .microphone, ticks % 8 == 0, panel.canCheck, panel.state != .heard, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+            panel.finish(.granted)
+            render()
         }
     }
 
@@ -210,32 +243,46 @@ private final class PermissionsWindow {
     }
 
     @objc private func reveal() {
-        NSWorkspace.shared.activateFileViewerSelecting([Holder.current.url])
+        if let url = Holder.current.url { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
 
     @objc private func close() {
         guard !finished else { return }
         finished = true
+        timer?.invalidate()
+        if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         window.orderOut(nil)
-        done()
+        done(panel.state == .heard || panel.state == .alreadyOn)
     }
 }
 
-/// `brain-meet permissions`: one panel for each permission that is not working, microphone first.
+/// `brain-meet permissions`: the microphone first, then system audio, one panel each for what is not working. Exits 0 when both
+/// work. System audio is tested through the microphone, so it waits for it.
 @MainActor
 func runPermissionsPanel() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     var queue = Permission.allCases
+    var failed = false
     var current: PermissionsWindow?
     func next() {
-        guard !queue.isEmpty else { return app.terminate(nil) }
+        guard !queue.isEmpty else { exit(failed ? 1 : 0) }
         let permission = queue.removeFirst()
+        if permission == .systemAudio && AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+            print("brain-meet permissions: the microphone comes first, since system audio is tested through it.")
+            exit(1)
+        }
         Task { @MainActor in
-            let granted = permission == .microphone
-                ? AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-                : await testSystemAudio(capture: MacCapture(), outputAudible: outputIsAudible, playSound: playSound) == .granted
-            current = PermissionsWindow(permission: permission, alreadyGranted: granted, done: next)
+            let opening: Verdict
+            if permission == .microphone {
+                opening = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized ? .granted : .notHeard
+            } else {
+                opening = await testSystemAudio(capture: MacCapture(), outputAudible: outputIsAudible, playSound: playSound)
+            }
+            current = PermissionsWindow(permission: permission, opening: opening) { worked in
+                failed = failed || !worked
+                next()
+            }
             current?.show()
         }
     }
