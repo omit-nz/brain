@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_platform::fs::{FileId, create_dir_private, remove};
-use jiff::Span;
 use jiff::civil::Date;
-use rusqlite::Connection;
+use jiff::{SignedDuration, Span, Timestamp};
+use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use crate::db::{self, Durability};
 use crate::files;
+use crate::identity::hashed_path;
 
 pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/store/0001_store.sql")];
 
@@ -28,6 +29,81 @@ impl fmt::Display for Updating {
 }
 
 impl std::error::Error for Updating {}
+
+/// How long a gone note that held what the person told brain is named before its paths are
+/// hashed.
+pub const NAMED_FOR: SignedDuration = SignedDuration::from_hours(24 * 7);
+
+/// A gone note that held what the person told brain, named until `NAMED_FOR` has passed.
+#[derive(Debug)]
+pub struct Lost {
+    pub id: Uuid,
+    pub path: String,
+    /// What they told brain of it: "confirmed", "given a review date", "owned" or "used to
+    /// correct another note".
+    pub what: Vec<&'static str>,
+    pub gone_at: Timestamp,
+}
+
+/// A gone record whose path is still kept.
+pub(crate) struct Gone {
+    pub lost: Lost,
+    /// Whether the traces of it were purged.
+    pub purged: bool,
+}
+
+impl Gone {
+    pub(crate) fn named(&self, now: Timestamp) -> bool {
+        !self.lost.what.is_empty() && now < self.lost.gone_at + NAMED_FOR
+    }
+}
+
+/// The gone records of `notes` (the store's table as `conn` names it) whose paths are kept.
+pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT n.id, n.path, n.gone_at, n.purge_owed_at IS NULL, n.confirmed IS NOT NULL,
+                n.review IS NOT NULL, n.owner IS NOT NULL,
+                EXISTS (SELECT 1 FROM supersessions s
+                        WHERE s.from_note = n.id AND s.state = 'accepted'
+                          AND s.kind IN ('corrects', 'supersedes'))
+         FROM {notes} n
+         WHERE n.here = 0 AND n.path_hashed = 0 AND n.gone_at IS NOT NULL
+         ORDER BY n.path"
+    ))?;
+    let rows = st.query_map([], |r| {
+        let told: [bool; 4] = [r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?];
+        let words = [
+            "confirmed",
+            "given a review date",
+            "owned",
+            "used to correct another note",
+        ];
+        Ok((
+            crate::record_id(r, 0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, bool>(3)?,
+            told.iter()
+                .zip(words)
+                .filter(|(t, _)| **t)
+                .map(|(_, w)| w)
+                .collect(),
+        ))
+    })?;
+    rows.map(|row| {
+        let (id, path, gone_at, purged, what) = row?;
+        Ok(Gone {
+            lost: Lost {
+                id,
+                path,
+                what,
+                gone_at: gone_at.parse()?,
+            },
+            purged,
+        })
+    })
+    .collect()
+}
 
 pub struct Store {
     conn: Connection,
@@ -53,6 +129,56 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The gone records whose seven days of being named have passed, whose paths are due to be
+    /// hashed once their traces are purged.
+    pub fn due_for_hashing(&self, now: Timestamp) -> anyhow::Result<Vec<Uuid>> {
+        Ok(gone(&self.conn, "notes")?
+            .into_iter()
+            .filter(|g| now >= g.lost.gone_at + NAMED_FOR)
+            .map(|g| g.lost.id)
+            .collect())
+    }
+
+    /// Replaces the paths of each of `ids` that is gone, purged and no longer named, in its record
+    /// and its history, by their hashes, so it can still return by its bytes. How many.
+    pub fn hash_gone_paths(&self, ids: &[Uuid], now: Timestamp) -> anyhow::Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let due: Vec<Lost> = gone(&tx, "notes")?
+            .into_iter()
+            .filter(|g| g.purged && !g.named(now) && ids.contains(&g.lost.id))
+            .map(|g| g.lost)
+            .collect();
+        for lost in &due {
+            let id = lost.id.to_string();
+            tx.execute(
+                "UPDATE notes SET path = ?1, path_hashed = 1 WHERE id = ?2",
+                params![hashed_path(&lost.path), id],
+            )?;
+            let paths: Vec<(i64, Option<String>, Option<String>)> = tx
+                .prepare("SELECT id, old_path, new_path FROM history WHERE note = ?1")?
+                .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            for (row, old, new) in paths {
+                tx.execute(
+                    "UPDATE history SET old_path = ?1, new_path = ?2 WHERE id = ?3",
+                    params![old.as_deref().map(hashed), new.as_deref().map(hashed), row],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(due.len())
+    }
+}
+
+/// `path` hashed, unless it is one already: the history of a record that came back and went
+/// again holds the hashes of its earlier paths.
+fn hashed(path: &str) -> String {
+    if path.starts_with("sha256:") {
+        path.to_owned()
+    } else {
+        hashed_path(path)
     }
 }
 

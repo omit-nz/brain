@@ -600,7 +600,7 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
         if writer.is_some() {
             let r = daemon::writer_index(dirs, vault, clock.now())?.reindex(vault, clock.now())?;
-            daemon::forget(dirs, &r);
+            daemon::forget(dirs, &r, clock.now());
         }
         Ok(())
     })?;
@@ -710,7 +710,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     };
     let mut idx = daemon::writer_index(dirs, &vault, clock.now())?;
     let r = idx.reindex(&vault, clock.now())?;
-    daemon::forget(dirs, &r);
+    daemon::forget(dirs, &r, clock.now());
     println!("{}", daemon::summary(&r));
     let provider = match embed::load() {
         Ok(provider) => {
@@ -1002,6 +1002,7 @@ fn due(
     let index = reader(dirs, &config)?;
     let due = index.due(&config.me, by)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
+    let lost = index.lost_told(clock.now())?;
     let shown = open.notes.iter().take(open::SHOWN);
     let more = open.notes.len().saturating_sub(open::SHOWN);
     if as_json {
@@ -1028,6 +1029,7 @@ fn due(
             .collect();
         let all = json!({
             "due": rows,
+            "lost": lost_rows(&lost),
             "open": left,
             "open_more": more,
             "open_unread": open.unread,
@@ -1048,6 +1050,9 @@ fn due(
     let rest = due.len().saturating_sub(listed);
     if rest > 0 {
         println!("{rest} more not listed: `brain due --within {within} --all` prints them all.");
+    }
+    for l in &lost {
+        println!("{}", terminal(&brain::out::lost(&l.path, l)));
     }
     if !open.notes.is_empty() {
         println!("{}", open::heading());
@@ -1179,6 +1184,20 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     Ok(())
 }
 
+/// The notes brain lost track of, as `--json` gives them.
+fn lost_rows(lost: &[brain_index::store::Lost]) -> Vec<serde_json::Value> {
+    lost.iter()
+        .map(|l| {
+            json!({
+                "id": l.id.to_string(),
+                "path": l.path,
+                "what": l.what,
+                "gone_at": l.gone_at.to_string(),
+            })
+        })
+        .collect()
+}
+
 fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()> {
     let aside = offer::set_aside(&dirs.data);
     let aside_lines: Vec<String> = aside
@@ -1199,6 +1218,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     // Another vault's counts are not this one's.
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
     let s = idx.stats()?;
+    let lost = idx.lost_told(now)?;
     // A store that cannot be read is named, and the rest is still said.
     let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
@@ -1250,6 +1270,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "pending": s.pending,
             "skipped": s.skipped,
             "withheld": s.withheld,
+            "lost": lost_rows(&lost),
             "index_behind": s.behind_rules,
             "behind_source": behind,
             "memories_archived": archived,
@@ -1302,6 +1323,15 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
              to restart the daemon"
                 .into(),
         );
+    }
+    for l in lost.iter().take(10) {
+        lines.push(brain::out::lost(&l.path, l));
+    }
+    if lost.len() > 10 {
+        lines.push(format!(
+            "and {} more (`brain due` names them all)",
+            lost.len() - 10
+        ));
     }
     match behind {
         0 => {}
@@ -1417,7 +1447,7 @@ fn import_learning_loop(
     let reindexed = match lock {
         Some(_) => daemon::writer_index(dirs, &dst, SystemClock.now())
             .and_then(|mut ix| ix.reindex(&dst, SystemClock.now()))
-            .inspect(|r| daemon::forget(dirs, r))
+            .inspect(|r| daemon::forget(dirs, r, SystemClock.now()))
             .map(Some),
         None => Ok(None),
     };
@@ -1512,7 +1542,7 @@ fn clear_review_dates(
         if writer.is_some() {
             indexed = daemon::writer_index(dirs, &vault, SystemClock.now())
                 .and_then(|mut ix| ix.reindex(&vault, SystemClock.now()))
-                .map(|r| daemon::forget(dirs, &r));
+                .map(|r| daemon::forget(dirs, &r, SystemClock.now()));
         }
     }
     let undone = left.len();

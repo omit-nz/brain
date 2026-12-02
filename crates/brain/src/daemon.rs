@@ -137,7 +137,7 @@ fn follow_memory(
     let w = Written::for_memory(&config.me, &vault);
     let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
         let r = idx.reindex(vault, clock.now())?;
-        forget(dirs, &r);
+        forget(dirs, &r, clock.now());
         Ok(())
     })?;
     Ok(Some(done))
@@ -145,8 +145,9 @@ fn follow_memory(
 
 /// Drops what traces and verdicts kept of the notes a pass saw go, but not of a followed memory
 /// brain archived: that one is set aside, and comes back with its source. With the archive
-/// records unreadable nothing is dropped.
-pub fn forget(dirs: &Dirs, r: &Reindexed) {
+/// records unreadable nothing is dropped. Then the paths of the purged gone notes are hashed,
+/// once they are no longer named for what the person told brain of them.
+pub fn forget(dirs: &Dirs, r: &Reindexed, now: jiff::Timestamp) {
     let archive = match Archive::load(dirs) {
         Ok(archive) => archive,
         Err(e) => {
@@ -164,6 +165,18 @@ pub fn forget(dirs: &Dirs, r: &Reindexed) {
         eprintln!(
             "{}",
             terminal(&format!("the purge is asked for again next pass: {e:#}"))
+        );
+    }
+    let hashed = Store::open(&dirs.data).and_then(|s| {
+        let due = [&r.gone[..], &s.due_for_hashing(now)?].concat();
+        s.hash_gone_paths(&due, now)
+    });
+    if let Err(e) = hashed {
+        eprintln!(
+            "{}",
+            terminal(&format!(
+                "the paths of removed notes are hashed next pass: {e:#}"
+            ))
         );
     }
 }
@@ -330,7 +343,7 @@ fn serve(
             }
             match idx.reindex(&vault, clock.now()) {
                 Ok(r) => {
-                    forget(dirs, &r);
+                    forget(dirs, &r, clock.now());
                     eprintln!("{}", terminal(&format!("pass {passes}: {}", summary(&r))));
                     next = Instant::now() + if r.removed > 0 { RETRY } else { BACKSTOP };
                     changed |= r.added + r.changed + r.removed > 0;

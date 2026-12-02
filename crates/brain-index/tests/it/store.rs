@@ -1458,3 +1458,184 @@ fn with_no_copy_brain_says_it_starts_fresh() {
     ));
     assert!(!f.store_db().exists());
 }
+
+/// Removes `rel` and runs the two passes that make its record gone, then marks its purge done as
+/// the daemon's `forget` does. The record's id.
+fn gone(f: &Fixture, rel: &str) -> uuid::Uuid {
+    let id: uuid::Uuid = f.record_of(rel).unwrap().parse().unwrap();
+    fs::remove_file(f.vault.path().join(rel)).unwrap();
+    pass(f);
+    assert!(pass(f).gone.contains(&id));
+    Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&[id])
+        .unwrap();
+    id
+}
+
+fn gone_at(f: &Fixture, id: uuid::Uuid) -> jiff::Timestamp {
+    one::<String>(
+        &f.store(),
+        "SELECT gone_at FROM notes WHERE id = ?1",
+        [id.to_string()],
+    )
+    .parse()
+    .unwrap()
+}
+
+fn path_of(f: &Fixture, id: uuid::Uuid) -> String {
+    one(
+        &f.store(),
+        "SELECT path FROM notes WHERE id = ?1",
+        [id.to_string()],
+    )
+}
+
+/// Every path history holds for `id`.
+fn paths_in_history(f: &Fixture, id: uuid::Uuid) -> Vec<String> {
+    history(f, &id.to_string())
+        .into_iter()
+        .flat_map(|(_, old, new)| [old, new])
+        .flatten()
+        .collect()
+}
+
+#[test]
+fn lost_told_holds_for_seven_days() {
+    let f = Fixture::new();
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code\n",
+    );
+    f.put("b.md", "---\nowner: robin\n---\nthe spare key\n");
+    f.put("c.md", "the kettle is fixed\n");
+    f.put("d.md", "the kettle is broken\n");
+    f.put("e.md", "the kettle is new\n");
+    pass(&f);
+    let [c, d, e] = ["c.md", "d.md", "e.md"].map(|p| f.record_of(p).unwrap());
+    let s = f.store();
+    s.execute(
+        "INSERT INTO supersessions(from_note, to_note, kind, by, state, at)
+         VALUES (?1, ?2, 'corrects', 'command', 'accepted', 'x'),
+                (?3, ?2, 'corrects', 'proposal', 'refused', 'x'),
+                (?3, ?2, 'copy_of', 'proposal', 'accepted', 'x')",
+        [&c, &d, &e],
+    )
+    .unwrap();
+    let ids = ["a.md", "b.md", "c.md", "e.md"].map(|p| gone(&f, p));
+    let went = gone_at(&f, ids[0]);
+    let at = |days: i64| went + jiff::SignedDuration::from_hours(24 * days);
+    let lost = f.index().lost_told(at(6)).unwrap();
+    let named: Vec<_> = lost
+        .iter()
+        .map(|l| (l.id, l.path.as_str(), l.what.clone()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (ids[0], "a.md", vec!["confirmed", "given a review date"]),
+            (ids[1], "b.md", vec!["owned"]),
+            (ids[2], "c.md", vec!["used to correct another note"]),
+        ]
+    );
+    assert_eq!(lost[0].gone_at, went);
+    let store = Store::open(f.data.path()).unwrap();
+    assert_eq!(
+        store.hash_gone_paths(&ids, at(6)).unwrap(),
+        1,
+        "only e.md held nothing told"
+    );
+    assert!(path_of(&f, ids[3]).starts_with("sha256:"));
+    assert_eq!(path_of(&f, ids[0]), "a.md");
+    assert_eq!(
+        store.due_for_hashing(at(6)).unwrap(),
+        Vec::<uuid::Uuid>::new()
+    );
+    assert_eq!(store.due_for_hashing(at(8)).unwrap(), ids[..3]);
+    assert!(f.index().lost_told(at(8)).unwrap().is_empty());
+    assert_eq!(store.hash_gone_paths(&ids, at(8)).unwrap(), 3);
+    for (id, rel) in ids.iter().zip(["a.md", "b.md", "c.md", "e.md"]) {
+        let hashed = brain_index::identity::hashed_path(rel);
+        assert_eq!(path_of(&f, *id), hashed);
+        let held = paths_in_history(&f, *id);
+        assert!(
+            !held.is_empty() && held.iter().all(|p| *p == hashed),
+            "{held:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gone_note_with_nothing_told_has_its_path_hashed_when_purged() {
+    let f = Fixture::new();
+    f.put("a.md", "the gate code\n");
+    f.put("b.md", "the spare key\n");
+    f.put("c.md", "the kettle\n");
+    f.put("d.md", "the teapot\n");
+    pass(&f);
+    let b: uuid::Uuid = f.record_of("b.md").unwrap().parse().unwrap();
+    let a = gone(&f, "a.md");
+    let d = gone(&f, "d.md");
+    let c: uuid::Uuid = f.record_of("c.md").unwrap().parse().unwrap();
+    fs::remove_file(f.vault.path().join("c.md")).unwrap();
+    pass(&f);
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    assert_eq!(
+        store.hash_gone_paths(&[a, b, c], crate::now()).unwrap(),
+        1,
+        "b.md is here, c.md is not purged yet and d.md was not asked for"
+    );
+    assert_eq!(path_of(&f, d), "d.md");
+    assert_eq!(
+        store.hash_gone_paths(&[a], crate::now()).unwrap(),
+        0,
+        "hashed once"
+    );
+    assert_eq!(path_of(&f, a), brain_index::identity::hashed_path("a.md"));
+    assert_eq!(
+        paths_in_history(&f, a),
+        ["a.md"; 2].map(brain_index::identity::hashed_path)
+    );
+    assert_eq!(path_of(&f, b), "b.md");
+    assert_eq!(path_of(&f, c), "c.md");
+    assert!(f.index().lost_told(crate::now()).unwrap().is_empty());
+}
+
+#[test]
+fn a_record_hashed_when_purged_returns_under_another_name() {
+    let f = Fixture::new();
+    f.put("a.md", &long("quince"));
+    pass(&f);
+    let id = gone(&f, "a.md");
+    let store = Store::open(f.data.path()).unwrap();
+    assert_eq!(store.hash_gone_paths(&[id], crate::now()).unwrap(), 1);
+    f.put("b.md", &long("quince"));
+    pass(&f);
+    assert_eq!(f.record_of("b.md"), Some(id.to_string()));
+    assert_eq!(path_of(&f, id), "b.md");
+    assert_eq!(
+        one::<i64>(
+            &f.store(),
+            "SELECT path_hashed FROM notes WHERE id = ?1",
+            [id.to_string()]
+        ),
+        0
+    );
+    assert_eq!(whats(&f, &id.to_string())[..3], ["new", "gone", "returned"]);
+    assert_eq!(
+        store.hash_gone_paths(&[id], crate::now()).unwrap(),
+        0,
+        "back, so not gone"
+    );
+    assert_eq!(path_of(&f, id), "b.md");
+    gone(&f, "b.md");
+    assert_eq!(store.hash_gone_paths(&[id], crate::now()).unwrap(), 1);
+    let [a, b] = ["a.md", "b.md"].map(brain_index::identity::hashed_path);
+    let held = paths_in_history(&f, id);
+    assert!(
+        held.iter().all(|p| *p == a || *p == b),
+        "each hashed once: {held:?}"
+    );
+    assert!(held.contains(&a) && held.contains(&b), "{held:?}");
+}

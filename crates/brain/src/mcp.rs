@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
-use brain_index::store::Updating;
+use brain_index::store::{Lost, Updating};
 use brain_index::{Due, Hit, Index, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
@@ -106,6 +106,30 @@ pub(crate) const DUE_SHOWN: usize = 20;
 const DUE_BYTES: usize = 9_500;
 
 /// The notes left open, newest first, as many as are shown and fit in half the reply.
+/// The notes brain lost track of, within a quarter of what `due` may say.
+fn lost_part(lost: &[Lost]) -> String {
+    let mut out = String::new();
+    let mut listed = 0;
+    for l in lost {
+        let line = format!(
+            "\n{}",
+            brain::out::lost(&fence_ref(l.id, &l.path, "", None), l)
+        );
+        if out.len() + line.len() > DUE_BYTES / 4 - MORE_BYTES {
+            continue;
+        }
+        out.push_str(&line);
+        listed += 1;
+    }
+    if listed < lost.len() {
+        out.push_str(&format!(
+            "\n{} more not listed: `brain due` names them all.",
+            lost.len() - listed
+        ));
+    }
+    out
+}
+
 fn open_part(open: &Open) -> String {
     let mut out = String::new();
     if !open.notes.is_empty() {
@@ -136,8 +160,8 @@ fn open_part(open: &Open) -> String {
 
 /// How many are due and of what kind, then the longest overdue that fit, then the notes left open,
 /// whose room is taken first.
-fn due_reply(due: &[Due], today: Date, within: i64, open: &Open) -> String {
-    let left = open_part(open);
+fn due_reply(due: &[Due], today: Date, within: i64, open: &Open, lost: &[Lost]) -> String {
+    let left = format!("{}{}", open_part(open), lost_part(lost));
     if due.is_empty() {
         return format!("Nothing of theirs is due.{left}");
     }
@@ -740,7 +764,8 @@ impl Server {
             let index = s.index_of(&vault)?;
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
-            Ok(due_reply(&due, today, within, &open))
+            let lost = index.lost_told(s.clock.now())?;
+            Ok(due_reply(&due, today, within, &open, &lost))
         })
         .await
     }
@@ -1030,9 +1055,31 @@ mod tests {
             today,
             14,
             &left(Vec::new(), 0),
+            &[],
         );
         assert!(reply.contains("path=\"next.md\""), "{reply}");
         assert!(reply.contains("\n1 more not listed"), "{reply}");
+    }
+
+    /// A folder of owned notes deleted at once is named within the reply, the rest counted.
+    #[test]
+    fn lost_notes_past_the_cap_are_counted() {
+        let today: Date = "2026-01-02".parse().expect("a date");
+        let lost: Vec<Lost> = (0..50)
+            .map(|n| Lost {
+                id: uuid::Uuid::nil(),
+                path: format!("{}{n}.md", "&".repeat(300)),
+                what: vec!["owned"],
+                gone_at: jiff::Timestamp::UNIX_EPOCH,
+            })
+            .collect();
+        let reply = due_reply(&[], today, 14, &left(Vec::new(), 0), &lost);
+        assert!(reply.len() <= DUE_BYTES, "{}", reply.len());
+        assert!(reply.contains("0.md\""), "{reply}");
+        assert!(
+            reply.contains(" more not listed: `brain due` names them all."),
+            "{reply}"
+        );
     }
 
     fn left(notes: Vec<Written>, unread: usize) -> Open {
@@ -1071,7 +1118,7 @@ mod tests {
                     kind: Kind::Knowledge,
                 })
                 .collect();
-            let reply = due_reply(&due, today, 14, &left(Vec::new(), 0));
+            let reply = due_reply(&due, today, 14, &left(Vec::new(), 0), &[]);
             assert!(reply.len() <= DUE_BYTES, "{len}: {}", reply.len());
             let part = open_part(&left((0..30).map(|n| written(path(n))).collect(), 3));
             assert!(part.len() <= DUE_BYTES / 2, "{len}: {}", part.len());

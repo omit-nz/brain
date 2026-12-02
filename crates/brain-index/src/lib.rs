@@ -188,6 +188,16 @@ impl Index {
             .optional()?)
     }
 
+    /// The gone notes that held what the person told brain, until their seven days have passed,
+    /// so what was told is never lost unsaid.
+    pub fn lost_told(&self, now: jiff::Timestamp) -> anyhow::Result<Vec<store::Lost>> {
+        Ok(store::gone(&self.conn, "store.notes")?
+            .into_iter()
+            .filter(|g| g.named(now))
+            .map(|g| g.lost)
+            .collect())
+    }
+
     /// `owner`'s kept notes whose review falls on or before `by`, oldest review first.
     pub fn due(&self, owner: &str, by: jiff::civil::Date) -> anyhow::Result<Vec<Due>> {
         let mut st = self.conn.prepare(
