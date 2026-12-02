@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import SQLite3
 
 @testable import MeetCore
@@ -53,4 +54,32 @@ final class FakeStore {
         }
         return path
     }
+}
+
+/// A synthetic two-track call: a tone of the given level on each track, as the iPhone's file holds them.
+func makeTwoTrackMovie(at url: URL, you: Float, them: Float, seconds: Double = 1) async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tracks-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let composition = AVMutableComposition()
+    for (index, level) in [you, them].enumerated() {
+        let part = folder.appendingPathComponent("track\(index).m4a")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        let frames = AVAudioFrameCount(44100 * seconds)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+        buffer.frameLength = frames
+        for i in 0..<Int(frames) { buffer.floatChannelData![0][i] = level * sin(Float(i) * 0.05) }
+        // The file is finished when it is released, so it is written in a scope of its own.
+        do {
+            let file = try AVAudioFile(forWriting: part, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1])
+            try file.write(from: buffer)
+        }
+        let asset = AVURLAsset(url: part)
+        let source = try await asset.loadTracks(withMediaType: .audio)[0]
+        let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!
+        try track.insertTimeRange(CMTimeRange(start: .zero, duration: try await asset.load(.duration)), of: source, at: .zero)
+    }
+    try? FileManager.default.removeItem(at: url)
+    let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough)!
+    try await export.export(to: url, as: .mov)
 }
