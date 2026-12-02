@@ -5,7 +5,6 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use brain_index::Index;
 use brain_note::{Entry, Note, Vault};
 use brain_platform::account;
 use brain_platform::clock::Clock;
@@ -148,7 +147,10 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
 
     create_dir_private(&dirs.data)?;
     let vault = make_vault(&root)?;
-    Index::open(&dirs.data.join("index.db"))?;
+    // The writer makes the store and the index; a running daemon does, or this setup when none is.
+    if let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? {
+        crate::daemon::writer_index(dirs, &vault, clock.now())?;
+    }
     {
         let held = Lock::acquire(&dirs.data.join(offer::LOCK))?;
         if let Err(e) = offer::tidy(&dirs.data, clock, &held) {

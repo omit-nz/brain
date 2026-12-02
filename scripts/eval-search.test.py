@@ -25,10 +25,17 @@ elif sys.argv[1] == "index":
     vault = pathlib.Path((home / "config/config.toml").read_text().split('"')[1])
     with (vault / "secret-note.md").open("a") as note:
         note.write("an id\\\\n")
-    with sqlite3.connect(home / "data/index.db") as db:
-        if db.execute("SELECT value FROM meta WHERE key = 'vault'").fetchone() != (str(vault),):
-            sys.exit("the index is of another vault")
-        db.execute("INSERT INTO meta VALUES ('indexed', 'yes')")
+    if (home / "data/store.db").exists():
+        with sqlite3.connect(home / "data/store.db") as db:
+            held = db.execute("SELECT path FROM vaults UNION ALL SELECT path FROM sources")
+            if held.fetchall() != [(os.path.realpath(vault),)] * 2:
+                sys.exit("the store is of another vault")
+            db.execute("INSERT INTO meta VALUES ('indexed', 'yes')")
+    else:
+        with sqlite3.connect(home / "data/index.db") as db:
+            if db.execute("SELECT value FROM meta WHERE key = 'vault'").fetchone() != (str(vault),):
+                sys.exit("the index is of another vault")
+            db.execute("INSERT INTO meta VALUES ('indexed', 'yes')")
     if (home / "data/models/embedder").is_file():
         print(table["index"])
     else:
@@ -68,7 +75,8 @@ def listed(due=(), left_open=()):
     return {"due": [hit(p) for p in due], "open": [hit(p) for p in left_open], "open_more": 0}
 
 
-def run(cases, last, candidate, index=INDEXED, runtime=True, args=None, due=({}, {})):
+def run(cases, last, candidate, index=INDEXED, runtime=True, args=None, due=({}, {}),
+        store=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         (root / "vault").mkdir()
@@ -80,10 +88,24 @@ def run(cases, last, candidate, index=INDEXED, runtime=True, args=None, due=({},
         if runtime:
             (data / "bin/brain-current/lib").mkdir(parents=True)
             (data / "bin/brain-current/lib/libonnxruntime.dylib").write_text("runtime\n")
-        with sqlite3.connect(data / "index.db") as db:
-            db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
-            db.execute("INSERT INTO meta VALUES ('vault', 'elsewhere')")
-        installed = (data / "index.db").read_bytes()
+        if store:
+            # As a release with its own record leaves it: the store names the vault by its path.
+            with sqlite3.connect(data / "store.db") as db:
+                db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+                db.execute("CREATE TABLE vaults (id TEXT PRIMARY KEY, path TEXT)")
+                db.execute("CREATE TABLE sources (vault TEXT, path TEXT)")
+                db.execute("INSERT INTO vaults VALUES ('v', ?)", [os.path.realpath(root / "vault")])
+                db.execute("INSERT INTO sources VALUES ('v', ?)", [os.path.realpath(root / "vault")])
+            with sqlite3.connect(data / "index-2.db") as db:
+                db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+                db.execute("INSERT INTO meta VALUES ('vault', 'v')")
+            names = ("store.db", "index-2.db")
+        else:
+            with sqlite3.connect(data / "index.db") as db:
+                db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+                db.execute("INSERT INTO meta VALUES ('vault', 'elsewhere')")
+            names = ("index.db",)
+        installed = [(data / name).read_bytes() for name in names]
         (root / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
         bins = []
         for name, version, answers, dues in (("last", "0.2.5", last, due[0]),
@@ -101,7 +123,7 @@ def run(cases, last, candidate, index=INDEXED, runtime=True, args=None, due=({},
             capture_output=True, text=True, timeout=120,
             env={k: v for k, v in os.environ.items() if not k.startswith(("BRAIN", "ORT_"))})
         kept = (root / "vault/secret-note.md").read_text() == "words\n" and \
-            (data / "index.db").read_bytes() == installed
+            [(data / name).read_bytes() for name in names] == installed
         return done.returncode, done.stdout + done.stderr, kept
 
 
@@ -123,6 +145,8 @@ code, said, kept = run(one, good, good)
 check("a case both pass does not block", code == 0 and "case 1: pass" in said, said)
 check("the gate never touches the vault or index", kept, said)
 check("the output names both versions", "0.2.6 against 0.2.5" in said, said)
+code, said, kept = run(one, good, good, store=True)
+check("a store seeds each release, moved to the copied vault", code == 0 and kept, said)
 code, said, _ = run(one, good, {})
 check("a case that passed and now fails blocks", code == 1 and "case 1: FAIL, blocks" in said, said)
 code, said, _ = run(one, {}, {})

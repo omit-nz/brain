@@ -93,6 +93,26 @@ fn correct_writes_a_rule_note_that_names_its_target() {
 }
 
 #[test]
+fn correct_names_a_note_by_the_id_its_file_holds_else_its_path() {
+    let h = Home::new();
+    h.init();
+    h.put(
+        "held.md",
+        "---\nid: 0195f2e0-0000-7000-8000-0000000000c2\n---\nthe id is in the file\n",
+    );
+    h.put("bare.md", "no id in this file\n");
+    h.run(&["index"]);
+    for (target, named) in [
+        ("held.md", "corrects: 0195f2e0-0000-7000-8000-0000000000c2"),
+        ("bare.md", "corrects: bare.md"),
+    ] {
+        let rel = h.run(&["correct", target, "not so"]);
+        let note = fs::read_to_string(h.vault.path().join(rel.trim())).unwrap();
+        assert!(note.contains(named), "{named} missing:\n{note}");
+    }
+}
+
+#[test]
 fn correct_refuses_an_unknown_target() {
     let h = Home::new();
     h.init();

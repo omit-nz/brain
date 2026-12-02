@@ -173,10 +173,11 @@ fn start_refuses_without_a_config_or_index() {
     let out = s.brain(&["start"]);
     assert_eq!(out.status.code(), Some(1), "no config");
     s.h.init();
-    let index = s.h.home.path().join("data/index.db");
+    let index = s.h.index_db();
+    fs::remove_file(&index).unwrap();
     fs::create_dir_all(&index).unwrap();
     let out = s.brain(&["start"]);
-    assert_eq!(out.status.code(), Some(1), "an index that will not open");
+    assert_eq!(out.status.code(), Some(1), "an index that cannot be made");
     assert!(s.stub.calls().is_empty());
 }
 

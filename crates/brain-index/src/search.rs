@@ -7,9 +7,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_note::{Disclosure, Kind, Place};
-use jiff::Timestamp;
 use jiff::civil::Date;
-use jiff::tz::TimeZone;
 use ll_core::embed::EmbeddingProvider;
 use ll_core::graph::{GraphEdges, personalized_pagerank};
 use ll_core::rerank::rerank;
@@ -17,9 +15,10 @@ use ll_core::scoring::{
     FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, fts_escape_or,
     try_fts_bm25_query,
 };
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 
 use crate::Index;
+use crate::embed::RECIPE;
 use crate::recent::{self, Named};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +41,7 @@ pub struct Query<'a> {
 
 #[derive(Debug, Clone)]
 pub struct Hit {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
     pub kind: Kind,
@@ -51,8 +50,10 @@ pub struct Hit {
     pub score: f64,
     pub snippet: String,
     pub body: String,
-    /// The day, here, the note's file was last changed; `None` while it waits for its id.
-    pub modified: Option<Date>,
+    /// The day brain saw the note's words change; `None` until they change after it first saw it.
+    pub changed: Option<Date>,
+    /// The day brain first saw the note, never when it was written.
+    pub first_seen: Date,
     /// The day the note says it was written; `None` when it says none that has come.
     pub said: Option<Date>,
     /// The path of the note that corrects or supersedes this one.
@@ -155,13 +156,6 @@ fn snippet(body: &str) -> String {
     }
 }
 
-/// The day here of a file's time. No file has a time before 1970; a note waiting for its id is
-/// stored with one, to be read again.
-fn day(mtime_ns: i64) -> Option<Date> {
-    let at = (mtime_ns >= 0).then(|| Timestamp::from_nanosecond(mtime_ns.into()).ok())??;
-    Some(at.to_zoned(TimeZone::system()).date())
-}
-
 fn stem(path: &str) -> String {
     Path::new(path)
         .file_stem()
@@ -251,11 +245,11 @@ impl Index {
         if let Some(provider) = provider {
             let qv = provider.embed_query(text)?;
             let mut st = self.conn.prepare(&format!(
-                "SELECT n.path, e.data FROM embeddings e JOIN {items} n ON n.id = e.id
-                 WHERE e.model = ?1"
+                "SELECT n.path, v.data FROM vectors v JOIN {items} n ON n.text_hash = v.text_hash
+                 WHERE v.model = ?1 AND v.recipe = ?2"
             ))?;
             let mut scored: Vec<(String, f32)> = st
-                .query_map([&provider.config().model_id], |r| {
+                .query_map(params![provider.config().model_id, RECIPE], |r| {
                     let data: Vec<u8> = r.get(1)?;
                     let v: Vec<f32> = data
                         .as_chunks::<4>()
@@ -358,25 +352,29 @@ impl Index {
         q: &Query<'_>,
     ) -> anyhow::Result<Option<Hit>> {
         let mut st = self.conn.prepare_cached(&format!(
-            "SELECT n.note_uuid, n.title, n.kind, n.disclosure, c.body, n.place, n.mtime_ns, n.said
-             FROM {items} n JOIN notes_content c ON c.id = n.id WHERE n.path = ?1"
+            "SELECT n.note, n.title, n.kind, n.disclosure, c.body, n.place, k.first_seen,
+                    k.changed, k.told_said
+             FROM {items} n JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
+             WHERE n.path = ?1"
         ))?;
         let row = st
             .query_row([&path], |r| {
                 Ok((
-                    r.get::<_, Option<String>>(0)?,
+                    crate::record_id(r, 0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
-                    r.get::<_, i64>(6)?,
+                    r.get::<_, String>(6)?,
                     r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
                 ))
             })
             .optional()?;
         // A path the view does not hold is not a hit; any other failure is an error.
-        let Some((uuid, title, kind, disclosure, body, place, mtime_ns, dates)) = row else {
+        let Some((note, title, kind, disclosure, body, place, first_seen, changed, dates)) = row
+        else {
             return Ok(None);
         };
         let kind = Kind::parse(&kind);
@@ -384,7 +382,7 @@ impl Index {
             return Ok(None);
         }
         Ok(Some(Hit {
-            note_uuid: uuid.and_then(|u| u.parse().ok()),
+            note,
             path,
             title,
             kind,
@@ -393,7 +391,8 @@ impl Index {
             score,
             snippet: snippet(&body),
             body,
-            modified: day(mtime_ns),
+            changed: changed.as_deref().map(str::parse).transpose()?,
+            first_seen: first_seen.parse()?,
             said: recent::said(dates.as_deref(), q.today),
             overtaken_by: None,
             added: false,
@@ -403,8 +402,9 @@ impl Index {
     /// Every note as far as a declaration can name it, `seen` when `view` holds it.
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.path, n.note_uuid, n.said, n.corrects, n.supersedes, v.id IS NOT NULL
-             FROM notes n LEFT JOIN {view} v ON v.id = n.id"
+            "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
+                    v.id IS NOT NULL
+             FROM known n LEFT JOIN {view} v ON v.id = n.id"
         ))?;
         let notes = st.query_map([], |r| {
             Ok(Named {

@@ -1,24 +1,42 @@
-//! The one place a connection to any of brain's databases opens: the index, the activity store
-//! and the sessions store.
+//! The one place a connection to any of brain's databases opens: the store, the index, the
+//! activity store and the sessions store; and the one place the store is attached to a connection.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::SystemTime;
 
 use anyhow::{Context, bail};
-use brain_platform::fs::{create_dir_private, ensure_private_file};
+use brain_platform::clock::{Clock, SystemClock};
+use brain_platform::fs::{create_dir_private, ensure_private_file, remove, replace_file};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// The index's migrations in order; a database's schema version is how many have run.
-pub const INDEX_MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/0001_notes.sql"),
-    include_str!("../migrations/0002_dates.sql"),
-];
+pub const INDEX_MIGRATIONS: &[&str] = &[include_str!("../migrations/index2/0001_index.sql")];
+
+/// How hard a database holds what it is told. `Full` is for what brain cannot read again from
+/// anywhere else: every commit is synced, and before a migration changes its schema a copy of it
+/// is kept beside it, `<file>.v<version>`, until a later run opens it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Durability {
+    Normal,
+    Full,
+}
+
+/// When this process started, as far as a database knows: a migration copy written before it is
+/// from an earlier run, and one written since is this run's own.
+static STARTED: LazyLock<SystemTime> = LazyLock::new(|| SystemClock.now().into());
 
 /// Opens the database at `path`, making it owner-only whether it is new or not, and brings its
 /// schema up to date with `migrations`. SQLite creates the WAL and shared-memory files with the
 /// database file's mode, so they stay private too. Processes opening the same database at once
 /// share one file and one migration. A database from a newer brain is refused rather than read
 /// wrong.
-pub fn open(path: &Path, migrations: &[&str]) -> anyhow::Result<Connection> {
+pub fn open(
+    path: &Path,
+    migrations: &[&str],
+    durability: Durability,
+) -> anyhow::Result<Connection> {
+    LazyLock::force(&STARTED);
     let (dir, name) = match (path.parent(), path.file_name()) {
         (Some(dir), Some(name)) => (dir, name),
         _ => bail!("{} is not a file path", path.display()),
@@ -28,13 +46,197 @@ pub fn open(path: &Path, migrations: &[&str]) -> anyhow::Result<Connection> {
     let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
     use_wal(&conn)?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    let sync = match durability {
+        Durability::Normal => "NORMAL",
+        Durability::Full => "FULL",
+    };
+    conn.pragma_update(None, "synchronous", sync)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    migrate(&mut conn, migrations).with_context(|| format!("migrating {}", path.display()))?;
+    // Deleted rows are zeroed, not left in free pages; a database attached later takes this too.
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    let copy = (durability == Durability::Full).then_some(path);
+    migrate(&mut conn, migrations, copy)
+        .with_context(|| format!("migrating {}", path.display()))?;
+    if let Some(path) = copy {
+        drop_earlier_copies(path)?;
+    }
     Ok(conn)
 }
 
+/// `open`, for a database that must already exist: `None`, and nothing made, when it does not.
+pub fn open_existing(
+    path: &Path,
+    migrations: &[&str],
+    durability: Durability,
+) -> anyhow::Result<Option<Connection>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    open(path, migrations, durability).map(Some)
+}
+
+/// Attaches the database at `path` to `conn` as `schema`, read and written with full sync. It is
+/// never made or migrated here: a missing one, or one behind `migrations`, is `Updating`, since
+/// only a writer migrates; one from a newer brain is `Newer`.
+pub fn attach(
+    conn: &Connection,
+    path: &Path,
+    schema: &str,
+    migrations: &[&str],
+) -> anyhow::Result<()> {
+    if !path.is_file() {
+        return Err(crate::store::Updating.into());
+    }
+    conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()])
+        .with_context(|| format!("attaching {}", path.display()))?;
+    conn.pragma_update(Some(schema), "synchronous", "FULL")?;
+    let found: Option<String> = conn
+        .query_row(
+            &format!("SELECT value FROM \"{schema}\".meta WHERE key = 'schema_version'"),
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let found: usize = found.map(|v| v.parse()).transpose()?.unwrap_or(0);
+    if found > migrations.len() {
+        return Err(Newer {
+            found,
+            ours: migrations.len(),
+        }
+        .into());
+    }
+    if found < migrations.len() {
+        return Err(crate::store::Updating.into());
+    }
+    Ok(())
+}
+
+/// A `file:` URI for `path` that opens it read and write and never makes it. Every byte but
+/// `A-Za-z0-9-._~/:` is percent-encoded, so a folder named with `#`, `?` or `%` names that folder.
+fn uri(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    // Windows' verbatim forms, `\\?\C:\...` and `\\?\UNC\server\...`, in their plain spelling.
+    let text = match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+        (Some(unc), _) => format!(r"\\{unc}"),
+        (None, Some(local)) => local.to_owned(),
+        (None, None) => text.into_owned(),
+    }
+    .replace('\\', "/");
+    // The authority is always empty, so the path is all of it: `/a` is `file:///a`, a share
+    // `//server/a` is `file:////server/a`, and `C:/a` takes its own slash, `file:///C:/a`.
+    let lead = if text.starts_with('/') { "//" } else { "///" };
+    let mut out = format!("file:{lead}");
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) || b == b':' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out.push_str("?mode=rw");
+    out
+}
+
+/// A database another release wrote, opened to read only: `None` when it is not there.
+pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Ok(Some(Connection::open_with_flags(path, flags)?))
+}
+
+/// A connection to no file, for a database to be attached to.
+pub fn open_memory() -> anyhow::Result<Connection> {
+    Ok(Connection::open_in_memory()?)
+}
+
+/// Puts the database `conn` built at `built` in place of `to`: everything written moves into the
+/// file, the connection closes, and a `-wal` or `-shm` left beside either name goes first, since a
+/// stale log beside a renamed-in database would be read as its own.
+pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    conn.close().map_err(|(_, e)| e)?;
+    remove_logs(to)?;
+    remove_logs(built)?;
+    replace_file(built, to).with_context(|| format!("putting {} in place", to.display()))
+}
+
+/// Removes the database at `path` and the `-wal` and `-shm` beside it.
+pub fn clear(path: &Path) -> anyhow::Result<()> {
+    remove(path)?;
+    remove_logs(path)
+}
+
+/// Removes the `-wal` and `-shm` beside `path`.
+fn remove_logs(path: &Path) -> anyhow::Result<()> {
+    for end in ["-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(end);
+        remove(Path::new(&name))?;
+    }
+    Ok(())
+}
+
+/// The copy of `path` kept before the migration from `version`.
+fn copy_of(path: &Path, version: usize) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".v{version}"));
+    PathBuf::from(name)
+}
+
+/// Copies the database `conn` holds to `copy_of(path, version)`.
+fn keep_copy(conn: &Connection, path: &Path, version: usize) -> anyhow::Result<()> {
+    vacuum_into(conn, &copy_of(path, version))
+        .with_context(|| format!("copying {} before migrating it", path.display()))
+}
+
+/// Copies the database `conn` holds to `to`, through an owner-only file of this process's own:
+/// `VACUUM INTO` writes into an empty file that exists, so the copy is never readable by others,
+/// and refuses one that holds anything, so a leftover never blocks it.
+pub(crate) fn vacuum_into(conn: &Connection, to: &Path) -> anyhow::Result<()> {
+    let mut tmp = to.as_os_str().to_owned();
+    tmp.push(format!(".tmp.{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let (dir, name) = (tmp.parent().unwrap_or(Path::new(".")), tmp.file_name());
+    remove(&tmp)?;
+    ensure_private_file(dir, Path::new(name.context("a database path has a name")?))?;
+    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+    replace_file(&tmp, to)?;
+    Ok(())
+}
+
+/// Removes the migration copies of `path` written before this process started, half ones too:
+/// the migrations they were kept for have committed since.
+fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let prefix = format!("{}.v", name.to_string_lossy());
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file.starts_with(&prefix) && entry.metadata()?.modified()? < *STARTED {
+            remove(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 const BUSY_MS: u64 = 5000;
+
+/// Writes `schema`'s WAL into its database and empties it, so rows deleted with secure_delete
+/// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
+/// the next call empties it.
+pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
+    conn.query_row(
+        &format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)"),
+        [],
+        |_| Ok(()),
+    )?;
+    Ok(())
+}
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
 /// the same moment with SQLITE_BUSY at once rather than waiting. WAL is kept in the file, so that
@@ -104,15 +306,27 @@ impl std::fmt::Display for Newer {
 
 impl std::error::Error for Newer {}
 
-fn migrate(conn: &mut Connection, migrations: &[&str]) -> anyhow::Result<()> {
+/// Brings `conn`'s schema up to date. With `copy`, a database at version 1 or more is first
+/// copied beside it.
+fn migrate(conn: &mut Connection, migrations: &[&str], copy: Option<&Path>) -> anyhow::Result<()> {
     // A database already up to date is only read, so opening it never waits on a writer.
     if version(conn, migrations)? == migrations.len() {
         return Ok(());
     }
     // Immediate: the write lock is taken before the version is read again, so two openers never
     // both read the old version and race to upgrade.
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let version = version(&tx, migrations)?;
+    let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut version = version(&tx, migrations)?;
+    if let Some(path) = copy
+        && version > 0
+    {
+        // VACUUM cannot run inside a transaction, so the lock is let go for the copy and taken
+        // again; another opener may have migrated meanwhile, which the second read sees.
+        tx.rollback()?;
+        keep_copy(conn, path, version)?;
+        tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        version = self::version(&tx, migrations)?;
+    }
     for sql in &migrations[version..] {
         tx.execute_batch(sql)?;
     }

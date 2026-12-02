@@ -1,0 +1,19 @@
+//! The names of brain's record files in its data folder.
+
+/// What brain was told and what it found: never rebuilt.
+pub const STORE: &str = "store.db";
+/// What the files say, keyed by record id: rebuilt from the vault and the store.
+pub const INDEX: &str = "index-2.db";
+/// The index of a release before the store, read once by the upgrade.
+pub const OLD_INDEX: &str = "index.db";
+/// The store's daily copies.
+pub const COPIES: &str = "store-copies";
+/// Says a store was made here once, so a missing one is restored from its copies, not built anew.
+pub const MADE: &str = "store.made";
+/// Held by the one process that writes the store and the index.
+pub const WRITER_LOCK: &str = "writer.lock";
+
+/// The name `file` is built under before it is put in place whole.
+pub fn building(file: &str) -> String {
+    format!("{file}.building")
+}

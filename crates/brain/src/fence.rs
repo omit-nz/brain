@@ -27,16 +27,12 @@ pub fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-pub fn attrs(id: Option<uuid::Uuid>, path: &str, title: &str, kind: Option<Kind>) -> String {
-    let mut a = String::new();
-    if let Some(id) = id {
-        a.push_str(&format!(" id=\"{id}\""));
-    }
-    a.push_str(&format!(
-        " path=\"{}\" title=\"{}\"",
+pub fn attrs(id: uuid::Uuid, path: &str, title: &str, kind: Option<Kind>) -> String {
+    let mut a = format!(
+        " id=\"{id}\" path=\"{}\" title=\"{}\"",
         escape(path),
         escape(&title.chars().take(TITLE_CHARS).collect::<String>())
-    ));
+    );
     if let Some(k) = kind {
         a.push_str(&format!(" kind=\"{}\"", k.as_str()));
     }
@@ -44,7 +40,7 @@ pub fn attrs(id: Option<uuid::Uuid>, path: &str, title: &str, kind: Option<Kind>
 }
 
 /// A note named without its body.
-pub fn fence_ref(id: Option<uuid::Uuid>, path: &str, title: &str, kind: Option<Kind>) -> String {
+pub fn fence_ref(id: uuid::Uuid, path: &str, title: &str, kind: Option<Kind>) -> String {
     format!("<note{} />", attrs(id, path, title, kind))
 }
 

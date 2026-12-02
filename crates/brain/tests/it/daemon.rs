@@ -74,7 +74,7 @@ impl Daemon {
         passes
     }
 
-    fn wait_for_passes(&self, n: usize) {
+    pub(crate) fn wait_for_passes(&self, n: usize) {
         until(
             &format!("pass {n}"),
             || self.passes() >= n,
@@ -864,6 +864,66 @@ fn a_removed_note_leaves_the_traces_while_the_daemon_runs() {
     assert_eq!(held(), 1);
     fs::remove_file(h.vault.path().join("due.md")).unwrap();
     until("the note purged", || held() == 0, || d.stderr());
+}
+
+/// The traces of a note the session brief showed, counted by note.
+fn traced(h: &Home) -> i64 {
+    let db = h.home.path().join("data").join(brain_reflex::TRACES);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM span_sources WHERE source LIKE 'note:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn session_start(h: &Home) {
+    h.brain()
+        .args(["hook", "session-start"])
+        .write_stdin("{}")
+        .assert()
+        .success();
+}
+
+/// A purge is done once: a note made private loses its traces, and made shared again, the traces
+/// it makes then stay through the passes after; so do a note's that went and came back.
+#[test]
+fn a_purge_is_done_once_and_later_traces_stay() {
+    for (leave, back) in [("private", "shared"), ("gone", "back")] {
+        let h = Home::new();
+        h.init();
+        let due =
+            "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: robin\nreview: 2020-01-01\n";
+        let shared = format!("{due}---\nbody\n");
+        h.put("due.md", &shared);
+        let d = Daemon::start(&h);
+        wait_for_notes(&h, &d, 1);
+        session_start(&h);
+        assert_eq!(traced(&h), 1, "{leave}");
+        if leave == "private" {
+            h.put("due.md", &format!("{due}visibility: private\n---\nbody\n"));
+        } else {
+            fs::remove_file(h.vault.path().join("due.md")).unwrap();
+        }
+        until("the note purged", || traced(&h) == 0, || d.stderr());
+        h.put("due.md", &shared);
+        until(
+            &format!("the note {back}"),
+            || found(&h, "body") == ["due.md"],
+            || d.stderr(),
+        );
+        session_start(&h);
+        assert_eq!(traced(&h), 1, "{back}");
+        // Two more passes, each a chance to purge it again.
+        let passes = d.passes();
+        h.put("other.md", "another note\n");
+        d.wait_for_passes(passes + 1);
+        h.put("other.md", "another note, edited\n");
+        d.wait_for_passes(passes + 2);
+        assert_eq!(traced(&h), 1, "{back}: its traces stay");
+    }
 }
 
 #[test]

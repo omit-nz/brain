@@ -81,12 +81,21 @@ def home(binary, root, vault, data, runtime):
         shutil.copytree(data / "models", scratch / "data/models")
     (scratch / "config/config.toml").write_text(
         f'vault = "{copy}"\nme = "{me(data)}"\n\n[usage]\nsend = false\n')
-    seed = data / "index.db"
-    if seed.exists():
+    # The store and its index, or a release before the store's index, each moved to the copy: the
+    # store names a vault by its canonical path, the old index by the path it was given.
+    for name in ("store.db", "index-2.db", "index.db"):
+        seed = data / name
+        if not seed.exists():
+            continue
         with sqlite3.connect(f"file:{seed}?mode=ro", uri=True) as source, \
-                sqlite3.connect(scratch / "data/index.db") as copied:
+                sqlite3.connect(scratch / "data" / name) as copied:
             source.backup(copied)
-            copied.execute("UPDATE meta SET value = ? WHERE key = 'vault'", [str(copy)])
+            if name == "store.db":
+                moved = [os.path.realpath(copy), os.path.realpath(vault)]
+                copied.execute("UPDATE vaults SET path = ? WHERE path = ?", moved)
+                copied.execute("UPDATE sources SET path = ? WHERE path = ?", moved)
+            elif name == "index.db":
+                copied.execute("UPDATE meta SET value = ? WHERE key = 'vault'", [str(copy)])
     env = scratch_env(scratch)
     env["ORT_DYLIB_PATH"] = runtime
     said = run(binary, env, "index")

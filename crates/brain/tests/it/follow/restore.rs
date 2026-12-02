@@ -821,6 +821,8 @@ fn removing_a_changed_copy_purges_the_archived_memorys_traces_too() {
     pass(&h);
     pass(&h);
     fs::remove_file(copy_path(h.vault.path(), "one")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(traced(&h, &id_of(&copied)), 0);
     assert!(archive_path(&h, "one").exists());

@@ -111,7 +111,7 @@ fn auto_setup_makes_the_folder_the_index_and_the_config() {
     for folder in ["0-inbox", "private", "working-memory", "_archive"] {
         assert!(vault.join(folder).is_dir(), "{folder}");
     }
-    assert!(h.home.path().join("data/index.db").is_file());
+    assert!(h.index_db().is_file());
     let config = config(&h);
     assert_eq!(config["me"].as_str(), Some("Test Person"));
     assert_eq!(vault_of(&h), real(&vault));
@@ -397,7 +397,7 @@ fn setup_makes_its_data_folder_owner_only() {
 #[test]
 fn the_config_is_written_last() {
     let h = Home::new();
-    fs::create_dir_all(h.home.path().join("data/index.db")).unwrap();
+    fs::create_dir_all(h.index_db()).unwrap();
     assert_eq!(setup(&h, &["--auto"], "").status.code(), Some(1));
     assert!(!set_up(&h));
 }
@@ -1109,7 +1109,7 @@ fn init_refuses_notes_brain_did_not_make() {
         }
         assert_eq!(tree(vault), before, "{rel}");
         assert!(!set_up(&h), "{rel}");
-        assert!(!h.home.path().join("data/index.db").exists(), "{rel}");
+        assert!(!h.index_db().exists(), "{rel}");
     }
 }
 
