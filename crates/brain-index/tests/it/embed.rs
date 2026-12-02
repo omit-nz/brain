@@ -302,7 +302,7 @@ fn an_edit_outside_the_embedded_text_keeps_the_vector() {
     let mut idx = f.indexed();
     idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
     let raw = fs::read_to_string(f.vault.path().join("n000.md")).unwrap();
-    f.put("n000.md", &raw.replacen("---\n", "---\nowner: sam\n", 1));
+    f.put("n000.md", &format!("---\nowner: sam\n---\n{raw}"));
     f.reindex(&mut idx);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE owner = 'sam'"), 1);
     assert_eq!(embedded(&f), ["n000.md"]);
@@ -340,7 +340,7 @@ fn a_failed_note_is_tried_again_after_any_edit() {
     idx.embed_pending(&Picky::new("number", false), 10).unwrap();
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = -1"), 1);
     let raw = fs::read_to_string(f.vault.path().join("n000.md")).unwrap();
-    f.put("n000.md", &raw.replacen("---\n", "---\nowner: sam\n", 1));
+    f.put("n000.md", &format!("---\nowner: sam\n---\n{raw}"));
     f.reindex(&mut idx);
     let e = idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
     assert_eq!(e.done, 1);

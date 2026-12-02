@@ -19,7 +19,7 @@ fn skipped_rows(f: &Fixture) -> Vec<(String, String)> {
 
 #[cfg(unix)]
 #[test]
-fn an_unwritable_note_is_indexed_without_an_id() {
+fn a_note_with_no_id_is_indexed_whether_or_not_it_could_be_written() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     f.put("ro/a.md", "read only\n");
@@ -30,9 +30,9 @@ fn an_unwritable_note_is_indexed_without_an_id() {
     let r = idx.reindex(&f.vault());
     fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
     let r = r.unwrap();
-    assert_eq!(r.unidentified, vec!["ro/a.md"]);
+    assert_eq!(r.unidentified, vec!["b.md", "ro/a.md"]);
     assert_eq!(idx.note_count().unwrap(), 2);
-    assert!(f.uuid_of("b.md").is_some());
+    assert_eq!(f.uuid_of("b.md"), None);
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn two_notes_can_swap_ids() {
     f.put("a.md", &format!("---\nid: {ID_B}\n---\nfirst, edited\n"));
     f.put("b.md", &format!("---\nid: {ID_A}\n---\nsecond, edited\n"));
     let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!((r.changed, r.ids_reassigned), (2, 0));
+    assert_eq!(r.changed, 2);
     assert_eq!(f.uuid_of("a.md").unwrap(), ID_B);
     assert_eq!(f.uuid_of("b.md").unwrap(), ID_A);
 }
@@ -271,7 +271,7 @@ fn stats_count_every_state() {
     let s = idx.stats().unwrap();
     assert_eq!(
         (s.notes, s.embedded, s.failed, s.pending, s.unidentified),
-        (5, 2, 1, 2, 1)
+        (5, 2, 1, 2, 5)
     );
     let skipped: Vec<(&str, usize)> = s.skipped.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     assert_eq!(skipped, vec![("embedding failed", 1), ("not utf-8", 1)]);
@@ -343,10 +343,10 @@ fn indexed_then_keyed() -> (Fixture, Index, String) {
     let f = Fixture::new();
     let (key, clean) = key_and_clean();
     let rel = "working-memory/proj/a.md".to_string();
-    f.put(&rel, &clean);
+    let id = format!("---\nid: {ID_A}\n---\n");
+    f.put(&rel, &format!("{id}{clean}"));
     let mut idx = f.index();
     idx.reindex(&f.vault()).unwrap();
-    let id = f.read(&rel).replace(&clean, "");
     let path = f.vault.path().join(&rel);
     let at = fs::metadata(&path).unwrap().modified().unwrap();
     f.put(&rel, &format!("{id}{key}"));

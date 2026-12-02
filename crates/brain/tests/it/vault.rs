@@ -14,7 +14,7 @@ fn switched() -> (Home, tempfile::TempDir) {
     h.init();
     h.put(
         "old.md",
-        "---\nowner: robin\nreview: 2020-01-01\n---\nthe heron price\n",
+        "---\nid: 0195f2e0-0000-7000-8000-0000000000a1\nowner: robin\nreview: 2020-01-01\n---\nthe heron price\n",
     );
     h.run(&["index"]);
     let next = tempfile::tempdir().unwrap();

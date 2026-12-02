@@ -58,6 +58,7 @@ When a project's memory folder becomes a link to another project's, its copies m
 
 ## Limits
 
+- brain writes no id into a note it finds: a note with no id in its frontmatter is known by its path, and one that repeats another note's id is too, so renaming or moving it reads as one note removed and another added. Notes that already carry an id keep it. (`a_pass_writes_nothing_into_a_note_with_no_id`, `a_duplicate_id_leaves_both_files_alone`)
 - Only a kept note of yours, or of nobody's, can be marked still true: not one in the inbox or under `private/`, which brain would never ask about again, and not a room post, and not one whose owner brain cannot read. (`confirm_refuses_what_is_not_the_persons_to_confirm`, `a_room_post_is_neither_offered_nor_confirmed`, `confirm_never_replaces_an_owner_it_cannot_read`, `an_owner_past_a_blank_or_comment_line_is_still_an_owner`)
 - A copy of a memory you marked still true loses that when the memory changes: the words are new. (`a_confirmed_copy_still_follows_its_source`)
 - A project's memory folder moved before the old name is linked to the new one gets new copies, ones you had removed included. The old copies are archived, or kept if you edited them, and the archived ones come back if you move the folder back. (`a_folder_moved_with_no_link_is_copied_anew`)

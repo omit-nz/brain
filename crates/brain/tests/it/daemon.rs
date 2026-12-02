@@ -261,31 +261,19 @@ fn the_watcher_does_not_walk_a_linked_folder() {
 }
 
 #[test]
-fn an_id_is_not_written_into_a_note_saved_moments_ago() {
+fn the_daemon_writes_no_id_into_a_note() {
     let h = Home::new();
     h.init();
     let d = Daemon::start(&h);
     d.wait_for_passes(1);
-    let typed = "a note still being typed\n";
-    h.put("typing.md", typed);
+    let plain = "a note with no id\n";
+    h.put("plain.md", plain);
     d.wait_for_passes(2);
+    assert_eq!(found(&h, "plain"), ["plain.md"], "searchable without an id");
+    std::thread::sleep(Duration::from_secs(8));
     assert_eq!(
-        found(&h, "typed"),
-        ["typing.md"],
-        "searchable before its id"
-    );
-    assert_eq!(
-        fs::read_to_string(h.vault.path().join("typing.md")).unwrap(),
-        typed
-    );
-    until(
-        "an id in the settled note",
-        || {
-            fs::read_to_string(h.vault.path().join("typing.md"))
-                .unwrap()
-                .starts_with("---\nid: ")
-        },
-        || d.stderr(),
+        fs::read_to_string(h.vault.path().join("plain.md")).unwrap(),
+        plain
     );
     wait_for_notes(&h, &d, 1);
 }
