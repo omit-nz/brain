@@ -66,6 +66,67 @@ fn the_daemon_upgrades_before_its_first_pass() {
     assert_eq!(record_ids(&h), [ID]);
 }
 
+/// Each command that takes `writer.lock` upgrades an old home before it writes the index.
+#[test]
+fn every_writer_upgrades_an_old_home() {
+    let source = tempfile::tempdir().unwrap();
+    fs::write(source.path().join("a.md"), "egret nests\n").unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("-proj/memory/one.md");
+    fs::create_dir_all(memory.parent().unwrap()).unwrap();
+    fs::write(
+        &memory,
+        "---\nname: one\ndescription: egret\ntype: project\n---\n",
+    )
+    .unwrap();
+    type Args<'a> = &'a dyn Fn(&Home) -> Vec<String>;
+    let writers: [Args; 5] = [
+        &|_| vec!["index".into()],
+        &|h| {
+            let vault = h.vault.path().to_string_lossy().into_owned();
+            vec![
+                "init".into(),
+                "--me".into(),
+                "robin".into(),
+                "--vault".into(),
+                vault,
+            ]
+        },
+        &|_| {
+            let projects = projects.path().to_string_lossy().into_owned();
+            vec!["memory".into(), "follow".into(), projects]
+        },
+        &|_| {
+            let from = source.path().to_string_lossy().into_owned();
+            ["import", "learning-loop", "--from", &from, "--no-ll-config"]
+                .map(String::from)
+                .to_vec()
+        },
+        &|_| {
+            [
+                "import",
+                "clear-review-dates",
+                "--imported-on",
+                "2026-01-01",
+                "--apply",
+            ]
+            .map(String::from)
+            .to_vec()
+        },
+    ];
+    for args in writers {
+        let h = old_home();
+        let args = args(&h);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        h.run(&args);
+        assert!(record_ids(&h).contains(&ID.to_string()), "{args:?}");
+        assert!(
+            !h.home.path().join("data").join(files::OLD_INDEX).exists(),
+            "{args:?}"
+        );
+    }
+}
+
 #[test]
 fn a_setup_over_an_old_index_upgrades_it() {
     let h = old_home();

@@ -29,9 +29,11 @@ pub struct Upgraded {
 
 /// Makes the store and the index in `data` when either is missing, from the old index and the
 /// vault, and clears what an older release or a cut run left. Called only by the holder of
-/// `writer.lock`, before its first pass. `Some` when it built either file.
+/// `writer.lock`, before its first pass. `Some` when it built either file from an older release's
+/// index; a new vault's files are made, not upgraded.
 pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Option<Upgraded>> {
     let at = |name: &str| data.join(name);
+    let old = at(files::OLD_INDEX).is_file();
     let mut up = None::<Upgraded>;
     // U0. A run cut between the store's rename and its marker.
     if at(files::STORE).is_file() && !at(files::MADE).exists() {
@@ -69,7 +71,7 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
             remove(&at(&name))?;
         }
     }
-    Ok(up)
+    Ok(up.filter(|_| old))
 }
 
 fn made(data: &Path) -> anyhow::Result<()> {

@@ -1395,7 +1395,7 @@ fn import_learning_loop(
         return Ok(());
     }
     let reindexed = match lock {
-        Some(_) => index(dirs)
+        Some(_) => daemon::writer_index(dirs, &dst, SystemClock.now())
             .and_then(|mut ix| ix.reindex(&dst, SystemClock.now()))
             .inspect(|r| daemon::forget(dirs, r))
             .map(Some),
@@ -1490,7 +1490,7 @@ fn clear_review_dates(
         (done, left, stopped) = (out.done, out.left, out.stopped);
         // Said after the report: the notes are written whatever the index does.
         if writer.is_some() {
-            indexed = index(dirs)
+            indexed = daemon::writer_index(dirs, &vault, SystemClock.now())
                 .and_then(|mut ix| ix.reindex(&vault, SystemClock.now()))
                 .map(|r| daemon::forget(dirs, &r));
         }

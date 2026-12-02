@@ -398,7 +398,11 @@ fn an_old_index_held_open_does_not_stop_the_upgrade() {
 #[test]
 fn a_memory_holding_a_secret_gets_no_record() {
     let f = Fixture::new();
-    let secret = format!("PASSWORD={}\n", "q7".repeat(6));
+    // Confirmed, so a record would carry its words into confirmed_words.
+    let secret = format!(
+        "---\nconfirmed: 2026-11-01\n---\nheron PASSWORD={}\n",
+        "q7".repeat(6)
+    );
     old_brain(
         &f,
         &[("a.md", "alpha\n"), ("working-memory/proj/a.md", &secret)],
@@ -406,6 +410,20 @@ fn a_memory_holding_a_secret_gets_no_record() {
     upgrade(&f);
     let paths: Vec<String> = record_ids(&f).into_iter().map(|(p, _)| p).collect();
     assert_eq!(paths, ["a.md"]);
+    assert_eq!(
+        one::<i64>(&f.store(), "SELECT count(*) FROM confirmed_words", []),
+        0
+    );
+    assert_eq!(f.fts("heron"), Vec::<String>::new());
+}
+
+#[test]
+fn a_new_vault_is_no_upgrade() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    assert!(upgrade(&f).is_none(), "no older release's index to upgrade");
+    assert!(data_file(&f, files::STORE).is_file());
+    assert_eq!(f.count("SELECT count(*) FROM notes"), 1);
 }
 
 #[test]
