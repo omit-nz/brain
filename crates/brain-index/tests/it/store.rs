@@ -1680,3 +1680,97 @@ fn broken_frontmatter_tells_the_record_no_owner() {
     let lost = f.index().lost_told(crate::now()).unwrap();
     assert!(lost.is_empty(), "nothing was told: {lost:?}");
 }
+
+fn confirmed_words(f: &Fixture, id: &str) -> (bool, Option<String>) {
+    let s = f.store();
+    let hash: bool = one(
+        &s,
+        "SELECT confirmed_hash IS words_hash AND confirmed_hash IS NOT NULL FROM notes WHERE id = ?1",
+        [id],
+    );
+    let body = s
+        .query_row(
+            "SELECT body FROM confirmed_words WHERE note = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .ok();
+    (hash, body)
+}
+
+/// A confirmation a pass reads keeps the words as they are then, a later one replaces them, and
+/// one taken away takes them too.
+#[test]
+fn a_confirmation_a_pass_reads_keeps_its_words() {
+    let f = Fixture::new();
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\n---\nthe gate code is 4411\n",
+    );
+    f.put("b.md", "the kettle is fixed\n");
+    pass(&f);
+    let [a, b] = ["a.md", "b.md"].map(|p| f.record_of(p).unwrap());
+    let words = |body: &str| (true, Some(format!("{body}\n")));
+    assert_eq!(
+        confirmed_words(&f, &a),
+        words("the gate code is 4411"),
+        "a new note"
+    );
+    assert_eq!(confirmed_words(&f, &b), (false, None));
+    f.put(
+        "b.md",
+        "---\nconfirmed: 2026-11-02\n---\nthe kettle is fixed\n",
+    );
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &b),
+        words("the kettle is fixed"),
+        "a line added"
+    );
+    f.put(
+        "b.md",
+        "---\nconfirmed: 2026-11-03\n---\nthe kettle is new\n",
+    );
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &b),
+        words("the kettle is new"),
+        "confirmed again"
+    );
+    f.put(
+        "a.md",
+        "---\nconfirmed: someday\n---\nthe gate code is 4411\n",
+    );
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &a),
+        (false, None),
+        "a line that does not parse"
+    );
+    f.put("b.md", "the kettle is new\n");
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &b),
+        (false, None),
+        "the line taken away"
+    );
+    f.put(
+        "c.md",
+        "---\nconfirmed: 2026-11-01\n---\nthe spare key is gone\n",
+    );
+    pass(&f);
+    let c = f.record_of("c.md").unwrap();
+    f.store()
+        .execute(
+            "UPDATE notes SET confirmed = '2026-11-20' WHERE id = ?1",
+            [&c],
+        )
+        .unwrap();
+    f.put("c.md", "the spare key is gone\n");
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &c),
+        words("the spare key is gone"),
+        "a command confirmed it since"
+    );
+}

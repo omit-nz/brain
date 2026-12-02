@@ -169,17 +169,6 @@ fn build_store(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<(us
         let id = own.unwrap_or_else(Uuid::now_v7);
         let file = (r.size, r.mtime_ns, r.file);
         insert(&tx, source, id, &r.path, &r.note, file, today, &at)?;
-        // A confirmation read at upgrade takes the words as they are then.
-        if r.note.lines.confirmed.is_some() {
-            tx.execute(
-                "UPDATE store.notes SET confirmed_hash = words_hash WHERE id = ?1",
-                [id.to_string()],
-            )?;
-            tx.execute(
-                "INSERT INTO store.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)",
-                params![id.to_string(), r.note.title, r.note.body],
-            )?;
-        }
         abort_at(&format!("store-records:{}", i + 1));
     }
     tx.commit()?;

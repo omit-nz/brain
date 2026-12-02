@@ -754,6 +754,9 @@ pub(crate) fn insert(
             status.0.map(|_| today.to_string()),
         ],
     )?;
+    if confirmed.0.is_some() {
+        keep_words(tx, &id, n)?;
+    }
     file_history(tx, &id, at, "new", Some(path), n, (size, mtime_ns))
 }
 
@@ -823,6 +826,12 @@ fn update(
                         params![today.to_string(), id],
                     )?;
                 }
+                if column == "confirmed" {
+                    match value {
+                        Some(_) => keep_words(tx, &id, n)?,
+                        None => forget_words(tx, &id)?,
+                    }
+                }
                 told = true;
             }
             // C8. A line taken away clears what it set, and nothing a command set since.
@@ -837,6 +846,9 @@ fn update(
                     ),
                     [&id],
                 )?;
+                if column == "confirmed" {
+                    forget_words(tx, &id)?;
+                }
             }
             _ => {}
         }
@@ -844,6 +856,33 @@ fn update(
     if told {
         history(tx, &id, at, "told", None, None)?;
     }
+    Ok(())
+}
+
+/// The words a confirmation is of, as they are when it is read; the next one replaces them.
+fn keep_words(tx: &Transaction<'_>, id: &str, n: &Note) -> anyhow::Result<()> {
+    tx.execute(
+        "UPDATE store.notes SET confirmed_hash = words_hash WHERE id = ?1",
+        [id],
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO store.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)",
+        params![id, n.title, n.body],
+    )?;
+    Ok(())
+}
+
+/// No words are kept for a record that holds no confirmation.
+fn forget_words(tx: &Transaction<'_>, id: &str) -> anyhow::Result<()> {
+    tx.execute(
+        "UPDATE store.notes SET confirmed_hash = NULL WHERE id = ?1 AND confirmed IS NULL",
+        [id],
+    )?;
+    tx.execute(
+        "DELETE FROM store.confirmed_words
+         WHERE note = ?1 AND (SELECT confirmed FROM store.notes WHERE id = ?1) IS NULL",
+        [id],
+    )?;
     Ok(())
 }
 
