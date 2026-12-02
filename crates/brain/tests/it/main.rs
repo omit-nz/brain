@@ -510,7 +510,11 @@ fn status_counts_skips_by_reason() {
     assert_eq!(s["notes"], 1);
     assert_eq!(s["pending"], 1);
     assert_eq!(s["skipped"]["not utf-8"], 1);
-    assert_eq!(s["unidentified"], 1);
+    assert_eq!(
+        s["unidentified"],
+        serde_json::Value::Null,
+        "every note has a record id"
+    );
 }
 
 fn id_in(text: &str) -> String {

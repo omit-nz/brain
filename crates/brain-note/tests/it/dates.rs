@@ -88,3 +88,29 @@ fn a_memory_copy_is_dated_by_its_own_first_line_too() {
     );
     assert_eq!(dates("notes/ruling.md", raw), Vec::<String>::new());
 }
+
+#[test]
+fn a_date_says_where_it_came_from() {
+    let from = |path: &str, raw: &str| Note::parse(Path::new(path), raw, Place::Kept).said_from;
+    assert_eq!(
+        from("2026-11-02 call.md", "---\ndate: 2026-11-01\n---\ntext\n"),
+        ["date", "name"]
+    );
+    assert_eq!(
+        from(
+            "call.md",
+            "---\ncreated: 2026-11-01\n---\nOn 2026-10-30 we met\n"
+        ),
+        ["created", "line"]
+    );
+    let memory = "---\nmodified: 2026-11-05\n---\nA memory.\nSaid on 2026-11-03.\n";
+    assert_eq!(
+        from("working-memory/-proj/m.md", memory),
+        ["memory-line", "modified"]
+    );
+    // A bulk edit stamped the frontmatter long after the name's day: the name is tried first.
+    assert_eq!(
+        from("2026-01-02 call.md", "---\ndate: 2026-11-01\n---\ntext\n"),
+        ["name", "date"]
+    );
+}

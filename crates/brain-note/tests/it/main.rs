@@ -985,3 +985,45 @@ fn ordinary_text_holds_no_secret() {
         assert!(!holds_secret(text), "{text}");
     }
 }
+
+#[test]
+fn the_lines_brain_mirrors_are_read_as_written() {
+    let raw = "---\nconfirmed: 2026-11-01\nstatus: open\nreview: soon\nowner: sam\n---\nbody\n";
+    let n = Note::parse(Path::new("a.md"), raw, Place::Kept);
+    assert_eq!(n.confirmed, Some("2026-11-01".parse().unwrap()));
+    assert_eq!(n.status.as_deref(), Some("open"));
+    assert_eq!(n.review, None);
+    assert_eq!(n.lines.review.as_deref(), Some("soon"));
+    assert_eq!(n.lines.confirmed.as_deref(), Some("2026-11-01"));
+    assert_eq!(n.lines.status.as_deref(), Some("open"));
+    assert_eq!(n.lines.owner.as_deref(), Some("sam"));
+    let odd = Note::parse(Path::new("b.md"), "---\nstatus: maybe\n---\n", Place::Kept);
+    assert_eq!(odd.status, None);
+    assert_eq!(odd.lines.status.as_deref(), Some("maybe"));
+    let none = Note::parse(Path::new("c.md"), "just text\n", Place::Kept);
+    assert_eq!(
+        (
+            none.lines.owner,
+            none.lines.confirmed,
+            none.lines.review,
+            none.lines.status
+        ),
+        (None, None, None, None)
+    );
+}
+
+#[test]
+fn a_title_from_the_file_name_is_not_the_notes_own() {
+    let rel = Path::new("Watering.md");
+    let own = |raw: &str| Note::parse(rel, raw, Place::Kept).own_title;
+    assert_eq!(
+        own("---\ntitle: Given\n---\n# Heading\n").as_deref(),
+        Some("Given")
+    );
+    assert_eq!(own("# Heading\ntext\n").as_deref(), Some("Heading"));
+    assert_eq!(own("no heading\n"), None);
+    assert_eq!(
+        Note::parse(rel, "no heading\n", Place::Kept).title,
+        "Watering"
+    );
+}

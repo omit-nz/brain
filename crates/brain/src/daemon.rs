@@ -51,12 +51,12 @@ pub fn writer_lock(dirs: &Dirs) -> PathBuf {
 /// The line a pass prints, and `brain index` too.
 pub fn summary(r: &Reindexed) -> String {
     format!(
-        "{} added, {} changed, {} removed, {} skipped, {} without an id",
+        "{} added, {} changed, {} moved, {} removed, {} skipped",
         r.added,
         r.changed,
+        r.moved,
         r.removed,
-        r.skipped.len(),
-        r.unidentified.len()
+        r.skipped.len()
     )
 }
 
@@ -123,7 +123,7 @@ fn follow_memory(
     let vault = Vault::open(&config.vault)?;
     let w = Written::for_memory(&config.me, &vault);
     let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
-        let r = idx.reindex(vault)?;
+        let r = idx.reindex(vault, clock.now())?;
         forget(dirs, &r);
         Ok(())
     })?;
@@ -303,7 +303,7 @@ fn serve(
             if rewatch && watcher.watch(&vault.root, RecursiveMode::Recursive).is_ok() {
                 rewatch = false;
             }
-            match idx.reindex(&vault) {
+            match idx.reindex(&vault, clock.now()) {
                 Ok(r) => {
                     forget(dirs, &r);
                     eprintln!("{}", terminal(&format!("pass {passes}: {}", summary(&r))));

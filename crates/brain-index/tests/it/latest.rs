@@ -33,7 +33,7 @@ fn query(text: &str) -> Query<'_> {
 
 fn search(f: &Fixture, q: &Query<'_>) -> Found {
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     idx.search(q, None).unwrap()
 }
 
@@ -179,6 +179,32 @@ fn a_corrected_note_is_shown_overtaken_under_its_correction() {
     );
     assert!(hit(&found, "0-inbox/correction.md").added);
     assert!(!hit(&found, "plan/old-plan.md").added);
+}
+
+/// A note given an id after brain first saw it keeps its first record, under another id; a
+/// correction names the id the file holds, and finds it.
+#[test]
+fn a_correction_finds_a_note_by_the_id_its_file_holds() {
+    let f = Fixture::new();
+    f.put("plan/old-plan.md", "point the quince at the copy\n");
+    words(&f, "quince");
+    old_note(&f);
+    f.put(
+        "0-inbox/correction.md",
+        &format!("---\ncorrects: {OLD_ID}\n---\ndone already\n"),
+    );
+    let found = words(&f, "quince");
+    assert_ne!(
+        hit(&found, "plan/old-plan.md")
+            .note_uuid
+            .map(|u| u.to_string())
+            .as_deref(),
+        Some(OLD_ID)
+    );
+    assert_eq!(
+        hit(&found, "plan/old-plan.md").overtaken_by.as_deref(),
+        Some("0-inbox/correction.md")
+    );
 }
 
 #[test]
@@ -333,42 +359,6 @@ fn a_private_overtaker_is_not_shown_to_search_company() {
     let found = search(&f, &q);
     assert_eq!(paths(&found), ["old.md"]);
     assert_eq!(found.hits[0].overtaken_by, None);
-}
-
-/// An index built before notes were dated gains the columns, rereads and keeps its vectors.
-#[test]
-fn an_existing_index_gets_its_dates_on_upgrade() {
-    let f = Fixture::new();
-    f.put("a.md", "2026-11-24 rulings: alpha\n");
-    let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
-    idx.embed_pending(&brain_index::HashEmbedder::new(8), 10)
-        .unwrap();
-    drop(idx);
-    // As 0.2.5 left it: schema 1, and the rules every index was built under before dates.
-    let c = f.sql();
-    for column in ["said", "corrects", "supersedes"] {
-        c.execute(&format!("ALTER TABLE notes DROP COLUMN {column}"), [])
-            .unwrap();
-    }
-    c.execute_batch(
-        "UPDATE meta SET value = '1' WHERE key = 'schema_version';
-         UPDATE meta SET value = '3' WHERE key = 'rules';",
-    )
-    .unwrap();
-    brain_index::db::open(
-        &f.db(),
-        &brain_index::db::INDEX_MIGRATIONS[..1],
-        brain_index::db::Durability::Normal,
-    )
-    .unwrap();
-    f.index().reindex(&f.vault()).unwrap();
-    let said: String = c
-        .query_row("SELECT said FROM notes_shared", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(said, "2026-11-24");
-    assert_eq!(f.count("SELECT count(*) FROM embeddings"), 1);
-    assert_eq!(f.count("SELECT embedded FROM notes"), 1);
 }
 
 /// Each one-name declaration in `new.md` against `old_note`'s neighbours, and whether any is marked.

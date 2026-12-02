@@ -1,5 +1,5 @@
-//! The one place a connection to any of brain's databases opens: the index, the activity store
-//! and the sessions store.
+//! The one place a connection to any of brain's databases opens: the store, the index, the
+//! activity store and the sessions store; and the one place the store is attached to a connection.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -11,10 +11,7 @@ use brain_platform::fs::{create_dir_private, ensure_private_file, remove, replac
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// The index's migrations in order; a database's schema version is how many have run.
-pub const INDEX_MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/0001_notes.sql"),
-    include_str!("../migrations/0002_dates.sql"),
-];
+pub const INDEX_MIGRATIONS: &[&str] = &[include_str!("../migrations/index2/0001_index.sql")];
 
 /// How hard a database holds what it is told. `Full` is for what brain cannot read again from
 /// anywhere else: every commit is synced, and before a migration changes its schema a copy of it
@@ -74,6 +71,60 @@ pub fn open_existing(
         return Ok(None);
     }
     open(path, migrations, durability).map(Some)
+}
+
+/// Attaches the database at `path` to `conn` as `schema`, read and written with full sync. It is
+/// never made or migrated here: a missing one, or one behind `migrations`, is `Updating`, since
+/// only a writer migrates; one from a newer brain is `Newer`.
+pub fn attach(
+    conn: &Connection,
+    path: &Path,
+    schema: &str,
+    migrations: &[&str],
+) -> anyhow::Result<()> {
+    if !path.is_file() {
+        return Err(crate::store::Updating.into());
+    }
+    conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()])
+        .with_context(|| format!("attaching {}", path.display()))?;
+    conn.pragma_update(Some(schema), "synchronous", "FULL")?;
+    let found: Option<String> = conn
+        .query_row(
+            &format!("SELECT value FROM \"{schema}\".meta WHERE key = 'schema_version'"),
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let found: usize = found.map(|v| v.parse()).transpose()?.unwrap_or(0);
+    if found > migrations.len() {
+        return Err(Newer {
+            found,
+            ours: migrations.len(),
+        }
+        .into());
+    }
+    if found < migrations.len() {
+        return Err(crate::store::Updating.into());
+    }
+    Ok(())
+}
+
+/// A `file:` URI for `path` that opens it read and write and never makes it. Every byte but
+/// `A-Za-z0-9-._~/:` is percent-encoded, so a folder named with `#`, `?` or `%` names that folder.
+fn uri(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    // A Windows path, `C:/...`, takes a third slash: `file:///C:/...`.
+    let lead = if text.starts_with('/') { "" } else { "///" };
+    let mut out = format!("file:{lead}");
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) || b == b':' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out.push_str("?mode=rw");
+    out
 }
 
 /// The copy of `path` kept before the migration from `version`.

@@ -1,6 +1,10 @@
-//! Brings the index in line with the vault. A note whose size and mtime are unchanged is not read;
-//! one whose bytes hash the same only has its stat refreshed. Writes go in batches of 200, one
-//! transaction each, so a killed run keeps its whole batches and the next run finishes the rest.
+//! A pass: brings the store's records and the index in line with the vault. The store is the
+//! truth and the index follows it: every write commits to the store before the index, so a pass
+//! cut between the two leaves the index behind the store, and the next pass mends it first.
+//!
+//! A note whose size and time are as its record has them, with its index row in place, is not
+//! read. Content goes in batches of 200, each committed to the store and then to the index, so a
+//! killed pass keeps its whole batches and the next pass finishes the rest.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -8,44 +12,66 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use brain_note::{Entry, Note, Place, Skip, Vault, rel_key};
+use brain_platform::fs::{FileId, file_id};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use rusqlite::{OptionalExtension, Transaction, params};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
-use crate::Index;
+use crate::embed::{RECIPE, input};
+use crate::identity::{Held, Seen, Step, claim, hashed_path};
+use crate::{Index, store};
 
 const BATCH: usize = 200;
-/// The mtime stored for a note that is owed a read. No file has it (`stat` gives none below 0),
-/// so the next pass always reads the note again.
-const UNSETTLED: i64 = -1;
+
+/// The lines a person can tell brain something with, as the record's columns name them.
+const LINES: [(&str, &str); 4] = [
+    ("owner", "line_owner"),
+    ("confirmed", "line_confirmed"),
+    ("review", "line_review"),
+    ("status", "line_status"),
+];
 
 #[derive(Debug, Default)]
 pub struct Reindexed {
     pub added: usize,
     pub changed: usize,
+    pub moved: usize,
     pub removed: usize,
     pub skipped: Vec<(String, Skip)>,
-    /// Notes indexed with no id: brain writes none into a note it did not make, and a note that
-    /// repeats another's id is known to the index by its path alone.
-    pub unidentified: Vec<String>,
-    /// Ids no note holds any more, and ids whose note stopped being shared: whatever was kept of
-    /// their text elsewhere should go.
-    pub gone: Vec<uuid::Uuid>,
+    /// Records gone whose traces are not purged yet, and notes that stopped being shared: whatever
+    /// was kept of their text elsewhere should go.
+    pub gone: Vec<Uuid>,
 }
 
-struct Row {
+/// A record of this vault's home source, as the store holds it.
+struct Record {
+    id: Uuid,
+    path: String,
+    path_hashed: bool,
+    file_hash: [u8; 32],
+    words_hash: Vec<u8>,
+    file: Option<FileId>,
+    here: bool,
+    missed: bool,
     size: i64,
     mtime_ns: i64,
-    hash: Vec<u8>,
-    uuid: Option<String>,
+    lines: [Option<String>; 4],
+    ids: Vec<Uuid>,
 }
 
-/// A note this run reads and writes.
-struct Work {
-    key: String,
-    place: Place,
-    size: i64,
-    mtime_ns: i64,
-    note: Note,
-    uuid: Option<String>,
+/// A file the walk found and the pass claims a record for.
+enum Found {
+    /// Size and time as its record has them, its index row in place: not read.
+    Unread,
+    Read {
+        note: Box<Note>,
+        place: Place,
+        size: i64,
+        mtime_ns: i64,
+    },
 }
 
 fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
@@ -57,7 +83,26 @@ fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
     Ok((m.len() as i64, mtime))
 }
 
-/// A test that kills a reindex mid-batch sets this; release builds never read it.
+fn sha256(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+/// The person's words: the title the note gives itself and its body. A title taken from the file
+/// name is not counted, so a rename never reads as changed words.
+fn words_hash(n: &Note) -> [u8; 32] {
+    sha256(&format!(
+        "{}\n{}",
+        n.own_title.as_deref().unwrap_or(""),
+        n.body
+    ))
+}
+
+/// What a vector is made from; a title taken from the file name is counted, since the model saw it.
+fn text_hash(n: &Note) -> [u8; 32] {
+    sha256(&input(&n.title, &n.tags.join(" "), &n.body))
+}
+
+/// A test that kills a pass mid-batch sets this; release builds never read it.
 fn abort_after() -> Option<usize> {
     if !cfg!(debug_assertions) {
         return None;
@@ -68,168 +113,345 @@ fn abort_after() -> Option<usize> {
         .ok()
 }
 
+/// A test that kills a pass at a named point sets `BRAIN_TEST_ABORT_AT`; release builds never do.
+fn abort_at(point: &str) {
+    if cfg!(debug_assertions) && std::env::var("BRAIN_TEST_ABORT_AT").as_deref() == Ok(point) {
+        std::process::abort();
+    }
+}
+
+/// The record's parsed value and raw line for each of `LINES`, as the note has them.
+fn lines_of(n: &Note) -> [(Option<String>, Option<String>); 4] {
+    [
+        (n.owner.clone(), n.lines.owner.clone()),
+        (
+            n.confirmed.map(|d| d.to_string()),
+            n.lines.confirmed.clone(),
+        ),
+        (n.review.map(|d| d.to_string()), n.lines.review.clone()),
+        (n.status.clone(), n.lines.status.clone()),
+    ]
+}
+
 impl Index {
-    pub fn reindex(&mut self, vault: &Vault) -> anyhow::Result<Reindexed> {
-        // A vault folder that is gone would read as a vault with no notes and empty the index.
+    pub fn reindex(&mut self, vault: &Vault, now: Timestamp) -> anyhow::Result<Reindexed> {
+        // P1. A vault folder that is gone would read as a vault with no notes and lose them all.
         anyhow::ensure!(
             vault.root.is_dir(),
             "the vault folder {} is not there; the index is left as it was",
             vault.root.display()
         );
+        let today = now.to_zoned(TimeZone::system()).date();
         let abort_after = abort_after();
-        self.belong_to(&vault.root)?;
-        let existing = self.rows()?;
-        let held = self.held()?;
-        // Rows written under other reading rules are re-derived, changed or not.
+        let (vault_id, source) = self.vault_row(&vault.root)?;
+        self.belong_to(&vault_id)?;
+        self.mend()?;
+        let records = self.records(source)?;
+        let indexed: HashSet<(String, String)> = self.pairs("SELECT note, path FROM main.notes")?;
+        let shared_before: HashSet<String> = self
+            .pairs("SELECT note, disclosure FROM main.notes")?
+            .into_iter()
+            .filter(|(_, d)| d == "shared")
+            .map(|(n, _)| n)
+            .collect();
         let rules: Option<String> = self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = 'rules'", [], |r| {
+            .query_row("SELECT value FROM main.meta WHERE key = 'rules'", [], |r| {
                 r.get(0)
             })
             .optional()?;
-        let reread = rules != Some(brain_note::RULES.to_string());
+        let rules_current = rules == Some(brain_note::RULES.to_string());
+
+        let here_at: HashMap<&str, usize> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.here && !r.missed && !r.path_hashed)
+            .map(|(i, r)| (r.path.as_str(), i))
+            .collect();
         let mut out = Reindexed::default();
-        let mut seen = HashSet::new();
-        let mut work = Vec::new();
+        // Records the walk saw but left as they are (W1 to W3), the ones of those leaving search,
+        // and the ones whose confirmed words go.
+        let mut untouched: HashSet<usize> = HashSet::new();
+        let mut unsearched: Vec<Uuid> = Vec::new();
+        let mut unworded: Vec<Uuid> = Vec::new();
+        let mut seen: Vec<Seen> = Vec::new();
+        let mut found: Vec<Found> = Vec::new();
 
         for entry in vault.walk() {
             let (rel, place) = match entry {
                 Entry::Skipped { rel, why } => {
-                    // Notes under a folder that failed to read keep their rows, as an unreadable
-                    // note does.
-                    if matches!(why, Skip::Unreadable(_)) {
-                        let key = rel_key(&rel);
-                        let folder = format!("{key}/");
-                        seen.extend(
-                            existing
-                                .keys()
-                                .filter(|k| **k == key || k.starts_with(&folder))
-                                .cloned(),
-                        );
+                    let key = rel_key(&rel);
+                    match why {
+                        // W1. A folder that failed to read keeps the records under it.
+                        Skip::Unreadable(_) => {
+                            let folder = format!("{key}/");
+                            untouched.extend(
+                                here_at
+                                    .iter()
+                                    .filter(|(p, _)| **p == key || p.starts_with(&folder))
+                                    .map(|(_, i)| *i),
+                            );
+                        }
+                        // W2.
+                        _ => {
+                            if let Some(&i) = here_at.get(key.as_str()) {
+                                untouched.insert(i);
+                                unsearched.push(records[i].id);
+                            }
+                        }
                     }
-                    out.skipped.push((rel_key(&rel), why));
+                    out.skipped.push((key, why));
                     continue;
                 }
                 Entry::Note { rel, place } => (rel, place),
             };
             let key = rel_key(&rel);
-            // A note that only failed to read this time keeps its row: a locked or briefly
+            let at = here_at.get(key.as_str()).copied();
+            let path = vault.root.join(&rel);
+            // W1. A note that only failed to read this time keeps its record: a locked or briefly
             // unreadable file is not a deleted one.
-            let (size, mtime_ns) = match stat(&vault.root.join(&rel)) {
+            let (size, mtime_ns) = match stat(&path) {
                 Ok(s) => s,
                 Err(e) => {
-                    if existing.contains_key(&key) {
-                        seen.insert(key.clone());
-                    }
+                    untouched.extend(at);
                     out.skipped.push((key, Skip::Unreadable(e.to_string())));
                     continue;
                 }
             };
-            if !reread
-                && existing
-                    .get(&key)
-                    .is_some_and(|r| r.size == size && r.mtime_ns == mtime_ns)
+            // W4.
+            if let Some(i) = at
+                && rules_current
+                && records[i].size == size
+                && records[i].mtime_ns == mtime_ns
+                && indexed.contains(&(records[i].id.to_string(), key.clone()))
             {
-                seen.insert(key);
+                seen.push(Seen {
+                    path: key,
+                    file_hash: records[i].file_hash,
+                    size: size as u64,
+                    file: records[i].file,
+                    frontmatter_id: None,
+                });
+                found.push(Found::Unread);
                 continue;
             }
             match vault.read(&rel) {
                 Err(why) => {
-                    if matches!(why, Skip::Unreadable(_)) && existing.contains_key(&key) {
-                        seen.insert(key.clone());
+                    if let Some(i) = at {
+                        untouched.insert(i);
+                        if !matches!(why, Skip::Unreadable(_)) {
+                            unsearched.push(records[i].id);
+                        }
                     }
                     out.skipped.push((key, why));
                 }
-                // No row, so no reader of the index needs a check of its own. Working memory
-                // is where brain's copies of an assistant's memory land.
+                // W3. Working memory is where brain's copies of an assistant's memory land; one
+                // holding a secret is never searched, and the words confirmed in it go.
                 Ok(raw)
                     if vault.layout.is_memory(&rel)
                         && (brain_note::holds_secret(&raw) || brain_note::is_withheld(&raw)) =>
                 {
+                    if let Some(i) = at {
+                        untouched.insert(i);
+                        unsearched.push(records[i].id);
+                        unworded.push(records[i].id);
+                    }
                     out.skipped.push((key, Skip::Credential));
                 }
+                // W5.
                 Ok(raw) => {
-                    seen.insert(key.clone());
                     let note = Note::parse(&rel, &raw, place);
-                    work.push(Work {
-                        key,
+                    seen.push(Seen {
+                        path: key,
+                        file_hash: note.hash,
+                        size: size as u64,
+                        file: file_id(&path).ok().flatten(),
+                        frontmatter_id: note.id,
+                    });
+                    found.push(Found::Read {
+                        note: Box::new(note),
                         place,
                         size,
                         mtime_ns,
-                        note,
-                        uuid: None,
                     });
                 }
             }
         }
 
-        // Who keeps each id: notes this run leaves alone, then notes that held their id in the
-        // index before. Everyone else meets the rest in walk order; a copy of a held id is known
-        // by its path alone, and no file is written either way.
-        let mut claimed: HashMap<String, String> = HashMap::new();
-        let in_work: HashSet<&str> = work.iter().map(|w| w.key.as_str()).collect();
-        for (key, row) in &existing {
-            if let Some(u) = &row.uuid
-                && seen.contains(key)
-                && !in_work.contains(key.as_str())
-            {
-                claimed.insert(u.clone(), key.clone());
-            }
-        }
-        for w in &work {
-            if let Some(u) = w.note.id.map(|u| u.to_string())
-                && existing.get(&w.key).and_then(|r| r.uuid.as_ref()) == Some(&u)
-            {
-                claimed.insert(u, w.key.clone());
-            }
-        }
-        for w in &mut work {
-            let Some(u) = w.note.id.map(|u| u.to_string()) else {
-                continue;
-            };
-            if claimed.get(&u).is_none_or(|holder| *holder == w.key) {
-                claimed.insert(u.clone(), w.key.clone());
-                w.uuid = Some(u);
-            }
-        }
+        let candidates: Vec<usize> = (0..records.len())
+            .filter(|i| !untouched.contains(i))
+            .collect();
+        let held: Vec<Held> = candidates
+            .iter()
+            .map(|&i| {
+                let r = &records[i];
+                Held {
+                    id: r.id,
+                    path: r.path.clone(),
+                    path_hashed: r.path_hashed,
+                    file_hash: r.file_hash,
+                    file: r.file,
+                    here_last_pass: r.here && !r.missed,
+                    ids: r.ids.clone(),
+                }
+            })
+            .collect();
+        let record_of: HashMap<Uuid, usize> =
+            records.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+        let claims = claim(&held, &seen, Uuid::now_v7);
+        let claimed: HashSet<Uuid> = claims
+            .iter()
+            .filter(|c| c.step != Step::New)
+            .map(|c| c.id)
+            .collect();
+        let at = now.to_string();
+
+        // Every move of the pass goes in first, in two phases, so a swap or a rotation never meets
+        // a path another record still holds. Then the records nothing saw: missed, then gone.
+        let moves: Vec<(usize, usize)> = claims
+            .iter()
+            .filter(|c| c.step != Step::New)
+            .map(|c| (record_of[&c.id], c.seen))
+            .filter(|&(r, s)| {
+                let r = &records[r];
+                !r.here || r.missed || r.path != seen[s].path
+            })
+            .collect();
+        let missed: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|&i| !claimed.contains(&records[i].id) && records[i].here)
+            .collect();
         let tx = self.conn.transaction()?;
-        for key in existing.keys().filter(|k| !seen.contains(*k)) {
-            tx.execute("DELETE FROM notes WHERE path = ?1", [key])?;
-            out.removed += 1;
+        for &(r, _) in &moves {
+            tx.execute(
+                "UPDATE store.notes SET path = char(0) || id WHERE id = ?1",
+                [records[r].id.to_string()],
+            )?;
         }
-        // Under new reading rules a row kept without its file being read is still owed a read, and
-        // an unchanged size and time would never give it one.
-        if reread {
-            let read: HashSet<&str> = work.iter().map(|w| w.key.as_str()).collect();
-            for key in seen.iter().filter(|k| !read.contains(k.as_str())) {
-                tx.execute(
-                    "UPDATE notes SET mtime_ns = ?1 WHERE path = ?2",
-                    params![UNSETTLED, key],
-                )?;
+        for &(r, s) in &moves {
+            let (rec, to) = (&records[r], &seen[s].path);
+            let id = rec.id.to_string();
+            tx.execute(
+                "UPDATE store.notes SET path = ?1, path_hashed = 0, here = 1, missed = 0
+                 WHERE id = ?2",
+                params![to, id],
+            )?;
+            if !rec.here {
+                history(&tx, &id, &at, "returned", None, Some(to))?;
             }
+            let place = if rec.path_hashed {
+                hashed_path(to)
+            } else {
+                to.clone()
+            };
+            if rec.path != place {
+                history(&tx, &id, &at, "moved", Some(&rec.path), Some(to))?;
+                out.moved += 1;
+            }
+        }
+        for &i in &missed {
+            let (rec, id) = (&records[i], records[i].id.to_string());
+            if rec.missed {
+                tx.execute(
+                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1, purged = 0 WHERE id = ?2",
+                    params![at, id],
+                )?;
+                tx.execute("DELETE FROM store.confirmed_words WHERE note = ?1", [&id])?;
+                history(&tx, &id, &at, "gone", Some(&rec.path), None)?;
+            } else {
+                tx.execute("UPDATE store.notes SET missed = 1 WHERE id = ?1", [&id])?;
+                out.removed += 1;
+            }
+        }
+        for id in &unworded {
+            tx.execute(
+                "DELETE FROM store.confirmed_words WHERE note = ?1",
+                [id.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        abort_at("store-committed");
+
+        let tx = self.conn.transaction()?;
+        let dropped = missed.iter().map(|&i| &records[i].id).chain(&unsearched);
+        for id in dropped {
+            tx.execute("DELETE FROM main.notes WHERE note = ?1", [id.to_string()])?;
+        }
+        for &(r, _) in &moves {
+            tx.execute(
+                "UPDATE main.notes SET path = char(0) || note WHERE note = ?1",
+                [records[r].id.to_string()],
+            )?;
+        }
+        for &(r, s) in &moves {
+            tx.execute(
+                "UPDATE main.notes SET path = ?1 WHERE note = ?2",
+                params![seen[s].path, records[r].id.to_string()],
+            )?;
         }
         tx.commit()?;
 
+        let model: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM main.meta WHERE key = 'model'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let work: Vec<_> = claims
+            .iter()
+            .filter(|c| matches!(found[c.seen], Found::Read { .. }))
+            .collect();
         let mut written = 0;
         for chunk in work.chunks(BATCH) {
             let tx = self.conn.transaction()?;
-            for w in chunk {
-                match existing.get(&w.key) {
+            for c in chunk {
+                let Found::Read {
+                    note,
+                    size,
+                    mtime_ns,
+                    ..
+                } = &found[c.seen]
+                else {
+                    continue;
+                };
+                let file = (*size, *mtime_ns, seen[c.seen].file);
+                match record_of.get(&c.id).filter(|_| c.step != Step::New) {
                     None => {
-                        upsert(&tx, w)?;
+                        insert(
+                            &tx,
+                            source,
+                            c.id,
+                            &seen[c.seen].path,
+                            note,
+                            file,
+                            today,
+                            &at,
+                        )?;
                         out.added += 1;
                     }
-                    Some(row) if !reread && row.hash == w.note.hash && row.uuid == w.uuid => {
-                        tx.execute(
-                            "UPDATE notes SET size = ?1, mtime_ns = ?2 WHERE path = ?3",
-                            params![w.size, w.mtime_ns, w.key],
-                        )?;
-                    }
-                    Some(_) => {
-                        upsert(&tx, w)?;
-                        out.changed += 1;
+                    Some(&r) => {
+                        if records[r].file_hash != note.hash {
+                            out.changed += 1;
+                        }
+                        update(&tx, &records[r], note, file, today, &at)?;
                     }
                 }
+            }
+            tx.commit()?;
+            let tx = self.conn.transaction()?;
+            for c in chunk {
+                let Found::Read {
+                    note,
+                    place,
+                    size,
+                    mtime_ns,
+                } = &found[c.seen]
+                else {
+                    continue;
+                };
+                let row = (c.id, *place, *size, *mtime_ns);
+                index_row(&tx, row, &seen[c.seen].path, note, model.as_deref())?;
                 written += 1;
                 if abort_after == Some(written) {
                     std::process::abort();
@@ -240,161 +462,440 @@ impl Index {
 
         let tx = self.conn.transaction()?;
         tx.execute(
-            "DELETE FROM skipped WHERE path NOT IN (SELECT path FROM notes WHERE embedded = -1)",
+            "DELETE FROM main.skipped
+             WHERE path NOT IN (SELECT path FROM main.notes WHERE embedded = -1)",
             [],
         )?;
         for (path, why) in &out.skipped {
             tx.execute(
-                "INSERT INTO skipped(path, why) VALUES (?1, ?2)
+                "INSERT INTO main.skipped(path, why) VALUES (?1, ?2)
                  ON CONFLICT(path) DO UPDATE SET why = excluded.why",
                 params![path, why.describe()],
             )?;
         }
-        tx.execute(
-            "INSERT INTO meta(key, value) VALUES ('rules', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [brain_note::RULES.to_string()],
-        )?;
+        // A note kept in search without a read was read under the old rules: until every one is
+        // read under these, the next pass reads them all again.
+        let kept_unread = untouched
+            .iter()
+            .any(|&i| !unsearched.contains(&records[i].id));
+        if rules_current || !kept_unread {
+            tx.execute(
+                "INSERT INTO main.meta(key, value) VALUES ('rules', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [brain_note::RULES.to_string()],
+            )?;
+        }
         tx.commit()?;
 
-        let mut st = self
-            .conn
-            .prepare("SELECT path FROM notes WHERE note_uuid IS NULL ORDER BY path")?;
-        out.unidentified = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        drop(st);
-        let now = self.held()?;
-        out.gone = held
-            .into_iter()
-            .filter(|(id, was)| match now.get(id) {
-                None => true,
-                Some(is) => was == "shared" && is != "shared",
-            })
-            .filter_map(|(id, _)| id.parse().ok())
-            .collect();
+        out.gone = self.gone(source, &shared_before, &missed, &records)?;
         Ok(out)
     }
 
-    /// Makes the index `vault`'s, dropping every row of another vault in the same transaction: a
-    /// file with the same path, size and time would otherwise never be read again.
-    fn belong_to(&mut self, vault: &Path) -> anyhow::Result<()> {
-        let vault = vault.to_string_lossy();
+    /// The store's id of the vault at `root` and its home source, made the first time (P2). A
+    /// record of another vault is never walked here, so never marked gone.
+    fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
+        let root = root.to_string_lossy();
+        let tx = self.conn.transaction()?;
+        let held: Option<String> = tx
+            .query_row(
+                "SELECT id FROM store.vaults WHERE path = ?1",
+                [&*root],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let vault = match held {
+            Some(id) => id,
+            None => {
+                let id = Uuid::now_v7().to_string();
+                tx.execute(
+                    "INSERT INTO store.vaults(id, path, save_folder, made) VALUES (?1, ?2, '0-inbox', 0)",
+                    params![id, root],
+                )?;
+                tx.execute(
+                    "INSERT INTO store.sources(vault, kind, name, path) VALUES (?1, 'home', 'home', ?2)",
+                    params![id, root],
+                )?;
+                id
+            }
+        };
+        let source: i64 = tx.query_row(
+            "SELECT id FROM store.sources WHERE vault = ?1 AND kind = 'home'",
+            [&vault],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        Ok((vault, source))
+    }
+
+    /// Makes the index the vault's, dropping every row of another vault in the same transaction
+    /// (P3): a file with the same path, size and time would otherwise never be read again.
+    fn belong_to(&mut self, vault: &str) -> anyhow::Result<()> {
         let held: Option<String> = self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = 'vault'", [], |r| {
+            .query_row("SELECT value FROM main.meta WHERE key = 'vault'", [], |r| {
                 r.get(0)
             })
             .optional()?;
-        if held.as_deref() == Some(&*vault) {
+        if held.as_deref() == Some(vault) {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
-        if held.is_some() {
-            tx.execute("DELETE FROM notes", [])?;
-            tx.execute("DELETE FROM skipped", [])?;
-        }
+        tx.execute("DELETE FROM main.notes", [])?;
+        tx.execute("DELETE FROM main.skipped", [])?;
         tx.execute(
-            "INSERT INTO meta(key, value) VALUES ('vault', ?1)
+            "INSERT INTO main.meta(key, value) VALUES ('vault', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [&*vault],
+            [vault],
         )?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Each id in the index with its note's disclosure.
-    fn held(&self) -> anyhow::Result<HashMap<String, String>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT note_uuid, disclosure FROM notes WHERE note_uuid IS NOT NULL")?;
+    /// Drops every index row its record does not stand behind (P4): no record, one gone or
+    /// missed, or one at another path or with another size or time. A pass cut after the store's
+    /// commit leaves such rows, and this is where they mend.
+    fn mend(&mut self) -> anyhow::Result<()> {
+        self.conn.execute(
+            "DELETE FROM main.notes WHERE NOT EXISTS (
+                 SELECT 1 FROM store.notes s
+                 WHERE s.id = main.notes.note AND s.here = 1 AND s.missed = 0
+                   AND s.path = main.notes.path AND s.size = main.notes.size
+                   AND s.mtime_ns = main.notes.mtime_ns)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn records(&self, source: i64) -> anyhow::Result<Vec<Record>> {
+        let mut ids: HashMap<String, Vec<Uuid>> = HashMap::new();
+        let mut st = self.conn.prepare(
+            "SELECT i.note, i.id FROM store.ids i JOIN store.notes n ON n.id = i.note
+             WHERE n.source = ?1",
+        )?;
+        for row in st.query_map([source], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (note, id) = row?;
+            ids.entry(note).or_default().extend(id.parse::<Uuid>().ok());
+        }
+        let mut st = self.conn.prepare(
+            "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id, birth_ns, here,
+                    missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status
+             FROM store.notes WHERE source = ?1",
+        )?;
+        let rows = st.query_map([source], |r| {
+            let id: String = r.get(0)?;
+            let hash: Vec<u8> = r.get(3)?;
+            Ok((
+                id,
+                Record {
+                    id: Uuid::nil(),
+                    path: r.get(1)?,
+                    path_hashed: r.get(2)?,
+                    file_hash: hash.try_into().unwrap_or([0; 32]),
+                    words_hash: r.get(4)?,
+                    file: store::file_from_columns(r.get(5)?, r.get(6)?, r.get(7)?),
+                    here: r.get(8)?,
+                    missed: r.get(9)?,
+                    size: r.get(10)?,
+                    mtime_ns: r.get(11)?,
+                    lines: [r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?],
+                    ids: Vec::new(),
+                },
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, mut rec) = row?;
+            rec.id = id.parse()?;
+            rec.ids = ids.remove(&id).unwrap_or_default();
+            out.push(rec);
+        }
+        Ok(out)
+    }
+
+    fn pairs(&self, sql: &str) -> anyhow::Result<HashSet<(String, String)>> {
+        let mut st = self.conn.prepare(sql)?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn rows(&self) -> anyhow::Result<HashMap<String, Row>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT path, size, mtime_ns, hash, note_uuid FROM notes")?;
-        let rows = st.query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                Row {
-                    size: r.get(1)?,
-                    mtime_ns: r.get(2)?,
-                    hash: r.get(3)?,
-                    uuid: r.get(4)?,
-                },
-            ))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+    /// Gone records whose traces are not purged yet, and notes still here that stopped being
+    /// shared in this pass or left search; a note missed once is not gone yet.
+    fn gone(
+        &self,
+        source: i64,
+        shared_before: &HashSet<String>,
+        missed: &[usize],
+        records: &[Record],
+    ) -> anyhow::Result<Vec<Uuid>> {
+        let mut st = self.conn.prepare(
+            "SELECT id FROM store.notes WHERE source = ?1 AND here = 0 AND purged = 0 ORDER BY id",
+        )?;
+        let mut gone: Vec<Uuid> = st
+            .query_map([source], |r| r.get::<_, String>(0))?
+            .map(|id| Ok(id?.parse()?))
+            .collect::<anyhow::Result<_>>()?;
+        let shared_now: HashSet<String> = self
+            .pairs("SELECT note, disclosure FROM main.notes")?
+            .into_iter()
+            .filter(|(_, d)| d == "shared")
+            .map(|(n, _)| n)
+            .collect();
+        let once: HashSet<String> = missed.iter().map(|&i| records[i].id.to_string()).collect();
+        for id in shared_before.difference(&shared_now) {
+            if !once.contains(id) {
+                gone.push(id.parse()?);
+            }
+        }
+        gone.sort();
+        gone.dedup();
+        Ok(gone)
     }
 }
 
-fn upsert(tx: &Transaction<'_>, w: &Work) -> anyhow::Result<()> {
-    let n = &w.note;
-    // A note whose id this run moved to it from a note rewritten later in the run: free the id
-    // first, and that note takes its own new id when its turn comes.
-    if let Some(u) = &w.uuid {
+fn history(
+    tx: &Transaction<'_>,
+    note: &str,
+    at: &str,
+    what: &str,
+    old_path: Option<&str>,
+    new_path: Option<&str>,
+) -> anyhow::Result<()> {
+    tx.execute(
+        "INSERT INTO store.history(note, at, what, old_path, new_path, who)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pass')",
+        params![note, at, what, old_path, new_path],
+    )?;
+    Ok(())
+}
+
+/// The file's facts as its history keeps them: hash, size and time, never its text.
+fn file_history(
+    tx: &Transaction<'_>,
+    note: &str,
+    at: &str,
+    what: &str,
+    path: Option<&str>,
+    n: &Note,
+    (size, mtime_ns): (i64, i64),
+) -> anyhow::Result<()> {
+    tx.execute(
+        "INSERT INTO store.history(note, at, what, new_path, file_hash, size, file_ns, who)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pass')",
+        params![note, at, what, path, &n.hash[..], size, mtime_ns],
+    )?;
+    Ok(())
+}
+
+fn said(n: &Note) -> (Option<String>, Option<String>) {
+    let dates: Vec<String> = n.dates.iter().map(ToString::to_string).collect();
+    (
+        (!dates.is_empty()).then(|| dates.join(" ")),
+        (!n.said_from.is_empty()).then(|| n.said_from.join(" ")),
+    )
+}
+
+/// C1: a new record.
+#[allow(clippy::too_many_arguments)]
+fn insert(
+    tx: &Transaction<'_>,
+    source: i64,
+    id: Uuid,
+    path: &str,
+    n: &Note,
+    (size, mtime_ns, file): (i64, i64, Option<FileId>),
+    today: Date,
+    at: &str,
+) -> anyhow::Result<()> {
+    let (volume, file_id, birth_ns) = store::file_columns(file);
+    let (said, said_from) = said(n);
+    let [owner, confirmed, review, status] = lines_of(n);
+    let id = id.to_string();
+    tx.execute(
+        "INSERT INTO store.notes(id, source, path, volume, file_id, birth_ns, size, mtime_ns,
+                                 file_hash, words_hash, here, first_seen, said, said_from,
+                                 owner, line_owner, confirmed, line_confirmed, review,
+                                 line_review, status, line_status, status_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19, ?20, ?21, ?22)",
+        params![
+            id,
+            source,
+            path,
+            volume,
+            file_id,
+            birth_ns,
+            size,
+            mtime_ns,
+            &n.hash[..],
+            &words_hash(n)[..],
+            today.to_string(),
+            said,
+            said_from,
+            owner.0,
+            owner.1,
+            confirmed.0,
+            confirmed.1,
+            review.0,
+            review.1,
+            status.0.clone(),
+            status.1,
+            status.0.map(|_| today.to_string()),
+        ],
+    )?;
+    file_history(tx, &id, at, "new", Some(path), n, (size, mtime_ns))
+}
+
+/// C3 and C5 to C8: a claimed record takes what its file says now.
+fn update(
+    tx: &Transaction<'_>,
+    rec: &Record,
+    n: &Note,
+    (size, mtime_ns, file): (i64, i64, Option<FileId>),
+    today: Date,
+    at: &str,
+) -> anyhow::Result<()> {
+    let id = rec.id.to_string();
+    let (volume, file_id, birth_ns) = store::file_columns(file);
+    let (said, said_from) = said(n);
+    let words = words_hash(n);
+    tx.execute(
+        "UPDATE store.notes SET volume = ?1, file_id = ?2, birth_ns = ?3, size = ?4,
+                mtime_ns = ?5, file_hash = ?6, words_hash = ?7, said = ?8,
+                said_from = ?9
+         WHERE id = ?10",
+        params![
+            volume,
+            file_id,
+            birth_ns,
+            size,
+            mtime_ns,
+            &n.hash[..],
+            &words[..],
+            said,
+            said_from,
+            id
+        ],
+    )?;
+    if rec.words_hash != words {
         tx.execute(
-            "UPDATE notes SET note_uuid = NULL WHERE note_uuid = ?1 AND path != ?2",
-            params![u, w.key],
+            "UPDATE store.notes SET changed = ?1, changed_file_ns = ?2 WHERE id = ?3",
+            params![today.to_string(), mtime_ns, id],
+        )?;
+        file_history(tx, &id, at, "changed", None, n, (size, mtime_ns))?;
+    }
+    // C6: an id the file holds that no record has, written by an older brain.
+    if let Some(fid) = n.id {
+        tx.execute(
+            "INSERT INTO store.ids(id, note)
+             SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM store.notes WHERE id = ?1)
+                             AND NOT EXISTS (SELECT 1 FROM store.ids WHERE id = ?1)",
+            params![fid.to_string(), id],
         )?;
     }
+    let mut told = false;
+    for (((value, line), (column, line_column)), held) in
+        lines_of(n).into_iter().zip(LINES).zip(&rec.lines)
+    {
+        match line {
+            // C7. A line written or changed sets what it says; one that does not parse sets none.
+            Some(line) if Some(&line) != held.as_ref() => {
+                tx.execute(
+                    &format!(
+                        "UPDATE store.notes SET {column} = ?1, {line_column} = ?2 WHERE id = ?3"
+                    ),
+                    params![value, line, id],
+                )?;
+                if column == "status" {
+                    tx.execute(
+                        "UPDATE store.notes SET status_at = ?1 WHERE id = ?2",
+                        params![today.to_string(), id],
+                    )?;
+                }
+                told = true;
+            }
+            // C8. A line taken away clears what it set, and nothing a command set since.
+            None if held.is_some() => {
+                tx.execute(
+                    &format!(
+                        "UPDATE store.notes
+                         SET {column} = CASE WHEN {column} IS {line_column} THEN NULL
+                                             ELSE {column} END,
+                             {line_column} = NULL
+                         WHERE id = ?1"
+                    ),
+                    [&id],
+                )?;
+            }
+            _ => {}
+        }
+    }
+    if told {
+        history(tx, &id, at, "told", None, None)?;
+    }
+    Ok(())
+}
+
+/// C9: the index row of the note, keyed by its record.
+fn index_row(
+    tx: &Transaction<'_>,
+    (note, place, size, mtime_ns): (Uuid, Place, i64, i64),
+    path: &str,
+    n: &Note,
+    model: Option<&str>,
+) -> anyhow::Result<()> {
+    let text = text_hash(n);
     let id: i64 = tx.query_row(
-        "INSERT INTO notes(note_uuid, path, hash, size, mtime_ns, title, tags, kind, place,
-                           disclosure, owner, review, said, corrects, supersedes, embedded)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0)
-         ON CONFLICT(path) DO UPDATE SET
-             note_uuid = excluded.note_uuid, hash = excluded.hash, size = excluded.size,
-             mtime_ns = excluded.mtime_ns, title = excluded.title, tags = excluded.tags,
-             kind = excluded.kind, place = excluded.place, disclosure = excluded.disclosure,
-             owner = excluded.owner, review = excluded.review, said = excluded.said,
-             corrects = excluded.corrects, supersedes = excluded.supersedes
+        "INSERT INTO main.notes(note, frontmatter_id, path, hash, size, mtime_ns, title, tags,
+                                kind, place, disclosure, owner, review, said, corrects,
+                                supersedes, text_hash, embedded)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 EXISTS (SELECT 1 FROM main.vectors
+                         WHERE model = ?18 AND recipe = ?19 AND text_hash = ?17))
+         ON CONFLICT(note) DO UPDATE SET
+             frontmatter_id = excluded.frontmatter_id, path = excluded.path,
+             hash = excluded.hash, size = excluded.size, mtime_ns = excluded.mtime_ns,
+             title = excluded.title, tags = excluded.tags, kind = excluded.kind,
+             place = excluded.place, disclosure = excluded.disclosure, owner = excluded.owner,
+             review = excluded.review, said = excluded.said, corrects = excluded.corrects,
+             supersedes = excluded.supersedes, text_hash = excluded.text_hash,
+             embedded = excluded.embedded
          RETURNING id",
         params![
-            w.uuid,
-            w.key,
+            note.to_string(),
+            n.id.map(|u| u.to_string()),
+            path,
             &n.hash[..],
-            w.size,
-            w.mtime_ns,
+            size,
+            mtime_ns,
             n.title,
             serde_json::to_string(&n.tags)?,
             n.kind.as_str(),
-            w.place.as_str(),
+            place.as_str(),
             n.disclosure.as_str(),
             n.owner,
             n.review.map(|d| d.to_string()),
-            (!n.dates.is_empty()).then(|| {
-                let dates: Vec<String> = n.dates.iter().map(ToString::to_string).collect();
-                dates.join(" ")
-            }),
+            said(n).0,
             n.corrects,
             n.supersedes,
+            &text[..],
+            model,
+            RECIPE,
         ],
         |r| r.get(0),
     )?;
-    // A vector is made from these three, so a note rewritten with the same text keeps it: a
-    // reread under new rules, or an edit to its other frontmatter, embeds nothing again.
-    let rewritten = tx.execute(
-        "INSERT INTO notes_content(id, title, tags, body) VALUES (?1, ?2, ?3, ?4)
+    tx.execute(
+        "INSERT INTO main.notes_content(id, title, tags, body) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(id) DO UPDATE SET title = excluded.title, tags = excluded.tags,
                                        body = excluded.body
          WHERE (title, tags, body) IS NOT (excluded.title, excluded.tags, excluded.body)",
         params![id, n.title, n.tags.join(" "), n.body],
     )?;
-    if rewritten > 0 {
-        tx.execute("DELETE FROM embeddings WHERE id = ?1", [id])?;
-    }
-    // A note with no vector is pending: a new one, a rewritten one, and one the embedder failed
-    // on, which is tried again.
-    tx.execute(
-        "UPDATE notes SET embedded = 0
-         WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM embeddings WHERE id = ?1)",
-        [id],
-    )?;
-    tx.execute("DELETE FROM links WHERE source_id = ?1", [id])?;
+    tx.execute("DELETE FROM main.links WHERE source_id = ?1", [id])?;
     for target in &n.links {
         tx.execute(
-            "INSERT OR IGNORE INTO links(source_id, target) VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO main.links(source_id, target) VALUES (?1, ?2)",
             params![id, target],
         )?;
     }

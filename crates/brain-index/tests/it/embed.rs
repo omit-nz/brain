@@ -2,49 +2,23 @@ use std::fs;
 use std::sync::Mutex;
 
 use brain_index::{HashEmbedder, Index, embed};
-use brain_note::Vault;
-use ll_core::embed::{EmbeddingProvider, ModelConfig};
-use rusqlite::Connection;
 
-struct Fixture {
-    vault: tempfile::TempDir,
-    data: tempfile::TempDir,
-}
+use crate::Fixture;
+use ll_core::embed::{EmbeddingProvider, ModelConfig};
 
 impl Fixture {
     fn with_notes(n: usize) -> Fixture {
-        let f = Fixture {
-            vault: tempfile::tempdir().unwrap(),
-            data: tempfile::tempdir().unwrap(),
-        };
+        let f = Fixture::new();
         for i in 0..n {
             f.put(&format!("n{i:03}.md"), &format!("note number {i}\n"));
         }
         f
     }
 
-    fn put(&self, rel: &str, text: &str) {
-        fs::write(self.vault.path().join(rel), text).unwrap();
-    }
-
     fn indexed(&self) -> Index {
-        let mut idx = Index::open(&self.data.path().join("index.db")).unwrap();
-        idx.reindex(&Vault::open(self.vault.path()).unwrap())
-            .unwrap();
+        let mut idx = self.index();
+        self.pass(&mut idx);
         idx
-    }
-
-    fn reindex(&self, idx: &mut Index) {
-        idx.reindex(&Vault::open(self.vault.path()).unwrap())
-            .unwrap();
-    }
-
-    fn sql(&self) -> Connection {
-        Connection::open(self.data.path().join("index.db")).unwrap()
-    }
-
-    fn count(&self, sql: &str) -> i64 {
-        self.sql().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 }
 
@@ -93,7 +67,7 @@ fn pending_notes_are_embedded_in_batches() {
     assert_eq!((e.done, e.failed, e.pending, e.stopped), (25, 0, 0, None));
     let sizes: Vec<usize> = p.batches.lock().unwrap().iter().map(Vec::len).collect();
     assert_eq!(sizes, vec![10, 10, 5]);
-    assert_eq!(f.count("SELECT count(*) FROM embeddings"), 25);
+    assert_eq!(f.count("SELECT count(*) FROM vectors"), 25);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 25);
     let e = idx.embed_pending(&p, 10).unwrap();
     assert_eq!((e.done, e.pending), (0, 0));
@@ -118,7 +92,7 @@ fn a_changed_note_is_embedded_again() {
     let before: Vec<u8> = f
         .sql()
         .query_row(
-            "SELECT data FROM embeddings JOIN notes USING (id) WHERE path = 'n001.md'",
+            "SELECT v.data FROM vectors v JOIN notes n ON n.text_hash = v.text_hash WHERE n.path = 'n001.md'",
             [],
             |r| r.get(0),
         )
@@ -128,14 +102,14 @@ fn a_changed_note_is_embedded_again() {
         "n001.md",
         &raw.replace("note number 1", "an entirely new subject"),
     );
-    f.reindex(&mut idx);
+    f.pass(&mut idx);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 0"), 1);
     let e = idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
     assert_eq!(e.done, 1);
     let after: Vec<u8> = f
         .sql()
         .query_row(
-            "SELECT data FROM embeddings JOIN notes USING (id) WHERE path = 'n001.md'",
+            "SELECT v.data FROM vectors v JOIN notes n ON n.text_hash = v.text_hash WHERE n.path = 'n001.md'",
             [],
             |r| r.get(0),
         )
@@ -264,7 +238,7 @@ fn the_hash_embedder_is_deterministic_and_sized() {
 fn embedded(f: &Fixture) -> Vec<String> {
     let c = f.sql();
     let mut st = c
-        .prepare("SELECT path FROM notes JOIN embeddings USING (id) ORDER BY path")
+        .prepare("SELECT DISTINCT n.path FROM notes n JOIN vectors v ON v.text_hash = n.text_hash ORDER BY n.path")
         .unwrap();
     st.query_map([], |r| r.get(0))
         .unwrap()
@@ -283,14 +257,19 @@ fn a_reread_under_new_rules_keeps_the_vectors_of_unchanged_text() {
         .execute("UPDATE meta SET value = '0' WHERE key = 'rules'", [])
         .unwrap();
     // n001 read differently under the old rules, so its vector is of other text.
-    f.sql()
-        .execute(
-            "UPDATE notes_content SET title = 'as the old rules read it'
-             WHERE id = (SELECT id FROM notes WHERE path = 'n001.md')",
-            [],
-        )
-        .unwrap();
-    f.reindex(&mut idx);
+    let c = f.sql();
+    c.execute(
+        "UPDATE vectors SET text_hash = x'00'
+         WHERE text_hash = (SELECT text_hash FROM notes WHERE path = 'n001.md')",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE notes SET text_hash = x'00' WHERE path = 'n001.md'",
+        [],
+    )
+    .unwrap();
+    f.pass(&mut idx);
     assert_eq!(embedded(&f), ["n000.md", "n002.md"]);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 2);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 0"), 1);
@@ -303,7 +282,7 @@ fn an_edit_outside_the_embedded_text_keeps_the_vector() {
     idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
     let raw = fs::read_to_string(f.vault.path().join("n000.md")).unwrap();
     f.put("n000.md", &format!("---\nowner: sam\n---\n{raw}"));
-    f.reindex(&mut idx);
+    f.pass(&mut idx);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE owner = 'sam'"), 1);
     assert_eq!(embedded(&f), ["n000.md"]);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 1);
@@ -341,7 +320,7 @@ fn a_failed_note_is_tried_again_after_any_edit() {
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = -1"), 1);
     let raw = fs::read_to_string(f.vault.path().join("n000.md")).unwrap();
     f.put("n000.md", &format!("---\nowner: sam\n---\n{raw}"));
-    f.reindex(&mut idx);
+    f.pass(&mut idx);
     let e = idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
     assert_eq!(e.done, 1);
 }
@@ -354,13 +333,13 @@ fn a_vector_of_another_model_is_made_again() {
     let mut idx = f.indexed();
     idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
     f.sql()
-        .execute("UPDATE embeddings SET model = 'an older model'", [])
+        .execute("UPDATE vectors SET model = 'an older model'", [])
         .unwrap();
     let e = idx.embed_batch(&HashEmbedder::new(8), 2).unwrap();
     assert_eq!((e.done, e.pending), (2, 1));
     idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
     assert_eq!(
-        f.count("SELECT count(*) FROM embeddings WHERE model = 'hash'"),
+        f.count("SELECT count(*) FROM vectors WHERE model = 'hash'"),
         3
     );
 }

@@ -587,7 +587,7 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     let w = Written::for_memory(&config.me, &vault);
     let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
         if writer.is_some() {
-            let r = index(dirs)?.reindex(vault)?;
+            let r = index(dirs)?.reindex(vault, clock.now())?;
             daemon::forget(dirs, &r);
         }
         Ok(())
@@ -692,7 +692,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
         return Ok(());
     };
     let mut idx = index(dirs)?;
-    let r = idx.reindex(&vault)?;
+    let r = idx.reindex(&vault, clock.now())?;
     daemon::forget(dirs, &r);
     println!("{}", daemon::summary(&r));
     let provider = match embed::load() {
@@ -1226,7 +1226,6 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "skipped": s.skipped,
             "withheld": s.withheld,
             "index_behind": s.behind_rules,
-            "unidentified": s.unidentified,
             "behind_source": behind,
             "memories_archived": archived,
             "sessions": match &past {
@@ -1243,8 +1242,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let mut lines = vec![
         format!("brain {version}, vault {}", config.vault.display()),
         format!(
-            "{} notes: {} embedded, {} pending, {} failed, {} without an id",
-            s.notes, s.embedded, s.pending, s.failed, s.unidentified
+            "{} notes: {} embedded, {} pending, {} failed",
+            s.notes, s.embedded, s.pending, s.failed
         ),
         match &runtime {
             Some(lib) => format!("ONNX Runtime: {}", lib.display()),
@@ -1392,7 +1391,7 @@ fn import_learning_loop(
     }
     let reindexed = match lock {
         Some(_) => index(dirs)
-            .and_then(|mut ix| ix.reindex(&dst))
+            .and_then(|mut ix| ix.reindex(&dst, SystemClock.now()))
             .inspect(|r| daemon::forget(dirs, r))
             .map(Some),
         None => Ok(None),
@@ -1487,7 +1486,7 @@ fn clear_review_dates(
         // Said after the report: the notes are written whatever the index does.
         if writer.is_some() {
             indexed = index(dirs)
-                .and_then(|mut ix| ix.reindex(&vault))
+                .and_then(|mut ix| ix.reindex(&vault, SystemClock.now()))
                 .map(|r| daemon::forget(dirs, &r));
         }
     }

@@ -17,9 +17,10 @@ use ll_core::scoring::{
     FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, fts_escape_or,
     try_fts_bm25_query,
 };
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 
 use crate::Index;
+use crate::embed::RECIPE;
 use crate::recent::{self, Named};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,11 +252,11 @@ impl Index {
         if let Some(provider) = provider {
             let qv = provider.embed_query(text)?;
             let mut st = self.conn.prepare(&format!(
-                "SELECT n.path, e.data FROM embeddings e JOIN {items} n ON n.id = e.id
-                 WHERE e.model = ?1"
+                "SELECT n.path, v.data FROM vectors v JOIN {items} n ON n.text_hash = v.text_hash
+                 WHERE v.model = ?1 AND v.recipe = ?2"
             ))?;
             let mut scored: Vec<(String, f32)> = st
-                .query_map([&provider.config().model_id], |r| {
+                .query_map(params![provider.config().model_id, RECIPE], |r| {
                     let data: Vec<u8> = r.get(1)?;
                     let v: Vec<f32> = data
                         .as_chunks::<4>()
@@ -358,7 +359,7 @@ impl Index {
         q: &Query<'_>,
     ) -> anyhow::Result<Option<Hit>> {
         let mut st = self.conn.prepare_cached(&format!(
-            "SELECT n.note_uuid, n.title, n.kind, n.disclosure, c.body, n.place, n.mtime_ns, n.said
+            "SELECT n.note, n.title, n.kind, n.disclosure, c.body, n.place, n.mtime_ns, n.said
              FROM {items} n JOIN notes_content c ON c.id = n.id WHERE n.path = ?1"
         ))?;
         let row = st
@@ -403,7 +404,7 @@ impl Index {
     /// Every note as far as a declaration can name it, `seen` when `view` holds it.
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.path, n.note_uuid, n.said, n.corrects, n.supersedes, v.id IS NOT NULL
+            "SELECT n.path, n.frontmatter_id, n.said, n.corrects, n.supersedes, v.id IS NOT NULL
              FROM notes n LEFT JOIN {view} v ON v.id = n.id"
         ))?;
         let notes = st.query_map([], |r| {
