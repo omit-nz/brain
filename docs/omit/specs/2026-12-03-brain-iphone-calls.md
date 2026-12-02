@@ -36,7 +36,19 @@ Calls are where a person says "I'll send it Friday" and "we'll book you in". Tod
 
 **Reason.** The copy is the only way to read a database Notes holds open without ever touching it. The copy does hold every note on disk for the moment it exists, so its life is short, private and bounded, and the query never names another note. Backchannel does not scope to the folder (it matches the attachment kinds and the title); this spec does, because Robin's Notes hold much else.
 
-**What is unverified.** `ZFOLDER` and `ZTITLE2` come from Core Data's usual naming, not from the research and not from Backchannel. The schema guard (Ruling 7) refuses to run when they are absent, and the live check is where they are first confirmed. The folder's name is English ("Call Recordings"); a phone set to another language is not covered.
+**Where each name comes from.** Read on 3 Dec from two published parsers, neither run against Robin's Notes. apple_cloud_notes_parser (threeplanetssoftware, `lib/AppleNoteStore.rb`, `lib/AppleNoteStoreVersion.rb`) tracks the schema by version and knows versions up to iOS 26; Backchannel (`backchannel.py`) says it was tested on macOS 27.2 with calls recorded in November 2026, and is the only source for the current release.
+
+| Column (all in `ZICCLOUDSYNCINGOBJECT`) | Used for | Source |
+|---|---|---|
+| `ZFOLDER` | a note's folder | parser, the note query's `folder_field`, iOS 12 and later (iOS 11 kept it in another table) |
+| `ZTITLE2` | a folder's title | parser, the folder query and `rip_folders` (`ZTITLE2 IS NOT NULL`), modern stores |
+| `ZTITLE1` | a note's title | parser, the note query; Backchannel |
+| `ZCREATIONDATE3` | a note's creation date | parser, from iOS 15 (`ZCREATIONDATE1` before); Backchannel |
+| `ZMEDIA`, `ZIDENTIFIER`, `ZFILENAME`, `ZTYPEUTI` | the attachment's media row and file | parser (`AppleNotesEmbeddedPublicAudio`); Backchannel |
+| `ZGENERATION1` | the media file's folder under `Media/<id>/` | Backchannel; the parser says `ZGENERATION` appeared in iOS 17 (its name there is `ZGENERATION`, Backchannel's query reads `ZGENERATION1`, so the guard checks the name present) |
+| `ZPARENTATTACHMENT`, `ZNOTE`, `ZMARKEDFORDELETION`, `ZDURATION`, `ZMERGEABLEDATA1` | the two-track fragment under its attachment, deleted notes, length, numbers | Backchannel only; the parser does not read them for audio |
+
+So the folder join is the best covered part, and only for iOS 26 and earlier; the two-track join rests on one tool tested on macOS 27.2. Every name in the table is in the schema guard (Ruling 7), and a name in neither parser's version history or Backchannel's would have been refused, not guessed. The live check confirms; it is not where the names are first learned. The folder's name is English ("Call Recordings"); a phone set to another language is not covered.
 
 ### 2. A recording is noticed by polling a stat, and keyed by its audio
 
@@ -51,6 +63,13 @@ Calls are where a person says "I'll send it Friday" and "we'll book you in". Tod
 ### 3. Who: the exact handle, and nothing looser
 
 **Ruling.** The far end is the phone number in the attachment's data (`ZMERGEABLEDATA1`, scanned for `+` and 10 to 15 digits, as Backchannel does), less every handle of the people spec's `self` person. Exactly one number left is `number`. Zero or several is unresolved, and the note says so (`with: []`, no `number`). The number is looked up by exact handle only (people spec Q2 row 1); a name is never guessed from a number, a contact photo or Apple's transcript. The reader sends the handle to the people store through the people spec's `brain people may-record`, in a JSON batch on stdin with a one second timeout, never on argv, and reads back three things for it: the person's display name if one is found, the `record` verdict and the `ai` verdict. That is one field and one verdict more than the people spec's answer line names today, so the people lane adds them to its hidden subcommand's one line of JSON; this spec depends on that and does not edit the people spec.
+
+**The interface this spec needs from people (the contract the people build must meet).** One hidden command, `brain people may-record`, the people spec's own; this spec adds only fields to its answer.
+
+- In (JSON on stdin, one batch): `{"scope": ["record", "ai"], "who": [{"handles": [{"kind": "phone", "value": "+6421..."}], "names": []}], "self": true}`. `self: true` asks for the user's own handles in the same reply, so the reader can drop them.
+- Out (one line of JSON per batch entry): `{"found": true|false, "name": "Ana Example"|null, "record": "allow"|"deny", "ai": "allow"|"deny", "self_handles": ["+64..."]}`. `found` is false and both verdicts follow the people spec's rule for an unknown person (allow `record`, and `ai` allow too: the calls reader holds an unfound number itself, Ruling 4). A name is returned only for an `allow` on `ai`; a deny returns `null`, so a no-AI client's name is never in this reader's output.
+- Exit 0 means the line is valid, whatever the verdicts; any other exit, a timeout (1 second) or a line that does not parse is unreadable, and Ruling 3's default holds: the call waits and the audio is kept.
+- Tests the people build owes: `a_handle_returns_the_name_and_both_verdicts`, `a_deny_on_ai_returns_no_name`, `self_handles_are_returned_only_when_asked`.
 
 **Reason.** The people spec made the exact handle the one match that cannot merge two people and never reads a model. A wrong name on a promise sends a card to the wrong person, so an unresolved number stays a number. Dropping `self` is how "your own number appears on every recording" (Backchannel) stops being a second caller.
 
