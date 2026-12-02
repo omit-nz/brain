@@ -204,6 +204,29 @@ fn a_removed_computers_later_entry_is_refused() {
 }
 
 #[test]
+fn a_key_is_listed_once_and_a_removed_key_never_returns() {
+    let (g, ws, mut members) = genesis(&key(1), &key(2));
+    let a = add(&key(1), ws, &key(3), &members, 2, g.hash());
+    members.apply(&a).unwrap();
+    // adding a listed computer again is refused, as is adding the first one or the recovery key
+    let again = add(&key(1), ws, &key(3), &members, 3, a.hash());
+    assert_eq!(members.apply(&again), Err(Refused::BadChain));
+    let first = add(&key(1), ws, &key(1), &members, 3, a.hash());
+    assert_eq!(members.apply(&first), Err(Refused::BadChain));
+    let recovery = add(&key(1), ws, &key(2), &members, 3, a.hash());
+    assert_eq!(members.apply(&recovery), Err(Refused::BadChain));
+    // a removed computer stays removed: its key is not listed again with its old sequence free
+    let r = remove(&key(1), ws, &key(3), 4, &members, 3, a.hash());
+    members.apply(&r).unwrap();
+    let back = add(&key(1), ws, &key(3), &members, 4, r.hash());
+    assert_eq!(members.apply(&back), Err(Refused::BadChain));
+    assert_eq!(
+        members.check(&in_epoch(&key(3), ws, 5, members.epoch())),
+        Err(Refused::Removed)
+    );
+}
+
+#[test]
 fn a_removal_names_the_last_sequence_the_relay_holds() {
     let (g, ws, mut members) = genesis(&key(1), &key(2));
     let a = add(&key(1), ws, &key(3), &members, 2, g.hash());

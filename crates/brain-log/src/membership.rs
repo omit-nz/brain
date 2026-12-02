@@ -168,6 +168,11 @@ impl Members {
         match m.op {
             Op::Genesis { .. } => return Err(Refused::BadChain),
             Op::Add { computer } => {
+                // A key is listed once in its life: a removed computer joins again with new keys,
+                // and the recovery key is never a computer.
+                if self.listed.contains_key(&computer) || computer == self.recovery {
+                    return Err(Refused::BadChain);
+                }
                 self.listed.insert(
                     computer,
                     Listed {

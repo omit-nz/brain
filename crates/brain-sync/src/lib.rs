@@ -2,6 +2,8 @@
 //! keys, the engine and the relay client follow it.
 
 pub mod account;
+pub mod approval;
 pub mod codes;
 pub mod crypto;
 pub mod document;
+pub mod relay;

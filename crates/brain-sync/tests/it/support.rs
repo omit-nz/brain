@@ -2,7 +2,7 @@
 //! another party's server. It speaks the contract of the spec's table and records every call.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -73,6 +73,79 @@ impl Service {
     }
 }
 
+/// One HTTP request as it arrived.
+pub struct Raw {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Raw {
+    pub fn header(&self, name: &str) -> String {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    }
+}
+
+pub fn read_http(stream: &mut TcpStream) -> Raw {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let (head, mut body) = loop {
+        let n = stream.read(&mut buf).unwrap_or(0);
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break (
+                String::from_utf8_lossy(&raw[..i]).into_owned(),
+                raw[i + 4..].to_vec(),
+            );
+        }
+        if n == 0 {
+            break (String::new(), Vec::new());
+        }
+    };
+    let mut lines = head.lines();
+    let mut first = lines.next().unwrap_or("").split(' ');
+    let (method, path) = (
+        first.next().unwrap_or("").to_string(),
+        first.next().unwrap_or("").to_string(),
+    );
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            Some((k.to_string(), v.trim().to_string()))
+        })
+        .collect();
+    let mut r = Raw {
+        method,
+        path,
+        headers,
+        body: Vec::new(),
+    };
+    let want: usize = r.header("content-length").parse().unwrap_or(0);
+    while body.len() < want {
+        let n = stream.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&buf[..n]);
+    }
+    r.body = body;
+    r
+}
+
+pub fn write_http(stream: &mut TcpStream, status: u16, body: &[u8]) {
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(body);
+}
+
 pub struct Stand {
     pub url: String,
     pub service: Arc<Mutex<Service>>,
@@ -86,56 +159,16 @@ impl Stand {
         let shared = service.clone();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                let (head, mut body) = loop {
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    raw.extend_from_slice(&buf[..n]);
-                    if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break (
-                            String::from_utf8_lossy(&raw[..i]).into_owned(),
-                            raw[i + 4..].to_vec(),
-                        );
-                    }
-                    if n == 0 {
-                        break (String::new(), Vec::new());
-                    }
-                };
-                let mut lines = head.lines();
-                let mut first = lines.next().unwrap_or("").split(' ');
-                let (method, path) = (
-                    first.next().unwrap_or("").to_string(),
-                    first.next().unwrap_or("").to_string(),
-                );
-                let header = |name: &str| {
-                    head.lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
-                        })
-                        .unwrap_or_default()
-                };
-                let want: usize = header("content-length").parse().unwrap_or(0);
-                while body.len() < want {
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    body.extend_from_slice(&buf[..n]);
-                }
+                let raw = read_http(&mut stream);
+                let auth = raw.header("authorization");
                 let call = Call {
-                    method,
-                    path,
-                    auth: header("authorization"),
-                    body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                    method: raw.method,
+                    path: raw.path,
+                    auth,
+                    body: serde_json::from_slice(&raw.body).unwrap_or(Value::Null),
                 };
                 let (status, reply) = shared.lock().unwrap().handle(call);
-                let reply = reply.to_string();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-                    reply.len()
-                );
+                write_http(&mut stream, status, reply.to_string().as_bytes());
             }
         });
         Stand { url, service }
