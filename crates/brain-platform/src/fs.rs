@@ -209,9 +209,19 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Puts `from` in place of `to`, replacing a file there: a reader sees the old file or the new
-/// one, never a mix.
+/// one, never a mix. A link at `to` is replaced, never followed. On Windows a file another
+/// process holds open cannot be replaced, so the rename is tried again for up to five seconds.
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    fs::rename(from, to)
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            r => return r,
+        }
+    }
 }
 
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same

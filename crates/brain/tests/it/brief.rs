@@ -390,6 +390,8 @@ fn briefed() -> Home {
 fn brain_index_purges_a_removed_note() {
     let h = briefed();
     fs::remove_file(h.vault.path().join("due.md")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(holding(&h, 1), 0);
 }

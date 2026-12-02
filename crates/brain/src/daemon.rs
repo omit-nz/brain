@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use brain::update;
 use brain_index::activity::Activity;
+use brain_index::store::Store;
 use brain_index::{Index, Reindexed, embed};
 use brain_note::Vault;
 use brain_platform::clock::Clock;
@@ -33,7 +34,8 @@ use crate::{gaps, plugin, usage};
 pub const WRITER_LOCK: &str = "writer.lock";
 /// A full pass this long after the last, for whatever the watcher missed.
 const BACKSTOP: Duration = Duration::from_secs(600);
-/// When a pass failed, the next pass comes this soon.
+/// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
+/// soon.
 const RETRY: Duration = Duration::from_secs(6);
 const EMBED_BATCH: usize = 32;
 const RECHECK_EVERY: Duration = Duration::from_secs(3600);
@@ -106,6 +108,18 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
     }
 }
 
+/// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
+/// an older release's, before it opens.
+pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
+    if let Some(u) = brain_index::upgrade::ready(&dirs.data, vault, now)? {
+        eprintln!(
+            "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
+            u.records, u.ids_kept, u.vectors_kept
+        );
+    }
+    Index::open(&dirs.data)
+}
+
 /// One pass over the followed auto-memory, when one is followed and no other command holds the
 /// import ledger. The config is read each time, so following starts without a restart.
 fn follow_memory(
@@ -143,20 +157,33 @@ pub fn forget(dirs: &Dirs, r: &Reindexed) {
         }
     };
     let gone = r.gone.iter().map(ToString::to_string);
-    purge(dirs, gone.filter(|id| !archive.names(id)));
-}
-
-/// Purges the notes `ids` from traces and verdicts. A failure is said and no more: both stores
-/// also prune by age.
-pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) {
-    let sources: Vec<String> = ids.map(|id| format!("note:{id}")).collect();
-    if let Err(e) = brain_reflex::purge(&dirs.data, &sources) {
+    // Done once, purged or spared: the record stops asking, so traces made after it, of a note
+    // that came back or was shared again, stay.
+    if purge(dirs, gone.filter(|id| !archive.names(id)))
+        && let Err(e) = Store::open(&dirs.data).and_then(|s| s.mark_purged(&r.gone))
+    {
         eprintln!(
             "{}",
-            terminal(&format!(
-                "purging removed notes from the traces failed: {e:#}"
-            ))
+            terminal(&format!("the purge is asked for again next pass: {e:#}"))
         );
+    }
+}
+
+/// Purges the notes `ids` from traces and verdicts, and says whether it did. A failure is said
+/// and no more: both stores also prune by age.
+pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
+    let sources: Vec<String> = ids.map(|id| format!("note:{id}")).collect();
+    match brain_reflex::purge(&dirs.data, &sources) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!(
+                "{}",
+                terminal(&format!(
+                    "purging removed notes from the traces failed: {e:#}"
+                ))
+            );
+            false
+        }
     }
 }
 
@@ -252,8 +279,7 @@ fn serve(
         std::thread::sleep(RETRY);
     }
     let vault = Vault::open(&root)?;
-    let index_db = dirs.data.join("index.db");
-    let mut idx = Index::open(&index_db)?;
+    let mut idx = writer_index(dirs, &vault, clock.now())?;
     let provider = embed::load()
         .map_err(|e| {
             eprintln!(
@@ -307,7 +333,7 @@ fn serve(
                 Ok(r) => {
                     forget(dirs, &r);
                     eprintln!("{}", terminal(&format!("pass {passes}: {}", summary(&r))));
-                    next = Instant::now() + BACKSTOP;
+                    next = Instant::now() + if r.removed > 0 { RETRY } else { BACKSTOP };
                     changed |= r.added + r.changed + r.removed > 0;
                 }
                 Err(e) => {
@@ -396,7 +422,7 @@ fn serve(
         {
             changed = false;
             last_recheck = Some(Instant::now());
-            rechecking = Some(recheck(&index_db, &store, provider.clone(), clock.clone()));
+            rechecking = Some(recheck(&dirs.data, &store, provider.clone(), clock.clone()));
         }
         let wait = if embedding {
             Duration::ZERO
@@ -426,14 +452,14 @@ fn serve(
 /// Searches the open gaps again beside the daemon's loop, on its own read of the index: each is a
 /// reranked search, and a few hundred in turn would keep every save waiting for minutes.
 fn recheck(
-    index_db: &Path,
+    data: &Path,
     store: &Path,
     provider: Option<Arc<dyn EmbeddingProvider>>,
     clock: Arc<dyn Clock>,
 ) -> JoinHandle<()> {
-    let (index_db, store) = (index_db.to_path_buf(), store.to_path_buf());
+    let (data, store) = (data.to_path_buf(), store.to_path_buf());
     std::thread::spawn(move || {
-        let filled = Index::open(&index_db).and_then(|idx| {
+        let filled = Index::open(&data).and_then(|idx| {
             let activity = Activity::open(&store)?;
             gaps::recheck(&idx, &activity, provider.as_deref(), &*clock)
         });

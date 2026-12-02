@@ -44,12 +44,11 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         Ok((env.clock.today().to_string(), Vec::new()))
     })?;
     let due: Due = cx.read("due", &json!({ "by": today }), |env| {
-        let index = env.data.join("index.db");
         // Before the first index there is nothing due, and a hook creates no index.
-        if !index.exists() {
+        if !env.data.join(brain_index::files::INDEX).exists() {
             return Ok((Due::default(), Vec::new()));
         }
-        let index = Index::open(&index)?;
+        let index = Index::open(&env.data)?;
         // Another vault's due notes are nothing to show; the indexes still are.
         if let Err(e) = index.check(&env.vault) {
             eprintln!("{}", crate::out::terminal(&format!("brain: {e}")));

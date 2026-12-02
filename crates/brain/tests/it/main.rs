@@ -19,6 +19,7 @@ mod mcp;
 mod meetings;
 mod offer;
 mod post_write;
+mod record;
 mod room;
 mod service;
 mod sessions;

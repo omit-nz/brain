@@ -939,7 +939,7 @@ fn open(state: &Arc<State>) -> anyhow::Result<bool> {
         return Ok(false);
     };
     Vault::open(&config.vault)?;
-    let index = Index::open(&state.dirs.data.join("index.db"))?;
+    let index = Index::open(&state.dirs.data)?;
     if state.index.set(Mutex::new(index)).is_ok() {
         // Loaded as soon as there is something to search. A server configured at start takes
         // the runtime library of its own release; one started before setup takes whatever the

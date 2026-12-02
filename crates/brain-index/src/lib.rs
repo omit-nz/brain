@@ -13,6 +13,7 @@ mod reindex;
 mod search;
 pub mod sessions;
 pub mod store;
+pub mod upgrade;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -84,14 +85,22 @@ impl Index {
                 |r| r.get(0),
             )
             .optional()?;
-        match held {
-            Some(held) if Some(&held) != this.as_ref() => anyhow::bail!(
-                "brain's index holds another vault's notes; it is being rebuilt for {} (or run \
-                 `brain index`)",
-                vault.display()
-            ),
-            _ => Ok(()),
-        }
+        let Some(held) = held.filter(|held| Some(held) != this.as_ref()) else {
+            return Ok(());
+        };
+        let path: String = self
+            .conn
+            .query_row(
+                "SELECT path FROM store.vaults WHERE id = ?1",
+                [&held],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "another vault's notes".into());
+        anyhow::bail!(
+            "brain's index still holds {path}; it is being rebuilt for {} (or run `brain index`)",
+            vault.display()
+        )
     }
 
     pub fn note_count(&self) -> anyhow::Result<usize> {

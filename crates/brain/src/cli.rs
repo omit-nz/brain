@@ -401,7 +401,7 @@ impl From<KindArg> for Kind {
 }
 
 fn index(dirs: &Dirs) -> anyhow::Result<Index> {
-    Index::open(&dirs.data.join("index.db"))
+    Index::open(&dirs.data)
 }
 
 /// The index, to answer from: refused while it holds another vault's notes.
@@ -587,7 +587,7 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     let w = Written::for_memory(&config.me, &vault);
     let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
         if writer.is_some() {
-            let r = index(dirs)?.reindex(vault, clock.now())?;
+            let r = daemon::writer_index(dirs, vault, clock.now())?.reindex(vault, clock.now())?;
             daemon::forget(dirs, &r);
         }
         Ok(())
@@ -666,6 +666,11 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         config.me = me.clone();
         Ok(config)
     })?;
+    // The store and the index are made by the writer: the daemon when one runs, else this init.
+    brain_platform::fs::create_dir_private(&dirs.data)?;
+    if let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? {
+        daemon::writer_index(dirs, &vault, SystemClock.now())?;
+    }
     println!(
         "{}",
         terminal(&format!(
@@ -691,7 +696,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
         );
         return Ok(());
     };
-    let mut idx = index(dirs)?;
+    let mut idx = daemon::writer_index(dirs, &vault, clock.now())?;
     let r = idx.reindex(&vault, clock.now())?;
     daemon::forget(dirs, &r);
     println!("{}", daemon::summary(&r));

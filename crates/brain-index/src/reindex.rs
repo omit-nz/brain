@@ -74,7 +74,7 @@ enum Found {
     },
 }
 
-fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
+pub(crate) fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
     let m = fs::metadata(path)?;
     let mtime = m
         .modified()?
@@ -83,7 +83,7 @@ fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
     Ok((m.len() as i64, mtime))
 }
 
-fn sha256(text: &str) -> [u8; 32] {
+pub(crate) fn sha256(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 
@@ -114,7 +114,7 @@ fn abort_after() -> Option<usize> {
 }
 
 /// A test that kills a pass at a named point sets `BRAIN_TEST_ABORT_AT`; release builds never do.
-fn abort_at(point: &str) {
+pub(crate) fn abort_at(point: &str) {
     if cfg!(debug_assertions) && std::env::var("BRAIN_TEST_ABORT_AT").as_deref() == Ok(point) {
         std::process::abort();
     }
@@ -704,7 +704,7 @@ fn said(n: &Note) -> (Option<String>, Option<String>) {
 
 /// C1: a new record.
 #[allow(clippy::too_many_arguments)]
-fn insert(
+pub(crate) fn insert(
     tx: &Transaction<'_>,
     source: i64,
     id: Uuid,

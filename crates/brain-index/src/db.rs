@@ -127,6 +127,37 @@ fn uri(path: &Path) -> String {
     out
 }
 
+/// A database another release wrote, opened to read only: `None` when it is not there.
+pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Ok(Some(Connection::open_with_flags(path, flags)?))
+}
+
+/// A connection to no file, for a database to be attached to.
+pub fn open_memory() -> anyhow::Result<Connection> {
+    Ok(Connection::open_in_memory()?)
+}
+
+/// Puts the database `conn` built at `built` in place of `to`: everything written moves into the
+/// file, the connection closes, and a `-wal` or `-shm` left beside either name goes first, since a
+/// stale log beside a renamed-in database would be read as its own.
+pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    conn.close().map_err(|(_, e)| e)?;
+    for path in [to, built] {
+        for end in ["-wal", "-shm"] {
+            let mut name = path.as_os_str().to_owned();
+            name.push(end);
+            remove(Path::new(&name))?;
+        }
+    }
+    replace_file(built, to).with_context(|| format!("putting {} in place", to.display()))
+}
+
 /// The copy of `path` kept before the migration from `version`.
 fn copy_of(path: &Path, version: usize) -> PathBuf {
     let mut name = path.as_os_str().to_owned();

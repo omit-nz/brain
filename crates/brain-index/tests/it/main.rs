@@ -6,6 +6,7 @@ mod latest;
 mod search;
 mod sessions;
 mod store;
+mod upgrade;
 
 use std::fs;
 use std::path::{Path, PathBuf};

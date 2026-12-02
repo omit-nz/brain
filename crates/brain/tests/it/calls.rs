@@ -163,6 +163,8 @@ fn a_removed_note_takes_the_calls_that_named_it() {
     m.text("room_list", json!({}));
     drop(m);
     fs::remove_file(h.vault.path().join("plan.md")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     let held = calls(&h);
     assert_eq!(held.len(), 1, "{held:?}");
@@ -311,6 +313,8 @@ fn a_corrected_note_is_kept_as_a_source_and_never_by_name() {
     assert_eq!(held[0]["notes"].as_array().unwrap().len(), 2, "{held:?}");
     h.run(&["index"]);
     fs::remove_file(h.vault.path().join(path)).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(calls(&h), Vec::<Value>::new(), "both calls named it");
 }
@@ -457,6 +461,8 @@ fn a_note_listed_as_left_open_takes_its_calls_with_it() {
     Mcp::start(&h).text("due", json!({}));
     assert_eq!(calls(&h)[0]["notes"], json!([ID]));
     fs::remove_file(h.vault.path().join("open.md")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(calls(&h), Vec::<Value>::new());
 }
