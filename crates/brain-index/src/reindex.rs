@@ -121,16 +121,14 @@ pub(crate) fn abort_at(point: &str) {
 }
 
 /// The record's parsed value and raw line for each of `LINES`, as the note has them.
-fn lines_of(n: &Note) -> [(Option<String>, Option<String>); 4] {
-    [
-        (n.owner.clone(), n.lines.owner.clone()),
-        (
-            n.confirmed.map(|d| d.to_string()),
-            n.lines.confirmed.clone(),
-        ),
-        (n.review.map(|d| d.to_string()), n.lines.review.clone()),
-        (n.status.clone(), n.lines.status.clone()),
-    ]
+fn lines_of(n: &Note) -> Option<[(Option<String>, Option<String>); 4]> {
+    let lines = n.lines.as_ref()?;
+    Some([
+        (n.owner.clone(), lines.owner.clone()),
+        (n.confirmed.map(|d| d.to_string()), lines.confirmed.clone()),
+        (n.review.map(|d| d.to_string()), lines.review.clone()),
+        (n.status.clone(), lines.status.clone()),
+    ])
 }
 
 impl Index {
@@ -411,6 +409,7 @@ impl Index {
         // A note's words and path leave the WAL too, not only its table.
         if !missed.is_empty() || !unsearched.is_empty() {
             crate::db::forget_wal(&self.conn, "main")?;
+            crate::db::forget_wal(&self.conn, "store")?;
         }
 
         let model: Option<String> = self
@@ -726,9 +725,10 @@ pub(crate) fn insert(
 ) -> anyhow::Result<()> {
     let (volume, file_id, birth_ns) = store::file_columns(file);
     let (said, said_from) = said(n);
-    // A record is told only by a line: what broken frontmatter is read as is not something said.
-    let [owner, confirmed, review, status] =
-        lines_of(n).map(|(v, line)| (line.as_ref().and(v), line));
+    // A record is told only by a line: what a list or broken frontmatter is read as is not said.
+    let [owner, confirmed, review, status] = lines_of(n)
+        .unwrap_or_default()
+        .map(|(v, line)| (line.as_ref().and(v), line));
     let id = id.to_string();
     tx.execute(
         "INSERT INTO store.notes(id, source, path, volume, file_id, birth_ns, size, mtime_ns,
@@ -817,7 +817,7 @@ fn update(
     }
     let mut told = false;
     for (((value, line), (column, line_column)), held) in
-        lines_of(n).into_iter().zip(LINES).zip(&rec.lines)
+        lines_of(n).into_iter().flatten().zip(LINES).zip(&rec.lines)
     {
         match line {
             // C7. A line written or changed sets what it says; one that does not parse sets none.

@@ -526,8 +526,27 @@ fn a_second_computer_migrates() {
 fn a_writer_start_migrates_a_store_behind_its_schema() {
     let f = Fixture::new();
     f.put("a.md", "a note\n");
-    fs::write(data_file(&f, files::STORE), b"").unwrap();
-    fs::write(data_file(&f, files::MADE), b"").unwrap();
+    // A store from before the first migration: a database, at schema 0.
+    drop(db::open(&data_file(&f, files::STORE), &[], db::Durability::Full).unwrap());
+    assert!(fs::metadata(data_file(&f, files::STORE)).unwrap().len() > 0);
     ready(f.data.path(), &f.vault(), crate::now()).unwrap();
     Index::open(f.data.path()).unwrap();
+}
+
+/// A store cut to nothing, by a full disk or a crash, holds nothing: it is lost, and its copy
+/// brings it back.
+#[test]
+fn an_empty_store_file_is_restored_from_its_copy() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    f.put("b.md", "beta\n");
+    upgrade(&f);
+    brain_index::store::copy_today(f.data.path(), crate::today()).unwrap();
+    let ids = record_ids(&f);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", data_file(&f, files::STORE).display()));
+    }
+    fs::write(data_file(&f, files::STORE), b"").unwrap();
+    upgrade(&f);
+    assert_eq!(record_ids(&f), ids);
 }

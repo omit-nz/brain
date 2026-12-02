@@ -993,22 +993,25 @@ fn the_lines_brain_mirrors_are_read_as_written() {
     assert_eq!(n.confirmed, Some("2026-11-01".parse().unwrap()));
     assert_eq!(n.status.as_deref(), Some("open"));
     assert_eq!(n.review, None);
-    assert_eq!(n.lines.review.as_deref(), Some("soon"));
-    assert_eq!(n.lines.confirmed.as_deref(), Some("2026-11-01"));
-    assert_eq!(n.lines.status.as_deref(), Some("open"));
-    assert_eq!(n.lines.owner.as_deref(), Some("sam"));
+    let lines = n.lines.unwrap();
+    assert_eq!(lines.review.as_deref(), Some("soon"));
+    assert_eq!(lines.confirmed.as_deref(), Some("2026-11-01"));
+    assert_eq!(lines.status.as_deref(), Some("open"));
+    assert_eq!(lines.owner.as_deref(), Some("sam"));
     let odd = Note::parse(Path::new("b.md"), "---\nstatus: maybe\n---\n", Place::Kept);
     assert_eq!(odd.status, None);
-    assert_eq!(odd.lines.status.as_deref(), Some("maybe"));
-    let none = Note::parse(Path::new("c.md"), "just text\n", Place::Kept);
+    assert_eq!(odd.lines.unwrap().status.as_deref(), Some("maybe"));
+    let none = Note::parse(Path::new("c.md"), "just text\n", Place::Kept)
+        .lines
+        .unwrap();
     assert_eq!(
-        (
-            none.lines.owner,
-            none.lines.confirmed,
-            none.lines.review,
-            none.lines.status
-        ),
+        (none.owner, none.confirmed, none.review, none.status),
         (None, None, None, None)
+    );
+    let broken = Note::parse(Path::new("d.md"), "---\nowner: sam\nbody\n", Place::Kept);
+    assert!(
+        broken.lines.is_none(),
+        "an open fence says nothing of its lines"
     );
 }
 

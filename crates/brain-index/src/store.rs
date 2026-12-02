@@ -186,16 +186,18 @@ fn hashed(path: &str) -> String {
 }
 
 /// Makes today's copy of the store in `store-copies/` unless it is there, and removes the copies
-/// more than seven days older, any named for a day to come (a clock once set ahead would keep
-/// those for good) and any a cut run left half made. `true` when it made one.
+/// more than seven days older or newer, and any a cut run left half made. `true` when it made one.
+/// A clock once set far ahead would otherwise keep its copies for good, and one that now runs a
+/// few days behind keeps every real copy.
 pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     let dir = data.join(files::COPIES);
     create_dir_private(&dir)?;
-    let oldest = today.checked_sub(Span::new().days(7))?;
+    let week = Span::new().days(7);
+    let (oldest, newest) = (today.checked_sub(week)?, today.checked_add(week)?);
     for entry in fs::read_dir(&dir)? {
         let path = entry?.path();
         let stale = match day_of(&path) {
-            Some(day) => day < oldest || day > today,
+            Some(day) => day < oldest || day > newest,
             None => path.to_string_lossy().contains(".tmp."),
         };
         if stale {

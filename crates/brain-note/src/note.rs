@@ -53,8 +53,9 @@ pub struct Note {
     pub confirmed: Option<jiff::civil::Date>,
     /// `open` or `done`; any other value is no status.
     pub status: Option<String>,
-    /// The lines brain mirrors into its record, each as written.
-    pub lines: Lines,
+    /// The lines brain mirrors into its record, each as written; `None` when the frontmatter does
+    /// not parse, so the file says nothing of them, not that they are gone.
+    pub lines: Option<Lines>,
     /// The title the note gives itself, in frontmatter or a first heading; never its file name.
     pub own_title: Option<String>,
     pub disclosure: Disclosure,
@@ -177,7 +178,7 @@ impl Note {
                 .status
                 .clone()
                 .filter(|s| matches!(s.as_str(), "open" | "done")),
-            lines,
+            lines: split.fm.is_ok().then_some(lines),
             disclosure: disclosure(&split, place),
             body: split.body.to_string(),
             links: wikilinks(split.body),

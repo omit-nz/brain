@@ -1824,31 +1824,63 @@ fn a_hashed_path_is_in_no_file_of_the_data_folder() {
         1
     );
     for secret in [name, word] {
-        let held: Vec<String> = fs::read_dir(f.data.path())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.is_file())
-            .filter(|p| {
-                let bytes = fs::read(p).unwrap();
-                bytes.windows(secret.len()).any(|w| w == secret.as_bytes())
-            })
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
+        let held = holding(&f, secret);
         assert!(held.is_empty(), "{secret} is still in {held:?}");
     }
     drop(idx);
 }
 
-/// A copy named for a day still to come, made while the clock ran ahead, ages out like any other
-/// rather than staying for good.
+/// The files of the data folder, copies aside, that hold `secret`.
+fn holding(f: &Fixture, secret: &str) -> Vec<String> {
+    fs::read_dir(f.data.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            let bytes = fs::read(p).unwrap();
+            bytes.windows(secret.len()).any(|w| w == secret.as_bytes())
+        })
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The words confirmed in a memory that now holds a secret leave every file of the data folder,
+/// even while a daemon holds the index open.
+#[test]
+fn a_withheld_memorys_confirmed_words_leave_the_files() {
+    let f = Fixture::new();
+    let rel = "working-memory/proj/a.md";
+    let word = "qzxlockk";
+    f.put(
+        rel,
+        &format!("---\nconfirmed: 2026-11-01\n---\nthe {word} memory\n"),
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.put(rel, &format!("PASSWORD={}\n", "q7".repeat(6)));
+    f.pass(&mut idx);
+    assert_eq!(
+        one::<i64>(&f.store(), "SELECT count(*) FROM confirmed_words", []),
+        0
+    );
+    let held = holding(&f, word);
+    assert!(held.is_empty(), "{word} is still in {held:?}");
+    drop(idx);
+}
+
+/// A copy named more than seven days ahead, made while the clock ran far ahead, ages out rather
+/// than staying for good; one from a clock that now runs a few days behind is kept.
 #[test]
 fn a_copy_from_a_clock_set_ahead_ages_out() {
     let f = Fixture::new();
     f.put("a.md", "a note\n");
     pass(&f);
-    assert!(store::copy_today(f.data.path(), day(400)).unwrap());
+    for n in [400, 7, 3] {
+        assert!(store::copy_today(f.data.path(), day(n)).unwrap());
+    }
     assert!(store::copy_today(f.data.path(), day(0)).unwrap());
-    assert_eq!(copy_names(&f), [format!("{}.db", day(0))]);
+    let kept: Vec<String> = [0, 3, 7].map(|n| format!("{}.db", day(n))).into();
+    assert_eq!(copy_names(&f), kept);
 }
 
 /// A vault a pass meets first is marked made by brain by the same rule as the upgrade's.
@@ -1864,4 +1896,48 @@ fn a_vault_the_pass_meets_first_is_made_by_the_upgrades_rule() {
     };
     assert!(made(&["0-inbox", "working-memory"]));
     assert!(!made(&["0-inbox"]));
+}
+
+/// A fence left open for a pass, as an editor saves mid-typing, says nothing to the record: what
+/// was told stays, and the words confirmed stay the ones confirmed.
+#[test]
+fn a_fence_left_open_for_a_pass_tells_the_record_nothing() {
+    let f = Fixture::new();
+    let told =
+        |f: &Fixture, id: &str| -> (Option<String>, Option<String>, (bool, Option<String>)) {
+            let s = f.store();
+            let row: (Option<String>, Option<String>) = s
+                .query_row(
+                    "SELECT confirmed, owner FROM notes WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            (row.0, row.1, confirmed_words(f, id))
+        };
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nowner: dana\n---\nthe gate code is 4411\n",
+    );
+    pass(&f);
+    let a = f.record_of("a.md").unwrap();
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nowner: dana\n---\nthe gate code is 9999\n",
+    );
+    pass(&f);
+    let before = told(&f, &a);
+    assert_eq!(before.2.1.as_deref(), Some("the gate code is 4411\n"));
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nowner: dana\nthe gate code is 9999\n",
+    );
+    pass(&f);
+    assert_eq!(told(&f, &a), before, "while the fence is open");
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nowner: dana\n---\nthe gate code is 9999\n",
+    );
+    pass(&f);
+    assert_eq!(told(&f, &a), before, "once it closes");
 }

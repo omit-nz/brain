@@ -226,9 +226,6 @@ fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
 
 const BUSY_MS: u64 = 5000;
 
-/// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
-/// the same moment with SQLITE_BUSY at once rather than waiting. WAL is kept in the file, so that
-/// connection only has to try again until the first has switched it.
 /// Writes `schema`'s WAL into its database and empties it, so rows deleted with secure_delete
 /// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
 /// the next call empties it.
@@ -241,6 +238,9 @@ pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
+/// the same moment with SQLITE_BUSY at once rather than waiting. WAL is kept in the file, so that
+/// connection only has to try again until the first has switched it.
 fn use_wal(conn: &Connection) -> anyhow::Result<()> {
     const STEP_MS: u64 = 10;
     for _ in 0..BUSY_MS / STEP_MS {

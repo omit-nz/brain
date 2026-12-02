@@ -1103,7 +1103,8 @@ const TOLD: &[&str] = &[
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
-/// insert a row, or update columns no person told.
+/// insert a row that replaces none, or update columns no person told. A trigger is refused: what
+/// it does later is not a migration's to decide.
 fn removes_told(sql: &str) -> bool {
     let sql: String = sql
         .lines()
@@ -1119,7 +1120,10 @@ fn removes_told(sql: &str) -> bool {
         let adds = match words.first() {
             None | Some(&"create") => true,
             Some(&"alter") => words.contains(&"add"),
-            Some(&"insert") => words.get(1) == Some(&"into"),
+            Some(&"insert") => {
+                matches!(words.get(1..3), Some(["into", _] | ["or", "ignore"]))
+                    && !words.contains(&"update")
+            }
             Some(&"update") => !words.iter().any(|w| TOLD.contains(w)),
             Some(_) => false,
         };
@@ -1158,6 +1162,10 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "REPLACE INTO notes(id) VALUES ('x');",
         "INSERT OR REPLACE INTO notes(id) VALUES ('x');",
         "WITH x AS (SELECT 1) UPDATE notes SET owner = NULL;",
+        "INSERT INTO notes(id) VALUES ('x') ON CONFLICT(id) DO UPDATE SET owner = NULL;",
+        "INSERT INTO confirmed_words(note, title, body) VALUES ('x', '', '')
+         ON CONFLICT(note) DO UPDATE SET body = '';",
+        "CREATE TRIGGER t AFTER INSERT ON notes BEGIN DELETE FROM history; END;",
     ] {
         assert!(removes_told(planted), "{planted}");
     }
@@ -1165,6 +1173,8 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "ALTER TABLE notes ADD COLUMN x TEXT;",
         "UPDATE notes SET size = 0;",
         "INSERT INTO meta(key, value) VALUES ('a', 'b');",
+        "INSERT OR IGNORE INTO meta(key, value) VALUES ('a', 'b');",
+        "INSERT INTO meta(key, value) VALUES ('a', 'b') ON CONFLICT DO NOTHING;",
         "-- drop nothing\nCREATE INDEX a ON notes(path);",
     ] {
         assert!(!removes_told(fine), "{fine}");
