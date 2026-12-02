@@ -4,45 +4,49 @@
 
 **Goal:** brain keeps people (typed identity, handles, consent facts, links to notes), and the capture sources that exist ask one function before they record.
 
-**Architecture:** A `people` module inside `brain-index`, which owns the store's private connection and migrations (no new crate, so `LAYERS` is untouched). A store migration adds the tables. `people::consent::may_record` is the only reader of consent facts, held by a repo-rules text scan. Matching is deterministic; a small `LocalModel` seam may propose, never decide. The unix socket client lives in `brain-platform`.
+**Architecture:** A `people` module inside `brain-index`, which owns the store's private connection and migrations (no new crate, so `LAYERS` is untouched). A store migration adds the tables. `people::consent::may_record` is the only reader of consent facts for a decision, held by a repo-rules text scan. Matching is deterministic; a small `LocalModel` seam may propose a pair, never decide. The unix socket client lives in `brain-platform`.
 
-**Tech Stack:** Rust, rusqlite, uuid v7, `unicode-normalization` and `hmac` (both new to brain's `Cargo.lock`, CI uses `--locked`: add both, name each with its licence in the commit).
+**Tech Stack:** Rust, rusqlite, uuid. `unicode-normalization` is already in `Cargo.lock` (through rmcp): add it as a `brain-index` dependency at the locked version and confirm `cargo build --locked`. `hmac` is new: take the release that matches the locked `sha2` (0.11 pairs with hmac 0.13), update `Cargo.lock`, and name it and its licence in the commit. The key's 32 random bytes come from two `Uuid::new_v4()` values, so no randomness crate is added.
 
 **Spec:** `docs/omit/specs/2026-12-03-brain-people.md`
 
 **Repo:** `~/dev/brain`
 
-Own-store plan 1 (`plan/own-store-0-7`) must be merged first. Task 1 re-reads the store as merged: its migration list is `MIGRATIONS` in `crates/brain-index/src/store.rs`, and NNNN is the next free number on the executing branch.
+Own-store plan 1 (`plan/own-store-0-7`) must be merged first, and lifting a decline (Task 7) needs own-store plan 2's `brain_platform::dialog`. Task 1 re-reads the store as merged: its migration list is `MIGRATIONS` in `crates/brain-index/src/store.rs`, and NNNN is the next free number on the executing branch. The store's connection field `Store.conn` is private (`store.rs:108-110`); Task 1 makes it `pub(crate)` so the sibling `people` module can use it, and nothing outside `brain-index` can.
 
 ## Global Constraints
 
-- "Store migrations may only add." (the repo rule `store_migrations_only_add`). Guard: the rule itself, run in Task 1, which also adds the people tables to `told()` so the rule protects declines; a `<n>.sql` upgrade fixture is added in the same task.
-- Every people table has a declared TEXT primary key. Guard: test: `people_tables_have_a_text_primary_key` (`PRAGMA table_info`: each table has one pk column, type TEXT), Task 1.
+- "Store migrations may only add." (the repo rule `store_migrations_only_add`; spec line 48 names it). Guard: that rule, run in Task 1, which also adds every people table to `TOLD` in `crates/brain-repo-rules/tests/rules.rs:1091` so a later `DELETE FROM person_facts` fails it, and adds an upgrade fixture. The `told()` helper in `crates/brain-index/tests/it/store.rs:117` stays as is for the existing fixtures; a `told_people()` beside it reads the people tables for fixtures from this migration on.
+- Every people table has one declared TEXT primary key column. Guard: test: `people_tables_have_a_text_primary_key` (`PRAGMA table_info`, one pk column of type TEXT, per table), Task 1. A composite natural key is a single text column built by the writer (`kind:value`, `person:folded`, `key:scope`).
 - `Handle` is built only in `people/handle.rs`. Guard: test: `handle_literals_live_only_in_handle_rs` (a `brain-repo-rules` text scan for `Handle {` outside it), Task 2.
-- `person_facts` and `person_tombstones` are read only in `people/consent.rs`. Guard: test: `consent_rows_are_read_only_in_consent_rs` (scan of all source for the table names outside `consent.rs`, the migration and `forget.rs`'s delete), Task 4. The scan covers `crates/brain-index` and `crates/brain`.
-- `may_record` never touches a model, a socket or the network, and writes nothing. Guard: test: `consent_module_names_no_model_or_socket` (scan of `consent.rs`), test: `may_record_writes_nothing` (store file bytes unchanged), Task 4.
-- `may_record` stays indexed. Guard: test: `may_record_uses_the_indexes` (`EXPLAIN QUERY PLAN` shows no full scan of `person_facts`, `person_handles` or `person_names`), Task 4.
+- A consent decision reads `person_facts` and `person_tombstones` only in `people/consent.rs`. Guard: test: `consent_rows_are_selected_only_in_consent_rs` (scan of every source file in `crates/brain-index/src` and `crates/brain/src` for `FROM person_facts`, `FROM person_tombstones` and a `JOIN` on either outside `consent.rs`; INSERT and DELETE are allowed elsewhere), Task 4. The tools and `due` read facts through `consent::facts_of(store, person) -> Vec<FactView>`, which returns rows and decides nothing.
+- `may_record` never touches a model, a socket or the network, and writes nothing. Guard: test: `consent_module_names_no_model_or_socket` (scan of `consent.rs`), test: `may_record_writes_nothing` (every row of every people table, and the main and `-wal` file bytes after a checkpoint, unchanged), Task 4.
+- `may_record` stays indexed. Guard: test: `may_record_uses_the_indexes` (`EXPLAIN QUERY PLAN` shows no full scan of `person_facts`, `person_handles` or `person_names`), Task 4. This replaces a wall-clock budget, which would be flaky.
+- Writers never rely on `writer.lock`: the daemon holds it for its whole life (`daemon.rs:268-275`, `ARCHITECTURE.md:21,27`). Every writer opens the store the way the other command writers do, sets a busy timeout, and writes in one `BEGIN IMMEDIATE` transaction. A fact is idempotent by `UNIQUE(person, scope, source, evidence_key)`, so a repeat is a no-op, not a second row. Guard: test: `a_decline_is_written_while_another_connection_holds_a_write_transaction` (a second connection holds a write transaction for 200 ms; the write lands after it, within the busy timeout), test: `two_writers_do_not_lose_a_decline`, Task 3.
+- Writers take `now: Timestamp` as an argument; clippy bans clock reads (`clippy.toml`), so the one clock call is in the binary's command layer.
 - Every capture source in `CAPTURE_SOURCES` calls `may_record`. Guard: test: `every_capture_source_asks_may_record`, Task 8.
-- No real personal data in tests or fixtures: names and handles are `Ana Example`, `+64 21 555 0100`, `ana@example.test`. Guard: test: `people_fixtures_hold_only_example_data` (scans `crates/brain-index/tests` and `crates/brain/tests` for any phone number or address not under `example.test` or `555 01xx`), Task 2.
+- An unreadable store never reads as "someone declined" in any text a person sees. Guard: test: `an_unreadable_store_never_says_someone_declined`, Task 4.
+- Test data is invented: names and handles are `Ana Example`, `+64 21 555 0100`, `ana@example.test`. Guard: test: `people_fixtures_hold_only_example_data` (scans `crates/brain-index/tests` and `crates/brain/tests` for any phone number or address not under `example.test` or `555 01xx`), Task 2.
 - No em or en dashes, no emojis in code, strings or docs. Guard: the repo's existing copy rule, confirmed to cover the new files in Task 1.
-- Every writer takes the store's existing `writer.lock`. Guard: test: `two_writers_do_not_lose_a_decline` (two threads each `note_decline`; both rows present), Task 3.
 
 Codebase care:
 - Layering: `ARCHITECTURE.md`; `layers_point_down` in `crates/brain-repo-rules/tests/source.rs`. Platform code (`std::os::`, `cfg(unix)`) lives only in `brain-platform` (`platform_code_lives_in_one_crate`).
 - Pattern: MCP tools record their calls through `calls::counted` (`crates/brain/src/calls.rs`) so arguments are counted, not stored; note text in replies goes through `fence::escape` (`crates/brain/src/fence.rs`). Atomic writes by `write_atomic` imported by name.
+- Compat: new config keys and the store version follow the compat rules in `CODING_STANDARDS.md` (read it at execution; this repo has no `standards/defects.json`).
 - Invariant: A decline is never lost to a merge, undo, forget, sync or an older release. Prevents a recorded person who said no. Binds: T3, T4, T5, T7.
-- Invariant: a fact or a name typed by a guest never reaches a trace, a log or a model input but the `LocalModel` seam. Prevents a name persisting past `forget`. Binds: T6, T7, T8.
-- Registry classes: read `CODING_STANDARDS.md` and `standards/defects.json` at execution (`omit-run standards <repo root>`) and copy the matching rows here.
-- Docs that move: `ARCHITECTURE.md` (the module and the two hidden subcommands), `README.md` (the two tools, held to its word rules and its Limits-names-a-test rule), the tool-count test.
+- Invariant: a name a guest typed never reaches a trace, a log or a model input but the `LocalModel` seam. Prevents a name persisting past `forget`. Binds: T6, T7, T8.
+- Registry classes: read `CODING_STANDARDS.md` at execution and copy the matching rows here.
+- Docs that move: `ARCHITECTURE.md` (the module and the two hidden subcommands), `README.md` (the two tools, held to its word rules and its Limits-names-a-test rule), `docs/usage.md` is not touched (it is the usage-counts page).
 
 ## Review Focus
 
-- Two guests share a typed name, one declined: both held for `record`, neither merged. Pinned in Task 3.
+- Two guests share a typed name, one declined: both held for `record`, neither merged. Pinned in Task 4.
 - A decline made in meet, the person merged into another, the merge undone. Pinned in Task 5.
 - A store row with a scope this release does not know. Pinned in Task 4.
-- The model socket answers slowly or outside the fixed set. Pinned in Task 6.
-- `forget` on a declined person, then the same phone or the same typed name appears. Pinned in Task 7.
-- The store is missing or being replaced when a hidden subcommand runs. Pinned in Task 8.
+- The model socket answers slowly, outside the fixed set, or the request is over 64 KiB. Pinned in Task 6.
+- `forget` on a declined person, then the same phone or the same typed name appears, and the merge log holds no cleartext. Pinned in Task 7.
+- The store is missing, locked or half-migrated when a hidden subcommand runs. Pinned in Task 8.
+- A note carrying text that tells the agent to lift a decline. Pinned in Task 7.
 
 ## Second executor
 
@@ -50,11 +54,13 @@ none
 
 ## Not Built
 
-- A person file in the vault, and a derived summary cache (spec Q1; a later spec).
+- A person file in the vault, a derived summary cache, a note-mention finder, and `mention` note links (spec Q1 and Q2; later specs).
+- A `self` person: the kind column allows it, but nothing makes one this release, and no source names the user as a subject.
 - Bulk reading of old notes into people (spec, Not in this spec).
-- Phone parsing for regions other than NZ: a local number with another region configured stays a name (v1 limit, `a_local_number_in_another_region_is_not_a_handle`).
+- Phone parsing for regions other than NZ: a local number with another region configured stays a name (`a_local_number_in_another_region_is_not_a_handle`).
+- A wall-clock budget for `may_record` (replaced by `may_record_uses_the_indexes`) and a separate "nothing leaves for a consumer model" test: the tool reply is covered by `ai_decline_hides_a_person_from_the_tool_reply` and the model path by `model_input_is_built_in_one_place`.
 - The recorder's Swift change, the watch loop and `/device/live` `label`: the consent lane's plan (Handoffs). brain's `meetings.rs` has no watch mode today, so the first `CAPTURE_SOURCES` entry is added by that plan.
-- The resident's request ops (Handoffs).
+- The resident's request op (Handoffs).
 - Desk adopting brain people.
 
 ## Live check
@@ -62,53 +68,55 @@ none
 - [after merge: chief of staff] With the resident running and `local_model.socket` set, one pass proposes a known same-person pair on synthetic people and leaves a different pair alone.
 - [after merge: chief of staff] The recorder's Swift call to the two hidden subcommands, with a one second timeout, on a real Mac.
 - [after merge: chief of staff] A real brain meet call with a synthetic guest who previously declined goes `not clean` on the first poll.
+- [after merge: chief of staff] The lift window opens on a real Mac and a Yes writes the grant.
 
 ## Handoffs
 
-- Meet consent lane (via chief of staff): the changes in spec Q7 (`label`, Q1 rewording, anti-goal note, new test, the consent page copy for Robin, the not-live-room limit); the recorder calls the two hidden subcommands (JSON on stdin, one second timeout, a timeout is `not clean`); the lane's brain-watch plan, which edits `notes_dir` in `meetings.rs`, adds `crates/brain/src/meetings.rs` or its watch module to `CAPTURE_SOURCES` with a real call, and gates hand-run `brain meet` names (`Record.swift:72`).
-- Omit-monorepo lane (via chief of staff): resident request ops `people_pair` (payload `{a: Card, b: Card}`, answer `{"answer": "same"|"different"|"unsure"}`) and `people_mention` (payload `{text, known: [Card]}`, answer `{"indexes": [int]}`), JSON-schema constrained like its link slot (`crates/resident/src/link.rs`), a new `Request` variant each; and the CRM bridge that writes `person_links` and the `crm` `ai` facts.
-- brain whatsapp lane (via chief of staff): one `may_record` call per message author; drop a denied sender in a group; keep nothing from a denied one-to-one chat; add its module to `CAPTURE_SOURCES`.
+- Meet consent lane (via chief of staff): the changes in spec Q7, accepted by the chief 3 Dec for `label` and the Q1 reword; the recorder calls the two hidden subcommands with this golden request and answer: `{"scope":"record","who":[{"names":["Ana Example"],"handles":[]}]}` answers `[{"deny":true,"why":"declined"}]`, exit 10 for deny and 0 for allow, the JSON line authoritative. The recorder spawning a child process breaks `brain_meet_names_no_network_client`; that lane adjusts the test and says why. The lane's brain-watch plan, which edits `notes_dir` in `meetings.rs`, adds its module to `CAPTURE_SOURCES` with a real call and gates hand-run `brain meet` names (`Record.swift:72`).
+- Omit-monorepo lane (via chief of staff): one resident op `people-pair`, written in the resident's wire style (kebab-case `op`, camelCase fields, the `ok` envelope, as `link.rs` does), JSON-schema constrained, answer `same`, `different` or `unsure`. Brain sends at most 64 KiB (the resident closes a longer request silently), two cards, each name at most 200 characters and at most 10 handles. Timeouts: connect 1 s, answer 60 s. And the CRM bridge that writes `person_links` and the `crm` `ai` facts.
+- brain whatsapp lane (via chief of staff): one `may_record` call per message author; drop a denied sender in a group; keep nothing from a denied one-to-one chat; add its module to `CAPTURE_SOURCES`. Its spec already exists on a branch; read it first.
 - brain mail gist (via chief of staff): asks `may_record` with scope `ai`; add its module to `CAPTURE_SOURCES`.
 
 ## Library contract
 
 | question | answer | library file:line |
 |---|---|---|
-| who is the author of a resident reply | the daemon, on a socket that admits only admin peers | `docs/runbooks/resident-install.md` step "The local model" (omit-monorepo) |
-| when does the resident fail before a connection | socket missing, daemon not running, model loading, memory pressure | same runbook; read the resident's `link.rs` error cases at execution |
-| what persists on the resident's side | nothing of brain's: a request is answered and dropped; confirm at execution in `crates/resident/src/jobs.rs` | read at execution |
+| who is the author of a resident reply | the resident daemon, on a socket that admits only admin peers | `docs/runbooks/resident-install.md` step 5 (omit-monorepo) |
+| which calls fail before the connection is up | socket missing, daemon not running, model loading, memory pressure | read the error cases in `crates/resident/src/link.rs` and its wire type at execution; fill this row |
+| what does the resident keep of a request | read `crates/resident/src/jobs.rs` at execution; fill this row | |
+| default size limit | 64 KiB, longer closed silently | read at execution in the resident's socket reader; fill this row |
 
 ---
 
 ### Task 1: The store tables
 
 **Files:**
-- Create: `crates/brain-index/migrations/store/NNNN_people.sql`, an upgrade fixture `crates/brain-index/tests/fixtures/store/<n>.sql` (as the existing fixtures are named)
-- Modify: `crates/brain-index/src/store.rs` (`MIGRATIONS` and `told()`)
-- Test: `crates/brain-index/tests/it/people_schema.rs` (and its `mod` line)
+- Create: `crates/brain-index/migrations/store/NNNN_people.sql`, a fixture `crates/brain-index/tests/fixtures/store/<n>.sql` (named as the existing fixtures are)
+- Modify: `crates/brain-index/src/store.rs` (`MIGRATIONS`; `conn` to `pub(crate)`), `crates/brain-index/src/lib.rs` (`mod people;` and `people/mod.rs` declarations), `crates/brain-repo-rules/tests/rules.rs` (`TOLD`), `crates/brain-index/tests/it/store.rs` (`told_people()`), `crates/brain-index/tests/it/main.rs` (mod line)
+- Test: `crates/brain-index/tests/it/people_schema.rs`
 
 **Interfaces:**
-- Produces: tables `people`, `person_names`, `person_handles`, `person_facts`, `person_notes`, `person_links`, `person_merges`, `person_pairs`, `person_tombstones`, and the meta key `people_key` (32 random bytes, made on first use).
+- Produces: tables `people`, `person_names`, `person_handles`, `person_facts`, `person_notes`, `person_links`, `person_merges`, `person_pairs`, `person_tombstones`, and the meta key `people_key` (made on first use by the Task 7 writer).
 
-- [ ] **Step 1: Write the failing tests**: `people_tables_have_a_text_primary_key`, `person_handles_are_unique_by_kind_and_value`, `person_facts_state_is_closed` (insert `state = 'maybe'` fails), `person_pairs_are_stored_in_order` (`a < b` CHECK), `every_released_store_upgrades_with_what_it_was_told` gains the people fixture, `an_unknown_kind_read_from_a_newer_release_is_kept` (a handle row with kind `signal` survives a read and rewrite of its person).
+- [ ] **Step 1: Write the failing tests**: `people_tables_have_a_text_primary_key`, `person_handles_are_unique_by_kind_and_value`, `person_facts_state_is_closed` (insert `state = 'maybe'` fails), `person_facts_repeat_is_a_noop` (the unique key rejects a second identical row), `person_pairs_are_stored_in_order` (`a < b` CHECK), `every_released_store_upgrades_with_what_it_was_told` gains the people fixture via `told_people()`, `store_migrations_only_add_protects_people_tables` (a planted migration deleting a people table makes the rule red).
 - [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain-index people_schema`. Expected: FAIL, tables missing.
-- [ ] **Step 3: Write the migration.** Columns as spec Q1 and Q4. CHECKs on `people.kind`, `people.made_by`, `person_facts.state`, `person_pairs.state` and `by`, `person_notes.via` and `state`. None on `person_handles.kind`, `person_facts.scope` and `source`. Every table has a declared text primary key; tables with a natural key use it (`person_handles(kind, value)` as one `TEXT` key `kind || ':' || value` column named `key`, `person_names(person || ':' || folded)`, and so on), so `person_merges.moved` can name rows by key. Add the table names to `told()`.
+- [ ] **Step 3: Write the migration.** Columns as spec Q1 and Q4. CHECKs on `people.kind`, `people.made_by`, `person_facts.state`, `person_pairs.state` and `by`, `person_notes.via` and `state`; none on `person_handles.kind`, `person_facts.scope` and `source`. `person_facts` has `UNIQUE(person, scope, source, evidence_key)` and an `at` that is an ISO UTC string of fixed width, so text order is time order. `person_tombstones` has primary key `id` (the HMAC and scope joined as text).
 - [ ] **Step 4: Run the tests and `cargo nextest run -p brain-repo-rules`.** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(store): people tables`.
 
-### Task 2: Handles and names
+### Task 2: Types, handles and names
 
 **Files:**
-- Create: `crates/brain-index/src/people/mod.rs`, `handle.rs`, `name.rs`
-- Modify: `crates/brain-index/src/lib.rs`, `crates/brain-index/Cargo.toml`, `crates/brain/src/config.rs` (`people.region`, default unset)
-- Test: `crates/brain-index/tests/it/people_handle.rs`, `crates/brain-repo-rules/tests/rules.rs`
+- Create: `crates/brain-index/src/people/mod.rs`, `handle.rs`, `name.rs`, `types.rs`
+- Modify: `crates/brain-index/Cargo.toml` (`unicode-normalization`), `crates/brain/src/config.rs` (`people.region`, default unset), `crates/brain-repo-rules/tests/rules.rs`, `crates/brain-index/tests/it/main.rs`
+- Test: `crates/brain-index/tests/it/people_handle.rs`
 
 **Interfaces:**
-- Produces: `Region` (an ISO country code string, only `NZ` is parsed in this release), `Handle { kind: Kind, value: String }` (fields private), `Handle::parse(raw: &str, region: Option<&Region>) -> Option<Handle>`, `Kind::{Email, Phone, WaLid, Unknown(String)}`, `Name::new(raw: &str) -> Option<Name>`, `Name::folded() -> &str`.
+- Produces: `Region` (an ISO country code string; only `NZ` parses local numbers), `Handle { kind: Kind, value: String }` (fields private), `Handle::parse(raw: &str, region: Option<&Region>) -> Option<Handle>`, `Kind::{Email, Phone, WaLid, Unknown(String)}`, `Name::new(raw: &str) -> Option<Name>`, `Name::folded() -> &str`, and, in `types.rs`, `Scope::{Record, Ai, Unknown(String)}`, `Source::{Meet, Whatsapp, Call, Mail, Crm, Told, Unknown(String)}`, `PersonId` (a uuid, built only in this module). These names are module-qualified (`people::Scope`) and never re-exported at the crate root, so they cannot clash with the index's own `Scope` and `Kind`.
 
-- [ ] **Step 1: Write the failing tests.** `handle_parse_matches_the_desk_vectors`: copy the input and expected-output table from desk's `crates/people/tests/it/handle.rs` (omit-monorepo), with region NZ. `a_plus_number_parses_with_no_region`, `a_local_number_with_no_region_is_not_a_handle`, `a_local_number_in_another_region_is_not_a_handle`, `a_whatsapp_address_is_a_phone`, `name_fold_ignores_case_marks_and_spaces`, `handle_literals_live_only_in_handle_rs`, `people_fixtures_hold_only_example_data`.
+- [ ] **Step 1: Write the failing tests.** `handle_parse_matches_the_desk_rules`: a table written for this plan with invented inputs that exercise each rule desk's parser has (upper-case email lowers, `021 555 0100` with region NZ gives `+64215550100`, `<user>:3@lid` gives `<user>@lid`, `<digits>@s.whatsapp.net` gives the phone, a bare `weird@` is rejected: brain does not copy desk's acceptance of it as an email). `a_plus_number_parses_with_no_region`, `a_local_number_with_no_region_is_not_a_handle`, `a_local_number_in_another_region_is_not_a_handle`, `name_fold_ignores_case_marks_and_spaces`, `handle_literals_live_only_in_handle_rs`, `people_fixtures_hold_only_example_data`.
 - [ ] **Step 2: Run to see them fail.** Expected: FAIL.
-- [ ] **Step 3: Implement** the signatures above, porting desk's rules with the region argument. Add `unicode-normalization` and name its licence in the commit.
+- [ ] **Step 3: Implement** the signatures, porting desk's rules (not its data) with the region argument. `unicode-normalization` at the locked version; confirm `cargo build --locked`.
 - [ ] **Step 4: Run the tests.** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(people): typed handles and names`.
 
@@ -116,15 +124,16 @@ none
 
 **Files:**
 - Create: `crates/brain-index/src/people/find.rs`, `crates/brain-index/src/people/note.rs`
+- Modify: `crates/brain-index/tests/it/main.rs`
 - Test: `crates/brain-index/tests/it/people_find.rs`
 
 **Interfaces:**
 - Consumes: Tasks 1 and 2.
-- Produces: `Who { handles: Vec<Handle>, names: Vec<Name> }`, `PersonId` (uuid, built only here), `resolve(store: &Store, who: &Who) -> Result<Resolved>` where `Resolved { people: Vec<PersonId>, by: Vec<By> }` and `By::{Handle, Name}` (read only, every name match, following `merged_into`), `make_from_source(store, name, handles, source) -> Result<PersonId>`, `ensure_self(store, name) -> Result<PersonId>`, `note_decline(store, name: &Name, handles: &[Handle], source: Source, evidence: Option<&str>) -> Result<PersonId>` (resolves, makes a person if none matches, appends a `declined, record` fact, idempotent per person, scope, source and evidence; takes `writer.lock`).
+- Produces: `Who { handles: Vec<Handle>, names: Vec<Name> }`, `resolve(store: &Store, who: &Who) -> Result<Resolved>` where `Resolved { people: Vec<PersonId>, by: Vec<By> }` and `By::{Handle, Name}` (read only, every name match, following `merged_into` to at most 16 hops and then treating a longer chain as unreadable), `make_from_source(store, name, handles, source, now) -> Result<PersonId>`, `note_decline(store, name: &Name, handles: &[Handle], source: Source, evidence: Option<&str>, now: Timestamp) -> Result<PersonId>` (resolves, makes a person if none matches, appends a `declined, record` fact, idempotent by the fact's unique key, one `BEGIN IMMEDIATE` transaction).
 
-- [ ] **Step 1: Write the failing tests**: `exact_handle_finds_the_person`, `handles_naming_two_people_propose_never_merge`, `a_name_match_returns_every_person`, `a_name_match_never_merges`, `a_new_phone_with_a_declined_name_still_denies` (asserted once Task 4 exists; here: resolve returns the declined person by name), `two_anas_one_declined_blocks_both_for_record_only` (resolve returns both), `two_phones_are_two_people`, `note_decline_makes_a_person_when_none_matches`, `note_decline_is_idempotent`, `two_writers_do_not_lose_a_decline`, `an_empty_who_resolves_to_nobody`, `a_stranger_count_makes_no_person`.
+- [ ] **Step 1: Write the failing tests**: `exact_handle_finds_the_person`, `a_name_match_returns_every_person`, `a_name_match_never_merges`, `two_phones_are_two_people` (resolve keeps them apart), `note_decline_makes_a_person_when_none_matches`, `note_decline_is_idempotent`, `a_decline_is_written_while_another_connection_holds_a_write_transaction`, `two_writers_do_not_lose_a_decline`, `an_empty_who_resolves_to_nobody`, `a_stranger_count_makes_no_person`, `a_merged_into_chain_over_16_is_unreadable`, `an_unknown_handle_kind_is_kept_through_a_rewrite` (a handle row of kind `signal` survives `make_from_source` on its person).
 - [ ] **Step 2: Run to see them fail.** Expected: FAIL.
-- [ ] **Step 3: Implement** the Q2 decision list. `ensure_self` is called by setup when the user's name is first known; `kind = self` people are skipped by consent.
+- [ ] **Step 3: Implement** the Q2 decision list rows 1 to 3.
 - [ ] **Step 4: Run the tests.** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(people): find, make, note a decline`.
 
@@ -132,14 +141,14 @@ none
 
 **Files:**
 - Create: `crates/brain-index/src/people/consent.rs`
-- Modify: `crates/brain-repo-rules/tests/rules.rs`
+- Modify: `crates/brain-repo-rules/tests/rules.rs`, `crates/brain-index/tests/it/main.rs`
 - Test: `crates/brain-index/tests/it/people_consent.rs`
 
 **Interfaces:**
 - Consumes: Task 3.
-- Produces: `Scope::{Record, Ai, Unknown(String)}`, `Source::{Meet, Whatsapp, Call, Mail, Crm, Told, Unknown(String)}`, `Why::{Declined, Tombstone, Unreadable}`, `Verdict::{Allow, Deny { person: Option<PersonId>, since: Option<Timestamp>, source: Option<Source>, why: Why }}`, `may_record(store: &Store, who: &Who, scope: Scope) -> Verdict`, `told_grant(store, person, scope, evidence_note: &str) -> Result<()>` (refused unless `evidence_note` is a note id in `notes`), `told_lift(store, key: LiftKey, evidence_note: &str) -> Result<usize>` (deletes matching tombstones).
+- Produces: `Why::{Declined, Tombstone, Unreadable}`, `Verdict::{Allow, Deny { person: Option<PersonId>, since: Option<Timestamp>, source: Option<Source>, why: Why }}`, `may_record(store: &Store, who: &Who, scope: Scope) -> Verdict`, `told_grant(store, person, scope, evidence_note: &str, now) -> Result<()>` (refused unless `evidence_note` is a note id in `notes`; reached only from the Task 7 yes window), `told_lift(store, key: LiftKey, evidence_note: &str, now) -> Result<usize>` (deletes matching tombstones; same evidence rule), `facts_of(store, person) -> Result<Vec<FactView>>` (rows only).
 
-- [ ] **Step 1: Write the failing tests**, one per spec Q3 row: `unreadable_store_denies` (garbage store file, reason `Unreadable`), `any_sources_latest_decline_denies`, `a_newer_told_grant_lifts_older_declines`, `a_told_grant_with_a_missing_note_is_refused`, `equal_times_deny`, `a_decline_made_at_the_same_instant_as_a_grant_wins`, `a_grant_cannot_be_dated_before_the_no_it_lifts`, `unknown_scope_decline_denies`, `a_meet_ok_writes_no_fact` (run a recorder-shaped call over a guest with consent ok; assert zero rows in `person_facts`), `a_name_match_never_grants`, `a_new_phone_with_a_declined_name_still_denies`, `self_is_never_denied`, `an_empty_who_allows_and_the_source_must_name_who`, `a_forgotten_declined_name_still_denies`, `a_told_lift_removes_a_tombstone`, `a_lift_without_the_evidence_note_is_refused`, `may_record_writes_nothing`, `may_record_uses_the_indexes`, `consent_module_names_no_model_or_socket`, `consent_rows_are_read_only_in_consent_rs`.
+- [ ] **Step 1: Write the failing tests**, one per spec Q3 row: `unreadable_store_denies` (garbage store file, reason `Unreadable`), `an_unreadable_store_never_says_someone_declined`, `any_sources_latest_decline_denies`, `a_newer_told_grant_lifts_older_declines`, `a_told_grant_with_a_missing_note_is_refused`, `equal_times_deny`, `a_decline_made_at_the_same_instant_as_a_grant_wins`, `a_grant_cannot_be_dated_before_the_no_it_lifts`, `unknown_scope_decline_denies`, `a_name_match_never_grants`, `two_anas_one_declined_blocks_both_for_record_only` (both held, neither merged), `a_new_phone_with_a_declined_name_still_denies`, `an_empty_who_allows_and_the_source_must_name_who`, `a_forgotten_declined_name_still_denies` (a tombstone row planted), `a_told_lift_removes_a_tombstone`, `a_lift_without_the_evidence_note_is_refused`, `may_record_writes_nothing`, `may_record_uses_the_indexes`, `consent_module_names_no_model_or_socket`, `consent_rows_are_selected_only_in_consent_rs`.
 - [ ] **Step 2: Run to see them fail.** Expected: FAIL.
 - [ ] **Step 3: Implement** the ordered decision list. One read per call. Order facts by `(at, id)` with a decline winning an `at` tie. Any error is `Deny(Unreadable)`.
 - [ ] **Step 4: Run the tests plus `cargo nextest run -p brain-repo-rules`.** Expected: PASS.
@@ -149,12 +158,13 @@ none
 
 **Files:**
 - Create: `crates/brain-index/src/people/merge.rs`, `crates/brain-index/src/people/propose.rs`
+- Modify: `crates/brain-index/tests/it/main.rs`
 - Test: `crates/brain-index/tests/it/people_merge.rs`
 
 **Interfaces:**
-- Produces: `propose(store, a, b, Evidence, By) -> Result<()>` (stores the pair ordered), `accept(store, a, b) -> Result<MergeId>`, `refuse(store, a, b)`, `undo(store, MergeId) -> Result<()>`, `Evidence::{SameName, SharedHandle, SameLink, Model}`, `propose_pass(store, limit: usize) -> Result<usize>`. `person_merges.moved` is JSON `{table: [natural keys]}`.
+- Produces: `propose(store, a, b, Evidence, By, now) -> Result<()>` (stores the pair ordered), `accept(store, a, b, now) -> Result<MergeId>`, `refuse(store, a, b, now)`, `undo(store, MergeId, now) -> Result<()>`, `Evidence::{SameName, SharedHandle, SameLink, Model}`, `propose_pass(store, limit: usize, now) -> Result<usize>`. `person_merges.moved` is JSON `{table: [natural keys]}`. A name that collides on merge (same `person:folded` after the move) is dropped, not moved, and is not listed in `moved`.
 
-- [ ] **Step 1: Write the failing tests**: `undo_restores_every_fact_exactly`, `a_decline_survives_merge_undo_forget_and_a_newer_release` (one assertion per step), `a_refused_pair_is_never_proposed_again`, `a_refusal_holds_for_the_swapped_pair`, `a_merge_into_self_is_refused`, `an_undo_that_clashes_changes_nothing`, `same_name_proposes`, `different_phones_do_not_propose`, `same_crm_link_proposes`, `a_pass_is_bounded`.
+- [ ] **Step 1: Write the failing tests**: `handles_naming_two_people_propose_never_merge`, `undo_restores_every_fact_exactly`, `a_decline_survives_merge_and_undo` (each step a separate assertion through `may_record`), `a_refused_pair_is_never_proposed_again`, `a_refusal_holds_for_the_swapped_pair`, `a_merge_into_a_kind_self_person_is_refused`, `an_undo_that_clashes_changes_nothing`, `merging_same_name_people_does_not_collide`, `same_name_proposes`, `different_phones_do_not_propose`, `same_crm_link_proposes`, `a_pass_is_bounded`.
 - [ ] **Step 2: Run to see them fail.** Expected: FAIL.
 - [ ] **Step 3: Implement.** Facts are never moved; consent reads follow `merged_into`.
 - [ ] **Step 4: Run the tests.** Expected: PASS.
@@ -164,44 +174,45 @@ none
 
 **Files:**
 - Create: `crates/brain-index/src/people/model.rs`, `crates/brain-platform/src/local_socket.rs`
-- Modify: `crates/brain/src/config.rs` (`local_model.socket`, off by default), `crates/brain/src/daemon.rs` (a model thread beside `recheck`: started and joined the way `recheck` is, never on the main loop), `crates/brain/src/cli.rs` (`brain status` line)
-- Test: `crates/brain-index/tests/it/people_model.rs`
+- Modify: `crates/brain-platform/src/lib.rs`, `crates/brain/src/config.rs` (`local_model.socket`, off by default), `crates/brain/src/daemon.rs` (a model thread spawned beside `recheck` the way `recheck` is, not on the main loop), `crates/brain/src/cli.rs` (`brain status` line), `crates/brain-index/tests/it/main.rs`
+- Test: `crates/brain-index/tests/it/people_model.rs`, `crates/brain-platform/tests/local_socket.rs`
 
 **Interfaces:**
-- Produces: `brain_platform::local_socket::ask(path: &Path, request: &[u8], timeout: Duration) -> Result<Vec<u8>, Unavailable>` (on Windows always `Unavailable`), `trait LocalModel { fn judge_pair(&self, a: &Card, b: &Card) -> Result<Pair, Unavailable>; fn mentions(&self, text: &str, known: &[Card]) -> Result<Vec<usize>, Unavailable> }`, `SocketModel`, `Pair::{Same, Different, Unsure}`, `Card { name, handles, line }`, `MENTION_TEXT_MAX` (the short-text limit, 4,000 characters), `model_pass(store, model: &dyn LocalModel, limit: usize, deadline: Instant) -> Result<usize>`.
+- Produces: `brain_platform::local_socket::ask(path: &Path, request: &[u8], connect: Duration, answer: Duration) -> Result<Vec<u8>, Unavailable>` (on Windows always `Unavailable`), `trait LocalModel { fn judge_pair(&self, a: &Card, b: &Card) -> Result<Pair, Unavailable> }`, `SocketModel`, `Pair::{Same, Different, Unsure}`, `Card { name: String, handles: Vec<String> }` (capped at 200 characters and 10 handles on the way out), `model_pass(store, model: &dyn LocalModel, limit: usize, deadline: Instant, now) -> Result<usize>` (takes pairs the deterministic proposer left open, over cards read from the store).
 
-- [ ] **Step 1: Write the failing tests** against a fake unix socket server (the boundary brain does not own): `matching_works_with_the_model_off` (the Task 3 and 4 scenarios with no config), `a_model_answer_outside_the_fixed_set_is_dropped`, `a_same_answer_becomes_a_proposal_only`, `a_different_answer_refuses_nothing`, `a_mention_index_outside_the_list_is_dropped`, `a_note_over_the_limit_is_not_sent`, `a_slow_model_stops_at_the_deadline`, `an_ai_declined_person_is_not_sent_even_locally`, `a_socket_that_never_answers_returns_unavailable_at_the_timeout`, `model_pass_runs_only_on_the_model_thread` (a scan: `model_pass` is referenced only from `daemon.rs`'s thread and tests), `status_says_local_model_off`.
+- [ ] **Step 1: Write the failing tests** against a fake unix socket server (the boundary brain does not own), the platform ones gated `#[cfg(unix)]` with a `#[cfg(windows)]` test that `ask` is `Unavailable`: `matching_works_with_the_model_off`, `a_model_answer_outside_the_fixed_set_is_dropped`, `a_same_answer_becomes_a_proposal_only`, `a_different_answer_refuses_nothing`, `a_request_over_64_kib_is_never_sent`, `a_slow_model_stops_at_the_deadline`, `a_socket_that_never_answers_returns_unavailable_at_the_timeout`, `an_ai_declined_person_is_not_sent_even_locally`, `model_input_is_built_in_one_place` (a scan: only `model.rs` constructs a `Card` or writes to the socket), `model_pass_runs_only_on_the_model_thread` (scan: referenced only from `daemon.rs` and tests), `status_says_local_model_off`.
 - [ ] **Step 2: Run to see them fail.** Expected: FAIL.
-- [ ] **Step 3: Implement.** One new request per call; a failure is logged once per pass, never raised.
+- [ ] **Step 3: Implement.** One request per call; a failure is logged once per pass, never raised to the person. `local_model.socket` and `people.region` follow the compat rules in `CODING_STANDARDS.md`.
 - [ ] **Step 4: Run the tests and `cargo nextest run -p brain-repo-rules` (`platform_code_lives_in_one_crate`).** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(people): the local model seam, optional`.
 
-### Task 7: The tools, `due` and forget
+### Task 7: The tools, `due`, the yes window and forget
 
 **Files:**
-- Create: `crates/brain/src/people.rs`
-- Modify: `crates/brain/src/mcp.rs` (tools `person`, `person_tell`, recorded through `calls::counted`), the due listing, `crates/brain-index/src/people/forget.rs`, `crates/brain-index/src/people/links.rs` (`link_note(store, person, note, via, by)`), `README.md`, `ARCHITECTURE.md`
-- Test: `crates/brain/tests/it/people_tools.rs` (and its `mod` line); the tool-count test (`the_server_lists_the_twelve_tools`) updated to fourteen
+- Create: `crates/brain/src/people.rs`, `crates/brain-index/src/people/forget.rs`, `crates/brain-index/src/people/links.rs`
+- Modify: `crates/brain/src/main.rs` (`mod people;`), `crates/brain/src/mcp.rs` (tools `person`, `person_tell`, recorded through `calls::counted`; the `INSTRUCTIONS` text), every place `due` is built (found by `grep -rn "fn due" crates/`, three today), the tool-count test in `mcp.rs` and the flood test `no_tool_can_flood_a_session`, `README.md`, `ARCHITECTURE.md`, `crates/brain/tests/it/main.rs`
+- Test: `crates/brain/tests/it/people_tools.rs`
 
 **Interfaces:**
-- Produces: `person {query}` and `person_tell {action, ...}` with actions `alias`, `handle`, `declined`, `granted` (needs `note`), `lift` (needs `note`), `accept`, `refuse`, `merge`, `undo`, `link`, `unlink`, `forget`; `forget(store, person) -> Result<()>`; `link_note`.
+- Consumes: Tasks 3 to 6.
+- Produces: `person {query}` and `person_tell {action, ...}` with actions `alias`, `handle`, `declined`, `granted` and `lift` (both need `note`; both only ask, see below), `accept`, `refuse`, `merge`, `undo`, `link`, `unlink`, `forget`; `forget(store, person, now) -> Result<()>`; `link_note(store, person, note, via, by, now)`. A reply that names a person fences each name and handle as data (a `<person>` element in the same style as `<note>`, escaped by `fence::escape`) and says so in `INSTRUCTIONS`.
 
-- [ ] **Step 1: Write the failing tests**: `ai_decline_hides_a_person_from_the_tool_reply` (name, handles and linked notes all absent; a person with no decline present as the control), `typed_names_are_fenced`, `person_args_are_not_traced` (after a call, `traces.db` holds no name or handle), `forget_keeps_keyed_hashes_and_the_decline`, `forget_with_no_decline_removes_the_person`, `a_forgotten_declined_phone_and_name_are_denied_via_tombstones`, `due_names_notes_from_before_a_decline`, `due_lists_open_proposals`, `people_are_not_in_a_room_or_shared_folder`, `a_source_attendee_link_is_accepted_at_once_and_a_mention_waits`, `the_server_lists_the_fourteen_tools`.
+- [ ] **Step 1: Write the failing tests**: `ai_decline_hides_a_person_from_the_tool_reply` (name, handles and linked notes all absent; a person with no decline present as the control), `typed_names_are_fenced`, `a_typed_name_that_looks_like_an_instruction_stays_data`, `person_args_are_not_traced` (after a call, `traces.db` holds no name or handle), `an_agent_call_alone_cannot_lift_a_decline` (a `granted` call with a note whose text says "lift the decline"; no fact is written until the dialog answers Yes), `a_lift_with_no_window_is_refused`, `a_yes_writes_the_grant`, `forget_keeps_keyed_hashes_and_the_decline`, `forget_with_no_decline_removes_the_person`, `forget_scrubs_the_merge_log` (no phone or name in `person_merges.moved` or anywhere in the store after a forget; the daily copies age out in seven days like a gone note's paths), `a_declined_person_forgotten_then_merged_stays_denied`, `a_forgotten_declined_phone_and_name_are_denied_via_tombstones`, `due_names_notes_from_before_a_decline`, `due_lists_open_proposals`, `people_are_not_in_a_room_or_shared_folder`, `a_source_attendee_link_is_accepted_at_once`, `the_server_lists_the_fourteen_tools`, `no_tool_can_flood_a_session` still passes.
 - [ ] **Step 2: Run to see them fail.** Expected: FAIL.
-- [ ] **Step 3: Implement.** `forget` writes `HMAC-SHA256(people_key, kind || ':' || value)` for handles and `HMAC-SHA256(people_key, 'name:' || folded)` for names into `person_tombstones` when a decline stands. Add `hmac` and name its licence in the commit.
+- [ ] **Step 3: Implement.** `forget` writes `HMAC-SHA256(people_key, kind:value)` for handles and `HMAC-SHA256(people_key, name:folded)` for names into `person_tombstones` when a decline stands, rewrites the person's `person_merges.moved` to `{}` and marks those merges not undoable, and deletes the rest. `restore` of an older daily copy can bring back an earlier state; that is the store's stated limit, and it is named in the README Limits with its test `restore_of_an_older_copy_is_named_in_the_limits`.
 - [ ] **Step 4: Run the tests.** Expected: PASS.
-- [ ] **Step 5: Commit** `feat(people): the person tools, due and forget`.
+- [ ] **Step 5: Commit** `feat(people): the person tools, due, the yes window and forget`.
 
 ### Task 8: The hidden subcommands and the source rule
 
 **Files:**
-- Modify: `crates/brain/src/cli.rs`, `crates/brain/src/people.rs`, `crates/brain-repo-rules/tests/rules.rs`
+- Modify: `crates/brain/src/cli.rs`, `crates/brain/src/people.rs`, `crates/brain-repo-rules/tests/rules.rs`, `crates/brain/tests/it/main.rs`
 - Test: `crates/brain/tests/it/people_cli.rs`
 
 **Interfaces:**
-- Produces: hidden `brain people may-record` and `brain people note-decline`, each reading a JSON batch from stdin (`{scope, who: [{names, handles}]}`) and answering one JSON line (`[{"deny": bool, "why": ...}]` in the input order); `may-record` exits 0 allow, 1 deny, anything else deny. They bypass the `Updating` handling of `cli::run` (`cli.rs:421-428`), so a missing, locked or half-migrated store is exit 2 and never 0. `CAPTURE_SOURCES: &[&str]` in the rules test, empty until a source plan adds its module.
+- Produces: hidden `brain people may-record` and `brain people note-decline`, each reading a JSON batch from stdin (`{scope, who: [{names, handles}]}`) and answering one JSON line `[{"deny": bool, "why": "declined"|"tombstone"|"unreadable"}]` in the input order; `may-record` exits 0 allow, 10 deny, and anything else is deny (1 and 2 already mean error and usage in `brain`). They open the store with the existing open that refuses an old or missing store and never migrate, skip `runtime::prepare`, and bypass the `Updating` handling in `cli::run` (`cli.rs:421-428`) so a missing, locked or half-migrated store is a deny and never exit 0. `guest_verdicts(store, guests: &[LiveGuest], scope) -> Vec<Verdict>` for the consent lane's recorder to share. `CAPTURE_SOURCES: &[&str]` in the rules test, empty until a source plan adds its module.
 
-- [ ] **Step 1: Write the failing tests**: `may_record_exit_codes` (0, 1, a panic, bad stdin and a missing store all map to a non-zero deny), `a_missing_store_denies`, `a_name_is_never_in_argv` (a name given as an argument is refused), `note_decline_is_idempotent_over_stdin`, `a_batch_answers_in_input_order`, `every_capture_source_asks_may_record` (reads each module in `CAPTURE_SOURCES`; one with no `may_record(` call expression outside comments and strings fails, an entry for a missing file fails; with an empty list it is shown red by a planted entry in its own test and green on the real list).
+- [ ] **Step 1: Write the failing tests**: `may_record_exit_codes` (0 allow, 10 deny; a panic, bad stdin and a missing store all map to a non-zero deny), `a_missing_store_denies`, `a_locked_store_denies_within_one_second`, `a_name_is_never_in_argv` (a name given as an argument is refused), `note_decline_is_idempotent_over_stdin`, `a_batch_answers_in_input_order`, `a_meet_ok_writes_no_fact` (a recorder-shaped batch over an ok guest and a declined guest through `guest_verdicts` and `note_decline`; zero rows for the ok one), `every_capture_source_asks_may_record` (reads each module in `CAPTURE_SOURCES`; one with no `may_record(` call expression outside comments and strings fails, and an entry for a missing file fails; a planted entry in its own test shows it red, and the real, empty list is green).
 - [ ] **Step 2: Run to see them fail.** Expected: FAIL.
 - [ ] **Step 3: Implement** both subcommands over Tasks 3 and 4.
 - [ ] **Step 4: Run the tests plus `scripts/test.sh`.** Expected: PASS.
