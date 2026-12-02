@@ -3,24 +3,25 @@ import Testing
 @testable import MeetCore
 
 private struct Refused: Error {}
+private struct NoMicrophone: Error {}
 
 @Test func aRefusedVoiceProcessingStartsThePlainTap() throws {
     var tried: [Bool] = []
-    let started = try withPlainFallback { voiceProcessing -> String in
+    try withPlainFallback { voiceProcessing in
         tried.append(voiceProcessing)
         if voiceProcessing { throw Refused() }
-        return "plain"
     }
-    #expect(started == "plain")
     #expect(tried == [true, false])
 }
 
 @Test func voiceProcessingThatWorksIsNotFollowedByAPlainTap() throws {
     var tried: [Bool] = []
-    _ = try withPlainFallback { voiceProcessing in tried.append(voiceProcessing) }
+    try withPlainFallback { tried.append($0) }
     #expect(tried == [true])
 }
 
-@Test func aPlainTapThatFailsToo() {
-    #expect(throws: Refused.self) { try withPlainFallback { _ in throw Refused() } }
+@Test func whenThePlainTapFailsTooItsErrorIsTheOneThatSurfaces() {
+    #expect(throws: NoMicrophone.self) {
+        try withPlainFallback { voiceProcessing in throw voiceProcessing ? Refused() : NoMicrophone() }
+    }
 }

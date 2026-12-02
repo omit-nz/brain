@@ -153,6 +153,7 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
     let warnings = terminal.said.filter { $0.hasPrefix("you: nothing heard") }
     #expect(warnings.count == 2)
+    #expect(warnings.first?.contains("nothing heard for 15 seconds") == true)
     #expect(warnings.first?.contains("MacBook Pro Microphone") == true)
     #expect(warnings.first?.contains("Privacy & Security, Microphone") == true)
     #expect(terminal.said.filter { $0.hasPrefix("them: nothing heard") }.count == 2)
@@ -186,15 +187,23 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     let clock = Clock()
     let capture = FakeCapture()
     let terminal = FakeTerminal(["y", ""], key: nil)
-    terminal.onStatus = { _, terminal in
-        steps.n += 1
+    // Each step waits on what the status row shows, so a tick that slips in early changes nothing.
+    terminal.onStatus = { line, terminal in
+        let silent = line.contains("you silent")
         switch steps.n {
-        case 1: clock.advance(16)
-        case 2:
+        case 0:
+            steps.n = 1
+            clock.advance(16)
+        case 1 where silent:
+            steps.n = 2
             clock.advance(1)
             capture.emit(.level(.you, 0.5))
-        case 3: clock.advance(16)
-        default: terminal.press(.stop)
+        case 2 where !silent:
+            steps.n = 3
+            clock.advance(16)
+        case 3 where silent:
+            terminal.press(.stop)
+        default: break
         }
     }
     _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
