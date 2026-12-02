@@ -53,17 +53,20 @@ public struct Permissions: Sendable {
     public var requestMicrophone: @Sendable () async -> MicStatus
     public var testSystemAudio: @Sendable () async -> Verdict
     public var openPane: @Sendable (Permission) -> Void
+    /// The app macOS charges the microphone and system audio to: brain's own app, or the terminal it runs in.
+    public var holder: String
     /// Names this build of the recorder: a new build is a new app to macOS, so an old grant proves nothing.
     public var build: String
 
     public init(
         micStatus: @escaping @Sendable () -> MicStatus, requestMicrophone: @escaping @Sendable () async -> MicStatus, testSystemAudio: @escaping @Sendable () async -> Verdict,
-        openPane: @escaping @Sendable (Permission) -> Void, build: String
+        openPane: @escaping @Sendable (Permission) -> Void, holder: String, build: String
     ) {
         self.micStatus = micStatus
         self.requestMicrophone = requestMicrophone
         self.testSystemAudio = testSystemAudio
         self.openPane = openPane
+        self.holder = holder
         self.build = build
     }
 }
@@ -160,7 +163,7 @@ public func record(
             let silent = watch.tick(at: now().timeIntervalSinceReferenceDate)
             // A side that was heard once has its permission; only a side never heard is told to fix one.
             for side in silent where !everHeard.contains(side) && toldFix.insert(side).inserted {
-                terminal.say(side == .you ? Permission.microphone.quiet : Permission.systemAudio.quiet)
+                terminal.say((side == .you ? Permission.microphone : .systemAudio).quiet(holder: permissions.holder))
             }
             terminal.status(statusLine(elapsed: now().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices))
             peaks = [:]
@@ -194,7 +197,7 @@ private func checkPermissions(_ permissions: Permissions, env: Env, terminal: Te
     var mic = permissions.micStatus()
     if mic == .notDetermined { mic = await permissions.requestMicrophone() }
     if mic != .authorized {
-        terminal.say(Permission.microphone.missing)
+        terminal.say(Permission.microphone.missing(holder: permissions.holder))
         permissions.openPane(.microphone)
         return 1
     }
@@ -207,12 +210,12 @@ private func checkPermissions(_ permissions: Permissions, env: Env, terminal: Te
     }
     switch verdict {
     case .notHeard:
-        terminal.say(Permission.systemAudio.missing)
+        terminal.say(Permission.systemAudio.missing(holder: permissions.holder))
         permissions.openPane(.systemAudio)
     case .soundOff:
-        terminal.say("Your sound is off, so brain could not check that it can hear the call.")
+        terminal.say("Your sound is off, so \(permissions.holder) could not check that it can hear the call.")
     default:
-        terminal.say("brain could not run the check that it can hear the call.")
+        terminal.say("\(permissions.holder) could not run the check that it can hear the call.")
     }
     if yes(terminal.ask("Record just your side for now? [y/N] ")) { return nil }
     terminal.say("Nothing was recorded.")

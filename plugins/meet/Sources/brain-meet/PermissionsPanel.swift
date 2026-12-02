@@ -21,7 +21,7 @@ private final class DragIcon: NSView, NSDraggingSource {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let item = NSDraggingItem(pasteboardWriter: Bundle.main.bundleURL as NSURL)
+        let item = NSDraggingItem(pasteboardWriter: Holder.current.url as NSURL)
         item.setDraggingFrame(bounds, contents: NSImage(size: bounds.size, flipped: true) { _ in self.draw(self.bounds); return true })
         beginDraggingSession(with: [item], event: event, source: self)
     }
@@ -82,7 +82,7 @@ private final class PermissionsWindow {
     init(permission: Permission, alreadyGranted: Bool, done: @escaping () -> Void) {
         self.permission = permission
         self.done = done
-        panel = Panel(permission: permission, alreadyGranted: alreadyGranted)
+        panel = Panel(permission: permission, alreadyGranted: alreadyGranted, holder: Holder.current.name)
         window = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 296, height: 256), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.level = .floating
@@ -102,7 +102,7 @@ private final class PermissionsWindow {
         window.contentView = content
 
         let heading = label(15, .semibold)
-        heading.stringValue = "Let brain hear your calls"
+        heading.stringValue = "Let \(Holder.current.name) hear your calls"
         heading.frame = NSRect(x: 18, y: 256 - 36, width: 260, height: 20)
 
         let icon = DragIcon(frame: NSRect(x: 28, y: 256 - 142, width: 80, height: 80))
@@ -119,10 +119,10 @@ private final class PermissionsWindow {
         content.layer?.addSublayer(ring)
 
         steps.frame = NSRect(x: 134, y: 256 - 130, width: 148, height: 76)
-        let find = NSButton(title: "Show brain in Finder", target: self, action: #selector(reveal))
+        let find = NSButton(title: "Show \(Holder.current.name) in Finder", target: self, action: #selector(reveal))
         find.isBordered = false
         find.attributedTitle = NSAttributedString(
-            string: "Show brain in Finder",
+            string: "Show \(Holder.current.name) in Finder",
             attributes: [.foregroundColor: paper, .font: NSFont.systemFont(ofSize: 12), .underlineStyle: NSUnderlineStyle.single.rawValue])
         find.frame = NSRect(x: 130, y: 256 - 150, width: 150, height: 18)
         status.frame = NSRect(x: 18, y: 256 - 214, width: 262, height: 40)
@@ -210,7 +210,7 @@ private final class PermissionsWindow {
     }
 
     @objc private func reveal() {
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        NSWorkspace.shared.activateFileViewerSelecting([Holder.current.url])
     }
 
     @objc private func close() {

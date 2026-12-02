@@ -33,7 +33,8 @@ let permissions = Permissions(
     requestMicrophone: { await AVCaptureDevice.requestAccess(for: .audio) ? .authorized : .denied },
     testSystemAudio: { await testSystemAudio(capture: MacCapture(), outputAudible: outputIsAudible, playSound: playSound) },
     openPane: { NSWorkspace.shared.open($0.pane) },
-    build: executableBuild())
+    holder: Holder.current.name,
+    build: "\(Holder.current.name)-\(executableBuild())")
 
 let engines = Engines(transcriber: AppleTranscriber(), diariser: FluidDiariser())
 let terminal = SystemTerminal()
@@ -43,7 +44,7 @@ if arguments == ["permissions"] {
     runPermissionsPanel()
 }
 if arguments == ["check"] {
-    exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))
+    exit(await check(terminal: terminal, capture: MacCapture(), holder: Holder.current.name, prepare: fetch, playSound: playSound))
 }
 guard arguments.count <= 1, [nil, "retry", "drop"].contains(arguments.first) else {
     print("usage: brain meet [--no-ai | check | permissions | retry | drop]")

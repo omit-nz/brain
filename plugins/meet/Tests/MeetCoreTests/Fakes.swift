@@ -157,6 +157,8 @@ final class FakePermissions: @unchecked Sendable {
     /// What the microphone says once it has been asked.
     var answer = MicStatus.authorized
     var build = "build-1"
+    /// The app macOS charges: "brain" under its own app, a terminal's name otherwise.
+    var holder = "brain"
 
     var mic: MicStatus {
         get { lock.withLock { _mic } }
@@ -182,6 +184,6 @@ final class FakePermissions: @unchecked Sendable {
                 return self.verdict
             },
             openPane: { permission in self.lock.withLock { self._opened.append(permission) } },
-            build: build)
+            holder: holder, build: build)
     }
 }

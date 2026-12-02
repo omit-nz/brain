@@ -13,24 +13,24 @@ public enum Permission: CaseIterable, Sendable {
         self == .microphone ? "Microphone" : "System Audio Recording"
     }
 
-    /// What a person does in the permission's list.
-    public var steps: [String] {
-        self == .microphone ? ["Switch it on"] : ["Drag brain into \(name)", "Then switch it on"]
+    /// What a person does in the permission's list. `holder` is the app macOS charges the permission to.
+    public func steps(holder: String) -> [String] {
+        self == .microphone ? ["Switch it on"] : ["Drag \(holder) into \(name)", "Then switch it on"]
     }
 
     /// Said mid-call about a side that has made no sound yet: a quiet side is not proof of a missing permission.
-    public var quiet: String {
+    public func quiet(holder: String) -> String {
         switch self {
-        case .microphone: "brain has heard nothing from you yet. If you have been talking, check Microphone in System Settings, Privacy & Security."
-        case .systemAudio: "brain has heard nothing from the other side yet. If they have been talking, check System Audio Recording in System Settings, Privacy & Security."
+        case .microphone: "\(holder) has heard nothing from you yet. If you have been talking, check Microphone in System Settings, Privacy & Security."
+        case .systemAudio: "\(holder) has heard nothing from the other side yet. If they have been talking, check System Audio Recording in System Settings, Privacy & Security."
         }
     }
 
     /// Said when the permission is not working.
-    public var missing: String {
+    public func missing(holder: String) -> String {
         switch self {
-        case .microphone: "brain cannot hear you. Switch brain on under Microphone in System Settings, Privacy & Security."
-        case .systemAudio: "brain cannot hear the call. Switch brain on under System Audio Recording in System Settings, Privacy & Security."
+        case .microphone: "\(holder) cannot hear you. Switch \(holder) on under Microphone in System Settings, Privacy & Security."
+        case .systemAudio: "\(holder) cannot hear the call. Switch \(holder) on under System Audio Recording in System Settings, Privacy & Security."
         }
     }
 }

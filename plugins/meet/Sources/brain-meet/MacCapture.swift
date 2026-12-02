@@ -3,7 +3,7 @@ import CoreAudio
 import MeetCore
 
 struct NoMicrophone: LocalizedError {
-    var errorDescription: String? { Permission.microphone.missing }
+    var errorDescription: String? { Permission.microphone.missing(holder: Holder.current.name) }
 }
 
 /// Touched only on the capture queue.

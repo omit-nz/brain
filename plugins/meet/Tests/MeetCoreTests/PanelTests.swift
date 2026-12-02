@@ -6,7 +6,7 @@ import Testing
 private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
 
 @Test func aSecondCheckWithinFiveSecondsWaits() {
-    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false, holder: "brain")
     let first = panel.begin(at: t0)
     #expect(first)
     panel.finish(.notHeard)
@@ -16,7 +16,7 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
 }
 
 @Test func aCheckAfterFiveSecondsRuns() {
-    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false, holder: "brain")
     _ = panel.begin(at: t0)
     panel.finish(.notHeard)
     let ran = panel.begin(at: t0 + 5)
@@ -25,7 +25,7 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
 }
 
 @Test func playingDisablesCheckAgain() {
-    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false, holder: "brain")
     #expect(panel.canCheck)
     _ = panel.begin(at: t0)
     #expect(!panel.canCheck)
@@ -34,13 +34,13 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
 }
 
 @Test func anAlreadyGrantedPanelClosesItself() {
-    let panel = Panel(permission: .systemAudio, alreadyGranted: true)
+    let panel = Panel(permission: .systemAudio, alreadyGranted: true, holder: "brain")
     #expect(panel.state == .alreadyOn)
     #expect(panel.closesItself)
 }
 
 @Test func aHeardPanelWaitsForDone() {
-    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false, holder: "brain")
     _ = panel.begin(at: t0)
     panel.finish(.granted)
     #expect(panel.state == .heard)
@@ -48,10 +48,10 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
 }
 
 @Test func notHeardAndSoundOffHaveDifferentWords() {
-    var heard = Panel(permission: .systemAudio, alreadyGranted: false)
+    var heard = Panel(permission: .systemAudio, alreadyGranted: false, holder: "brain")
     _ = heard.begin(at: t0)
     heard.finish(.notHeard)
-    var muted = Panel(permission: .systemAudio, alreadyGranted: false)
+    var muted = Panel(permission: .systemAudio, alreadyGranted: false, holder: "brain")
     _ = muted.begin(at: t0)
     muted.finish(.soundOff)
     #expect(heard.status != muted.status)
@@ -59,12 +59,12 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
 }
 
 @Test func theMicrophoneHasOnlyTheSwitchStep() {
-    #expect(Panel(permission: .microphone, alreadyGranted: false).steps == ["Switch it on"])
-    #expect(Panel(permission: .systemAudio, alreadyGranted: false).steps.count == 2)
+    #expect(Panel(permission: .microphone, alreadyGranted: false, holder: "brain").steps == ["Switch it on"])
+    #expect(Panel(permission: .systemAudio, alreadyGranted: false, holder: "brain").steps.count == 2)
 }
 
 @Test func statusWordsAreTheSpecsExactly() {
-    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false, holder: "brain")
     #expect(panel.status == "Listening for a test tone")
     _ = panel.begin(at: t0)
     #expect(panel.status == "Playing a short tone")
@@ -76,11 +76,11 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
     _ = panel.begin(at: t0 + 12)
     panel.finish(.granted)
     #expect(panel.status == "")
-    #expect(Panel(permission: .systemAudio, alreadyGranted: true).status == "Nothing to do. brain can already hear your calls.")
+    #expect(Panel(permission: .systemAudio, alreadyGranted: true, holder: "brain").status == "Nothing to do. brain can already hear your calls.")
 }
 
 @Test func aCheckThatCouldNotRunSaysSoAndAllowsAnother() {
-    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false, holder: "brain")
     _ = panel.begin(at: t0)
     panel.finish(.couldNotTest)
     #expect(panel.status == "brain could not run the check. Check again in a moment.")

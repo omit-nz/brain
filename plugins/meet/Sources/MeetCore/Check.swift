@@ -3,7 +3,7 @@ import Foundation
 /// `brain meet check`: records a few seconds while another program plays a sound, and says whether
 /// each side was heard. The audio is deleted however this ends.
 public func check(
-    terminal: Terminal, capture: Capture, prepare: @Sendable () async throws -> Void = {},
+    terminal: Terminal, capture: Capture, holder: String = "brain", prepare: @Sendable () async throws -> Void = {},
     playSound: @escaping @Sendable () async throws -> Void,
     pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 ) async -> Int32 {
@@ -64,7 +64,7 @@ public func check(
         good = good && result.heard
     }
     for (side, permission) in [(Side.you, Permission.microphone), (.them, .systemAudio)] where !levels.report(side).heard {
-        terminal.say(permission.missing)
+        terminal.say(permission.missing(holder: holder))
     }
     return good ? 0 : 1
 }

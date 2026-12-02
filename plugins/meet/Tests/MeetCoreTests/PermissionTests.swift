@@ -62,7 +62,7 @@ final class PlayCount: @unchecked Sendable {
 @Test func noPermissionWordsNameATerminal() {
     for permission in Permission.allCases {
         #expect(!permission.name.lowercased().contains("terminal"))
-        #expect(!permission.missing.lowercased().contains("terminal"))
+        #expect(!permission.missing(holder: "brain").lowercased().contains("terminal"))
     }
 }
 
@@ -71,8 +71,8 @@ final class PlayCount: @unchecked Sendable {
     capture.events = [.level(.you, 0.4), .level(.them, 0)]
     let terminal = FakeTerminal(key: nil)
     _ = await check(terminal: terminal, capture: capture, playSound: {}, pause: { _ in })
-    #expect(terminal.everything.contains(Permission.systemAudio.missing))
-    #expect(!terminal.everything.contains(Permission.microphone.missing))
+    #expect(terminal.everything.contains(Permission.systemAudio.missing(holder: "brain")))
+    #expect(!terminal.everything.contains(Permission.microphone.missing(holder: "brain")))
     #expect(!terminal.everything.lowercased().contains("this terminal"))
 }
 
@@ -99,7 +99,7 @@ private let askedForYourSide = "Record just your side for now? [y/N] "
     #expect(await record(env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now) == 1)
     #expect(capture.starts == 0)
     #expect(fake.opened == [.microphone])
-    #expect(terminal.said.contains(Permission.microphone.missing))
+    #expect(terminal.said.contains(Permission.microphone.missing(holder: "brain")))
     #expect(!terminal.everything.contains("agreed to being recorded"))
 }
 
@@ -123,7 +123,7 @@ private let askedForYourSide = "Record just your side for now? [y/N] "
     let terminal = FakeTerminal(["n", "y", ""])
     _ = await record(env: folders.env, terminal: terminal, capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
     #expect(fake.opened.isEmpty)
-    #expect(!terminal.said.contains(Permission.systemAudio.missing))
+    #expect(!terminal.said.contains(Permission.systemAudio.missing(holder: "brain")))
     #expect(terminal.everything.contains("could not run the check"))
 }
 
@@ -158,7 +158,7 @@ func aSystemAudioNotHeardOffersYourSideOnly(_ verdict: Verdict) async throws {
         fake.verdict = verdict
         let terminal = FakeTerminal([answer, "y", ""])
         _ = await record(env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now, tick: .milliseconds(5))
-        #expect(terminal.said.contains(Permission.systemAudio.missing) == (verdict == .notHeard))
+        #expect(terminal.said.contains(Permission.systemAudio.missing(holder: "brain")) == (verdict == .notHeard))
         #expect(terminal.said.contains(askedForYourSide))
         #expect(fake.opened == (verdict == .notHeard ? [.systemAudio] : []))
         #expect(capture.starts == starts)
@@ -247,8 +247,8 @@ private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
     _ = await record(
         env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: FakePermissions().permissions,
         now: clock.now, tick: .milliseconds(5))
-    #expect(terminal.said.filter { $0 == Permission.systemAudio.quiet }.count == 1)
-    #expect(!terminal.said.contains(Permission.systemAudio.missing))
+    #expect(terminal.said.filter { $0 == Permission.systemAudio.quiet(holder: "brain") }.count == 1)
+    #expect(!terminal.said.contains(Permission.systemAudio.missing(holder: "brain")))
 }
 
 @Test func aSideHeardEarlierIsNotToldToFixAPermission() async throws {
@@ -267,5 +267,18 @@ private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
         env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: FakePermissions().permissions,
         now: clock.now, tick: .milliseconds(5))
     #expect(terminal.everything.contains("them silent: no device"))
-    #expect(!terminal.said.contains(Permission.systemAudio.missing))
+    #expect(!terminal.said.contains(Permission.systemAudio.missing(holder: "brain")))
+}
+
+@Test func aTerminalRunNamesTheTerminalNotBrain() async throws {
+    let folders = try Folders()
+    let fake = FakePermissions()
+    fake.holder = "Rex"
+    fake.verdict = .notHeard
+    let terminal = FakeTerminal(["n"])
+    _ = await record(env: folders.env, terminal: terminal, capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
+    #expect(terminal.said.contains(Permission.systemAudio.missing(holder: "Rex")))
+    #expect(terminal.everything.contains("Switch Rex on"))
+    #expect(!terminal.everything.contains("Switch brain on"))
+    #expect(Panel(permission: .systemAudio, alreadyGranted: false, holder: "Rex").steps[0] == "Drag Rex into System Audio Recording")
 }

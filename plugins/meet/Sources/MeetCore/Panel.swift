@@ -9,10 +9,13 @@ public enum PanelState: Equatable, Sendable {
 public struct Panel: Sendable {
     public private(set) var state: PanelState
     private let permission: Permission
+    private let holder: String
     private var lastBegan: Date?
 
-    public init(permission: Permission, alreadyGranted: Bool) {
+    /// `holder` is the app the person drags in: brain's own app, or the terminal brain runs in.
+    public init(permission: Permission, alreadyGranted: Bool, holder: String) {
         self.permission = permission
+        self.holder = holder
         state = alreadyGranted ? .alreadyOn : .waiting
     }
 
@@ -38,17 +41,17 @@ public struct Panel: Sendable {
     /// Only a panel opened on a permission that already works goes away without being asked to.
     public var closesItself: Bool { state == .alreadyOn }
 
-    public var steps: [String] { permission.steps }
+    public var steps: [String] { permission.steps(holder: holder) }
 
     public var status: String {
         switch state {
         case .waiting: "Listening for a test tone"
         case .playing: "Playing a short tone"
-        case .notHeard: "No tone yet. Check brain is switched on and your sound is up."
-        case .soundOff: "Your sound is off. Turn it up and brain will check again."
-        case .couldNotCheck: "brain could not run the check. Check again in a moment."
+        case .notHeard: "No tone yet. Check \(holder) is switched on and your sound is up."
+        case .soundOff: "Your sound is off. Turn it up and \(holder) will check again."
+        case .couldNotCheck: "\(holder) could not run the check. Check again in a moment."
         case .heard: ""
-        case .alreadyOn: "Nothing to do. brain can already hear your calls."
+        case .alreadyOn: "Nothing to do. \(holder) can already hear your calls."
         }
     }
 }
