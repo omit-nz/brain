@@ -36,10 +36,12 @@ private final class World: @unchecked Sendable {
         return recording
     }
 
+    var version = "1"
+
     func pass() -> CallsPass {
         CallsPass(
             source: source, splitter: splitter, transcriber: speech, people: people, work: work, readable: readable, held: held,
-            aiEnabled: aiEnabled, me: "Robin", timeZone: zone, now: { [clock] in clock.now() })
+            aiEnabled: aiEnabled, me: "Robin", timeZone: zone, version: version, now: { [clock] in clock.now() })
     }
 
     @discardableResult
@@ -265,5 +267,76 @@ extension FakeSource {
         let text = try String(contentsOf: w.readable.appendingPathComponent(w.notes(in: w.readable)[0]), encoding: .utf8)
         let body = text.components(separatedBy: "\n\n").filter { $0.contains("): ") }
         #expect(!body.isEmpty && body.allSatisfy { $0.hasPrefix("**") })
+    }
+
+    @Test func anIdleDatabaseIsNotCopied() async throws {
+        let w = World()
+        w.record()
+        try await w.run()
+        let copies = w.source.copies
+        try await w.run()
+        #expect(w.source.copies == copies)
+    }
+
+    @Test func aWaitingKeyIsRetriedEvenWhenTheDatabaseIsIdle() async throws {
+        let w = World()
+        w.record()
+        w.people.unreadable = true
+        try await w.run()
+        w.people.unreadable = false
+        try await w.run()
+        #expect(w.notes(in: w.readable).count == 1)
+    }
+
+    @Test func aTornCopyOnOnePassDoesNotBreakThePoll() async throws {
+        let w = World()
+        w.record()
+        w.source.failNext([SchemaChanged(reason: "the copy of the Notes database would not open")])
+        try await w.run()
+        try await w.run()
+        #expect(callsBroken(work: w.work) == nil)
+        #expect(w.notes(in: w.readable).count == 1)
+    }
+
+    @Test func aMissingColumnOnThreePassesWritesOneBrokenFile() async throws {
+        let w = World()
+        w.record()
+        w.source.failNext(Array(repeating: SchemaChanged(reason: "the Notes database has no column ZFOLDER"), count: 3))
+        for _ in 0..<2 { try await w.run() }
+        #expect(callsBroken(work: w.work) == nil)
+        try await w.run()
+        let broken = try #require(callsBroken(work: w.work))
+        #expect(broken.message == "brain cannot read call recordings on this Mac any more. Nothing was written. Reason: the Notes database has no column ZFOLDER.")
+        #expect(w.notes(in: w.readable).isEmpty)
+    }
+
+    @Test func differentReasonsDoNotAddUp() async throws {
+        let w = World()
+        w.source.failNext([SchemaChanged(reason: "a"), SchemaChanged(reason: "b"), SchemaChanged(reason: "a")])
+        for _ in 0..<3 { try await w.run() }
+        #expect(callsBroken(work: w.work) == nil)
+    }
+
+    @Test func brokenIsSaidOnceAndStopsThePoll() async throws {
+        let w = World()
+        w.source.failNext(Array(repeating: SchemaChanged(reason: "x"), count: 3))
+        for _ in 0..<3 { try await w.run() }
+        #expect(callsBroken(work: w.work)?.said == false)
+        markBrokenSaid(work: w.work)
+        let copies = w.source.copies
+        try await w.run()
+        #expect(w.source.copies == copies)
+        #expect(callsBroken(work: w.work)?.said == true)
+    }
+
+    @Test func aNewBrainVersionStartsThePollAgain() async throws {
+        let w = World()
+        w.record()
+        w.source.failNext(Array(repeating: SchemaChanged(reason: "x"), count: 3))
+        for _ in 0..<3 { try await w.run() }
+        w.version = "2"
+        try await w.run()
+        #expect(callsBroken(work: w.work) == nil)
+        #expect(w.notes(in: w.readable).count == 1)
     }
 }

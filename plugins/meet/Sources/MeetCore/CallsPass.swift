@@ -48,10 +48,12 @@ public struct CallsPass: Sendable {
     let me: String
     let timeZone: TimeZone
     let now: @Sendable () -> Date
+    /// Names brain's and macOS's versions: a changed format is tried again when either changes.
+    let version: String
 
     public init(
         source: NotesSource, splitter: TrackSplitter, transcriber: Transcriber, people: People, work: URL, readable: URL, held: URL,
-        aiEnabled: Bool, me: String, timeZone: TimeZone = .current, now: @escaping @Sendable () -> Date = { Date() }
+        aiEnabled: Bool, me: String, timeZone: TimeZone = .current, version: String = "", now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.source = source
         self.splitter = splitter
@@ -64,18 +66,58 @@ public struct CallsPass: Sendable {
         self.me = me
         self.timeZone = timeZone
         self.now = now
+        self.version = version
     }
 
     var calls: URL { work.appendingPathComponent("calls") }
 
-    /// The state of every call this pass looked at, by call id.
+    /// The state of every call this pass looked at, by call id. Throws what is not a changed format, such as
+    /// a refusal to read the Notes folder, which is the person's to fix.
     public func run() async throws -> [String: CallState] {
+        if let broken = callsBroken(work: work) {
+            if broken.version == version { return [:] }
+            try? FileManager.default.removeItem(at: brokenFile(work))
+        }
+        let fingerprint = try? source.fingerprint()
+        if let fingerprint, fingerprint == (try? String(contentsOf: fingerprintFile, encoding: .utf8)), !hasWaiting { return [:] }
+        let recordings: [Recording]
+        do {
+            recordings = try source.recordings()
+        } catch let changed as SchemaChanged {
+            noteTrouble(changed.reason)
+            return [:]
+        }
+        try? FileManager.default.removeItem(at: troubleFile)
         var states: [String: CallState] = [:]
-        for recording in try source.recordings() {
+        for recording in recordings {
             let id = callID(mediaID: recording.mediaID)
             if let state = await handle(recording, id: id) { states[id] = state }
         }
+        if let fingerprint { try? Data(fingerprint.utf8).write(to: fingerprintFile) }
         return states
+    }
+
+    private var fingerprintFile: URL { calls.appendingPathComponent("last-fingerprint") }
+    private var troubleFile: URL { calls.appendingPathComponent("trouble.json") }
+
+    private var hasWaiting: Bool {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: calls.path)) ?? [] {
+            if case .waiting? = state(name) { return true }
+        }
+        return false
+    }
+
+    /// A copy can be torn, so one failure is not a changed format: the same reason on three passes in a row is.
+    private func noteTrouble(_ reason: String) {
+        try? FileManager.default.createDirectory(at: calls, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var trouble = (try? JSONDecoder().decode(Trouble.self, from: Data(contentsOf: troubleFile))) ?? Trouble(reason: reason, count: 0)
+        trouble = trouble.reason == reason ? Trouble(reason: reason, count: trouble.count + 1) : Trouble(reason: reason, count: 1)
+        if trouble.count >= 3 {
+            try? JSONEncoder().encode(BrokenCalls(reason: reason, version: version, said: false)).write(to: brokenFile(work), options: .atomic)
+            try? FileManager.default.removeItem(at: troubleFile)
+        } else {
+            try? JSONEncoder().encode(trouble).write(to: troubleFile, options: .atomic)
+        }
     }
 
     private func stateFile(_ id: String) -> URL { calls.appendingPathComponent(id).appendingPathComponent("state.json") }
@@ -188,4 +230,33 @@ public struct CallsPass: Sendable {
         }
         return false
     }
+}
+
+private struct Trouble: Codable {
+    var reason: String
+    var count: Int
+}
+
+/// Why calls can no longer be read, and whether the person has been told.
+public struct BrokenCalls: Codable, Equatable, Sendable {
+    public let reason: String
+    public let version: String
+    public var said: Bool
+
+    /// The sentence the person is told, once.
+    public var message: String {
+        "brain cannot read call recordings on this Mac any more. Nothing was written. Reason: \(reason)."
+    }
+}
+
+func brokenFile(_ work: URL) -> URL { work.appendingPathComponent("calls").appendingPathComponent("broken.json") }
+
+public func callsBroken(work: URL) -> BrokenCalls? {
+    try? JSONDecoder().decode(BrokenCalls.self, from: Data(contentsOf: brokenFile(work)))
+}
+
+public func markBrokenSaid(work: URL) {
+    guard var broken = callsBroken(work: work) else { return }
+    broken.said = true
+    try? JSONEncoder().encode(broken).write(to: brokenFile(work), options: .atomic)
 }
