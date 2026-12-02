@@ -110,7 +110,7 @@ pub fn restore(data: &Path) -> anyhow::Result<Restored> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
     };
-    copies.sort_by(|a, b| b.0.cmp(&a.0));
+    copies.sort_by_key(|c| std::cmp::Reverse(c.0));
     let built = data.join(format!("{}.building", files::STORE));
     for (day, copy) in copies {
         let Some(conn) = whole(&copy) else {
