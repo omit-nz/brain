@@ -1,13 +1,11 @@
-use std::io::{self, ErrorKind};
 use std::path::{Component, Path};
 
-use brain_platform::fs::{Privacy, replace_unchanged};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::dates::candidates;
 use crate::disclosure::{Disclosure, Place, disclosure};
-use crate::frontmatter::{FmError, Frontmatter, Split, Value, text_of};
+use crate::frontmatter::{Split, Value, text_of};
 use crate::links::wikilinks;
 use crate::vault::Layout;
 
@@ -147,60 +145,4 @@ impl Note {
             hash: Sha256::digest(raw.as_bytes()).into(),
         }
     }
-}
-
-fn invalid(msg: &str) -> io::Error {
-    io::Error::new(ErrorKind::InvalidData, msg.to_string())
-}
-
-fn write_id(root: &Path, rel: &Path, raw: &str, mut split: Split<'_>, id: Uuid) -> io::Result<()> {
-    match &mut split.fm {
-        Err(_) => return Err(invalid("broken frontmatter: no id is written into it")),
-        Ok(Some(fm)) => fm
-            .set("id", &id.to_string())
-            .map_err(|_: FmError| invalid("id written twice: no id is written into it"))?,
-        Ok(None) => {
-            let crlf = split
-                .body
-                .find('\n')
-                .is_some_and(|i| split.body[..i].ends_with('\r'));
-            let eol = if crlf { "\r\n" } else { "\n" };
-            split.fm = Ok(Some(
-                Frontmatter::new_with("id", &id.to_string(), eol)
-                    .map_err(|_| invalid("unsafe id"))?,
-            ));
-        }
-    }
-    replace_unchanged(
-        root,
-        rel,
-        |now| now == Some(raw.as_bytes()),
-        split.render().as_bytes(),
-        Privacy::Normal,
-    )
-}
-
-/// The note's id, writing a new UUIDv7 only when frontmatter is valid and holds none.
-pub fn ensure_id(root: &Path, rel: &Path, raw: &str) -> io::Result<(Uuid, bool)> {
-    let split = Split::parse(raw);
-    match &split.fm {
-        Err(_) => return Err(invalid("broken frontmatter: no id is written into it")),
-        Ok(Some(fm)) => {
-            if let Some(text) = text_of(fm.get("id")) {
-                let id = Uuid::parse_str(&text).map_err(|_| invalid("id is not a UUID"))?;
-                return Ok((id, false));
-            }
-        }
-        Ok(None) => {}
-    }
-    let id = Uuid::now_v7();
-    write_id(root, rel, raw, split, id)?;
-    Ok((id, true))
-}
-
-/// A fresh id for a note whose id another note already holds.
-pub fn reassign_id(root: &Path, rel: &Path, raw: &str) -> io::Result<Uuid> {
-    let id = Uuid::now_v7();
-    write_id(root, rel, raw, Split::parse(raw), id)?;
-    Ok(id)
 }

@@ -72,7 +72,7 @@ fn bm25_finds_a_title_word() {
     let hits = idx.search(&query("harvest"), None).unwrap().hits;
     assert_eq!(paths(&hits), vec!["a.md"]);
     assert_eq!(hits[0].title, "Quarterly harvest");
-    assert!(hits[0].note_uuid.is_some());
+    assert!(hits[0].note_uuid.is_none());
 }
 
 /// A row the final lookup cannot read is an error, not a hit quietly left out.

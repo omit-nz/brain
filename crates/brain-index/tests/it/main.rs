@@ -142,7 +142,7 @@ fn an_unchanged_note_is_not_rewritten() {
     idx.reindex(&f.vault()).unwrap();
     let after_first = f.read("a.md");
     let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!((r.added, r.changed, r.removed, r.ids_written), (0, 0, 0, 0));
+    assert_eq!((r.added, r.changed, r.removed), (0, 0, 0));
     assert_eq!(f.read("a.md"), after_first);
 
     // Same bytes, new mtime: the hash says nothing changed.
@@ -198,38 +198,63 @@ fn a_deleted_file_leaves_the_index() {
     assert_eq!(content, 1);
 }
 
+/// brain writes nothing into a note it did not make: no id, and the file keeps its bytes and time.
 #[test]
-fn a_missing_id_is_written_once() {
+fn a_pass_writes_nothing_into_a_note_with_no_id() {
     let f = Fixture::new();
-    f.put("a.md", "---\ntitle: t\n---\nbody\n");
+    f.put("plain.md", "no frontmatter at all\n");
+    f.put("titled.md", "---\ntitle: t\n---\nbody\n");
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for name in ["plain.md", "titled.md"] {
+        fs::File::options()
+            .write(true)
+            .open(f.vault.path().join(name))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    let stamp = |name: &str| {
+        fs::metadata(f.vault.path().join(name))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let before = (
+        f.read("plain.md"),
+        f.read("titled.md"),
+        stamp("plain.md"),
+        stamp("titled.md"),
+    );
     let mut idx = f.index();
     let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!(r.ids_written, 1);
-    let uuid = f.uuid_of("a.md").unwrap();
+    assert_eq!(r.added, 2);
     assert_eq!(
-        f.read("a.md"),
-        format!("---\ntitle: t\nid: {uuid}\n---\nbody\n")
+        (
+            f.read("plain.md"),
+            f.read("titled.md"),
+            stamp("plain.md"),
+            stamp("titled.md")
+        ),
+        before
     );
-    let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!((r.ids_written, r.changed), (0, 0));
-    assert_eq!(f.uuid_of("a.md").unwrap(), uuid);
+    assert_eq!(f.uuid_of("plain.md"), None);
+    assert_eq!(f.fts("frontmatter"), vec!["plain.md"]);
 }
 
+/// A copy that repeats another note's id is left as it is; only the held id is known to the index.
 #[test]
-fn the_held_id_wins_a_duplicate() {
+fn a_duplicate_id_leaves_both_files_alone() {
     let f = Fixture::new();
     let text = format!("---\nid: {ID_A}\n---\nheld\n");
     f.put("z.md", &text);
     let mut idx = f.index();
     idx.reindex(&f.vault()).unwrap();
     f.put("a.md", &text);
-    let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!(r.ids_reassigned, 1);
-    assert_eq!(f.uuid_of("z.md").unwrap(), ID_A);
-    let copy = f.uuid_of("a.md").unwrap();
-    assert_ne!(copy, ID_A);
-    assert!(f.read("a.md").contains(&format!("id: {copy}")));
+    idx.reindex(&f.vault()).unwrap();
+    assert_eq!(f.read("a.md"), text);
     assert_eq!(f.read("z.md"), text);
+    assert_eq!(f.uuid_of("z.md").unwrap(), ID_A);
+    assert_eq!(f.uuid_of("a.md"), None);
 }
 
 #[test]
@@ -239,10 +264,10 @@ fn two_new_notes_with_one_id_split_by_walk_order() {
     f.put("b.md", &text);
     f.put("a.md", &text);
     let mut idx = f.index();
-    let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!(r.ids_reassigned, 1);
+    idx.reindex(&f.vault()).unwrap();
     assert_eq!(f.uuid_of("a.md").unwrap(), ID_A);
-    assert_ne!(f.uuid_of("b.md").unwrap(), ID_A);
+    assert_eq!(f.uuid_of("b.md"), None);
+    assert_eq!(f.read("b.md"), text);
 }
 
 #[test]
@@ -254,7 +279,7 @@ fn a_moved_note_keeps_its_id() {
     idx.reindex(&f.vault()).unwrap();
     fs::rename(f.vault.path().join("z.md"), f.vault.path().join("a.md")).unwrap();
     let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!((r.added, r.removed, r.ids_reassigned), (1, 1, 0));
+    assert_eq!((r.added, r.removed), (1, 1));
     assert_eq!(f.uuid_of("a.md").unwrap(), ID_A);
 }
 
@@ -330,7 +355,7 @@ fn the_index_rebuilds_from_the_vault_alone() {
     }
     let mut idx = f.index();
     let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!((r.added, r.ids_written), (3, 0));
+    assert_eq!(r.added, 3);
     assert_eq!(rows(&f.sql()), before);
     let links: Vec<String> = {
         let c = f.sql();
@@ -341,45 +366,6 @@ fn the_index_rebuilds_from_the_vault_alone() {
             .collect()
     };
     assert_eq!(links, vec!["b"]);
-}
-
-/// A note saved after `settled_before` is still being typed: it is searchable at once, and its id
-/// is written by the first pass after it settles, however many passes come before.
-#[test]
-fn an_id_is_not_written_into_a_note_saved_moments_ago() {
-    let f = Fixture::new();
-    f.put("fresh.md", "being typed\n");
-    f.put(
-        "held.md",
-        "---\nid: 0192f0c0-0000-7000-8000-000000000001\n---\nalready kept\n",
-    );
-    let mtime = fs::metadata(f.vault.path().join("fresh.md"))
-        .unwrap()
-        .modified()
-        .unwrap();
-    let saved = jiff::Timestamp::try_from(mtime).unwrap();
-    let vault = Vault::open(f.vault.path()).unwrap();
-    let mut idx = Index::open(&f.db()).unwrap();
-
-    for _ in 0..2 {
-        let early = idx
-            .reindex_settled(&vault, saved - jiff::SignedDuration::from_secs(5), saved)
-            .unwrap();
-        assert_eq!(f.read("fresh.md"), "being typed\n");
-        assert_eq!((early.deferred, early.ids_written), (1, 0));
-        assert_eq!(idx.note_count().unwrap(), 2, "both notes are indexed");
-    }
-
-    let later = idx
-        .reindex_settled(
-            &vault,
-            saved + jiff::SignedDuration::from_secs(5),
-            saved + jiff::SignedDuration::from_secs(10),
-        )
-        .unwrap();
-    assert_eq!((later.deferred, later.ids_written), (0, 1));
-    assert!(f.read("fresh.md").starts_with("---\nid: "));
-    assert_eq!(idx.note_count().unwrap(), 2);
 }
 
 /// While the daemon holds a long write, a reader (`brain status`, a search) still opens the
@@ -420,33 +406,6 @@ fn opening_the_index_twice_writes_nothing() {
     let before = snapshot();
     drop(f.index());
     assert_eq!(snapshot(), before);
-}
-
-/// A clock behind the file's (a sync, a restore) must not leave a note unindexed for good.
-#[test]
-fn a_note_saved_in_the_future_is_not_young_forever() {
-    let f = Fixture::new();
-    f.put("ahead.md", "from a machine whose clock runs ahead\n");
-    let now = jiff::Timestamp::try_from(
-        fs::metadata(f.vault.path().join("ahead.md"))
-            .unwrap()
-            .modified()
-            .unwrap(),
-    )
-    .unwrap();
-    let ahead = std::time::SystemTime::from(now + jiff::SignedDuration::from_hours(1));
-    fs::File::options()
-        .write(true)
-        .open(f.vault.path().join("ahead.md"))
-        .unwrap()
-        .set_modified(ahead)
-        .unwrap();
-    let mut idx = f.index();
-    let r = idx
-        .reindex_settled(&f.vault(), now - jiff::SignedDuration::from_secs(5), now)
-        .unwrap();
-    assert_eq!((r.deferred, r.ids_written), (0, 1));
-    assert_eq!(idx.note_count().unwrap(), 1);
 }
 
 /// A vault folder that is gone (unmounted, renamed) is an error, never a vault with no notes.
@@ -535,7 +494,10 @@ fn due_lists_my_kept_notes_by_review_date() {
         format!("---\ntitle: t {owner} {review}\nowner: {owner}\nreview: {review}\n---\nbody\n")
     };
     f.put("later.md", &note("robin", "2026-12-01"));
-    f.put("sooner.md", &note("robin", "2026-11-20"));
+    f.put(
+        "sooner.md",
+        &note("robin", "2026-11-20").replacen("---\n", &format!("---\nid: {ID_A}\n"), 1),
+    );
     f.put("hers.md", &note("dana", "2026-11-01"));
     f.put("0-inbox/new.md", &note("robin", "2026-11-01"));
     f.put("not-yet.md", &note("robin", "2027-01-01"));
@@ -565,27 +527,4 @@ fn the_index_file_is_private() {
             assert_eq!(mode & 0o077, 0, "{} is {mode:o}", p.display());
         }
     }
-}
-
-/// An id-less note still being typed is stored with no time of its own.
-#[test]
-fn a_note_waiting_for_its_id_has_no_change_date() {
-    let f = Fixture::new();
-    f.put("fresh.md", "heron\n");
-    let mut idx = f.index();
-    let now = brain_platform::clock::Clock::now(&brain_platform::clock::SystemClock);
-    let hour = jiff::SignedDuration::from_hours(1);
-    let q = brain_index::Query {
-        text: "heron",
-        limit: 5,
-        kinds: None,
-        scope: brain_index::Scope::Mine,
-        rerank: false,
-        today: jiff::civil::date(2026, 11, 28),
-    };
-    idx.reindex_settled(&f.vault(), now - hour, now + hour)
-        .unwrap();
-    assert_eq!(idx.search(&q, None).unwrap().hits[0].modified, None);
-    idx.reindex(&f.vault()).unwrap();
-    assert!(idx.search(&q, None).unwrap().hits[0].modified.is_some());
 }

@@ -1065,7 +1065,7 @@ fn flood() -> Home {
         );
     }
     let indexed = h.run(&["index"]);
-    assert!(indexed.contains(" 0 ids written"), "{indexed}");
+    assert!(indexed.contains(" 0 without an id"), "{indexed}");
     h
 }
 

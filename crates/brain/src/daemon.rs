@@ -33,9 +33,7 @@ use crate::{gaps, plugin, usage};
 pub const WRITER_LOCK: &str = "writer.lock";
 /// A full pass this long after the last, for whatever the watcher missed.
 const BACKSTOP: Duration = Duration::from_secs(600);
-/// A note saved this recently gets no id written into it yet: its owner may still be typing.
-const SETTLE: Duration = Duration::from_secs(5);
-/// When a pass left a young note without its id, the next pass comes this soon.
+/// When a pass failed, the next pass comes this soon.
 const RETRY: Duration = Duration::from_secs(6);
 const EMBED_BATCH: usize = 32;
 const RECHECK_EVERY: Duration = Duration::from_secs(3600);
@@ -52,22 +50,14 @@ pub fn writer_lock(dirs: &Dirs) -> PathBuf {
 
 /// The line a pass prints, and `brain index` too.
 pub fn summary(r: &Reindexed) -> String {
-    let mut line = format!(
-        "{} added, {} changed, {} removed, {} skipped, {} ids written, {} without an id",
+    format!(
+        "{} added, {} changed, {} removed, {} skipped, {} without an id",
         r.added,
         r.changed,
         r.removed,
         r.skipped.len(),
-        r.ids_written,
         r.unidentified.len()
-    );
-    if r.deferred > 0 {
-        line.push_str(&format!(
-            ", {} waiting for their owner to stop typing to get an id",
-            r.deferred
-        ));
-    }
-    line
+    )
 }
 
 /// How often a followed memory folder is looked at; a debug build lets a test hurry it.
@@ -133,9 +123,7 @@ fn follow_memory(
     let vault = Vault::open(&config.vault)?;
     let w = Written::for_memory(&config.me, &vault);
     let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
-        // The whole vault is read, so a note someone is typing gets no id here either.
-        let now = clock.now();
-        let r = idx.reindex_settled(vault, now.checked_sub(SETTLE)?, now)?;
+        let r = idx.reindex(vault)?;
         forget(dirs, &r);
         Ok(())
     })?;
@@ -315,16 +303,11 @@ fn serve(
             if rewatch && watcher.watch(&vault.root, RecursiveMode::Recursive).is_ok() {
                 rewatch = false;
             }
-            match clock
-                .now()
-                .checked_sub(SETTLE)
-                .map_err(anyhow::Error::from)
-                .and_then(|settled| idx.reindex_settled(&vault, settled, clock.now()))
-            {
+            match idx.reindex(&vault) {
                 Ok(r) => {
                     forget(dirs, &r);
                     eprintln!("{}", terminal(&format!("pass {passes}: {}", summary(&r))));
-                    next = Instant::now() + if r.deferred > 0 { RETRY } else { BACKSTOP };
+                    next = Instant::now() + BACKSTOP;
                     changed |= r.added + r.changed + r.removed > 0;
                 }
                 Err(e) => {
