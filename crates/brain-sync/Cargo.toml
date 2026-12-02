@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 automerge.workspace = true
 brain-log = { path = "../brain-log" }
 brain-note = { path = "../brain-note" }
@@ -19,6 +20,8 @@ data-encoding.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
 hkdf.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
 sha2 = "0.10"
 x25519-dalek.workspace = true
 
