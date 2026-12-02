@@ -86,4 +86,17 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: stale.path))
         #expect(FileManager.default.fileExists(atPath: fresh.path))
     }
+
+    @Test func aCorruptPageIsAnErrorNotAPartialList() throws {
+        let store = try FakeStore()
+        for i in 0..<300 { store.add(media: "MEDIA-\(i)") }
+        store.exec("pragma wal_checkpoint(TRUNCATE)")
+        let file = store.root.appendingPathComponent("NoteStore.sqlite")
+        let handle = try FileHandle(forUpdating: file)
+        let size = try handle.seekToEnd()
+        try handle.seek(toOffset: size / 2)
+        try handle.write(contentsOf: Data(repeating: 0xFF, count: 8192))
+        try handle.close()
+        #expect(throws: SchemaChanged.self) { try reader(store).0.recordings() }
+    }
 }

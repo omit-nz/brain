@@ -8,7 +8,7 @@ import Testing
     private let started = Date(timeIntervalSince1970: 1_796_000_000)
 
     private func facts(number: String? = "+64215550100", with: [String] = ["Ana Example"]) -> CallFacts {
-        CallFacts(id8: "ab12cd34", started: started, minutes: 6, number: number, with: with, me: "Robin")
+        CallFacts(id8: "ab12cd34", started: started, minutes: 6, number: number, with: with)
     }
 
     private let said = [Line(speaker: "Robin", start: 3, text: "I'll send it Friday."), Line(speaker: "Ana Example", start: 65, text: "Great.")]
@@ -88,5 +88,17 @@ import Testing
         }
         #expect(existingCall("00000000", in: [notes]) == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: notes.appendingPathComponent(".writing").path).isEmpty)
+    }
+
+    @Test func aStaleFileInTheWritingFolderIsSweptAndAFreshOneIsNot() throws {
+        let notes = try folder()
+        let writing = notes.appendingPathComponent(".writing")
+        try FileManager.default.createDirectory(at: writing, withIntermediateDirectories: true)
+        let stale = writing.appendingPathComponent("stale"), fresh = writing.appendingPathComponent("fresh")
+        for file in [stale, fresh] { try Data("x".utf8).write(to: file) }
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-700)], ofItemAtPath: stale.path)
+        _ = try publishCall("one", name: "n-call-00000000.md", into: notes)
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+        #expect(FileManager.default.fileExists(atPath: fresh.path))
     }
 }

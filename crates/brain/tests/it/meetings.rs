@@ -488,3 +488,16 @@ fn the_writing_folder_is_not_indexed() {
     let s = surfaces(&h);
     assert!(!s.mine.contains("quokkaphrase"), "{}", s.mine);
 }
+
+#[test]
+fn a_call_and_a_meeting_in_one_minute_list_in_one_order() {
+    let (h, ..) = two();
+    note(&readable(&h), "2026-12-03-0930-call-ab12cd34.md", 5);
+    note(&held(&h), "2026-12-03-0930-call-00ff00ff.md", 4);
+    let first = h.run(&["meetings"]);
+    assert_eq!(
+        first,
+        "1  2026-12-03 09:30  5 min  call\n2  2026-12-03 09:30  4 min  call\n3  2026-12-03 09:30  12 min\n4  2026-12-02 14:00  3 min\n"
+    );
+    assert_eq!(h.run(&["meetings"]), first);
+}

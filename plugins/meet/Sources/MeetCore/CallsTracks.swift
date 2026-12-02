@@ -69,8 +69,10 @@ public struct AVTrackSplitter: TrackSplitter {
             try file?.write(from: pcm)
             frames += AVAudioFramePosition(count)
             if let samples = pcm.floatChannelData {
-                for channel in 0..<Int(format.channelCount) {
-                    for i in 0..<Int(count) { peak = max(peak, abs(samples[channel][i])) }
+                // An interleaved buffer holds every channel in its first pointer.
+                let (lanes, length) = format.isInterleaved ? (1, Int(count) * Int(format.channelCount)) : (Int(format.channelCount), Int(count))
+                for lane in 0..<lanes {
+                    for i in 0..<length { peak = max(peak, abs(samples[lane][i])) }
                 }
             }
         }

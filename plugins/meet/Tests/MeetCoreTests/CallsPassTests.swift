@@ -65,8 +65,8 @@ extension FakeSource {
         let states = try await w.run()
         #expect(w.notes(in: w.readable).count == 1)
         #expect(w.notes(in: w.held).isEmpty)
-        guard case .written(let path, let number, _, _)? = states[callID(mediaID: "MEDIA-1")] else { Issue.record("not written"); return }
-        #expect(number == theirs)
+        guard case .written(let path, let far, _, _)? = states[callID(mediaID: "MEDIA-1")] else { Issue.record("not written"); return }
+        #expect(far == [theirs])
         let text = try String(contentsOfFile: path, encoding: .utf8)
         #expect(text.contains("with: [\"Ana Example\"]") && text.contains("**Robin** (0:03): I'll send it Friday.") && text.contains("**Ana Example** (0:08): Thanks."))
         #expect(w.audio(of: "MEDIA-1").isEmpty)
@@ -90,7 +90,7 @@ extension FakeSource {
         #expect(w.notes(in: w.readable).count == 1)
     }
 
-    @Test func anUnreadablePeopleAnswerWaitsAndKeepsTheAudio() async throws {
+    @Test func anUnreadablePeopleAnswerWaitsAndWritesNothingAndCopiesNothing() async throws {
         let w = World()
         w.record()
         w.people.unreadable = true
@@ -98,6 +98,7 @@ extension FakeSource {
         guard case .waiting(let reason, _)? = states[callID(mediaID: "MEDIA-1")] else { Issue.record("not waiting"); return }
         #expect(reason == "consent unreadable")
         #expect(w.notes(in: w.readable).isEmpty && w.notes(in: w.held).isEmpty)
+        #expect(w.audio(of: "MEDIA-1").isEmpty)
         w.people.unreadable = false
         try await w.run()
         #expect(w.notes(in: w.readable).count == 1)
@@ -153,6 +154,8 @@ extension FakeSource {
         w.record()
         try await w.run()
         #expect(w.notes(in: w.held).count == 1 && w.notes(in: w.readable).isEmpty)
+        let text = try String(contentsOf: w.held.appendingPathComponent(w.notes(in: w.held)[0]), encoding: .utf8)
+        #expect(text.contains("with: [\"Ana Example\"]") && text.contains("**Ana Example**"))
     }
 
     @Test func aRecordDenyWritesNoNoteAndDeletesTheAudioCopy() async throws {
@@ -317,16 +320,35 @@ extension FakeSource {
         #expect(callsBroken(work: w.work) == nil)
     }
 
-    @Test func brokenIsSaidOnceAndStopsThePoll() async throws {
+    @Test func brokenStopsThePollButAHandRunTriesAgain() async throws {
         let w = World()
+        w.record()
         w.source.failNext(Array(repeating: SchemaChanged(reason: "x"), count: 3))
         for _ in 0..<3 { try await w.run() }
-        #expect(callsBroken(work: w.work)?.said == false)
-        markBrokenSaid(work: w.work)
         let copies = w.source.copies
         try await w.run()
         #expect(w.source.copies == copies)
-        #expect(callsBroken(work: w.work)?.said == true)
+        let fixed = try await w.pass().run(retryBroken: true)
+        #expect(w.source.copies == copies + 1 && fixed.count == 1)
+        #expect(callsBroken(work: w.work) == nil)
+        #expect(w.notes(in: w.readable).count == 1)
+    }
+
+    @Test func aHandRunThatFailsAgainKeepsItBroken() async throws {
+        let w = World()
+        w.source.failNext(Array(repeating: SchemaChanged(reason: "x"), count: 4))
+        for _ in 0..<3 { try await w.run() }
+        _ = try await w.pass().run(retryBroken: true)
+        #expect(callsBroken(work: w.work)?.reason == "x")
+    }
+
+    @Test func aFailureBelowThreeIsNamedAsTrouble() async throws {
+        let w = World()
+        w.source.failNext([SchemaChanged(reason: "torn")])
+        try await w.run()
+        #expect(callsTrouble(work: w.work) == "torn")
+        try await w.run()
+        #expect(callsTrouble(work: w.work) == nil)
     }
 
     @Test func aNewBrainVersionStartsThePollAgain() async throws {
@@ -338,5 +360,65 @@ extension FakeSource {
         try await w.run()
         #expect(callsBroken(work: w.work) == nil)
         #expect(w.notes(in: w.readable).count == 1)
+    }
+
+    @Test func aStandInThatSyncsToTheRealFileIsReadAgain() async throws {
+        let w = World()
+        w.splitter.byContent = { $0 == Data("silent".utf8) ? [TrackInfo(seconds: 60, peak: 0), TrackInfo(seconds: 60, peak: 0)] : [TrackInfo(seconds: 60, peak: 0.5), TrackInfo(seconds: 60, peak: 0.5)] }
+        let rec = w.record()
+        try Data("silent".utf8).write(to: rec.file)
+        var states = try await w.run()
+        guard case .waiting("still syncing", _)? = states[callID(mediaID: "MEDIA-1")] else { Issue.record("not waiting"); return }
+        try Data("loud".utf8).write(to: rec.file)
+        w.source.fingerprintValue = "2"
+        states = try await w.run()
+        guard case .written? = states[callID(mediaID: "MEDIA-1")] else { Issue.record("not written"); return }
+    }
+
+    @Test func aCrashAfterPublishStillDeduplicatesTheTwin() async throws {
+        let w = World()
+        let first = w.record("MEDIA-A", ago: 600)
+        try await w.run()
+        try FileManager.default.removeItem(at: w.work.appendingPathComponent("calls/\(callID(mediaID: first.mediaID))/state.json"))
+        w.record("MEDIA-B", ago: 540, duration: 61)
+        w.source.fingerprintValue = "2"
+        try await w.run()
+        #expect(w.notes(in: w.readable).count == 1)
+    }
+
+    @Test func aTwinStampedAtTheEndOfALongCallIsTheSameCall() async throws {
+        let w = World()
+        w.splitter.infos = [TrackInfo(seconds: 360, peak: 0.5), TrackInfo(seconds: 360, peak: 0.5)]
+        w.record("MEDIA-A", ago: 3600, duration: 360)
+        w.record("MEDIA-B", ago: 3240, duration: 360)
+        try await w.run()
+        #expect(w.notes(in: w.readable).count == 1)
+    }
+
+    @Test func twoCallsWithAWithheldNumberTenSecondsApartAreOneCall() async throws {
+        let w = World()
+        w.record("MEDIA-A", numbers: [mine], ago: 600)
+        w.record("MEDIA-B", numbers: [mine], ago: 590)
+        try await w.run()
+        #expect(w.notes(in: w.held).count == 1)
+    }
+
+    @Test func aChangedPassNamesOnlyTheCallsItChanged() async throws {
+        let w = World()
+        w.record("MEDIA-A")
+        #expect(try await w.run().count == 1)
+        w.record("MEDIA-B", ago: 7200)
+        w.source.fingerprintValue = "2"
+        #expect(try await w.run().keys.sorted() == [callID(mediaID: "MEDIA-B")])
+    }
+
+    @Test func anUnreadableCallIsReportedByThePassThatSettlesIt() async throws {
+        let w = World()
+        w.splitter.infos = Array(repeating: TrackInfo(seconds: 60, peak: 0.5), count: 3)
+        w.record()
+        let changed = try await w.run()
+        #expect(changed[callID(mediaID: "MEDIA-1")] == .unreadable("the recording has 3 audio tracks, not two"))
+        w.source.fingerprintValue = "2"
+        #expect(try await w.run().isEmpty)
     }
 }

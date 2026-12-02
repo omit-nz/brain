@@ -24,7 +24,8 @@ public protocol People: Sendable {
 
 public enum CallState: Codable, Equatable, Sendable {
     case waiting(String, since: Date)
-    case written(path: String, number: String?, started: Date, seconds: TimeInterval)
+    /// `far` is every number but the user's own, so the twin note of a call with none, or several, is found too.
+    case written(path: String, far: [String], started: Date, seconds: TimeInterval)
     case duplicate
     case declined
     case unreadable(String)
@@ -71,12 +72,15 @@ public struct CallsPass: Sendable {
 
     var calls: URL { work.appendingPathComponent("calls") }
 
-    /// The state of every call this pass looked at, by call id. Throws what is not a changed format, such as
-    /// a refusal to read the Notes folder, which is the person's to fix.
-    public func run() async throws -> [String: CallState] {
+    /// The calls whose state this pass changed, by call id. A person running it by hand asks to try a changed format again;
+    /// a poll does not. Throws what is not a changed format, such as a refusal to read the Notes folder, which is the
+    /// person's to fix.
+    public func run(retryBroken: Bool = false) async throws -> [String: CallState] {
         if let broken = callsBroken(work: work) {
-            if broken.version == version { return [:] }
+            guard broken.version != version || retryBroken else { return [:] }
             try? FileManager.default.removeItem(at: brokenFile(work))
+            // Tried again by hand on the same build, one more failure of the same reason is the third.
+            if broken.version == version { writeTrouble(Trouble(reason: broken.reason, count: 2)) }
         }
         let fingerprint = try? source.fingerprint()
         if let fingerprint, fingerprint == (try? String(contentsOf: fingerprintFile, encoding: .utf8)), !hasWaiting { return [:] }
@@ -88,13 +92,14 @@ public struct CallsPass: Sendable {
             return [:]
         }
         try? FileManager.default.removeItem(at: troubleFile)
-        var states: [String: CallState] = [:]
+        var changed: [String: CallState] = [:]
         for recording in recordings {
             let id = callID(mediaID: recording.mediaID)
-            if let state = await handle(recording, id: id) { states[id] = state }
+            let before = state(id)
+            if let after = await handle(recording, id: id), after != before { changed[id] = after }
         }
         if let fingerprint { try? Data(fingerprint.utf8).write(to: fingerprintFile) }
-        return states
+        return changed
     }
 
     private var fingerprintFile: URL { calls.appendingPathComponent("last-fingerprint") }
@@ -107,16 +112,20 @@ public struct CallsPass: Sendable {
         return false
     }
 
+    private func writeTrouble(_ trouble: Trouble) {
+        try? FileManager.default.createDirectory(at: calls, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? JSONEncoder().encode(trouble).write(to: troubleFile, options: .atomic)
+    }
+
     /// A copy can be torn, so one failure is not a changed format: the same reason on three passes in a row is.
     private func noteTrouble(_ reason: String) {
-        try? FileManager.default.createDirectory(at: calls, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var trouble = (try? JSONDecoder().decode(Trouble.self, from: Data(contentsOf: troubleFile))) ?? Trouble(reason: reason, count: 0)
         trouble = trouble.reason == reason ? Trouble(reason: reason, count: trouble.count + 1) : Trouble(reason: reason, count: 1)
         if trouble.count >= 3 {
-            try? JSONEncoder().encode(BrokenCalls(reason: reason, version: version, said: false)).write(to: brokenFile(work), options: .atomic)
+            try? JSONEncoder().encode(BrokenCalls(reason: reason, version: version)).write(to: brokenFile(work), options: .atomic)
             try? FileManager.default.removeItem(at: troubleFile)
         } else {
-            try? JSONEncoder().encode(trouble).write(to: troubleFile, options: .atomic)
+            writeTrouble(trouble)
         }
     }
 
@@ -153,29 +162,29 @@ public struct CallsPass: Sendable {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         } catch { return nil }
         guard let lock = FileLock(dir) else { return nil }
-        _ = lock
+        defer { withExtendedLifetime(lock) {} }
         let before = state(id)
-        if let before, before.settled { return before }
+        if let before, before.settled { return nil }
         let since: Date
         if case .waiting(_, let first)? = before { since = first } else { since = now() }
         if now().timeIntervalSince(since) > 7 * 86400 { return end(.unreadable("waited seven days"), id) }
-        if let existing = existingCall(id, in: [readable, held]) {
-            return end(.written(path: existing.path, number: nil, started: recording.created, seconds: recording.duration), id)
-        }
 
         guard let answers = try? await people.answer(recording.numbers), answers.count == recording.numbers.count else {
             return wait("consent unreadable", id, since: since)
         }
         let far = zip(recording.numbers, answers).filter { !$0.1.isSelf }
+        if let existing = existingCall(id, in: [readable, held]) {
+            return end(.written(path: existing.path, far: far.map(\.0), started: recording.created, seconds: recording.duration), id)
+        }
         if far.contains(where: { !$0.1.recordAllowed }) { return end(.declined, id) }
         let resolved = far.count == 1 ? far[0] : nil
-        if let number = resolved?.0, isDuplicate(of: recording, number: number, id: id) { return end(.duplicate, id) }
+        if isDuplicate(of: recording, far: far.map(\.0), id: id) { return end(.duplicate, id) }
 
+        // Notes may rewrite the file as it syncs, so every pass reads it again.
         let copy = dir.appendingPathComponent("call.mov")
-        if !FileManager.default.fileExists(atPath: copy.path) {
-            guard (try? FileManager.default.copyItem(at: recording.file, to: copy)) != nil else {
-                return wait("the recording is not on this Mac yet", id, since: since)
-            }
+        try? FileManager.default.removeItem(at: copy)
+        guard (try? FileManager.default.copyItem(at: recording.file, to: copy)) != nil else {
+            return wait("the recording is not on this Mac yet", id, since: since)
         }
         let old = now().timeIntervalSince(recording.created) > 86400
         guard let infos = try? await splitter.split(copy, into: dir) else {
@@ -204,16 +213,16 @@ public struct CallsPass: Sendable {
         let isHeld = !(resolved?.1.found == true && resolved?.1.aiAllowed == true && aiEnabled)
         let facts = CallFacts(
             id8: id, started: recording.created, minutes: Int((longest / 60).rounded()), number: resolved?.0,
-            with: isHeld || name == nil ? [] : [name!], me: me)
+            with: name.map { [$0] } ?? [])
         let text = callNote(facts, lines: said, timeZone: timeZone)
         let folder = isHeld ? held : readable
+        let written = { (path: String) in CallState.written(path: path, far: far.map(\.0), started: recording.created, seconds: longest) }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let url = try publishCall(text, name: callName(started: recording.created, id8: id, timeZone: timeZone), into: folder)
-            return end(.written(path: url.path, number: resolved?.0, started: recording.created, seconds: longest), id)
+            return end(written(url.path), id)
         } catch is NoteExists {
-            let existing = existingCall(id, in: [readable, held])?.path ?? ""
-            return end(.written(path: existing, number: resolved?.0, started: recording.created, seconds: longest), id)
+            return end(written(existingCall(id, in: [readable, held])?.path ?? ""), id)
         } catch is CannotPublishWhole {
             return wait("this folder cannot publish a note whole", id, since: since)
         } catch {
@@ -221,12 +230,13 @@ public struct CallsPass: Sendable {
         }
     }
 
-    /// Notes makes two notes for one call, one at its start and one at its end: the same far end, begun
-    /// within two minutes, as long to within two seconds, is the one call.
-    private func isDuplicate(of recording: Recording, number: String, id: String) -> Bool {
+    /// Notes makes two notes for one call, one at its start and one at its end: the same far end, as long to within
+    /// two seconds, stamped within two minutes of each other or of each other's end, is the one call.
+    private func isDuplicate(of recording: Recording, far: [String], id: String) -> Bool {
         for name in (try? FileManager.default.contentsOfDirectory(atPath: calls.path)) ?? [] where name != id && !name.hasPrefix("copy-") {
-            guard case .written(_, let other, let started, let seconds)? = state(name), other == number else { continue }
-            if abs(started.timeIntervalSince(recording.created)) < 120 && abs(seconds - recording.duration) < 2 { return true }
+            guard case .written(_, let other, let started, let seconds)? = state(name), other == far else { continue }
+            let apart = abs(started.timeIntervalSince(recording.created))
+            if abs(seconds - recording.duration) < 2 && (apart < 120 || abs(apart - seconds) < 120) { return true }
         }
         return false
     }
@@ -237,13 +247,12 @@ private struct Trouble: Codable {
     var count: Int
 }
 
-/// Why calls can no longer be read, and whether the person has been told.
+/// Why calls can no longer be read.
 public struct BrokenCalls: Codable, Equatable, Sendable {
     public let reason: String
     public let version: String
-    public var said: Bool
 
-    /// The sentence the person is told, once.
+    /// The sentence the person is told.
     public var message: String {
         "brain cannot read call recordings on this Mac any more. Nothing was written. Reason: \(reason)."
     }
@@ -255,8 +264,7 @@ public func callsBroken(work: URL) -> BrokenCalls? {
     try? JSONDecoder().decode(BrokenCalls.self, from: Data(contentsOf: brokenFile(work)))
 }
 
-public func markBrokenSaid(work: URL) {
-    guard var broken = callsBroken(work: work) else { return }
-    broken.said = true
-    try? JSONEncoder().encode(broken).write(to: brokenFile(work), options: .atomic)
+/// What the last pass could not read and has not yet given up on.
+public func callsTrouble(work: URL) -> String? {
+    (try? JSONDecoder().decode(Trouble.self, from: Data(contentsOf: work.appendingPathComponent("calls").appendingPathComponent("trouble.json"))))?.reason
 }

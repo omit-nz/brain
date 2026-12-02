@@ -53,4 +53,12 @@ import Testing
         #expect(infos.count == 1)
         #expect(!FileManager.default.fileExists(atPath: out.appendingPathComponent("you.caf").path))
     }
+
+    @Test func aStereoTrackIsMeasuredOnBothChannels() async throws {
+        let out = try folder()
+        let movie = out.appendingPathComponent("call.mov")
+        try await makeTwoTrackMovie(at: movie, you: 0.8, them: 0.0, rightOnly: true)
+        let infos = try await AVTrackSplitter().split(movie, into: out)
+        #expect(infos[youTrack].peak > 0.3)
+    }
 }

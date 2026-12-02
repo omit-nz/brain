@@ -217,11 +217,14 @@ final class FakeSplitter: TrackSplitter, @unchecked Sendable {
     private let lock = NSLock()
     var infos: [TrackInfo]
     var fails = false
+    /// What the file holds decides the tracks, as it does for the real splitter.
+    var byContent: (@Sendable (Data) -> [TrackInfo])?
 
     init(_ infos: [TrackInfo] = [TrackInfo(seconds: 60, peak: 0.5), TrackInfo(seconds: 60, peak: 0.5)]) { self.infos = infos }
 
     func split(_ file: URL, into folder: URL) async throws -> [TrackInfo] {
-        let (infos, fails) = lock.withLock { (self.infos, self.fails) }
+        var (infos, fails) = lock.withLock { (self.infos, self.fails) }
+        if let byContent, let data = try? Data(contentsOf: file) { infos = byContent(data) }
         if fails { throw CocoaError(.fileReadCorruptFile) }
         if infos.count == 2 {
             for name in ["you.caf", "them.caf"] { try Data("x".utf8).write(to: folder.appendingPathComponent(name)) }

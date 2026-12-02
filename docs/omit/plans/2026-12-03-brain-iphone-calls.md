@@ -52,6 +52,8 @@ none
 ## Not Built
 
 - The background poll in the daemon and `brain.app`: the spec's Ruling 9 ships a hand run first.
+- A line in `brain status` and `due` for a broken or unreadable state: those commands have no place for an extension's state, so `brain meet calls` says it for now (spec Ruling 7).
+- The review's three later rulings are built: a copy read again every pass, the twin rule over the far numbers and the call's end, and a hand run that tries a changed format again.
 - Closing the name only decline gap (spec Ruling 5): needs the people lane.
 - Releasing a held call: the people lane's window.
 - Meet's own move to the exclusive rename: its own change.
@@ -63,8 +65,9 @@ none
 
 ## Handoffs
 
-- The `may-record` interface (spec Ruling 3): the chief of staff, who recorded it to fold into the people plan, 3 Dec.
+- The `may-record` interface (spec Ruling 3): the chief of staff, who recorded it to fold into the people plan, 3 Dec. It now follows the people plan's own shape (one request per scope, `deny`, exit 0 or 10) plus `self`, `found` and `name` in each answer.
 - Full Disk Access row and holder: the menu bar lane when `brain.app` exists.
+- A `brain status` and `due` line for a broken or unreadable call state (the broken file and the state files in the work folder): the chief of staff, who sequences it with the daemon poll, 3 Dec.
 
 ## Library contract
 
@@ -140,7 +143,7 @@ Decision order for one recording (one named test per row; a row ends the key):
 6. `recordAllowed` false: `declined`, audio copy removed, no note: `aRecordDenyWritesNoNoteAndDeletesTheAudioCopy`, `aNoRecordedAfterTheCallStillStopsIt` (waiting, then a deny on the next pass).
 7. tracks: not exactly two, or lengths off each other or `duration` by more than 2 s: `unreadable`: `threeTracksBecomeUnreadable`, `tracksThatDisagreeBecomeUnreadable`.
 8. both peaks under 0.01: `waiting: still syncing`, then `unreadable: silent` after 24 hours: `aSilentStandInWaitsThenTheRealFileIsWrittenUnderTheSameKey`, `aSilentStandInAfterADayIsUnreadable`.
-9. transcribe each non empty track as `en_NZ`: `bothTracksAreTranscribedAsEnNZ`, `aTrackWithNoFramesIsNotTranscribed`; far end label is the name else the number: `theFarEndIsLabelledByNameElseNumber`; `everyLineHasASpeaker`.
+9. transcribe both tracks as `en_NZ` (a track with no frames cannot reach here: tracks of unequal length are `unreadable` and two empty ones are silent, rows 7 and 8): `bothTracksAreTranscribedAsEnNZ`; far end label is the name else the number: `theFarEndIsLabelledByNameElseNumber`; `everyLineHasASpeaker`.
 10. folder: held unless found, `aiAllowed`, `aiEnabled` and resolved: `anUnresolvedNumberIsHeld`, `anAiDenyGoesToTheHeldFolder`, `aiOffIsHeld`, `aResolvedPersonWithAiAllowedGoesToMeetings`; publish, state `written`, audio copy removed; a `waiting` state older than seven days drops with its audio: `aWaitingKeyOlderThanSevenDaysIsDropped`.
 
 - [ ] **Step 1: Write all the tests above** against fakes (`FakeSource` returns scripted `Recording`s, `FakeSplitter` scripted `TrackInfo`s and tiny caf files, `FakePeople` scripted answers or a throw).

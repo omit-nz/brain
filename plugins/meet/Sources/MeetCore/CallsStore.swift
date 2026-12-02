@@ -107,7 +107,9 @@ public struct NoteStoreReader: NotesSource {
         }
         defer { sqlite3_finalize(statement) }
         var found: [Recording] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
+            defer { step = sqlite3_step(statement) }
             let text = { (column: Int32) in sqlite3_column_text(statement, column).map { String(cString: $0) } }
             guard let mediaID = text(2), let generation = text(3), let filename = text(4) else { continue }
             let blob = sqlite3_column_blob(statement, 5).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, 5))) } ?? Data()
@@ -118,6 +120,8 @@ public struct NoteStoreReader: NotesSource {
                     file: mediaFile(id: mediaID, generation: generation, name: filename),
                     numbers: numbers(in: blob)))
         }
+        // A page that cannot be read ends the rows early, which is not the same as no more calls.
+        guard step == SQLITE_DONE else { throw SchemaChanged(reason: "reading the Notes rows failed: \(String(cString: sqlite3_errmsg(db)))") }
         return found
     }
 
@@ -137,9 +141,10 @@ public struct NoteStoreReader: NotesSource {
         var folders: OpaquePointer?
         sqlite3_prepare_v2(db, "select count(*) from ZICCLOUDSYNCINGOBJECT where ZTITLE2 = '\(folderName)'", -1, &folders, nil)
         defer { sqlite3_finalize(folders) }
-        guard sqlite3_step(folders) == SQLITE_ROW, sqlite3_column_int(folders, 0) > 0 else {
-            throw SchemaChanged(reason: "the Notes database has no \(folderName) folder")
+        guard sqlite3_step(folders) == SQLITE_ROW else {
+            throw SchemaChanged(reason: "reading the Notes rows failed: \(String(cString: sqlite3_errmsg(db)))")
         }
+        guard sqlite3_column_int(folders, 0) > 0 else { throw SchemaChanged(reason: "the Notes database has no \(folderName) folder") }
     }
 
     private func mediaFile(id: String, generation: String, name: String) -> URL {

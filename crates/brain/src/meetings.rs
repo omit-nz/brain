@@ -163,7 +163,15 @@ fn all(dirs: &Dirs, config: &Config) -> Vec<Meeting> {
         .filter(|path| !is_link(path))
         .filter_map(|path| Meeting::named(&path))
         .collect();
-    found.sort_by(|a, b| (&b.stamp, b.nth).cmp(&(&a.stamp, a.nth)));
+    // Newest first; a call and a meeting in one minute keep one order, whatever the folder lists first.
+    found.sort_by(|a, b| {
+        (&b.stamp, b.nth, b.call, b.path.file_name()).cmp(&(
+            &a.stamp,
+            a.nth,
+            a.call,
+            a.path.file_name(),
+        ))
+    });
     found
 }
 

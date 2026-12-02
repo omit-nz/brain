@@ -8,15 +8,13 @@ public struct CallFacts: Sendable {
     public let minutes: Int
     public let number: String?
     public let with: [String]
-    public let me: String
 
-    public init(id8: String, started: Date, minutes: Int, number: String?, with: [String], me: String) {
+    public init(id8: String, started: Date, minutes: Int, number: String?, with: [String]) {
         self.id8 = id8
         self.started = started
         self.minutes = minutes
         self.number = number
         self.with = with
-        self.me = me
     }
 }
 
@@ -92,8 +90,14 @@ public func publishCall(
     let writing = folder.appendingPathComponent(".writing")
     try FileManager.default.createDirectory(at: writing, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let temporary = writing.appendingPathComponent("\(name).\(UUID().uuidString)")
-    try Data(text.utf8).write(to: temporary)
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+    sweepWriting(writing, now: Date())
+    guard FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+        throw CocoaError(.fileWriteUnknown)
+    }
+    let file = try FileHandle(forWritingTo: temporary)
+    try file.write(contentsOf: Data(text.utf8))
+    try file.synchronize()
+    try file.close()
     let destination = folder.appendingPathComponent(name)
     guard rename(temporary.path, destination.path) == 0 else {
         let code = errno
@@ -103,4 +107,13 @@ public func publishCall(
         throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
     return destination
+}
+
+/// Removes what a cut off publish left behind. A file under ten minutes old may be being written now.
+func sweepWriting(_ folder: URL, now: Date) {
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
+        let file = folder.appendingPathComponent(name)
+        let modified = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        if let modified, now.timeIntervalSince(modified) > 600 { try? FileManager.default.removeItem(at: file) }
+    }
 }
