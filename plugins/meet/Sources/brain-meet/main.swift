@@ -1,4 +1,6 @@
 import Foundation
+import AppKit
+import AVFoundation
 import MeetCore
 
 /// A system sound from another program, since the tap leaves this one out.
@@ -18,6 +20,19 @@ private func playSound() async throws {
     }
     try await FluidDiariser().prepare()
 }
+
+/// Microphone status and the system audio test, as brain meet asks them before a call.
+let permissions = Permissions(
+    micStatus: {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .notDetermined: .notDetermined
+        case .authorized: .authorized
+        default: .denied
+        }
+    },
+    testSystemAudio: { await testSystemAudio(capture: MacCapture(), outputAudible: outputIsAudible, playSound: playSound) },
+    openPane: { NSWorkspace.shared.open($0.pane) },
+    build: executableBuild())
 
 let engines = Engines(transcriber: AppleTranscriber(), diariser: FluidDiariser())
 let terminal = SystemTerminal()
@@ -41,7 +56,15 @@ case "drop":
     exit(await drop(env: env, terminal: terminal))
 default:
     let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "recording a call")
-    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, now: { Date() })
+    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, permissions: permissions, now: { Date() })
     ProcessInfo.processInfo.endActivity(activity)
     exit(code)
+}
+
+/// The recorder's size and modification time: a rebuilt or replaced binary is a new build.
+func executableBuild() -> String {
+    let attributes = try? FileManager.default.attributesOfItem(atPath: CommandLine.arguments[0])
+    let size = (attributes?[.size] as? Int) ?? 0
+    let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+    return "\(size)-\(Int(modified))"
 }

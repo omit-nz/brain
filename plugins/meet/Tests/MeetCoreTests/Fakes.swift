@@ -144,3 +144,36 @@ struct Folders {
         return folder
     }
 }
+
+/// Scripted permissions: what the microphone says, what a test of system audio finds, and the panes
+/// brain meet opened.
+final class FakePermissions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _mic = MicStatus.authorized
+    private var _verdict = Verdict.granted
+    private var _tests = 0
+    private var _opened: [Permission] = []
+    var build = "build-1"
+
+    var mic: MicStatus {
+        get { lock.withLock { _mic } }
+        set { lock.withLock { _mic = newValue } }
+    }
+    var verdict: Verdict {
+        get { lock.withLock { _verdict } }
+        set { lock.withLock { _verdict = newValue } }
+    }
+    var tests: Int { lock.withLock { _tests } }
+    var opened: [Permission] { lock.withLock { _opened } }
+
+    var permissions: Permissions {
+        Permissions(
+            micStatus: { self.mic },
+            testSystemAudio: {
+                self.lock.withLock { self._tests += 1 }
+                return self.verdict
+            },
+            openPane: { permission in self.lock.withLock { self._opened.append(permission) } },
+            build: build)
+    }
+}

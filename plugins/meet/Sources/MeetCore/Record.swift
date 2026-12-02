@@ -46,15 +46,35 @@ private enum Message: Sendable {
 
 private let sayThis = "Say this to them: \"\(consentLine)\""
 
+/// What brain asks macOS about before a call, and how it opens the pane that fixes it.
+public struct Permissions: Sendable {
+    public var micStatus: @Sendable () -> MicStatus
+    public var testSystemAudio: @Sendable () async -> Verdict
+    public var openPane: @Sendable (Permission) -> Void
+    /// Names this build of the recorder: a new build is a new app to macOS, so an old grant proves nothing.
+    public var build: String
+
+    public init(
+        micStatus: @escaping @Sendable () -> MicStatus, testSystemAudio: @escaping @Sendable () async -> Verdict,
+        openPane: @escaping @Sendable (Permission) -> Void, build: String
+    ) {
+        self.micStatus = micStatus
+        self.testSystemAudio = testSystemAudio
+        self.openPane = openPane
+        self.build = build
+    }
+}
+
 /// `brain meet`: asks for consent, records until told to stop, and writes the call up.
 public func record(
-    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher,
+    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, permissions: Permissions,
     now: @escaping @Sendable () -> Date, tick: Duration = .seconds(1)
 ) async -> Int32 {
     guard terminal.interactive else {
         terminal.say("brain meet asks for consent, so run it in a terminal.")
         return 1
     }
+    if let code = await checkPermissions(permissions, env: env, terminal: terminal, now: now()) { return code }
     expire(in: env.work, now: now())
     for folder in unfinished(in: env.work) {
         let when = (try? Session.read(folder)).map { $0.started.formatted(date: .abbreviated, time: .shortened) } ?? "an unknown time"
@@ -154,6 +174,32 @@ public func record(
         return 0
     }
     return await finish(folder, session, terminal: terminal, finisher: finisher)
+}
+
+/// Before anyone is asked anything: the microphone, then system audio. Returns the exit code when the
+/// call should not go on.
+private func checkPermissions(_ permissions: Permissions, env: Env, terminal: Terminal, now: Date) async -> Int32? {
+    if permissions.micStatus() == .denied {
+        terminal.say(Permission.microphone.missing)
+        permissions.openPane(.microphone)
+        return 1
+    }
+    let stamp = env.work.deletingLastPathComponent().appendingPathComponent("permissions.json")
+    if Stamp.read(stamp)?.build == permissions.build { return nil }
+    let verdict = await permissions.testSystemAudio()
+    if verdict == .granted {
+        Stamp(build: permissions.build, heardAt: now).write(stamp)
+        return nil
+    }
+    if verdict == .notHeard {
+        terminal.say(Permission.systemAudio.missing)
+        permissions.openPane(.systemAudio)
+    } else {
+        terminal.say("Your sound is off, so brain could not check that it can hear the call.")
+    }
+    if yes(terminal.ask("Record just your side for now? [y/N] ")) { return nil }
+    terminal.say("Nothing was recorded.")
+    return 0
 }
 
 /// `brain meet retry`: writes up whatever was never written up.

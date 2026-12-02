@@ -87,3 +87,71 @@ final class PlayCount: @unchecked Sendable {
         #expect(!text.contains("TCC.db"), "\(file.lastPathComponent)")
     }
 }
+
+private let askedForYourSide = "Record just your side for now? [y/N] "
+
+@Test func aMissingMicrophoneStopsTheCallAndOpensItsPane() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let fake = FakePermissions()
+    fake.mic = .denied
+    let terminal = FakeTerminal(["y", ""])
+    #expect(await record(env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now) == 1)
+    #expect(capture.starts == 0)
+    #expect(fake.opened == [.microphone])
+    #expect(terminal.said.contains(Permission.microphone.missing))
+    #expect(!terminal.everything.contains("agreed to being recorded"))
+}
+
+@Test func aNotDeterminedMicrophoneGoesOn() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let fake = FakePermissions()
+    fake.mic = .notDetermined
+    _ = await record(env: folders.env, terminal: FakeTerminal(["y", ""]), capture: capture, finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now, tick: .milliseconds(5))
+    #expect(capture.starts == 1)
+    #expect(fake.opened.isEmpty)
+}
+
+@Test(arguments: [Verdict.notHeard, .soundOff])
+func aSystemAudioNotHeardOffersYourSideOnly(_ verdict: Verdict) async throws {
+    for (answer, starts) in [("y", 1), ("n", 0)] {
+        let folders = try Folders()
+        let capture = FakeCapture()
+        let fake = FakePermissions()
+        fake.verdict = verdict
+        let terminal = FakeTerminal([answer, "y", ""])
+        _ = await record(env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now, tick: .milliseconds(5))
+        #expect(terminal.said.contains(Permission.systemAudio.missing) == (verdict == .notHeard))
+        #expect(terminal.said.contains(askedForYourSide))
+        #expect(fake.opened == (verdict == .notHeard ? [.systemAudio] : []))
+        #expect(capture.starts == starts)
+    }
+}
+
+@Test func aFreshStampSkipsTheTest() async throws {
+    let folders = try Folders()
+    let fake = FakePermissions()
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
+    #expect(fake.tests == 1)
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
+    #expect(fake.tests == 1)
+}
+
+@Test func aStampFromAnotherBuildRunsTheTestAgain() async throws {
+    let folders = try Folders()
+    let fake = FakePermissions()
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
+    fake.build = "build-2"
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
+    #expect(fake.tests == 2)
+}
+
+@Test func aFailedTestWritesNoStamp() async throws {
+    let folders = try Folders()
+    let fake = FakePermissions()
+    fake.verdict = .notHeard
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
+    #expect(fake.tests == 2)
+}
