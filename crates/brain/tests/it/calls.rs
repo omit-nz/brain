@@ -441,12 +441,13 @@ fn a_name_that_is_none_is_kept_as_its_length() {
 
 /// With no index brain cannot say what is archived, and reading makes none.
 #[test]
-fn the_calls_are_refused_without_an_index() {
+fn without_an_index_the_calls_wait_for_brains_record() {
     let h = one_note();
     Mcp::start(&h).text("room_list", json!({}));
-    let index = h.home.path().join("data/index.db");
+    let index = h.index_db();
     fs::remove_file(&index).unwrap();
-    h.brain().args(["calls"]).assert().failure();
+    let said = h.run(&["calls"]);
+    assert!(said.contains("brain needs to update its record"), "{said}");
     assert!(!index.exists());
 }
 

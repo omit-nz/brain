@@ -1365,7 +1365,7 @@ fn a_server_opens_the_index_once() {
     let search = |m: &mut Mcp| m.text("search_my_brain", json!({"query": "quokka"}));
     assert!(search(&mut m).0.contains("waters the orchard"));
     // Any new open refuses a database from a newer brain.
-    rusqlite::Connection::open(h.home.path().join("data/index.db"))
+    rusqlite::Connection::open(h.index_db())
         .unwrap()
         .execute(
             "UPDATE meta SET value = '999' WHERE key = 'schema_version'",

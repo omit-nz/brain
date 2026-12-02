@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
+use brain_index::store::Updating;
 use brain_index::{Due, Hit, Index, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
@@ -114,7 +115,7 @@ fn open_part(open: &Open) -> String {
             let line = format!(
                 "\n{}  {}",
                 w.said,
-                fence_ref(w.note_uuid, &w.path, &w.title, None)
+                fence_ref(w.note, &w.path, &w.title, None)
             );
             if out.len() + line.len() > DUE_BYTES / 2 - MORE_BYTES {
                 continue;
@@ -163,7 +164,7 @@ fn due_reply(due: &[Due], today: Date, within: i64, open: &Open) -> String {
         let line = format!(
             "\n{}  {}",
             d.review,
-            fence_ref(d.note_uuid, &d.path, &d.title, None)
+            fence_ref(d.note, &d.path, &d.title, None)
         );
         // A path too long to fit leaves its own note out, never the ones after it.
         if out.len() + line.len() > room {
@@ -185,7 +186,7 @@ fn due_reply(due: &[Due], today: Date, within: i64, open: &Open) -> String {
 /// A hit with its body, cut to keep it within `room` bytes, as data the AI cannot mistake for
 /// instructions; `None` when its name alone is over that.
 pub fn fence(hit: &Hit, source_newer: bool, room: usize) -> Option<String> {
-    let mut attrs = attrs(hit.note_uuid, &hit.path, &hit.title, Some(hit.kind));
+    let mut attrs = attrs(hit.note, &hit.path, &hit.title, Some(hit.kind));
     // A file's time alone would read as when the note was written, so it goes only beside that.
     if let Some(said) = hit.said {
         attrs.push_str(&format!(" said=\"{said}\""));
@@ -576,6 +577,10 @@ impl Server {
             // An error can repeat what was asked, however long that was.
             let failed_as = |e: anyhow::Error| cut(&format!("{e:#}"), ERROR_BYTES);
             let out = match &set_up {
+                // Not a failure: every tool answers once a writer has made brain's record.
+                Err(e) if e.downcast_ref::<Updating>().is_some() => {
+                    Ok(crate::out::updating(&state.dirs))
+                }
                 Err(e) => Err(cut(&format!("{e:#}"), ERROR_BYTES)),
                 Ok(false) if tool != "setup" => {
                     let due = offer::due(&state.dirs.data, state.clock.now());
@@ -660,7 +665,7 @@ impl Server {
             );
             Ok(format!(
                 "Saved to the inbox: {}{told}",
-                fence_ref(Some(w.id), &w.rel, &w.title, kind)
+                fence_ref(w.id, &w.rel, &w.title, kind)
             ))
         })
         .await
@@ -691,8 +696,8 @@ impl Server {
             );
             Ok(format!(
                 "Saved the correction to the inbox: {}, correcting {}{told}",
-                fence_ref(Some(w.id), &w.rel, &w.title, Some(Kind::Rule)),
-                fence_ref(wrong.note_uuid, &wrong.path, &wrong.title, None)
+                fence_ref(w.id, &w.rel, &w.title, Some(Kind::Rule)),
+                fence_ref(wrong.note, &wrong.path, &wrong.title, None)
             ))
         })
         .await
@@ -716,7 +721,7 @@ impl Server {
             )?;
             Ok(format!(
                 "Confirmed: {}. brain asks again on {review}.",
-                fence_ref(note.note_uuid, &note.path, &note.title, None)
+                fence_ref(note.note, &note.path, &note.title, None)
             ))
         })
         .await
@@ -760,7 +765,7 @@ impl Server {
             )?;
             Ok(format!(
                 "Posted to {name}: {}",
-                fence_ref(Some(p.id), &p.rel, &p.title, None)
+                fence_ref(p.id, &p.rel, &p.title, None)
             ))
         })
         .await
@@ -982,8 +987,13 @@ pub fn run(
         tool_router: Server::tool_router(),
     };
     let state = server.state.clone();
-    // A configured server whose vault is gone is refused here, not at its first call.
-    open(&state)?;
+    // A configured server whose vault is gone is refused here, not at its first call. One whose
+    // record a writer has still to make opens it at a later call.
+    if let Err(e) = open(&state)
+        && e.downcast_ref::<Updating>().is_none()
+    {
+        return Err(e);
+    }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -1008,7 +1018,7 @@ mod tests {
     fn a_note_too_long_to_list_does_not_hide_the_rest() {
         let today: Date = "2026-01-02".parse().expect("a date");
         let note = |path: String| Due {
-            note_uuid: None,
+            note: uuid::Uuid::nil(),
             path,
             title: "t".into(),
             review: today,
@@ -1030,7 +1040,7 @@ mod tests {
 
     fn written(path: String) -> Written {
         Written {
-            note_uuid: None,
+            note: uuid::Uuid::nil(),
             path,
             title: "t".into(),
             said: "2026-01-02".parse().expect("a date"),
@@ -1053,7 +1063,7 @@ mod tests {
             let path = |n| format!("{}{n}.md", "a".repeat(400 + len));
             let due: Vec<Due> = (0..30)
                 .map(|n| Due {
-                    note_uuid: None,
+                    note: uuid::Uuid::nil(),
                     path: path(n),
                     title: "t".into(),
                     review: today,

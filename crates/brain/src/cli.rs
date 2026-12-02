@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_index::activity::Activity;
+use brain_index::store::Updating;
 use brain_index::{Index, Query, Scope, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
@@ -418,6 +419,17 @@ pub fn is_command(name: &str) -> bool {
 }
 
 pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
+    match command(cli, dirs) {
+        // Not a failure: brain answers once a writer has made its record.
+        Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
+            println!("{}", crate::out::updating(dirs));
+            Ok(())
+        }
+        done => done,
+    }
+}
+
+fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let clock: Box<dyn Clock> = match cli.now {
         Some(t) => Box::new(FixedClock(t)),
         None => Box::new(SystemClock),
@@ -702,7 +714,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     println!("{}", daemon::summary(&r));
     let provider = match embed::load() {
         Ok(provider) => {
-            let e = idx.embed_pending(&*provider, 32)?;
+            let e = idx.embed_pending(&*provider, 32, clock.today())?;
             println!(
                 "{} embedded, {} failed, {} pending",
                 e.done, e.failed, e.pending
@@ -811,7 +823,7 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
             .zip(&newer)
             .map(|(h, newer)| {
                 json!({
-                    "id": h.note_uuid.map(|u| u.to_string()),
+                    "id": h.note.to_string(),
                     "path": h.path,
                     "title": h.title,
                     "kind": h.kind.as_str(),
@@ -993,7 +1005,7 @@ fn due(
             .iter()
             .map(|d| {
                 json!({
-                    "id": d.note_uuid.map(|u| u.to_string()),
+                    "id": d.note.to_string(),
                     "path": d.path,
                     "title": d.title,
                     "review": d.review.to_string(),
@@ -1003,7 +1015,7 @@ fn due(
         let left: Vec<_> = shown
             .map(|w| {
                 json!({
-                    "id": w.note_uuid.map(|u| u.to_string()),
+                    "id": w.note.to_string(),
                     "path": w.path,
                     "title": w.title,
                     "said": w.said.to_string(),
@@ -1089,8 +1101,12 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
         exe.display(),
         service::HOW_TO_INSTALL
     );
-    Config::load(dirs)?;
-    index(dirs)?;
+    let config = Config::load(dirs)?;
+    // The daemon's first step, taken here so a failure is said now; a writer already running
+    // has taken it.
+    if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
+        daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
+    }
     let home = std::env::home_dir().context("no home folder for the launch agent")?;
     let log = home.join("Library/Logs/brain/daemon.log");
     let brain_home = std::env::var_os("BRAIN_HOME").map(PathBuf::from);

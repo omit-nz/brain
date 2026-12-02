@@ -5,9 +5,11 @@ use std::path::Path;
 
 use brain_index::files;
 use rusqlite::Connection;
+use serde_json::json;
 
 use crate::Home;
 use crate::daemon::{Daemon, until};
+use crate::mcp::Mcp;
 
 const ID: &str = "0195f2e0-0000-7000-8000-0000000000c1";
 
@@ -35,6 +37,83 @@ fn old_home() -> Home {
     )
     .unwrap();
     h
+}
+
+/// Whether the store or the new index exists in the home's data folder.
+fn made_any(h: &Home) -> bool {
+    let data = h.home.path().join("data");
+    data.join(files::STORE).exists() || data.join(files::INDEX).exists()
+}
+
+#[test]
+fn a_reader_before_the_migration_creates_no_store() {
+    let h = old_home();
+    let search = h.run(&["search", "x"]);
+    assert!(
+        search.contains("brain needs to update its record"),
+        "{search}"
+    );
+    for args in [&["status"][..], &["due"]] {
+        h.brain().args(args).output().unwrap();
+    }
+    let mut m = Mcp::start(&h);
+    let (text, _) = m.text("search_my_brain", json!({"query": "x"}));
+    assert!(text.contains("brain needs to update its record"), "{text}");
+    drop(m);
+    assert!(!made_any(&h), "a reader made a data file");
+}
+
+#[test]
+fn search_before_the_upgrade_says_brain_is_updating() {
+    let h = old_home();
+    let mut m = Mcp::start(&h);
+    let (text, error) = m.text("search_my_brain", json!({"query": "quince"}));
+    assert!(
+        text.contains("brain needs to update its record of your notes"),
+        "{text}"
+    );
+    assert!(!error, "the answer is not an error");
+}
+
+#[test]
+fn with_no_writer_running_brain_says_how_to_update() {
+    let h = Home::new();
+    h.init();
+    let data = h.home.path().join("data");
+    for name in [files::STORE, files::MADE, files::INDEX] {
+        fs::remove_file(data.join(name)).unwrap();
+    }
+    let out = h.run(&["search", "x"]);
+    assert!(out.contains("run `brain index`"), "{out}");
+    // `brain start` is offered only where it runs.
+    assert_eq!(
+        out.contains("brain start"),
+        brain_platform::service::SUPPORTED,
+        "{out}"
+    );
+    // A writer at work is waited for, not started again.
+    let _writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
+    let out = h.run(&["search", "x"]);
+    assert!(
+        out.contains("brain is updating its record of your notes; ask again in a moment"),
+        "{out}"
+    );
+}
+
+#[test]
+fn search_finds_a_note_after_it_is_renamed_with_no_daemon() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "the quince orchard plan\n");
+    h.run(&["index"]);
+    let before = h.json(&["search", "quince", "--json"]);
+    fs::rename(h.vault.path().join("a.md"), h.vault.path().join("b.md")).unwrap();
+    h.run(&["index"]);
+    let after = h.json(&["search", "quince", "--json"]);
+    let hits = after["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{after}");
+    assert_eq!(hits[0]["path"], "b.md");
+    assert_eq!(hits[0]["id"], before["hits"][0]["id"]);
 }
 
 fn record_ids(h: &Home) -> Vec<String> {

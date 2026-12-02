@@ -194,13 +194,7 @@ fn a_correction_finds_a_note_by_the_id_its_file_holds() {
         &format!("---\ncorrects: {OLD_ID}\n---\ndone already\n"),
     );
     let found = words(&f, "quince");
-    assert_ne!(
-        hit(&found, "plan/old-plan.md")
-            .note_uuid
-            .map(|u| u.to_string())
-            .as_deref(),
-        Some(OLD_ID)
-    );
+    assert_ne!(hit(&found, "plan/old-plan.md").note.to_string(), OLD_ID);
     assert_eq!(
         hit(&found, "plan/old-plan.md").overtaken_by.as_deref(),
         Some("0-inbox/correction.md")

@@ -4,6 +4,23 @@
 use std::iter::Peekable;
 use std::str::Chars;
 
+use brain_platform::dirs::Dirs;
+use brain_platform::fs::Lock;
+
+/// What a reader says while brain has no record of the notes to answer from: a writer holding
+/// `writer.lock` is making it, or none is running to make it.
+pub fn updating(dirs: &Dirs) -> String {
+    if Lock::is_held(&dirs.data.join(brain_index::files::WRITER_LOCK)) {
+        return "brain is updating its record of your notes; ask again in a moment".into();
+    }
+    let how = if brain_platform::service::SUPPORTED {
+        "start brain with `brain start`, or run `brain index`"
+    } else {
+        "run `brain index`"
+    };
+    format!("brain needs to update its record of your notes: {how}")
+}
+
 /// `text` with every escape sequence and every C0 and C1 control character removed, except
 /// newline and tab.
 pub fn terminal(text: &str) -> String {

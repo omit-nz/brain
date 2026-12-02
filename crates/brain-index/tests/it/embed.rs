@@ -63,13 +63,13 @@ fn pending_notes_are_embedded_in_batches() {
     let f = Fixture::with_notes(25);
     let mut idx = f.indexed();
     let p = Picky::new("never", false);
-    let e = idx.embed_pending(&p, 10).unwrap();
+    let e = idx.embed_pending(&p, 10, crate::today()).unwrap();
     assert_eq!((e.done, e.failed, e.pending, e.stopped), (25, 0, 0, None));
     let sizes: Vec<usize> = p.batches.lock().unwrap().iter().map(Vec::len).collect();
     assert_eq!(sizes, vec![10, 10, 5]);
     assert_eq!(f.count("SELECT count(*) FROM vectors"), 25);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 25);
-    let e = idx.embed_pending(&p, 10).unwrap();
+    let e = idx.embed_pending(&p, 10, crate::today()).unwrap();
     assert_eq!((e.done, e.pending), (0, 0));
 }
 
@@ -78,7 +78,7 @@ fn embed_batch_embeds_one_batch_and_counts_the_rest() {
     let f = Fixture::with_notes(25);
     let mut idx = f.indexed();
     let p = Picky::new("never", false);
-    let e = idx.embed_batch(&p, 10).unwrap();
+    let e = idx.embed_batch(&p, 10, crate::today()).unwrap();
     assert_eq!((e.done, e.failed, e.pending), (10, 0, 15));
     let sizes: Vec<usize> = p.batches.lock().unwrap().iter().map(Vec::len).collect();
     assert_eq!(sizes, vec![10]);
@@ -88,7 +88,8 @@ fn embed_batch_embeds_one_batch_and_counts_the_rest() {
 fn a_changed_note_is_embedded_again() {
     let f = Fixture::with_notes(3);
     let mut idx = f.indexed();
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     let before: Vec<u8> = f
         .sql()
         .query_row(
@@ -104,7 +105,9 @@ fn a_changed_note_is_embedded_again() {
     );
     f.pass(&mut idx);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 0"), 1);
-    let e = idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    let e = idx
+        .embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     assert_eq!(e.done, 1);
     let after: Vec<u8> = f
         .sql()
@@ -121,12 +124,16 @@ fn a_changed_note_is_embedded_again() {
 fn a_failed_embedder_marks_no_note() {
     let f = Fixture::with_notes(5);
     let mut idx = f.indexed();
-    let e = idx.embed_pending(&Picky::new("", true), 2).unwrap();
+    let e = idx
+        .embed_pending(&Picky::new("", true), 2, crate::today())
+        .unwrap();
     assert_eq!((e.done, e.failed, e.pending), (0, 0, 5));
     assert!(e.stopped.unwrap().contains("the runtime is gone"));
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded != 0"), 0);
     assert_eq!(f.count("SELECT count(*) FROM skipped"), 0);
-    let e = idx.embed_pending(&HashEmbedder::new(8), 2).unwrap();
+    let e = idx
+        .embed_pending(&HashEmbedder::new(8), 2, crate::today())
+        .unwrap();
     assert_eq!((e.done, e.pending, e.stopped), (5, 0, None));
 }
 
@@ -135,7 +142,7 @@ fn a_note_that_fails_alone_is_marked_and_the_rest_embed() {
     let f = Fixture::with_notes(300);
     let mut idx = f.indexed();
     let e = idx
-        .embed_pending(&Picky::new("note number 137\n", false), 64)
+        .embed_pending(&Picky::new("note number 137\n", false), 64, crate::today())
         .unwrap();
     assert_eq!((e.done, e.failed, e.pending, e.stopped), (299, 1, 0, None));
     assert_eq!(
@@ -161,9 +168,9 @@ fn a_bad_note_alone_in_the_last_batch_is_marked_not_blamed_on_the_embedder() {
     let f = Fixture::with_notes(33);
     let mut idx = f.indexed();
     let picky = Picky::new("note number 32\n", false);
-    let e = idx.embed_pending(&picky, 32).unwrap();
+    let e = idx.embed_pending(&picky, 32, crate::today()).unwrap();
     assert_eq!((e.done, e.failed, e.pending, e.stopped), (32, 1, 0, None));
-    let again = idx.embed_pending(&picky, 32).unwrap();
+    let again = idx.embed_pending(&picky, 32, crate::today()).unwrap();
     assert_eq!(
         (again.done, again.failed, again.pending, again.stopped),
         (0, 0, 0, None)
@@ -180,7 +187,7 @@ fn the_index_never_byte_cuts_embed_input() {
     );
     let mut idx = f.indexed();
     let p = Picky::new("never", false);
-    idx.embed_pending(&p, 10).unwrap();
+    idx.embed_pending(&p, 10, crate::today()).unwrap();
     let batches = p.batches.lock().unwrap();
     assert_eq!(batches[0], vec![format!("Wïde\na b\n{body}")]);
 }
@@ -252,7 +259,8 @@ fn embedded(f: &Fixture) -> Vec<String> {
 fn a_reread_under_new_rules_keeps_the_vectors_of_unchanged_text() {
     let f = Fixture::with_notes(3);
     let mut idx = f.indexed();
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     f.sql()
         .execute("UPDATE meta SET value = '0' WHERE key = 'rules'", [])
         .unwrap();
@@ -279,7 +287,8 @@ fn a_reread_under_new_rules_keeps_the_vectors_of_unchanged_text() {
 fn an_edit_outside_the_embedded_text_keeps_the_vector() {
     let f = Fixture::with_notes(1);
     let mut idx = f.indexed();
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     let raw = fs::read_to_string(f.vault.path().join("n000.md")).unwrap();
     f.put("n000.md", &format!("---\nowner: sam\n---\n{raw}"));
     f.pass(&mut idx);
@@ -307,7 +316,8 @@ fn the_newest_notes_are_embedded_first() {
             )
             .unwrap();
     }
-    idx.embed_batch(&HashEmbedder::new(8), 2).unwrap();
+    idx.embed_batch(&HashEmbedder::new(8), 2, crate::today())
+        .unwrap();
     assert_eq!(embedded(&f), ["n001.md", "n003.md"]);
 }
 
@@ -316,12 +326,15 @@ fn the_newest_notes_are_embedded_first() {
 fn a_failed_note_is_tried_again_after_any_edit() {
     let f = Fixture::with_notes(1);
     let mut idx = f.indexed();
-    idx.embed_pending(&Picky::new("number", false), 10).unwrap();
+    idx.embed_pending(&Picky::new("number", false), 10, crate::today())
+        .unwrap();
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = -1"), 1);
     let raw = fs::read_to_string(f.vault.path().join("n000.md")).unwrap();
     f.put("n000.md", &format!("---\nowner: sam\n---\n{raw}"));
     f.pass(&mut idx);
-    let e = idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    let e = idx
+        .embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     assert_eq!(e.done, 1);
 }
 
@@ -331,13 +344,17 @@ fn a_failed_note_is_tried_again_after_any_edit() {
 fn a_vector_of_another_model_is_made_again() {
     let f = Fixture::with_notes(3);
     let mut idx = f.indexed();
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     f.sql()
         .execute("UPDATE vectors SET model = 'an older model'", [])
         .unwrap();
-    let e = idx.embed_batch(&HashEmbedder::new(8), 2).unwrap();
+    let e = idx
+        .embed_batch(&HashEmbedder::new(8), 2, crate::today())
+        .unwrap();
     assert_eq!((e.done, e.pending), (2, 1));
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     assert_eq!(
         f.count("SELECT count(*) FROM vectors WHERE model = 'hash'"),
         3

@@ -302,10 +302,11 @@ fn a_ledger_that_cannot_be_saved_stops_before_any_note_is_written() {
     // With the index in trouble too, both are said.
     let i = stamped();
     let data = i.h.home.path().join("data");
-    for name in ["index.db", "index.db-wal", "index.db-shm"] {
-        let _ = fs::remove_file(data.join(name));
+    let index = i.h.index_db();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", index.display()));
     }
-    fs::create_dir(data.join("index.db")).unwrap();
+    fs::create_dir(&index).unwrap();
     let ledger = data.join("import-ledger.json");
     let flag = |f: &str| {
         let done = std::process::Command::new("chflags")
@@ -453,11 +454,11 @@ fn a_stamped_line_ending_in_crlf_is_cleared() {
 #[test]
 fn an_index_that_cannot_be_updated_still_leaves_the_report() {
     let i = stamped();
-    let data = i.h.home.path().join("data");
-    for name in ["index.db", "index.db-wal", "index.db-shm"] {
-        let _ = fs::remove_file(data.join(name));
+    let index = i.h.index_db();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", index.display()));
     }
-    fs::create_dir(data.join("index.db")).unwrap();
+    fs::create_dir(&index).unwrap();
     let out = i.apply_with(None);
     let said = String::from_utf8_lossy(&out.stdout);
     let why = String::from_utf8_lossy(&out.stderr);

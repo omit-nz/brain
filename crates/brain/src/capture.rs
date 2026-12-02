@@ -134,7 +134,7 @@ pub fn correct(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
     let corrects = noted
-        .note_uuid
+        .frontmatter_id
         .map_or_else(|| noted.path.clone(), |u| u.to_string());
     let title = format!("Correction: {}", noted.title);
     let written = write(

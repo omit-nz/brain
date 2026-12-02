@@ -168,6 +168,14 @@ impl Home {
         fs::write(&path, format!("{rest}\n\n[usage]\n{table}\n")).unwrap();
     }
 
+    /// The index brain answers from, in the home's data folder.
+    fn index_db(&self) -> std::path::PathBuf {
+        self.home
+            .path()
+            .join("data")
+            .join(brain_index::files::INDEX)
+    }
+
     fn put(&self, rel: &str, text: &str) {
         let p = self.vault.path().join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();

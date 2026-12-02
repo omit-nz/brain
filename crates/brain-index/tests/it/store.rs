@@ -890,7 +890,7 @@ fn a_renamed_note_with_no_id_keeps_its_record_history_and_vector() {
     f.put("a.md", &format!("# Watering\n\n{}", "w".repeat(200)));
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.embed_pending(&brain_index::HashEmbedder::new(8), 10)
+    idx.embed_pending(&brain_index::HashEmbedder::new(8), 10, crate::today())
         .unwrap();
     let id = f.record_of("a.md").unwrap();
     let vectors = |f: &Fixture| one::<i64>(&f.sql(), "SELECT count(*) FROM vectors", []);
@@ -921,7 +921,7 @@ fn a_note_titled_by_its_file_name_is_embedded_again_after_a_rename() {
     f.put("a.md", &"w".repeat(200));
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.embed_pending(&brain_index::HashEmbedder::new(8), 10)
+    idx.embed_pending(&brain_index::HashEmbedder::new(8), 10, crate::today())
         .unwrap();
     let id = f.record_of("a.md").unwrap();
     fs::rename(f.vault.path().join("a.md"), f.vault.path().join("b.md")).unwrap();

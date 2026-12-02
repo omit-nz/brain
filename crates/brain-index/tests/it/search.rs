@@ -72,7 +72,6 @@ fn bm25_finds_a_title_word() {
     let hits = idx.search(&query("harvest"), None).unwrap().hits;
     assert_eq!(paths(&hits), vec!["a.md"]);
     assert_eq!(hits[0].title, "Quarterly harvest");
-    assert!(hits[0].note_uuid.is_some(), "every note has a record id");
     let written: Option<String> = f
         .sql()
         .query_row(
@@ -106,7 +105,7 @@ fn a_vector_match_ranks_without_a_shared_word() {
     let mut idx = f.index();
     f.pass(&mut idx);
     let p = Concepts::new();
-    idx.embed_pending(&p, 10).unwrap();
+    idx.embed_pending(&p, 10, crate::today()).unwrap();
     assert_eq!(idx.search(&query("car"), None).unwrap().hits.len(), 0);
     let hits = idx.search(&query("car"), Some(&p)).unwrap().hits;
     assert_eq!(paths(&hits)[0], "auto.md");
@@ -368,7 +367,7 @@ fn shared_only_never_shows_private_or_inbox_notes() {
     let mut idx = f.index();
     f.pass(&mut idx);
     let p = Concepts::new();
-    idx.embed_pending(&p, 50).unwrap();
+    idx.embed_pending(&p, 50, crate::today()).unwrap();
     let mut q = query("meridian");
     q.limit = 3;
     q.scope = Scope::SharedOnly;
@@ -473,4 +472,64 @@ fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     );
     assert!(is_gap(&found(false, false)));
     assert!(!is_gap(&found(true, false)));
+}
+
+#[test]
+fn due_reads_the_record_not_the_line() {
+    let f = Fixture::new();
+    f.put(
+        "a.md",
+        "---\nowner: robin\nreview: 2026-01-01\n---\na note to review\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.store()
+        .execute("UPDATE notes SET review = '2027-01-01'", [])
+        .unwrap();
+    let due = idx.due("robin", jiff::civil::date(2026, 6, 1)).unwrap();
+    assert!(due.is_empty(), "{due:?}");
+}
+
+/// Each reader takes the owner, review and day said from the record, wherever the line differs.
+#[test]
+fn every_reader_reads_the_record_not_the_line() {
+    let f = Fixture::new();
+    f.put(
+        "a.md",
+        "---\nowner: robin\ndate: 2026-11-01\n---\nquince alpha\n",
+    );
+    f.put(
+        "b.md",
+        "---\nowner: robin\ndate: 2026-11-01\nsupersedes: a\n---\nquince beta\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let s = f.store();
+    // b said before a, so its supersedes does not hold; b is dana's now, and reviewed.
+    s.execute(
+        "UPDATE notes SET said = '2026-10-01' WHERE path = 'a.md'",
+        [],
+    )
+    .unwrap();
+    s.execute(
+        "UPDATE notes SET said = '2026-09-01', owner = 'dana', review = '2027-01-01'
+         WHERE path = 'b.md'",
+        [],
+    )
+    .unwrap();
+    let today = jiff::civil::date(2026, 11, 28);
+    let a_said = jiff::civil::date(2026, 10, 1);
+    let newest = idx.newest(today, 10).unwrap();
+    let a = newest.iter().find(|n| n.path == "a.md").unwrap();
+    assert_eq!(a.said, Some(a_said), "shown");
+    let open: Vec<_> = idx.unconfirmed("robin", today, 10).unwrap();
+    let open: Vec<&str> = open.iter().map(|n| n.path.as_str()).collect();
+    assert_eq!(open, ["a.md"], "unconfirmed, and not overtaken");
+    let written = idx
+        .written_since("robin", jiff::civil::date(2026, 1, 1), today)
+        .unwrap();
+    let written: Vec<_> = written.iter().map(|w| (w.path.as_str(), w.said)).collect();
+    assert_eq!(written, [("a.md", a_said)], "written since");
+    let hits = idx.search(&query("alpha"), None).unwrap().hits;
+    assert_eq!(hits[0].said, Some(a_said), "a hit");
 }

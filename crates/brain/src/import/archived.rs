@@ -359,6 +359,10 @@ mod tests {
         let dirs = Dirs::from_home(home.path());
         put(home.path(), "vault/other.md", "x");
         let vault = Vault::open(&home.path().join("vault")).unwrap();
+        // brain's record, as a writer makes it: a reader answers nothing without one.
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let now = brain_platform::clock::Clock::now(&brain_platform::clock::SystemClock);
+        brain_index::upgrade::ready(&dirs.data, &vault, now).unwrap();
         let text = format!("---\nid: {ID}\n---\nwords\n");
         if back {
             put(&vault.root, "working-memory/-proj/one.md", &text);

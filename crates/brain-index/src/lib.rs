@@ -116,7 +116,7 @@ impl Index {
                     count(*) FILTER (WHERE embedded = 1),
                     count(*) FILTER (WHERE embedded = -1),
                     count(*) FILTER (WHERE embedded = 0)
-             FROM notes",
+             FROM known",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
@@ -156,7 +156,7 @@ impl Index {
         Ok(self
             .conn
             .query_row(
-                "SELECT path FROM notes WHERE note = ?1",
+                "SELECT path FROM known WHERE note = ?1",
                 [id.to_string()],
                 |r| r.get(0),
             )
@@ -174,13 +174,14 @@ impl Index {
         Ok(self
             .conn
             .query_row(
-                &format!("SELECT note, path, title FROM notes WHERE {by} = ?1"),
+                &format!("SELECT note, path, title, frontmatter_id FROM known WHERE {by} = ?1"),
                 [target],
                 |r| {
                     Ok(Noted {
-                        note_uuid: r.get::<_, Option<String>>(0)?.and_then(|u| u.parse().ok()),
+                        note: record_id(r, 0)?,
                         path: r.get(1)?,
                         title: r.get(2)?,
+                        frontmatter_id: r.get::<_, Option<String>>(3)?.and_then(|u| u.parse().ok()),
                     })
                 },
             )
@@ -190,13 +191,13 @@ impl Index {
     /// `owner`'s kept notes whose review falls on or before `by`, oldest review first.
     pub fn due(&self, owner: &str, by: jiff::civil::Date) -> anyhow::Result<Vec<Due>> {
         let mut st = self.conn.prepare(
-            "SELECT note, path, title, review, kind FROM notes
-             WHERE place = 'kept' AND owner = ?1 AND review <= ?2
-             ORDER BY review, path",
+            "SELECT note, path, title, told_review, kind FROM known
+             WHERE place = 'kept' AND told_owner = ?1 AND told_review <= ?2
+             ORDER BY told_review, path",
         )?;
         let rows = st.query_map([owner, &by.to_string()], |r| {
             Ok((
-                r.get::<_, Option<String>>(0)?,
+                record_id(r, 0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
@@ -205,9 +206,9 @@ impl Index {
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (uuid, path, title, review, kind) = row?;
+            let (note, path, title, review, kind) = row?;
             out.push(Due {
-                note_uuid: uuid.and_then(|u| u.parse().ok()),
+                note,
                 path,
                 title,
                 review: review.parse()?,
@@ -233,7 +234,7 @@ impl Index {
         let named = self.named("notes", today)?;
         let overtaken = recent::overtakers(&named);
         let mut out = self.shown(
-            "n.review IS NULL AND (n.owner IS NULL OR n.owner = ?1)",
+            "n.told_review IS NULL AND (n.told_owner IS NULL OR n.told_owner = ?1)",
             [owner],
             today,
             usize::MAX,
@@ -251,13 +252,13 @@ impl Index {
         limit: usize,
     ) -> anyhow::Result<Vec<Shown>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.note, n.path, n.title, n.kind, n.said, c.body
-             FROM notes n JOIN notes_content c ON c.id = n.id
+            "SELECT n.note, n.path, n.title, n.kind, n.told_said, c.body
+             FROM known n JOIN notes_content c ON c.id = n.id
              WHERE n.place = 'kept' AND n.path NOT LIKE 'rooms/%' AND {only}"
         ))?;
         let rows = st.query_map(params, |r| {
             Ok(Shown {
-                note_uuid: r.get::<_, Option<String>>(0)?.and_then(|u| u.parse().ok()),
+                note: record_id(r, 0)?,
                 path: r.get(1)?,
                 title: r.get(2)?,
                 kind: Kind::parse(&r.get::<_, String>(3)?),
@@ -281,12 +282,12 @@ impl Index {
         today: jiff::civil::Date,
     ) -> anyhow::Result<Vec<Written>> {
         let mut st = self.conn.prepare(
-            "SELECT note, path, title, said FROM notes
-             WHERE place = 'kept' AND owner = ?1 AND said IS NOT NULL",
+            "SELECT note, path, title, told_said FROM known
+             WHERE place = 'kept' AND told_owner = ?1 AND told_said IS NOT NULL",
         )?;
         let rows = st.query_map([owner], |r| {
             Ok((
-                r.get::<_, Option<String>>(0)?,
+                record_id(r, 0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
@@ -294,12 +295,12 @@ impl Index {
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (uuid, path, title, said) = row?;
+            let (note, path, title, said) = row?;
             let Some(said) = recent::said(Some(&said), today).filter(|d| *d >= since) else {
                 continue;
             };
             out.push(Written {
-                note_uuid: uuid.and_then(|u| u.parse().ok()),
+                note,
                 path,
                 title,
                 said,
@@ -317,7 +318,7 @@ impl Index {
 /// read again.
 #[derive(Debug, Clone)]
 pub struct Shown {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
     pub kind: Kind,
@@ -328,7 +329,7 @@ pub struct Shown {
 /// A kept note and the day it was written.
 #[derive(Debug, Clone)]
 pub struct Written {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
     pub said: jiff::civil::Date,
@@ -337,19 +338,28 @@ pub struct Written {
 /// An indexed note, named.
 #[derive(Debug, Clone)]
 pub struct Noted {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
+    /// The id the note's file holds, which may be another record's when the file is a copy.
+    pub frontmatter_id: Option<uuid::Uuid>,
 }
 
 /// A kept note whose review has come.
 #[derive(Debug, Clone)]
 pub struct Due {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
     pub review: jiff::civil::Date,
     pub kind: Kind,
+}
+
+/// The record id in column `i`, which the index holds as text.
+pub(crate) fn record_id(r: &rusqlite::Row, i: usize) -> rusqlite::Result<uuid::Uuid> {
+    r.get::<_, String>(i)?.parse().map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+    })
 }
 
 /// What the index holds, for `brain status`.

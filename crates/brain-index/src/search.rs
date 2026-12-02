@@ -43,7 +43,7 @@ pub struct Query<'a> {
 
 #[derive(Debug, Clone)]
 pub struct Hit {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
     pub kind: Kind,
@@ -359,13 +359,15 @@ impl Index {
         q: &Query<'_>,
     ) -> anyhow::Result<Option<Hit>> {
         let mut st = self.conn.prepare_cached(&format!(
-            "SELECT n.note, n.title, n.kind, n.disclosure, c.body, n.place, n.mtime_ns, n.said
-             FROM {items} n JOIN notes_content c ON c.id = n.id WHERE n.path = ?1"
+            "SELECT n.note, n.title, n.kind, n.disclosure, c.body, n.place, n.mtime_ns,
+                    k.told_said
+             FROM {items} n JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
+             WHERE n.path = ?1"
         ))?;
         let row = st
             .query_row([&path], |r| {
                 Ok((
-                    r.get::<_, Option<String>>(0)?,
+                    crate::record_id(r, 0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
@@ -377,7 +379,7 @@ impl Index {
             })
             .optional()?;
         // A path the view does not hold is not a hit; any other failure is an error.
-        let Some((uuid, title, kind, disclosure, body, place, mtime_ns, dates)) = row else {
+        let Some((note, title, kind, disclosure, body, place, mtime_ns, dates)) = row else {
             return Ok(None);
         };
         let kind = Kind::parse(&kind);
@@ -385,7 +387,7 @@ impl Index {
             return Ok(None);
         }
         Ok(Some(Hit {
-            note_uuid: uuid.and_then(|u| u.parse().ok()),
+            note,
             path,
             title,
             kind,
@@ -404,8 +406,9 @@ impl Index {
     /// Every note as far as a declaration can name it, `seen` when `view` holds it.
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.path, n.frontmatter_id, n.said, n.corrects, n.supersedes, v.id IS NOT NULL
-             FROM notes n LEFT JOIN {view} v ON v.id = n.id"
+            "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
+                    v.id IS NOT NULL
+             FROM known n LEFT JOIN {view} v ON v.id = n.id"
         ))?;
         let notes = st.query_map([], |r| {
             Ok(Named {

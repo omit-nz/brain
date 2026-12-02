@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
-use brain_platform::clock::{Clock, SystemClock};
+use jiff::civil::Date;
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};
 use rusqlite::params;
@@ -139,12 +139,14 @@ fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<V
 
 impl Index {
     /// Embeds every pending note, the newest first (one with no mtime was saved moments ago).
+    /// Each vector made is marked used `today`.
     pub fn embed_pending(
         &mut self,
         provider: &dyn EmbeddingProvider,
         batch: usize,
+        today: Date,
     ) -> anyhow::Result<Embedded> {
-        self.embed_rounds(provider, batch, usize::MAX)
+        self.embed_rounds(provider, batch, usize::MAX, today)
     }
 
     /// One batch of `embed_pending`, so a long first embed can stop between batches.
@@ -152,8 +154,9 @@ impl Index {
         &mut self,
         provider: &dyn EmbeddingProvider,
         batch: usize,
+        today: Date,
     ) -> anyhow::Result<Embedded> {
-        self.embed_rounds(provider, batch, 1)
+        self.embed_rounds(provider, batch, 1, today)
     }
 
     fn embed_rounds(
@@ -161,6 +164,7 @@ impl Index {
         provider: &dyn EmbeddingProvider,
         batch: usize,
         rounds: usize,
+        today: Date,
     ) -> anyhow::Result<Embedded> {
         let model = provider.config().model_id.clone();
         let mut out = Embedded::default();
@@ -177,7 +181,7 @@ impl Index {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [&model],
         )?;
-        let today = SystemClock.today().to_string();
+        let today = today.to_string();
         for _ in 0..rounds {
             let pending: Vec<(i64, String, Vec<u8>, String)> = {
                 let mut st = self.conn.prepare(

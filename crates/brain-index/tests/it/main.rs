@@ -22,6 +22,10 @@ fn now() -> Timestamp {
     SystemClock.now()
 }
 
+fn today() -> jiff::civil::Date {
+    SystemClock.today()
+}
+
 /// Makes the store and the index in `data`, as setup and the upgrade do; a reader never makes them.
 fn make(data: &Path) {
     let store = brain_index::store::MIGRATIONS;
@@ -568,7 +572,6 @@ fn due_lists_my_kept_notes_by_review_date() {
     assert_eq!(paths, vec!["sooner.md", "later.md"]);
     assert_eq!(due[0].review, jiff::civil::date(2026, 11, 20));
     assert_eq!(due[0].title, "t robin 2026-11-20");
-    assert!(due[0].note_uuid.is_some());
 }
 
 #[test]

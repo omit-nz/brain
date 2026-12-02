@@ -34,7 +34,7 @@ struct Due {
 
 #[derive(Serialize, Deserialize)]
 struct Overdue {
-    id: Option<String>,
+    id: uuid::Uuid,
     path: String,
     title: String,
 }
@@ -44,11 +44,13 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         Ok((env.clock.today().to_string(), Vec::new()))
     })?;
     let due: Due = cx.read("due", &json!({ "by": today }), |env| {
-        // Before the first index there is nothing due, and a hook creates no index.
-        if !env.data.join(brain_index::files::INDEX).exists() {
-            return Ok((Due::default(), Vec::new()));
-        }
-        let index = Index::open(&env.data)?;
+        // Until a writer has made brain's record there is nothing due, and a hook makes none.
+        let index = match Index::open(&env.data) {
+            Err(e) if e.is::<brain_index::store::Updating>() => {
+                return Ok((Due::default(), Vec::new()));
+            }
+            index => index?,
+        };
         // Another vault's due notes are nothing to show; the indexes still are.
         if let Err(e) = index.check(&env.vault) {
             eprintln!("{}", crate::out::terminal(&format!("brain: {e}")));
@@ -61,15 +63,12 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             .into_iter()
             .take(DUE_SHOWN)
             .map(|d| Overdue {
-                id: d.note_uuid.map(|u| u.to_string()),
+                id: d.note,
                 path: d.path,
                 title: d.title.chars().take(TITLE_CHARS).collect(),
             })
             .collect();
-        let sources = shown
-            .iter()
-            .filter_map(|d| d.id.as_ref().map(|id| format!("note:{id}")))
-            .collect();
+        let sources = shown.iter().map(|d| format!("note:{}", d.id)).collect();
         Ok((Due { shown, all }, sources))
     })?;
     let folders: Vec<String> = cx.read("indexes", &Value::Null, |env| {
@@ -189,8 +188,7 @@ fn assemble(due: &Due, indexes: &[(String, String)]) -> String {
     if due.all > 0 {
         out.push_str("Notes due for review:\n");
         for d in &due.shown {
-            let id = d.id.as_ref().and_then(|id| id.parse().ok());
-            out.push_str(&fence_ref(id, &d.path, &d.title, None));
+            out.push_str(&fence_ref(d.id, &d.path, &d.title, None));
             out.push('\n');
         }
         if due.all > due.shown.len() {

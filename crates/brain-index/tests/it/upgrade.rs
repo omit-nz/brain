@@ -181,7 +181,7 @@ fn the_upgrade_embeds_nothing() {
     assert_eq!(up.vectors_kept, 6);
     let mut idx = Index::open(f.data.path()).unwrap();
     let e = idx
-        .embed_pending(&Refuses(HashEmbedder::new(8)), 16)
+        .embed_pending(&Refuses(HashEmbedder::new(8)), 16, crate::today())
         .unwrap();
     assert_eq!((e.done, e.pending), (0, 0));
     for word in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] {

@@ -31,7 +31,6 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::{gaps, plugin, usage};
 
-pub const WRITER_LOCK: &str = "writer.lock";
 /// A full pass this long after the last, for whatever the watcher missed.
 const BACKSTOP: Duration = Duration::from_secs(600);
 /// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
@@ -47,7 +46,7 @@ const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
-    dirs.data.join(WRITER_LOCK)
+    dirs.data.join(brain_index::files::WRITER_LOCK)
 }
 
 /// The line a pass prints, and `brain index` too.
@@ -398,7 +397,7 @@ fn serve(
         }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {
-            embedding = match idx.embed_batch(&**p, EMBED_BATCH) {
+            embedding = match idx.embed_batch(&**p, EMBED_BATCH, clock.today()) {
                 Ok(e) => {
                     if let Some(why) = &e.stopped {
                         eprintln!("{}", terminal(&format!("embedding stopped: {why}")));
