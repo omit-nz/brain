@@ -347,12 +347,8 @@ pub fn stable_ids(file_system: &str) -> bool {
 /// cannot give one that lasts: no birth time, no volume id, or a file system without stable ids.
 pub fn file_id(path: &Path) -> io::Result<Option<FileId>> {
     let meta = fs::symlink_metadata(path)?;
-    let Ok(born) = meta.created() else {
+    let Some(birth_ns) = birth_ns(&meta) else {
         return Ok(None);
-    };
-    let birth_ns = match born.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(after) => after.as_nanos() as i128,
-        Err(before) => -(before.duration().as_nanos() as i128),
     };
     let (volume, file, file_system) = volume_and_file(path, &meta)?;
     Ok((volume != 0 && stable_ids(&file_system)).then_some(FileId {
@@ -360,6 +356,25 @@ pub fn file_id(path: &Path) -> io::Result<Option<FileId>> {
         file,
         birth_ns,
     }))
+}
+
+/// The birth time tells a reused inode from the file that had it.
+#[cfg(unix)]
+fn birth_ns(meta: &fs::Metadata) -> Option<i128> {
+    Some(
+        match meta.created().ok()?.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => after.as_nanos() as i128,
+            Err(before) => -(before.duration().as_nanos() as i128),
+        },
+    )
+}
+
+/// Always 0 on Windows: NTFS gives a file renamed to a name freed in the last 15 seconds that name's
+/// old creation time (tunneling), so a swap would trade it, and a file id there already changes
+/// when its slot is reused (NTFS keeps a sequence number in it, ReFS never reuses one).
+#[cfg(windows)]
+fn birth_ns(_: &fs::Metadata) -> Option<i128> {
+    Some(0)
 }
 
 /// The volume id, the file's id on it, and the file system's name. The volume calls follow
