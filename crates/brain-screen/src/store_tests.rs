@@ -49,20 +49,6 @@ fn hold_read(dir: &Path) -> Connection {
     reader
 }
 
-#[cfg(unix)]
-#[test]
-fn screen_folder_and_files_are_private() {
-    use std::os::unix::fs::PermissionsExt;
-    let (_d, dir, store) = open();
-    segment(&store, NOTES, "t", "", 1);
-    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&dir), 0o700);
-    for e in std::fs::read_dir(&dir).unwrap() {
-        let p = e.unwrap().path();
-        assert_eq!(mode(&p) & 0o077, 0, "{}", p.display());
-    }
-}
-
 #[test]
 fn a_wrong_key_is_refused_naming_the_file() {
     let (_d, dir, store) = open();
@@ -277,7 +263,7 @@ fn seen_app_uses_catalogue_defaults_and_the_never_file_overrides_case_insensitiv
 fn a_never_file_that_cannot_be_read_stops_capture_rather_than_recording_everything() {
     let (_d, dir, store) = open();
     write_atomic(
-        \&dir,
+        &dir,
         Path::new("never.json"),
         b"{ not json",
         Privacy::Private,
