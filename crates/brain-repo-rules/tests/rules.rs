@@ -1066,3 +1066,97 @@ fn the_pin_moves_with_the_rule_and_with_rules() {
     assert_ne!(rule_pin(&source.replace("= 3", "= 4")).0, pin.0);
     assert_eq!(rule_pin(&source.replace('\n', "\r\n")), pin);
 }
+
+#[test]
+fn every_store_schema_has_a_fixture() {
+    let source = fs::read_to_string(root().join("crates/brain-index/src/store.rs")).unwrap();
+    let schemas = source
+        .matches("include_str!(\"../migrations/store/")
+        .count();
+    let dir = root().join("crates/brain-index/tests/fixtures/store");
+    let numbers: Vec<usize> = fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            name.strip_suffix(".sql")?.parse().ok()
+        })
+        .collect();
+    assert_eq!(numbers.iter().max().copied(), Some(schemas), "{numbers:?}");
+    for n in 1..=schemas {
+        assert!(numbers.contains(&n), "no fixture store/{n}.sql");
+    }
+}
+
+/// What a person told brain lives in these tables and columns of the store; no pass reads it again.
+const TOLD: &[&str] = &[
+    "owner",
+    "confirmed",
+    "confirmed_hash",
+    "review",
+    "kept",
+    "status",
+    "status_at",
+    "ids",
+    "history",
+    "confirmed_words",
+    "supersessions",
+];
+
+/// Whether a store migration drops, renames or rewrites anything a person told brain.
+fn removes_told(sql: &str) -> bool {
+    let sql: String = sql
+        .lines()
+        .map(|l| l.split_once("--").map_or(l, |(code, _)| code))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_lowercase();
+    sql.split(';').any(|statement| {
+        let words: Vec<&str> = statement
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let rewrites = matches!(words.first(), Some(&"update" | &"delete"));
+        words.contains(&"drop")
+            || words.contains(&"rename")
+            || words.starts_with(&["delete", "from", "notes"])
+            || (rewrites && words.iter().any(|w| TOLD.contains(w)))
+    })
+}
+
+#[test]
+fn store_migrations_only_add() {
+    let dir = root().join("crates/brain-index/migrations/store");
+    let mut seen = 0;
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let sql = fs::read_to_string(&path).unwrap();
+        assert!(
+            !removes_told(&sql),
+            "{} removes what was told",
+            path.display()
+        );
+        seen += 1;
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn a_migration_that_loses_what_was_told_is_caught() {
+    for planted in [
+        "ALTER TABLE notes DROP COLUMN owner;",
+        "alter table notes rename column review to r;",
+        "UPDATE notes SET owner = NULL;",
+        "DELETE FROM history WHERE 1;",
+        "DELETE FROM notes;",
+        "CREATE TABLE x (a TEXT);\nDROP TABLE supersessions;",
+    ] {
+        assert!(removes_told(planted), "{planted}");
+    }
+    for fine in [
+        "ALTER TABLE notes ADD COLUMN x TEXT;",
+        "UPDATE notes SET size = 0;",
+        "-- drop nothing\nCREATE INDEX a ON notes(path);",
+    ] {
+        assert!(!removes_told(fine), "{fine}");
+    }
+}

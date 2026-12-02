@@ -5,10 +5,12 @@
 pub mod activity;
 pub mod db;
 pub mod embed;
+pub mod files;
 mod recent;
 mod reindex;
 mod search;
 pub mod sessions;
+pub mod store;
 
 use std::collections::BTreeMap;
 use std::path::Path;
