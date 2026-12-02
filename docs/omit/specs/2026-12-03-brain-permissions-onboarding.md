@@ -52,7 +52,7 @@ The rulings below are mine, each with its reason. Robin's go is needed before an
    - During: if the them side stays at zero for 15 seconds, the call's panel says so in place ("brain cannot hear the other side. Fix it", one button opens the overlay) and the call keeps recording the mic. Reason: a muted call and a missing permission look the same, and 15 seconds is long enough for a quiet start and short enough to still save the call.
    - After: the meeting note records which side was never heard, in its header, and the audio kept is marked "you only". The person is told in the same words. A call never leaves a note that reads as if it had both sides.
    - `brain meet check` uses the same test and the same words, and no longer says "this terminal".
-10. **Words, one line each.** Heading: "Let brain hear your calls". Mic pane line: "Switch brain on." System audio line when brain is in the list: "Switch brain on." When brain is not in the list: "Drag brain in, then switch it on." Done: "Heard it." Muted: "Your sound is off. Turn it up and brain will check again." Reason: one thing to do per pane (`feedback_one_line_under_headings`).
+10. **Words, one line each.** Heading: "Let brain hear your calls". Steps: "Drag brain into System Audio Recording", "Then switch it on" (the microphone pane has only the second). Status: "Listening for a test tone", "No tone yet. Check brain is switched on and your sound is up, then Check again.", "Test tone heard". A muted output, read before the tone, says "Your sound is off. Turn it up and brain will check again." Reason: one thing to do per pane (`feedback_one_line_under_headings`).
 
 ## Goals, non-goals, anti-goals
 
@@ -64,9 +64,11 @@ The rulings below are mine, each with its reason. Robin's go is needed before an
 
 ## The overlay
 
-See `2026-12-03-brain-permissions-overlay.png` (real size, sent to Robin separately; not committed). A 296 by 232 point dark panel, brain's ring as the one motif: the app icon's ring is the level meter. Waiting: the ring is a thin dashed circle. Heard: the ring draws solid and full. The icon is 72 points, a 72 by 72 drag target well over 44.
+See `overlay-v2-three-states-2x.png` (stills sent to Robin; not committed). A 296 by 256 point dark panel with brain's ring as the one motif: the app icon's ring is the status. Waiting and not heard: a dashed halo. Heard: the halo draws solid and full. The icon is 72 points, a drag target well over 44. Two numbered steps ("Drag brain into the list", "Switch it on"), a status line that names what is being waited for ("Listening for a test tone"), and real 30 point buttons with their keys shown: Check again (Return), Not now (Esc), Done when heard. "Show brain in Finder" is the way in for a person who will not drag. The steps are instructions, not progress: brain cannot see the list, so a dragged-but-not-switched-on app and a missed drag look the same, and the not-heard line covers both. Both steps tick only when the tone is heard.
 
-Meets the ten heuristics (desktop): status is the ring and the line, on the control (1); the words are the person's ("hear your calls", not "TCC") (2); the panel has Close and "Not now", and the call starts anyway on the mic alone, said so (3); the same panel for every permission (4); no drop is possible on the wrong pane, because the panel is opened per pane (5); the icon, the line and the pane are visible together, nothing remembered (6); "Check again" for the fast path (7); one job, nothing else on it (8); the muted state says what to do (9); the line is the help, point of need (10).
+Motion (build detail): the icon lifts as the drag starts and a copy flies to the list row; the halo fills over 300 ms on success; reduced motion makes both a cut.
+
+Meets the ten heuristics (desktop): status is the ring and the line, on the control (1); the words are the person's, not "TCC" (2); Esc and Not now exit, and the call starts anyway on the mic alone and says so (3); one panel for every permission (4); the pane is opened per permission so a drop cannot land on the wrong list (5); icon, steps and pane are visible together (6); Return and Esc are the fast path (7); one job on the panel (8); the not-heard line says what to check (9); the line is the help, at the point of need (10).
 
 ## Open questions
 
@@ -79,3 +81,7 @@ Meets the ten heuristics (desktop): status is the ring and the line, on the cont
 2. The overlay panel in `brain.app` for Microphone and System Audio, opened from the menu bar's "Record a call..." and from `brain meet`.
 3. Call-time before, during and after (Ruling 9), with a regression test that a note records the side it never heard.
 4. Screen Recording and Accessibility rows, with the menu bar spec's slice 1b.
+
+## Design marks (cold sonnet marker, two rounds, 3 December)
+
+Round 1 on the first still: 52.5 of 100, Rework. Round 2 on `overlay-v2-three-states-2x.png`: 67.5, gates pass, no Fail, Rework because C2 (hierarchy) and C3 (product specificity) are Weak. Over 60, so the direction stands. The rubric allows two rounds before raising it with Robin; it is raised. Taken from round 2 and already in the words above: name the destination, one short not-heard line. Still open, for Robin's look: make the tile read as draggable (lifted shadow or grip), make the halo asymmetric (a gap that closes on success) so the flip test no longer passes, cut one of the three success signals, make "checked, not heard" differ more from "waiting", draw the states still missing (tone playing, already granted at open), and measure the key hints and the Not now outline for contrast.
