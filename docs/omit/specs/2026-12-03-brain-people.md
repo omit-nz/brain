@@ -206,6 +206,31 @@ brain meet watch can only name a guest if meet tells it a name. The consent spec
 
 Limit stated plainly: a typed name is not an identity. A guest who types a different name than last time is not blocked. A later change can mint a guest link per person so a name is not needed; that is not designed here.
 
+### Q8. Signed people: permissions to a verified identity (a later slice)
+
+Robin, 3 Dec: "people can also extend our concept of permissions - so that if a user chose to they can grant permission to a specific fingerprinted/signed user". Recommendation: design it here so the people model carries it, build nothing now. It falls out cheaply only in one place, a reserved arm (below); everything else waits for sync's permissions slice, which is itself not designed or built (the sync spec lists "rooms, permissions and time-limited keys" as slice 3 and "grants" under "Not in this slice", `docs/specs/2026-11-29-sync-core.md` lines 155 and 328).
+
+**What sync already has, reused and not duplicated** (sync-core spec, "Keys, computers and recovery", line 210 on): every computer makes its own Ed25519 signing key and X25519 wrapping key; ids are the first 16 bytes of a hash, shown in base32 groups of four (as the recovery code is); a ticket is base64url JSON, a dot, and an Ed25519 signature over a version string and the bytes (`brain ticket v1`); an entry of a kind this release does not know is kept and not applied; every grant is a window the daemon opens ("Every grant is a window", line 300), which a tool can only ask for.
+
+**Fingerprint.** A key's fingerprint is that same hash-prefix and base32 form over its Ed25519 public key. The function is sync's (`brain-sync` codes); brain people imports it and does not define a second one. If sync's slice ships without exposing it, this slice waits for it rather than writing its own.
+
+**Verified.** A person record can carry fingerprints, `person_keys(id, person, fingerprint, verified_by, at, revoked_at)`, beside its handles. A fingerprint is verified only when the user did it in the daemon's window: either by approving that key as a colleague through sync's approval path (the two people say their codes aloud, which is what makes the key theirs), or by typing a fingerprint the person read out and seeing it match. A name a key's owner typed is a claim and never verifies. A verified fingerprint outranks a handle and a typed name: it is the only thing in this design that identifies a person without trusting what they typed.
+
+**A grant.** A grant is a signed statement `brain grant v1`: grantor fingerprint, grantee fingerprint, scope (`record` or a space read), a nonce and a time, signed by the grantor's key. Examples: "Andrew lets Robin's signed identity record his calls" (scope `record`, on Robin's machine it lifts Andrew's standing no for Robin only); the user lets a named signed person read a space (sync's grant entry in a business space, sync's to define; people only names the grantee).
+
+- Only the grantor creates a grant, in the daemon's Yes window on the grantor's own machine, exactly as in Q3's ruling (`an_agent_call_alone_cannot_grant`). No tool, agent or received message creates one.
+- The receiving brain stores it as a fact with source `signed`, `evidence_key` the grant's hash, after checking the signature against a verified fingerprint of the grantor's person and that the grantee fingerprint is this machine's own. It applies no window on the receiving side: the grantor already said yes in theirs. A grant that fails either check is dropped and logged without the names.
+- **Revoke wins at once.** A revoke is a signed `declined` fact. Q3 already says any source's latest decline denies and a decline beats a grant at equal time, so a revoke needs no new rule. A signed grant lifts older declines of that one person and no one else's, only when it is the newest fact of all, only on the grantee's machine, and a later decline of any source denies again (`a_revoke_denies_at_once`, `a_signed_grant_lifts_only_for_its_grantee`, `a_signed_grant_never_lifts_another_persons_no`, `a_forged_grant_is_dropped`, `a_grant_after_a_newer_decline_does_not_lift`).
+- **Delivery.** In a shared business space a grant travels as an entry of its own kind, which an older release keeps and does not apply (sync's rule). Outside a space it is a base64url token the grantor hands over, in the ticket's own envelope shape.
+
+**Where sync's model does not fit, and what this slice adds.**
+
+1. Sync's keys are per computer, not per person, and a computer that rejoins makes new keys. So a person has a set of verified fingerprints, one per approved computer. A grant or revoke signed by any current member of the set counts. A removed computer's key signs nothing after the last sequence its removal named; what it signed before stands until revoked.
+2. Sync has no person-to-person statement: its entries live inside one workspace and its signed object is a ticket for the relay. This slice adds one signed kind, `brain grant v1`, in the ticket's shape, and no second key model.
+3. Sync's approval verifies a key to let it into a space, not to name a person across spaces. People record that approval as `verified_by = sync_approval` with the workspace id; the same key seen in two spaces is one fingerprint.
+
+**What is built now.** Only this: `Source::Signed` is a named arm (it already falls into `Unknown`, whose decline denies and whose grant is ignored), and the `person_keys` table is not added until the slice is planned (a migration only adds, so it can arrive later). Nothing here changes the plan.
+
 ## Not in this spec
 
 Companies and deals; a person file in the vault; recording consent for mail beyond the `ai` scope; reading people out of old notes in bulk; matching by similarity or voice; a user-run model for other brain users; a UI beyond the agent tools; desk adopting brain people.
