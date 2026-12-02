@@ -495,6 +495,39 @@ fn a_purge_owed_is_asked_for_until_it_is_done() {
     assert_eq!(pass(&f).gone, [b]);
 }
 
+/// A note that goes and comes back before its purge runs is still found, shared as it was, after
+/// the purge: the purge takes its old traces, never the note.
+#[test]
+fn a_note_back_before_its_purge_is_found_after_it() {
+    let f = Fixture::new();
+    f.put("a.md", "walrus note\n");
+    pass(&f);
+    let id: uuid::Uuid = f.record_of("a.md").unwrap().parse().unwrap();
+    let file = f.vault.path().join("a.md");
+    fs::remove_file(&file).unwrap();
+    pass(&f);
+    assert_eq!(pass(&f).gone, [id], "gone, and owed a purge");
+    f.put("a.md", "walrus note\n");
+    assert_eq!(pass(&f).gone, [id], "back, and still owed");
+    assert_eq!(f.fts("walrus"), ["a.md"], "found while the purge is owed");
+    Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&[id])
+        .unwrap();
+    assert_eq!(pass(&f).gone, Vec::<uuid::Uuid>::new());
+    assert_eq!(f.record_of("a.md"), Some(id.to_string()));
+    assert_eq!(f.fts("walrus"), ["a.md"]);
+    let disclosure: String = f
+        .sql()
+        .query_row(
+            "SELECT disclosure FROM notes WHERE path = 'a.md'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(disclosure, "shared");
+}
+
 /// Only a note that leaves sharing owes a purge: an edited note that stays shared does not, nor
 /// does a private note that is edited or leaves search.
 #[test]
