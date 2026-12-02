@@ -6,7 +6,7 @@
 
 **Architecture:** A new store, `store.db`, opened through the one database opener with full sync and a copy before each migration, holds vaults, sources, note records, other ids, history, confirmed words and supersessions. The index moves to a new file, `index-2.db`, whose rows are keyed by record id and whose vectors are keyed by the text they were made from. A pass matches the files it walks to the records it holds in six ordered steps (a pure function), writes the record, then the index; readers attach the store and read through a temp view, and refuse to answer until both files exist.
 
-**Tech Stack:** Rust 2024, rusqlite 0.41 (bundled SQLite), uuid v7, jiff, sha2, rustix 1.1 (`fs` feature, new), nextest.
+**Tech Stack:** Rust 2024, rusqlite 0.41 (bundled SQLite), uuid v7, jiff, sha2, rustix 1.1 (`fs` feature, new), windows-sys 0.61 (already in the lockfile; new to `brain-platform`, Windows only), nextest.
 
 **Spec:** `docs/specs/2026-11-30-own-store.md`
 
@@ -103,7 +103,7 @@ none
 - Sources other than `home` (`folder`, `memory`, `rooms`, `served`) and the `<source>:<path>` names for them: 0.8.0 in the spec's Releases; the `sources` table and its `kind` check ship now, with one `home` row per vault.
 - The shared folder's effect on sharing, `.brain`, rebinding, the follow ledger's key: plan 2. The store's `vaults` row carries `shared_folder` (always NULL until plan 2) and `fs_identity`.
 - `confirm`, `close`, `update`, `link`, made-by-brain hashes and `copy_of`: plan 3. This plan writes `owner`, `confirmed`, `review` and `status` into the record only from file lines, as the spec's "A file's lines are input to it".
-- The full fingerprint (status change time, the volume's own id for change detection), cloud-only files, embedding batches, the search stat check, the benchmark: plan 4. This plan's file identity (volume, file id, birth time) is what matching step 4 needs and nothing more.
+- The full fingerprint (status change time, the volume's own id for change detection), cloud-only files, embedding batches, the search stat check, the benchmark: plan 4. This plan's file identity (volume, file id, birth time) is what matching steps 3 and 4 need and nothing more.
 - Seven-day removal of unused vectors: plan 4 ("Vectors keyed by model, embedding recipe and a hash of the text embedded" is built here, since a rename must keep its vector; the age-out is part of the speed work).
 
 ## Live check
@@ -132,9 +132,18 @@ std (Rust 1.93):
 |---|---|---|
 | file id on Unix | `std::os::unix::fs::MetadataExt::ino()` from `symlink_metadata` | std `os::unix::fs::MetadataExt` |
 | birth time | `Metadata::created()`: macOS `st_birthtime`, Linux `statx` when the file system keeps it, an error otherwise | std `fs::Metadata::created` |
-| file id on Windows | `MetadataExt::file_index` and `volume_serial_number` are unstable (`windows_by_handle`) | std `os::windows::fs::MetadataExt` |
+| file id on Windows | std's `MetadataExt::file_index` is unstable (`windows_by_handle`), so it is read with windows-sys | std `os::windows::fs::MetadataExt` |
+| birth time on Windows | `Metadata::created()` gives the creation time on NTFS and ReFS | std `fs::Metadata::created` |
 
-So on Windows `file_id` returns `None` and step 4 is skipped there, as the spec allows ("A step that needs a fact the platform cannot give (birth time, a stable file id) is skipped.", spec:79).
+windows-sys 0.61 (read in the registry copy at execution, features `Win32_Foundation` and `Win32_Storage_FileSystem`):
+
+| question | answer | library file:line |
+|---|---|---|
+| which call gives a stable file id | `GetFileInformationByHandleEx(handle, FileIdInfo, ..)` fills `FILE_ID_INFO { VolumeSerialNumber: u64, FileId: FILE_ID_128 }`; NTFS and ReFS keep it across a rename within the volume | read at execution: `GetFileInformationByHandleEx`, `FILE_ID_INFO` |
+| how to open without following a link | `std::fs::OpenOptions` with `custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)` and `access_mode(0)` (attributes only), so a reparse point is read as itself and no read access is needed | std `os::windows::fs::OpenOptionsExt` |
+| which call names the file system | `GetVolumeInformationByHandleW(handle, .., file_system_name, ..)`: `NTFS`, `ReFS`, `FAT`, `FAT32`, `exFAT` | read at execution: `GetVolumeInformationByHandleW` |
+
+File systems with no stable file id: FAT, FAT32 and exFAT on every platform (their ids come from the directory entry, so a rename changes them), and network shares (SMB, CIFS, NFS, WebDAV), whose ids the server may not keep. On those `file_id` returns `None`, and steps 3 and 4 match by bytes alone, as the spec allows ("A step that needs a fact the platform cannot give (birth time, a stable file id) is skipped.", spec:79). Unix names the file system with `rustix::fs::statfs` on the parent folder: macOS `f_fstypename` (`msdos`, `exfat`, `smbfs`, `nfs`, `webdav`), Linux `f_type` (`MSDOS_SUPER_MAGIC` 0x4d44, `EXFAT_SUPER_MAGIC` 0x2011bab0, `SMB_SUPER_MAGIC` 0x517b, `CIFS_SUPER_MAGIC` 0xff534d42, `SMB2_SUPER_MAGIC` 0xfe534d42, `NFS_SUPER_MAGIC` 0x6969).
 
 ---
 
@@ -229,14 +238,15 @@ git commit -m "feat: add brain's own store, with a fixture for every schema and 
 ### Task 3: Who a note is: file identity and the six matching steps
 
 **Files:**
-- Modify: `crates/brain-platform/src/fs.rs`, `crates/brain-platform/Cargo.toml` (rustix `fs` feature)
+- Modify: `crates/brain-platform/src/fs.rs`, `crates/brain-platform/Cargo.toml` (rustix `fs` feature; `windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }` under `[target.'cfg(windows)'.dependencies]`)
 - Create: `crates/brain-index/src/identity.rs`
 - Create: `crates/brain-index/tests/it/identity.rs` (`mod identity;` in `crates/brain-index/tests/it/main.rs`)
 - Test: the `brain-platform` test file that tests `fs.rs`, under `crates/brain-platform/tests/it/`
 
 **Interfaces:**
 - Produces:
-  - `brain_platform::fs::FileId { pub volume: u64, pub file: u64, pub birth_ns: i128 }` (derive `Clone, Copy, Debug, PartialEq, Eq, Hash`) and `pub fn file_id(path: &Path) -> std::io::Result<Option<FileId>>`: `symlink_metadata` for `ino` and `created()`, `statvfs(parent)` for `f_fsid`; `Ok(None)` on Windows, when `created()` is unsupported, or when `f_fsid` is 0.
+  - `brain_platform::fs::FileId { pub volume: u64, pub file: u128, pub birth_ns: i128 }` (derive `Clone, Copy, Debug, PartialEq, Eq, Hash`) and `pub fn file_id(path: &Path) -> std::io::Result<Option<FileId>>`. Unix: `symlink_metadata` for `ino` and `created()`, `statvfs(parent)` for `f_fsid`, `statfs(parent)` for the file system's name. Windows: the handle opened as the contract says, `FILE_ID_INFO` for volume and file, `created()` for birth, `GetVolumeInformationByHandleW` for the name. `Ok(None)` when `created()` is unsupported, the volume id is 0, or `stable_ids` says no.
+  - `pub fn stable_ids(file_system: &str) -> bool`: `false` for the names the contract lists (compared without case; on Linux the magic number is turned into its name first), `true` otherwise. The one list of them, read by both the Unix and Windows paths.
   - `brain_index::identity`:
     - `pub struct Held { pub id: Uuid, pub path: Option<String>, pub file_hash: [u8; 32], pub file: Option<FileId>, pub here_last_pass: bool, pub ids: Vec<Uuid> }` (`path` is `None` once hashed; `ids` are the record's other ids).
     - `pub struct Seen { pub path: String, pub file_hash: [u8; 32], pub size: u64, pub file: Option<FileId>, pub frontmatter_id: Option<Uuid> }`.
@@ -252,7 +262,7 @@ git commit -m "feat: add brain's own store, with a fixture for every schema and 
 - [ ] **Step 1: Write the failing tests** in `crates/brain-index/tests/it/identity.rs`, each a call to `claim` with `Held` and `Seen` built inline and `new_id` returning `Uuid::from_u128(1000 + n)`:
   - one per step: `the_same_path_and_bytes_keep_the_record`, `a_frontmatter_id_follows_its_note`, `a_renamed_note_keeps_its_record_by_its_bytes`, `a_moved_and_edited_note_keeps_its_record_by_its_file`, `an_edited_note_keeps_its_record_by_its_place`, `a_new_note_takes_its_own_id_when_free`, each asserting the `Step` and the id.
   - `a_swap_of_two_notes_keeps_both_records`: held `a.md` (hash A), `b.md` (hash B); seen `a.md` with hash B, `b.md` with hash A: each seen gets the record whose hash it has, by `SameHashElsewhere`.
-  - `a_rename_with_an_edit_across_a_copy_keeps_the_record_by_its_file`: held `x.md` hash X, file F; seen `y.md` hash X2, file F (the note, renamed and edited), and `x-copy.md` hash X, file G (a copy made before the edit); no file at `x.md`. `y.md` keeps the record by `SameFileElsewhere`; `x-copy.md` is `New`. With file identity unknown (`file: None` on both sides, as on Windows), `x-copy.md` keeps it by `SameHashElsewhere` and `y.md` is `New`: assert both cases.
+  - `a_rename_with_an_edit_across_a_copy_keeps_the_record_by_its_file`: held `x.md` hash X, file F; seen `y.md` hash X2, file F (the note, renamed and edited), and `x-copy.md` hash X, file G (a copy made before the edit); no file at `x.md`. `y.md` keeps the record by `SameFileElsewhere`; `x-copy.md` is `New`. With file identity unknown (`file: None` on both sides, as on FAT, exFAT or a network share), `x-copy.md` keeps it by `SameHashElsewhere` and `y.md` is `New`: assert both cases.
   - `an_editor_that_replaces_the_file_keeps_the_record`: held `n.md` file F, here last pass; seen `n.md` file G (new inode), new hash: `SamePath`.
   - `a_duplicated_then_edited_original_keeps_its_record`: held `n.md` hash H file F; seen `n.md` hash H2 file F (edited), `n copy.md` hash H file G: `n.md` keeps the record (step 4 on the same path is not "elsewhere"; it is step 5), and `n copy.md` is `New`. Assert both.
   - `a_rotated_note_keeps_its_record`: held `today.md` hash T file F; seen `2026-12-01.md` hash T2 file F, and a new `today.md` hash N file G: the old record follows file F to `2026-12-01.md` by step 4 (its old path now holds a different file), and `today.md` is `New`.
@@ -261,7 +271,8 @@ git commit -m "feat: add brain's own store, with a fixture for every schema and 
   - `a_duplicated_id_keeps_the_original_in_either_order`: held `a.md` with id U; seen `a.md` (edited, carries U) and `copy.md` (carries U), in both orders: `a.md` gets U, `copy.md` is `New` with a new id, never U.
   - `a_moved_and_rewritten_note_is_one_gone_and_one_new`: held `a.md` file F hash A, here; seen `b.md` file G hash B, no `a.md`: `b.md` is `New`, and the held record is claimed by nothing.
   - `a_new_file_at_a_gone_path_is_new`: held `a.md` not `here_last_pass`; seen `a.md` with another hash and file: `New`.
-  - In `brain-platform`'s tests: `a_file_keeps_its_id_through_a_rename` (unix only: `file_id` equal before and after `fs::rename`), `a_replaced_file_has_another_id` (write `b`, rename it over `a`: different `file`), `windows_gives_no_file_id` under `cfg(windows)`.
+  - In `brain-platform`'s tests, run on all three CI runners (`macos-15`, `ubuntu-24.04`, `windows-2025`) with no `cfg`: `a_file_keeps_its_id_through_a_rename` (`file_id` is `Some` and equal before and after `fs::rename` within the temp folder: APFS, ext4 and NTFS all keep ids), `a_replaced_file_has_another_id` (write `b`, rename it over `a`: a different `file`), `a_link_is_not_followed` (unix: a symlink's id is not its target's; windows: skipped only where creating a symlink needs a privilege the runner lacks, and the test says so in its output).
+  - `file_systems_without_stable_ids_fall_back_to_bytes`: `stable_ids` is false for `msdos`, `exfat`, `FAT32`, `FAT`, `smbfs`, `cifs`, `nfs`, `webdav` in any case, and true for `apfs`, `ext4`, `NTFS`, `ReFS`; and, in `crates/brain-index/tests/it/identity.rs`, the `file: None` half of `a_rename_with_an_edit_across_a_copy_keeps_the_record_by_its_file` is that fallback's behaviour.
 - [ ] **Step 2: Run them to see them fail.** Run: `cargo nextest run -p brain-index --test it identity:: && cargo nextest run -p brain-platform` Expected: FAIL to compile.
 - [ ] **Step 3: Implement** `file_id` and `claim`. In `claim`, keep `claimed_held: HashSet<usize>` and `claimed_seen: Vec<Option<Claimed>>`, and index both sides by path, hash and file once at the top.
 - [ ] **Step 4: Run them to see them pass.** Same command. Expected: PASS.
