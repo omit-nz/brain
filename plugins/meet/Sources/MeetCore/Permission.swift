@@ -2,15 +2,28 @@ import Foundation
 
 /// The macOS permissions brain asks for, each with the System Settings pane that holds it.
 public enum Permission: CaseIterable, Sendable {
-    case microphone, systemAudio
+    case microphone, systemAudio, fullDiskAccess
+
+    /// What recording a call asks for. Full Disk Access is asked only when the person turns on call notes.
+    public static let recording: [Permission] = [.microphone, .systemAudio]
+    public static let callNotes: [Permission] = [.fullDiskAccess]
 
     public var pane: URL {
-        let pane = self == .microphone ? "Privacy_Microphone" : "Privacy_AudioCapture"
+        let pane =
+            switch self {
+            case .microphone: "Privacy_Microphone"
+            case .systemAudio: "Privacy_AudioCapture"
+            case .fullDiskAccess: "Privacy_AllFiles"
+            }
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
     }
 
     public var name: String {
-        self == .microphone ? "Microphone" : "System Audio Recording"
+        switch self {
+        case .microphone: "Microphone"
+        case .systemAudio: "System Audio Recording"
+        case .fullDiskAccess: "Full Disk Access"
+        }
     }
 
     /// What a person does in the permission's list. `holder` is the app macOS charges the permission to.
@@ -23,6 +36,7 @@ public enum Permission: CaseIterable, Sendable {
         switch self {
         case .microphone: "Nothing heard from you yet. If you have been talking, check Microphone is switched on for \(holder) in System Settings, Privacy & Security."
         case .systemAudio: "Nothing heard from the other side yet. If they have been talking, check System Audio Recording is switched on for \(holder) in System Settings, Privacy & Security."
+        case .fullDiskAccess: "Nothing read from Notes yet. Check Full Disk Access is switched on for \(holder) in System Settings, Privacy & Security."
         }
     }
 
@@ -31,7 +45,35 @@ public enum Permission: CaseIterable, Sendable {
         switch self {
         case .microphone: "No sound from you: switch \(holder) on under Microphone in System Settings, Privacy & Security."
         case .systemAudio: "No sound from the call: switch \(holder) on under System Audio Recording in System Settings, Privacy & Security."
+        case .fullDiskAccess: "brain cannot read your recorded calls: switch \(holder) on under Full Disk Access in System Settings, Privacy & Security, then open it again."
         }
+    }
+
+    /// The panel's words while it waits for the person.
+    var waiting: String {
+        self == .systemAudio ? "Listening for a test tone" : "Waiting for you to switch it on"
+    }
+
+    var checking: String {
+        switch self {
+        case .microphone: "Checking the microphone"
+        case .systemAudio: "Playing a short tone"
+        case .fullDiskAccess: "Checking it can read your calls"
+        }
+    }
+
+    func notOn(holder: String) -> String {
+        switch self {
+        case .microphone: "Not on yet. Check Microphone is switched on for \(holder)."
+        case .systemAudio: "No tone yet. Check \(holder) is switched on and your sound is up."
+        case .fullDiskAccess: "Not on yet. Check \(holder) is switched on, then open it again: macOS reads this permission when an app starts."
+        }
+    }
+
+    func alreadyOn(holder: String) -> String {
+        self == .fullDiskAccess
+            ? "Nothing to do. \(holder) can already read your recorded calls."
+            : "Nothing to do. \(holder) can already hear your calls."
     }
 }
 

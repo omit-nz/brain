@@ -174,3 +174,14 @@ func sweepCopies(in calls: URL, now: Date) {
         if let modified, now.timeIntervalSince(modified) > 600 { try? FileManager.default.removeItem(at: folder) }
     }
 }
+
+/// Whether this process may read Notes: the first 16 bytes of its database, which is the file's header and no note.
+/// Listing the folder is not the test, since it may pass without the grant.
+public func readsNotesHeader(_ container: URL) -> Bool {
+    guard let handle = try? FileHandle(forReadingFrom: container.appendingPathComponent("NoteStore.sqlite")) else { return false }
+    defer { try? handle.close() }
+    return (try? handle.read(upToCount: 16)).map { $0 == Data("SQLite format 3\0".utf8) } ?? false
+}
+
+/// Where Notes keeps its database.
+public let notesContainer = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Group Containers/group.com.apple.notes")

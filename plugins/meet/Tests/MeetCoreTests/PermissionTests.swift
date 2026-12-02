@@ -328,3 +328,38 @@ private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
     #expect(FileManager.default.fileExists(atPath: fresh.path))
     try? FileManager.default.removeItem(at: fresh)
 }
+
+@Test func fullDiskAccessIsARowInTheTable() {
+    #expect(Permission.allCases.count == 3)
+    #expect(Permission.fullDiskAccess.pane.absoluteString.hasSuffix("?Privacy_AllFiles"))
+    #expect(Permission.recording == [.microphone, .systemAudio])
+    #expect(Permission.callNotes == [.fullDiskAccess])
+    for permission in Permission.allCases {
+        #expect(!permission.name.isEmpty && !permission.steps(holder: "brain").isEmpty)
+        #expect(permission.missing(holder: "brain").contains("brain") && permission.quiet(holder: "brain").contains("brain"))
+        var panel = Panel(permission: permission, alreadyGranted: false, holder: "brain")
+        #expect(!panel.status.isEmpty)
+        _ = panel.begin(at: Date())
+        #expect(!panel.status.isEmpty)
+        panel.finish(.notHeard)
+        #expect(panel.status.contains("brain"))
+        #expect(Panel(permission: permission, alreadyGranted: true, holder: "brain").status.contains("brain"))
+    }
+}
+
+@Test func aSqliteHeaderReadsAsGranted() throws {
+    let store = try FakeStore()
+    store.add(media: "MEDIA-1")
+    #expect(readsNotesHeader(store.root))
+}
+
+@Test func aHeaderReadErrorReadsAsNotGranted() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("no-notes-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    #expect(!readsNotesHeader(folder))
+    try Data("not a database at all".utf8).write(to: folder.appendingPathComponent("NoteStore.sqlite"))
+    #expect(!readsNotesHeader(folder))
+    try Data("SQLite format 3\0".utf8).write(to: folder.appendingPathComponent("NoteStore.sqlite"))
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.appendingPathComponent("NoteStore.sqlite").path)
+    #expect(!readsNotesHeader(folder))
+}
