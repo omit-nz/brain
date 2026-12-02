@@ -155,3 +155,80 @@ func aSystemAudioNotHeardOffersYourSideOnly(_ verdict: Verdict) async throws {
     _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
     #expect(fake.tests == 2)
 }
+
+private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    capture.events = events
+    _ = await record(
+        env: folders.env, terminal: FakeTerminal(["y", ""], key: .keep), capture: capture, finisher: FakeFinisher(),
+        permissions: FakePermissions().permissions, now: Clock().now, tick: .milliseconds(5))
+    let folder = folders.env.work.appendingPathComponent(try #require(folders.sessions.first))
+    return (folders, try Session.read(folder))
+}
+
+@Test func aSideNeverHeardIsNamedInTheNote() async throws {
+    let (_, session) = try await kept([.level(.you, 0.4), .level(.them, 0)])
+    #expect(session.unheard == [.them])
+    let text = note(session, lines: [])
+    #expect(text.contains("unheard: [them]"))
+    #expect(text.contains("Nothing was heard from them, so this note holds only your side."))
+}
+
+@Test func aCallHeardOnBothSidesHasNoWarning() async throws {
+    let (_, session) = try await kept([.level(.you, 0.4), .level(.them, 0.4)])
+    #expect(session.unheard == [])
+    let text = note(session, lines: [])
+    #expect(!text.contains("unheard"))
+    #expect(!text.contains("so this note holds only"))
+}
+
+@Test func aCallWithNothingHeardSaysNeitherSide() async throws {
+    let (_, session) = try await kept([])
+    #expect(session.unheard == [.you, .them])
+    #expect(note(session, lines: []).contains("Nothing was heard from either side."))
+}
+
+@Test func anOldSessionFileStillReads() throws {
+    let json = #"{"started":0,"consentAt":0,"me":"robin","with":[],"notes":"/n"}"#
+    let session = try JSONDecoder().decode(Session.self, from: Data(json.utf8))
+    #expect(session.unheard == nil)
+    #expect(!note(session, lines: []).contains("unheard"))
+}
+
+@Test func aSilentSideIsToldItsFixOnce() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    capture.events = [.level(.you, 0.4)]
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    let ticks = PlayCount()
+    terminal.onStatus = { _, terminal in
+        clock.advance(16)
+        ticks.bump()
+        if ticks.count >= 4 { terminal.press(.stop) }
+    }
+    _ = await record(
+        env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: FakePermissions().permissions,
+        now: clock.now, tick: .milliseconds(5))
+    #expect(terminal.said.filter { $0 == Permission.systemAudio.missing }.count == 1)
+}
+
+@Test func aSideHeardEarlierIsNotToldToFixAPermission() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    capture.events = [.level(.you, 0.4), .level(.them, 0.4)]
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    let ticks = PlayCount()
+    terminal.onStatus = { _, terminal in
+        clock.advance(16)
+        ticks.bump()
+        if ticks.count >= 4 { terminal.press(.stop) }
+    }
+    _ = await record(
+        env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: FakePermissions().permissions,
+        now: clock.now, tick: .milliseconds(5))
+    #expect(terminal.said.contains("them silent: no device"))
+    #expect(!terminal.said.contains(Permission.systemAudio.missing))
+}

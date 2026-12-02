@@ -135,6 +135,8 @@ public func record(
     var watch = SilenceWatch(start: began.timeIntervalSinceReferenceDate)
     var devices: [Side: String] = [:]
     var peaks: [Side: Float] = [:]
+    var everHeard: Set<Side> = []
+    var toldFix: Set<Side> = []
     // The stream ending without a key keeps the audio.
     var pressed = Key.keep
     loop: for await message in messages {
@@ -142,6 +144,7 @@ public func record(
         case .capture(.level(let side, let peak)):
             watch.note(side, peak: peak, at: now().timeIntervalSinceReferenceDate)
             peaks[side] = max(peaks[side] ?? 0, peak)
+            if heard([peak]) { everHeard.insert(side) }
         case .capture(.started(let side, let offset)):
             if side == .you { session.youOffset = offset } else { session.themOffset = offset }
             try? session.save(folder)
@@ -152,6 +155,10 @@ public func record(
             devices[side] = name
         case .tick:
             let silent = watch.tick(at: now().timeIntervalSinceReferenceDate)
+            // A side that was heard once has its permission; only a side never heard is told to fix one.
+            for side in silent where !everHeard.contains(side) && toldFix.insert(side).inserted {
+                terminal.say(side == .you ? Permission.microphone.missing : Permission.systemAudio.missing)
+            }
             terminal.status(statusLine(elapsed: now().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices))
             peaks = [:]
         case .key(let key):
@@ -168,6 +175,7 @@ public func record(
         return 0
     }
     session.ended = now()
+    session.unheard = [Side.you, .them].filter { !everHeard.contains($0) }
     try? session.save(folder)
     if pressed == .keep {
         terminal.say("Kept. brain meet retry writes it up.")
