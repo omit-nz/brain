@@ -51,9 +51,8 @@ final class MacCapture: Capture, @unchecked Sendable {
         queue.sync { teardown() }
     }
 
-    /// Some microphone and speaker pairs refuse voice processing, and a plain tap still records.
     private func startMicrophone() throws {
-        do { try startMicrophone(voiceProcessing: true) } catch { try startMicrophone(voiceProcessing: false) }
+        try withPlainFallback(startMicrophone(voiceProcessing:))
     }
 
     private func startMicrophone(voiceProcessing: Bool) throws {
