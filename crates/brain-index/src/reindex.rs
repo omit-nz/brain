@@ -865,7 +865,7 @@ fn update(
 /// confirmation was taken before or `day` is later than the one that was: a line that goes for a
 /// pass, a note back from gone or an older version put back comes back to the words it confirmed,
 /// never to the words there now. A day still to come, a typo or a clock run ahead, is taken as
-/// `today`, so it never holds back a later confirmation.
+/// `today`, and one already held, from a pass whose own clock ran ahead, holds nothing back.
 fn keep_words(
     tx: &Transaction<'_>,
     id: &str,
@@ -877,8 +877,8 @@ fn keep_words(
     let day = day.min(today.as_str());
     let later = tx.execute(
         "UPDATE store.notes SET confirmed_hash = words_hash, confirmed_for = ?2
-         WHERE id = ?1 AND (confirmed_for IS NULL OR confirmed_for < ?2)",
-        params![id, day],
+         WHERE id = ?1 AND (confirmed_for IS NULL OR confirmed_for < ?2 OR confirmed_for > ?3)",
+        params![id, day, today],
     )?;
     if later == 1 {
         tx.execute(

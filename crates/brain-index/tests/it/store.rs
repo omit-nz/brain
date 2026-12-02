@@ -1849,22 +1849,51 @@ fn a_confirmation_a_pass_reads_keeps_its_words() {
     assert!(!confirmed_words(&f, &m).0, "back from withheld");
 
     // A day typed in the future is taken as today, so a later confirmation still counts.
+    let day_of = |at: jiff::Timestamp| at.to_zoned(jiff::tz::TimeZone::system()).date().to_string();
+    let taken_for = |id: &str| -> Option<String> {
+        one(
+            &f.store(),
+            "SELECT confirmed_for FROM notes WHERE id = ?1",
+            [id],
+        )
+    };
     f.put("d.md", &confirmed("2062-11-20", "the safe code is 4411"));
     pass(&f);
     let d = f.record_of("d.md").unwrap();
+    assert_eq!(confirmed_words(&f, &d), words("the safe code is 4411"));
+    assert_eq!(
+        taken_for(&d),
+        Some(day_of(crate::now())),
+        "a day typed in the future"
+    );
     f.put("d.md", &confirmed("2062-11-20", "the safe code is 9999"));
     pass(&f);
-    let later = crate::now() + jiff::SignedDuration::from_hours(48);
-    let day = later.to_zoned(jiff::tz::TimeZone::system()).date();
-    f.put(
-        "d.md",
-        &confirmed(&day.to_string(), "the safe code is 9999"),
+    assert!(
+        !confirmed_words(&f, &d).0,
+        "edited after a day typed in the future"
     );
+    let later = crate::now() + jiff::SignedDuration::from_hours(48);
+    f.put("d.md", &confirmed(&day_of(later), "the safe code is 9999"));
     f.index().reindex(&f.vault(), later).unwrap();
     assert_eq!(
         confirmed_words(&f, &d),
         words("the safe code is 9999"),
         "confirmed after a day typed in the future"
+    );
+
+    // A pass whose own clock ran a year ahead holds back no confirmation once the clock is right.
+    let ahead = crate::now() + jiff::SignedDuration::from_hours(400 * 24);
+    f.put("e.md", &confirmed(&day_of(ahead), "the vault code is 4411"));
+    f.index().reindex(&f.vault(), ahead).unwrap();
+    let e = f.record_of("e.md").unwrap();
+    f.put("e.md", &confirmed(&day_of(ahead), "the vault code is 9999"));
+    pass(&f);
+    f.put("e.md", &confirmed(&day_of(later), "the vault code is 9999"));
+    f.index().reindex(&f.vault(), later).unwrap();
+    assert_eq!(
+        confirmed_words(&f, &e),
+        words("the vault code is 9999"),
+        "confirmed after a pass whose clock ran ahead"
     );
 }
 
