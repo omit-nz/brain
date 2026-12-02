@@ -1,6 +1,6 @@
 # brain's permissions onboarding: grant each macOS permission once, right there
 
-Status: designed, not built. 3 December 2026. Written against brain `origin/main` at 0.6.0 (`a3d6f98`), `plugins/meet` on `origin/feat/meet` (0.4.0, not in main), and the menu bar spec (`docs/specs/2026-12-02-brain-menu-bar.md` on `origin/worktree-brain-menu-bar-spec`, not merged). Checked on macOS 27.0.1 on Robin's MacBook, read-only: no TCC reset, no TCC.db write (the database itself is unreadable without Full Disk Access, so no grant was read).
+Status: designed, partly built (the permission table, the tests, call-time warnings and the panel, in `plugins/meet`). 3 December 2026. Written against brain `origin/main` at 0.6.0 (`a3d6f98`), `plugins/meet` on `origin/feat/meet` (0.4.0, not in main), and the menu bar spec (`docs/specs/2026-12-02-brain-menu-bar.md` on `origin/worktree-brain-menu-bar-spec`, not merged). Checked on macOS 27.0.1 on Robin's MacBook, read-only: no TCC reset, no TCC.db write (the database itself is unreadable without Full Disk Access, so no grant was read).
 
 Robin, 3 December 2026, after brain meet's live check heard his mic but not the call ("them: SILENT"): "rex already has access and i ran it in rex? or what needs the access? brain daemon? if so we should do a proper setup/onboarding like rex does where it has an overlay that lets you easily drag the rex app into the various permission boxes and grant it right then and there".
 
@@ -23,6 +23,19 @@ The rulings below are mine, each with its reason. Robin's go is needed before an
 
 **Other permissions brain uses today:** none. A search of `origin/main` and `origin/feat/meet` for Full Disk Access, mail, messages, Desktop or Documents access finds nothing; the vault is a folder the person picks (macOS asks per folder if it is in Documents or Desktop, on its own), and `~/.claude/projects` is unprotected. Coming, from the menu bar spec: Accessibility and Screen Recording for screen context. Not planned: Full Disk Access. Automation, Calendars and Contacts are not used.
 
+## Spike result: who is charged when launchd starts the recorder (3 December, this Mac, macOS 27.0.1)
+
+A throwaway launch agent (`nz.omit.spike.daemon`, a bare binary standing in for brain's daemon) started a throwaway app `Spike.app` (bundle id `nz.omit.spike.app`) two ways, and the app asked for the microphone each time. macOS's own log (`subsystem com.apple.TCC`, process `tccd`, read with `log show`, no TCC database read or write) names who it charged:
+
+- The daemon spawned the app's program directly: `Handling access request to kTCCServiceMicrophone, from Sub:{.../daemon-sim} Resp:{identifier=nz.omit.spike.daemon ...}`. The charge went to **the daemon**, not the app, though the program sat inside the app's bundle.
+- The daemon started the app through LaunchServices (`open -g -n -a Spike.app`): `from Sub:{nz.omit.spike.app} Resp:{identifier=nz.omit.spike.app ...}`. The charge went to **the app**.
+
+So Ruling 1 holds only if the daemon never spawns the recorder: it starts `brain.app` through LaunchServices and the app records. A spawn makes the daemon a second permission holder, which is the two-list mess the ruling exists to avoid. The same finding explains Robin's silent side: a terminal run charges the terminal.
+
+Removed afterwards: `launchctl bootout`, the plist, the app and the stand-in deleted; `launchctl print gui/501/nz.omit.spike.daemon` answers `Could not find service`, `launchctl list` shows none, no process of either is running. No prompt was answered, so no permission entry was made for them.
+
+What this build does about it: until `brain.app` exists, the holder is the nearest app above the recorder (the terminal, Rex for Robin), found by walking parent processes. Every word the panel and `brain meet` say names that holder ("Drag Rex into System Audio Recording"), and the panel drags that app's own icon and file. Under `brain.app` the holder is brain and nothing else changes.
+
 ## Done means
 
 | # | |
@@ -42,7 +55,7 @@ The rulings below are mine, each with its reason. Robin's go is needed before an
 4. **The app is the one thing to drag.** The overlay shows `brain.app`'s icon and nothing else. Reason: the person is told one thing to do per pane.
 5. **Detection is a test, not a read.**
    - Microphone: `AVCaptureDevice.authorizationStatus(for: .audio)`, which is honest (notDetermined, denied, authorized). `notDetermined` triggers `requestAccess` and the system dialog; `denied` opens the pane.
-   - System Audio: no public status call exists. brain tests it: it plays a 0.4 second 440 Hz tone from a separate process (`afplay` on a tone file brain writes to its own folder; the tap excludes brain's own process, `SystemAudio.swift:19`, so the tone must come from another one) and runs a one second tap, with the person's output as it is. A peak above 0.01, the floor `heard` uses (`Level.swift:23`), means granted. Before the tone, brain reads the output device's mute and volume; a muted or silent output reports "your sound is off, so brain cannot tell yet", not "denied". Reason: only the thing that fails, failing, is honest; a toggle can be on while the recorder is not charged to the app that holds it (Ruling 1's whole point). Not used: the private `TCCAccessPreflight` call some apps use for this; it is not public API and can vanish in a macOS update.
+   - System Audio: no public status call exists. brain tests it: it plays a short system sound (`Glass.aiff`, the one `brain meet check` already plays) from a separate process (`afplay`; the tap excludes brain's own process, `SystemAudio.swift:19`, so the sound must come from another one) and runs a short tap, with the person's output as it is. A peak above 0.01, the floor `heard` uses (`Level.swift:23`), means granted. Before the tone, brain reads the output device's mute and volume; a muted or silent output reports "your sound is off, so brain cannot tell yet", not "denied". Reason: only the thing that fails, failing, is honest; a toggle can be on while the recorder is not charged to the app that holds it (Ruling 1's whole point). Not used: the private `TCCAccessPreflight` call some apps use for this; it is not public API and can vanish in a macOS update.
    - Screen Recording and Accessibility (later): `CGPreflightScreenCaptureAccess` and `AXIsProcessTrusted`, both public and honest.
 6. **The overlay is a small panel docked to System Settings.** Opened by pane URL (`x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture`, `...Privacy_Microphone`, later `...Privacy_ScreenCapture`, `...Privacy_Accessibility`; the first two confirmed present on this Mac). It floats beside the Settings window, follows it as it moves (window position from `CGWindowListCopyWindowInfo`, which needs no permission for position and owner), and carries: the heading, one line, the draggable icon, and one status line. A drop on the Settings list is a drag of the app's file URL, the same as Finder; the "+" path ("Click + ... then drag") is Rex's second line and brain's too, only if the list has no row to drop on. Rex's flying "ghost" copy that shows where to drop is taken as a motion detail for the build, not a requirement.
 7. **Re-checking: when the person comes back, and by a button.** The panel re-runs the test when System Settings stops being the active app (the person finished) and when the panel is clicked, no oftener than once every 5 seconds, since a test of system audio makes a sound. Microphone status is read every 2 seconds while the panel is open (silent). When a test passes the status line says so, the ring fills (see the still), and the panel closes itself after 1.5 seconds and opens the next pane, if any. The panel never closes on a guess.
@@ -72,8 +85,8 @@ Meets the ten heuristics (desktop): status is the ring and the line, on the cont
 
 ## Open questions
 
-- Open question: does a bare daemon child started by launchd get charged to `brain.app`, or must the app start the recorder? (The spike in Ruling 1 answers it; it changes whether the daemon starts calls at all, so it comes back to Robin only if the answer is "the app must".)
-- Open question: should the overlay play its tone at all when Robin's output is a Bluetooth headset (the tap hears the device, and a headset gives a different latency)? Recommended: yes, the same test, and the build measures it on Robin's AirPods before the spec is called done.
+- Open question: none left from the spike (below). The Bluetooth question stays for the live check.
+- Open question: should the test sound play when the output is a Bluetooth headset? Recommended: yes, the same test; the live check measures it on Robin's AirPods.
 
 ## Build slices
 
