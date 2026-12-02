@@ -1,10 +1,13 @@
 //! The one place a connection to any of brain's databases opens: the index, the activity store
 //! and the sessions store.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::SystemTime;
 
 use anyhow::{Context, bail};
-use brain_platform::fs::{create_dir_private, ensure_private_file};
+use brain_platform::clock::{Clock, SystemClock};
+use brain_platform::fs::{create_dir_private, ensure_private_file, remove, replace_file};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// The index's migrations in order; a database's schema version is how many have run.
@@ -13,12 +16,30 @@ pub const INDEX_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_dates.sql"),
 ];
 
+/// How hard a database holds what it is told. `Full` is for what brain cannot read again from
+/// anywhere else: every commit is synced, and before a migration changes its schema a copy of it
+/// is kept beside it, `<file>.v<version>`, until a later run opens it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Durability {
+    Normal,
+    Full,
+}
+
+/// When this process started, as far as a database knows: a migration copy written before it is
+/// from an earlier run, and one written since is this run's own.
+static STARTED: LazyLock<SystemTime> = LazyLock::new(|| SystemClock.now().into());
+
 /// Opens the database at `path`, making it owner-only whether it is new or not, and brings its
 /// schema up to date with `migrations`. SQLite creates the WAL and shared-memory files with the
 /// database file's mode, so they stay private too. Processes opening the same database at once
 /// share one file and one migration. A database from a newer brain is refused rather than read
 /// wrong.
-pub fn open(path: &Path, migrations: &[&str]) -> anyhow::Result<Connection> {
+pub fn open(
+    path: &Path,
+    migrations: &[&str],
+    durability: Durability,
+) -> anyhow::Result<Connection> {
+    LazyLock::force(&STARTED);
     let (dir, name) = match (path.parent(), path.file_name()) {
         (Some(dir), Some(name)) => (dir, name),
         _ => bail!("{} is not a file path", path.display()),
@@ -28,10 +49,72 @@ pub fn open(path: &Path, migrations: &[&str]) -> anyhow::Result<Connection> {
     let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
     use_wal(&conn)?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    let sync = match durability {
+        Durability::Normal => "NORMAL",
+        Durability::Full => "FULL",
+    };
+    conn.pragma_update(None, "synchronous", sync)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    migrate(&mut conn, migrations).with_context(|| format!("migrating {}", path.display()))?;
+    let copy = (durability == Durability::Full).then_some(path);
+    migrate(&mut conn, migrations, copy)
+        .with_context(|| format!("migrating {}", path.display()))?;
+    if let Some(path) = copy {
+        drop_earlier_copies(path)?;
+    }
     Ok(conn)
+}
+
+/// `open`, for a database that must already exist: `None`, and nothing made, when it does not.
+pub fn open_existing(
+    path: &Path,
+    migrations: &[&str],
+    durability: Durability,
+) -> anyhow::Result<Option<Connection>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    open(path, migrations, durability).map(Some)
+}
+
+/// The copy of `path` kept before the migration from `version`.
+fn copy_of(path: &Path, version: usize) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".v{version}"));
+    PathBuf::from(name)
+}
+
+/// Copies the database `conn` holds to `copy_of(path, version)`, through an owner-only file of
+/// this process's own: `VACUUM INTO` writes into an empty file that exists, so the copy is never
+/// readable by others, and refuses one that holds anything, so a leftover never blocks it.
+fn keep_copy(conn: &Connection, path: &Path, version: usize) -> anyhow::Result<()> {
+    let to = copy_of(path, version);
+    let mut tmp = to.as_os_str().to_owned();
+    tmp.push(format!(".tmp.{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let (dir, name) = (tmp.parent().unwrap_or(Path::new(".")), tmp.file_name());
+    remove(&tmp)?;
+    ensure_private_file(dir, Path::new(name.context("a database path has a name")?))?;
+    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
+        .with_context(|| format!("copying {} before migrating it", path.display()))?;
+    replace_file(&tmp, &to)?;
+    Ok(())
+}
+
+/// Removes the migration copies of `path` written before this process started, half ones too:
+/// the migrations they were kept for have committed since.
+fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let prefix = format!("{}.v", name.to_string_lossy());
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file.starts_with(&prefix) && entry.metadata()?.modified()? < *STARTED {
+            remove(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 const BUSY_MS: u64 = 5000;
@@ -104,15 +187,27 @@ impl std::fmt::Display for Newer {
 
 impl std::error::Error for Newer {}
 
-fn migrate(conn: &mut Connection, migrations: &[&str]) -> anyhow::Result<()> {
+/// Brings `conn`'s schema up to date. With `copy`, a database at version 1 or more is first
+/// copied beside it.
+fn migrate(conn: &mut Connection, migrations: &[&str], copy: Option<&Path>) -> anyhow::Result<()> {
     // A database already up to date is only read, so opening it never waits on a writer.
     if version(conn, migrations)? == migrations.len() {
         return Ok(());
     }
     // Immediate: the write lock is taken before the version is read again, so two openers never
     // both read the old version and race to upgrade.
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let version = version(&tx, migrations)?;
+    let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut version = version(&tx, migrations)?;
+    if let Some(path) = copy
+        && version > 0
+    {
+        // VACUUM cannot run inside a transaction, so the lock is let go for the copy and taken
+        // again; another opener may have migrated meanwhile, which the second read sees.
+        tx.rollback()?;
+        keep_copy(conn, path, version)?;
+        tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        version = self::version(&tx, migrations)?;
+    }
     for sql in &migrations[version..] {
         tx.execute_batch(sql)?;
     }

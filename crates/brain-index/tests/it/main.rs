@@ -4,6 +4,7 @@ mod embed;
 mod latest;
 mod search;
 mod sessions;
+mod store;
 
 use std::fs;
 use std::path::{Path, PathBuf};

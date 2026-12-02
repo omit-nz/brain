@@ -207,6 +207,21 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(src, dst)
 }
 
+/// Puts `from` in place of `to`, replacing a file there: a reader sees the old file or the new
+/// one, never a mix.
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+/// Removes the file at `path`; one already gone is no error, so processes clearing the same
+/// leftover at once all succeed.
+pub fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.
 /// Returns the new path relative to `root`.
 pub fn archive(root: &Path, rel: &Path, archive_dir: &Path) -> io::Result<PathBuf> {

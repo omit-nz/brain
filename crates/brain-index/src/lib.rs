@@ -27,7 +27,7 @@ pub struct Index {
 impl Index {
     pub fn open(path: &Path) -> anyhow::Result<Index> {
         Ok(Index {
-            conn: db::open(path, db::INDEX_MIGRATIONS)?,
+            conn: db::open(path, db::INDEX_MIGRATIONS, db::Durability::Normal)?,
         })
     }
 

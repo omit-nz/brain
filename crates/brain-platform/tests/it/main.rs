@@ -5,8 +5,8 @@ use std::path::Path;
 use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
-    Lock, Privacy, archive, create_dir_private, create_new, ensure_private_file, rename_within,
-    replace_unchanged, write_atomic,
+    Lock, Privacy, archive, create_dir_private, create_new, ensure_private_file, remove,
+    rename_within, replace_file, replace_unchanged, write_atomic,
 };
 
 #[test]
@@ -570,4 +570,25 @@ fn a_path_with_xml_characters_is_escaped() {
     assert!(p.contains("<string>/Users/a&amp;b/&lt;x&gt;/&quot;q&quot;/brain</string>"));
     assert!(p.contains("<string>/h&amp;&lt;</string>"));
     assert!(!p.contains("a&b"));
+}
+
+#[test]
+fn replace_file_puts_a_file_over_one_that_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("built"), dir.path().join("live"));
+    fs::write(&from, b"new").unwrap();
+    fs::write(&to, b"old").unwrap();
+    replace_file(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"new");
+    assert!(!from.exists());
+}
+
+#[test]
+fn remove_takes_a_file_away_and_a_missing_one_is_already_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x");
+    fs::write(&path, b"x").unwrap();
+    remove(&path).unwrap();
+    assert!(!path.exists());
+    remove(&path).unwrap();
 }

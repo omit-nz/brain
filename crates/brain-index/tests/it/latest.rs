@@ -356,7 +356,12 @@ fn an_existing_index_gets_its_dates_on_upgrade() {
          UPDATE meta SET value = '3' WHERE key = 'rules';",
     )
     .unwrap();
-    brain_index::db::open(&f.db(), &brain_index::db::INDEX_MIGRATIONS[..1]).unwrap();
+    brain_index::db::open(
+        &f.db(),
+        &brain_index::db::INDEX_MIGRATIONS[..1],
+        brain_index::db::Durability::Normal,
+    )
+    .unwrap();
     f.index().reindex(&f.vault()).unwrap();
     let said: String = c
         .query_row("SELECT said FROM notes_shared", [], |r| r.get(0))

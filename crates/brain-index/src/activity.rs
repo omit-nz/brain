@@ -44,7 +44,7 @@ pub struct Send {
 impl Activity {
     pub fn open(path: &Path) -> anyhow::Result<Activity> {
         Ok(Activity {
-            conn: db::open(path, MIGRATIONS)?,
+            conn: db::open(path, MIGRATIONS, db::Durability::Normal)?,
         })
     }
 
