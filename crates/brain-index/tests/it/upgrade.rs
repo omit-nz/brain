@@ -520,3 +520,14 @@ fn a_second_computer_migrates() {
     let ids: std::collections::HashMap<String, String> = record_ids(&f).into_iter().collect();
     assert_eq!(ids["a.md"], ONE);
 }
+
+/// A store a release behind is migrated by the writer's start, so the index opens over it.
+#[test]
+fn a_writer_start_migrates_a_store_behind_its_schema() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    fs::write(data_file(&f, files::STORE), b"").unwrap();
+    fs::write(data_file(&f, files::MADE), b"").unwrap();
+    ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    Index::open(f.data.path()).unwrap();
+}

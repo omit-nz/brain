@@ -635,6 +635,23 @@ fn a_note_that_becomes_too_large_keeps_its_record_but_leaves_search() {
 }
 
 #[test]
+fn a_note_missed_once_that_returns_too_large_keeps_its_record() {
+    let f = Fixture::new();
+    f.put("a.md", "small note\n");
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    let path = f.vault.path().join("a.md");
+    fs::rename(&path, f.vault.path().join("a.away")).unwrap();
+    pass(&f);
+    f.put("a.md", &"x".repeat(brain_note::MAX_NOTE_BYTES as usize + 1));
+    pass(&f);
+    f.put("a.md", "small note\n");
+    pass(&f);
+    assert_eq!(f.record_of("a.md"), Some(id.clone()));
+    assert_eq!(whats(&f, &id), ["new"]);
+}
+
+#[test]
 fn a_note_withheld_for_a_secret_keeps_its_record_and_loses_its_words() {
     let f = Fixture::new();
     let rel = "working-memory/proj/a.md";
@@ -1638,4 +1655,28 @@ fn a_record_hashed_when_purged_returns_under_another_name() {
         "each hashed once: {held:?}"
     );
     assert!(held.contains(&a) && held.contains(&b), "{held:?}");
+}
+
+/// Broken frontmatter is no one's while it is broken, and says nothing to the record: once mended,
+/// the note is the person's again, and when it goes brain does not say they owned it.
+#[test]
+fn broken_frontmatter_tells_the_record_no_owner() {
+    let f = Fixture::new();
+    let today = jiff::civil::date(2026, 11, 28);
+    let open = |f: &Fixture| -> Vec<String> {
+        let notes = f.index().unconfirmed("robin", today, 10).unwrap();
+        notes.into_iter().map(|n| n.path).collect()
+    };
+    f.put("a.md", "---\ntitle: half typed\nthe gate code\n");
+    pass(&f);
+    assert!(open(&f).is_empty(), "no one's while broken");
+    f.put("a.md", "---\ntitle: typed\n---\nthe gate code\n");
+    pass(&f);
+    assert_eq!(open(&f), ["a.md"], "the person's once mended");
+    f.put("b.md", "---\nowner: [robin, dana]\n---\nthe spare key\n");
+    pass(&f);
+    gone(&f, "a.md");
+    gone(&f, "b.md");
+    let lost = f.index().lost_told(crate::now()).unwrap();
+    assert!(lost.is_empty(), "nothing was told: {lost:?}");
 }

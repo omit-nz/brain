@@ -54,11 +54,14 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
             }
         }
     }
-    // U2.
+    // U2. A store from an earlier release is migrated here, the one place a writer starts, so no
+    // reader or writer finds it behind.
     if !at(files::STORE).is_file() {
         let (records, ids_kept) = build_store(data, vault, now)?;
         let u = up.get_or_insert_with(Upgraded::default);
         (u.records, u.ids_kept) = (records, ids_kept);
+    } else {
+        drop(store::Store::open(data)?);
     }
     // U3.
     if !at(files::INDEX).is_file() {

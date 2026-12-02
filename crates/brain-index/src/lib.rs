@@ -59,7 +59,8 @@ impl Index {
         db::attach(&conn, &data.join(files::STORE), "store", store::MIGRATIONS)?;
         conn.execute_batch(
             "CREATE TEMP VIEW known AS
-             SELECT n.*, s.owner AS told_owner, s.review AS told_review, s.confirmed,
+             SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
+                    s.confirmed,
                     s.confirmed_hash, s.kept, s.status, s.status_at, s.first_seen, s.changed,
                     s.changed_file_ns, s.said AS told_said
              FROM main.notes n JOIN store.notes s ON s.id = n.note",

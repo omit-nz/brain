@@ -163,12 +163,14 @@ impl Index {
             .optional()?;
         let rules_current = rules == Some(brain_note::RULES.to_string());
 
-        let here_at: HashMap<&str, usize> = records
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.here && !r.missed && !r.path_hashed)
-            .map(|(i, r)| (r.path.as_str(), i))
-            .collect();
+        // A record missed once is still here, so a skip keeps it too; where a new file took its
+        // path, the record that file has wins.
+        let mut here_at: HashMap<&str, usize> = HashMap::new();
+        for (i, r) in records.iter().enumerate() {
+            if r.here && !r.path_hashed && (!r.missed || !here_at.contains_key(r.path.as_str())) {
+                here_at.insert(&r.path, i);
+            }
+        }
         let mut out = Reindexed::default();
         // Records the walk saw but left as they are (W1 to W3), the ones of those leaving search,
         // and the ones whose confirmed words go.
@@ -716,7 +718,9 @@ pub(crate) fn insert(
 ) -> anyhow::Result<()> {
     let (volume, file_id, birth_ns) = store::file_columns(file);
     let (said, said_from) = said(n);
-    let [owner, confirmed, review, status] = lines_of(n);
+    // A record is told only by a line: what broken frontmatter is read as is not something said.
+    let [owner, confirmed, review, status] =
+        lines_of(n).map(|(v, line)| (line.as_ref().and(v), line));
     let id = id.to_string();
     tx.execute(
         "INSERT INTO store.notes(id, source, path, volume, file_id, birth_ns, size, mtime_ns,
