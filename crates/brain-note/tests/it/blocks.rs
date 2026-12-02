@@ -21,7 +21,8 @@ fn a_note_is_cut_and_put_back_byte_for_byte() {
 
 #[test]
 fn each_key_keeps_the_lines_that_follow_it() {
-    let b = blocks("---\n# lead\nid: a\n# about title\n\ntitle: t\ntags:\n  - x\n---\nbody\n").unwrap();
+    let b =
+        blocks("---\n# lead\nid: a\n# about title\n\ntitle: t\ntags:\n  - x\n---\nbody\n").unwrap();
     assert_eq!(b.open, "---\n# lead\n");
     let keys: Vec<&str> = b.items.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(keys, ["id", "title", "tags"]);

@@ -1,0 +1,21 @@
+[package]
+name = "brain-sync"
+description = "Keeping one person's notes the same on all their computers: the note as a document that merges, keys, and the engine that moves them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+automerge.workspace = true
+brain-note = { path = "../brain-note" }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
