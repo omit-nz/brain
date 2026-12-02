@@ -608,6 +608,23 @@ fn a_file_keeps_its_id_through_a_rename() {
     assert_eq!(file_id(&b).unwrap(), Some(before));
 }
 
+/// NTFS gives a file renamed to a name freed in the last 15 seconds that name's old creation time
+/// (tunneling), so two files swapped through a third name must keep their own ids.
+#[test]
+fn two_files_swapped_keep_their_ids() {
+    let dir = main_disk();
+    let [a, b, t] = ["a.md", "b.md", "t.md"].map(|n| dir.path().join(n));
+    fs::write(&a, b"a").unwrap();
+    // Created on different clock ticks, so the two creation times differ.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    fs::write(&b, b"b").unwrap();
+    let (ia, ib) = (file_id(&a).unwrap(), file_id(&b).unwrap());
+    fs::rename(&a, &t).unwrap();
+    fs::rename(&b, &a).unwrap();
+    fs::rename(&t, &b).unwrap();
+    assert_eq!((file_id(&b).unwrap(), file_id(&a).unwrap()), (ia, ib));
+}
+
 #[test]
 fn a_replaced_file_has_another_id() {
     let dir = main_disk();

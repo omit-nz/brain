@@ -562,6 +562,8 @@ fn an_edit_that_keeps_the_modified_time_is_read() {
 fn a_cut_between_the_two_files_is_mended_by_the_next_pass() {
     let f = Fixture::new();
     f.put("a.md", &long("alpha"));
+    // Created on different clock ticks, so NTFS tunneling would trade their creation times.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     f.put("b.md", &long("beta"));
     pass(&f);
     let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
@@ -725,6 +727,8 @@ fn a_new_note_gets_a_record() {
 fn a_swap_of_two_notes_through_the_pass() {
     let f = Fixture::new();
     f.put("a.md", &long("alpha"));
+    // Created on different clock ticks, so NTFS tunneling would trade their creation times.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     f.put("b.md", &long("beta"));
     pass(&f);
     let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
