@@ -55,14 +55,20 @@ pub fn run(
     for folder in [&notes, &work] {
         fs::create_dir_private(folder).with_context(|| format!("creating {}", folder.display()))?;
     }
-    let failed = process::replace_with(
-        &program,
-        &args,
-        &[
-            ("BRAIN_NOTES", notes.into()),
-            ("BRAIN_WORK", work.into()),
-            ("BRAIN_ME", config.me.into()),
-        ],
-    );
+    let mut envs: Vec<(&str, OsString)> = vec![
+        ("BRAIN_NOTES", notes.into()),
+        ("BRAIN_WORK", work.into()),
+        ("BRAIN_ME", config.me.clone().into()),
+    ];
+    if name == meetings::NAME && meetings::is_calls(&args) {
+        let held = meetings::held(dirs);
+        fs::create_dir_private(&held).with_context(|| format!("creating {}", held.display()))?;
+        envs.push(("BRAIN_HELD", held.into()));
+        envs.push((
+            "BRAIN_AI",
+            if config.meetings.ai { "1" } else { "0" }.into(),
+        ));
+    }
+    let failed = process::replace_with(&program, &args, &envs);
     Err(anyhow::Error::new(failed).context(format!("starting {}", program.display())))
 }

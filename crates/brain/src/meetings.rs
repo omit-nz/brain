@@ -37,6 +37,12 @@ pub fn readable(config: &Config) -> PathBuf {
     config.vault.join(FOLDER)
 }
 
+/// Reading calls the iPhone recorded asks nobody anything, and chooses a folder per call, so brain gives
+/// it both.
+pub fn is_calls(args: &[OsString]) -> bool {
+    args.first().is_some_and(|a| a == "calls")
+}
+
 /// The folder this run of `brain meet` writes into. `--no-ai` is brain's own and is taken out of
 /// what the extension is given.
 pub fn notes_dir(
@@ -44,6 +50,9 @@ pub fn notes_dir(
     config: &Config,
     args: &mut Vec<OsString>,
 ) -> anyhow::Result<PathBuf> {
+    if is_calls(args) {
+        return Ok(readable(config));
+    }
     let given = args.len();
     args.retain(|a| a != "--no-ai");
     let held_back = args.len() < given
@@ -88,26 +97,34 @@ struct Meeting {
     stamp: String,
     /// Which of the calls in that minute this was.
     nth: u32,
+    /// Made from a call the iPhone recorded, not from a meeting `brain meet` recorded.
+    call: bool,
     path: PathBuf,
 }
 
 impl Meeting {
-    /// `YYYY-MM-DD-HHMM-meeting.md`, or with `-2` and on for later calls in the same minute.
+    /// `YYYY-MM-DD-HHMM-meeting.md`, or with `-2` and on for later calls in the same minute, or
+    /// `YYYY-MM-DD-HHMM-call-<8 hex digits>.md` for a call the iPhone recorded.
     fn named(path: &Path) -> Option<Meeting> {
         let name = path.file_name()?.to_str()?.strip_suffix(".md")?;
-        let (stamp, rest) = name.split_once("-meeting")?;
+        let (stamp, nth, call) = match name.split_once("-meeting") {
+            Some((stamp, "")) => (stamp, 1, false),
+            Some((stamp, rest)) => (stamp, rest.strip_prefix('-')?.parse().ok()?, false),
+            None => {
+                let (stamp, id) = name.split_once("-call-")?;
+                let shaped = id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit());
+                shaped.then_some((stamp, 1, true))?
+            }
+        };
         let shaped = stamp.len() == 15
             && stamp.char_indices().all(|(i, c)| match i {
                 4 | 7 | 10 => c == '-',
                 _ => c.is_ascii_digit(),
             });
-        let nth = match rest {
-            "" => 1,
-            rest => rest.strip_prefix('-')?.parse().ok()?,
-        };
         shaped.then(|| Meeting {
             stamp: stamp.to_string(),
             nth,
+            call,
             path: path.to_path_buf(),
         })
     }
@@ -125,7 +142,12 @@ impl Meeting {
         let minutes = self
             .minutes()
             .map_or_else(|| "?".to_string(), |m| m.to_string());
-        format!("{n}  {day} {}:{}  {minutes} min", &time[1..3], &time[3..])
+        let source = if self.call { "  call" } else { "" };
+        format!(
+            "{n}  {day} {}:{}  {minutes} min{source}",
+            &time[1..3],
+            &time[3..]
+        )
     }
 }
 
