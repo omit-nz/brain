@@ -30,7 +30,7 @@ Every task's requirements include these. Baseline: `swift test` in `plugins/meet
 Codebase care:
 - Layering doc: `ARCHITECTURE.md` (brain repo root); `plugins/meet` is its own Swift package, so `MeetCore` holds logic and `brain-meet` only what touches hardware (`Package.swift` comment).
 - Pattern: protocols with fakes in `Tests/MeetCoreTests/Fakes.swift`; every spoken line goes through `Terminal.say`. A new fake goes in `Fakes.swift`.
-- Invariant: one list. The permission table is the only place that names a pane URL or a permission's public name — Prevents a second hand list going stale — Binds: T1, T2, T3, T5.
+- Invariant: one list. The permission table is the only place that names a pane URL or a permission's public name. Prevents a second hand list going stale. Binds: T1, T2, T3, T5.
 - Registry classes and docs: none beyond `docs/omit/specs/2026-12-03-brain-permissions-onboarding.md`, which moves with the code (T7).
 
 ## Review Focus
