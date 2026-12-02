@@ -319,6 +319,55 @@ fn switching_vaults_empties_the_index_not_the_store() {
     assert!(f.record_of("a.md").is_some());
 }
 
+/// A note moved over another takes its place: the other's record is missed in the same pass, so
+/// the move never meets a path still held.
+#[test]
+fn a_note_moved_over_another_takes_its_place() {
+    let f = Fixture::new();
+    f.put("a.md", &long("alpha"));
+    f.put("b.md", &long("beta"));
+    pass(&f);
+    let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
+    let root = f.vault.path();
+    fs::rename(root.join("a.md"), root.join("b.md")).unwrap();
+    let r = pass(&f);
+    assert_eq!((r.moved, r.removed), (1, 1));
+    assert_eq!(f.record_of("b.md"), Some(a));
+    assert_eq!(f.fts("alpha"), ["b.md"]);
+    pass(&f);
+    assert_eq!(whats(&f, &b), ["new", "gone"]);
+}
+
+/// A new file that carries the id of a record in another vault is a record of its own, under a
+/// new id: no two records share one.
+#[test]
+fn a_new_file_with_another_vaults_id_gets_its_own() {
+    let f = Fixture::new();
+    let id = "0193b000-0000-7000-8000-0000000000bb";
+    f.put("a.md", &format!("---\nid: {id}\n---\nfirst vault\n"));
+    pass(&f);
+    let other = tempfile::tempdir().unwrap();
+    fs::write(
+        other.path().join("b.md"),
+        format!("---\nid: {id}\n---\nsecond vault\n"),
+    )
+    .unwrap();
+    let mut idx = f.index();
+    idx.reindex(&Vault::open(other.path()).unwrap(), crate::now())
+        .unwrap();
+    let ids: Vec<String> = {
+        let c = f.store();
+        let mut st = c.prepare("SELECT id FROM notes ORDER BY path").unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], id);
+    assert_ne!(ids[1], id);
+}
+
 #[test]
 fn index_rows_with_no_record_are_dropped() {
     let f = Fixture::new();
@@ -383,6 +432,23 @@ fn a_cut_inside_the_index_write_is_mended_by_the_next_pass() {
     assert_eq!(f.fts("omega"), Vec::<String>::new(), "the index was cut");
     pass(&f);
     assert_eq!(f.fts("omega"), ["a.md"]);
+}
+
+/// A note made private is gone to everything shared, so its traces are purged: also when the pass
+/// that read it was cut before the index took the change.
+#[test]
+fn a_note_made_private_is_gone_even_across_a_cut() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    f.put("b.md", "b note\n");
+    pass(&f);
+    let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
+    let private = "---\nvisibility: private\n---\n";
+    f.put("a.md", &format!("{private}a note\n"));
+    assert_eq!(pass(&f).gone, [a.parse::<uuid::Uuid>().unwrap()]);
+    f.put("b.md", &format!("{private}b note\n"));
+    cut(&f, ("BRAIN_TEST_ABORT_AFTER_NOTES", "1"));
+    assert_eq!(pass(&f).gone, [b.parse::<uuid::Uuid>().unwrap()]);
 }
 
 /// An edit that leaves the file's modified time as it was is read all the same: its size changed.

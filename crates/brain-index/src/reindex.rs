@@ -145,15 +145,16 @@ impl Index {
         let abort_after = abort_after();
         let (vault_id, source) = self.vault_row(&vault.root)?;
         self.belong_to(&vault_id)?;
-        self.mend()?;
-        let records = self.records(source)?;
-        let indexed: HashSet<(String, String)> = self.pairs("SELECT note, path FROM main.notes")?;
+        // Read before the mend: a row a cut pass left shared is still what was shown shared.
         let shared_before: HashSet<String> = self
             .pairs("SELECT note, disclosure FROM main.notes")?
             .into_iter()
             .filter(|(_, d)| d == "shared")
             .map(|(n, _)| n)
             .collect();
+        self.mend()?;
+        let records = self.records(source)?;
+        let indexed: HashSet<(String, String)> = self.pairs("SELECT note, path FROM main.notes")?;
         let rules: Option<String> = self
             .conn
             .query_row("SELECT value FROM main.meta WHERE key = 'rules'", [], |r| {
@@ -298,7 +299,14 @@ impl Index {
             .collect();
         let record_of: HashMap<Uuid, usize> =
             records.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
-        let claims = claim(&held, &seen, Uuid::now_v7);
+        let taken: HashSet<Uuid> = {
+            let mut st = self
+                .conn
+                .prepare("SELECT id FROM store.notes UNION SELECT id FROM store.ids")?;
+            let ids = st.query_map([], |r| r.get::<_, String>(0))?;
+            ids.filter_map(|id| id.ok()?.parse().ok()).collect()
+        };
+        let claims = claim(&held, &seen, &taken, Uuid::now_v7);
         let claimed: HashSet<Uuid> = claims
             .iter()
             .filter(|c| c.step != Step::New)
@@ -306,8 +314,8 @@ impl Index {
             .collect();
         let at = now.to_string();
 
-        // Every move of the pass goes in first, in two phases, so a swap or a rotation never meets
-        // a path another record still holds. Then the records nothing saw: missed, then gone.
+        // The records nothing saw go first, missed and then gone, so they give up their paths. Then
+        // every move, in two phases, so a swap or a rotation never meets a path still held.
         let moves: Vec<(usize, usize)> = claims
             .iter()
             .filter(|c| c.step != Step::New)
@@ -323,6 +331,20 @@ impl Index {
             .filter(|&i| !claimed.contains(&records[i].id) && records[i].here)
             .collect();
         let tx = self.conn.transaction()?;
+        for &i in &missed {
+            let (rec, id) = (&records[i], records[i].id.to_string());
+            if rec.missed {
+                tx.execute(
+                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1, purged = 0 WHERE id = ?2",
+                    params![at, id],
+                )?;
+                tx.execute("DELETE FROM store.confirmed_words WHERE note = ?1", [&id])?;
+                history(&tx, &id, &at, "gone", Some(&rec.path), None)?;
+            } else {
+                tx.execute("UPDATE store.notes SET missed = 1 WHERE id = ?1", [&id])?;
+                out.removed += 1;
+            }
+        }
         for &(r, _) in &moves {
             tx.execute(
                 "UPDATE store.notes SET path = char(0) || id WHERE id = ?1",
@@ -348,20 +370,6 @@ impl Index {
             if rec.path != place {
                 history(&tx, &id, &at, "moved", Some(&rec.path), Some(to))?;
                 out.moved += 1;
-            }
-        }
-        for &i in &missed {
-            let (rec, id) = (&records[i], records[i].id.to_string());
-            if rec.missed {
-                tx.execute(
-                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1, purged = 0 WHERE id = ?2",
-                    params![at, id],
-                )?;
-                tx.execute("DELETE FROM store.confirmed_words WHERE note = ?1", [&id])?;
-                history(&tx, &id, &at, "gone", Some(&rec.path), None)?;
-            } else {
-                tx.execute("UPDATE store.notes SET missed = 1 WHERE id = ?1", [&id])?;
-                out.removed += 1;
             }
         }
         for id in &unworded {

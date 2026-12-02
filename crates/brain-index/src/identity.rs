@@ -58,9 +58,15 @@ pub fn hashed_path(path: &str) -> String {
     format!("sha256:{hex}")
 }
 
-/// One `Claimed` per `seen`, in `seen` order. `new_id` is asked for an id for each new record
+/// One `Claimed` per `seen`, in `seen` order. `known` is every id a record holds, of this source
+/// or another, which no new record may take. `new_id` is asked for an id for each new record
 /// whose file carries none of its own to give.
-pub fn claim(held: &[Held], seen: &[Seen], mut new_id: impl FnMut() -> Uuid) -> Vec<Claimed> {
+pub fn claim(
+    held: &[Held],
+    seen: &[Seen],
+    known: &HashSet<Uuid>,
+    mut new_id: impl FnMut() -> Uuid,
+) -> Vec<Claimed> {
     let hashed: Vec<String> = seen.iter().map(|s| hashed_path(&s.path)).collect();
     // Where a record's path is, among the files seen: by its path, or by its path's hash.
     let mut seen_at: HashMap<&str, usize> = HashMap::new();
@@ -218,6 +224,7 @@ pub fn claim(held: &[Held], seen: &[Seen], mut new_id: impl FnMut() -> Uuid) -> 
     let mut used: HashSet<Uuid> = held
         .iter()
         .flat_map(|h| std::iter::once(h.id).chain(h.ids.iter().copied()))
+        .chain(known.iter().copied())
         .collect();
     out.iter()
         .enumerate()

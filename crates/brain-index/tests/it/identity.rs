@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use brain_index::identity::{Held, Seen, Step, claim};
 use brain_platform::fs::FileId;
 use uuid::Uuid;
@@ -51,7 +53,7 @@ fn carrying(mut s: Seen, id: Uuid) -> Seen {
 /// `claim` with new ids 1001, 1002, ... in the order it asks for them.
 fn run(held: &[Held], seen: &[Seen]) -> Vec<(Uuid, Step)> {
     let mut n = 1000;
-    let claimed = claim(held, seen, || {
+    let claimed = claim(held, seen, &HashSet::new(), || {
         n += 1;
         u(n)
     });
@@ -294,4 +296,14 @@ fn a_small_gone_note_put_back_returns_by_its_place_and_bytes() {
     let mut back = seen("a.md", 9, None);
     back.size = 20;
     assert_eq!(run(&[record], &[back]), [(u(1), Step::SamePathSameHash)]);
+}
+
+/// A new file carrying an id that a record outside `held` holds (another vault's, or one this
+/// pass left alone) is a new record under a new id.
+#[test]
+fn a_new_note_never_takes_an_id_held_elsewhere() {
+    let mut file = seen("a.md", 1, None);
+    file.frontmatter_id = Some(u(7));
+    let claimed = claim(&[], &[file], &HashSet::from([u(7)]), || u(1001));
+    assert_eq!((claimed[0].id, claimed[0].step), (u(1001), Step::New));
 }
