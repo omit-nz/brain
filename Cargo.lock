@@ -412,6 +412,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-relay"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "brain-log",
+ "ed25519-dalek",
+ "futures-util",
+ "jiff",
+ "rusqlite",
+ "serde_json",
+ "toml",
+ "worker",
+]
+
+[[package]]
 name = "brain-repo-rules"
 version = "0.6.0"
 dependencies = [

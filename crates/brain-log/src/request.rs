@@ -64,7 +64,7 @@ pub fn verify(
     let (who, at, sig) = parts(h).ok_or(Refused::BadSignature)?;
     let who: [u8; 32] = who.try_into().map_err(|_| Refused::BadSignature)?;
     if !within(at, now) {
-        return Err(Refused::BadSignature);
+        return Err(Refused::StaleRequest);
     }
     let vk = VerifyingKey::from_bytes(&who).map_err(|_| Refused::BadSignature)?;
     let sig = Signature::from_slice(&sig).map_err(|_| Refused::BadSignature)?;
@@ -104,7 +104,7 @@ pub fn verify_admin(
 ) -> Result<(), Refused> {
     let (_, at, sig) = parts(h).ok_or(Refused::BadSignature)?;
     if !within(at, now) {
-        return Err(Refused::BadSignature);
+        return Err(Refused::StaleRequest);
     }
     let sig = Signature::from_slice(&sig).map_err(|_| Refused::BadSignature)?;
     trusted
@@ -142,8 +142,11 @@ pub fn verify_recovery(
     recovery: &Key,
 ) -> Result<(), Refused> {
     let (who, at, sig) = parts(h).ok_or(Refused::BadSignature)?;
-    if who != recovery.0 || !within(at, now) {
+    if who != recovery.0 {
         return Err(Refused::BadSignature);
+    }
+    if !within(at, now) {
+        return Err(Refused::StaleRequest);
     }
     let vk = VerifyingKey::from_bytes(&recovery.0).map_err(|_| Refused::BadSignature)?;
     let sig = Signature::from_slice(&sig).map_err(|_| Refused::BadSignature)?;

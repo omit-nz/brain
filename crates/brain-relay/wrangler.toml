@@ -1,0 +1,48 @@
+name = "brain-relay"
+main = "build/index.js"
+compatibility_date = "2026-11-01"
+# No route and no workers.dev name: nothing serves this Worker until it is deployed on purpose
+# (staging first, then relay.brain.omit.nz), which is the chief's call.
+workers_dev = false
+preview_urls = false
+
+[build]
+# worker-build 0.9.0, as CI's wasm job pins it: `cargo install worker-build --version 0.9.0 --locked`.
+command = "worker-build --release"
+
+# No request logs: they would keep addresses the relay has no use for.
+[observability]
+enabled = false
+
+# The public half of the account service's ticket key, as 64 hex characters. Set per environment;
+# a relay on someone's own server sets its own.
+[vars]
+TICKET_KEY = ""
+
+# One object per workspace, named by its id, each with its own SQLite.
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "Relay"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Relay"]
+
+# A computer polls about twice a minute and sends in bursts when it catches up, so a /64 gets 120
+# requests a minute per Cloudflare location and a workspace 300. Both are guesses to measure in
+# the Live check.
+[[ratelimits]]
+name = "RELAY_ADDRESS_LIMIT"
+namespace_id = "20002"
+
+  [ratelimits.simple]
+  limit = 120
+  period = 60
+
+[[ratelimits]]
+name = "RELAY_WORKSPACE_LIMIT"
+namespace_id = "20003"
+
+  [ratelimits.simple]
+  limit = 300
+  period = 60

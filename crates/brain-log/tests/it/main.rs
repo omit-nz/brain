@@ -265,7 +265,18 @@ fn a_stale_or_altered_request_is_refused() {
     );
     assert_eq!(
         request::verify(&h, "POST", "/v1/w/x/entries", b"body", 1_400_000),
-        Err(Refused::BadSignature)
+        Err(Refused::StaleRequest)
+    );
+    // a wrong clock is told apart from a wrong signature, for every kind of signature
+    let admin = request::sign_admin(&k, "GET", "/p", b"", 1_000_000);
+    assert_eq!(
+        request::verify_admin(&admin, "GET", "/p", b"", 1_400_000, &k.verifying_key()),
+        Err(Refused::StaleRequest)
+    );
+    let proof = request::sign_recovery(&k, "GET", "/p", b"", 1_000_000);
+    assert_eq!(
+        request::verify_recovery(&proof, "GET", "/p", b"", 1_400_000, &pk(&k)),
+        Err(Refused::StaleRequest)
     );
     assert_eq!(
         request::verify(&h, "POST", "/v1/w/x/entries", b"other", 1_100_000),

@@ -20,6 +20,8 @@ pub enum Refused {
     Removed,
     StaleEpoch,
     BadSignature,
+    /// A signed request whose time is more than five minutes from the relay's own.
+    StaleRequest,
     BadChain,
     ClockAhead,
     MembershipHead,

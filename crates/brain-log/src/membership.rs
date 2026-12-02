@@ -138,6 +138,11 @@ impl Members {
             .is_some_and(|l| l.removed_after.is_none())
     }
 
+    /// Whether the computer was ever listed, removed or not.
+    pub fn was_listed(&self, k: &Key) -> bool {
+        self.listed.contains_key(k)
+    }
+
     pub fn computers(&self) -> Vec<Key> {
         self.listed
             .iter()
