@@ -51,15 +51,22 @@ final class MacCapture: Capture, @unchecked Sendable {
         queue.sync { teardown() }
     }
 
+    /// Some microphone and speaker pairs refuse voice processing, and a plain tap still records.
     private func startMicrophone() throws {
+        do { try startMicrophone(voiceProcessing: true) } catch { try startMicrophone(voiceProcessing: false) }
+    }
+
+    private func startMicrophone(voiceProcessing: Bool) throws {
         guard let track = tracks[.you] else { return }
         let engine = AVAudioEngine()
         let input = engine.inputNode
-        // A call app that has voice processing on leaves a plain tap almost silent, so ours joins it.
-        // The other audio keeps its volume: the call is still heard.
-        try input.setVoiceProcessingEnabled(true)
-        input.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
-            enableAdvancedDucking: false, duckingLevel: .min)
+        if voiceProcessing {
+            // A call app that has voice processing on leaves a plain tap almost silent, so ours joins it.
+            // Ducking is at its minimum so the call stays audible.
+            try input.setVoiceProcessingEnabled(true)
+            input.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                enableAdvancedDucking: false, duckingLevel: .min)
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw AudioError(what: "finding a microphone", status: kAudioHardwareBadDeviceError)

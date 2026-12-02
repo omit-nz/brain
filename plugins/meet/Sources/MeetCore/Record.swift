@@ -21,7 +21,10 @@ public protocol Finisher: Sendable {
     func finish(_ folder: URL, _ session: Session) async throws -> URL
 }
 
-/// Notices a side that has had nothing to say for fifteen seconds.
+/// How long a side may say nothing before it is called silent.
+let silenceAfter: TimeInterval = 15
+
+/// Notices a side that has had nothing to say for `silenceAfter`.
 public struct SilenceWatch {
     private var lastHeard: [Side: TimeInterval]
 
@@ -34,7 +37,7 @@ public struct SilenceWatch {
     }
 
     public func tick(at: TimeInterval) -> [Side] {
-        [Side.you, Side.them].filter { at - (lastHeard[$0] ?? at) >= 15 }
+        [Side.you, Side.them].filter { at - (lastHeard[$0] ?? at) >= silenceAfter }
     }
 }
 
@@ -256,7 +259,7 @@ let silenceReminder: TimeInterval = 60
 /// terminal without Microphone permission records silence and says nothing else.
 func silenceWarning(_ side: Side, device: String?) -> String {
     let named = device.map { " (\($0))" } ?? ""
-    return "\(side.rawValue): nothing heard for 15 seconds\(named). If this is not a quiet moment, this terminal may lack a permission: System Settings, Privacy & Security, Microphone, and Screen & System Audio Recording. Fix it before you rely on this recording."
+    return "\(side.rawValue): nothing heard for \(Int(silenceAfter)) seconds\(named). If this is not a quiet moment, this terminal may lack a permission: System Settings, Privacy & Security, Microphone, and Screen & System Audio Recording. Fix it before you rely on this recording."
 }
 
 /// One row of an 80 column window: a silent side shows its device in place of its meter.

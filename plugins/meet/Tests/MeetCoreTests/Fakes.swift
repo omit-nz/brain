@@ -61,6 +61,7 @@ final class FakeCapture: Capture, @unchecked Sendable {
     private let lock = NSLock()
     var events: [CaptureEvent] = []
     var fails = false
+    private var send: (@Sendable (CaptureEvent) -> Void)?
     private(set) var starts = 0
     private(set) var stops = 0
     /// What `session.json` held when capture began and when it stopped.
@@ -83,7 +84,13 @@ final class FakeCapture: Capture, @unchecked Sendable {
         if fails { throw NoDevice() }
         try Data("synthetic".utf8).write(to: you)
         try Data("synthetic".utf8).write(to: them)
+        lock.withLock { self.send = send }
         for event in events { send(event) }
+    }
+
+    /// An event arriving after capture has begun.
+    func emit(_ event: CaptureEvent) {
+        lock.withLock { send }?(event)
     }
 
     func stop() async {

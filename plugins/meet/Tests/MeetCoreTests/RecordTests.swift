@@ -164,14 +164,42 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     let folders = try Folders()
     let clock = Clock()
     let capture = FakeCapture()
-    capture.events = [.level(.you, 0.5), .level(.them, 0.5)]
     let terminal = FakeTerminal(["y", ""], key: nil)
     terminal.onStatus = { _, terminal in
         steps.n += 1
-        if steps.n == 1 { clock.advance(10) } else { terminal.press(.stop) }
+        switch steps.n {
+        case 1, 2:
+            clock.advance(10)
+            capture.emit(.level(.you, 0.5))
+            capture.emit(.level(.them, 0.5))
+        default: terminal.press(.stop)
+        }
     }
     _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
     #expect(!terminal.everything.contains("nothing heard"))
+}
+
+@Test func aSideHeardAgainIsWarnedAtOnceWhenItGoesSilentAgain() async throws {
+    final class Steps: @unchecked Sendable { var n = 0 }
+    let steps = Steps()
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    terminal.onStatus = { _, terminal in
+        steps.n += 1
+        switch steps.n {
+        case 1: clock.advance(16)
+        case 2:
+            clock.advance(1)
+            capture.emit(.level(.you, 0.5))
+        case 3: clock.advance(16)
+        default: terminal.press(.stop)
+        }
+    }
+    _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
+    #expect(terminal.said.filter { $0.hasPrefix("you: nothing heard") }.count == 2)
+    #expect(terminal.said.filter { $0.hasPrefix("them: nothing heard") }.count == 1)
 }
 
 @Test func aNewDeviceIsNamedAndRecordingCarriesOn() async throws {
