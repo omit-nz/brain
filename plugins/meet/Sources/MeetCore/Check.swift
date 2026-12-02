@@ -1,26 +1,5 @@
 import Foundation
 
-/// What each side has delivered during a check.
-private final class Levels: @unchecked Sendable {
-    private let lock = NSLock()
-    private var peaks: [Side: [Float]] = [:]
-    private var devices: [Side: String] = [:]
-
-    func note(_ event: CaptureEvent) {
-        lock.withLock {
-            switch event {
-            case .level(let side, let peak): peaks[side, default: []].append(peak)
-            case .device(let side, let name): devices[side] = name
-            case .started: break
-            }
-        }
-    }
-
-    func report(_ side: Side) -> (heard: Bool, device: String) {
-        lock.withLock { (heard(peaks[side] ?? []), devices[side] ?? "no device") }
-    }
-}
-
 /// `brain meet check`: records a few seconds while another program plays a sound, and says whether
 /// each side was heard. The audio is deleted however this ends.
 public func check(
@@ -84,8 +63,8 @@ public func check(
         terminal.say(result.heard ? "\(side.rawValue): heard (\(result.device))" : "\(side.rawValue): SILENT (\(result.device))")
         good = good && result.heard
     }
-    if !good {
-        terminal.say("A silent side usually means this terminal lacks a permission: System Settings, Privacy & Security, Microphone, and Screen & System Audio Recording.")
+    for (side, permission) in [(Side.you, Permission.microphone), (.them, .systemAudio)] where !levels.report(side).heard {
+        terminal.say(permission.missing)
     }
     return good ? 0 : 1
 }
