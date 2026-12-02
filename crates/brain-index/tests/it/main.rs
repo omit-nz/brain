@@ -1,6 +1,7 @@
 mod activity;
 mod edges;
 mod embed;
+mod identity;
 mod latest;
 mod search;
 mod sessions;

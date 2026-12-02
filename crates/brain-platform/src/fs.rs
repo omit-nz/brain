@@ -1,5 +1,6 @@
-//! Every file write and move brain makes. Nothing here deletes: taking a file away is a move into
-//! the archive, so nothing is lost without its owner saying so.
+//! Every file write and move brain makes, and who a file is. Nothing here deletes a note: taking
+//! one away is a move into the archive, so nothing is lost without its owner saying so. `remove`
+//! is for brain's own files: leftovers and old copies of its stores.
 
 use std::fs;
 use std::io::{self, ErrorKind, Write};
@@ -307,4 +308,145 @@ fn lock_file(path: &Path) -> io::Result<fs::File> {
     };
     ensure_private_file(dir, Path::new(name))?;
     fs::OpenOptions::new().read(true).write(true).open(path)
+}
+
+/// Who a file is apart from its name and bytes: its volume, its id on that volume and its birth
+/// time. A rename within the volume keeps all three; a copy, or an editor that saves by replacing
+/// the file, makes a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FileId {
+    pub volume: u64,
+    pub file: u128,
+    pub birth_ns: i128,
+}
+
+/// File systems whose ids do not survive a rename: FAT, FAT32 and exFAT take them from the
+/// directory entry, and a network share's server may not keep them.
+const NO_STABLE_IDS: &[&str] = &[
+    "msdos", "exfat", "fat", "fat32", "smbfs", "cifs", "nfs", "webdav",
+];
+
+/// Whether a file system's ids follow a file through a rename, by its name, in any case.
+pub fn stable_ids(file_system: &str) -> bool {
+    !NO_STABLE_IDS
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(file_system))
+}
+
+/// The identity of the file at `path`, never following a link there. `None` when the platform
+/// cannot give one that lasts: no birth time, no volume id, or a file system without stable ids.
+pub fn file_id(path: &Path) -> io::Result<Option<FileId>> {
+    let meta = fs::symlink_metadata(path)?;
+    let Ok(born) = meta.created() else {
+        return Ok(None);
+    };
+    let birth_ns = match born.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => after.as_nanos() as i128,
+        Err(before) => -(before.duration().as_nanos() as i128),
+    };
+    let (volume, file, file_system) = volume_and_file(path, &meta)?;
+    Ok((volume != 0 && stable_ids(&file_system)).then_some(FileId {
+        volume,
+        file,
+        birth_ns,
+    }))
+}
+
+/// The volume id, the file's id on it, and the file system's name. The volume calls follow
+/// links, so they ask about the parent folder, which the walk has checked is no link.
+#[cfg(unix)]
+fn volume_and_file(path: &Path, meta: &fs::Metadata) -> io::Result<(u64, u128, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let volume = rustix::fs::statvfs(parent)?.f_fsid;
+    let file_system = file_system_name(&rustix::fs::statfs(parent)?);
+    Ok((volume, u128::from(meta.ino()), file_system))
+}
+
+#[cfg(target_os = "macos")]
+fn file_system_name(stat: &rustix::fs::StatFs) -> String {
+    let name: Vec<u8> = stat
+        .f_fstypename
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| *c as u8)
+        .collect();
+    String::from_utf8_lossy(&name).into_owned()
+}
+
+/// Linux gives a magic number, not a name: the ones without stable ids are named, the rest are
+/// all one name `stable_ids` accepts.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn file_system_name(stat: &rustix::fs::StatFs) -> String {
+    match stat.f_type as u32 {
+        0x4d44 => "msdos",
+        0x2011_bab0 => "exfat",
+        0x517b => "smbfs",
+        0xff53_4d42 | 0xfe53_4d42 => "cifs",
+        0x6969 => "nfs",
+        _ => "linux",
+    }
+    .into()
+}
+
+#[cfg(windows)]
+fn volume_and_file(path: &Path, _: &fs::Metadata) -> io::Result<(u64, u128, String)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_128, FILE_ID_INFO,
+        FileIdInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+    // Attributes only, and a link read as itself.
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let handle = file.as_raw_handle();
+    let mut info = FILE_ID_INFO {
+        VolumeSerialNumber: 0,
+        FileId: FILE_ID_128 {
+            Identifier: [0; 16],
+        },
+    };
+    // SAFETY: `handle` is open for the life of `file`, and `info` is a FILE_ID_INFO of the size
+    // given, as FileIdInfo requires.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut name = [0u16; 64];
+    // SAFETY: `name` holds the number of UTF-16 units given; every other out pointer is null,
+    // which the call allows.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    Ok((
+        info.VolumeSerialNumber,
+        u128::from_le_bytes(info.FileId.Identifier),
+        String::from_utf16_lossy(&name[..len]),
+    ))
 }
