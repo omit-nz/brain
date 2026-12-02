@@ -1092,6 +1092,7 @@ const TOLD: &[&str] = &[
     "owner",
     "confirmed",
     "confirmed_hash",
+    "confirmed_for",
     "review",
     "kept",
     "status",

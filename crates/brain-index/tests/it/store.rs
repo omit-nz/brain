@@ -131,7 +131,8 @@ fn open_existing_creates_nothing() {
 fn told(path: &Path) -> Vec<Vec<Value>> {
     let conn = Connection::open(path).unwrap();
     let queries = [
-        "SELECT id, owner, confirmed, confirmed_hash, review, kept, status, status_at
+        "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
+                status_at
          FROM notes ORDER BY id",
         "SELECT id, note FROM ids ORDER BY id",
         "SELECT id, note, at, what, old_path, new_path, file_hash, size, file_ns, who
@@ -1717,9 +1718,9 @@ fn confirmed_words(f: &Fixture, id: &str) -> (bool, Option<String>) {
     (hash, body)
 }
 
-/// A confirmation a pass reads keeps the words as they are then, and only a first one or a line
-/// changed in place sets them: a line taken away or unreadable leaves them, so one that comes back
-/// never makes words nobody confirmed the confirmed ones.
+/// A confirmation a pass reads keeps the words as they are then, and only a later one sets them
+/// again: a line taken away, unreadable, back from gone or from an older version leaves them, so
+/// one that comes back never makes words nobody confirmed the confirmed ones.
 #[test]
 fn a_confirmation_a_pass_reads_keeps_its_words() {
     let f = Fixture::new();
@@ -1791,6 +1792,45 @@ fn a_confirmation_a_pass_reads_keeps_its_words() {
         confirmed_words(&f, &a),
         words("the gate code is 9999"),
         "confirmed again"
+    );
+    let edited = confirmed("2026-11-20", "the gate code is 7");
+    f.put("a.md", &edited);
+    pass(&f);
+    f.put("a.md", &confirmed("2026-11-01", "the gate code is 5"));
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &a),
+        stale("the gate code is 9999"),
+        "an older version restored"
+    );
+    f.put("a.md", &edited);
+    pass(&f);
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    pass(&f);
+    pass(&f);
+    f.put("a.md", &edited);
+    pass(&f);
+    assert_eq!(
+        f.record_of("a.md").as_deref(),
+        Some(a.as_str()),
+        "back from gone"
+    );
+    f.put("a.md", "the gate code is 7\n");
+    pass(&f);
+    f.put("a.md", &edited);
+    pass(&f);
+    let s = f.store();
+    let (hash, day): (bool, Option<String>) = s
+        .query_row(
+            "SELECT confirmed_hash IS words_hash, confirmed_for FROM notes WHERE id = ?1",
+            [&a],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (hash, day.as_deref()),
+        (false, Some("2026-11-20")),
+        "a line undone after the note came back from gone"
     );
 }
 

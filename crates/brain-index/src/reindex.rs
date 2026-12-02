@@ -762,8 +762,8 @@ pub(crate) fn insert(
             status.0.map(|_| today.to_string()),
         ],
     )?;
-    if confirmed.0.is_some() {
-        keep_words(tx, &id, n, false)?;
+    if let Some(day) = &confirmed.0 {
+        keep_words(tx, &id, n, day)?;
     }
     file_history(tx, &id, at, "new", Some(path), n, (size, mtime_ns))
 }
@@ -834,9 +834,8 @@ fn update(
                         params![today.to_string(), id],
                     )?;
                 }
-                if column == "confirmed" && value.is_some() {
-                    let again = held.as_deref().is_some_and(|h| h.parse::<Date>().is_ok());
-                    keep_words(tx, &id, n, again)?;
+                if let ("confirmed", Some(day)) = (column, &value) {
+                    keep_words(tx, &id, n, day)?;
                 }
                 told = true;
             }
@@ -862,27 +861,22 @@ fn update(
     Ok(())
 }
 
-/// The words a confirmation is of, as they are when it is read. Only a first confirmation, or a
-/// date changed to another date (`again`), sets them: a line that went for a pass, read empty,
-/// doubled, undone or unreadable, comes back to the words it confirmed, never to the words there
-/// now. Erring the other way only asks the person to confirm again.
-fn keep_words(tx: &Transaction<'_>, id: &str, n: &Note, again: bool) -> anyhow::Result<()> {
-    let held: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM store.confirmed_words WHERE note = ?1)",
-        [id],
-        |r| r.get(0),
+/// The words a confirmation of `day` is of, as they are when it is read, kept only when no
+/// confirmation was taken before or `day` is later than the one that was: a line that goes for a
+/// pass, a note back from gone or an older version put back comes back to the words it confirmed,
+/// never to the words there now.
+fn keep_words(tx: &Transaction<'_>, id: &str, n: &Note, day: &str) -> anyhow::Result<()> {
+    let later = tx.execute(
+        "UPDATE store.notes SET confirmed_hash = words_hash, confirmed_for = ?2
+         WHERE id = ?1 AND (confirmed_for IS NULL OR confirmed_for < ?2)",
+        params![id, day],
     )?;
-    if held && !again {
-        return Ok(());
+    if later == 1 {
+        tx.execute(
+            "INSERT OR REPLACE INTO store.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)",
+            params![id, n.title, n.body],
+        )?;
     }
-    tx.execute(
-        "UPDATE store.notes SET confirmed_hash = words_hash WHERE id = ?1",
-        [id],
-    )?;
-    tx.execute(
-        "INSERT OR REPLACE INTO store.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)",
-        params![id, n.title, n.body],
-    )?;
     Ok(())
 }
 

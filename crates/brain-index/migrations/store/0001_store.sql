@@ -57,7 +57,8 @@ CREATE TABLE notes (
     changed TEXT,
     changed_file_ns INTEGER,
     said TEXT,
-    said_from TEXT
+    said_from TEXT,
+    confirmed_for TEXT
 );
 -- A record missed once gives up its path, so a new file there is never refused.
 CREATE UNIQUE INDEX notes_here ON notes(source, path) WHERE here = 1 AND missed = 0;
