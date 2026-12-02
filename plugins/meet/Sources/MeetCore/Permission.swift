@@ -13,6 +13,19 @@ public enum Permission: CaseIterable, Sendable {
         self == .microphone ? "Microphone" : "System Audio Recording"
     }
 
+    /// What a person does in the permission's list.
+    public var steps: [String] {
+        self == .microphone ? ["Switch it on"] : ["Drag brain into \(name)", "Then switch it on"]
+    }
+
+    /// Said mid-call about a side that has made no sound yet: a quiet side is not proof of a missing permission.
+    public var quiet: String {
+        switch self {
+        case .microphone: "brain has heard nothing from you yet. If you have been talking, check Microphone in System Settings, Privacy & Security."
+        case .systemAudio: "brain has heard nothing from the other side yet. If they have been talking, check System Audio Recording in System Settings, Privacy & Security."
+        }
+    }
+
     /// Said when the permission is not working.
     public var missing: String {
         switch self {
@@ -29,6 +42,8 @@ public enum Verdict: Equatable, Sendable {
     case notHeard
     /// The output is muted, so the test says nothing either way.
     case soundOff
+    /// The listening or the sound could not start, so the test says nothing about the permission.
+    case couldNotTest
 }
 
 /// Plays a sound from another program and listens for it through the tap, the one test of system
@@ -47,11 +62,13 @@ public func testSystemAudio(
             you: folder.appendingPathComponent("you.caf"), them: folder.appendingPathComponent("them.caf"),
             events: { levels.note($0) })
     } catch {
-        return .notHeard
+        return .couldNotTest
     }
     await pause(.milliseconds(300))
-    try? await playSound()
+    var played = true
+    do { try await playSound() } catch { played = false }
     await pause(.milliseconds(500))
     await capture.stop()
+    guard played else { return .couldNotTest }
     return levels.report(.them).heard ? .granted : .notHeard
 }

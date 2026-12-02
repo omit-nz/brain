@@ -78,3 +78,11 @@ private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
     #expect(panel.status == "")
     #expect(Panel(permission: .systemAudio, alreadyGranted: true).status == "Nothing to do. brain can already hear your calls.")
 }
+
+@Test func aCheckThatCouldNotRunSaysSoAndAllowsAnother() {
+    var panel = Panel(permission: .systemAudio, alreadyGranted: false)
+    _ = panel.begin(at: t0)
+    panel.finish(.couldNotTest)
+    #expect(panel.status == "brain could not run the check. Check again in a moment.")
+    #expect(panel.canCheck)
+}

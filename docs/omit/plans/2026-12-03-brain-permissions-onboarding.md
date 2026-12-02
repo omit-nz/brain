@@ -50,6 +50,8 @@ none
 - `brain.app` itself and the daemon starting calls through it: the menu bar spec's slice; this plan ships `brain-meet permissions` and learns, by the spike, what the app must do.
 - Screen Recording and Accessibility rows: they arrive with screen context (spec slice 4); the table takes them as two rows.
 - A `brain status` line for permissions: no Rust change in this PR.
+- An unheard side on a call that crashed and is written up by `brain meet retry`: its session never ended, so `unheard` is nil and its note carries no warning. Computing it from the tracks in `Engines.finish` is a follow-up that needs Robin's call on its size.
+- Per-channel output volume (a device with no master volume reads as audible).
 - The flying ghost icon on drop: a motion detail the spec calls optional.
 
 ## Live check

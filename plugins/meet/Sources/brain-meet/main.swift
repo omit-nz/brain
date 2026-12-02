@@ -4,7 +4,7 @@ import AVFoundation
 import MeetCore
 
 /// A system sound from another program, since the tap leaves this one out.
-private func playSound() async throws {
+func playSound() async throws {
     let player = Process()
     player.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
     player.arguments = ["/System/Library/Sounds/Glass.aiff"]
@@ -30,6 +30,7 @@ let permissions = Permissions(
         default: .denied
         }
     },
+    requestMicrophone: { await AVCaptureDevice.requestAccess(for: .audio) ? .authorized : .denied },
     testSystemAudio: { await testSystemAudio(capture: MacCapture(), outputAudible: outputIsAudible, playSound: playSound) },
     openPane: { NSWorkspace.shared.open($0.pane) },
     build: executableBuild())
@@ -38,11 +39,14 @@ let engines = Engines(transcriber: AppleTranscriber(), diariser: FluidDiariser()
 let terminal = SystemTerminal()
 let arguments = Array(CommandLine.arguments.dropFirst())
 
+if arguments == ["permissions"] {
+    runPermissionsPanel()
+}
 if arguments == ["check"] {
     exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))
 }
 guard arguments.count <= 1, [nil, "retry", "drop"].contains(arguments.first) else {
-    print("usage: brain meet [--no-ai | check | retry | drop]")
+    print("usage: brain meet [--no-ai | check | permissions | retry | drop]")
     exit(2)
 }
 guard let env = Env.from(ProcessInfo.processInfo.environment) else {

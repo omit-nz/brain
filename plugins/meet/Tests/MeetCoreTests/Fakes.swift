@@ -153,6 +153,9 @@ final class FakePermissions: @unchecked Sendable {
     private var _verdict = Verdict.granted
     private var _tests = 0
     private var _opened: [Permission] = []
+    private var _requests = 0
+    /// What the microphone says once it has been asked.
+    var answer = MicStatus.authorized
     var build = "build-1"
 
     var mic: MicStatus {
@@ -164,11 +167,16 @@ final class FakePermissions: @unchecked Sendable {
         set { lock.withLock { _verdict = newValue } }
     }
     var tests: Int { lock.withLock { _tests } }
+    var requests: Int { lock.withLock { _requests } }
     var opened: [Permission] { lock.withLock { _opened } }
 
     var permissions: Permissions {
         Permissions(
             micStatus: { self.mic },
+            requestMicrophone: {
+                self.lock.withLock { self._requests += 1 }
+                return self.answer
+            },
             testSystemAudio: {
                 self.lock.withLock { self._tests += 1 }
                 return self.verdict

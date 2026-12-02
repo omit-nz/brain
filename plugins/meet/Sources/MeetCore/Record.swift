@@ -49,16 +49,19 @@ private let sayThis = "Say this to them: \"\(consentLine)\""
 /// What brain asks macOS about before a call, and how it opens the pane that fixes it.
 public struct Permissions: Sendable {
     public var micStatus: @Sendable () -> MicStatus
+    /// Asks macOS for the microphone, which shows its own question the first time.
+    public var requestMicrophone: @Sendable () async -> MicStatus
     public var testSystemAudio: @Sendable () async -> Verdict
     public var openPane: @Sendable (Permission) -> Void
     /// Names this build of the recorder: a new build is a new app to macOS, so an old grant proves nothing.
     public var build: String
 
     public init(
-        micStatus: @escaping @Sendable () -> MicStatus, testSystemAudio: @escaping @Sendable () async -> Verdict,
+        micStatus: @escaping @Sendable () -> MicStatus, requestMicrophone: @escaping @Sendable () async -> MicStatus, testSystemAudio: @escaping @Sendable () async -> Verdict,
         openPane: @escaping @Sendable (Permission) -> Void, build: String
     ) {
         self.micStatus = micStatus
+        self.requestMicrophone = requestMicrophone
         self.testSystemAudio = testSystemAudio
         self.openPane = openPane
         self.build = build
@@ -157,7 +160,7 @@ public func record(
             let silent = watch.tick(at: now().timeIntervalSinceReferenceDate)
             // A side that was heard once has its permission; only a side never heard is told to fix one.
             for side in silent where !everHeard.contains(side) && toldFix.insert(side).inserted {
-                terminal.say(side == .you ? Permission.microphone.missing : Permission.systemAudio.missing)
+                terminal.say(side == .you ? Permission.microphone.quiet : Permission.systemAudio.quiet)
             }
             terminal.status(statusLine(elapsed: now().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices))
             peaks = [:]
@@ -187,7 +190,10 @@ public func record(
 /// Before anyone is asked anything: the microphone, then system audio. Returns the exit code when the
 /// call should not go on.
 private func checkPermissions(_ permissions: Permissions, env: Env, terminal: Terminal, now: Date) async -> Int32? {
-    if permissions.micStatus() == .denied {
+    // The microphone is asked before anything else, so its question never comes in the middle of the test below.
+    var mic = permissions.micStatus()
+    if mic == .notDetermined { mic = await permissions.requestMicrophone() }
+    if mic != .authorized {
         terminal.say(Permission.microphone.missing)
         permissions.openPane(.microphone)
         return 1
@@ -199,11 +205,14 @@ private func checkPermissions(_ permissions: Permissions, env: Env, terminal: Te
         Stamp(build: permissions.build, heardAt: now).write(stamp)
         return nil
     }
-    if verdict == .notHeard {
+    switch verdict {
+    case .notHeard:
         terminal.say(Permission.systemAudio.missing)
         permissions.openPane(.systemAudio)
-    } else {
+    case .soundOff:
         terminal.say("Your sound is off, so brain could not check that it can hear the call.")
+    default:
+        terminal.say("brain could not run the check that it can hear the call.")
     }
     if yes(terminal.ask("Record just your side for now? [y/N] ")) { return nil }
     terminal.say("Nothing was recorded.")

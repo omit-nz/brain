@@ -103,6 +103,42 @@ private let askedForYourSide = "Record just your side for now? [y/N] "
     #expect(!terminal.everything.contains("agreed to being recorded"))
 }
 
+@Test func aNotDeterminedMicrophoneIsAskedBeforeTheTest() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let fake = FakePermissions()
+    fake.mic = .notDetermined
+    fake.answer = .denied
+    let terminal = FakeTerminal(["y", ""])
+    #expect(await record(env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now) == 1)
+    #expect(fake.requests == 1)
+    #expect(fake.tests == 0)
+    #expect(fake.opened == [.microphone])
+}
+
+@Test func aTestThatCouldNotRunBlamesNoPermission() async throws {
+    let folders = try Folders()
+    let fake = FakePermissions()
+    fake.verdict = .couldNotTest
+    let terminal = FakeTerminal(["n", "y", ""])
+    _ = await record(env: folders.env, terminal: terminal, capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
+    #expect(fake.opened.isEmpty)
+    #expect(!terminal.said.contains(Permission.systemAudio.missing))
+    #expect(terminal.everything.contains("could not run the check"))
+}
+
+@Test func aFailedStartOrSoundIsNotAVerdictOnThePermission() async {
+    let broken = FakeCapture()
+    broken.fails = true
+    #expect(await test(broken) == .couldNotTest)
+    struct NoPlayer: Error {}
+    let capture = FakeCapture()
+    capture.events = [.level(.them, 0)]
+    let verdict = await testSystemAudio(capture: capture, outputAudible: { true }, playSound: { throw NoPlayer() }, pause: { _ in })
+    #expect(verdict == .couldNotTest)
+    #expect(capture.stops == 1)
+}
+
 @Test func aNotDeterminedMicrophoneGoesOn() async throws {
     let folders = try Folders()
     let capture = FakeCapture()
@@ -211,7 +247,8 @@ private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
     _ = await record(
         env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: FakePermissions().permissions,
         now: clock.now, tick: .milliseconds(5))
-    #expect(terminal.said.filter { $0 == Permission.systemAudio.missing }.count == 1)
+    #expect(terminal.said.filter { $0 == Permission.systemAudio.quiet }.count == 1)
+    #expect(!terminal.said.contains(Permission.systemAudio.missing))
 }
 
 @Test func aSideHeardEarlierIsNotToldToFixAPermission() async throws {
