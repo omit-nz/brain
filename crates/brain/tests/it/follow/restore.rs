@@ -746,16 +746,17 @@ fn a_spare_at_the_archived_path_does_not_unrecord_the_live_copy() {
     assert!(copy(&h, "one").unwrap().contains("one second"));
 }
 
-/// The index gives a restored copy a new id when another note holds its own.
+/// Another note holding a restored copy's id leaves the copy's file as it is: it is known by its
+/// path, and still archived when it goes.
 #[test]
-fn a_restored_copy_the_index_re_ids_is_still_archived_when_it_goes() {
+fn a_restored_copy_whose_id_another_note_holds_is_still_archived_when_it_goes() {
     let (h, p, source, copied) = archived_one();
     h.put("0-inbox/spare.md", &copied);
     h.run(&["index"]);
     fs::write(p.file("one"), source).unwrap();
     pass(&h);
     pass(&h);
-    assert_ne!(id(&h, "one"), id_of(&copied), "the index gave it a new id");
+    assert_eq!(id(&h, "one"), id_of(&copied), "no id was rewritten");
     assert!(
         traced(&h, &id_of(&copied)) >= 1,
         "the other note's traces stay"

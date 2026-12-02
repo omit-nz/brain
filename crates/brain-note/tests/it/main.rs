@@ -5,13 +5,11 @@ mod guard;
 mod prose;
 mod vault;
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 
 use brain_note::{
-    Disclosure, Kind, Note, Place, Split, disclosure, ensure_id, holds_secret,
-    holds_secret_as_written, rel_key, wikilinks,
+    Disclosure, Kind, Note, Place, Split, disclosure, holds_secret, holds_secret_as_written,
+    rel_key, wikilinks,
 };
 
 fn disc(raw: &str, place: Place) -> Disclosure {
@@ -195,22 +193,6 @@ fn metadata_type_is_read_by_path() {
     );
 }
 
-#[test]
-fn ensure_id_writes_a_v7_only_when_missing() {
-    let root = tempfile::tempdir().unwrap();
-    let rel = Path::new("n.md");
-    fs::write(root.path().join(rel), "---\ntitle: x\n---\nbody\n").unwrap();
-    let raw = fs::read_to_string(root.path().join(rel)).unwrap();
-    let (id, wrote) = ensure_id(root.path(), rel, &raw).unwrap();
-    assert!(wrote);
-    assert_eq!(id.get_version_num(), 7);
-    let after = fs::read_to_string(root.path().join(rel)).unwrap();
-    assert_eq!(after, format!("---\ntitle: x\nid: {id}\n---\nbody\n"));
-    let (again, wrote) = ensure_id(root.path(), rel, &after).unwrap();
-    assert_eq!((again, wrote), (id, false));
-    assert_eq!(fs::read_to_string(root.path().join(rel)).unwrap(), after);
-}
-
 /// YAML joins an indented next line onto a plain value (`shared private`), and a column-zero
 /// `- ` there is a syntax error; either way the value is in doubt.
 #[test]
@@ -232,25 +214,8 @@ fn a_value_continued_on_the_next_line_withholds() {
 }
 
 #[test]
-fn ensure_id_never_overwrites_an_edit_made_since_the_read() {
-    let root = tempfile::tempdir().unwrap();
-    let rel = Path::new("n.md");
-    let read = "---\ntitle: x\n---\nbody\n";
-    let saved = "---\ntitle: x\n---\nbody\nan edit saved while brain was working\n";
-    fs::write(root.path().join(rel), saved).unwrap();
-    assert!(ensure_id(root.path(), rel, read).is_err());
-    assert_eq!(fs::read_to_string(root.path().join(rel)).unwrap(), saved);
-}
-
-#[test]
-fn an_id_is_never_written_into_broken_frontmatter() {
-    let root = tempfile::tempdir().unwrap();
-    let rel = Path::new("broken.md");
+fn broken_frontmatter_is_private() {
     let raw = "---\nvisibility: private\nnever closed\n";
-    fs::write(root.path().join(rel), raw).unwrap();
-    let err = ensure_id(root.path(), rel, raw).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::InvalidData);
-    assert_eq!(fs::read_to_string(root.path().join(rel)).unwrap(), raw);
     assert_eq!(disc(raw, Place::Kept), Disclosure::Private);
 }
 
@@ -386,25 +351,6 @@ fn an_unterminated_pem_block_is_a_secret() {
 }
 
 #[test]
-fn ensure_id_refuses_a_conflicted_id_and_writes_nothing() {
-    let root = tempfile::tempdir().unwrap();
-    let rel = Path::new("two.md");
-    let raw = "---\nid: a\nid: b\n---\nx\n";
-    fs::write(root.path().join(rel), raw).unwrap();
-    assert_eq!(
-        ensure_id(root.path(), rel, raw).unwrap_err().kind(),
-        ErrorKind::InvalidData
-    );
-    assert_eq!(
-        brain_note::reassign_id(root.path(), rel, raw)
-            .unwrap_err()
-            .kind(),
-        ErrorKind::InvalidData
-    );
-    assert_eq!(fs::read_to_string(root.path().join(rel)).unwrap(), raw);
-}
-
-#[test]
 fn set_refuses_a_key_that_could_write_another() {
     let mut split = Split::parse("---\ntitle: x\n---\n");
     let fm = fm_of(&mut split);
@@ -449,41 +395,6 @@ fn set_keeps_crlf_line_ends() {
     assert_eq!(
         split.render(),
         "---\r\ntitle: x\r\nowner: robin\r\n---\r\nbody\r\n"
-    );
-}
-
-#[test]
-fn a_new_block_takes_the_note_line_ends_and_keeps_its_bom() {
-    let root = tempfile::tempdir().unwrap();
-    let rel = Path::new("n.md");
-    for (raw, eol) in [("a\r\nb\r\n", "\r\n"), ("\u{feff}a\nb\n", "\n")] {
-        fs::write(root.path().join(rel), raw).unwrap();
-        let (id, _) = ensure_id(root.path(), rel, raw).unwrap();
-        let bom = if raw.starts_with('\u{feff}') {
-            "\u{feff}"
-        } else {
-            ""
-        };
-        let body = raw.trim_start_matches('\u{feff}');
-        assert_eq!(
-            fs::read_to_string(root.path().join(rel)).unwrap(),
-            format!("{bom}---{eol}id: {id}{eol}---{eol}{body}")
-        );
-    }
-}
-
-#[test]
-fn reassign_id_changes_only_the_id() {
-    let root = tempfile::tempdir().unwrap();
-    let rel = Path::new("n.md");
-    let raw = "---\nid: 0195f2e0-0000-7000-8000-000000000000\ntitle: x\n---\nbody\n";
-    fs::write(root.path().join(rel), raw).unwrap();
-    let id = brain_note::reassign_id(root.path(), rel, raw).unwrap();
-    assert_eq!(id.get_version_num(), 7);
-    assert_ne!(id.to_string(), "0195f2e0-0000-7000-8000-000000000000");
-    assert_eq!(
-        fs::read_to_string(root.path().join(rel)).unwrap(),
-        format!("---\nid: {id}\ntitle: x\n---\nbody\n")
     );
 }
 
