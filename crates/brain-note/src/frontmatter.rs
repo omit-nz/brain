@@ -112,6 +112,72 @@ pub(crate) fn key_of(line: &str) -> Option<&str> {
     line.split_once(':').map(|(key, _)| key)
 }
 
+/// A note's text cut at its top-level keys: what comes before the first key (the byte order mark,
+/// the fence and any lines before the key), each key with every line up to the next key, the
+/// closing fence, and the body. Put back together it is the note's text byte for byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocks {
+    pub open: String,
+    pub items: Vec<(String, String)>,
+    pub close: String,
+    pub body: String,
+}
+
+impl Blocks {
+    pub fn render(&self) -> String {
+        let mut out = self.open.clone();
+        for (_, lines) in &self.items {
+            out.push_str(lines);
+        }
+        out.push_str(&self.close);
+        out.push_str(&self.body);
+        out
+    }
+}
+
+/// `raw` cut into `Blocks`; `None` when its frontmatter never closes or writes a key twice.
+pub fn blocks(raw: &str) -> Option<Blocks> {
+    let split = Split::parse(raw);
+    let fm = match &split.fm {
+        Err(_) => return None,
+        Ok(None) => {
+            return Some(Blocks {
+                open: String::new(),
+                items: Vec::new(),
+                close: String::new(),
+                body: split.render(),
+            });
+        }
+        Ok(Some(fm)) => fm,
+    };
+    let mut open = String::new();
+    if split.bom {
+        open.push_str(BOM);
+    }
+    open.push_str(&fm.open);
+    let mut items: Vec<(String, String)> = Vec::new();
+    for line in &fm.lines {
+        match key_of(line) {
+            Some(key) => {
+                if items.iter().any(|(k, _)| k == key) {
+                    return None;
+                }
+                items.push((key.to_string(), line.clone()));
+            }
+            None => match items.last_mut() {
+                Some((_, lines)) => lines.push_str(line),
+                None => open.push_str(line),
+            },
+        }
+    }
+    Some(Blocks {
+        open,
+        items,
+        close: fm.close.clone(),
+        body: split.body.to_string(),
+    })
+}
+
 /// `key:` at column zero, returning what follows the colon.
 fn value_after<'l>(line: &'l str, key: &str) -> Option<&'l str> {
     line.strip_prefix(key)?.strip_prefix(':')
