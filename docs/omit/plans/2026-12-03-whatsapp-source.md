@@ -12,14 +12,14 @@
 
 ## Global Constraints
 
-Gates before work: own-store plan 1 (`plan/own-store-0-7`) is merged before Task 2; the chief has answered the spec's Open question 1 (Principle 6) before Task 5. The executor stops and tells the chief if either is not true. Own-store plan 2's dialog (an osascript text window today) is used if merged; otherwise Task 5 builds what it needs.
+Gates before work: own-store plan 1 (`plan/own-store-0-7`) is merged before Task 2, and the chief sends the go for stage 2. Robin's ruling on Principle 6 (owner's yes plus a hold, holds survive deletion) is given. The executor stops and tells the chief if the first is not true. Own-store plan 2's dialog (an osascript text window today) is used if merged; otherwise Task 5 builds what it needs.
 
 - Read only: no message, reaction, read receipt, presence or typing stanza is ever sent; the outbound set is an allowlist of (tag, type) pairs. Guard: test: `outbound_stanzas_stay_inside_the_allowlist`, added by Task 4.
 - No on-demand history request is ever built, and there is one connection. Guard: test: `no_history_request_and_one_connection`, added by Task 4.
 - The session is encrypted under a Keychain-held key; no file, log, trace, note or `status` shows the key or session bytes, and no plaintext JID is a session key. Guard: test: `key_and_session_bytes_appear_nowhere`, added by Task 3.
 - A held chat's messages reach no table. Guard: test: `held_chat_reaches_no_table`, added by Task 6.
 - Chat notes are written only into the save folder, so none is shared. Guard: test: `chat_notes_are_private_by_the_own_store_rule`, added by Task 7.
-- Reconnect never loops tight and total wait never exceeds 15 minutes. Guard: test: `reconnect_backs_off_with_jitter_and_stops_on_logout`, added by Task 4.
+- Reconnect never loops tight, waits `2^attempt` seconds with jitter capped at 5 minutes (never under half a second), keeps its counter in the store across restarts, and never re-pairs in a loop. Guard: test: `reconnect_backs_off_with_jitter_and_stops_on_logout`, added by Task 4.
 - Only one file builds the real network transport. Guard: test: `real_transport_is_built_in_one_file_only`, a `brain-repo-rules` test added by Task 4 that greps the workspace for the port's transport constructor; every other test passes a fake `Transport`.
 - Store migrations only add. Guard: test: `store_migrations_only_add` (exists) and `every_store_schema_has_a_fixture` (exists), both bound to Task 2.
 - No em or en dashes in `docs/omit` text. Guard: Task 1 extends the dash check in `crates/brain-repo-rules/tests/rules.rs` (`docs/*.md` one level deep today) to `docs/omit/**`, test: `docs_omit_has_no_dashes`. Attribution is guarded by the repo's commit hook, which Task 1 confirms.
@@ -51,6 +51,8 @@ none
 - Fetching a media file on a person's ask: a later release.
 - The omit CRM side of the no-ai hold: a handoff, below.
 - Go helper: only if Task 1 shows a port failure, and then only on Robin's say.
+- Send pacing and send-side ban parking from Postbox: brain never sends.
+- A brand option for DeviceProps: a distinctive string is a cohort marker.
 
 ## Live check
 
@@ -102,7 +104,7 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 ### Task 2: The store tables and the Keychain
 
 **Files:**
-- Create: the next store migration and its `store/N.sql` fixture (`wa_account`, `wa_session`, `wa_chats`, `wa_holds`, `wa_lines`, `wa_pending`, `wa_days`; spec "Where it sits in brain's own store"), `crates/brain-platform/src/keychain.rs`
+- Create: the next store migration and its `store/N.sql` fixture (`wa_account`, `wa_session`, `wa_chats`, `wa_holds`, `wa_lines`, `wa_pending`, `wa_days`, `wa_pending_lids`, `wa_backoff`; spec "Where it sits in brain's own store"), `crates/brain-platform/src/keychain.rs`
 - Modify: the store module of brain-index (own-store plan 1 creates it) (methods), `crates/brain-platform/src/lib.rs`, `crates/brain-platform/Cargo.toml`
 
 **Interfaces:**
@@ -137,15 +139,15 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 
 **Interfaces:**
 - Consumes: Task 3's `SessionStore`, Task 1's `FakeServer`.
-- Produces: `client::run(Deps)`, `Deps { store, transport: Box<dyn Transport>, clock: Box<dyn Clock>, events: Sender<Event> }`; `Backoff::next(&mut self, rng) -> Duration` (5 s doubling, jitter up to a quarter, the total never above 15 min, reset after 60 s up); `ALLOWED_OUT: &[(&str, &str)]` derived from the recorded connect fixture and listing the active IQ only if Step 4 shows it cannot be skipped.
+- Produces: `client::run(Deps)`, `Deps { store, transport: Box<dyn Transport>, clock: Box<dyn Clock>, events: Sender<Event> }`; `Backoff::next(&mut self, rng) -> Duration` (`2^attempt` s capped at 5 min, half the base plus a random half, counter persisted in the store, reset only after 60 s up); `ALLOWED_OUT: &[(&str, &str)]` derived from the recorded connect fixture and listing the active IQ only if Step 4 shows it cannot be skipped.
 
-- [ ] **Step 1: Write the failing tests**: `outbound_stanzas_stay_inside_the_allowlist` (the full harness session; a read receipt of type read, a presence and a chatstate each make it fail); `no_history_request_and_one_connection`; `reconnect_backs_off_with_jitter_and_stops_on_logout` (fake clock, a stream-replaced also stops); `skipping_the_active_iq_is_possible_or_the_allowlist_says_why` (records what skipping does to the offline drain on the harness); `real_transport_is_built_in_one_file_only` (rules).
+- [ ] **Step 1: Write the failing tests**: `outbound_stanzas_stay_inside_the_allowlist` (the full harness session; a read receipt of type read, a presence and a chatstate each make it fail); `no_history_request_and_one_connection`; `device_props_blend_in` (Os `Chrome (Linux)`, desktop platform, through `with_device_props`); `signed_prekey_rotates_when_due` (harness, fake clock, drives the port's `RotateKeyJob`); `reconnect_backs_off_with_jitter_and_stops_on_logout` (fake clock; stream-replaced, logged-out and a 409 rejected user agent all stop for good; the counter survives a restart; no re-pair loop); `lid_resolution_falls_back_in_three_steps_and_never_shows_blank` (phone number on the event, then the port's lookup, then `wa_pending_lids` with additive 1 s backoff capped at 30 s; renamed when resolved); `history_window_is_set_at_pairing_if_the_port_exposes_it`; `skipping_the_active_iq_is_possible_or_the_allowlist_says_why` (records what skipping does to the offline drain on the harness); `real_transport_is_built_in_one_file_only` (rules).
 - [ ] **Step 2: Run to see them fail.**
 - [ ] **Step 3: Implement.** Presence policy `Manual`, `set_auto_reconnect(false)`, reconnect driven by `Backoff`. The thread has its own multi-thread tokio runtime.
 - [ ] **Step 4: Run the tests; expected PASS.** Write what the connect fixture shows back into the Library contract.
 - [ ] **Step 5: Commit.**
 
-### Task 5: Link, the hold screen, unlink and being unlinked (needs the chief's answer to Open question 1)
+### Task 5: Link, the hold screen, unlink and being unlinked
 
 **Files:**
 - Create: `crates/brain/src/whatsapp/link.rs`, `crates/brain-platform/src/qr_window.rs` (a window that shows an image, redraws on each QR the port emits and closes on pair success or timeout, with `Unsupported` off macOS), `crates/brain/tests/it/whatsapp_link.rs`
@@ -231,6 +233,6 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 
 ### Task 11: The first live link (waits for Robin; never part of an omit run)
 
-- [ ] **Step 1: Stop and ask the chief for Robin's go and the spare number and phone.** Link nothing without it.
+- [ ] **Step 1: Stop and ask the chief for Robin's go and the spare number and phone.** Link nothing without it. The main number only when Robin says so after the spare has run a week with no warning.
 - [ ] **Step 2: With the go, run each Live check item and ledger it as `Live check: <item>: <what was seen>`.**
 - [ ] **Step 3: Fix what the live run shows, each with a regression test that fails on the old code; final review per `~/.claude-bot/templates/final-review-vision.md`; report.**
