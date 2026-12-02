@@ -40,7 +40,7 @@ CREATE TABLE notes (
     here INTEGER NOT NULL CHECK (here IN (0, 1)),
     missed INTEGER NOT NULL DEFAULT 0,
     gone_at TEXT,
-    purged INTEGER NOT NULL DEFAULT 0,
+    purge_owed_at TEXT,
     made_hash BLOB,
     kept TEXT CHECK (kept IN ('kept', 'skipped')),
     status TEXT CHECK (status IN ('open', 'done')),

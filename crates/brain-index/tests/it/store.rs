@@ -445,10 +445,71 @@ fn a_note_made_private_is_gone_even_across_a_cut() {
     let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
     let private = "---\nvisibility: private\n---\n";
     f.put("a.md", &format!("{private}a note\n"));
-    assert_eq!(pass(&f).gone, [a.parse::<uuid::Uuid>().unwrap()]);
+    let a: uuid::Uuid = a.parse().unwrap();
+    assert_eq!(pass(&f).gone, [a]);
+    Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&[a])
+        .unwrap();
     f.put("b.md", &format!("{private}b note\n"));
     cut(&f, ("BRAIN_TEST_ABORT_AFTER_NOTES", "1"));
     assert_eq!(pass(&f).gone, [b.parse::<uuid::Uuid>().unwrap()]);
+}
+
+/// A purge a note is owed, for going private, leaving search or going, is asked for at every
+/// pass until it is done: a crash before the daemon purges loses nothing.
+#[test]
+fn a_purge_owed_is_asked_for_until_it_is_done() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    f.put("b.md", "b note\n");
+    pass(&f);
+    let id = |p: &str| f.record_of(p).unwrap().parse::<uuid::Uuid>().unwrap();
+    let (a, b) = (id("a.md"), id("b.md"));
+    f.put("a.md", "---\nvisibility: private\n---\na note\n");
+    f.put("b.md", &"x".repeat(brain_note::MAX_NOTE_BYTES as usize + 1));
+    let mut owed = vec![a, b];
+    owed.sort();
+    assert_eq!(
+        pass(&f).gone,
+        owed,
+        "owed, and the daemon is killed before it purges"
+    );
+    let since = |id: uuid::Uuid| -> String {
+        one(
+            &f.store(),
+            "SELECT purge_owed_at FROM notes WHERE id = ?1",
+            [id.to_string()],
+        )
+    };
+    let first = since(b);
+    assert_eq!(pass(&f).gone, owed, "so the next pass asks again");
+    fs::remove_file(f.vault.path().join("b.md")).unwrap();
+    pass(&f);
+    pass(&f);
+    assert_eq!(since(b), first, "gone since, owed since it first was");
+    Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&[a])
+        .unwrap();
+    assert_eq!(pass(&f).gone, [b]);
+}
+
+/// Only a note that leaves sharing owes a purge: an edited note that stays shared does not, nor
+/// does a private note that is edited or leaves search.
+#[test]
+fn only_a_note_that_leaves_sharing_owes_a_purge() {
+    let f = Fixture::new();
+    let private = "---\nvisibility: private\n---\n";
+    f.put("shared.md", "a note\n");
+    f.put("private.md", &format!("{private}a note\n"));
+    f.put("large.md", &format!("{private}a note\n"));
+    pass(&f);
+    f.put("shared.md", "a note, edited\n");
+    f.put("private.md", &format!("{private}a note, edited\n"));
+    let large = "x".repeat(brain_note::MAX_NOTE_BYTES as usize);
+    f.put("large.md", &format!("{private}{large}"));
+    assert_eq!(pass(&f).gone, Vec::<uuid::Uuid>::new());
 }
 
 /// An edit that leaves the file's modified time as it was is read all the same: its size changed.

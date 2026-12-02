@@ -38,12 +38,12 @@ impl Store {
         Ok(Store { conn })
     }
 
-    /// Records that the traces of these gone notes were purged, so no later pass asks again.
+    /// Records that the traces of these notes were purged, so no later pass asks again.
     pub fn mark_purged(&self, ids: &[Uuid]) -> anyhow::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for id in ids {
             tx.execute(
-                "UPDATE notes SET purged = 1 WHERE id = ?1",
+                "UPDATE notes SET purge_owed_at = NULL WHERE id = ?1",
                 [id.to_string()],
             )?;
         }

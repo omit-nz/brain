@@ -11,7 +11,7 @@ use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use brain_note::{Entry, Note, Place, Skip, Vault, rel_key};
+use brain_note::{Disclosure, Entry, Note, Place, Skip, Vault, rel_key};
 use brain_platform::fs::{FileId, file_id};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -41,8 +41,8 @@ pub struct Reindexed {
     pub moved: usize,
     pub removed: usize,
     pub skipped: Vec<(String, Skip)>,
-    /// Records gone whose traces are not purged yet, and notes that stopped being shared: whatever
-    /// was kept of their text elsewhere should go.
+    /// Records owed a purge, gone or no longer shared, until `Store::mark_purged` says it was
+    /// done: whatever was kept of their text elsewhere should go.
     pub gone: Vec<Uuid>,
 }
 
@@ -335,9 +335,10 @@ impl Index {
             let (rec, id) = (&records[i], records[i].id.to_string());
             if rec.missed {
                 tx.execute(
-                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1, purged = 0 WHERE id = ?2",
+                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1 WHERE id = ?2",
                     params![at, id],
                 )?;
+                owe(&tx, &rec.id, &at)?;
                 tx.execute("DELETE FROM store.confirmed_words WHERE note = ?1", [&id])?;
                 history(&tx, &id, &at, "gone", Some(&rec.path), None)?;
             } else {
@@ -377,6 +378,12 @@ impl Index {
                 "DELETE FROM store.confirmed_words WHERE note = ?1",
                 [id.to_string()],
             )?;
+        }
+        for id in unsearched
+            .iter()
+            .filter(|id| shared_before.contains(&id.to_string()))
+        {
+            owe(&tx, id, &at)?;
         }
         tx.commit()?;
         abort_at("store-committed");
@@ -443,6 +450,11 @@ impl Index {
                             out.changed += 1;
                         }
                         update(&tx, &records[r], note, file, today, &at)?;
+                        if shared_before.contains(&c.id.to_string())
+                            && !matches!(note.disclosure, Disclosure::Shared)
+                        {
+                            owe(&tx, &c.id, &at)?;
+                        }
                     }
                 }
             }
@@ -495,7 +507,7 @@ impl Index {
         }
         tx.commit()?;
 
-        out.gone = self.gone(source, &shared_before, &missed, &records)?;
+        out.gone = self.gone(source)?;
         Ok(out)
     }
 
@@ -628,38 +640,24 @@ impl Index {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Gone records whose traces are not purged yet, and notes still here that stopped being
-    /// shared in this pass or left search; a note missed once is not gone yet.
-    fn gone(
-        &self,
-        source: i64,
-        shared_before: &HashSet<String>,
-        missed: &[usize],
-        records: &[Record],
-    ) -> anyhow::Result<Vec<Uuid>> {
+    /// The records whose traces are owed a purge: gone, or no longer shared, and not purged yet.
+    fn gone(&self, source: i64) -> anyhow::Result<Vec<Uuid>> {
         let mut st = self.conn.prepare(
-            "SELECT id FROM store.notes WHERE source = ?1 AND here = 0 AND purged = 0 ORDER BY id",
+            "SELECT id FROM store.notes WHERE source = ?1 AND purge_owed_at IS NOT NULL ORDER BY id",
         )?;
-        let mut gone: Vec<Uuid> = st
-            .query_map([source], |r| r.get::<_, String>(0))?
+        st.query_map([source], |r| r.get::<_, String>(0))?
             .map(|id| Ok(id?.parse()?))
-            .collect::<anyhow::Result<_>>()?;
-        let shared_now: HashSet<String> = self
-            .pairs("SELECT note, disclosure FROM main.notes")?
-            .into_iter()
-            .filter(|(_, d)| d == "shared")
-            .map(|(n, _)| n)
-            .collect();
-        let once: HashSet<String> = missed.iter().map(|&i| records[i].id.to_string()).collect();
-        for id in shared_before.difference(&shared_now) {
-            if !once.contains(id) {
-                gone.push(id.parse()?);
-            }
-        }
-        gone.sort();
-        gone.dedup();
-        Ok(gone)
+            .collect()
     }
+}
+
+/// Records that the traces of a record are owed a purge, from `at` unless already owed.
+fn owe(tx: &Transaction<'_>, id: &Uuid, at: &str) -> anyhow::Result<()> {
+    tx.execute(
+        "UPDATE store.notes SET purge_owed_at = coalesce(purge_owed_at, ?1) WHERE id = ?2",
+        params![at, id.to_string()],
+    )?;
+    Ok(())
 }
 
 fn history(
