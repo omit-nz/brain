@@ -115,6 +115,7 @@ public func record(
     var watch = SilenceWatch(start: began.timeIntervalSinceReferenceDate)
     var devices: [Side: String] = [:]
     var peaks: [Side: Float] = [:]
+    var warnedAt: [Side: TimeInterval] = [:]
     // The stream ending without a key keeps the audio.
     var pressed = Key.keep
     loop: for await message in messages {
@@ -131,7 +132,17 @@ public func record(
             }
             devices[side] = name
         case .tick:
-            let silent = watch.tick(at: now().timeIntervalSinceReferenceDate)
+            let at = now().timeIntervalSinceReferenceDate
+            let silent = watch.tick(at: at)
+            for side in [Side.you, Side.them] {
+                guard silent.contains(side) else {
+                    warnedAt[side] = nil
+                    continue
+                }
+                if let last = warnedAt[side], at - last < silenceReminder { continue }
+                warnedAt[side] = at
+                terminal.say(silenceWarning(side, device: devices[side]))
+            }
             terminal.status(statusLine(elapsed: now().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices))
             peaks = [:]
         case .key(let key):
@@ -236,6 +247,16 @@ private func newSession(in work: URL, at: Date) throws -> (URL, FileLock) {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     guard let lock = FileLock(folder) else { throw CocoaError(.fileLocking) }
     return (folder, lock)
+}
+
+/// How often a side that stays silent is warned about again.
+let silenceReminder: TimeInterval = 60
+
+/// A silent side goes into the log, not only the status row that the next tick rewrites: a
+/// terminal without Microphone permission records silence and says nothing else.
+func silenceWarning(_ side: Side, device: String?) -> String {
+    let named = device.map { " (\($0))" } ?? ""
+    return "\(side.rawValue): nothing heard for 15 seconds\(named). If this is not a quiet moment, this terminal may lack a permission: System Settings, Privacy & Security, Microphone, and Screen & System Audio Recording. Fix it before you rely on this recording."
 }
 
 /// One row of an 80 column window: a silent side shows its device in place of its meter.
