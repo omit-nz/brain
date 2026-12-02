@@ -1832,6 +1832,40 @@ fn a_confirmation_a_pass_reads_keeps_its_words() {
         (false, Some("2026-11-20")),
         "a line undone after the note came back from gone"
     );
+
+    // A memory that held a secret for a pass, then the line undone and done again.
+    let rel = "working-memory/proj/m.md";
+    f.put(rel, &confirmed("2026-11-01", "the alarm code is 4411"));
+    pass(&f);
+    let m = f.record_of(rel).unwrap();
+    f.put(rel, &confirmed("2026-11-01", "the alarm code is 9999"));
+    pass(&f);
+    f.put(rel, &format!("PASSWORD={}\n", "q7".repeat(6)));
+    pass(&f);
+    f.put(rel, "the alarm code is 9999\n");
+    pass(&f);
+    f.put(rel, &confirmed("2026-11-01", "the alarm code is 9999"));
+    pass(&f);
+    assert!(!confirmed_words(&f, &m).0, "back from withheld");
+
+    // A day typed in the future is taken as today, so a later confirmation still counts.
+    f.put("d.md", &confirmed("2062-11-20", "the safe code is 4411"));
+    pass(&f);
+    let d = f.record_of("d.md").unwrap();
+    f.put("d.md", &confirmed("2062-11-20", "the safe code is 9999"));
+    pass(&f);
+    let later = crate::now() + jiff::SignedDuration::from_hours(48);
+    let day = later.to_zoned(jiff::tz::TimeZone::system()).date();
+    f.put(
+        "d.md",
+        &confirmed(&day.to_string(), "the safe code is 9999"),
+    );
+    f.index().reindex(&f.vault(), later).unwrap();
+    assert_eq!(
+        confirmed_words(&f, &d),
+        words("the safe code is 9999"),
+        "confirmed after a day typed in the future"
+    );
 }
 
 /// Once a gone note's path is hashed, no file brain keeps beside its copies holds its name or the

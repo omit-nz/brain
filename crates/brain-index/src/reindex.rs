@@ -763,7 +763,7 @@ pub(crate) fn insert(
         ],
     )?;
     if let Some(day) = &confirmed.0 {
-        keep_words(tx, &id, n, day)?;
+        keep_words(tx, &id, n, day, today)?;
     }
     file_history(tx, &id, at, "new", Some(path), n, (size, mtime_ns))
 }
@@ -835,7 +835,7 @@ fn update(
                     )?;
                 }
                 if let ("confirmed", Some(day)) = (column, &value) {
-                    keep_words(tx, &id, n, day)?;
+                    keep_words(tx, &id, n, day, today)?;
                 }
                 told = true;
             }
@@ -864,8 +864,17 @@ fn update(
 /// The words a confirmation of `day` is of, as they are when it is read, kept only when no
 /// confirmation was taken before or `day` is later than the one that was: a line that goes for a
 /// pass, a note back from gone or an older version put back comes back to the words it confirmed,
-/// never to the words there now.
-fn keep_words(tx: &Transaction<'_>, id: &str, n: &Note, day: &str) -> anyhow::Result<()> {
+/// never to the words there now. A day still to come, a typo or a clock run ahead, is taken as
+/// `today`, so it never holds back a later confirmation.
+fn keep_words(
+    tx: &Transaction<'_>,
+    id: &str,
+    n: &Note,
+    day: &str,
+    today: Date,
+) -> anyhow::Result<()> {
+    let today = today.to_string();
+    let day = day.min(today.as_str());
     let later = tx.execute(
         "UPDATE store.notes SET confirmed_hash = words_hash, confirmed_for = ?2
          WHERE id = ?1 AND (confirmed_for IS NULL OR confirmed_for < ?2)",
