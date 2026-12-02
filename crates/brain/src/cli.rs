@@ -831,7 +831,8 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
                     "score": h.score,
                     "snippet": h.snippet,
                     "said": h.said.map(|d| d.to_string()),
-                    "file_changed": h.modified.map(|d| d.to_string()),
+                    "changed": h.changed.map(|d| d.to_string()),
+                    "first_seen": h.first_seen.to_string(),
                     "overtaken_by": h.overtaken_by,
                     "source_newer": newer.is_some(),
                 })
@@ -858,9 +859,12 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
                 )
             })
             .unwrap_or_default();
-        let said = h.said.map(|d| format!(", said {d}")).unwrap_or_default();
+        let said = match h.said {
+            Some(d) => format!(", said {d}"),
+            None => format!(", first seen {}", h.first_seen),
+        };
         let changed = h
-            .modified
+            .changed
             .map(|d| format!(", changed {d}"))
             .unwrap_or_default();
         let overtaken = h

@@ -150,7 +150,48 @@ fn a_file_time_never_dates_a_note() {
     f.put("a.md", "quince\n");
     let found = words(&f, "quince");
     assert_eq!(found.hits[0].said, None);
-    assert!(found.hits[0].modified.is_some());
+    assert_eq!(found.hits[0].changed, None);
+}
+
+#[test]
+fn an_undated_note_shows_first_seen_and_is_never_latest() {
+    let f = Fixture::new();
+    f.put(
+        "watering.md",
+        "---\ntitle: Watering decision\ndate: 2026-10-01\n---\nThe decision on watering: water the tomatoes every second morning.\n",
+    );
+    f.put(
+        "notes/watering.md",
+        "watering decision: water the tomatoes at dusk, every day.\n",
+    );
+    let latest = ask(&f, "latest decision on watering");
+    assert_eq!(paths(&latest), ["watering.md", "notes/watering.md"]);
+    let undated = hit(&latest, "notes/watering.md");
+    assert_eq!(undated.said, None);
+    assert_eq!(undated.first_seen, super::today());
+}
+
+#[test]
+fn a_restored_folder_does_not_read_as_news() {
+    let f = Fixture::new();
+    let text = "---\ndate: 2026-03-02\n---\nquince cuttings go in the shade house\n";
+    f.put("a.md", text);
+    words(&f, "quince");
+    f.put("restored/a.md", text);
+    let found = words(&f, "quince");
+    let copy = hit(&found, "restored/a.md");
+    assert_eq!(copy.said, Some(date(2026, 3, 2)));
+    assert_eq!(copy.changed, None);
+    assert_eq!(copy.first_seen, super::today());
+}
+
+#[test]
+fn changed_is_the_day_brain_saw_the_words_change() {
+    let f = Fixture::new();
+    f.put("a.md", "quince cuttings go in the shade house\n");
+    words(&f, "quince");
+    f.put("a.md", "quince cuttings go in the glasshouse\n");
+    assert_eq!(words(&f, "quince").hits[0].changed, Some(super::today()));
 }
 
 const OLD_ID: &str = "0195f2e0-0000-7000-8000-0000000000d1";
