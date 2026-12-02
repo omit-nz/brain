@@ -763,7 +763,7 @@ pub(crate) fn insert(
         ],
     )?;
     if confirmed.0.is_some() {
-        keep_words(tx, &id, n)?;
+        keep_words(tx, &id, n, false)?;
     }
     file_history(tx, &id, at, "new", Some(path), n, (size, mtime_ns))
 }
@@ -834,11 +834,9 @@ fn update(
                         params![today.to_string(), id],
                     )?;
                 }
-                if column == "confirmed" {
-                    match value {
-                        Some(_) => keep_words(tx, &id, n)?,
-                        None => forget_words(tx, &id)?,
-                    }
+                if column == "confirmed" && value.is_some() {
+                    let again = held.as_deref().is_some_and(|h| h.parse::<Date>().is_ok());
+                    keep_words(tx, &id, n, again)?;
                 }
                 told = true;
             }
@@ -854,9 +852,6 @@ fn update(
                     ),
                     [&id],
                 )?;
-                if column == "confirmed" {
-                    forget_words(tx, &id)?;
-                }
             }
             _ => {}
         }
@@ -867,8 +862,19 @@ fn update(
     Ok(())
 }
 
-/// The words a confirmation is of, as they are when it is read; the next one replaces them.
-fn keep_words(tx: &Transaction<'_>, id: &str, n: &Note) -> anyhow::Result<()> {
+/// The words a confirmation is of, as they are when it is read. Only a first confirmation, or a
+/// date changed to another date (`again`), sets them: a line that went for a pass, read empty,
+/// doubled, undone or unreadable, comes back to the words it confirmed, never to the words there
+/// now. Erring the other way only asks the person to confirm again.
+fn keep_words(tx: &Transaction<'_>, id: &str, n: &Note, again: bool) -> anyhow::Result<()> {
+    let held: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM store.confirmed_words WHERE note = ?1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if held && !again {
+        return Ok(());
+    }
     tx.execute(
         "UPDATE store.notes SET confirmed_hash = words_hash WHERE id = ?1",
         [id],
@@ -876,20 +882,6 @@ fn keep_words(tx: &Transaction<'_>, id: &str, n: &Note) -> anyhow::Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO store.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)",
         params![id, n.title, n.body],
-    )?;
-    Ok(())
-}
-
-/// No words are kept for a record that holds no confirmation.
-fn forget_words(tx: &Transaction<'_>, id: &str) -> anyhow::Result<()> {
-    tx.execute(
-        "UPDATE store.notes SET confirmed_hash = NULL WHERE id = ?1 AND confirmed IS NULL",
-        [id],
-    )?;
-    tx.execute(
-        "DELETE FROM store.confirmed_words
-         WHERE note = ?1 AND (SELECT confirmed FROM store.notes WHERE id = ?1) IS NULL",
-        [id],
     )?;
     Ok(())
 }

@@ -1717,80 +1717,80 @@ fn confirmed_words(f: &Fixture, id: &str) -> (bool, Option<String>) {
     (hash, body)
 }
 
-/// A confirmation a pass reads keeps the words as they are then, a later one replaces them, and
-/// one taken away takes them too.
+/// A confirmation a pass reads keeps the words as they are then, and only a first one or a line
+/// changed in place sets them: a line taken away or unreadable leaves them, so one that comes back
+/// never makes words nobody confirmed the confirmed ones.
 #[test]
 fn a_confirmation_a_pass_reads_keeps_its_words() {
     let f = Fixture::new();
-    f.put(
-        "a.md",
-        "---\nconfirmed: 2026-11-01\n---\nthe gate code is 4411\n",
-    );
+    let words = |body: &str| (true, Some(format!("{body}\n")));
+    let stale = |body: &str| (false, Some(format!("{body}\n")));
+    let confirmed = |date: &str, body: &str| format!("---\nconfirmed: {date}\n---\n{body}\n");
+    f.put("a.md", &confirmed("2026-11-01", "the gate code is 4411"));
     f.put("b.md", "the kettle is fixed\n");
     pass(&f);
     let [a, b] = ["a.md", "b.md"].map(|p| f.record_of(p).unwrap());
-    let words = |body: &str| (true, Some(format!("{body}\n")));
     assert_eq!(
         confirmed_words(&f, &a),
         words("the gate code is 4411"),
         "a new note"
     );
     assert_eq!(confirmed_words(&f, &b), (false, None));
-    f.put(
-        "b.md",
-        "---\nconfirmed: 2026-11-02\n---\nthe kettle is fixed\n",
-    );
+    f.put("b.md", &confirmed("2026-11-02", "the kettle is fixed"));
     pass(&f);
     assert_eq!(
         confirmed_words(&f, &b),
         words("the kettle is fixed"),
         "a line added"
     );
-    f.put(
-        "b.md",
-        "---\nconfirmed: 2026-11-03\n---\nthe kettle is new\n",
-    );
+    f.put("b.md", &confirmed("2026-11-03", "the kettle is new"));
     pass(&f);
     assert_eq!(
         confirmed_words(&f, &b),
         words("the kettle is new"),
         "confirmed again"
     );
-    f.put(
-        "a.md",
-        "---\nconfirmed: someday\n---\nthe gate code is 4411\n",
-    );
-    pass(&f);
-    assert_eq!(
-        confirmed_words(&f, &a),
-        (false, None),
-        "a line that does not parse"
-    );
     f.put("b.md", "the kettle is new\n");
     pass(&f);
     assert_eq!(
         confirmed_words(&f, &b),
-        (false, None),
+        words("the kettle is new"),
         "the line taken away"
     );
-    f.put(
-        "c.md",
-        "---\nconfirmed: 2026-11-01\n---\nthe spare key is gone\n",
-    );
+
+    // Edited since it was confirmed; then each way a line goes for a pass and comes back.
+    f.put("a.md", &confirmed("2026-11-01", "the gate code is 9999"));
     pass(&f);
-    let c = f.record_of("c.md").unwrap();
-    f.store()
-        .execute(
-            "UPDATE notes SET confirmed = '2026-11-20' WHERE id = ?1",
-            [&c],
-        )
-        .unwrap();
-    f.put("c.md", "the spare key is gone\n");
+    let back = confirmed("2026-11-01", "the gate code is 9999");
+    for (how, away) in [
+        ("read empty mid-save", String::new()),
+        (
+            "a line duplicated",
+            "---\nconfirmed: 2026-11-01\nconfirmed: 2026-11-01\n---\nthe gate code is 9999\n"
+                .to_string(),
+        ),
+        ("a line undone", "the gate code is 9999\n".to_string()),
+        (
+            "a line that does not parse",
+            confirmed("someday", "the gate code is 9999"),
+        ),
+    ] {
+        f.put("a.md", &away);
+        pass(&f);
+        f.put("a.md", &back);
+        pass(&f);
+        assert_eq!(
+            confirmed_words(&f, &a),
+            stale("the gate code is 4411"),
+            "{how}"
+        );
+    }
+    f.put("a.md", &confirmed("2026-11-20", "the gate code is 9999"));
     pass(&f);
     assert_eq!(
-        confirmed_words(&f, &c),
-        words("the spare key is gone"),
-        "a command confirmed it since"
+        confirmed_words(&f, &a),
+        words("the gate code is 9999"),
+        "confirmed again"
     );
 }
 

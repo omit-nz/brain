@@ -1119,12 +1119,16 @@ fn removes_told(sql: &str) -> bool {
             .collect();
         let adds = match words.first() {
             None | Some(&"create") => true,
-            Some(&"alter") => words.contains(&"add"),
+            // `alter table [schema.]name add`.
+            Some(&"alter") => words.get(3..5).is_some_and(|w| w.contains(&"add")),
             Some(&"insert") => {
                 matches!(words.get(1..3), Some(["into", _] | ["or", "ignore"]))
                     && !words.contains(&"update")
             }
-            Some(&"update") => !words.iter().any(|w| TOLD.contains(w)),
+            Some(&"update") => {
+                !matches!(words.get(1..3), Some(["or", w]) if *w != "ignore")
+                    && !words.iter().any(|w| TOLD.contains(w))
+            }
             Some(_) => false,
         };
         !adds
@@ -1166,6 +1170,8 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "INSERT INTO confirmed_words(note, title, body) VALUES ('x', '', '')
          ON CONFLICT(note) DO UPDATE SET body = '';",
         "CREATE TRIGGER t AFTER INSERT ON notes BEGIN DELETE FROM history; END;",
+        "UPDATE OR REPLACE notes SET path = 'a.md', here = 1, missed = 0;",
+        "ALTER TABLE notes RENAME COLUMN owner TO add;",
     ] {
         assert!(removes_told(planted), "{planted}");
     }
@@ -1174,6 +1180,8 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "UPDATE notes SET size = 0;",
         "INSERT INTO meta(key, value) VALUES ('a', 'b');",
         "INSERT OR IGNORE INTO meta(key, value) VALUES ('a', 'b');",
+        "ALTER TABLE main.notes ADD COLUMN y TEXT;",
+        "UPDATE OR IGNORE notes SET size = 0;",
         "INSERT INTO meta(key, value) VALUES ('a', 'b') ON CONFLICT DO NOTHING;",
         "-- drop nothing\nCREATE INDEX a ON notes(path);",
     ] {
