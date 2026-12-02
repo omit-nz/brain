@@ -55,7 +55,8 @@ public struct Permissions: Sendable {
     public var openPane: @Sendable (Permission) -> Void
     /// The app macOS charges the microphone and system audio to: brain's own app, or the terminal it runs in.
     public var holder: String
-    /// Names this build of the recorder: a new build is a new app to macOS, so an old grant proves nothing.
+    /// Names the recorder's build and its holder. A grant is trusted for a week on the same build, then tested again: macOS can lose or
+    /// revoke it without brain knowing.
     public var build: String
 
     public init(
@@ -202,7 +203,7 @@ private func checkPermissions(_ permissions: Permissions, env: Env, terminal: Te
         return 1
     }
     let stamp = env.work.deletingLastPathComponent().appendingPathComponent("permissions.json")
-    if Stamp.read(stamp)?.build == permissions.build { return nil }
+    if let last = Stamp.read(stamp), last.build == permissions.build, now.timeIntervalSince(last.heardAt) < 7 * 86400 { return nil }
     let verdict = await permissions.testSystemAudio()
     if verdict == .granted {
         Stamp(build: permissions.build, heardAt: now).write(stamp)
@@ -213,9 +214,9 @@ private func checkPermissions(_ permissions: Permissions, env: Env, terminal: Te
         terminal.say(Permission.systemAudio.missing(holder: permissions.holder))
         permissions.openPane(.systemAudio)
     case .soundOff:
-        terminal.say("Your sound is off, so \(permissions.holder) could not check that it can hear the call.")
+        terminal.say("Your sound is off, so the check could not run.")
     default:
-        terminal.say("\(permissions.holder) could not run the check that it can hear the call.")
+        terminal.say("The check that the call can be heard could not run.")
     }
     if yes(terminal.ask("Record just your side for now? [y/N] ")) { return nil }
     terminal.say("Nothing was recorded.")

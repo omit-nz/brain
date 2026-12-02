@@ -124,7 +124,7 @@ private let askedForYourSide = "Record just your side for now? [y/N] "
     _ = await record(env: folders.env, terminal: terminal, capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: Clock().now)
     #expect(fake.opened.isEmpty)
     #expect(!terminal.said.contains(Permission.systemAudio.missing(holder: "brain")))
-    #expect(terminal.everything.contains("could not run the check"))
+    #expect(terminal.everything.contains("could not run"))
 }
 
 @Test func aFailedStartOrSoundIsNotAVerdictOnThePermission() async {
@@ -267,7 +267,7 @@ private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
         env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), permissions: FakePermissions().permissions,
         now: clock.now, tick: .milliseconds(5))
     #expect(terminal.everything.contains("them silent: no device"))
-    #expect(!terminal.said.contains(Permission.systemAudio.missing(holder: "brain")))
+    #expect(!terminal.said.contains(Permission.systemAudio.quiet(holder: "brain")))
 }
 
 @Test func aTerminalRunNamesTheTerminalNotBrain() async throws {
@@ -281,4 +281,50 @@ private func kept(_ events: [CaptureEvent]) async throws -> (Folders, Session) {
     #expect(terminal.everything.contains("Switch Rex on"))
     #expect(!terminal.everything.contains("Switch brain on"))
     #expect(Panel(permission: .systemAudio, alreadyGranted: false, holder: "Rex").steps[0] == "Drag Rex into System Audio Recording")
+}
+
+@Test func aSilentYouSideDoesNotBlameThePermission() async {
+    let capture = FakeCapture()
+    capture.events = [.level(.you, 0), .level(.them, 0.4)]
+    let terminal = FakeTerminal(key: nil)
+    _ = await check(terminal: terminal, capture: capture, playSound: {}, pause: { _ in })
+    #expect(!terminal.everything.contains("Switch brain on"))
+}
+
+@Test func aMutedOutputStopsACheckBeforeItRecords() async {
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(key: nil)
+    #expect(await check(terminal: terminal, capture: capture, outputAudible: { false }, playSound: {}, pause: { _ in }) == 1)
+    #expect(capture.starts == 0)
+    #expect(terminal.everything.contains("Your sound is off"))
+}
+
+@Test func aStampOlderThanAWeekRunsTheTestAgain() async throws {
+    let folders = try Folders()
+    let fake = FakePermissions()
+    let clock = Clock()
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: clock.now)
+    clock.advance(6 * 86400)
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: clock.now)
+    #expect(fake.tests == 1)
+    clock.advance(2 * 86400)
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n"]), capture: FakeCapture(), finisher: FakeFinisher(), permissions: fake.permissions, now: clock.now)
+    #expect(fake.tests == 2)
+}
+
+@Test func anInterruptedTestsAudioIsSweptNextTime() async throws {
+    let temporary = FileManager.default.temporaryDirectory
+    let old = temporary.appendingPathComponent("brain-meet-test-\(UUID().uuidString)")
+    let fresh = temporary.appendingPathComponent("brain-meet-check-\(UUID().uuidString)")
+    for folder in [old, fresh] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: folder.appendingPathComponent("them.caf"))
+    }
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-7200)], ofItemAtPath: old.path)
+    let capture = FakeCapture()
+    capture.events = [.level(.them, 0.5)]
+    _ = await test(capture)
+    #expect(!FileManager.default.fileExists(atPath: old.path))
+    #expect(FileManager.default.fileExists(atPath: fresh.path))
+    try? FileManager.default.removeItem(at: fresh)
 }

@@ -3,7 +3,7 @@ import Foundation
 /// `brain meet check`: records a few seconds while another program plays a sound, and says whether
 /// each side was heard. The audio is deleted however this ends.
 public func check(
-    terminal: Terminal, capture: Capture, holder: String = "brain", prepare: @Sendable () async throws -> Void = {},
+    terminal: Terminal, capture: Capture, holder: String = "brain", outputAudible: @Sendable () -> Bool = { true }, prepare: @Sendable () async throws -> Void = {},
     playSound: @escaping @Sendable () async throws -> Void,
     pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 ) async -> Int32 {
@@ -18,6 +18,11 @@ public func check(
         terminal.say("brain meet check could not fetch what transcription needs: \(error.localizedDescription)")
         return 1
     }
+    guard outputAudible() else {
+        terminal.say("Your sound is off, so the check could not run. Turn it up and run it again.")
+        return 1
+    }
+    sweepLeftovers()
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("brain-meet-check-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
     let levels = Levels()
@@ -63,8 +68,7 @@ public func check(
         terminal.say(result.heard ? "\(side.rawValue): heard (\(result.device))" : "\(side.rawValue): SILENT (\(result.device))")
         good = good && result.heard
     }
-    for (side, permission) in [(Side.you, Permission.microphone), (.them, .systemAudio)] where !levels.report(side).heard {
-        terminal.say(permission.missing(holder: holder))
-    }
+    // Only the call's side: the microphone is granted by the time a check records at all.
+    if !levels.report(.them).heard { terminal.say(Permission.systemAudio.missing(holder: holder)) }
     return good ? 0 : 1
 }

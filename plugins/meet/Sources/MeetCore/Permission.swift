@@ -53,6 +53,7 @@ public func testSystemAudio(
     pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 ) async -> Verdict {
     guard outputAudible() else { return .soundOff }
+    sweepLeftovers()
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("brain-meet-test-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
     let levels = Levels()
@@ -71,4 +72,16 @@ public func testSystemAudio(
     await capture.stop()
     guard played else { return .couldNotTest }
     return levels.report(.them).heard ? .granted : .notHeard
+}
+
+/// Removes the audio of a test or check that was cut off (Ctrl-C, a closed panel), which no cleanup of its own ran for. A
+/// folder under ten minutes old may belong to a test running now.
+func sweepLeftovers(now: Date = Date()) {
+    let temporary = FileManager.default.temporaryDirectory
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: temporary.path)) ?? []
+    where name.hasPrefix("brain-meet-test-") || name.hasPrefix("brain-meet-check-") {
+        let folder = temporary.appendingPathComponent(name)
+        let modified = (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date
+        if let modified, now.timeIntervalSince(modified) > 600 { try? FileManager.default.removeItem(at: folder) }
+    }
 }
