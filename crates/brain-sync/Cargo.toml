@@ -11,9 +11,19 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 automerge.workspace = true
+brain-log = { path = "../brain-log" }
 brain-note = { path = "../brain-note" }
+brain-platform = { path = "../brain-platform" }
+chacha20poly1305.workspace = true
+data-encoding.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+sha2 = "0.10"
+x25519-dalek.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 proptest.workspace = true
 
 [[test]]
