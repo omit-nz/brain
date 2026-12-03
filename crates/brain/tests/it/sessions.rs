@@ -9,7 +9,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
 use super::Home;
-use super::daemon::{Daemon, until};
+use super::daemon::{Daemon, count, notes, until};
 use super::import::link_dir;
 
 /// A minute, an hour, a day.
@@ -512,7 +512,7 @@ fn off_holds_while_a_daemon_runs() {
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
     until(
         "the first session read",
-        || sessions_json(&h)["exchanges"] == 1,
+        || exchanges(&h) == 1,
         || d.stderr(),
     );
     h.run(&["transcripts", "off"]);
@@ -538,11 +538,7 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
         session(&h, "-work-kiln", name, &said);
     }
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "60000")]);
-    until(
-        "every session read",
-        || sessions_json(&h)["exchanges"] == 3,
-        || d.stderr(),
-    );
+    until("every session read", || exchanges(&h) == 3, || d.stderr());
     let batches = d
         .stderr()
         .lines()
@@ -550,11 +546,7 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
         .count();
     assert_eq!(batches, 2, "{}", d.stderr());
     fs::write(h.vault.path().join("kiln.md"), "the kiln log\n").unwrap();
-    until(
-        "the new note indexed",
-        || h.json(&["status", "--json"])["notes"] == 1,
-        || d.stderr(),
-    );
+    until("the new note indexed", || notes(&h) == 1, || d.stderr());
 }
 
 /// `count` sessions over folders of long names, read into the store.
@@ -572,7 +564,7 @@ fn many(h: &Home, count: usize, folders: usize) -> Vec<(String, String)> {
 }
 
 fn exchanges(h: &Home) -> u64 {
-    sessions_json(h)["exchanges"].as_u64().unwrap()
+    count(&sessions_json(h), "exchanges")
 }
 
 fn today(offset: i64) -> String {
