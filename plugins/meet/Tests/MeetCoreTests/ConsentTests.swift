@@ -47,9 +47,11 @@ extension Tracker {
     }
 }
 
-private func recording(guests: [Seat] = [seat("a")]) -> Tracker {
+/// A call started by a read at 0 and recorded from `start`.
+private func recording(guests: [Seat] = [seat("a")], since start: Double = 0) -> Tracker {
     var tracker = Tracker()
     #expect(tracker.poll(0, reading(0, guests: guests)) == .start(room: "r1"))
+    tracker.recording(since: at(start))
     return tracker
 }
 
@@ -121,10 +123,21 @@ private let unusable: [(String, Result<Reading, Error>)] = [
 }
 
 @Test func `decision row 3 gap`() {
-    var tracker = recording()
-    #expect(tracker.poll(8.001, reading(8.001)) == .end(keepUntil: at(-6), stop: .unreachable))
-    var onTime = recording()
-    #expect(onTime.poll(8, reading(8)) == .keep)
+    // The first gap counts from when recording began, here 9 s after the read that started the call,
+    var tracker = recording(since: 9)
+    #expect(tracker.poll(17.001, reading(17.001)) == .end(keepUntil: at(-6), stop: .unreachable))
+    var onTime = recording(since: 9)
+    #expect(onTime.poll(17, reading(17)) == .keep)
+    // and each after it from the answer before.
+    #expect(onTime.poll(25.001, reading(25.001)) == .end(keepUntil: at(11), stop: .unreachable))
+}
+
+/// Starting a call only offers it: until it is said to be recorded there is none to follow, and its
+/// room may start again.
+@Test func `a call is followed only once it is said to be recorded`() {
+    var tracker = Tracker()
+    #expect(tracker.poll(0, reading(0)) == .start(room: "r1"))
+    #expect(tracker.poll(100, reading(100)) == .start(room: "r1"))
 }
 
 @Test func `host left keeps through cleanUntil less the margin and posts ended with kept all`() {
@@ -265,7 +278,9 @@ private let unusable: [(String, Result<Reading, Error>)] = [
 
 @Test func `nothing past the last clean presence is kept however stale the reads`() {
     var tracker = Tracker()
-    for second in stride(from: 0.0, through: 20, by: 2) {
+    _ = tracker.poll(0, reading(0, presenceAt: at(-9)))
+    tracker.recording(since: at(0))
+    for second in stride(from: 2.0, through: 20, by: 2) {
         _ = tracker.poll(second, reading(second, presenceAt: at(second - 9)))
     }
     #expect(tracker.poll(22, .failure(Offline())) == .end(keepUntil: at(5), stop: .unreachable))
@@ -339,6 +354,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(small.watched?.keepUntil == at(-6))
     var large = Tracker()
     _ = large.poll(0, reading(0, margin: 12_000))
+    large.recording(since: at(0))
     #expect(large.watched?.keepUntil == at(-12))
     // A stop the source did not answer keeps the last read's margin.
     #expect(large.poll(2, .failure(Offline())) == .end(keepUntil: at(-12), stop: .unreachable))
@@ -347,6 +363,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
 @Test func `the margin only grows within a call, so a later read loosens no cut`() {
     var tracker = Tracker()
     _ = tracker.poll(0, reading(0, margin: 6000))
+    tracker.recording(since: at(0))
     _ = tracker.poll(2, reading(2, margin: 12_000))
     _ = tracker.poll(4, reading(4, margin: 6000))
     #expect(tracker.watched?.keepUntil == at(-8))
@@ -780,10 +797,11 @@ private final class Hanging: @unchecked Sendable {
     tracker.declined("r2", vouched: at(1), now: at(1))
     #expect(tracker.poll(2, reading(2)) == .keep)
     #expect(tracker.isStopped("r2") && !tracker.isStopped("r1"))
-    // A call that was never recorded after all is not there to end, so its room is stopped.
-    tracker.forget()
-    tracker.declined("r1", vouched: at(3), now: at(3))
-    #expect(tracker.isStopped("r1"))
+    // A call that was never recorded is not there to end, so its room is stopped.
+    var offered = Tracker()
+    _ = offered.poll(0, reading(0))
+    offered.declined("r1", vouched: at(3), now: at(3))
+    #expect(offered.isStopped("r1") && offered.watched?.halted == nil)
 }
 
 /// The Mac slept for half a day with a left call still waiting on the room being recorded.

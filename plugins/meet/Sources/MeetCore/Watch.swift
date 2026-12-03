@@ -319,7 +319,7 @@ private struct Watcher {
     }
 
     private mutating func begin(_ room: String) async {
-        guard let recording = recordingLock(in: env.work) else { return tracker.forget() }
+        guard let recording = recordingLock(in: env.work) else { return }
         turnedAway = nil
         do {
             let (folder, lock) = try newSession(in: env.work, at: now())

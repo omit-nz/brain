@@ -320,7 +320,8 @@ public struct Tracker: Sendable {
 
     /// What the call being recorded, or the one that just ended, has vouched for.
     public private(set) var watched: Watched?
-    /// When the last poll of the call being recorded was sent; nil when none is.
+    /// What row 3 counts the next answer's gap from: when the call began to be recorded, then when
+    /// the last answer was asked for. Nil when none is being recorded.
     private var lastSent: Date?
     /// Usable `none_live` reads in a row.
     private var gone = 0
@@ -372,15 +373,11 @@ public struct Tracker: Sendable {
         if lastSent != nil && read.room == watched?.room { watched?.fold(read, sent: sent) }
     }
 
-    /// The call the last step started is being recorded from `start`, less any time the Mac slept
-    /// getting there: what row 3 counts its first gap from.
-    mutating func recording(since start: Date) {
-        lastSent = start
-    }
-
-    /// The call just started was never recorded: its room may start again.
-    mutating func forget() {
-        lastSent = nil
+    /// The call the last step started is now being recorded; until this is said, the next step
+    /// starts it afresh. Row 3 counts its first gap from `origin`: when capture had started, less any
+    /// time the Mac slept while it was starting.
+    mutating func recording(since origin: Date) {
+        lastSent = origin
     }
 
     /// Whether `room`'s call may not start again.
@@ -450,7 +447,6 @@ public struct Tracker: Sendable {
         var watched = Watched(room: room, cleanUntil: read.presence(sent: sent))
         watched.fold(read, sent: sent)
         self.watched = watched
-        lastSent = sent
         return .start(room: room)
     }
 }
