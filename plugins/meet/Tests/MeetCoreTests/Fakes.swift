@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Testing
 
 @testable import MeetCore
 
@@ -19,6 +20,17 @@ func writeAudio(_ url: URL, seconds: Double) throws {
         try file.write(from: buffer)
     }
     file.close()
+}
+
+/// The descriptor this process has `file` open by.
+func descriptor(of file: URL) throws -> Int32 {
+    // The system names a file by its real path.
+    let real = try #require(realpath(file.path, nil))
+    defer { free(real) }
+    return try #require((0..<getdtablesize()).first { descriptor in
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return fcntl(descriptor, F_GETPATH, &path) == 0 && strcmp(path, real) == 0
+    })
 }
 
 /// A clock a test moves by hand.
@@ -145,13 +157,15 @@ struct Folders {
         for folder in [notes, work] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        env = Env(notes: notes, work: work, me: "robin")
+        var env = Env(notes: notes, work: work, me: "robin")
+        env.held = root.appendingPathComponent("held")
+        self.env = env
     }
 
     /// What is in the work folder besides the recording lock and what a watch remembers.
     var sessions: [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: env.work.path)) ?? [])
-            .filter { $0 != "recording" && $0 != "watch-state.json" }.sorted()
+            .filter { !["recording", "watching", "watch-state.json"].contains($0) }.sorted()
     }
 
     /// A session left on disk, as a crash leaves one.

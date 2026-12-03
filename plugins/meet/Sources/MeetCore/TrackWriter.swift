@@ -76,18 +76,23 @@ public final class TrackWriter: @unchecked Sendable {
         var left = count
         while left > 0 {
             silence.frameLength = AVAudioFrameCount(min(left, Int(silence.frameCapacity)))
-            append(silence)
+            // A disk that takes no second of it takes none of the thousands after.
+            guard append(silence) else { return }
             left -= Int(silence.frameLength)
         }
     }
 
-    private func append(_ buffer: AVAudioPCMBuffer) {
+    /// False when the file did not take it.
+    @discardableResult
+    private func append(_ buffer: AVAudioPCMBuffer) -> Bool {
         do {
             try file.write(from: buffer)
             frames += Int(buffer.frameLength)
+            return true
         } catch {
             // A full disk shows as a side that goes silent; the other side is still worth keeping.
             FileHandle.standardError.write(Data("\nbrain meet: could not write the \(side.rawValue) side: \(error.localizedDescription)\n".utf8))
+            return false
         }
     }
 

@@ -43,13 +43,14 @@ public struct Session: Codable, Sendable {
     public var youOffset: Double?
     public var themOffset: Double?
     public var ended: Date?
-    /// What a call `brain meet watch` recorded has vouched for. Nil on a call started by hand.
+    /// What the consent source has vouched for, when it limits the call.
     public var watched: Watched?
-    /// How far a call started by hand may be kept, once its consent source cut it short.
-    public var cutAt: Date?
 
     /// How far the audio may be kept, when that is not all of it.
-    var keepUntil: Date? { watched?.keepUntil ?? cutAt }
+    var keepUntil: Date? { watched?.keepUntil }
+
+    /// The history of a meet call, which a call recorded by hand is not.
+    var meetCall: Watched? { watched?.room == nil ? nil : watched }
 
     public init(started: Date, consentAt: Date, me: String, with: [String], notes: String) {
         self.started = started
@@ -138,11 +139,20 @@ func recordingHeld(in work: URL) -> Bool {
     FileLock.held(recordingFolder(in: work))
 }
 
-/// Held by whoever is recording a call in `work`, one at a time.
-public func recordingLock(in work: URL) -> FileLock? {
-    let folder = recordingFolder(in: work)
+/// A lock on a folder of `work`'s own, made when it is first asked for.
+private func lock(_ folder: URL) -> FileLock? {
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     return FileLock(folder)
+}
+
+/// Held by whoever is recording a call in `work`, one at a time.
+public func recordingLock(in work: URL) -> FileLock? {
+    lock(recordingFolder(in: work))
+}
+
+/// Held by the one `brain meet watch` of `work`, for as long as it runs.
+func watchingLock(in work: URL) -> FileLock? {
+    lock(work.appendingPathComponent("watching"))
 }
 
 private func folders(in work: URL) -> [URL] {
@@ -155,9 +165,9 @@ public func unfinished(in work: URL) -> [URL] {
     folders(in: work).filter { Session.file(in: $0) != nil && !FileLock.held($0) }
 }
 
-/// Whether a call that may not all be kept is being recorded or written up.
-func limitedHeld(in work: URL) -> Bool {
-    folders(in: work).contains { Session.isLimited($0) && FileLock.held($0) }
+/// Whether a meet call is being recorded or written up.
+func meetCallHeld(in work: URL) -> Bool {
+    folders(in: work).contains { (try? Session.read($0))?.meetCall != nil && FileLock.held($0) }
 }
 
 /// Removes audio of a call that was never written up once it is seven days old.

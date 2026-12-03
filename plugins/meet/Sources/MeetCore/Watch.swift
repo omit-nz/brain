@@ -39,13 +39,13 @@ public func configuredSource(_ env: Env, transport: (URL) -> Transport) throws -
 /// What `brain stop`, and a watch that config turns off, ask for: no watch may start again, so what
 /// the last one left is cut back now, as a start would. Nothing is asked or written up. Fails when
 /// something of it could not be seen to.
-public func settleLeft(in work: URL, terminal: Terminal, now: Date, patience: Duration = .seconds(5)) async -> Int32 {
+public func settleLeft(in work: URL, terminal: Terminal, patience: Duration = .seconds(5)) async -> Int32 {
     // The watch just stopped may not have gone yet, and its locks say so.
     let clock = ContinuousClock()
     let deadline = clock.now + patience
-    while limitedHeld(in: work) && clock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+    while meetCallHeld(in: work) && clock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
     var tracker = Tracker(work)
-    tracker.stopLeft(in: work, at: now)
+    tracker.stopLeft(in: work)
     _ = recoverable(in: work)
     do {
         try tracker.save(work)
@@ -53,7 +53,7 @@ public func settleLeft(in work: URL, terminal: Terminal, now: Date, patience: Du
         terminal.say(stoppedUnsaved)
         return 1
     }
-    return limitedHeld(in: work) ? 1 : 0
+    return meetCallHeld(in: work) ? 1 : 0
 }
 
 private let stoppedUnsaved = "The stopped rooms could not be saved, so a restart may record a stopped call again."
@@ -82,6 +82,12 @@ public func watch(
         terminal.say("run this as brain meet watch")
         return 1
     }
+    // One watch at a time: a second would record again what the first has stopped.
+    guard let watching = watchingLock(in: env.work) else {
+        terminal.say("brain meet watch is already running on this computer.")
+        return 1
+    }
+    defer { withExtendedLifetime(watching) {} }
     let (beats, send) = AsyncStream<Beat>.makeStream()
     var watcher = Watcher(
         env: env, held: held, terminal: terminal, capture: capture, finisher: finisher, source: source,
@@ -119,6 +125,8 @@ private struct Left {
     let folder: URL
     let lock: FileLock
     let room: String
+    /// How far its call was vouched for, which no later read moves.
+    let vouched: Date
     var session: Session
 }
 
@@ -247,7 +255,7 @@ private struct Watcher {
     /// What a killed watch left is cut back before anything is waited for, so declined audio never
     /// waits on disk for a read.
     mutating func cutBack() {
-        tracker.stopLeft(in: env.work, at: now())
+        tracker.stopLeft(in: env.work)
         _ = recoverable(in: env.work) { report($0, settled: false) }
     }
 
@@ -255,8 +263,9 @@ private struct Watcher {
     private mutating func recover() {
         unrecovered = false
         left = unfinished(in: env.work).compactMap { folder in
-            guard let lock = FileLock(folder), let session = try? Session.read(folder), let room = session.watched?.room else { return nil }
-            return Left(folder: folder, lock: lock, room: room, session: session)
+            guard let lock = FileLock(folder), let session = try? Session.read(folder), let watched = session.watched, let room = watched.room
+            else { return nil }
+            return Left(folder: folder, lock: lock, room: room, vouched: watched.cleanUntil, session: session)
         }
     }
 
@@ -266,18 +275,18 @@ private struct Watcher {
         var still: [Left] = []
         for var one in left {
             let saved = withdraw(read, sent: sent, from: &one.session, in: one.folder, held: held)
-            if one.session.watched?.stop != nil { tracker.declined(one.room, at: now()) }
+            if one.session.watched?.stop != nil { tracker.declined(one.room, vouched: one.vouched, now: now()) }
             if saved && settle(one.folder) { still.append(one) } else { report(one.session, settled: false) }
         }
         left = still
     }
 
     /// A call that was left is written up once no read can add to it: its room is over or stopped,
-    /// or another is live.
+    /// another is live, or its room's name no longer means it.
     private mutating func release(_ read: Reading?) {
         var still: [Left] = []
         for one in left {
-            if tracker.over || tracker.isStopped(one.room) || (read?.room ?? one.room) != one.room {
+            if tracker.over || tracker.isStopped(one.room) || (read?.room ?? one.room) != one.room || Tracker.isPast(one.vouched, now: now()) {
                 handOn(one.folder, one.session, one.lock)
             } else {
                 still.append(one)
@@ -399,7 +408,7 @@ private struct Watcher {
     }
 
     private mutating func report(_ session: Session, settled: Bool) {
-        guard let watched = session.watched else { return }
+        guard let watched = session.meetCall else { return }
         let kept = settled ? Kept(keepUntil: watched.keepUntil, started: session.started, stop: watched.stop) : Kept.none
         tell(Told(room: watched.room, state: .stopped, reason: Reason(watched.stop), kept: kept))
     }

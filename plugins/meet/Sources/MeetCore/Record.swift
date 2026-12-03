@@ -49,8 +49,8 @@ private enum Message: Sendable {
 private let sayThis = "Say this to them: \"\(consentLine)\""
 
 /// `brain meet`: asks for consent, records until told to stop, and writes the call up. With a
-/// consent source it records only while the source says nobody is on a meet call: such a call is
-/// watch's to record.
+/// consent source it records only while the source says nobody is on a meet call, and keeps only
+/// what the source vouched for: a meet call is watch's to record.
 public func record(
     env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, source: ConsentSource?,
     now: @escaping @Sendable () -> Date, steady: @escaping @Sendable () -> TimeInterval, tick: Duration = .seconds(1),
@@ -60,11 +60,16 @@ public func record(
         terminal.say("brain meet asks for consent, so run it in a terminal.")
         return 1
     }
+    // A call the source marks held is written elsewhere, so brain says where.
+    guard source == nil || env.held != nil else {
+        terminal.say("run this as brain meet")
+        return 1
+    }
     // A cut is told from one steady clock, so a wall clock stepped during the call moves none.
     let epoch = now().addingTimeInterval(-steady())
     let time: @Sendable () -> Date = { epoch.addingTimeInterval(steady()) }
     // Its lock is held through the questions and the call, so a watch cannot start beside them.
-    guard var claimed = await claim(margin: Watched.marginFloor, env: env, terminal: terminal, source: source, now: now, time: time) else { return 1 }
+    guard var claimed = await claim(Claim(), env: env, terminal: terminal, source: source, now: now, time: time) else { return 1 }
     defer { withExtendedLifetime(claimed) {} }
     expire(in: env.work, now: now())
     for folder in recoverable(in: env.work) {
@@ -73,7 +78,7 @@ public func record(
             // Writing up records nothing and takes a while, so the call is asked about again after it.
             claimed.lock = nil
             _ = await writeUp(folder, terminal: terminal, finisher: finisher)
-            guard let again = await claim(margin: claimed.margin, env: env, terminal: terminal, source: source, now: now, time: time) else { return 1 }
+            guard let again = await claim(claimed, env: env, terminal: terminal, source: source, now: now, time: time) else { return 1 }
             claimed = again
         }
     }
@@ -90,6 +95,7 @@ public func record(
     let folder: URL
     let lock: FileLock
     var session = Session(started: consentAt, consentAt: consentAt, me: env.me, with: names, notes: env.notes.path)
+    claimed.limit(&session, held: env.held)
     do {
         (folder, lock) = try newSession(in: env.work, at: consentAt)
         try session.save(folder)
@@ -124,6 +130,8 @@ public func record(
             send.yield(.tick)
         }
     }
+    // A run its source limits ends at the first answer it cannot use, so it asks no refused token again.
+    let limited = claimed.limited
     let asking = source.map { source in
         Task {
             var turnedDown = TurnedDown()
@@ -131,7 +139,7 @@ public func record(
                 let sent = time()
                 let answer = await source.answer()
                 send.yield(.read(Tracker.usable(answer, now: now()), sent: sent))
-                let shut = turnedDown.heed(answer, telling: terminal)
+                let shut = !limited && turnedDown.heed(answer, telling: terminal)
                 try? await Task.sleep(for: shut ? poll * Int(backOff / Tracker.poll) : poll)
             }
         }
@@ -171,50 +179,46 @@ public func record(
             break loop
         case .read(let read, let sent):
             if let read { claimed.hear(read, sent: sent) }
-            if read?.why != .noneLive && (read != nil || !claimed.without) {
+            // A run that went on without the source is ended by a meet call, and limited from then.
+            if read?.why != .noneLive && (read != nil || claimed.limited) {
                 ended = read == nil ? "the consent check could not be reached" : "a meet call is on"
-                break loop
+                claimed.limited = true
             }
+            claimed.limit(&session, held: env.held)
+            if claimed.limited && (try? session.save(folder)) == nil { ended = ended ?? "the recording could not be saved" }
+            if ended != nil { break loop }
         }
     }
     // Nothing more is asked once nothing more is recorded.
     asking?.cancel()
-    // A cut run's limit is saved before anything is waited for, so a kill from here on finds it.
-    var unsaved = false
-    if ended != nil {
-        session.cutAt = claimed.keepUntil
-        unsaved = (try? session.save(folder)) == nil
-        if unsaved { try? FileManager.default.removeItem(at: folder) }
-    }
+    // How far the run may be kept is on disk before anything is waited for, so a kill from here on
+    // finds it. Without it nothing can say how much may be written up.
+    session.ended = time()
+    let unsaved = (try? session.save(folder)) == nil && session.keepUntil != nil
+    if unsaved { try? FileManager.default.removeItem(at: folder) }
     await capture.stop()
     terminal.stopListening()
-
-    if let ended {
-        terminal.say("Stopped: \(ended). Only what came before is kept.")
-        // Whoever records next waits until this one is cut.
-        // Without its limit on disk nothing can say how much of it may be written up.
-        let kept = !unsaved && settle(folder)
-        claimed.lock = nil
-        guard kept else {
-            terminal.say("Nothing was kept: \(ended) and the recording could not be cut to before it.")
-            return 0
-        }
-        return await writeUp(folder, terminal: terminal, finisher: finisher, lock: lock)
-    }
-    claimed.lock = nil
+    if let ended { terminal.say("Stopped: \(ended). Only what came before is kept.") }
 
     if pressed == .discard {
         try? FileManager.default.removeItem(at: folder)
         terminal.say("Deleted. Nothing was kept.")
         return 0
     }
-    session.ended = time()
-    try? session.save(folder)
-    if pressed == .keep {
+    let kept = !unsaved && settle(folder)
+    // Whoever records next waits until this one is cut.
+    claimed.lock = nil
+    guard kept else {
+        terminal.say(
+            ended.map { "Nothing was kept: \($0) and the recording could not be cut to before it." }
+                ?? "Nothing was kept: the consent check vouched for none of the recording.")
+        return 0
+    }
+    if ended == nil && pressed == .keep {
         terminal.say("Kept. brain meet retry writes it up.")
         return 0
     }
-    return await finish(folder, session, terminal: terminal, finisher: finisher)
+    return await writeUp(folder, terminal: terminal, finisher: finisher, lock: lock)
 }
 
 /// `brain meet retry`: writes up whatever was never written up.
@@ -288,46 +292,46 @@ private func yes(_ answer: String?) -> Bool {
 private struct Claim {
     /// The recording lock, while the run needs it.
     var lock: FileLock?
-    /// When the source last said nobody is on a meet call.
-    var empty = Date.distantPast
-    /// The widest margin the source has given the run.
-    var margin = Watched.marginFloor
-    /// The person chose to go on without the source.
-    var without = false
+    /// What the source has vouched for of the run: that nobody is on a meet call.
+    var heard = Watched(room: nil, cleanUntil: .distantPast)
+    /// The run is kept only as far as that.
+    var limited = false
 
     mutating func hear(_ read: Reading, sent: Date) {
-        margin = max(margin, read.margin)
-        if read.why == .noneLive { empty = sent }
+        heard.fold(read, sent: sent)
+        heard.vouch(by: read, sent: sent)
     }
 
-    /// How far the audio may be kept once the source cuts the run short.
-    var keepUntil: Date { empty.addingTimeInterval(-margin) }
+    /// Puts the run's limit in its session, when it has one. `held` is there whenever a source is.
+    func limit(_ session: inout Session, held: URL?) {
+        if limited, let held { session.vouch(heard, held: held) }
+    }
 }
 
 /// The recording lock, if a run started by hand may go on: with a source, only while nobody is on a
-/// meet call. `margin` is the widest the run has been given so far.
+/// meet call. What `earlier` heard of the run is carried on.
 private func claim(
-    margin: TimeInterval, env: Env, terminal: Terminal, source: ConsentSource?, now: @Sendable () -> Date, time: @Sendable () -> Date
+    _ earlier: Claim, env: Env, terminal: Terminal, source: ConsentSource?, now: @Sendable () -> Date, time: @Sendable () -> Date
 ) async -> Claim? {
     guard let lock = recordingLock(in: env.work) else {
         terminal.say("A call is already being recorded on this computer, so this does not start.")
         return nil
     }
-    var claim = Claim(lock: lock, margin: margin)
+    var claim = Claim(lock: lock, heard: earlier.heard)
     guard let source else { return claim }
     let sent = time()
     if let read = Tracker.usable(await source.answer(), now: now()) {
         take(read, sent: sent, fromSessionsLeftIn: env)
         claim.hear(read, sent: sent)
-        if read.why == .noneLive { return claim }
+        if read.why == .noneLive {
+            claim.limited = true
+            return claim
+        }
         terminal.say(read.clean ? "Not recording: a meet call is on, and only brain meet watch records one." : "Not recording: a guest asked.")
     } else {
         // Only a clear no says this call is not the source's to decide.
         let answer = terminal.ask("Is this call on the consent source? [y/n] ")
-        if answer == "n" || answer == "N" {
-            claim.without = true
-            return claim
-        }
+        if answer == "n" || answer == "N" { return claim }
         terminal.say("Not recording: the consent check could not be reached.")
     }
     return nil

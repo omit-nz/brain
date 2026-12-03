@@ -506,23 +506,12 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(!recordingHeld(in: work))
 }
 
-/// The descriptor this process holds the recording lock of `work` by.
-private func recordingDescriptor(in work: URL) throws -> Int32 {
-    // Every test's work folder is named alike; its parent is its own.
-    let end = "\(work.deletingLastPathComponent().lastPathComponent)/\(work.lastPathComponent)/recording/lock"
-    return try #require((0..<getdtablesize()).first { descriptor in
-        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard fcntl(descriptor, F_GETPATH, &path) == 0 else { return false }
-        return String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self).hasSuffix(end)
-    })
-}
-
 /// A program being started holds a copy of every descriptor until it is running.
 @Test func `a lock given up is free though a copy of its descriptor lives on`() throws {
     let work = try Folders().env.work
     var lock = recordingLock(in: work)
     #expect(lock != nil)
-    let copy = dup(try recordingDescriptor(in: work))
+    let copy = dup(try descriptor(of: work.appendingPathComponent("recording/lock")))
     defer { close(copy) }
     lock = nil
     _ = lock
@@ -530,12 +519,12 @@ private func recordingDescriptor(in work: URL) throws -> Int32 {
     #expect(recordingLock(in: work) != nil)
 }
 
-@Test func `a program started while a lock is held does not keep it past a kill`() throws {
+@Test func `a program started while a lock is held does not keep it past a kill`() async throws {
     let work = try Folders().env.work
     let lock = try #require(recordingLock(in: work))
     // Never given up, as by a process that is killed.
     _ = Unmanaged.passRetained(lock)
-    let held = try recordingDescriptor(in: work)
+    let held = try descriptor(of: work.appendingPathComponent("recording/lock"))
     // A plain spawn, which hands on every descriptor not marked to close.
     let words: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("30"), nil]
     defer { words.forEach { free($0) } }
@@ -547,7 +536,13 @@ private func recordingDescriptor(in work: URL) throws -> Int32 {
     }
     // What the system does for a process that is killed.
     close(held)
-    #expect(recordingLock(in: work) != nil)
+    // Another test's program may hold a copy until it is running; this one would hold it for 30 s.
+    var again: FileLock?
+    for _ in 0..<500 where again == nil {
+        again = recordingLock(in: work)
+        if again == nil { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    #expect(again != nil)
 }
 
 /// How often another process is refused the lock on `folder` while `asking` is done over and over.
@@ -782,11 +777,21 @@ private final class Hanging: @unchecked Sendable {
 /// A no that reaches a call a watch left stops that room, and no other call being recorded.
 @Test func `a late no about another room leaves the call being recorded alone`() {
     var tracker = recording()
-    tracker.declined("r2", at: at(1))
+    tracker.declined("r2", vouched: at(1), now: at(1))
     #expect(tracker.poll(2, reading(2)) == .keep)
     #expect(tracker.isStopped("r2") && !tracker.isStopped("r1"))
     // A call that was never recorded after all is not there to end, so its room is stopped.
     tracker.forget()
-    tracker.declined("r1", at: at(3))
+    tracker.declined("r1", vouched: at(3), now: at(3))
     #expect(tracker.isStopped("r1"))
+}
+
+/// The Mac slept for half a day with a left call still waiting on the room being recorded.
+@Test func `a no about a call that is past ends no recording of its room`() {
+    var tracker = recording()
+    tracker.declined("r1", vouched: at(0), now: at(12 * 3600))
+    #expect(tracker.watched?.halted == nil)
+    #expect(tracker.watched?.room == "r1")
+    tracker.declined("r1", vouched: at(0), now: at(12 * 3600 - 1))
+    #expect(tracker.watched?.halted == .guestDeclined)
 }

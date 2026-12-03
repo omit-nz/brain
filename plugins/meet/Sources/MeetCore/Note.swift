@@ -37,7 +37,7 @@ public func note(_ session: Session, lines: [Line], timeZone: TimeZone = .curren
     // How consent was had: asked aloud by a person, or watched on the source guest by guest.
     let consent: [String]
     var stopped = ""
-    if let watched = session.watched {
+    if let watched = session.meetCall {
         let last = date("HH:mm:ss", timeZone).string(from: watched.cleanUntil)
         consent = [
             "consent: \(quoted("every guest chose 'That's fine, join' before admission; checked every \(Int(Tracker.poll)) seconds, last at \(last)"))",
@@ -55,7 +55,7 @@ public func note(_ session: Session, lines: [Line], timeZone: TimeZone = .curren
     }
     let front =
         ["kind: history", "visibility: private"]
-        + (session.watched == nil ? [] : ["source: meet"])
+        + (session.meetCall == nil ? [] : ["source: meet"])
         + ["started: \(stamp.string(from: session.started))", "minutes: \(minutes)"]
         + consent
         + ["with: [\(session.with.map(quoted).joined(separator: ", "))]", "speakers: \(speakers)"]

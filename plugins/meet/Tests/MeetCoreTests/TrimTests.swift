@@ -247,3 +247,32 @@ private struct SilentDiariser: Diariser {
     // One second heard, ninety asleep, one more heard.
     #expect(abs(try seconds(url) - 92) < 0.01)
 }
+
+@Test func `a sleep stops being written at the first write that fails`() throws {
+    let folder = try Folders().env.work
+    let url = folder.appendingPathComponent("you.caf")
+    final class Mac: @unchecked Sendable { var slept = 0.0 }
+    let mac = Mac()
+    let track = try TrackWriter(url, side: .you, zero: 100, slept: { mac.slept }, events: { _ in })
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: TrackWriter.rate, channels: 1))
+    let second = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(TrackWriter.rate)))
+    second.frameLength = second.frameCapacity
+    track.write(second, hostTime: AVAudioTime.hostTime(forSeconds: 100))
+    // From here the track takes no writes: its descriptor only reads.
+    let reading = open("/dev/null", O_RDONLY)
+    defer { close(reading) }
+    let held = try descriptor(of: url)
+    try #require(dup2(reading, held) == held)
+    let heard = folder.appendingPathComponent("stderr")
+    let log = open(heard.path, O_CREAT | O_WRONLY, 0o600)
+    let before = dup(2)
+    mac.slept = 100
+    dup2(log, 2)
+    track.write(second, hostTime: AVAudioTime.hostTime(forSeconds: 101))
+    dup2(before, 2)
+    close(before)
+    close(log)
+    let lines = try String(contentsOf: heard, encoding: .utf8).components(separatedBy: "could not write the you side").count - 1
+    // One for the silence, one for the buffer after it.
+    #expect(lines == 2)
+}

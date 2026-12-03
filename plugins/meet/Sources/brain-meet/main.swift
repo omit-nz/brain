@@ -66,7 +66,7 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 
 // `settle` is brain's, run when no watch may start again. It needs only the folder of the work.
 if arguments == ["settle"], let work = ProcessInfo.processInfo.environment["BRAIN_WORK"] {
-    exit(await settleLeft(in: URL(fileURLWithPath: work), terminal: terminal, now: Date()))
+    exit(await settleLeft(in: URL(fileURLWithPath: work), terminal: terminal))
 }
 if arguments == ["check"] {
     exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))

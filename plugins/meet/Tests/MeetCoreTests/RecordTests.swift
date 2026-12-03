@@ -297,7 +297,7 @@ private let clean: (clean: Bool, why: Why?) = (true, nil)
 private let nobody: (clean: Bool, why: Why?) = (false, .noneLive)
 
 private func run(
-    _ folders: Folders, _ terminal: Terminal, _ capture: FakeCapture, _ finisher: Finisher,
+    _ folders: Folders, _ terminal: Terminal, _ capture: Capture, _ finisher: Finisher,
     _ answers: [(clean: Bool, why: Why?)?], clock: Clock = Clock()
 ) async -> Int32 {
     await record(
@@ -420,16 +420,29 @@ private struct Withdrawn: ConsentSource {
     withExtendedLifetime(watching) {}
 }
 
+/// A second of real audio on both sides, which a cut can be made in.
+private final class Audible: Capture, Sendable {
+    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws {
+        for (side, track) in [(Side.you, you), (Side.them, them)] {
+            try writeAudio(track, seconds: 1)
+            events(.started(side, offset: 0))
+        }
+    }
+
+    func stop() async {}
+}
+
 /// Notes, at each question and each write up, whether a watch could start recording.
 private final class Probe: Terminal, Finisher, @unchecked Sendable {
     private let lock = NSLock()
     let terminal: FakeTerminal
     let finisher = FakeFinisher()
     let work: URL
+    let clock = Clock()
     private(set) var seen: [String] = []
 
     init(_ answers: [String], _ work: URL) {
-        terminal = FakeTerminal(answers)
+        terminal = FakeTerminal(answers, key: nil)
         self.work = work
     }
 
@@ -445,9 +458,16 @@ private final class Probe: Terminal, Finisher, @unchecked Sendable {
         return terminal.ask(prompt)
     }
     func status(_ line: String) {}
+    /// Twenty seconds into the call, and Enter once the source has been asked in them.
     func keys() -> AsyncStream<Key> {
         note("recording")
-        return terminal.keys()
+        clock.advance(20)
+        let keys = terminal.keys()
+        Task { [terminal] in
+            try? await Task.sleep(for: .milliseconds(100))
+            terminal.press(.stop)
+        }
+        return keys
     }
     func stopListening() { terminal.stopListening() }
 
@@ -461,7 +481,7 @@ private final class Probe: Terminal, Finisher, @unchecked Sendable {
     let folders = try Folders()
     try folders.left("20261203-080000", started: Clock().now() - 100)
     let probe = Probe(["y", "y", ""], folders.env.work)
-    #expect(await run(folders, probe, FakeCapture(), probe, [nobody]) == 0)
+    #expect(await run(folders, probe, Audible(), probe, [nobody], clock: probe.clock) == 0)
     #expect(probe.seen == ["question held", "write up free", "question held", "question held", "recording held", "write up free"])
 }
 

@@ -972,9 +972,9 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
 /// `ConsentRequest`, and starts brain only from a `PeopleRun`: only the consent client's file and the
 /// people file make those, which the compiler holds. The requests are the two paths and four body
 /// keys of a consent source, as the Swift test `requests hit only the two paths with only the four
-/// body keys` pins. The value sent as the room is the caller's to give, and only review holds that
-/// it is the source's own name for the call. The two programs it starts, afplay and brain, are on
-/// this computer.
+/// body keys` pins. The address, the token and the value sent as the room are the caller's to give,
+/// and only review holds that they are the configured source's. The two programs it starts, afplay
+/// and brain, are on this computer.
 #[test]
 fn brain_meet_names_no_network_client() {
     assert_eq!(reaching_out(&meet_sources()), Vec::<String>::new());

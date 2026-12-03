@@ -41,24 +41,12 @@ private final class FakeDiariser: Diariser, @unchecked Sendable {
     }
 }
 
-/// A track of synthetic silence, `frames` long.
-private func track(_ url: URL, frames: AVAudioFrameCount) throws {
-    let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
-    let file = try AVAudioFile(forWriting: url, settings: settings)
-    if frames > 0 {
-        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
-        buffer.frameLength = frames
-        try file.write(from: buffer)
-    }
-    file.close()
-}
-
 private func folders() throws -> (Folders, URL) {
     let folders = try Folders()
     let session = folders.env.work.appendingPathComponent("s")
     try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
-    try track(session.appendingPathComponent("you.caf"), frames: 1600)
-    try track(session.appendingPathComponent("them.caf"), frames: 1600)
+    try writeAudio(session.appendingPathComponent("you.caf"), seconds: 0.1)
+    try writeAudio(session.appendingPathComponent("them.caf"), seconds: 0.1)
     return (folders, session)
 }
 
@@ -124,7 +112,7 @@ private func folders() throws -> (Folders, URL) {
 
 @Test func anEmptyTrackReachesNeitherEngine() async throws {
     let (folders, folder) = try folders()
-    try track(folder.appendingPathComponent("them.caf"), frames: 0)
+    try writeAudio(folder.appendingPathComponent("them.caf"), seconds: 0)
     try FileManager.default.removeItem(at: folder.appendingPathComponent("you.caf"))
     let transcriber = FakeTranscriber()
     let diariser = FakeDiariser()

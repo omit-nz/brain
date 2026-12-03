@@ -195,21 +195,19 @@ private func milliseconds(_ interval: TimeInterval) -> Double {
 }
 
 extension Reading {
-    /// How far a cut stands back from what this read vouches for.
-    var margin: TimeInterval { Double(marginMs) / 1000 }
-
     /// When the presence it speaks of was, by this Mac's clock: the source's clock gives its age.
     fileprivate func presence(sent: Date) -> Date {
         min(sent, sent - asOf.timeIntervalSince(presenceAt))
     }
 }
 
-/// What a watched call has vouched for: the whole of its consent history, saved in its session. A
-/// session with none was started by hand.
+/// What the consent source has vouched for of a call: the whole of its history, saved in its
+/// session, which it limits. A session with none is limited by nothing.
 public struct Watched: Codable, Sendable {
     static let marginFloor: TimeInterval = 6
 
-    public let room: String
+    /// The meet call, or nil for a call recorded by hand, which no meet call is.
+    public let room: String?
     /// When each guest was first seen on the call, by this Mac's clock.
     public var firstSeen: [String: Date] = [:]
     public var notOk: Set<String> = []
@@ -241,7 +239,14 @@ public struct Watched: Codable, Sendable {
             if !seat.ok { notOk.insert(seat.pid) }
         }
         if read.hold { hold = true }
-        margin = max(margin, read.margin)
+        margin = max(margin, Double(read.marginMs) / 1000)
+    }
+
+    /// Moves how far the call is vouched for to the presence `read` speaks of, when it vouches for
+    /// it: of a meet call, that every guest on it has agreed; of one recorded by hand, that nobody is
+    /// on a meet call. What was vouched for stays so.
+    mutating func vouch(by read: Reading, sent: Date) {
+        if room == nil ? read.why == .noneLive : read.clean { cleanUntil = max(cleanUntil, read.presence(sent: sent)) }
     }
 
     /// A read made after the call, folded as any other: it moves no clean read, so it can only take
@@ -329,20 +334,37 @@ public struct Tracker: Sendable {
 
     /// Ends a room's call from outside the polls, so it never starts again.
     mutating func stop(_ room: String, at: Date) {
-        stopped[room] = at
+        keep(room, stoppedAt: at)
         lastSent = nil
     }
 
-    /// A no has taken from what a call of `room` that a watch left had vouched for: one being
-    /// recorded ends at this poll, and none starts.
-    mutating func declined(_ room: String, at: Date) {
-        if lastSent != nil && watched?.room == room { watched?.halted = .guestDeclined } else { stopped[room] = at }
+    /// A stop never lapses sooner for an older one.
+    private mutating func keep(_ room: String, stoppedAt at: Date) {
+        stopped[room] = max(at, stopped[room] ?? at)
     }
 
-    /// A call a watch left stopped stays stopped, even when the kill came before that was noted.
-    mutating func stopLeft(in work: URL, at: Date) {
+    /// Whether a call a watch left, vouched for up to `vouched`, is too old for its room's name to
+    /// still mean it.
+    static func isPast(_ vouched: Date, now: Date) -> Bool {
+        now.timeIntervalSince(vouched) >= stoppedFor
+    }
+
+    /// A no has taken from what a call of `room` that a watch left had vouched for: one of its room
+    /// being recorded ends at this poll, and none starts, for as long as the name still means it.
+    mutating func declined(_ room: String, vouched: Date, now: Date) {
+        if lastSent != nil && watched?.room == room && !Self.isPast(vouched, now: now) {
+            watched?.halted = .guestDeclined
+        } else {
+            keep(room, stoppedAt: vouched)
+        }
+    }
+
+    /// A call a watch left stopped stays stopped, even when the kill came before that was noted. The
+    /// stop is dated by the call, so it lapses as any other.
+    mutating func stopLeft(in work: URL) {
         for folder in unfinished(in: work) {
-            if let watched = (try? Session.read(folder))?.watched, watched.stop != nil { stop(watched.room, at: at) }
+            guard let watched = (try? Session.read(folder))?.watched, let room = watched.room, watched.stop != nil else { continue }
+            stop(room, at: watched.cleanUntil)
         }
     }
 
@@ -358,10 +380,7 @@ public struct Tracker: Sendable {
         guard var watched, var last = lastSent else { return begin(usable, sent: sent, people: people) }
         let step = follow(&watched, &last, usable, sent: sent, hearing: hearing, people: people)
         lastSent = last
-        if case .end = step {
-            stopped[watched.room] = now
-            lastSent = nil
-        }
+        if case .end = step, let room = watched.room { stop(room, at: now) }
         self.watched = watched
         return step
     }
@@ -388,8 +407,8 @@ public struct Tracker: Sendable {
             case .failed: return end(.unreachable)
             case .allow: break
             }
-            // Clean only as of the presence it was read from, and what was vouched for stays so.
-            watched.cleanUntil = max(watched.cleanUntil, read.presence(sent: sent))
+            // Clean only as of the presence it was read from.
+            watched.vouch(by: read, sent: sent)
         } else if read.why == .noneLive {
             if over { return end(nil) }
         } else {
