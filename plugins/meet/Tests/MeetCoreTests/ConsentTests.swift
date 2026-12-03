@@ -1,0 +1,459 @@
+import CryptoKit
+import Foundation
+import Testing
+
+@testable import MeetCore
+
+private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
+private func at(_ seconds: Double) -> Date { t0 + seconds }
+
+private func seat(_ pid: String, ok: Bool = true, here: Bool = true, label: String? = nil) -> Seat {
+    Seat(pid: pid, ok: ok, here: here, label: label)
+}
+
+private func reading(
+    _ seconds: Double, clean: Bool = true, why: Why? = nil, guests: [Seat] = [seat("a")], room: String? = "r1",
+    margin: Int = 6000, hold: Bool = false, asOf: Date? = nil, presenceAt: Date? = nil
+) -> Result<Reading, Error> {
+    let stamp = asOf ?? at(seconds)
+    return .success(
+        Reading(
+            asOf: stamp, presenceAt: presenceAt ?? stamp, marginMs: margin, room: room, hold: hold, clean: clean,
+            why: why, guests: guests))
+}
+
+private func noneLive(_ seconds: Double) -> Result<Reading, Error> {
+    reading(seconds, clean: false, why: .noneLive, guests: [], room: nil)
+}
+
+private func declined(_ seconds: Double, _ guests: [Seat] = [seat("a"), seat("b", ok: false)]) -> Result<Reading, Error> {
+    reading(seconds, clean: false, why: .guestDeclined, guests: guests)
+}
+
+private struct Offline: Error {}
+
+extension Tracker {
+    /// A poll answered the moment it was sent.
+    mutating func poll(_ seconds: Double, _ read: Result<Reading, Error>, hearing: Bool = true, people: Verdict = .allow) -> Step {
+        step(read: read, sent: at(seconds), now: at(seconds), hearing: hearing, people: people)
+    }
+
+    /// Clean polls every 2 seconds, from `from` to `to`.
+    mutating func cleanPolls(_ from: Int, _ to: Int, guests: [Seat] = [seat("a")]) {
+        for second in stride(from: from, through: to, by: 2) {
+            _ = poll(Double(second), reading(Double(second), guests: guests))
+        }
+    }
+}
+
+private func recording(guests: [Seat] = [seat("a")]) -> Tracker {
+    var tracker = Tracker()
+    #expect(tracker.poll(0, reading(0, guests: guests)) == .start(room: "r1"))
+    return tracker
+}
+
+@Test func `row 1 a clean read starts a session`() {
+    var tracker = Tracker()
+    #expect(tracker.poll(0, reading(0)) == .start(room: "r1"))
+    #expect(tracker.call?.cleanUntil == at(0))
+    #expect(tracker.call?.keepUntil == at(-6))
+    #expect(tracker.call?.firstSeen == ["a": at(0)])
+}
+
+@Test func `row 1 a clean read for a stopped room starts nothing`() {
+    var tracker = recording()
+    _ = tracker.poll(2, declined(2))
+    #expect(tracker.poll(4, reading(4)) == .idle)
+}
+
+/// A refusal of a call already stopped would overwrite what meet was told about it.
+@Test func `a stopped room that still reads not clean is not refused again`() {
+    var tracker = recording()
+    _ = tracker.poll(2, declined(2))
+    #expect(tracker.poll(4, declined(4)) == .idle)
+}
+
+private let unusable: [(String, Result<Reading, Error>)] = [
+    ("a thrown error", .failure(Offline())),
+    ("401", .failure(ConsentError.status(401))),
+    ("500", .failure(ConsentError.status(500))),
+    ("asOf 11 s old", reading(2, asOf: at(-9))),
+    ("asOf 11 s ahead", reading(2, asOf: at(13))),
+    ("presenceAt after asOf", reading(2, presenceAt: at(2.001))),
+    ("presenceAt 11 s before asOf", reading(2, presenceAt: at(-9))),
+    ("another room read clean", reading(2, room: "r2")),
+    ("clean with no room", reading(2, room: nil)),
+    ("clean with a why", reading(2, why: .unknown)),
+]
+
+@Test func `every unusable read stops the recording`() {
+    for (what, read) in unusable {
+        var tracker = recording()
+        #expect(tracker.poll(2, read) == .end(keepUntil: at(-6), stop: .unreachable), "\(what)")
+    }
+}
+
+@Test func `exactly 10 seconds is usable`() {
+    for read in [reading(2, asOf: at(-8)), reading(2, asOf: at(12)), reading(2, presenceAt: at(-8))] {
+        var tracker = recording()
+        #expect(tracker.poll(2, read) == .keep)
+    }
+}
+
+/// The wire is whole milliseconds, and a date is not.
+@Test func `ten seconds to the millisecond survives date arithmetic`() {
+    let now = Date(timeIntervalSince1970: 1_796_300_000.123)
+    let old = Date(timeIntervalSince1970: 1_796_299_990.123)
+    var tracker = Tracker()
+    let read = Reading(asOf: old, presenceAt: old, marginMs: 6000, room: "r1", hold: false, clean: true, why: nil, guests: [seat("a")])
+    #expect(tracker.step(read: .success(read), sent: now, now: now, hearing: true) == .start(room: "r1"))
+}
+
+@Test func `row 2 idle stays idle on an unusable read`() {
+    for (what, read) in unusable where what != "another room read clean" {
+        var tracker = Tracker()
+        #expect(tracker.poll(2, read) == .idle, "\(what)")
+        #expect(tracker.call == nil)
+    }
+}
+
+@Test func `decision row 3 gap`() {
+    var tracker = recording()
+    #expect(tracker.poll(8.001, reading(8.001)) == .end(keepUntil: at(-6), stop: .unreachable))
+    var onTime = recording()
+    #expect(onTime.poll(8, reading(8)) == .keep)
+}
+
+@Test func `host left keeps through cleanUntil less the margin and posts ended with kept all`() {
+    var tracker = recording()
+    tracker.cleanPolls(2, 20)
+    #expect(tracker.poll(22, noneLive(22)) == .keep)
+    #expect(tracker.poll(24, noneLive(24)) == .end(keepUntil: at(14), stop: nil))
+    #expect(Reason(nil) == .ended)
+    #expect(Kept(keepUntil: at(14), started: at(0), stop: nil) == .all)
+}
+
+@Test func `one none_live between two clean reads does not end the call`() {
+    var tracker = recording()
+    #expect(tracker.poll(2, noneLive(2)) == .keep)
+    #expect(tracker.poll(4, reading(4)) == .keep)
+    #expect(tracker.poll(6, noneLive(6)) == .keep)
+    #expect(tracker.call?.cleanUntil == at(4))
+}
+
+@Test func `notOk survives the none_live read`() {
+    var tracker = recording()
+    tracker.cleanPolls(2, 8, guests: [seat("a"), seat("b")])
+    // b tightened after leaving; the room itself still reads clean.
+    tracker.cleanPolls(10, 20, guests: [seat("a"), seat("b", ok: false, here: false)])
+    _ = tracker.poll(22, noneLive(22))
+    #expect(tracker.poll(24, noneLive(24)) == .end(keepUntil: at(-4), stop: nil))
+}
+
+@Test func `a usable not-clean read with no why stops the call as unknown`() {
+    var tracker = recording()
+    #expect(tracker.poll(2, reading(2, clean: false)) == .end(keepUntil: at(-6), stop: .unknown))
+}
+
+@Test func `unknown and multiple each stop with their own Stop and the posted reasons`() {
+    var first = recording()
+    #expect(first.poll(2, reading(2, clean: false, why: .unknown)) == .end(keepUntil: at(-6), stop: .unknown))
+    var second = recording()
+    #expect(second.poll(2, reading(2, clean: false, why: .multiple, guests: [], room: nil)) == .end(keepUntil: at(-6), stop: .multiple))
+    #expect(Reason(.unknown) == .unknown)
+    #expect(Reason(.multiple) == .unknown)
+    #expect(Reason(.guestDeclined) == .guest_declined)
+    #expect(Reason(.unreachable) == .unreachable)
+    #expect(Reason(.noSound) == .no_sound)
+}
+
+@Test func `row 1b a not-clean read while idle is refused and the room is not stopped`() {
+    var tracker = Tracker()
+    #expect(tracker.poll(0, declined(0)) == .refuse(room: "r1", stop: .guestDeclined))
+    #expect(tracker.poll(2, reading(2)) == .start(room: "r1"))
+}
+
+@Test func `a guest ok and here for 10 reads, then ok:false and here in read 11, keeps nothing of them`() {
+    var tracker = recording()
+    tracker.cleanPolls(2, 18)
+    #expect(tracker.poll(20, declined(20, [seat("a", ok: false)])) == .end(keepUntil: at(-6), stop: .guestDeclined))
+    #expect(Kept(keepUntil: at(-6), started: at(0), stop: .guestDeclined) == .none)
+}
+
+@Test func `stoppedRooms: stop, none_live, then a clean read starts a new session`() {
+    var tracker = recording()
+    _ = tracker.poll(2, declined(2))
+    #expect(tracker.poll(4, noneLive(4)) == .idle)
+    #expect(tracker.poll(6, reading(6)) == .start(room: "r1"))
+}
+
+@Test func `stoppedRooms survives a restart mid-call`() throws {
+    let folders = try Folders()
+    var tracker = recording()
+    _ = tracker.poll(2, declined(2))
+    try tracker.save(folders.env.work)
+    var restarted = Tracker(folders.env.work)
+    #expect(restarted.poll(4, reading(4)) == .idle)
+    let state = folders.env.work.appendingPathComponent("watch-state.json")
+    let mode = try FileManager.default.attributesOfItem(atPath: state.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+}
+
+@Test func `a stopped room is forgotten after 12 hours`() {
+    var tracker = recording()
+    _ = tracker.poll(2, declined(2))
+    #expect(tracker.poll(2 + 12 * 3600 - 1, reading(2 + 12 * 3600 - 1)) == .idle)
+    #expect(tracker.poll(2 + 12 * 3600 + 1, reading(2 + 12 * 3600 + 1)) == .start(room: "r1"))
+}
+
+@Test func `every clean poll writes keepUntil`() {
+    var tracker = recording()
+    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
+    for second in [2.0, 4, 6] {
+        _ = tracker.poll(second, reading(second))
+        tracker.save(into: &session)
+        #expect(session.keepUntil == at(second - 6))
+        #expect(session.cleanUntil == at(second))
+    }
+    #expect(session.watch == true)
+    #expect(session.room == "r1")
+    #expect(session.firstSeen == ["a": at(0)])
+    #expect(session.notOk == [])
+    #expect(session.marginSeconds == 6)
+}
+
+@Test func `row 5 guest declined from the first poll leaves nothing`() {
+    var tracker = Tracker()
+    #expect(tracker.poll(0, declined(0, [seat("b", ok: false)])) == .refuse(room: "r1", stop: .guestDeclined))
+    #expect(tracker.call == nil)
+}
+
+@Test func `a guest ok for 10 reads then not, after leaving, trims at their firstSeen`() {
+    var tracker = recording()
+    tracker.cleanPolls(2, 10)
+    tracker.cleanPolls(12, 30, guests: [seat("a"), seat("b")])
+    let gone = declined(32, [seat("a"), seat("b", ok: false, here: false)])
+    #expect(tracker.poll(32, gone) == .end(keepUntil: at(6), stop: .guestDeclined))
+    #expect(Kept(keepUntil: at(6), started: at(0), stop: .guestDeclined) == .part)
+}
+
+@Test func `a second guest joining at read 5 and staying ok does not extend it`() {
+    var tracker = recording()
+    tracker.cleanPolls(2, 8)
+    tracker.cleanPolls(10, 20, guests: [seat("a"), seat("b")])
+    let read = declined(22, [seat("a", ok: false), seat("b")])
+    #expect(tracker.poll(22, read) == .end(keepUntil: at(-6), stop: .guestDeclined))
+}
+
+@Test func `a not-here no-record row contributes no firstSeen`() {
+    var tracker = recording(guests: [seat("a"), seat("n", ok: false, here: false)])
+    tracker.cleanPolls(2, 20, guests: [seat("a"), seat("n", ok: false, here: false)])
+    #expect(tracker.call?.firstSeen == ["a": at(0)])
+    #expect(tracker.call?.keepUntil == at(14))
+}
+
+/// meet's clock 9 seconds ahead: presence is placed on this Mac's clock by its age in the read.
+@Test func `firstSeen is the earlier of request-sent and presenceAt`() {
+    var tracker = Tracker()
+    let read = reading(0, asOf: at(9), presenceAt: at(6))
+    _ = tracker.step(read: read, sent: at(0), now: at(0.5), hearing: true)
+    #expect(tracker.call?.firstSeen == ["a": at(-3)])
+}
+
+@Test func `margin is the larger of the floor and marginMs`() {
+    var small = Tracker()
+    _ = small.poll(0, reading(0, margin: 1000))
+    #expect(small.call?.keepUntil == at(-6))
+    var large = Tracker()
+    _ = large.poll(0, reading(0, margin: 12_000))
+    #expect(large.call?.keepUntil == at(-12))
+    // A stop the source did not answer keeps the last read's margin.
+    #expect(large.poll(2, .failure(Offline())) == .end(keepUntil: at(-12), stop: .unreachable))
+}
+
+@Test func `row 7 silence ends with no_sound and keeps nothing`() {
+    var tracker = recording()
+    tracker.cleanPolls(2, 28)
+    #expect(tracker.poll(30, reading(30), hearing: false) == .end(keepUntil: at(0), stop: .noSound))
+    #expect(Kept(keepUntil: at(0), started: at(0), stop: .noSound) == .none)
+}
+
+@Test func `a people deny stops as guest_declined and a failure as unreachable`() {
+    for (verdict, stop) in [(Verdict.deny, Stop.guestDeclined), (.failed, .unreachable)] {
+        var tracker = recording()
+        #expect(tracker.poll(2, reading(2), people: verdict) == .end(keepUntil: at(-6), stop: stop))
+    }
+    var idle = Tracker()
+    #expect(idle.poll(0, reading(0), people: .deny) == .refuse(room: "r1", stop: .guestDeclined))
+    #expect(idle.poll(2, reading(2), people: .failed) == .idle)
+}
+
+/// The read that people turns down still says who withdrew.
+@Test func `a withdrawal in the read people turned down still trims`() {
+    var tracker = recording(guests: [seat("a"), seat("b")])
+    tracker.cleanPolls(2, 20, guests: [seat("a"), seat("b")])
+    let read = reading(22, guests: [seat("a"), seat("b", ok: false, here: false)])
+    #expect(tracker.poll(22, read, people: .failed) == .end(keepUntil: at(-6), stop: .unreachable))
+}
+
+@Test func hold_is_sticky_for_the_session() {
+    var tracker = recording()
+    _ = tracker.poll(2, reading(2, hold: true))
+    _ = tracker.poll(4, reading(4, hold: false))
+    #expect(tracker.call?.hold == true)
+    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
+    tracker.save(into: &session)
+    #expect(session.hold == true)
+}
+
+@Test func `a hold in the read that stops the call still holds it`() {
+    var tracker = recording()
+    _ = tracker.poll(2, reading(2, clean: false, why: .unknown, hold: true))
+    #expect(tracker.call?.hold == true)
+}
+
+@Test func `a hold on another room does not hold this call`() {
+    var tracker = recording()
+    _ = tracker.poll(2, reading(2, clean: false, why: .unknown, room: "r2", hold: true))
+    #expect(tracker.call?.hold == false)
+}
+
+@Test func `an old 0.4.0 session.json decodes`() throws {
+    let folders = try Folders()
+    let folder = folders.env.work.appendingPathComponent("old")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let old = #"{"started":818000000,"consentAt":818000000,"me":"robin","with":["Ana"],"notes":"/tmp/n","youOffset":0.5}"#
+    try Data(old.utf8).write(to: folder.appendingPathComponent("session.json"))
+    let session = try Session.read(folder)
+    #expect(session.watch == nil)
+    #expect(session.hold == nil)
+    #expect(session.youOffset == 0.5)
+}
+
+@Test func `kept is all on a normal end, part on a partial stop and none when nothing remains`() {
+    #expect(Kept(keepUntil: at(60), started: at(0), stop: nil) == .all)
+    #expect(Kept(keepUntil: at(60), started: at(0), stop: .unreachable) == .part)
+    #expect(Kept(keepUntil: at(0), started: at(0), stop: .unreachable) == .none)
+    #expect(Kept(keepUntil: at(-6), started: at(0), stop: nil) == .none)
+}
+
+// The client and the contract.
+
+private func fixtureData() throws -> Data {
+    try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/consent-contract.json"))
+}
+
+/// One body of the contract, as meet serves it.
+private func body(_ section: String, _ name: String) throws -> Data {
+    let all = try #require(try JSONSerialization.jsonObject(with: fixtureData()) as? [String: Any])
+    let bodies = try #require(all[section] as? [String: Any])
+    return try JSONSerialization.data(withJSONObject: try #require(bodies[name]))
+}
+
+private final class FakeTransport: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var asked: [(path: String, method: String, headers: [String: String], body: Data?)] = []
+    var answer: Result<(status: Int, data: Data), Error> = .success((200, Data()))
+
+    var transport: Transport {
+        { path, method, headers, body in
+            self.lock.withLock { self.asked.append((path, method, headers, body)) }
+            return try self.answer.get()
+        }
+    }
+}
+
+@Test func contract_fixture_is_the_pinned_one() throws {
+    let hash = SHA256.hash(data: try fixtureData()).map { String(format: "%02x", $0) }.joined()
+    #expect(hash == "07714592a0ff197e43722c8008d5df357b683a40df3bd447636f806bb5c6201f")
+}
+
+@Test func `a literal body with real millisecond values decodes`() async throws {
+    let fake = FakeTransport()
+    fake.answer = .success((200, try body("live", "clean")))
+    let read = try await ConsentClient(transport: fake.transport, token: { "tok" }).read()
+    #expect(read.asOf == Date(timeIntervalSince1970: 1_796_300_000))
+    #expect(read.presenceAt == Date(timeIntervalSince1970: 1_796_299_998))
+    #expect(read.marginMs == 12000)
+    #expect(read.room == "abcdefghijklmnopqrst")
+    #expect(read.guests.map(\.here) == [true, false])
+    #expect(read.guests.first?.label == "Sam Example")
+}
+
+@Test func contract_bodies_decode_and_decide() async throws {
+    let now = Date(timeIntervalSince1970: 1_796_300_000)
+    let wanted: [(String, Step, Bool)] = [
+        ("clean", .start(room: "abcdefghijklmnopqrst"), false),
+        ("clean_held", .start(room: "abcdefghijklmnopqrst"), true),
+        ("guest_declined", .refuse(room: "abcdefghijklmnopqrst", stop: .guestDeclined), false),
+        ("unknown", .refuse(room: "abcdefghijklmnopqrst", stop: .unknown), false),
+        ("none_live", .idle, false),
+        ("multiple", .refuse(room: nil, stop: .multiple), false),
+    ]
+    for (name, step, held) in wanted {
+        let fake = FakeTransport()
+        fake.answer = .success((200, try body("live", name)))
+        let read = try await ConsentClient(transport: fake.transport, token: { "tok" }).read()
+        var tracker = Tracker()
+        #expect(tracker.step(read: .success(read), sent: now, now: now, hearing: true) == step, "\(name)")
+        #expect((tracker.call?.hold ?? false) == held, "\(name)")
+    }
+}
+
+@Test func `a body with no hold, or a hold that is no boolean, does not decode`() async throws {
+    let clean = try #require(String(data: try body("live", "clean"), encoding: .utf8))
+    #expect(clean.contains("\"hold\":false"))
+    for broken in [clean.replacingOccurrences(of: "\"hold\":false,", with: "").replacingOccurrences(of: ",\"hold\":false", with: ""), clean.replacingOccurrences(of: "\"hold\":false", with: "\"hold\":\"no\"")] {
+        let fake = FakeTransport()
+        fake.answer = .success((200, Data(broken.utf8)))
+        await #expect(throws: (any Error).self) { try await ConsentClient(transport: fake.transport, token: { "tok" }).read() }
+    }
+}
+
+@Test func `ConsentClient maps 401, timeout and garbage to unusable`() async throws {
+    let fake = FakeTransport()
+    let client = ConsentClient(transport: fake.transport, token: { "tok" })
+    let clean = try body("live", "clean")
+    let answers: [Result<(status: Int, data: Data), Error>] = [
+        .success((401, clean)), .success((204, clean)), .success((500, clean)), .failure(URLError(.timedOut)),
+        .success((200, Data("<html>".utf8))), .success((200, Data("{}".utf8))),
+    ]
+    for answer in answers {
+        fake.answer = answer
+        await #expect(throws: (any Error).self) { try await client.read() }
+    }
+    #expect(fake.asked.allSatisfy { $0.path == "/device/live" && $0.method == "GET" && $0.body == nil })
+    #expect(fake.asked.allSatisfy { $0.headers["Authorization"] == "Bearer tok" })
+    fake.answer = .success((401, clean))
+    await #expect(throws: ConsentError.status(401)) { try await client.read() }
+}
+
+@Test func `the token is read for every call, and none sends nothing`() async throws {
+    let fake = FakeTransport()
+    let client = ConsentClient(transport: fake.transport, token: { throw CocoaError(.fileNoSuchFile) })
+    await #expect(throws: (any Error).self) { try await client.read() }
+    await client.post(room: nil, state: .idle, reason: nil, kept: nil)
+    #expect(fake.asked.isEmpty)
+}
+
+@Test func `state posts are the contract's bodies`() async throws {
+    let room = "abcdefghijklmnopqrst"
+    let posts: [(String, String?, State, Reason?, Kept?)] = [
+        ("idle", nil, .idle, nil, nil),
+        ("recording", room, .recording, nil, nil),
+        ("stopped_part", room, .stopped, .guest_declined, .part),
+        ("ended_all", room, .stopped, .ended, .all),
+    ]
+    for (name, room, state, reason, kept) in posts {
+        let fake = FakeTransport()
+        fake.answer = .success((204, Data()))
+        await ConsentClient(transport: fake.transport, token: { "tok" }).post(room: room, state: state, reason: reason, kept: kept)
+        let sent = try #require(fake.asked.first)
+        #expect(sent.path == "/device/state" && sent.method == "POST")
+        #expect(sent.headers["Authorization"] == "Bearer tok")
+        #expect(sent.headers["Content-Type"] == "application/json")
+        let got = try JSONSerialization.jsonObject(with: try #require(sent.body)) as? NSDictionary
+        let want = try JSONSerialization.jsonObject(with: body("state", name)) as? NSDictionary
+        #expect(got == want, "\(name)")
+    }
+}

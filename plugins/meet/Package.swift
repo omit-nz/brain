@@ -19,6 +19,6 @@ let package = Package(
             // macOS reads the purpose strings from the binary itself.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "Info.plist"])]
         ),
-        .testTarget(name: "MeetCoreTests", dependencies: ["MeetCore"]),
+        .testTarget(name: "MeetCoreTests", dependencies: ["MeetCore"], exclude: ["Fixtures"]),
     ]
 )

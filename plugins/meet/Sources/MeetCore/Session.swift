@@ -29,6 +29,16 @@ public struct Session: Codable, Sendable {
     public var youOffset: Double?
     public var themOffset: Double?
     public var ended: Date?
+    /// Set on a call `brain meet watch` recorded, which the consent history below decides.
+    public var watch: Bool?
+    public var room: String?
+    public var firstSeen: [String: Date]?
+    public var notOk: [String]?
+    public var cleanUntil: Date?
+    public var keepUntil: Date?
+    public var stop: Stop?
+    public var marginSeconds: Double?
+    public var hold: Bool?
 
     public init(started: Date, consentAt: Date, me: String, with: [String], notes: String) {
         self.started = started
