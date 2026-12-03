@@ -1009,7 +1009,7 @@ private final class Untyped: Terminal, Sendable {
         let pipe = folder.appendingPathComponent("them.caf").path
         unlink(pipe)
         guard mkfifo(pipe, 0o600) == 0 else { return cutting.finish() }
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             let writer = open(pipe, O_WRONLY)
             cutting.yield(recordingLock(in: work) != nil)
             close(writer)

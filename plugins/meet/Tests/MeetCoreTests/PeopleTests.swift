@@ -26,7 +26,10 @@ final class FakePeople: @unchecked Sendable {
             // One that answers at once takes no turn on a queue a busy machine is slow to give.
             if wait > 0 {
                 await withCheckedContinuation { continuation in
-                    DispatchQueue.global().asyncAfter(deadline: .now() + wait) { continuation.resume() }
+                    Thread.detachNewThread {
+                        Thread.sleep(forTimeInterval: wait)
+                        continuation.resume()
+                    }
                 }
             }
             people.lock.withLock { people.ended += 1 }
@@ -135,6 +138,8 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
     let blockers = 128
     for _ in 0..<blockers { DispatchQueue.global().async { _ = full.wait(timeout: .now() + 60) } }
     defer { for _ in 0..<blockers { full.signal() } }
+    // The stand-in takes a moment to end, which it must not spend waiting on that queue either.
+    fake.sleeps = .milliseconds(1)
     let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .seconds(10), spawn: fake.spawn)
     #expect(await people.mayRecord([sam]) == .allow)
 }
