@@ -1,12 +1,17 @@
 import AVFoundation
 
 /// One side of the call: 16 kHz mono 16-bit PCM in CAF, which stays readable up to its last write
-/// if the process dies. Each buffer is placed by when it was heard, so a gap is written as silence.
+/// if the process dies. Each buffer is placed by when it was heard, so a gap is written as silence,
+/// a sleep of the Mac included: a call is cut by time that passed, and audio times stand still in a
+/// sleep.
 public final class TrackWriter: @unchecked Sendable {
     public static let rate = 16_000.0
 
     private let side: Side
     private let zero: TimeInterval
+    private let slept: @Sendable () -> TimeInterval
+    /// What `slept` said as the track began.
+    private let sleptBefore: TimeInterval
     private let events: @Sendable (CaptureEvent) -> Void
     private let file: AVAudioFile
     private let format: AVAudioFormat
@@ -17,35 +22,41 @@ public final class TrackWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var closed = false
 
-    public init(_ url: URL, side: Side, zero: TimeInterval, events: @escaping @Sendable (CaptureEvent) -> Void) throws {
+    public init(
+        _ url: URL, side: Side, zero: TimeInterval, slept: @escaping @Sendable () -> TimeInterval = TrackWriter.slept,
+        events: @escaping @Sendable (CaptureEvent) -> Void
+    ) throws {
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: Self.rate, AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
         ]
         self.side = side
         self.zero = zero
+        self.slept = slept
+        sleptBefore = slept()
         self.events = events
         file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         format = file.processingFormat
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
+    /// Seconds this Mac has slept since it started: the clock that counts sleep less the one audio
+    /// times are on.
+    public static let slept: @Sendable () -> TimeInterval = {
+        (Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) - Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))) / 1e9
+    }
+
     public func write(_ buffer: AVAudioPCMBuffer, hostTime: UInt64) {
         lock.lock()
         defer { lock.unlock() }
         guard !closed, buffer.frameLength > 0 else { return }
-        let heardAt = AVAudioTime.seconds(forHostTime: hostTime)
+        let heardAt = AVAudioTime.seconds(forHostTime: hostTime) + slept() - sleptBefore
         if first == nil {
             first = heardAt
             events(.started(side, offset: max(0, heardAt - zero)))
         }
         guard let converted = convert(buffer) else { return }
-        let pad = padFrames(expected: Double(frames) / Self.rate, arrived: heardAt - first!, rate: Self.rate)
-        if pad > 0, let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pad)) {
-            silence.frameLength = silence.frameCapacity
-            memset(silence.floatChannelData![0], 0, pad * MemoryLayout<Float>.size)
-            append(silence)
-        }
+        pad(padFrames(expected: Double(frames) / Self.rate, arrived: heardAt - first!, rate: Self.rate))
         append(converted)
         let samples = UnsafeBufferPointer(start: converted.floatChannelData![0], count: Int(converted.frameLength))
         events(.level(side, samples.reduce(0) { max($0, abs($1)) }))
@@ -58,13 +69,30 @@ public final class TrackWriter: @unchecked Sendable {
         file.close()
     }
 
-    private func append(_ buffer: AVAudioPCMBuffer) {
+    /// A second at a time, since a night's sleep is more silence than should be held at once.
+    private func pad(_ count: Int) {
+        guard count > 0, let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Self.rate)) else { return }
+        memset(silence.floatChannelData![0], 0, Int(silence.frameCapacity) * MemoryLayout<Float>.size)
+        var left = count
+        while left > 0 {
+            silence.frameLength = AVAudioFrameCount(min(left, Int(silence.frameCapacity)))
+            // A disk that takes no second of it takes none of the thousands after.
+            guard append(silence) else { return }
+            left -= Int(silence.frameLength)
+        }
+    }
+
+    /// False when the file did not take it.
+    @discardableResult
+    private func append(_ buffer: AVAudioPCMBuffer) -> Bool {
         do {
             try file.write(from: buffer)
             frames += Int(buffer.frameLength)
+            return true
         } catch {
             // A full disk shows as a side that goes silent; the other side is still worth keeping.
             FileHandle.standardError.write(Data("\nbrain meet: could not write the \(side.rawValue) side: \(error.localizedDescription)\n".utf8))
+            return false
         }
     }
 

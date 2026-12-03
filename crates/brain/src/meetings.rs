@@ -13,10 +13,13 @@ use anyhow::{Context, bail};
 use brain_note::{Split, Value};
 use brain_platform::dirs::Dirs;
 use brain_platform::editor;
-use brain_platform::fs::is_link;
+use brain_platform::fs::{self, is_link};
+use brain_platform::{process, service};
 
+use crate::cli;
 use crate::config::Config;
 use crate::extension;
+use crate::out::terminal;
 
 /// The extension that records meetings, the one extension brain treats specially.
 pub const NAME: &str = "meet";
@@ -37,6 +40,95 @@ pub fn readable(config: &Config) -> PathBuf {
     config.vault.join(FOLDER)
 }
 
+/// The folder `brain meet watch` writes into: the vault, whatever the settings for a call started
+/// by hand say, and with no question, since nobody is there to answer one.
+fn watched(config: &Config) -> anyhow::Result<PathBuf> {
+    if !config.vault.is_dir() {
+        bail!(
+            "brain meet watch writes into your notes folder, and there is none at {}",
+            config.vault.display()
+        );
+    }
+    if config.meetings.watch.is_none() {
+        bail!("brain meet watch needs [meetings.watch], with url and token_file, in config.toml");
+    }
+    Ok(readable(config))
+}
+
+/// `brain meet watch --install`: has launchd run the watch now and at every login, once brain meet
+/// at `program`, given `env`, says it can watch.
+pub fn install(
+    dirs: &Dirs,
+    program: &Path,
+    env: &[(&str, Option<OsString>)],
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        service::SUPPORTED,
+        "brain meet watch --install makes a launchd agent, which is macOS only; run `brain meet watch` in a terminal instead"
+    );
+    let exe = cli::installed(dirs)?;
+    // brain meet owns what a usable consent source is, so it is asked before launchd is handed a
+    // watch that would exit at once, every 30 seconds.
+    let checked = process::with_env(program, env)
+        .args(["watch", "--check"])
+        .status()
+        .with_context(|| format!("starting {}", program.display()))?;
+    anyhow::ensure!(
+        checked.success(),
+        "brain meet cannot watch with these settings, so nothing was installed"
+    );
+    let log = cli::load_agent(
+        service::MEET_WATCH_LABEL,
+        "meet-watch.log",
+        |log, brain_home| service::meet_watch_plist(&exe, log, brain_home),
+    )?;
+    println!(
+        "{}",
+        terminal(&format!(
+            "brain meet watch is running and starts at every login; its log is {}",
+            log.display()
+        ))
+    );
+    Ok(())
+}
+
+/// What `brain meet` is given beyond what every extension is: the folder a held call's note goes
+/// to, brain itself, and the consent source when config names one. One with no value is taken out
+/// of what brain meet inherits, so only brain and its config say it.
+pub fn env(dirs: &Dirs, config: &Config) -> anyhow::Result<Vec<(&'static str, Option<OsString>)>> {
+    let held = held(dirs);
+    fs::create_dir_private(&held).with_context(|| format!("creating {}", held.display()))?;
+    let brain = std::env::current_exe().context("finding brain")?;
+    let watch = config.meetings.watch.as_ref();
+    Ok(vec![
+        ("BRAIN_HELD", Some(held.into())),
+        ("BRAIN_BIN", Some(brain.into())),
+        ("BRAIN_WATCH_URL", watch.map(|w| w.url.clone().into())),
+        (
+            "BRAIN_WATCH_TOKEN_FILE",
+            watch.map(|w| w.token_file.clone().into()),
+        ),
+        // This brain has no people commands.
+        ("BRAIN_PEOPLE", None),
+    ])
+}
+
+/// Has brain meet, when it is installed, cut back what its watch left, since no watch may start
+/// again to do it. Nothing is asked or written up.
+pub fn settle(dirs: &Dirs) {
+    let Some(program) = extension::find(dirs, NAME) else {
+        return;
+    };
+    let work = extension::home(dirs, NAME).join("work");
+    let done = process::with_env(&program, &[("BRAIN_WORK", Some(work.into()))])
+        .arg("settle")
+        .output();
+    // What it prints is swallowed: an older brain meet answers a word it lacks with its usage.
+    if !done.is_ok_and(|done| done.status.success()) {
+        println!("brain meet could not cut back what its watch left; run brain meet retry");
+    }
+}
+
 /// The folder this run of `brain meet` writes into. `--no-ai` is brain's own and is taken out of
 /// what the extension is given.
 pub fn notes_dir(
@@ -46,6 +138,9 @@ pub fn notes_dir(
 ) -> anyhow::Result<PathBuf> {
     let given = args.len();
     args.retain(|a| a != "--no-ai");
+    if args.first().is_some_and(|a| a == "watch") {
+        return watched(config);
+    }
     let held_back = args.len() < given
         || args
             .first()

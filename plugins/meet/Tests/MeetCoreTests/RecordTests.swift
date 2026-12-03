@@ -9,7 +9,7 @@ private let consent = "Has everyone on the call agreed to being recorded? [y/N] 
 private let who = "Who else is on the call? (names, comma separated, or Enter) "
 
 private func run(_ folders: Folders, _ terminal: FakeTerminal, _ capture: FakeCapture, _ finisher: FakeFinisher, clock: Clock = Clock()) async -> Int32 {
-    await record(env: folders.env, terminal: terminal, capture: capture, finisher: finisher, now: clock.now, tick: .milliseconds(5))
+    await record(env: folders.env, terminal: terminal, capture: capture, finisher: finisher, source: nil, now: clock.now, steady: seconds(clock), tick: .milliseconds(5))
 }
 
 @Test(arguments: [["", ""], ["n", ""], ["maybe", ""], ["yes", ""], []])
@@ -254,4 +254,251 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
         try? await Task.sleep(for: .milliseconds(20))
     })
     #expect(code == 0)
+}
+
+/// A steady clock that runs with the test's.
+func seconds(_ clock: Clock) -> @Sendable () -> TimeInterval {
+    { clock.now().timeIntervalSinceReferenceDate }
+}
+
+private let question = "Is this call on the consent source? [y/n] "
+private let asked = "Not recording: a guest asked."
+private struct Offline: Error {}
+
+/// A consent source that answers each read with the next of `answers`, the last one for good. Nil is
+/// a source that cannot be reached.
+private final class Answers: ConsentSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [(clean: Bool, why: Why?)?]
+    private let clock: Clock
+    private(set) var reads = 0
+    /// Runs as each read is answered, with how many have been.
+    var answered: @Sendable (Int) -> Void = { _ in }
+
+    init(_ clock: Clock, _ answers: [(clean: Bool, why: Why?)?]) {
+        self.clock = clock
+        self.answers = answers
+    }
+
+    func read() async throws -> Reading {
+        let (count, answer) = lock.withLock {
+            reads += 1
+            return (reads, answers.count > 1 ? answers.removeFirst() : answers[0])
+        }
+        defer { answered(count) }
+        guard let answer else { throw Offline() }
+        let room: String? = answer.why == .noneLive ? nil : "r1"
+        return Reading(
+            asOf: clock.now(), presenceAt: clock.now(), marginMs: 6000, room: room, hold: false, clean: answer.clean,
+            why: answer.why, guests: [])
+    }
+
+    func post(room: String?, state: State, reason: Reason?, kept: Kept?) async {}
+}
+
+private let clean: (clean: Bool, why: Why?) = (true, nil)
+private let nobody: (clean: Bool, why: Why?) = (false, .noneLive)
+
+private func run(
+    _ folders: Folders, _ terminal: Terminal, _ capture: Capture, _ finisher: Finisher,
+    _ answers: [(clean: Bool, why: Why?)?], clock: Clock = Clock()
+) async -> Int32 {
+    await record(
+        env: folders.env, terminal: terminal, capture: capture, finisher: finisher, source: Answers(clock, answers),
+        now: clock.now, steady: seconds(clock), tick: .milliseconds(5))
+}
+
+@Test func `a hand run is refused before anything is asked while a guest has not agreed`() async throws {
+    for why: Why? in [.guestDeclined, .unknown, .multiple, nil] {
+        let folders = try Folders()
+        try folders.left("20261203-080000", started: Clock().now() - 100)
+        let capture = FakeCapture()
+        let terminal = FakeTerminal(["y", "y", ""])
+        #expect(await run(folders, terminal, capture, FakeFinisher(), [(false, why)]) == 1)
+        #expect(terminal.said == [asked], "\(why.map(\.rawValue) ?? "no why")")
+        #expect(capture.starts == 0)
+        #expect(folders.sessions.contains("20261203-080000"))
+    }
+}
+
+@Test func `a hand run goes on only while nobody is on a meet call`() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["y", ""])
+    #expect(await run(folders, terminal, capture, FakeFinisher(), [nobody]) == 0)
+    #expect(capture.starts == 1)
+    #expect(terminal.said.first == line)
+}
+
+/// A call that is clean now may not be by its end, and only watch follows it guest by guest.
+@Test func `a hand run is refused while a meet call is on, clean as it is`() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["y", ""])
+    #expect(await run(folders, terminal, capture, FakeFinisher(), [clean]) == 1)
+    #expect(capture.starts == 0)
+    #expect(terminal.said == ["Not recording: a meet call is on, and only brain meet watch records one."])
+}
+
+@Test func `an unreachable source asks one question, and only a no goes on`() async throws {
+    for (answers, starts) in [(["n", "y", ""], 1), (["N", "y", ""], 1), (["y", "y", ""], 0), (["", "y", ""], 0), (["nope", "y", ""], 0), ([], 0)] {
+        let folders = try Folders()
+        let capture = FakeCapture()
+        let terminal = FakeTerminal(answers)
+        let code = await run(folders, terminal, capture, FakeFinisher(), [nil])
+        #expect(capture.starts == starts, "\(answers)")
+        #expect(code == (starts == 1 ? 0 : 1))
+        #expect(terminal.said.first == question)
+        #expect(terminal.said.filter { $0 == question }.count == 1)
+        if starts == 0 { #expect(terminal.said == [question, "Not recording: the consent check could not be reached."]) }
+    }
+}
+
+@Test func `a read too old to use counts as unreachable`() async throws {
+    let folders = try Folders()
+    let terminal = FakeTerminal(["y"])
+    let stale = Clock()
+    let clock = Clock()
+    clock.advance(60)
+    let code = await record(
+        env: folders.env, terminal: terminal, capture: FakeCapture(), finisher: FakeFinisher(),
+        source: Answers(stale, [clean]), now: clock.now, steady: seconds(clock), tick: .milliseconds(5))
+    #expect(code == 1)
+    #expect(terminal.said.first == question)
+}
+
+/// A call a watch was recording when it was killed, and a source that now says a guest who had left
+/// by then does not agree.
+private struct Withdrawn: ConsentSource {
+    let clock: Clock
+
+    func read() async throws -> Reading {
+        Reading(
+            asOf: clock.now(), presenceAt: clock.now(), marginMs: 6000, room: "r1", hold: false, clean: true, why: nil,
+            guests: [Seat(pid: "b", ok: false, here: false, label: nil)])
+    }
+
+    func post(room: String?, state: State, reason: Reason?, kept: Kept?) async {}
+}
+
+@Test func `a hand run cuts a killed watch session by the read it just made`() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    let started = clock.now() - 100
+    let folder = try folders.left("20261203-080000", started: started)
+    var session = try Session.read(folder)
+    var watched = Watched(room: "r1", cleanUntil: started + 30)
+    watched.firstSeen = ["a": started, "b": started + 10]
+    session.watched = watched
+    session.youOffset = 0
+    try session.save(folder)
+    try writeAudio(folder.appendingPathComponent("you.caf"), seconds: 40)
+    var env = folders.env
+    env.held = folders.root.appendingPathComponent("held")
+    // The call it speaks of is live, so the hand run is refused, and what was said is still acted on.
+    let capture = FakeCapture()
+    #expect(await record(
+        env: env, terminal: FakeTerminal(["y", "y", ""]), capture: capture, finisher: FakeFinisher(),
+        source: Withdrawn(clock: clock), now: clock.now, steady: seconds(clock), tick: .milliseconds(5)) == 1)
+    #expect(capture.starts == 0)
+    let cut = try Session.read(folder)
+    #expect(cut.ended == started + 4)
+    #expect(cut.watched?.stop == .guestDeclined)
+}
+
+@Test func `a hand run refuses while watch holds the marker`() async throws {
+    let folders = try Folders()
+    try folders.left("20261203-080000", started: Clock().now() - 100)
+    let watching = recordingLock(in: folders.env.work)
+    #expect(watching != nil)
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["y", "y", ""])
+    let source = Answers(Clock(), [clean])
+    let code = await record(
+        env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), source: source,
+        now: Clock().now, steady: seconds(Clock()), tick: .milliseconds(5))
+    #expect(code == 1)
+    #expect(terminal.said == ["A call is already being recorded on this computer, so this does not start."])
+    #expect(capture.starts == 0 && source.reads == 0)
+    withExtendedLifetime(watching) {}
+}
+
+/// A second of real audio on both sides, which a cut can be made in.
+private final class Audible: Capture, Sendable {
+    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws -> TimeInterval {
+        for (side, track) in [(Side.you, you), (Side.them, them)] {
+            try writeAudio(track, seconds: 1)
+            events(.started(side, offset: 0))
+        }
+        return 0
+    }
+
+    func stop() async {}
+}
+
+/// Notes, at each question and each write up, whether a watch could start recording.
+private final class Probe: Terminal, Finisher, @unchecked Sendable {
+    private let lock = NSLock()
+    let terminal: FakeTerminal
+    let finisher = FakeFinisher()
+    let work: URL
+    let clock = Clock()
+    private(set) var seen: [String] = []
+
+    init(_ answers: [String], _ work: URL) {
+        terminal = FakeTerminal(answers, key: nil)
+        self.work = work
+    }
+
+    private func note(_ what: String) {
+        let free = recordingLock(in: work) != nil
+        lock.withLock { seen.append("\(what) \(free ? "free" : "held")") }
+    }
+
+    var interactive: Bool { true }
+    func say(_ line: String) { terminal.say(line) }
+    func ask(_ prompt: String) -> String? {
+        note("question")
+        return terminal.ask(prompt)
+    }
+    func status(_ line: String) {}
+    func keys() -> AsyncStream<Key> {
+        note("recording")
+        return terminal.keys()
+    }
+    func stopListening() { terminal.stopListening() }
+
+    func finish(_ folder: URL, _ session: Session) async throws -> URL {
+        note("write up")
+        return try await finisher.finish(folder, session)
+    }
+}
+
+@Test func `a hand run keeps a watch from recording while it asks and records, not while it transcribes`() async throws {
+    let folders = try Folders()
+    try folders.left("20261203-080000", started: Clock().now() - 100)
+    let probe = Probe(["y", "y", ""], folders.env.work)
+    let (clock, terminal, source) = (probe.clock, probe.terminal, Answers(probe.clock, [nobody]))
+    // Two seconds go by with each read, and Enter comes some twenty into the call.
+    source.answered = { count in
+        clock.advance(2)
+        if count >= 12 { terminal.press(.stop) }
+    }
+    #expect(
+        await record(
+            env: folders.env, terminal: probe, capture: Audible(), finisher: probe, source: source, now: clock.now,
+            steady: seconds(clock), tick: .milliseconds(5), poll: .milliseconds(1)) == 0)
+    #expect(probe.seen == ["question held", "write up free", "question held", "question held", "recording held", "write up free"])
+}
+
+@Test func `after an old recording is written up the source is asked again`() async throws {
+    let folders = try Folders()
+    try folders.left("20261203-080000", started: Clock().now() - 100)
+    let capture = FakeCapture()
+    let finisher = FakeFinisher()
+    let terminal = FakeTerminal(["y", "y", ""])
+    #expect(await run(folders, terminal, capture, finisher, [nobody, (false, .guestDeclined)]) == 1)
+    #expect(finisher.finished.count == 1)
+    #expect(capture.starts == 0)
+    #expect(terminal.said.last == asked)
 }

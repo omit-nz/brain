@@ -1,5 +1,6 @@
 //! Who may read a meeting: the folder `brain meet` is given to write its note into.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
@@ -14,8 +15,10 @@ use super::mcp::Mcp;
 /// with what it was run. The note is due, owned and private, so every surface that could show a
 /// note would show this one.
 const MEET: &str = r#"#!/bin/sh
+if [ "$1" = settle ]; then printf '%s' "$BRAIN_WORK" > "$BRAIN_HOME/settled"; exit 0; fi
 printf '%s' "$BRAIN_NOTES" > "$BRAIN_HOME/last-notes"
 printf '%s' "$*" > "$BRAIN_HOME/last-args"
+env | grep -E '^BRAIN_(HELD|BIN|PEOPLE|WATCH_URL|WATCH_TOKEN_FILE)=' > "$BRAIN_HOME/last-env"
 cat > "$BRAIN_NOTES/2026-12-02-1400-meeting.md" <<'END'
 ---
 kind: history
@@ -400,6 +403,189 @@ fn a_link_in_a_meetings_folder_is_not_a_meeting() {
     fs::create_dir_all(held(&h)).unwrap();
     std::os::unix::fs::symlink(&elsewhere, held(&h).join("2026-12-04-1000-meeting.md")).unwrap();
     assert_eq!(h.run(&["meetings"]), "no meetings yet\n");
+}
+
+/// A consent source as config names one: a base URL and the file its token is read from.
+const WATCH: &str = "[meetings.watch]\nurl = \"https://consent.example.test/meet\"\ntoken_file = \"~/consent-token\"\n";
+
+pub(crate) fn watching(h: &Home) {
+    let mut text = fs::read_to_string(config(h)).unwrap();
+    text.push('\n');
+    text.push_str(WATCH);
+    fs::write(config(h), text).unwrap();
+}
+
+/// `brain meet watch` as launchd starts it: no terminal and nothing to read.
+fn watch(h: &Home, args: &[&str]) -> Output {
+    h.brain()
+        .args(["meet", "watch"])
+        .args(args)
+        .write_stdin(String::new())
+        .output()
+        .unwrap()
+}
+
+/// The variables of `MEET`'s last run that only brain meet is given.
+fn given(h: &Home) -> BTreeMap<String, String> {
+    fs::read_to_string(h.home.path().join("last-env"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn refused_on_one_line(h: &Home, out: &Output, naming: &str) {
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let text = said(out);
+    assert_eq!(text.trim_end().lines().count(), 1, "{text}");
+    assert!(text.contains(naming), "{text}");
+    assert_eq!(last_notes(h), None);
+}
+
+#[test]
+fn watch_writes_to_the_vault_and_never_to_held() {
+    let h = set_up();
+    ai(&h, false);
+    watching(&h);
+    ran(&watch(&h, &["--no-ai"]));
+    assert_eq!(last_notes(&h).unwrap(), readable(&h));
+    assert_eq!(fs::read_dir(held(&h)).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_to_string(h.home.path().join("last-args")).unwrap(),
+        "watch"
+    );
+}
+
+#[test]
+fn watch_asks_no_question() {
+    let h = set_up();
+    ai(&h, true);
+    watching(&h);
+    let out = watch(&h, &[]);
+    ran(&out);
+    assert!(!said(&out).contains(QUESTION), "{out:?}");
+    assert_eq!(last_notes(&h).unwrap(), readable(&h));
+}
+
+#[test]
+fn watch_refuses_with_one_line_when_no_vault_is_configured() {
+    let none = Home::new();
+    install(&none, "meet", MEET);
+    refused_on_one_line(&none, &watch(&none, &[]), "not set up");
+    let gone = set_up();
+    watching(&gone);
+    let nowhere = gone.user.path().join("nowhere");
+    let text: String = fs::read_to_string(config(&gone))
+        .unwrap()
+        .lines()
+        .map(|l| match l.starts_with("vault = ") {
+            true => format!("vault = \"{}\"\n", nowhere.display()),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    fs::write(config(&gone), text).unwrap();
+    refused_on_one_line(&gone, &watch(&gone, &[]), "notes folder");
+    assert!(!nowhere.exists());
+}
+
+/// Taking the table out is how the watch is turned off: launchd leaves a clean exit alone.
+#[test]
+fn watch_with_no_meetings_watch_says_it_is_off_and_exits_cleanly() {
+    let h = set_up();
+    ai(&h, true);
+    let out = watch(&h, &[]);
+    ran(&out);
+    let text = said(&out);
+    assert_eq!(text.trim_end().lines().count(), 1, "{text}");
+    assert!(text.contains("[meetings.watch]"), "{text}");
+    assert_eq!(last_notes(&h), None);
+    // What the watch left is cut back first, since this one will not start to do it.
+    assert_eq!(
+        PathBuf::from(fs::read_to_string(h.home.path().join("settled")).unwrap()),
+        h.home.path().join("data/plugins/meet/work")
+    );
+}
+
+#[test]
+fn the_watch_env_reaches_a_hand_started_run() {
+    let h = set_up();
+    ran(&meet(&h, &[], ""));
+    let env = given(&h);
+    assert_eq!(env.get("BRAIN_WATCH_URL"), None);
+    assert_eq!(env.get("BRAIN_WATCH_TOKEN_FILE"), None);
+    watching(&h);
+    ran(&meet(&h, &[], ""));
+    let env = given(&h);
+    assert_eq!(env["BRAIN_WATCH_URL"], "https://consent.example.test/meet");
+    // As written: brain meet expands it.
+    assert_eq!(env["BRAIN_WATCH_TOKEN_FILE"], "~/consent-token");
+}
+
+/// A variable of the caller's never stands in for what config says, or switches on what this brain
+/// never sets.
+#[test]
+fn the_callers_environment_switches_nothing_on() {
+    let h = set_up();
+    let run = || {
+        ran(&h
+            .brain()
+            .args(["meet", "retry"])
+            .env("BRAIN_PEOPLE", "1")
+            .env("BRAIN_WATCH_URL", "https://other.example.test")
+            .env("BRAIN_WATCH_TOKEN_FILE", "/elsewhere")
+            .output()
+            .unwrap());
+        given(&h)
+    };
+    let env = run();
+    for name in ["BRAIN_PEOPLE", "BRAIN_WATCH_URL", "BRAIN_WATCH_TOKEN_FILE"] {
+        assert_eq!(env.get(name), None, "{name}");
+    }
+    watching(&h);
+    let env = run();
+    assert_eq!(env.get("BRAIN_PEOPLE"), None);
+    assert_eq!(env["BRAIN_WATCH_URL"], "https://consent.example.test/meet");
+}
+
+/// A held call's note goes here, so every run of brain meet is told where it is.
+#[test]
+fn every_meet_run_is_given_the_held_folder_and_brain() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = set_up();
+    watching(&h);
+    ran(&watch(&h, &[]));
+    let env = given(&h);
+    assert_eq!(PathBuf::from(&env["BRAIN_HELD"]), held(&h));
+    let mode = fs::metadata(held(&h)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let brain = PathBuf::from(&env["BRAIN_BIN"]);
+    assert!(brain.is_absolute(), "{brain:?}");
+    assert_eq!(
+        brain.canonicalize().unwrap(),
+        super::built().canonicalize().unwrap()
+    );
+    // brain has no people commands yet, and says nothing that would have them run.
+    assert_eq!(env.get("BRAIN_PEOPLE"), None);
+}
+
+#[test]
+fn another_extension_is_given_nothing_of_meets() {
+    let h = set_up();
+    watching(&h);
+    install(&h, "echo", MEET);
+    fs::create_dir_all(h.home.path().join("data/plugins/echo/notes")).unwrap();
+    ran(&h.brain().arg("echo").output().unwrap());
+    assert_eq!(given(&h), BTreeMap::new());
+}
+
+#[test]
+fn the_watch_table_survives_a_config_save() {
+    let h = set_up();
+    watching(&h);
+    h.run(&["usage", "off"]);
+    let text = fs::read_to_string(config(&h)).unwrap();
+    assert!(text.contains(WATCH.trim_end()), "{text}");
 }
 
 #[test]
