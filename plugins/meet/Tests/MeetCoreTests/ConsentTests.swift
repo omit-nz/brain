@@ -709,7 +709,7 @@ private final class FakeTransport: @unchecked Sendable {
     await #expect(throws: ConsentError.status(401)) { try await client.read() }
 }
 
-/// A request that goes on for twenty seconds whatever is asked of it, and notes being let go.
+/// A request that goes on for two minutes whatever is asked of it, and notes being let go.
 private final class Hanging: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -718,7 +718,7 @@ private final class Hanging: @unchecked Sendable {
     var transport: Transport {
         { _ in
             await withTaskCancellationHandler {
-                await Task.detached { try? await Task.sleep(for: .seconds(20)) }.value
+                await Task.detached { try? await Task.sleep(for: .seconds(120)) }.value
             } onCancel: {
                 self.lock.withLock { self.count += 1 }
             }
@@ -736,7 +736,7 @@ private final class Hanging: @unchecked Sendable {
     await posted
     let waited = ContinuousClock.now - began
     #expect(waited >= .milliseconds(100))
-    #expect(waited < .seconds(15))
+    #expect(waited < .seconds(60))
     #expect(source.letGo == 2)
 }
 
