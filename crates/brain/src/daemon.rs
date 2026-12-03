@@ -26,6 +26,7 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, NoCache};
 
 use crate::config::Config;
+use crate::debug_env::test_ms;
 use crate::import::{self, Archive, Followed, Written};
 use crate::out::terminal;
 use crate::sessions;
@@ -63,23 +64,13 @@ pub fn summary(r: &Reindexed) -> String {
 
 /// How often a followed memory folder is looked at; a debug build lets a test hurry it.
 fn follow_every() -> Duration {
-    let hurried = cfg!(debug_assertions)
-        .then(|| std::env::var("BRAIN_TEST_FOLLOW_EVERY_MS").ok())
-        .flatten();
-    hurried
-        .and_then(|ms| ms.parse().ok())
-        .map_or(FOLLOW_EVERY, Duration::from_millis)
+    test_ms("BRAIN_TEST_FOLLOW_EVERY_MS").unwrap_or(FOLLOW_EVERY)
 }
 
 /// How often past sessions are looked at once none is waiting; a debug build lets a test hurry
 /// it.
 fn sessions_every() -> Duration {
-    let hurried = cfg!(debug_assertions)
-        .then(|| std::env::var("BRAIN_TEST_SESSIONS_EVERY_MS").ok())
-        .flatten();
-    hurried
-        .and_then(|ms| ms.parse().ok())
-        .map_or(SESSIONS_EVERY, Duration::from_millis)
+    test_ms("BRAIN_TEST_SESSIONS_EVERY_MS").unwrap_or(SESSIONS_EVERY)
 }
 
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,

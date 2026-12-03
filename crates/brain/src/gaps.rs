@@ -7,6 +7,8 @@ use brain_platform::clock::Clock;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
 
+use crate::debug_env::test_ms;
+
 /// How many of the newest open gaps a recheck searches again.
 const RECHECK: usize = 200;
 
@@ -19,11 +21,8 @@ pub fn area(hits: &[Hit]) -> Option<String> {
 
 /// A test that needs a long recheck sets this; release builds never read it.
 fn pause() {
-    if cfg!(debug_assertions)
-        && let Ok(ms) = std::env::var("BRAIN_TEST_RECHECK_PAUSE_MS")
-        && let Ok(ms) = ms.parse()
-    {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+    if let Some(asked) = test_ms("BRAIN_TEST_RECHECK_PAUSE_MS") {
+        std::thread::sleep(asked);
     }
 }
 
