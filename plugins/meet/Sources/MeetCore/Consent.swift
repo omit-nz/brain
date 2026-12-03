@@ -216,13 +216,13 @@ public struct Watched: Codable, Sendable {
     public var silent = false
     /// The call's note goes where nothing reads it.
     public var hold = false
-    private var halted: Stop?
+    /// What ended the call, when something other than a no or the host leaving did.
+    var halted: Stop?
 
     /// How the call ended, when not by the host leaving. A no that reaches back past the last clean
     /// read has fixed the cut, so it is the reason whatever else ended the call.
     public var stop: Stop? {
-        get { notOk.contains { (firstSeen[$0] ?? .distantFuture) < cleanUntil } ? .guestDeclined : halted }
-        set { halted = newValue }
+        notOk.contains { (firstSeen[$0] ?? .distantFuture) < cleanUntil } ? .guestDeclined : halted
     }
 
     /// How far the audio may be kept.
@@ -270,6 +270,8 @@ public struct Tracker: Sendable {
     private var gone = 0
     /// Rooms whose call was ended, and when, so the same call never starts again.
     private var stopped: [String: Date] = [:]
+    /// The stopped rooms as `work` last took them.
+    private var saved: [String: Date] = [:]
 
     public init() {}
 
@@ -279,16 +281,19 @@ public struct Tracker: Sendable {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         do {
             stopped = try JSONDecoder().decode([String: Date].self, from: Data(contentsOf: url))
+            saved = stopped
         } catch {
             // Any room may be one that was stopped, until nobody is on a call.
             stopped = [Self.anyRoom: .distantFuture]
         }
     }
 
-    public func save(_ work: URL) throws {
+    public mutating func save(_ work: URL) throws {
+        guard stopped != saved else { return }
         let url = work.appendingPathComponent(Self.file)
         try JSONEncoder().encode(stopped).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        saved = stopped
     }
 
     /// The read, when it is one to decide anything from.
@@ -348,7 +353,7 @@ public struct Tracker: Sendable {
         // Before anything can end the call, since every end says how far it keeps.
         if !hearing { watched.silent = true }
         func end(_ stop: Stop?) -> Step {
-            watched.stop = stop
+            watched.halted = stop
             return .end(keepUntil: watched.keepUntil, stop: watched.stop)
         }
         // An answer about another room says nothing about this one.
@@ -356,10 +361,7 @@ public struct Tracker: Sendable {
         // Every such read says who is here and who is not ok, whatever else it decides.
         watched.fold(read, sent: sent)
         if case .deny(let pids) = people { watched.notOk.formUnion(pids) }
-        // A read sent before the last one means the clock was set back, which hides how long it was.
-        guard (0...milliseconds(Self.gapLimit)).contains(milliseconds(sent.timeIntervalSince(last))) else {
-            return end(.unreachable)
-        }
+        guard milliseconds(sent.timeIntervalSince(last)) <= milliseconds(Self.gapLimit) else { return end(.unreachable) }
         last = sent
         if read.clean {
             switch people {

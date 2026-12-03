@@ -95,6 +95,17 @@ private func has(_ folder: URL, _ track: String) -> Bool {
     #expect(try length(folder, "you.caf") == 3.5)
 }
 
+@Test func `a watch session that cannot be read is removed and a hand run's is left`() throws {
+    let folders = try Folders()
+    let watched = try left(folders, watched: vouched(4))
+    let byHand = try left(folders, "t", watched: nil)
+    for file in [watched.appendingPathComponent("watch.json"), byHand.appendingPathComponent("session.json")] {
+        try Data("synthetic".utf8).write(to: file)
+    }
+    #expect(recoverable(in: folders.env.work).map(\.lastPathComponent) == ["t"])
+    #expect(folders.sessions == ["t"])
+}
+
 @Test func `a watched call that vouched for nothing is deleted`() throws {
     for watched in [vouched(0), vouched(-6), vouched(40, silent: true)] {
         let folders = try Folders()

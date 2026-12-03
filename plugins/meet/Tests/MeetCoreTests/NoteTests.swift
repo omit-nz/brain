@@ -169,7 +169,7 @@ private func watchedSession(_ stop: Stop? = nil) -> Session {
     var session = Session(started: started, consentAt: started, me: "robin", with: [], notes: "/n")
     var watched = Watched(room: "roomzzz", cleanUntil: started + 32 * 60 + 3)
     watched.firstSeen = ["pidaaa": started, "pidbbb": started + 60]
-    watched.stop = stop
+    watched.halted = stop
     session.watched = watched
     session.ended = watched.keepUntil
     return session

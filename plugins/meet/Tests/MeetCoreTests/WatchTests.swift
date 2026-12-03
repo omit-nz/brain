@@ -226,7 +226,7 @@ private struct Rig {
         let running = Task {
             let code = await MeetCore.watch(
                 env: env, terminal: terminal, capture: capture, finisher: finisher, source: source,
-                people: people, now: now,
+                people: people, now: now, steady: { clock.now().timeIntervalSince(t0) },
                 pause: { tick in
                     clock.advance(Double(tick.components.attoseconds) / 1e18 + Double(tick.components.seconds))
                     capture.pulse()
@@ -268,7 +268,7 @@ private struct Rig {
         var watched = Watched(room: room, cleanUntil: started + 30)
         watched.firstSeen = firstSeen.mapValues { started + $0 }
         watched.notOk = notOk
-        watched.stop = stop
+        watched.halted = stop
         session.watched = watched
         session.youOffset = 0
         session.themOffset = 0
@@ -1076,7 +1076,7 @@ private final class Untyped: Terminal, Sendable {
     let watching = Task {
         await MeetCore.watch(
             env: env, terminal: FakeTerminal(key: .stop), capture: capture, finisher: FakeFinisher(), source: source,
-            people: nil, now: { clock.now() },
+            people: nil, now: { clock.now() }, steady: { clock.now().timeIntervalSince(t0) },
             pause: { _ in
                 clock.advance(0.5)
                 try? await Task.sleep(for: .microseconds(200))
@@ -1244,17 +1244,46 @@ private final class Looking: People, @unchecked Sendable {
     #expect(rig.capture.starts == 0)
 }
 
-@Test func `a clock set back during a call is polled at once and ends it`() async throws {
+/// The Mac's wall clock, set apart from the time that passes.
+private final class Wall: @unchecked Sendable {
+    private let lock = NSLock()
+    private var off: TimeInterval = 0
+    var step: TimeInterval {
+        get { lock.withLock { off } }
+        set { lock.withLock { off = newValue } }
+    }
+}
+
+@Test(arguments: [5.0, -5.0])
+func `a wall clock stepped during a call moves no cut`(step: TimeInterval) async throws {
+    let rig = try Rig()
+    rig.meet.script = { $0 < 20 ? .live(room: room) : .nobody }
+    let (wall, clock) = (Wall(), rig.clock)
+    await rig.watch(40, now: { clock.now() + wall.step }, each: { if $0 == 10 { wall.step = step } })
+    #expect(close(rig.transcriber.lengths, 12))
+    #expect(await rig.meet.posted(["room": room, "state": "stopped", "reason": "ended", "kept": "all"]))
+}
+
+@Test func `a wall clock set back past the skew ends the call and the polls keep their pace`() async throws {
     let rig = try Rig()
     rig.meet.script = { _ in .live(room: room) }
-    let clock = rig.clock
-    final class Once: @unchecked Sendable { var done = false }
-    let once = Once()
-    await rig.watch(30, each: { at in
-        guard at == 20, !once.done else { return }
-        once.done = true
-        clock.advance(-11)
-    })
-    #expect(rig.meet.polls.contains(9))
+    let (wall, clock) = (Wall(), rig.clock)
+    await rig.watch(30, now: { clock.now() + wall.step }, each: { if $0 == 20 { wall.step = -11 } })
+    #expect(rig.meet.polls.filter { $0 >= 20 }.prefix(3) == [20, 22, 24])
+    #expect(close(rig.transcriber.lengths, 12))
     #expect(await rig.meet.posted(["room": room, "state": "stopped", "reason": "unreachable", "kept": "part"]))
+}
+
+@Test func `the stopped rooms are written only when they change`() async throws {
+    let rig = try Rig()
+    await rig.watch(20)
+    #expect(!FileManager.default.fileExists(atPath: rig.env.work.appendingPathComponent("watch-state.json").path))
+}
+
+@Test func `stopped rooms that cannot be saved are said once`() async throws {
+    let rig = try Rig()
+    try FileManager.default.createDirectory(at: rig.env.work.appendingPathComponent("watch-state.json"), withIntermediateDirectories: true)
+    rig.meet.script = { _ in .live(room: room) }
+    await rig.watch(20)
+    #expect(rig.said.everything.components(separatedBy: "stopped rooms could not be saved").count == 2)
 }

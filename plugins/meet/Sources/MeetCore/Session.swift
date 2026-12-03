@@ -70,6 +70,10 @@ public struct Session: Codable, Sendable {
         [byWatch, byHand].map(folder.appendingPathComponent).first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    static func isWatched(_ folder: URL) -> Bool {
+        file(in: folder)?.lastPathComponent == byWatch
+    }
+
     public static func read(_ folder: URL) throws -> Session {
         try JSONDecoder().decode(Session.self, from: Data(contentsOf: file(in: folder) ?? folder.appendingPathComponent(byHand)))
     }

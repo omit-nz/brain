@@ -53,7 +53,7 @@ private let patience: TimeInterval = 30
 /// finishes what it was recording, as after a crash.
 public func watch(
     env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, source: ConsentSource, people: People?,
-    now: @escaping @Sendable () -> Date, tick: Duration = .milliseconds(500),
+    now: @escaping @Sendable () -> Date, steady: @escaping @Sendable () -> TimeInterval, tick: Duration = .milliseconds(500),
     pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 ) async -> Int32 {
     guard let held = env.held else {
@@ -63,7 +63,7 @@ public func watch(
     let (beats, send) = AsyncStream<Beat>.makeStream()
     var watcher = Watcher(
         env: env, held: held, terminal: terminal, capture: capture, finisher: finisher, source: source,
-        people: people, now: now, send: send, tracker: Tracker(env.work))
+        people: people, now: now, steady: steady, send: send, tracker: Tracker(env.work))
     watcher.cutBack()
 
     send.yield(.tick)
@@ -109,18 +109,25 @@ private struct Watcher {
     let source: ConsentSource
     let people: People?
     let now: @Sendable () -> Date
+    /// Seconds that pass, whatever the wall clock is set to.
+    let steady: @Sendable () -> TimeInterval
     let send: AsyncStream<Beat>.Continuation
     var tracker: Tracker
 
     private var call: Call?
-    private var next = Date.distantPast
+    private var next = -TimeInterval.infinity
+    /// What the wall clock read at zero on the steady one, as of the last poll with no call. A call's
+    /// times are all told from it, so a wall clock stepped during the call moves no cut.
+    private var epoch = Date.distantPast
     /// The token was turned down at the last poll, and whether that has been said.
     private var shut = false
     private var saidShut = false
     private var unrecovered = true
     /// What the heartbeat repeats: the recording, or nothing.
     private var standing = Told()
-    private var saidAt = Date.distantPast
+    private var saidAt = -TimeInterval.infinity
+    /// The stopped rooms could not be saved at the last try, and that has been said.
+    private var unsaved = false
     /// The call last turned away, which is said once.
     private var turnedAway: Told?
     private var declines: Set<String> = []
@@ -130,7 +137,8 @@ private struct Watcher {
 
     init(
         env: Env, held: URL, terminal: Terminal, capture: Capture, finisher: Finisher, source: ConsentSource,
-        people: People?, now: @escaping @Sendable () -> Date, send: AsyncStream<Beat>.Continuation, tracker: Tracker
+        people: People?, now: @escaping @Sendable () -> Date, steady: @escaping @Sendable () -> TimeInterval,
+        send: AsyncStream<Beat>.Continuation, tracker: Tracker
     ) {
         self.env = env
         self.held = held
@@ -140,23 +148,27 @@ private struct Watcher {
         self.source = source
         self.people = people
         self.now = now
+        self.steady = steady
         self.send = send
         self.tracker = tracker
     }
 
+    private func time() -> Date {
+        epoch.addingTimeInterval(steady())
+    }
+
     mutating func tick() async {
-        let wait = next.timeIntervalSince(now())
-        // A clock set back must not leave a stretch unpolled.
-        if wait <= 0 || wait > (shut ? backOff : Tracker.poll) {
+        if steady() >= next {
             // A watch stays up for weeks, so old audio is expired as it goes.
             expire(in: env.work, now: now())
             await ask()
         }
-        if !shut && now().timeIntervalSince(saidAt) >= heartbeat { tell(standing) }
+        if !shut && steady() - saidAt >= heartbeat { tell(standing) }
     }
 
     private mutating func ask() async {
-        let sent = now()
+        if call == nil { epoch = now().addingTimeInterval(-steady()) }
+        let (asked, sent) = (steady(), time())
         let read = await source.answer()
         // When the read arrived, which is the one moment it is judged at.
         let taken = now()
@@ -164,7 +176,7 @@ private struct Watcher {
         shut = refused != nil
         if let refused, !saidShut { terminal.say(refused) }
         if case .success = read { saidShut = false } else if shut { saidShut = true }
-        next = sent + (shut ? backOff : Tracker.poll)
+        next = asked + (shut ? backOff : Tracker.poll)
 
         let usable = Tracker.usable(read, now: taken)
         var verdict = Verdict.allow
@@ -179,15 +191,26 @@ private struct Watcher {
                 verdict = await people.mayRecord(usable.guests)
             }
         }
-        let hearing = call.map { $0.heard || now().timeIntervalSince($0.session.started) < patience } ?? true
+        let hearing = call.map { $0.heard || time().timeIntervalSince($0.session.started) < patience } ?? true
         let step = tracker.step(read: read, sent: sent, now: taken, hearing: hearing, people: verdict)
         if tracker.over { turnedAway = nil }
         switch step {
-        case .idle: try? tracker.save(env.work)
+        case .idle: remember()
         case .refuse(let room, let stop): turnAway(room, stop)
         case .start(let room): await begin(room)
         case .keep: if !persist() { await abandon() }
         case .end: await end()
+        }
+    }
+
+    /// Saves the stopped rooms between calls, and says once when that fails.
+    private mutating func remember() {
+        do {
+            try tracker.save(env.work)
+            unsaved = false
+        } catch {
+            if !unsaved { terminal.say("The stopped rooms could not be saved, so a restart may record a stopped call again.") }
+            unsaved = true
         }
     }
 
@@ -245,7 +268,7 @@ private struct Watcher {
         turnedAway = nil
         do {
             let (folder, lock) = try newSession(in: env.work, at: now())
-            let session = Session(started: now(), consentAt: now(), me: env.me, with: [], notes: env.notes.path)
+            let session = Session(started: time(), consentAt: time(), me: env.me, with: [], notes: env.notes.path)
             call = Call(folder: folder, lock: lock, recording: recording, session: session)
             // What it vouched for is on disk before there is any audio.
             guard persist() else { throw CocoaError(.fileWriteUnknown) }
@@ -254,7 +277,7 @@ private struct Watcher {
                 you: folder.appendingPathComponent("you.caf"), them: folder.appendingPathComponent("them.caf"),
                 events: { send.yield(.capture($0)) })
             // Offsets count from the capture's start, which is now.
-            let started = now()
+            let started = time()
             call?.session.started = started
             guard persist() else { throw CocoaError(.fileWriteUnknown) }
             standing = Told(room: room, state: .recording)
@@ -336,14 +359,14 @@ private struct Watcher {
         let (before, terminal, finisher) = (writing, terminal, finisher)
         writing = Task {
             await before?.value
-            _ = await writeUp(folder, terminal: terminal, finisher: finisher, held: lock)
+            _ = await writeUp(folder, terminal: terminal, finisher: finisher, lock: lock)
         }
     }
 
     /// Posts go one at a time and are never waited for, so a slow one cannot widen the gap between
     /// polls.
     private mutating func tell(_ told: Told) {
-        saidAt = now()
+        saidAt = steady()
         let (before, source) = (posts, source)
         posts = Task {
             await before?.value

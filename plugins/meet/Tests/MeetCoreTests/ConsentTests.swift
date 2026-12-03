@@ -715,13 +715,6 @@ private final class Hanging: @unchecked Sendable {
     }
 }
 
-@Test func `a read sent before the last one is a gap`() {
-    var tracker = recording()
-    tracker.cleanPolls(2, 20)
-    // The last good read was sent at 20 s, and the margin is 6.
-    #expect(tracker.poll(19, reading(19)) == .end(keepUntil: at(14), stop: .unreachable))
-}
-
 @Test func `only a read of the call's own room is heeded ahead of the step`() {
     var tracker = recording()
     guard case .success(let other) = reading(2, guests: [seat("z", ok: false)], room: "r2", margin: 20_000),

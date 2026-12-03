@@ -29,8 +29,14 @@ func withdraw(_ read: Reading, from session: inout Session, in folder: URL, held
 /// Cuts a watched session back to what it vouched for, before anything can fail to write it up.
 /// False when none of its audio may be written up. A call started by hand is left as it is.
 public func settle(_ folder: URL) -> Bool {
-    // A session that cannot be read is writeUp's to report; nothing is transcribed from it.
-    guard var session = try? Session.read(folder), let watched = session.watched else { return true }
+    guard var session = try? Session.read(folder) else {
+        // A watched call that cannot be read cannot be cut, so none of it stays. One started by hand is
+        // writeUp's to report.
+        guard Session.isWatched(folder) else { return true }
+        try? FileManager.default.removeItem(at: folder)
+        return false
+    }
+    guard let watched = session.watched else { return true }
     guard cut(folder, session, to: watched.keepUntil) else {
         try? FileManager.default.removeItem(at: folder)
         return false

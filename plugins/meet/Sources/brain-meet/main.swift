@@ -19,6 +19,12 @@ private func playSound() async throws {
     try await FluidDiariser().prepare()
 }
 
+/// Seconds that pass, sleep included, on a clock nothing sets.
+private func steadySeconds() -> @Sendable () -> TimeInterval {
+    let began = ContinuousClock.now
+    return { (ContinuousClock.now - began) / .seconds(1) }
+}
+
 private func stayAwake() -> NSObjectProtocol {
     ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "recording a call")
 }
@@ -84,7 +90,7 @@ case "watch":
     exit(
         await watch(
             env: env, terminal: terminal, capture: Awake(MacCapture()), finisher: engines, source: source,
-            people: BrainPeople(env, spawn: spawnProgram), now: { Date() }))
+            people: BrainPeople(env, spawn: spawnProgram), now: { Date() }, steady: steadySeconds()))
 default:
     let activity = stayAwake()
     let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, source: consent(env), now: { Date() })

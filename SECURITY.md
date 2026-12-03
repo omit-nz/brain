@@ -18,7 +18,7 @@ The answers below follow what NIST SP 800-218 v1.1 (the Secure Software Developm
 
 omit looks at usage, never at notes. brain sends one report a day of counts of its own use, signed with a key made for each install, and never note text, titles, questions or paths. `docs/usage.md` lists every field; `brain usage off` stops it.
 
-What brain meet's own code sends goes nowhere unless `config.toml` names a consent source (`[meetings.watch]`); the libraries it uses fetch speaker models and Apple's speech assets. With a source named it asks that address, over https and following no redirect, who has agreed to be recorded, and tells it whether it is recording: a room, a state, a reason and how much was kept. No audio and no call text is sent: one file of brain meet's own may reach the network, a test holds that, and the compiler lets it send only the requests the consent client makes.
+What brain meet's own code sends goes nowhere unless `config.toml` names a consent source (`[meetings.watch]`); the libraries it uses fetch speaker models and Apple's speech assets. With a source named it asks that address, over https and following no redirect, who has agreed to be recorded, and tells it whether it is recording: a room, a state, a reason and how much was kept. No audio and no call text is sent: one file of brain meet's own may reach the network, a test holds that and which network names that file may use, and the compiler lets the rest of brain meet hand it only the requests the consent client makes.
 
 ## Not done yet
 

@@ -215,9 +215,9 @@ public func drop(env: Env, terminal: Terminal) async -> Int32 {
     return 0
 }
 
-/// `held` is the lock on the folder, for a caller that has it already.
-func writeUp(_ folder: URL, terminal: Terminal, finisher: Finisher, held: FileLock? = nil) async -> Int32 {
-    guard let lock = held ?? FileLock(folder) else { return 0 }
+/// `lock` is the folder's, for a caller that has it already.
+func writeUp(_ folder: URL, terminal: Terminal, finisher: Finisher, lock: FileLock? = nil) async -> Int32 {
+    guard let lock = lock ?? FileLock(folder) else { return 0 }
     defer { withExtendedLifetime(lock) {} }
     do {
         return await finish(folder, try Session.read(folder), terminal: terminal, finisher: finisher)
