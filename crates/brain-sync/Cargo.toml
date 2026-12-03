@@ -1,0 +1,37 @@
+[package]
+name = "brain-sync"
+description = "Keeping one person's notes the same on all their computers: the note as a document that merges, keys, and the engine that moves them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+automerge.workspace = true
+brain-log = { path = "../brain-log" }
+brain-note = { path = "../brain-note" }
+brain-platform = { path = "../brain-platform" }
+chacha20poly1305.workspace = true
+data-encoding.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+x25519-dalek.workspace = true
+
+[dev-dependencies]
+brain-relay = { path = "../brain-relay" }
+jiff.workspace = true
+proptest.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

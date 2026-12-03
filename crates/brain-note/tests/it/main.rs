@@ -1,3 +1,4 @@
+mod blocks;
 mod dates;
 mod exemptions;
 mod gate;

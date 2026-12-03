@@ -1,0 +1,20 @@
+[package]
+name = "brain-log"
+description = "Signed per-computer logs, the membership chain, tickets and signed requests: what the relay and a computer both check, with no cipher."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

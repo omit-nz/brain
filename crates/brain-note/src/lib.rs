@@ -14,7 +14,7 @@ pub use disclosure::{
     Disclosure, Place, RULES, WITHHELD, disclosure, holds_secret, holds_secret_as_written,
     is_withheld,
 };
-pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
+pub use frontmatter::{Blocks, FmError, Frontmatter, Split, Value, blocks, text_of};
 pub use links::wikilinks;
 pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};

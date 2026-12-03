@@ -80,6 +80,10 @@ The release key's public half is `crates/brain/src/keys/release.pub`, 32 bytes, 
 
 `brain.pkg` installs a release into the current person's home only, with no admin password: the release folder becomes `brain-current` in brain's data folder (`~/Library/Application Support/nz.omit.brain/bin/`), and its postinstall links `~/.local/bin/brain` to the binary, the same link `scripts/install.sh` makes. It starts nothing; `brain setup` or `brain init`, run from the installed brain, starts the daemon. `pkg/distribution.xml` and `pkg/scripts/postinstall` define it, `scripts/build-pkg.sh` builds it, and CI's `pkg` job builds it unsigned, checks its payload carries no `._` files, installs it into the runner's home as an unprivileged user and runs the installed `brain`. A repository rule keeps the package home-only (`the_pkg_installs_for_the_user_only`). Every release from v0.2.0 carries it signed, notarised and stapled, made by `macos-sign` above; there is no unsigned package on a release page.
 
+## The relay
+
+`crates/brain-relay` is a Cloudflare Worker with one Durable Object per workspace. CI builds and lints it (the `wasm` job) but never deploys it. Deploying it is a person's call: from `crates/brain-relay`, set `TICKET_KEY` in `wrangler.toml` (or the environment) to the public half of the account service's ticket key as 64 hex characters, add the route for the name it is to serve, and run `wrangler deploy` (it runs `worker-build --release`, pinned to 0.9.0 as the job pins it). The file names no route and no `workers.dev` name, so nothing serves it until that is done. A relay on someone's own server sets its own ticket key; the address brain talks to is a setting.
+
 ## Rolling back
 
 `brain update` only moves to a newer version. To roll back, cut a new release from the last good commit with the next patch version after the bad one, so every install moves forward onto it. Its notes list only what is new since the bad tag, so say in its pull request what was taken out. To take a bad release away before many installs reach it, mark it a draft again in GitHub; installs and updates then see the release before it as the newest.
