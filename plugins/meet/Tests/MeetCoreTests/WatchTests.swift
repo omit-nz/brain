@@ -923,6 +923,62 @@ private final class Untyped: Terminal, Sendable {
     #expect(seen.free == [6: true, 20: false, 44: true])
 }
 
+/// A second taker of the recording lock, who tries until it gets it and then looks at what the call
+/// left on disk at that moment.
+private final class Taker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [Double?]?
+    /// How far each track runs past what the call vouched for; nil when the call was not yet cut.
+    var found: [Double?]? { lock.withLock { seen } }
+
+    func wait(in work: URL, for folder: URL) {
+        DispatchQueue.global().async {
+            let giveUp = Date() + 30
+            while Date() < giveUp {
+                guard let taken = recordingLock(in: work) else { continue }
+                let session = try? Session.read(folder)
+                let over = ["you.caf", "them.caf"].map { name -> Double? in
+                    guard let session, let ended = session.ended,
+                        let file = try? AVAudioFile(forReading: folder.appendingPathComponent(name))
+                    else { return nil }
+                    return Double(file.length) / file.fileFormat.sampleRate - ended.timeIntervalSince(session.started)
+                }
+                withExtendedLifetime(taken) { self.lock.withLock { self.seen = over } }
+                return
+            }
+            // Never got it: a failed look, so the test does not wait for ever.
+            self.lock.withLock { self.seen = [nil, nil] }
+        }
+    }
+}
+
+@Test func `watch holds the lock from Step.start until trim finishes`() async throws {
+    let rig = try Rig()
+    // A guest who arrives ten minutes in and says no leaves a long track to be cut.
+    rig.meet.script = {
+        $0 < 600 ? .live(room: room) : .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea, ok: false)])
+    }
+    final class Seen: @unchecked Sendable { var free: [String: Bool] = [:] }
+    let (seen, taker, gate, work) = (Seen(), Taker(), Gate(), rig.env.work)
+    rig.capture.starting = { folder in
+        seen.free["start"] = recordingLock(in: work) != nil
+        taker.wait(in: work, for: folder)
+    }
+    rig.capture.stopped = { _ in seen.free["before the cut"] = recordingLock(in: work) != nil }
+    await rig.watch(
+        620, finisher: gate,
+        each: { at in
+            if at == 10 { seen.free["mid-call"] = recordingLock(in: work) != nil }
+            if at < 610 { return }
+            while taker.found == nil { try? await Task.sleep(for: .milliseconds(2)) }
+            if at == 610 { seen.free["after"] = recordingLock(in: work) != nil }
+            gate.open()
+        })
+    #expect(seen.free == ["start": false, "mid-call": false, "before the cut": false, "after": true])
+    let over = try #require(taker.found)
+    #expect(over.allSatisfy { $0.map { abs($0) < 0.001 } == true }, "\(over)")
+}
+
 @Test func `watch does not start while a hand run is recording`() async throws {
     let rig = try Rig()
     rig.meet.script = { _ in .live(room: room) }
