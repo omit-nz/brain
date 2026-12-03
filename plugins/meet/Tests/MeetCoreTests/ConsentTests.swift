@@ -271,6 +271,30 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(tracker.poll(22, .failure(Offline())) == .end(keepUntil: at(5), stop: .unreachable))
 }
 
+@Test func `a call is vouched for from the presence its first read speaks of`() {
+    var tracker = Tracker()
+    _ = tracker.poll(0, reading(0, presenceAt: at(-9)))
+    #expect(tracker.watched?.cleanUntil == at(-9))
+}
+
+/// A guest first seen at the last clean read takes nothing from what it vouched for.
+@Test func `a no that moves no cut is not the reason a call stopped`() {
+    var tracker = recording()
+    _ = tracker.poll(2, reading(2, guests: [seat("a"), seat("b")]))
+    let read = reading(4, clean: false, why: .unknown, guests: [seat("a"), seat("b", ok: false)])
+    #expect(tracker.poll(4, read) == .end(keepUntil: at(-4), stop: .unknown))
+}
+
+@Test func `a later read of another room takes nothing from a call`() throws {
+    var tracker = recording()
+    tracker.cleanPolls(2, 20)
+    var watched = try #require(tracker.watched)
+    let other = try reading(22, guests: [seat("a", ok: false, here: false)], room: "r2", hold: true).get()
+    watched.withdraw(other)
+    #expect(watched.keepUntil == at(14))
+    #expect(watched.stop == nil && !watched.hold)
+}
+
 @Test func `a later read with an older presence takes back nothing vouched for`() {
     var tracker = recording()
     _ = tracker.poll(2, reading(2))
@@ -489,6 +513,15 @@ private func refusals(of folder: URL, while asking: () -> Void) throws -> String
     try taker.run()
     while taker.isRunning { asking() }
     return String(decoding: said.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+}
+
+@Test func `a lock that cannot be asked about counts as held`() throws {
+    let work = try Folders().env.work
+    _ = recordingLock(in: work)
+    let file = work.appendingPathComponent("recording/lock")
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+    #expect(recordingHeld(in: work))
 }
 
 @Test func `asking whether a call is being recorded never takes the lock`() throws {
