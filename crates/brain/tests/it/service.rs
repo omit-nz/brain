@@ -351,6 +351,18 @@ fn another_extensions_watch_install_is_its_own() {
     assert!(s.stub.calls().is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn another_extensions_watch_runs_with_no_consent_source() {
+    let s = Setup::new(false);
+    s.h.init();
+    install(&s.h, "other", MARK);
+    let out = s.brain(&["other", "watch"]);
+    assert!(out.status.success(), "{out:?}");
+    let ran = fs::read_to_string(s.h.home.path().join("meet-ran")).unwrap();
+    assert_eq!(ran, "watch\n");
+}
+
 /// A newer release, signed with a test key the debug build is told to trust.
 fn newer_release(dir: &Path) -> String {
     let k = key(7);
