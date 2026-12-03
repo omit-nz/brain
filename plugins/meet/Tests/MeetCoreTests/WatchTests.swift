@@ -1356,7 +1356,7 @@ private final class Free: Finisher, @unchecked Sendable {
 /// A hand run against `rig`'s source, each read of it taking two seconds of the test's clock, until
 /// the run ends itself or Enter is pressed `press` seconds in.
 private func byHand(
-    _ rig: Rig, _ finisher: Finisher, answers: [String] = ["y", ""], press: TimeInterval = 60,
+    _ rig: Rig, _ finisher: Finisher, answers: [String] = ["y", ""], press: TimeInterval = 60, wall: Wall = Wall(),
     script: @escaping @Sendable (TimeInterval) -> Answer
 ) async -> (code: Int32, said: FakeTerminal) {
     let terminal = FakeTerminal(answers, key: nil)
@@ -1374,7 +1374,7 @@ private func byHand(
     }
     let code = await record(
         env: rig.env, terminal: terminal, capture: rig.capture, finisher: finisher, source: rig.meet.source,
-        now: { clock.now() }, steady: seconds(clock), tick: .milliseconds(5), poll: .milliseconds(1))
+        now: { clock.now() + wall.step }, steady: seconds(clock), tick: .milliseconds(5), poll: .milliseconds(1))
     return (code, terminal)
 }
 
@@ -1446,4 +1446,73 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
     #expect(run.code == 0)
     #expect(finisher.finished.isEmpty)
     #expect(rig.folders.sessions.isEmpty)
+}
+
+@Test func `a wall clock stepped while capture starts moves no cut`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { $0 < 20 ? .live(room: room) : .nobody }
+    let (wall, clock) = (Wall(), rig.clock)
+    rig.capture.starting = { _ in wall.step = 5 }
+    await rig.watch(40, now: { clock.now() + wall.step })
+    #expect(close(rig.transcriber.lengths, 12))
+}
+
+@Test func `a wall clock stepped during a quiet start does not shorten the wait for sound`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { $0 < 40 ? .live(room: room) : .nobody }
+    rig.capture.loud = { _, at in at >= 20 }
+    let (wall, clock) = (Wall(), rig.clock)
+    await rig.watch(60, now: { clock.now() + wall.step }, each: { if $0 == 6 { wall.step = 9.5 } })
+    #expect(await rig.meet.posted(["room": room, "state": "stopped", "reason": "ended", "kept": "all"]))
+}
+
+@Test func `a wall clock stepped during a hand run moves no cut`() async throws {
+    let rig = try Rig()
+    let wall = Wall()
+    rig.capture.starting = { _ in wall.step = 5 }
+    let run = await byHand(rig, Free(rig), wall: wall) { $0 < 20 ? .nobody : .live(room: room) }
+    #expect(run.code == 0)
+    #expect(close(rig.transcriber.lengths, 16))
+}
+
+@Test func `stopped rooms as saved are not written again`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed(stop: .guestDeclined)
+    rig.meet.script = { _ in .status(500) }
+    let state = rig.env.work.appendingPathComponent("watch-state.json")
+    await rig.watch(20, each: { if $0 == 10 { try? FileManager.default.removeItem(at: state) } })
+    #expect(!FileManager.default.fileExists(atPath: state.path))
+
+    let again = try Rig()
+    let kept = again.env.work.appendingPathComponent("watch-state.json")
+    try JSONEncoder().encode(["r9": again.clock.now()]).write(to: kept)
+    let past = Date(timeIntervalSince1970: 0)
+    try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: kept.path)
+    again.meet.script = { _ in .status(500) }
+    await again.watch(20)
+    #expect(try FileManager.default.attributesOfItem(atPath: kept.path)[.modificationDate] as? Date == past)
+}
+
+@Test func `stopped rooms that cannot be saved again are said again`() async throws {
+    let rig = try Rig()
+    let state = rig.env.work.appendingPathComponent("watch-state.json")
+    try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+    rig.meet.script = { $0 < 20 ? .live(room: room) : .nobody }
+    await rig.watch(30, each: { at in
+        if at == 10 { try? FileManager.default.removeItem(at: state) }
+        if at == 14 {
+            try? FileManager.default.removeItem(at: state)
+            try? FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        }
+    })
+    #expect(rig.said.everything.components(separatedBy: "stopped rooms could not be saved").count == 3)
+}
+
+@Test func `a settle that cannot keep a room stopped fails and says so`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed(stop: .guestDeclined)
+    try FileManager.default.createDirectory(at: rig.env.work.appendingPathComponent("watch-state.json"), withIntermediateDirectories: true)
+    let terminal = FakeTerminal()
+    #expect(await settleLeft(in: rig.env.work, terminal: terminal, now: rig.clock.now()) == 1)
+    #expect(terminal.everything.contains("stopped rooms could not be saved"))
 }
