@@ -84,14 +84,22 @@ public struct BrainPeople: People {
         await run("note-decline", Ask(source: "meet", evidence: room, who: [Who(names: [name])]))?.status == 0
     }
 
-    /// Nil when the program could not be started or did not end in time.
+    /// Nil when the program could not be started or did not end in time. The limit covers its start,
+    /// and one given up on is ended, even when its start returns only later.
     private func run(_ command: String, _ ask: Ask) async -> (status: Int32, output: Data)? {
         // Only a full path says which brain is meant.
-        guard let brain, brain.hasPrefix("/"), let input = try? JSONEncoder().encode(ask),
-            let running = try? spawn(PeopleRun(brain: brain, command: command, input: input))
-        else { return nil }
-        let ended = try? await within(patience) { await running.result() }
-        if ended == nil { running.terminate() }
-        return ended
+        guard let brain, brain.hasPrefix("/"), let input = try? JSONEncoder().encode(ask) else { return nil }
+        let (spawn, program) = (spawn, PeopleRun(brain: brain, command: command, input: input))
+        return try? await within(patience) {
+            // Starting blocks its thread, so it is not given one of those the limit is kept on.
+            let running: Spawned = try await withCheckedThrowingContinuation { started in
+                DispatchQueue.global().async { started.resume(with: Result { try spawn(program) }) }
+            }
+            return await withTaskCancellationHandler {
+                await running.result()
+            } onCancel: {
+                running.terminate()
+            }
+        }
     }
 }

@@ -41,6 +41,15 @@ final class Clock: @unchecked Sendable {
     func advance(_ seconds: TimeInterval) { lock.withLock { at += seconds } }
 }
 
+/// Waits for `done`, which something running on its own brings about. Only a hung run waits the
+/// minute out.
+@discardableResult
+func until(_ done: @Sendable () -> Bool) async -> Bool {
+    let latest = ContinuousClock.now + .seconds(60)
+    while !done() && ContinuousClock.now < latest { try? await Task.sleep(for: .milliseconds(2)) }
+    return done()
+}
+
 /// Scripted answers and keys, and every line brain meet put on the screen.
 final class FakeTerminal: Terminal, @unchecked Sendable {
     private let lock = NSLock()

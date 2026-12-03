@@ -24,16 +24,6 @@ private enum Answer {
     case status(Int)
 }
 
-/// Waits for `done`, which something running on its own brings about.
-@discardableResult
-private func until(_ done: @Sendable () -> Bool) async -> Bool {
-    for _ in 0..<5000 {
-        if done() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-    }
-    return done()
-}
-
 /// The consent source at the far end of the wire: it answers as scripted by the seconds since the
 /// test began, and keeps every request.
 private final class FakeMeet: @unchecked Sendable {
@@ -426,7 +416,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     }
     let brain = FakePeople()
     brain.status = 0
-    await rig.watch(50, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn))
+    await rig.watch(50, people: brainPeople(brain))
     await until { rig.meet.posts.contains { $0["state"] == "stopped" } }
     let posted = rig.meet.requests.compactMap(\.body).map { String(decoding: $0, as: UTF8.self) }
     let saved = (rig.capture.atStart + rig.capture.atStop).compactMap { $0 }.map { String(decoding: (try? JSONEncoder().encode($0)) ?? Data(), as: UTF8.self) }
@@ -444,7 +434,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
         return .live(room: room, guests: at < 10 ? guests : guests + [gone])
     }
     let brain = FakePeople()
-    await rig.watch(40, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn))
+    await rig.watch(40, people: brainPeople(brain))
     let commands = brain.started.map { $0.arguments.last ?? "" }
     // Clean reads at 0, 2, 4, 6 and 8 s.
     #expect(commands.filter { $0 == "may-record" }.count == 5)
@@ -457,14 +447,14 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     let brain = FakePeople()
     brain.status = 1
     brain.output = Data("{\"verdict\":\"deny\",\"pids\":[\"\(alice)\"]}".utf8)
-    await rig.watch(20, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn))
+    await rig.watch(20, people: brainPeople(brain))
     #expect(rig.capture.starts == 0)
     #expect(await rig.meet.posted(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]))
 
     let second = try Rig()
     second.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, ok: false, label: "Sam Example")]) }
     brain.status = 2
-    await second.watch(20, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn))
+    await second.watch(20, people: brainPeople(brain))
     #expect(second.said.said.count == 1)
     #expect(!second.said.everything.contains("Sam"))
 }
@@ -537,10 +527,11 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     #expect(throws: SourceError.relativeTokenFile) { try configuredSource(env, transport: transport) }
 }
 
-/// One answer that takes `after`, whatever is done to whoever waits for it, and word that it landed.
 /// The limit of the late-answer tests: every answer on time has to beat it, on a busy machine too.
 private let lateLimit = Duration.seconds(5)
 
+/// One answer that comes when the test says, whatever is done to whoever waits for it, and word that
+/// it landed. Neither side waits for the other for more than a minute, so a broken run fails.
 private final class Late: Sendable {
     private let landed: AsyncStream<Void>
     private let land: AsyncStream<Void>.Continuation
@@ -552,8 +543,7 @@ private final class Late: Sendable {
         (released, release) = AsyncStream.makeStream()
     }
 
-    /// Holds an answer until `wait` asks for it, whatever is done to whoever waits for it. One never
-    /// asked for lands after a minute, so a client that waits on it fails and does not hang.
+    /// Holds an answer until `wait` asks for it.
     func take() async {
         await Task.detached { [released, release] in
             let latest = Task {
@@ -568,7 +558,12 @@ private final class Late: Sendable {
 
     func wait() async {
         release.yield()
+        let latest = Task {
+            try await Task.sleep(for: .seconds(60))
+            land.yield()
+        }
         for await _ in landed { break }
+        latest.cancel()
     }
 }
 
@@ -1215,7 +1210,7 @@ private final class Looking: People, @unchecked Sendable {
     brain.status = 1
     brain.output = Data("{\"verdict\":\"deny\",\"pids\":[\"\(alice)\"]}".utf8)
     let clock = rig.clock
-    await rig.watch(20, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn), now: {
+    await rig.watch(20, people: brainPeople(brain), now: {
         clock.advance(0.2)
         return clock.now()
     })

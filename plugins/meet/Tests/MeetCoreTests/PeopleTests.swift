@@ -53,8 +53,10 @@ private func contract(_ name: String) throws -> NSDictionary {
     return try #require((all["people"] as? [String: Any])?[name] as? NSDictionary)
 }
 
-private func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") -> BrainPeople {
-    BrainPeople(brain: brain, spawn: fake.spawn)
+/// Brain people over `fake`, given as long as a busy machine needs: only a test of the limit sets a
+/// short one.
+func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") -> BrainPeople {
+    BrainPeople(brain: brain, patience: .seconds(60), spawn: fake.spawn)
 }
 
 @Test func people_absent_records_on_meet_consent_alone() {
@@ -87,7 +89,23 @@ private func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/br
     #expect(await BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100), spawn: fake.spawn).mayRecord([sam]) == .failed)
     // Answered while the program was still running, and the program told to stop.
     #expect(fake.ended == 0)
+    await until { fake.terminated == 1 }
     #expect(fake.terminated == 1)
+}
+
+@Test func `a brain slow to start is given up at the limit, and ended once it has started`() async {
+    let fake = FakePeople()
+    let start = DispatchSemaphore(value: 0)
+    let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100)) { run in
+        // Held until the answer is in; a caller that waits for the start gets it after a minute.
+        _ = start.wait(timeout: .now() + 60)
+        return try fake.spawn(run)
+    }
+    #expect(await people.mayRecord([sam]) == .failed)
+    #expect(fake.started.isEmpty)
+    start.signal()
+    await until { fake.terminated == 1 }
+    #expect(fake.started.count == 1 && fake.terminated == 1)
 }
 
 @Test func people_garbage_or_exit_2_stops_as_unreachable() async {

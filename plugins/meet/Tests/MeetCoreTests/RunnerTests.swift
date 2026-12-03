@@ -33,7 +33,7 @@ private let crowd = (0..<2000).map { Seat(pid: "\($0)", ok: true, here: true, la
 
 @Test func `a brain given up on is ended`() async throws {
     let note = FileManager.default.temporaryDirectory.appendingPathComponent("brain-pid-\(UUID().uuidString)")
-    // The limit starts once the program has said it runs, however long it took to start.
+    // Its start returns once the program has said it runs, so there is one to end.
     let brain = try standIn("echo $$ > '\(note.path)'; exec sleep 60", patience: .milliseconds(200)) { run in
         let child = try spawnProgram(run)
         let latest = ContinuousClock.now + ample
@@ -43,6 +43,7 @@ private let crowd = (0..<2000).map { Seat(pid: "\($0)", ok: true, here: true, la
         return child
     }
     #expect(await brain.mayRecord([crowd[0]]) == .failed)
+    await until { (try? String(contentsOf: note, encoding: .utf8))?.hasSuffix("\n") == true }
     let pid = try #require(pid_t(try String(contentsOf: note, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
     var running = true
     for _ in 0..<100 where running {
