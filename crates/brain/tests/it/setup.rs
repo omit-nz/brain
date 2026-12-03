@@ -336,6 +336,32 @@ fn setup_refuses_a_home_folder_as_the_vault() {
 }
 
 #[test]
+fn review_days_are_taken_only_from_7_to_365() {
+    let h = Home::new();
+    // Name, folder, memory, usage, sessions, then the review days.
+    let said = ran(&h, &["--guided"], "Ann Example\n\n\n\noff\n6\n366\n7\n");
+    assert!(
+        said.contains("Days until a note is checked again (7 to 365) [90]"),
+        "{said}"
+    );
+    assert_eq!(said.matches("type a number from 7 to 365").count(), 2);
+    assert_eq!(config(&h)["review"]["days"].as_integer(), Some(7));
+    ran(&h, &["--guided"], "\n\n\n\n\n365\n");
+    assert_eq!(config(&h)["review"]["days"].as_integer(), Some(365));
+    for days in ["6", "366"] {
+        let out = setup(&h, &["--review-days", days], "");
+        assert_eq!(out.status.code(), Some(2), "{days}");
+    }
+    ran(&h, &["--review-days", "7"], "");
+    assert_eq!(config(&h)["review"]["days"].as_integer(), Some(7));
+    let help = ran(&h, &["--help"], "");
+    assert!(
+        help.contains("How many days until a note is checked again (7 to 365)"),
+        "{help}"
+    );
+}
+
+#[test]
 fn a_missing_configured_vault_is_not_made_again() {
     let h = Home::new();
     h.init_without_setup();
