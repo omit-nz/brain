@@ -5,11 +5,11 @@ import Testing
 @testable import brain_meet
 
 /// brain meet's own runner, over a script that stands in for brain.
-private func standIn(_ body: String, patience: Duration) throws -> BrainPeople {
+private func standIn(_ body: String, patience: Duration, spawn: @escaping Spawn = spawnProgram) throws -> BrainPeople {
     let script = FileManager.default.temporaryDirectory.appendingPathComponent("brain-\(UUID().uuidString)")
     try Data("#!/bin/sh\n\(body)\n".utf8).write(to: script)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-    return BrainPeople(brain: script.path, patience: patience, spawn: spawnProgram)
+    return BrainPeople(brain: script.path, patience: patience, spawn: spawn)
 }
 
 /// How long a stand-in is given to start and answer where speed is not the claim: a busy runner takes
@@ -33,7 +33,15 @@ private let crowd = (0..<2000).map { Seat(pid: "\($0)", ok: true, here: true, la
 
 @Test func `a brain given up on is ended`() async throws {
     let note = FileManager.default.temporaryDirectory.appendingPathComponent("brain-pid-\(UUID().uuidString)")
-    let brain = try standIn("echo $$ > '\(note.path)'; exec sleep 60", patience: .seconds(15))
+    // The limit starts once the program has said it runs, however long it took to start.
+    let brain = try standIn("echo $$ > '\(note.path)'; exec sleep 60", patience: .milliseconds(200)) { run in
+        let child = try spawnProgram(run)
+        let latest = ContinuousClock.now + ample
+        while (try? String(contentsOf: note, encoding: .utf8))?.hasSuffix("\n") != true, ContinuousClock.now < latest {
+            usleep(10_000)
+        }
+        return child
+    }
     #expect(await brain.mayRecord([crowd[0]]) == .failed)
     let pid = try #require(pid_t(try String(contentsOf: note, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
     var running = true

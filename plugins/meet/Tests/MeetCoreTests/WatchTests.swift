@@ -538,18 +538,36 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
 }
 
 /// One answer that takes `after`, whatever is done to whoever waits for it, and word that it landed.
+/// The limit of the late-answer tests: every answer on time has to beat it, on a busy machine too.
+private let lateLimit = Duration.seconds(5)
+
 private final class Late: Sendable {
-    let landed: AsyncStream<Void>
+    private let landed: AsyncStream<Void>
     private let land: AsyncStream<Void>.Continuation
+    private let released: AsyncStream<Void>
+    private let release: AsyncStream<Void>.Continuation
 
-    init() { (landed, land) = AsyncStream.makeStream() }
+    init() {
+        (landed, land) = AsyncStream.makeStream()
+        (released, release) = AsyncStream.makeStream()
+    }
 
-    func take(_ after: Duration) async {
-        await Task.detached { try? await Task.sleep(for: after) }.value
+    /// Holds an answer until `wait` asks for it, whatever is done to whoever waits for it. One never
+    /// asked for lands after a minute, so a client that waits on it fails and does not hang.
+    func take() async {
+        await Task.detached { [released, release] in
+            let latest = Task {
+                try await Task.sleep(for: .seconds(60))
+                release.yield()
+            }
+            for await _ in released { break }
+            latest.cancel()
+        }.value
         land.yield()
     }
 
     func wait() async {
+        release.yield()
         for await _ in landed { break }
     }
 }
@@ -569,9 +587,9 @@ private func endedAtTwenty(_ rig: Rig) async {
     let (late, wire, clock) = (Late(), rig.meet.transport, rig.clock)
     let source = ConsentClient(
         transport: { request in
-            if request.method == "GET" && clock.now().timeIntervalSince(t0) == 20 { await late.take(.milliseconds(600)) }
+            if request.method == "GET" && clock.now().timeIntervalSince(t0) == 20 { await late.take() }
             return try await wire(request)
-        }, patience: .milliseconds(100), token: { "device-token" })
+        }, patience: lateLimit, token: { "device-token" })
     await rig.watch(40, source: source, each: { if $0 == 30 { await late.wait() } })
     await endedAtTwenty(rig)
 }
@@ -580,19 +598,19 @@ private func endedAtTwenty(_ rig: Rig) async {
     let rig = try Rig()
     rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, label: "Sam Example")]) }
     let (brain, late, clock) = (FakePeople(), Late(), rig.clock)
-    let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100)) { run in
+    let people = BrainPeople(brain: "/usr/local/bin/brain", patience: lateLimit) { run in
         clock.now().timeIntervalSince(t0) == 20 ? Slow(late: late) : try brain.spawn(run)
     }
     await rig.watch(40, people: people, each: { if $0 == 30 { await late.wait() } })
     await endedAtTwenty(rig)
 }
 
-/// A brain whose allow takes six times the limit.
+/// A brain whose allow comes after the limit.
 private struct Slow: Spawned {
     let late: Late
 
     func result() async -> (status: Int32, output: Data) {
-        await late.take(.milliseconds(600))
+        await late.take()
         return (0, Data(#"{"verdict":"allow"}"#.utf8))
     }
 
@@ -1329,7 +1347,8 @@ private func left(_ folder: URL) throws -> Double {
         withExtendedLifetime(lock) {}
     }
     lock = nil
-    #expect(await settleLeft(in: rig.env.work, terminal: FakeTerminal()) == 0)
+    // The wait is far longer than the hold, however late a busy machine ends it.
+    #expect(await settleLeft(in: rig.env.work, terminal: FakeTerminal(), patience: .seconds(60)) == 0)
     await going.value
     #expect(try left(folder) == 24)
 }
@@ -1373,9 +1392,9 @@ private func byHand(
 ) async -> (code: Int32, said: FakeTerminal) {
     let terminal = FakeTerminal(answers, key: nil)
     terminal.listening = listening
-    // Enter, should neither the script nor the run itself end it: five seconds of the machine's time.
+    // Enter, should neither the script nor the run itself end it. Only a hung run waits this out.
     let backstop = Task {
-        try await Task.sleep(for: .seconds(5))
+        try await Task.sleep(for: .seconds(60))
         terminal.press(.stop)
     }
     defer { backstop.cancel() }
@@ -1582,6 +1601,7 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
     rig.meet.script = { _ in .status(401) }
     let terminal = FakeTerminal(["n", "y", ""], key: nil)
     let stop = Task {
+        await until { terminal.everything.contains("refused the token") }
         try await Task.sleep(for: .milliseconds(600))
         terminal.press(.stop)
     }

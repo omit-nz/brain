@@ -86,7 +86,8 @@ private func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/br
     fake.sleeps = .seconds(60)
     #expect(await BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100), spawn: fake.spawn).mayRecord([sam]) == .failed)
     // Answered while the program was still running, and the program told to stop.
-    #expect(fake.ended == 0 && fake.terminated == 1)
+    #expect(fake.ended == 0)
+    #expect(fake.terminated == 1)
 }
 
 @Test func people_garbage_or_exit_2_stops_as_unreachable() async {
