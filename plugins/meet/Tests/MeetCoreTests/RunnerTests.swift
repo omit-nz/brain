@@ -7,7 +7,8 @@ import os
 
 /// A folder for one test's script that stands in for brain. What the script leaves running calls
 /// `linger`, which ends once the folder is gone, or after a minute if the test never got to remove it:
-/// no test signals a process to clean up after itself.
+/// no test signals a process to clean up after itself. Its sleeps hold none of the pipes, so one stays
+/// open only for as long as a shell that was told to keep it lives.
 private struct StandIn {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("brain-\(UUID().uuidString)")
     /// A pid a line, as a script lists the ones its test asks about.
@@ -26,7 +27,7 @@ private struct StandIn {
     /// brain meet's own runner, over the script.
     func brain(_ body: String, patience: Duration, spawn: @escaping Spawn = spawnProgram) throws -> BrainPeople {
         let script = folder.appendingPathComponent("brain")
-        let linger = #"linger() { n=0; while [ -e "$0" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done; }"#
+        let linger = #"linger() { n=0; while [ -e "$0" ] && [ $n -lt 600 ]; do sleep 0.1 <&- >&- 3<&-; n=$((n+1)); done; }"#
         try Data("#!/bin/sh\n\(linger)\n\(body)\n".utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         return BrainPeople(brain: script.path, patience: patience, spawn: spawn)
