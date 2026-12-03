@@ -2,29 +2,13 @@ import Foundation
 
 /// A guest of the live room, as the consent source lists them.
 public struct Seat: Decodable, Sendable {
-    /// meet's own id for the guest, which is saved with the call.
+    /// meet's own id for the guest.
     public let pid: String
     public let ok: Bool
     public let here: Bool
     /// The name the guest typed, on a row that is here. Held in memory for the people calls only:
     /// never printed, posted, saved or given to a transcriber.
     public let label: String?
-}
-
-extension Seat {
-    private enum Field: String, CodingKey { case pid, ok, here, label }
-
-    public init(from decoder: Decoder) throws {
-        let row = try decoder.container(keyedBy: Field.self)
-        pid = try row.decode(String.self, forKey: .pid)
-        // 32 hex digits and nothing else, so no guest's own words pass for it.
-        guard pid.utf8.count == 32, pid.allSatisfy(\.isHexDigit) else {
-            throw DecodingError.dataCorruptedError(forKey: .pid, in: row, debugDescription: "not a guest's id")
-        }
-        ok = try row.decode(Bool.self, forKey: .ok)
-        here = try row.decode(Bool.self, forKey: .here)
-        label = try row.decodeIfPresent(String.self, forKey: .label)
-    }
 }
 
 public enum Why: String, Decodable, Sendable {
@@ -140,6 +124,8 @@ func within<T: Sendable>(_ patience: Duration, _ work: @escaping @Sendable () as
 public enum ConsentError: Error, Equatable {
     case status(Int)
     case noToken
+    /// A body naming a room or a guest by anything but meet's own id.
+    case foreignID
 }
 
 private struct Post: Encodable {
@@ -180,7 +166,9 @@ public final class ConsentClient: ConsentSource {
         guard status == 200 else { throw ConsentError.status(status) }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
-        return try decoder.decode(Reading.self, from: data)
+        let read = try decoder.decode(Reading.self, from: data)
+        guard read.namesOnlyMeetIds else { throw ConsentError.foreignID }
+        return read
     }
 
     /// A post only feeds the host's card: one that fails is not retried and changes nothing here.
@@ -193,6 +181,18 @@ public final class ConsentClient: ConsentSource {
 
     private func send(_ request: ConsentRequest) async throws -> (status: Int, data: Data) {
         try await within(patience) { [transport] in try await transport(request) }
+    }
+}
+
+extension Reading {
+    /// Whether the room and every guest go by meet's own ids: 20 of a to z and 2 to 7, and 32 hex
+    /// digits. Both are saved with a call and sent back, so no guest's own words may pass for one.
+    fileprivate var namesOnlyMeetIds: Bool {
+        func made(_ id: String, of length: Int, _ allowed: (Character) -> Bool) -> Bool {
+            id.utf8.count == length && id.allSatisfy { $0.isASCII && allowed($0) }
+        }
+        return room.map { made($0, of: 20) { $0.isLowercase || "234567".contains($0) } } ?? true
+            && guests.allSatisfy { made($0.pid, of: 32, \.isHexDigit) }
     }
 }
 
@@ -234,7 +234,8 @@ public struct Watched: Codable, Sendable {
     public var silent = false
     /// The call's note goes where nothing reads it.
     public var hold = false
-    /// What ended the call, when something other than a no or the host leaving did.
+    /// Why the call was ended; nil when the host left or nothing has ended it. `stop` puts a no that
+    /// has fixed the cut ahead of it.
     var halted: Stop?
 
     /// How the call ended, when not by the host leaving. A no that reaches back past the last clean
@@ -369,6 +370,12 @@ public struct Tracker: Sendable {
     /// Takes who a read of the call says is on it, ahead of deciding anything from it.
     mutating func heed(_ read: Reading, sent: Date) {
         if lastSent != nil && read.room == watched?.room { watched?.fold(read, sent: sent) }
+    }
+
+    /// The call the last step started is being recorded from `start`, less any time the Mac slept
+    /// getting there: what row 3 counts its first gap from.
+    mutating func recording(since start: Date) {
+        lastSent = start
     }
 
     /// The call just started was never recorded: its room may start again.

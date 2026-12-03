@@ -26,7 +26,8 @@ final class MacCapture: Capture, @unchecked Sendable {
     private var listeners: [(AudioObjectPropertySelector, AudioObjectPropertyListenerBlock)] = []
     private lazy var revivals: [Side: Revival] = [.you: Revival(queue: queue), .them: Revival(queue: queue)]
 
-    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws {
+    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws -> TimeInterval {
+        let sleptBefore = TrackWriter.slept()
         // A refused microphone records silence rather than failing, so it is asked about first.
         guard await AVCaptureDevice.requestAccess(for: .audio) else { throw NoMicrophone() }
         try queue.sync {
@@ -45,6 +46,7 @@ final class MacCapture: Capture, @unchecked Sendable {
                 throw error
             }
         }
+        return TrackWriter.slept() - sleptBefore
     }
 
     func stop() async {

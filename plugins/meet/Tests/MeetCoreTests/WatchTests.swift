@@ -114,6 +114,8 @@ private final class ClockCapture: Capture, @unchecked Sendable {
     var fails = false
     /// How long, by the test's clock, capture takes to start.
     var slow: TimeInterval = 0
+    /// How long the Mac sleeps while capture starts.
+    var sleeps: TimeInterval = 0
     var stopped: @Sendable (URL) -> Void = { _ in }
     var starting: @Sendable (URL) -> Void = { _ in }
     /// Where both tracks begin; nil sends no word of it.
@@ -130,20 +132,21 @@ private final class ClockCapture: Capture, @unchecked Sendable {
         var errorDescription: String? { "no microphone here" }
     }
 
-    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws {
+    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws -> TimeInterval {
         let before = try? Session.read(you.deletingLastPathComponent())
         lock.withLock {
             starts += 1
             atStart.append(before)
         }
         if fails { throw NoDevice() }
-        clock.advance(slow)
+        clock.advance(slow + sleeps)
         lock.withLock { recording = (you, them, clock.now(), events) }
         starting(you.deletingLastPathComponent())
         if let offset {
             events(.started(.you, offset: offset))
             events(.started(.them, offset: offset))
         }
+        return sleeps
     }
 
     func pulse() {
@@ -1972,6 +1975,8 @@ func `a hand run its source limits ends at a gap in the answers and keeps nothin
 @Test(arguments: [
     "Gail Example", "0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdef0",
     "0123456789abcdef0123456789abcdeg",
+    // 30 characters in 32 bytes, the first a digit written full width.
+    "\u{FF10}aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 ])
 func `a guest listed under anything but meet's id records nothing`(pid: String) async throws {
     let rig = try Rig()
@@ -1985,4 +1990,45 @@ func `a guest listed under anything but meet's id records nothing`(pid: String) 
     rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice.uppercased())]) }
     await rig.watch(10)
     #expect(rig.capture.starts == 1)
+}
+
+/// A first permission prompt keeps a capture from starting for as long as nobody answers it.
+@Test func `a capture slow to start is no gap in a watched call`() async throws {
+    let rig = try Rig()
+    rig.capture.slow = 9
+    rig.meet.script = { $0 < 40 ? .live(room: room) : .nobody }
+    await rig.watch(60)
+    #expect(rig.capture.starts == 1)
+    #expect(await rig.meet.posted(["room": room, "state": "stopped", "reason": "ended", "kept": "all"]))
+    #expect(!rig.transcriber.lengths.isEmpty)
+}
+
+@Test func `a sleep while capture starts is a gap in a watched call`() async throws {
+    let rig = try Rig()
+    rig.capture.sleeps = 100
+    rig.meet.script = { _ in .live(room: room) }
+    await rig.watch(140)
+    #expect(await rig.meet.posted(["room": room, "state": "stopped", "reason": "unreachable", "kept": "none"]))
+    #expect(rig.transcriber.lengths.isEmpty)
+}
+
+@Test func `a hand run whose capture slept as it started keeps nothing`() async throws {
+    let rig = try Rig()
+    rig.capture.sleeps = 100
+    let run = await byHand(rig, Free(rig), press: 200) { _ in .nobody }
+    #expect(run.said.everything.contains("the consent check could not be reached"))
+    #expect(rig.transcriber.lengths.isEmpty)
+}
+
+/// meet makes each room's id, 20 of a to z and 2 to 7. It is saved with the call and sent back.
+@Test(arguments: [
+    "abcdefghijklmnopqrstu", "abcdefghijklmnopqrs", "ABCDEFGHIJKLMNOPQRST", "abcdefghijklmnopqrs1",
+    "abcdefghijklmnopqr a", "*",
+])
+func `a room named by anything but meet's id records nothing`(named: String) async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: named) }
+    await rig.watch(10)
+    #expect(rig.capture.starts == 0)
+    #expect(rig.meet.posts.allSatisfy { $0["room"] == nil })
 }

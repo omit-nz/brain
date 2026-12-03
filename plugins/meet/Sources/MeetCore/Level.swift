@@ -15,7 +15,8 @@ public enum CaptureEvent: Sendable {
 
 /// Both sides of a call, each to its own file.
 public protocol Capture: Sendable {
-    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws
+    /// Starts both sides, and says how many seconds the Mac slept while they were starting.
+    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws -> TimeInterval
     func stop() async
 }
 

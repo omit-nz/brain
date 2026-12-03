@@ -328,12 +328,13 @@ private struct Watcher {
             // What it vouched for is on disk before there is any audio.
             guard persist() else { throw CocoaError(.fileWriteUnknown) }
             let send = send
-            try await capture.start(
+            let slept = try await capture.start(
                 you: folder.appendingPathComponent("you.caf"), them: folder.appendingPathComponent("them.caf"),
                 events: { send.yield(.capture($0)) })
             // Offsets count from the capture's start, which is now.
             let started = time()
             call?.session.started = started
+            tracker.recording(since: started - slept)
             guard persist() else { throw CocoaError(.fileWriteUnknown) }
             standing = Told(room: room, state: .recording)
             tell(standing)

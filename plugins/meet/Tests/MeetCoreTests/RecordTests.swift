@@ -425,11 +425,12 @@ private struct Withdrawn: ConsentSource {
 
 /// A second of real audio on both sides, which a cut can be made in.
 private final class Audible: Capture, Sendable {
-    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws {
+    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws -> TimeInterval {
         for (side, track) in [(Side.you, you), (Side.them, them)] {
             try writeAudio(track, seconds: 1)
             events(.started(side, offset: 0))
         }
+        return 0
     }
 
     func stop() async {}

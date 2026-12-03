@@ -36,9 +36,9 @@ private final class Awake: Capture, @unchecked Sendable {
 
     init(_ capture: Capture) { self.capture = capture }
 
-    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws {
+    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws -> TimeInterval {
         activity = stayAwake()
-        try await capture.start(you: you, them: them, events: events)
+        return try await capture.start(you: you, them: them, events: events)
     }
 
     /// Called after a start that failed, too.

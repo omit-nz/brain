@@ -106,8 +106,9 @@ public func record(
     defer { withExtendedLifetime(lock) {} }
 
     let (messages, send) = AsyncStream<Message>.makeStream()
+    let slept: TimeInterval
     do {
-        try await capture.start(
+        slept = try await capture.start(
             you: folder.appendingPathComponent("you.caf"), them: folder.appendingPathComponent("them.caf"),
             events: { send.yield(.capture($0)) })
     } catch {
@@ -153,8 +154,9 @@ public func record(
     var watch = SilenceWatch(start: began.timeIntervalSinceReferenceDate)
     var devices: [Side: String] = [:]
     var peaks: [Side: Float] = [:]
-    /// When the last answer was asked for, or when recording began.
-    var asked = session.started
+    /// When the last answer was asked for. At first when recording began, less any time the Mac
+    /// slept while it was beginning: a slow start is no gap, and a sleep in it is one.
+    var asked = session.started - slept
     // The stream ending without a key keeps the audio.
     var pressed = Key.keep
     /// Why the consent source ended the run, when it did.

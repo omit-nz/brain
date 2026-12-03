@@ -107,7 +107,7 @@ final class FakeCapture: Capture, @unchecked Sendable {
         var errorDescription: String? { "no microphone here" }
     }
 
-    func start(you: URL, them: URL, events send: @escaping @Sendable (CaptureEvent) -> Void) async throws {
+    func start(you: URL, them: URL, events send: @escaping @Sendable (CaptureEvent) -> Void) async throws -> TimeInterval {
         let folder = you.deletingLastPathComponent()
         let before = try? Session.read(folder)
         lock.withLock {
@@ -119,6 +119,7 @@ final class FakeCapture: Capture, @unchecked Sendable {
         try Data("synthetic".utf8).write(to: you)
         try Data("synthetic".utf8).write(to: them)
         for event in events { send(event) }
+        return 0
     }
 
     func stop() async {

@@ -45,7 +45,7 @@ public func check(
     do {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         terminal.say("Checking for 6 seconds. Say a few words now.")
-        try await capture.start(
+        _ = try await capture.start(
             you: folder.appendingPathComponent("you.caf"), them: folder.appendingPathComponent("them.caf"),
             events: { levels.note($0) })
     } catch {
