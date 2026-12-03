@@ -290,7 +290,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     tracker.cleanPolls(2, 20)
     var watched = try #require(tracker.watched)
     let other = try reading(22, guests: [seat("a", ok: false, here: false)], room: "r2", hold: true).get()
-    watched.withdraw(other)
+    watched.withdraw(other, sent: at(22))
     #expect(watched.keepUntil == at(14))
     #expect(watched.stop == nil && !watched.hold)
 }
@@ -504,6 +504,27 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     lock = nil
     _ = lock
     #expect(!recordingHeld(in: work))
+}
+
+/// A process being spawned holds a copy of every descriptor for a moment.
+@Test func `a lock given up is free though a copy of its descriptor lives on`() throws {
+    let work = try Folders().env.work
+    var lock = recordingLock(in: work)
+    #expect(lock != nil)
+    let file = work.appendingPathComponent("recording/lock").resolvingSymlinksInPath().lastPathComponent
+    let folder = work.lastPathComponent
+    let held = try #require((0..<getdtablesize()).first { descriptor in
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &path) == 0 else { return false }
+        let name = String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+        return name.hasSuffix("\(folder)/recording/\(file)")
+    })
+    let copy = dup(held)
+    defer { close(copy) }
+    lock = nil
+    _ = lock
+    #expect(!recordingHeld(in: work))
+    #expect(recordingLock(in: work) != nil)
 }
 
 /// How often another process is refused the lock on `folder` while `asking` is done over and over.
@@ -733,4 +754,16 @@ private final class Hanging: @unchecked Sendable {
     #expect(tracker.watched?.margin == 6)
     tracker.heed(own, sent: at(2))
     #expect(tracker.watched?.notOk == ["b"])
+}
+
+/// A no that reaches a call a watch left stops that room, and no other call being recorded.
+@Test func `a late no about another room leaves the call being recorded alone`() {
+    var tracker = recording()
+    tracker.declined("r2", at: at(1))
+    #expect(tracker.poll(2, reading(2)) == .keep)
+    #expect(tracker.isStopped("r2") && !tracker.isStopped("r1"))
+    // A call that was never recorded after all is not there to end, so its room is stopped.
+    tracker.forget()
+    tracker.declined("r1", at: at(3))
+    #expect(tracker.isStopped("r1"))
 }

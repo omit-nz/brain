@@ -108,7 +108,12 @@ public final class FileLock: Sendable {
         self.descriptor = descriptor
     }
 
-    deinit { close(descriptor) }
+    /// Unlocked, not only closed: a process being spawned holds a copy of the descriptor for a moment,
+    /// and the lock would live as long as the copy.
+    deinit {
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
 
     /// Whether anyone holds the lock on `folder`, asked without taking it: a lock taken to look turns
     /// away whoever wants it at that moment. What cannot be asked counts as held.

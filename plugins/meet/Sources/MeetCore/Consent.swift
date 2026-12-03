@@ -195,6 +195,9 @@ private func milliseconds(_ interval: TimeInterval) -> Double {
 }
 
 extension Reading {
+    /// How far a cut stands back from what this read vouches for.
+    var margin: TimeInterval { Double(marginMs) / 1000 }
+
     /// When the presence it speaks of was, by this Mac's clock: the source's clock gives its age.
     fileprivate func presence(sent: Date) -> Date {
         min(sent, sent - asOf.timeIntervalSince(presenceAt))
@@ -238,15 +241,13 @@ public struct Watched: Codable, Sendable {
             if !seat.ok { notOk.insert(seat.pid) }
         }
         if read.hold { hold = true }
-        margin = max(margin, Double(read.marginMs) / 1000)
+        margin = max(margin, read.margin)
     }
 
-    /// A read made after the call can only take from what it vouched for. One about another room says
-    /// nothing of it.
-    mutating func withdraw(_ read: Reading) {
-        guard read.room == room else { return }
-        notOk.formUnion(read.guests.filter { !$0.ok }.map(\.pid))
-        if read.hold { hold = true }
+    /// A read made after the call, folded as any other: it moves no clean read, so it can only take
+    /// from what was vouched for. One about another room says nothing of it.
+    mutating func withdraw(_ read: Reading, sent: Date) {
+        if read.room == room { fold(read, sent: sent) }
     }
 }
 
@@ -321,10 +322,21 @@ public struct Tracker: Sendable {
         lastSent = nil
     }
 
+    /// Whether `room`'s call may not start again.
+    func isStopped(_ room: String?) -> Bool {
+        stopped[Self.anyRoom] != nil || room.flatMap { stopped[$0] } != nil
+    }
+
     /// Ends a room's call from outside the polls, so it never starts again.
     mutating func stop(_ room: String, at: Date) {
         stopped[room] = at
         lastSent = nil
+    }
+
+    /// A no has taken from what a call of `room` that a watch left had vouched for: one being
+    /// recorded ends at this poll, and none starts.
+    mutating func declined(_ room: String, at: Date) {
+        if lastSent != nil && watched?.room == room { watched?.halted = .guestDeclined } else { stopped[room] = at }
     }
 
     /// A call a watch left stopped stays stopped, even when the kill came before that was noted.
@@ -390,8 +402,7 @@ public struct Tracker: Sendable {
 
     private mutating func begin(_ read: Reading?, sent: Date, people: Verdict) -> Step {
         guard let read, read.why != .noneLive else { return .idle }
-        if stopped[Self.anyRoom] != nil { return .idle }
-        if let room = read.room, stopped[room] != nil { return .idle }
+        if isStopped(read.room) { return .idle }
         if !read.clean { return .refuse(room: read.room, stop: Stop(read.why)) }
         guard let room = read.room, people != .failed else { return .idle }
         if people != .allow { return .refuse(room: room, stop: .guestDeclined) }

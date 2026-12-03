@@ -49,7 +49,7 @@ private final class FakeMeet: @unchecked Sendable {
     private var all: [Request] = []
     private let clock: Clock
     var script: @Sendable (TimeInterval) -> Answer = { _ in .nobody }
-    var extra: [String: String] = [:]
+    var extra: [String: any Sendable] = [:]
     /// How far the source's clock runs ahead.
     var ahead: TimeInterval = 0
 
@@ -743,10 +743,11 @@ private struct Slow: Spawned {
 @Test func `a fresh read that holds the room moves a recovered note to held`() async throws {
     let rig = try Rig()
     _ = try rig.killed()
-    rig.meet.script = { _ in .live(room: room, hold: true) }
-    await rig.watch(4)
+    rig.meet.script = { $0 < 20 ? .live(room: room, hold: true) : .nobody }
+    await rig.watch(30)
     #expect(rig.notes(rig.env.notes).isEmpty)
-    #expect(rig.notes(rig.held).count == 1)
+    // The recovered half and the one recorded since.
+    #expect(rig.notes(rig.held).count == 2)
 }
 
 /// The consent source, with the word that a call is being recorded held up on the way by `held`.
@@ -782,8 +783,8 @@ private func slowToHearOfRecording(_ rig: Rig, held: @escaping @Sendable () asyn
 @Test func `a fresh read can only shorten a recovered session`() async throws {
     let clean = try Rig()
     _ = try clean.killed(firstSeen: [alice: 0, bea: 10])
-    clean.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea)]) }
-    await clean.watch(4)
+    clean.meet.script = { $0 < 4 ? .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea)]) : .nobody }
+    await clean.watch(10)
     #expect(close(clean.transcriber.lengths, 24))
 
     let withdrawn = try Rig()
@@ -1388,7 +1389,7 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
         at < 20 ? .nobody : .live(room: room, guests: [Guest(pid: alice, ok: agreed)])
     }
     #expect(run.code == 0)
-    #expect(close(rig.transcriber.lengths, 12))
+    #expect(close(rig.transcriber.lengths, 6))
     #expect(finisher.seen == [true])
     #expect(run.said.everything.contains("a meet call is on"))
 }
@@ -1397,7 +1398,7 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
     let rig = try Rig()
     let run = await byHand(rig, Free(rig)) { $0 < 20 ? .nobody : .status(500) }
     #expect(run.code == 0)
-    #expect(close(rig.transcriber.lengths, 16))
+    #expect(close(rig.transcriber.lengths, 10))
     #expect(run.said.everything.contains("the consent check could not be reached"))
 }
 
@@ -1415,7 +1416,7 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
         return at < 20 ? .nobody : .live(room: room)
     }
     #expect(run.code == 0)
-    #expect(close(rig.transcriber.lengths, 16))
+    #expect(close(rig.transcriber.lengths, 10))
 
     let never = try Rig()
     let cut = await byHand(never, Free(never), answers: ["n", "y", ""]) { $0 < 20 ? .status(500) : .live(room: room) }
@@ -1473,7 +1474,7 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
     rig.capture.starting = { _ in wall.step = 5 }
     let run = await byHand(rig, Free(rig), wall: wall) { $0 < 20 ? .nobody : .live(room: room) }
     #expect(run.code == 0)
-    #expect(close(rig.transcriber.lengths, 16))
+    #expect(close(rig.transcriber.lengths, 10))
 }
 
 @Test func `stopped rooms as saved are not written again`() async throws {
@@ -1530,4 +1531,165 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
     let run = await byHand(rig, finisher) { $0 < 20 ? .nobody : .live(room: room) }
     #expect(run.code == 0)
     #expect(finisher.finished.isEmpty)
+}
+
+@Test func `a hand run stops asking once it has stopped recording`() async throws {
+    let rig = try Rig()
+    final class Slow: Finisher, @unchecked Sendable {
+        let meet: FakeMeet
+        var during = 0
+        init(_ meet: FakeMeet) { self.meet = meet }
+        func finish(_ folder: URL, _ session: Session) async throws -> URL {
+            let before = meet.polls.count
+            try await Task.sleep(for: .milliseconds(200))
+            during = meet.polls.count - before
+            return folder
+        }
+    }
+    let finisher = Slow(rig.meet)
+    _ = await byHand(rig, finisher, press: 20) { _ in .nobody }
+    // One read may have been on its way.
+    #expect(finisher.during <= 1)
+}
+
+@Test func `a hand run whose token is turned down asks as rarely as watch does and says so once`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .status(401) }
+    let terminal = FakeTerminal(["n", "y", ""], key: nil)
+    let stop = Task {
+        try await Task.sleep(for: .milliseconds(600))
+        terminal.press(.stop)
+    }
+    let clock = rig.clock
+    _ = await record(
+        env: rig.env, terminal: terminal, capture: rig.capture, finisher: FakeFinisher(), source: rig.meet.source,
+        now: { clock.now() }, steady: seconds(clock), tick: .milliseconds(5), poll: .milliseconds(10))
+    stop.cancel()
+    // The first ask, then one every fifteen polls' worth.
+    #expect(rig.meet.polls.count <= 8)
+    #expect(terminal.everything.components(separatedBy: "refused the token").count == 2)
+}
+
+@Test func `a guest who tightens after a crash loses the half recorded before it too`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    await rig.watch(20)
+    let folder = rig.env.work.appendingPathComponent(try #require(rig.folders.sessions.first))
+    for track in ["you.caf", "them.caf"] { try writeAudio(folder.appendingPathComponent(track), seconds: 20) }
+    rig.meet.script = { .live(room: room, guests: [Guest(pid: alice, ok: $0 < 30)]) }
+    await rig.watch(20)
+    #expect(rig.capture.starts == 2)
+    #expect(rig.transcriber.lengths.isEmpty)
+    #expect(rig.notes(rig.env.notes).isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
+    #expect(await rig.meet.posted(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"], times: 2))
+}
+
+@Test func `a recovered call waits, locked, until its room is over`() async throws {
+    let rig = try Rig()
+    let folder = try rig.killed()
+    // Gone for one read at 8 s, which is a reconnect, and for good from 20 s.
+    rig.meet.script = { $0 == 8 || $0 >= 20 ? .nobody : .live(room: room) }
+    final class Seen: @unchecked Sendable {
+        var transcribed: [Double]?
+        var loose: [String]?
+        var there = false
+    }
+    let seen = Seen()
+    let (transcriber, work) = (rig.transcriber, rig.env.work)
+    await rig.watch(30, each: { at in
+        guard at == 18 else { return }
+        seen.transcribed = transcriber.lengths
+        seen.loose = unfinished(in: work).map(\.lastPathComponent)
+        seen.there = Session.file(in: folder) != nil
+    })
+    #expect(seen.transcribed == [])
+    #expect(seen.loose == [] && seen.there)
+    // Vouched for to 30 s, less the margin; and the half recorded since, to 18 s less the margin.
+    #expect(rig.transcriber.lengths.map { $0.rounded() }.sorted() == [12, 12, 24, 24])
+    #expect(rig.folders.sessions.isEmpty)
+}
+
+@Test func `a recovered call is written up as soon as another room is live`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed()
+    rig.meet.script = { _ in .live(room: other) }
+    await rig.watch(4)
+    #expect(close(rig.transcriber.lengths, 24))
+}
+
+@Test func `a recovered call is written up once its room is stopped`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed()
+    rig.meet.script = { $0 < 10 ? .live(room: room) : .status(500) }
+    final class Seen: @unchecked Sendable { var transcribed: [Double]? }
+    let seen = Seen()
+    let transcriber = rig.transcriber
+    await rig.watch(16, each: { if $0 == 9 { seen.transcribed = transcriber.lengths } })
+    #expect(seen.transcribed == [])
+    #expect(rig.transcriber.lengths.contains { abs($0 - 24) < 0.01 })
+}
+
+@Test func `a wider margin read after a crash is taken from the recovered half`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed()
+    rig.meet.extra = ["marginMs": 10000]
+    rig.meet.script = { $0 < 4 ? .live(room: room) : .nobody }
+    await rig.watch(10)
+    #expect(close(rig.transcriber.lengths, 20))
+    // A margin takes from what is kept and says nothing against the room.
+    #expect(rig.capture.starts == 1)
+}
+
+/// A guest who joins and is told of late must not be in what is kept: the cut stands back from the
+/// last empty read by the widest margin the run was given, and never by less than 6 s.
+@Test(arguments: [(6000, 6000, 26.0), (1000, 1000, 26.0), (10000, 6000, 22.0), (6000, 10000, 22.0)])
+func `a hand run stands back from its last empty read by the margin`(first: Int, later: Int, kept: Double) async throws {
+    let rig = try Rig()
+    let meet = rig.meet
+    // Joined at 30 s, and told of 5 s later.
+    let run = await byHand(rig, Free(rig)) { at in
+        meet.extra = ["marginMs": at == 0 ? first : later]
+        return at < 35 ? .nobody : .live(room: room)
+    }
+    #expect(run.code == 0)
+    // Capture starts at 2 s, and the last empty read was asked at 34 s.
+    #expect(close(rig.transcriber.lengths, kept))
+}
+
+/// Bea left before the crash, so the call recorded since never saw them: their no ends it all the
+/// same, as it would have ended the one call it is.
+@Test func `a no from a guest who left before a crash ends the call recorded since`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed(firstSeen: [alice: 0, bea: 10])
+    rig.meet.script = { .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea, ok: $0 < 10, here: false)]) }
+    await rig.watch(20)
+    #expect(rig.capture.starts == 1 && rig.capture.stops == 1)
+    #expect(close(rig.transcriber.lengths, 4))
+    #expect(rig.folders.sessions.isEmpty)
+    #expect(await rig.meet.posted(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "part"], times: 2))
+}
+
+@Test func `a hand run keeps the widest margin from before it wrote up an old recording`() async throws {
+    let rig = try Rig()
+    try rig.folders.left("20261203-080000", started: rig.clock.now() - 100)
+    let meet = rig.meet
+    let run = await byHand(rig, Free(rig), answers: ["y", "y", ""]) { at in
+        meet.extra = ["marginMs": at == 0 ? 10000 : 6000]
+        return at < 35 ? .nobody : .live(room: room)
+    }
+    #expect(run.code == 0)
+    // Capture starts at 4 s, after two asks, and the last empty read was asked at 34 s.
+    #expect(rig.transcriber.lengths.contains { abs($0 - 20) < 0.01 })
+}
+
+@Test func `the margin of the read that ends a hand run counts too`() async throws {
+    let rig = try Rig()
+    let meet = rig.meet
+    let run = await byHand(rig, Free(rig)) { at in
+        meet.extra = ["marginMs": at < 35 ? 6000 : 10000]
+        return at < 35 ? .nobody : .live(room: room)
+    }
+    #expect(run.code == 0)
+    #expect(close(rig.transcriber.lengths, 22))
 }

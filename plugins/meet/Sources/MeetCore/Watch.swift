@@ -65,7 +65,7 @@ private enum Beat: Sendable {
     case wrap
 }
 
-private let backOff: TimeInterval = 30
+let backOff: TimeInterval = 30
 private let heartbeat: TimeInterval = 15
 /// A call with nothing to hear on either side this long after it began is not a call.
 private let patience: TimeInterval = 30
@@ -114,6 +114,14 @@ private struct Call {
     var heard = false
 }
 
+/// A session a killed watch left, locked while a read may still be about its call.
+private struct Left {
+    let folder: URL
+    let lock: FileLock
+    let room: String
+    var session: Session
+}
+
 /// What meet is told of the recorder.
 private struct Told: Equatable {
     var room: String?
@@ -141,10 +149,11 @@ private struct Watcher {
     /// What the wall clock read at zero on the steady one, as of the last poll with no call. A call's
     /// times are all told from it, so a wall clock stepped during the call moves no cut.
     private var epoch = Date.distantPast
-    /// The token was turned down at the last poll, and whether that has been said.
+    /// The token was turned down at the last poll.
     private var shut = false
-    private var saidShut = false
+    private var turnedDown = TurnedDown()
     private var unrecovered = true
+    private var left: [Left] = []
     /// What the heartbeat repeats: the recording, or nothing.
     private var standing = Told()
     private var saidAt = -TimeInterval.infinity
@@ -194,17 +203,15 @@ private struct Watcher {
         let read = await source.answer()
         // When the read arrived, which is the one moment it is judged at.
         let taken = now()
-        let refused = refusal(read)
-        shut = refused != nil
-        if let refused, !saidShut { terminal.say(refused) }
-        if case .success = read { saidShut = false } else if shut { saidShut = true }
+        shut = turnedDown.heed(read, telling: terminal)
         next = asked + (shut ? backOff : Tracker.poll)
 
         let usable = Tracker.usable(read, now: taken)
         var verdict = Verdict.allow
         if let usable {
             // Two live calls name no guest, so they say nothing of a call that was left.
-            if unrecovered && usable.why != .multiple { recover(usable) }
+            if unrecovered && usable.why != .multiple { recover() }
+            heed(usable, forLeft: sent)
             pass(on: usable)
             if usable.clean, let people {
                 // What the read says of who is on the call is on disk before brain is waited for.
@@ -216,6 +223,7 @@ private struct Watcher {
         let hearing = call.map { $0.heard || time().timeIntervalSince($0.session.started) < patience } ?? true
         let step = tracker.step(read: read, sent: sent, now: taken, hearing: hearing, people: verdict)
         if tracker.over { turnedAway = nil }
+        release(usable)
         switch step {
         case .idle: remember()
         case .refuse(let room, let stop): turnAway(room, stop)
@@ -243,18 +251,39 @@ private struct Watcher {
         _ = recoverable(in: env.work) { report($0, settled: false) }
     }
 
-    /// Sessions a killed watch left, cut back by what this first usable read adds, and written up.
-    private mutating func recover(_ read: Reading) {
+    /// Takes the sessions a killed watch left, at the first read that can be used.
+    private mutating func recover() {
         unrecovered = false
-        for folder in unfinished(in: env.work) {
-            guard let lock = FileLock(folder), var session = try? Session.read(folder), let before = session.watched?.keepUntil
-            else { continue }
-            let saved = withdraw(read, from: &session, in: folder, held: held)
-            if let watched = session.watched, watched.keepUntil < before { tracker.stop(watched.room, at: now()) }
-            let settled = saved && settle(folder)
-            report(session, settled: settled)
-            if settled { writeUpLater(folder, lock) }
+        left = unfinished(in: env.work).compactMap { folder in
+            guard let lock = FileLock(folder), let session = try? Session.read(folder), let room = session.watched?.room else { return nil }
+            return Left(folder: folder, lock: lock, room: room, session: session)
         }
+    }
+
+    /// What a read says against a call that was left is cut from it at once. A no that reaches into
+    /// it ends the room's call.
+    private mutating func heed(_ read: Reading, forLeft sent: Date) {
+        var still: [Left] = []
+        for var one in left {
+            let saved = withdraw(read, sent: sent, from: &one.session, in: one.folder, held: held)
+            if one.session.watched?.stop != nil { tracker.declined(one.room, at: now()) }
+            if saved && settle(one.folder) { still.append(one) } else { report(one.session, settled: false) }
+        }
+        left = still
+    }
+
+    /// A call that was left is written up once no read can add to it: its room is over or stopped,
+    /// or another is live.
+    private mutating func release(_ read: Reading?) {
+        var still: [Left] = []
+        for one in left {
+            if tracker.over || tracker.isStopped(one.room) || (read?.room ?? one.room) != one.room {
+                handOn(one.folder, one.session, one.lock)
+            } else {
+                still.append(one)
+            }
+        }
+        left = still
     }
 
     /// brain hears of each guest's no once for a call.
@@ -360,9 +389,13 @@ private struct Watcher {
         self.call = nil
         // Whoever records next waits until this one is cut.
         defer { withExtendedLifetime(call.recording) {} }
-        let settled = settle(call.folder)
-        report(call.session, settled: settled)
-        if settled { writeUpLater(call.folder, call.lock) }
+        handOn(call.folder, call.session, call.lock)
+    }
+
+    private mutating func handOn(_ folder: URL, _ session: Session, _ lock: FileLock) {
+        let settled = settle(folder)
+        report(session, settled: settled)
+        if settled { writeUpLater(folder, lock) }
     }
 
     private mutating func report(_ session: Session, settled: Bool) {
@@ -393,12 +426,24 @@ private struct Watcher {
 
 }
 
-/// The line for a token that no sooner poll will mend.
-private func refusal(_ read: Result<Reading, Error>) -> String? {
-    guard case .failure(let error) = read else { return nil }
-    switch error as? ConsentError {
-    case .status(401): return "The consent source refused the token. Trying again every \(Int(backOff)) seconds."
-    case .noToken: return "There is no token in the file meetings.watch names. Trying again every \(Int(backOff)) seconds."
-    default: return nil
+/// A token that no sooner poll will mend is said once, until a read gets through.
+struct TurnedDown {
+    private var said = false
+
+    /// Whether `read` was turned down for its token.
+    mutating func heed(_ read: Result<Reading, Error>, telling terminal: Terminal) -> Bool {
+        guard case .failure(let error) = read else {
+            said = false
+            return false
+        }
+        let line: String
+        switch error as? ConsentError {
+        case .status(401): line = "The consent source refused the token."
+        case .noToken: line = "There is no token in the file meetings.watch names."
+        default: return false
+        }
+        if !said { terminal.say("\(line) Trying again every \(Int(backOff)) seconds.") }
+        said = true
+        return true
     }
 }
