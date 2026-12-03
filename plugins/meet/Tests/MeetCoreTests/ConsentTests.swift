@@ -506,24 +506,47 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(!recordingHeld(in: work))
 }
 
-/// A process being spawned holds a copy of every descriptor for a moment.
+/// The descriptor this process holds the recording lock of `work` by.
+private func recordingDescriptor(in work: URL) throws -> Int32 {
+    // Every test's work folder is named alike; its parent is its own.
+    let end = "\(work.deletingLastPathComponent().lastPathComponent)/\(work.lastPathComponent)/recording/lock"
+    return try #require((0..<getdtablesize()).first { descriptor in
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &path) == 0 else { return false }
+        return String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self).hasSuffix(end)
+    })
+}
+
+/// A program being started holds a copy of every descriptor until it is running.
 @Test func `a lock given up is free though a copy of its descriptor lives on`() throws {
     let work = try Folders().env.work
     var lock = recordingLock(in: work)
     #expect(lock != nil)
-    let file = work.appendingPathComponent("recording/lock").resolvingSymlinksInPath().lastPathComponent
-    let folder = work.lastPathComponent
-    let held = try #require((0..<getdtablesize()).first { descriptor in
-        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard fcntl(descriptor, F_GETPATH, &path) == 0 else { return false }
-        let name = String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
-        return name.hasSuffix("\(folder)/recording/\(file)")
-    })
-    let copy = dup(held)
+    let copy = dup(try recordingDescriptor(in: work))
     defer { close(copy) }
     lock = nil
     _ = lock
     #expect(!recordingHeld(in: work))
+    #expect(recordingLock(in: work) != nil)
+}
+
+@Test func `a program started while a lock is held does not keep it past a kill`() throws {
+    let work = try Folders().env.work
+    let lock = try #require(recordingLock(in: work))
+    // Never given up, as by a process that is killed.
+    _ = Unmanaged.passRetained(lock)
+    let held = try recordingDescriptor(in: work)
+    // A plain spawn, which hands on every descriptor not marked to close.
+    let words: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("30"), nil]
+    defer { words.forEach { free($0) } }
+    var child = pid_t()
+    try #require(posix_spawn(&child, "/bin/sleep", nil, nil, words, nil) == 0)
+    defer {
+        kill(child, SIGKILL)
+        waitpid(child, nil, 0)
+    }
+    // What the system does for a process that is killed.
+    close(held)
     #expect(recordingLock(in: work) != nil)
 }
 

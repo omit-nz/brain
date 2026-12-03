@@ -99,7 +99,8 @@ public final class FileLock: Sendable {
     private let descriptor: Int32
 
     public init?(_ folder: URL) {
-        let descriptor = open(folder.appendingPathComponent("lock").path, O_CREAT | O_RDWR, 0o600)
+        // Closed in any program started while it is held, which may outlive a kill of this one.
+        let descriptor = open(folder.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         if descriptor < 0 { return nil }
         if flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
             close(descriptor)
@@ -108,8 +109,8 @@ public final class FileLock: Sendable {
         self.descriptor = descriptor
     }
 
-    /// Unlocked, not only closed: a process being spawned holds a copy of the descriptor for a moment,
-    /// and the lock would live as long as the copy.
+    /// Unlocked, not only closed: a program being started holds a copy of the descriptor until it is
+    /// running, and the lock would live as long as the copy.
     deinit {
         flock(descriptor, LOCK_UN)
         close(descriptor)
