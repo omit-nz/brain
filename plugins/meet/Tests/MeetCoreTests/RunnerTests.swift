@@ -6,7 +6,7 @@ import os
 @testable import brain_meet
 
 /// A folder for one test's script that stands in for brain. What the script leaves running calls
-/// `linger`, which ends once the folder is gone, or after a minute if the test never got to remove it:
+/// `linger`, which ends once the folder is gone, or runs out after three minutes and says so:
 /// no test signals a process to clean up after itself. Its sleeps hold none of the pipes, so one stays
 /// open only for as long as a shell that was told to keep it lives.
 private struct StandIn {
@@ -27,11 +27,14 @@ private struct StandIn {
     /// brain meet's own runner, over the script.
     func brain(_ body: String, patience: Duration, spawn: @escaping Spawn = spawnProgram) throws -> BrainPeople {
         let script = folder.appendingPathComponent("brain")
-        let linger = #"linger() { n=0; while [ -e "$0" ] && [ $n -lt 600 ]; do sleep 0.1 <&- >&- 3<&-; n=$((n+1)); done; }"#
+        let linger = #"linger() { n=0; while [ -e "$0" ] && [ $n -lt 1800 ]; do sleep 0.1 <&- >&- 3<&-; n=$((n+1)); done; [ $n -lt 1800 ] || : > "$0.ran-out"; }"#
         try Data("#!/bin/sh\n\(linger)\n\(body)\n".utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         return BrainPeople(brain: script.path, patience: patience, spawn: spawn)
     }
+
+    /// Something lingered until its time was up: nobody ended it, and its folder was still there.
+    var ranOut: Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent("brain.ran-out").path) }
 
     func end() {
         try? FileManager.default.removeItem(at: folder)
@@ -111,9 +114,9 @@ func `a call of brain whose pipe stays open is the only one, however many reads 
     let script = try StandIn()
     defer { script.end() }
     let brain = try script.brain("linger", patience: .milliseconds(200))
-    let began = ContinuousClock.now
     #expect(await brain.mayRecord(crowd) == .failed)
-    #expect(ContinuousClock.now - began < .seconds(30))
+    // Answered while the program was still there, not once it had run out.
+    #expect(!script.ranOut)
 }
 
 @Test func `a brain given up on is ended`() async throws {
@@ -130,12 +133,8 @@ func `a call of brain whose pipe stays open is the only one, however many reads 
     #expect(await brain.mayRecord([crowd[0]]) == .failed)
     #expect(await until { !script.pids().isEmpty })
     let pid = try #require(script.pids().first)
-    var running = true
-    for _ in 0..<100 where running {
-        running = kill(pid, 0) == 0
-        if running { try await Task.sleep(for: .milliseconds(50)) }
-    }
-    #expect(!running)
+    #expect(await until { kill(pid, 0) != 0 })
+    #expect(!script.ranOut)
 }
 
 @Test func `an answer longer than a pipe holds is read`() async throws {
