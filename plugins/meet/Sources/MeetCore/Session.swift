@@ -29,16 +29,8 @@ public struct Session: Codable, Sendable {
     public var youOffset: Double?
     public var themOffset: Double?
     public var ended: Date?
-    /// Set on a call `brain meet watch` recorded, which the consent history below decides.
-    public var watch: Bool?
-    public var room: String?
-    public var firstSeen: [String: Date]?
-    public var notOk: [String]?
-    public var cleanUntil: Date?
-    public var keepUntil: Date?
-    public var stop: Stop?
-    public var marginSeconds: Double?
-    public var hold: Bool?
+    /// What a call `brain meet watch` recorded has vouched for. Nil on a call started by hand.
+    public var watched: Watched?
 
     public init(started: Date, consentAt: Date, me: String, with: [String], notes: String) {
         self.started = started
@@ -46,6 +38,12 @@ public struct Session: Codable, Sendable {
         self.me = me
         self.with = with
         self.notes = notes
+    }
+
+    /// Takes what the call has vouched for. A held call's note moves to `held`, and never back.
+    public mutating func vouch(_ watched: Watched, held: URL) {
+        self.watched = watched
+        if watched.hold { notes = held.path }
     }
 
     static let file = "session.json"

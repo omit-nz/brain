@@ -137,50 +137,59 @@ private func milliseconds(_ interval: TimeInterval) -> Double {
     (interval * 1000).rounded()
 }
 
+/// What a watched call has vouched for: the whole of its consent history, saved in its session. A
+/// session with none was started by hand.
+public struct Watched: Codable, Sendable {
+    static let marginFloor: TimeInterval = 6
+
+    public let room: String
+    /// When each guest was first seen on the call, by this Mac's clock.
+    public var firstSeen: [String: Date] = [:]
+    public var notOk: Set<String> = []
+    public var cleanUntil: Date
+    public var margin = Watched.marginFloor
+    /// Nothing was heard on either side from the start.
+    public var silent = false
+    /// The call's note goes where nothing reads it.
+    public var hold = false
+    public var stop: Stop?
+
+    /// How far the audio may be kept.
+    public var keepUntil: Date {
+        silent ? .distantPast : notOk.compactMap { firstSeen[$0] }.reduce(cleanUntil, min) - margin
+    }
+
+    mutating func fold(_ read: Reading, sent: Date) {
+        // The source's clock places the presence; this Mac's clock dates it.
+        let presence = min(sent, sent - read.asOf.timeIntervalSince(read.presenceAt))
+        for seat in read.guests {
+            if seat.here && firstSeen[seat.pid] == nil { firstSeen[seat.pid] = presence }
+            if !seat.ok { notOk.insert(seat.pid) }
+        }
+        if read.room == room && read.hold { hold = true }
+        margin = max(Watched.marginFloor, Double(read.marginMs) / 1000)
+    }
+}
+
 /// Decides from the history of polls what of a call may be kept.
 public struct Tracker: Sendable {
     /// The most that may pass between two usable reads of a call: a poll, its timeout and slack.
     public static let gapLimit: TimeInterval = 8
-    private static let marginFloor: TimeInterval = 6
     private static let skew = 10_000.0
     private static let stoppedFor: TimeInterval = 12 * 3600
     private static let file = "watch-state.json"
     /// In place of a room's name: which rooms were stopped is not known.
     private static let anyRoom = "*"
 
-    /// The call being recorded, or the one that just ended.
-    public struct Call: Sendable {
-        public let room: String
-        public let started: Date
-        public var firstSeen: [String: Date] = [:]
-        public var notOk: Set<String> = []
-        public var cleanUntil: Date
-        public var margin: TimeInterval
-        public var hold = false
-        public var stop: Stop?
-        public var over = false
-        var lastSent: Date
+    private struct Live: Sendable {
+        var sent: Date
         var gone = 0
-        /// Nothing was heard on either side from the start, so there is nothing to keep.
-        var silent = false
-
-        public var keepUntil: Date {
-            silent ? started : notOk.compactMap { firstSeen[$0] }.reduce(cleanUntil, min) - margin
-        }
-
-        mutating func fold(_ read: Reading, sent: Date) {
-            // The source's clock places the presence; this Mac's clock dates it.
-            let presence = min(sent, sent - read.asOf.timeIntervalSince(read.presenceAt))
-            for seat in read.guests {
-                if seat.here && firstSeen[seat.pid] == nil { firstSeen[seat.pid] = presence }
-                if !seat.ok { notOk.insert(seat.pid) }
-            }
-            if read.room == room && read.hold { hold = true }
-            margin = max(Tracker.marginFloor, Double(read.marginMs) / 1000)
-        }
     }
 
-    public private(set) var call: Call?
+    /// What the call being recorded, or the one that just ended, has vouched for.
+    public private(set) var watched: Watched?
+    /// How the polls of the call being recorded stand; nil when none is.
+    private var live: Live?
     /// Rooms whose call was ended, and when, so the same call never starts again.
     private var stopped: [String: Date] = [:]
 
@@ -204,20 +213,6 @@ public struct Tracker: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    /// Puts what the call may keep into its session.
-    public func save(into session: inout Session) {
-        guard let call else { return }
-        session.watch = true
-        session.room = call.room
-        session.firstSeen = call.firstSeen
-        session.notOk = call.notOk.sorted()
-        session.cleanUntil = call.cleanUntil
-        session.keepUntil = call.keepUntil
-        session.marginSeconds = call.margin
-        session.hold = call.hold
-        session.stop = call.stop
-    }
-
     private static func usable(_ read: Result<Reading, Error>, now: Date) -> Reading? {
         guard case .success(let read) = read,
             abs(milliseconds(read.asOf.timeIntervalSince(now))) <= skew,
@@ -235,45 +230,46 @@ public struct Tracker: Sendable {
     ) -> Step {
         stopped = stopped.filter { now.timeIntervalSince($0.value) < Self.stoppedFor }
         let usable = Self.usable(read, now: now)
-        if var call, !call.over {
-            let step = follow(&call, usable, sent: sent, hearing: hearing, people: people)
-            if case .end(_, let stop) = step {
-                call.over = true
-                call.stop = stop
-                stopped[call.room] = now
-            }
-            self.call = call
-            return step
+        guard var watched, var live else { return begin(usable, sent: sent, now: now, people: people) }
+        let step = follow(&watched, &live, usable, sent: sent, hearing: hearing, people: people)
+        self.live = live
+        if case .end(_, let stop) = step {
+            watched.stop = stop
+            stopped[watched.room] = now
+            self.live = nil
         }
-        return begin(usable, sent: sent, now: now, people: people)
+        self.watched = watched
+        return step
     }
 
-    private func follow(_ call: inout Call, _ read: Reading?, sent: Date, hearing: Bool, people: Verdict) -> Step {
+    private func follow(
+        _ watched: inout Watched, _ live: inout Live, _ read: Reading?, sent: Date, hearing: Bool, people: Verdict
+    ) -> Step {
         // Before anything can end the call, since every end says how far it keeps.
-        if !hearing { call.silent = true }
-        func end(_ stop: Stop?) -> Step { .end(keepUntil: call.keepUntil, stop: stop) }
+        if !hearing { watched.silent = true }
+        func end(_ stop: Stop?) -> Step { .end(keepUntil: watched.keepUntil, stop: stop) }
         // A clean answer about another room says nothing about this one.
-        guard let read, !read.clean || read.room == call.room else { return end(.unreachable) }
+        guard let read, !read.clean || read.room == watched.room else { return end(.unreachable) }
         // Every usable read says who is here and who is not ok, whatever else it decides.
-        call.fold(read, sent: sent)
-        guard milliseconds(sent.timeIntervalSince(call.lastSent)) <= milliseconds(Self.gapLimit) else { return end(.unreachable) }
-        call.lastSent = sent
+        watched.fold(read, sent: sent)
+        guard milliseconds(sent.timeIntervalSince(live.sent)) <= milliseconds(Self.gapLimit) else { return end(.unreachable) }
+        live.sent = sent
         if read.clean {
             switch people {
             case .deny: return end(.guestDeclined)
             case .failed: return end(.unreachable)
             case .allow: break
             }
-            call.cleanUntil = sent
-            call.gone = 0
+            watched.cleanUntil = sent
+            live.gone = 0
         } else if read.why == .noneLive {
-            call.gone += 1
+            live.gone += 1
             // One empty read is a reconnect; two are a call that is over.
-            if call.gone >= 2 { return end(nil) }
+            if live.gone >= 2 { return end(nil) }
         } else {
             return end(Stop(read.why))
         }
-        return call.silent ? end(.noSound) : .keep
+        return watched.silent ? end(.noSound) : .keep
     }
 
     private mutating func begin(_ read: Reading?, sent: Date, now: Date, people: Verdict) -> Step {
@@ -287,9 +283,10 @@ public struct Tracker: Sendable {
         if !read.clean { return .refuse(room: read.room, stop: Stop(read.why)) }
         guard let room = read.room, people != .failed else { return .idle }
         if people == .deny { return .refuse(room: room, stop: .guestDeclined) }
-        var call = Call(room: room, started: now, cleanUntil: sent, margin: Self.marginFloor, lastSent: sent)
-        call.fold(read, sent: sent)
-        self.call = call
+        var watched = Watched(room: room, cleanUntil: sent)
+        watched.fold(read, sent: sent)
+        self.watched = watched
+        live = Live(sent: sent)
         return .start(room: room)
     }
 }

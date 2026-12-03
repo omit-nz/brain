@@ -31,6 +31,7 @@ private func declined(_ seconds: Double, _ guests: [Seat] = [seat("a"), seat("b"
 }
 
 private struct Offline: Error {}
+private let held = URL(fileURLWithPath: "/brain/held")
 
 extension Tracker {
     /// A poll answered the moment it was sent.
@@ -55,9 +56,9 @@ private func recording(guests: [Seat] = [seat("a")]) -> Tracker {
 @Test func `row 1 a clean read starts a session`() {
     var tracker = Tracker()
     #expect(tracker.poll(0, reading(0)) == .start(room: "r1"))
-    #expect(tracker.call?.cleanUntil == at(0))
-    #expect(tracker.call?.keepUntil == at(-6))
-    #expect(tracker.call?.firstSeen == ["a": at(0)])
+    #expect(tracker.watched?.cleanUntil == at(0))
+    #expect(tracker.watched?.keepUntil == at(-6))
+    #expect(tracker.watched?.firstSeen == ["a": at(0)])
 }
 
 @Test func `row 1 a clean read for a stopped room starts nothing`() {
@@ -115,7 +116,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     for (what, read) in unusable where what != "another room read clean" {
         var tracker = Tracker()
         #expect(tracker.poll(2, read) == .idle, "\(what)")
-        #expect(tracker.call == nil)
+        #expect(tracker.watched == nil)
     }
 }
 
@@ -140,7 +141,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(tracker.poll(2, noneLive(2)) == .keep)
     #expect(tracker.poll(4, reading(4)) == .keep)
     #expect(tracker.poll(6, noneLive(6)) == .keep)
-    #expect(tracker.call?.cleanUntil == at(4))
+    #expect(tracker.watched?.cleanUntil == at(4))
 }
 
 @Test func `notOk survives the none_live read`() {
@@ -213,9 +214,9 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
     for second in [2.0, 4, 6] {
         _ = tracker.poll(second, reading(second))
-        tracker.save(into: &session)
-        #expect(session.keepUntil == at(second - 6))
-        #expect(session.cleanUntil == at(second))
+        session.vouch(try #require(tracker.watched), held: held)
+        #expect(session.watched?.keepUntil == at(second - 6))
+        #expect(session.watched?.cleanUntil == at(second))
     }
     // A killed recorder has only what is on disk.
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("session-\(UUID().uuidString)")
@@ -225,18 +226,17 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     session = try Session.read(folder)
     let mode = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("session.json").path)[.posixPermissions] as? Int
     #expect(mode == 0o600)
-    #expect(session.keepUntil == at(0))
-    #expect(session.watch == true)
-    #expect(session.room == "r1")
-    #expect(session.firstSeen == ["a": at(0)])
-    #expect(session.notOk == [])
-    #expect(session.marginSeconds == 6)
+    #expect(session.watched?.keepUntil == at(0))
+    #expect(session.watched?.room == "r1")
+    #expect(session.watched?.firstSeen == ["a": at(0)])
+    #expect(session.watched?.notOk == [])
+    #expect(session.watched?.margin == 6)
 }
 
 @Test func `row 5 guest declined from the first poll leaves nothing`() {
     var tracker = Tracker()
     #expect(tracker.poll(0, declined(0, [seat("b", ok: false)])) == .refuse(room: "r1", stop: .guestDeclined))
-    #expect(tracker.call == nil)
+    #expect(tracker.watched == nil)
 }
 
 @Test func `a guest ok for 10 reads then not, after leaving, trims at their firstSeen`() {
@@ -259,8 +259,8 @@ private let unusable: [(String, Result<Reading, Error>)] = [
 @Test func `a not-here no-record row contributes no firstSeen`() {
     var tracker = recording(guests: [seat("a"), seat("n", ok: false, here: false)])
     tracker.cleanPolls(2, 20, guests: [seat("a"), seat("n", ok: false, here: false)])
-    #expect(tracker.call?.firstSeen == ["a": at(0)])
-    #expect(tracker.call?.keepUntil == at(14))
+    #expect(tracker.watched?.firstSeen == ["a": at(0)])
+    #expect(tracker.watched?.keepUntil == at(14))
 }
 
 /// meet's clock 9 seconds ahead: presence is placed on this Mac's clock by its age in the read.
@@ -268,30 +268,30 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     var tracker = Tracker()
     let read = reading(0, asOf: at(9), presenceAt: at(6))
     _ = tracker.step(read: read, sent: at(0), now: at(0.5), hearing: true, people: .allow)
-    #expect(tracker.call?.firstSeen == ["a": at(-3)])
+    #expect(tracker.watched?.firstSeen == ["a": at(-3)])
 }
 
 @Test func `margin is the larger of the floor and marginMs`() {
     var small = Tracker()
     _ = small.poll(0, reading(0, margin: 1000))
-    #expect(small.call?.keepUntil == at(-6))
+    #expect(small.watched?.keepUntil == at(-6))
     var large = Tracker()
     _ = large.poll(0, reading(0, margin: 12_000))
-    #expect(large.call?.keepUntil == at(-12))
+    #expect(large.watched?.keepUntil == at(-12))
     // A stop the source did not answer keeps the last read's margin.
     #expect(large.poll(2, .failure(Offline())) == .end(keepUntil: at(-12), stop: .unreachable))
 }
 
-@Test func `row 7 silence ends with no_sound and keeps nothing`() {
+@Test func `row 7 silence ends with no_sound and keeps nothing`() throws {
     var tracker = recording()
     tracker.cleanPolls(2, 28)
-    #expect(tracker.poll(30, reading(30), hearing: false) == .end(keepUntil: at(0), stop: .noSound))
-    #expect(Kept(keepUntil: at(0), started: at(0), stop: .noSound) == .none)
+    #expect(tracker.poll(30, reading(30), hearing: false) == .end(keepUntil: .distantPast, stop: .noSound))
+    #expect(Kept(keepUntil: .distantPast, started: at(0), stop: .noSound) == .none)
     // The session is what a trim or a recovery reads.
     var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
-    tracker.save(into: &session)
-    #expect(session.keepUntil == at(0))
-    #expect(session.stop == .noSound)
+    session.vouch(try #require(tracker.watched), held: held)
+    #expect(session.watched?.keepUntil == .distantPast)
+    #expect(session.watched?.stop == .noSound)
 }
 
 /// A call known silent keeps nothing, however the poll that found it so also ends it.
@@ -300,8 +300,8 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     for (read, stop) in reads {
         var tracker = recording()
         tracker.cleanPolls(2, 28)
-        #expect(tracker.poll(30, read, hearing: false) == .end(keepUntil: at(0), stop: stop), "\(stop)")
-        #expect(tracker.call?.keepUntil == at(0))
+        #expect(tracker.poll(30, read, hearing: false) == .end(keepUntil: .distantPast, stop: stop), "\(stop)")
+        #expect(tracker.watched?.keepUntil == .distantPast)
     }
 }
 
@@ -357,26 +357,41 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(tracker.poll(22, read, people: .failed) == .end(keepUntil: at(-6), stop: .unreachable))
 }
 
-@Test func hold_is_sticky_for_the_session() {
+@Test func hold_is_sticky_for_the_session() throws {
     var tracker = recording()
     _ = tracker.poll(2, reading(2, hold: true))
     _ = tracker.poll(4, reading(4, hold: false))
-    #expect(tracker.call?.hold == true)
+    #expect(tracker.watched?.hold == true)
     var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
-    tracker.save(into: &session)
-    #expect(session.hold == true)
+    session.vouch(try #require(tracker.watched), held: held)
+    #expect(session.watched?.hold == true)
 }
 
 @Test func `a hold in the read that stops the call still holds it`() {
     var tracker = recording()
     _ = tracker.poll(2, reading(2, clean: false, why: .unknown, hold: true))
-    #expect(tracker.call?.hold == true)
+    #expect(tracker.watched?.hold == true)
+}
+
+@Test func `hold moves the notes once and never back`() throws {
+    var tracker = recording()
+    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/vault/meetings")
+    session.vouch(try #require(tracker.watched), held: held)
+    #expect(session.notes == "/vault/meetings")
+    _ = tracker.poll(2, reading(2, hold: true))
+    session.vouch(try #require(tracker.watched), held: held)
+    #expect(session.notes == "/brain/held")
+    _ = tracker.poll(4, reading(4, hold: false))
+    session.vouch(try #require(tracker.watched), held: held)
+    // Even a history that no longer says hold does not bring the note back.
+    session.vouch(Watched(room: "r1", cleanUntil: at(4)), held: held)
+    #expect(session.notes == "/brain/held")
 }
 
 @Test func `a hold on another room does not hold this call`() {
     var tracker = recording()
     _ = tracker.poll(2, reading(2, clean: false, why: .unknown, room: "r2", hold: true))
-    #expect(tracker.call?.hold == false)
+    #expect(tracker.watched?.hold == false)
 }
 
 @Test func `an old 0.4.0 session.json decodes`() throws {
@@ -386,8 +401,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     let old = #"{"started":818000000,"consentAt":818000000,"me":"robin","with":["Ana"],"notes":"/tmp/n","youOffset":0.5}"#
     try Data(old.utf8).write(to: folder.appendingPathComponent("session.json"))
     let session = try Session.read(folder)
-    #expect(session.watch == nil)
-    #expect(session.hold == nil)
+    #expect(session.watched == nil)
     #expect(session.youOffset == 0.5)
 }
 
@@ -457,7 +471,7 @@ private final class FakeTransport: @unchecked Sendable {
         let read = try await ConsentClient(transport: fake.transport, token: { "tok" }).read()
         var tracker = Tracker()
         #expect(tracker.step(read: .success(read), sent: now, now: now, hearing: true, people: .allow) == step, "\(name)")
-        #expect((tracker.call?.hold ?? false) == held, "\(name)")
+        #expect((tracker.watched?.hold ?? false) == held, "\(name)")
     }
 }
 

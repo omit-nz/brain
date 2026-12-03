@@ -1,6 +1,25 @@
+import AVFoundation
 import Foundation
 
 @testable import MeetCore
+
+/// A real track as brain-meet writes one, `seconds` long, each sample rising with its position so
+/// a test can tell which part of it is left.
+func writeAudio(_ url: URL, seconds: Double) throws {
+    let settings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: TrackWriter.rate, AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+    ]
+    let file = try AVAudioFile(forWriting: url, settings: settings)
+    let frames = AVAudioFrameCount((seconds * TrackWriter.rate).rounded())
+    if frames > 0 {
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
+        buffer.frameLength = frames
+        for i in 0..<Int(frames) { buffer.floatChannelData![0][i] = Float(i) / 200_000 }
+        try file.write(from: buffer)
+    }
+    file.close()
+}
 
 /// A clock a test moves by hand.
 final class Clock: @unchecked Sendable {

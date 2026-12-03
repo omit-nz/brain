@@ -56,7 +56,7 @@ public func record(
         return 1
     }
     expire(in: env.work, now: now())
-    for folder in unfinished(in: env.work) {
+    for folder in recoverable(in: env.work) {
         let when = (try? Session.read(folder)).map { $0.started.formatted(date: .abbreviated, time: .shortened) } ?? "an unknown time"
         if yes(terminal.ask("A recording from \(when) was never written up. Transcribe it now? [y/N] ")) {
             _ = await writeUp(folder, terminal: terminal, finisher: finisher)
@@ -158,7 +158,7 @@ public func record(
 
 /// `brain meet retry`: writes up whatever was never written up.
 public func retry(env: Env, terminal: Terminal, finisher: Finisher) async -> Int32 {
-    let folders = unfinished(in: env.work)
+    let folders = recoverable(in: env.work)
     if folders.isEmpty { terminal.say("Nothing to write up.") }
     var code: Int32 = 0
     for folder in folders {
