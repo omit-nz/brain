@@ -228,7 +228,8 @@ fn a_nested_agent_file_is_read_only_once_ticked() {
     assert!(!found(&h, "shino").contains("top shelf"));
     let said = h.run(&["transcripts", "status"]);
     assert!(said.contains("1 agent file"), "{said}");
-    h.run(&["transcripts", "agents", "on"]);
+    let said = h.run(&["transcripts", "agents", "on"]);
+    assert!(said.contains("every session file is read again"), "{said}");
     h.run(&["transcripts", "run"]);
     let hits = found(&h, "tenmoku");
     assert!(
