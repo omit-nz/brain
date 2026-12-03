@@ -318,7 +318,7 @@ public struct Tracker: Sendable {
     /// In place of a room's name: which rooms were stopped is not known.
     private static let anyRoom = "*"
 
-    /// What the call being recorded, or the one that just ended, has vouched for.
+    /// What the call being recorded, or the last one started, has vouched for.
     public private(set) var watched: Watched?
     /// What row 3 counts the next answer's gap from: when the call began to be recorded, then when
     /// the last answer was asked for. Nil when none is being recorded.
