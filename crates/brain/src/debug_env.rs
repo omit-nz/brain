@@ -1,4 +1,4 @@
-//! What a test may ask of a debug build through the environment.
+//! The times a test may set in a debug build through the environment.
 
 use std::time::Duration;
 

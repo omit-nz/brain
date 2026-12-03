@@ -172,8 +172,7 @@ pub enum Left {
 
 /// A test that kills a run part-way sets one of these; release builds never read them.
 fn abort_at(hook: &str, reached: usize) {
-    let at = std::env::var(hook).ok().and_then(|n| n.parse().ok());
-    if cfg!(debug_assertions) && at == Some(reached) {
+    if cfg!(debug_assertions) && std::env::var(hook).is_ok_and(|n| n.parse() == Ok(reached)) {
         std::process::abort();
     }
 }
