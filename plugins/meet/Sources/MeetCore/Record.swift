@@ -193,7 +193,7 @@ public func drop(env: Env, terminal: Terminal) async -> Int32 {
     return 0
 }
 
-private func writeUp(_ folder: URL, terminal: Terminal, finisher: Finisher) async -> Int32 {
+func writeUp(_ folder: URL, terminal: Terminal, finisher: Finisher) async -> Int32 {
     guard let lock = FileLock(folder) else { return 0 }
     defer { withExtendedLifetime(lock) {} }
     do {
@@ -222,7 +222,7 @@ private func yes(_ answer: String?) -> Bool {
     answer == "y" || answer == "Y"
 }
 
-private func newSession(in work: URL, at: Date) throws -> (URL, FileLock) {
+func newSession(in work: URL, at: Date) throws -> (URL, FileLock) {
     let format = DateFormatter()
     format.locale = Locale(identifier: "en_US_POSIX")
     format.dateFormat = "yyyyMMdd-HHmmss"

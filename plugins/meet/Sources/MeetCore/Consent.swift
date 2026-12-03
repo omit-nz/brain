@@ -75,6 +75,7 @@ public typealias Transport = @Sendable (_ path: String, _ method: String, _ head
 
 public enum ConsentError: Error, Equatable {
     case status(Int)
+    case noToken
 }
 
 private struct Post: Encodable {
@@ -169,6 +170,14 @@ public struct Watched: Codable, Sendable {
         if read.room == room && read.hold { hold = true }
         margin = max(Watched.marginFloor, Double(read.marginMs) / 1000)
     }
+
+    /// A read made after the call can only take from what it vouched for.
+    mutating func withdraw(_ read: Reading) {
+        let before = keepUntil
+        notOk.formUnion(read.guests.filter { !$0.ok }.map(\.pid))
+        if read.room == room && read.hold { hold = true }
+        if keepUntil < before { stop = stop ?? .guestDeclined }
+    }
 }
 
 /// Decides from the history of polls what of a call may be kept.
@@ -213,7 +222,8 @@ public struct Tracker: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    private static func usable(_ read: Result<Reading, Error>, now: Date) -> Reading? {
+    /// The read, when it is one to decide anything from.
+    static func usable(_ read: Result<Reading, Error>, now: Date) -> Reading? {
         guard case .success(let read) = read,
             abs(milliseconds(read.asOf.timeIntervalSince(now))) <= skew,
             (0...skew).contains(milliseconds(read.asOf.timeIntervalSince(read.presenceAt))),
@@ -221,6 +231,17 @@ public struct Tracker: Sendable {
             !read.clean || (read.room != nil && read.why == nil)
         else { return nil }
         return read
+    }
+
+    /// The call just started was never recorded: its room may start again.
+    mutating func forget() {
+        live = nil
+    }
+
+    /// Ends a room's call from outside the polls, so it never starts again.
+    mutating func stop(_ room: String, at: Date) {
+        stopped[room] = at
+        live = nil
     }
 
     /// One poll: `sent` is when it was asked, `now` when this Mac took it, `hearing` false once a

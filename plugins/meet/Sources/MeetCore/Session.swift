@@ -91,6 +91,13 @@ public final class FileLock {
     deinit { close(descriptor) }
 }
 
+/// Held by whoever is recording a call in `work`, one at a time.
+public func recordingLock(in work: URL) -> FileLock? {
+    let folder = work.appendingPathComponent("recording")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    return FileLock(folder)
+}
+
 /// Sessions left on disk that nothing is working on, oldest first.
 public func unfinished(in work: URL) -> [URL] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []

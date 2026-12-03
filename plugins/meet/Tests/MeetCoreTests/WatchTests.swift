@@ -1,0 +1,830 @@
+import AVFoundation
+import Foundation
+import Testing
+
+@testable import MeetCore
+
+private let t0 = Date(timeIntervalSince1970: 1_796_000_000)
+private let room = "abcdefghijklmnopqrst"
+private let other = "tsrqponmlkjihgfedcba"
+private let alice = "0123456789abcdef0123456789abcdef"
+private let bea = "fedcba9876543210fedcba9876543210"
+
+private struct Guest {
+    let pid: String
+    var ok = true
+    var here = true
+    var label: String?
+}
+
+/// What the consent source answers a poll with.
+private enum Answer {
+    case live(room: String, guests: [Guest] = [Guest(pid: alice)], why: String? = nil, hold: Bool = false)
+    case nobody
+    case status(Int)
+}
+
+/// The consent source at the far end of the wire: it answers as scripted by the seconds since the
+/// test began, and keeps every request.
+private final class FakeMeet: @unchecked Sendable {
+    struct Request {
+        let path: String
+        let method: String
+        let headers: [String: String]
+        let body: Data?
+        let at: TimeInterval
+    }
+
+    private let lock = NSLock()
+    private var all: [Request] = []
+    private let clock: Clock
+    var script: @Sendable (TimeInterval) -> Answer = { _ in .nobody }
+    var extra: [String: String] = [:]
+
+    init(_ clock: Clock) { self.clock = clock }
+
+    var requests: [Request] { lock.withLock { all } }
+    var polls: [TimeInterval] { requests.filter { $0.method == "GET" }.map(\.at) }
+
+    /// The state posts, each as its fields.
+    var posts: [[String: String]] {
+        requests.filter { $0.method == "POST" }.map { request in
+            let object = (try? JSONSerialization.jsonObject(with: request.body ?? Data())) as? [String: Any] ?? [:]
+            return object.compactMapValues { $0 as? String }
+        }
+    }
+
+    var transport: Transport {
+        { path, method, headers, body in
+            let at = self.clock.now().timeIntervalSince(t0)
+            self.lock.withLock { self.all.append(Request(path: path, method: method, headers: headers, body: body, at: at)) }
+            if method == "POST" { return (204, Data()) }
+            let stamp = Int(self.clock.now().timeIntervalSince1970 * 1000)
+            var live: [String: Any] = ["asOf": stamp, "presenceAt": stamp, "marginMs": 6000, "hold": false]
+            switch self.script(at) {
+            case .status(let status): return (status, Data())
+            case .nobody:
+                live.merge(["room": NSNull(), "clean": false, "why": "none_live", "guests": [Any]()]) { $1 }
+            case .live(let room, let guests, let why, let hold):
+                let clean = why == nil && guests.allSatisfy(\.ok)
+                live.merge(["room": room, "clean": clean, "hold": hold]) { $1 }
+                if !clean { live["why"] = why ?? "guest_declined" }
+                live["guests"] = guests.map { guest -> [String: Any] in
+                    var row: [String: Any] = ["pid": guest.pid, "ok": guest.ok, "here": guest.here, "label": guest.label ?? NSNull()]
+                    row.merge(self.extra) { $1 }
+                    return row
+                }
+            }
+            live.merge(self.extra) { $1 }
+            return (200, try JSONSerialization.data(withJSONObject: live))
+        }
+    }
+
+    var source: ConsentClient { ConsentClient(transport: transport, token: { "device-token" }) }
+}
+
+/// Records as long as the clock says: its tracks are written when it stops.
+private final class ClockCapture: Capture, @unchecked Sendable {
+    private let lock = NSLock()
+    private let clock: Clock
+    private var recording: (you: URL, them: URL, since: Date, send: @Sendable (CaptureEvent) -> Void)?
+    private(set) var starts = 0
+    private(set) var stops = 0
+    private(set) var atStart: [Session?] = []
+    private(set) var atStop: [Session?] = []
+    var fails = false
+    /// How long, by the test's clock, capture takes to start.
+    var slow: TimeInterval = 0
+    var stopped: @Sendable (URL) -> Void = { _ in }
+    /// Which sides have something to say, by the seconds since the test began.
+    var loud: @Sendable (Side, TimeInterval) -> Bool = { _, _ in true }
+
+    init(_ clock: Clock) { self.clock = clock }
+
+    var folder: URL? { lock.withLock { recording?.you.deletingLastPathComponent() } }
+
+    struct NoDevice: LocalizedError {
+        var errorDescription: String? { "no microphone here" }
+    }
+
+    func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws {
+        let before = try? Session.read(you.deletingLastPathComponent())
+        lock.withLock {
+            starts += 1
+            atStart.append(before)
+        }
+        if fails { throw NoDevice() }
+        clock.advance(slow)
+        lock.withLock { recording = (you, them, clock.now(), events) }
+        events(.started(.you, offset: 0))
+        events(.started(.them, offset: 0))
+    }
+
+    func pulse() {
+        guard let recording = lock.withLock({ recording }) else { return }
+        for side in [Side.you, Side.them] {
+            recording.send(.level(side, loud(side, clock.now().timeIntervalSince(t0)) ? 0.5 : 0))
+        }
+    }
+
+    func stop() async {
+        guard let recording = lock.withLock({ recording }) else { return }
+        let session = try? Session.read(recording.you.deletingLastPathComponent())
+        let seconds = clock.now().timeIntervalSince(recording.since)
+        try? writeAudio(recording.you, seconds: seconds)
+        try? writeAudio(recording.them, seconds: seconds)
+        stopped(recording.you.deletingLastPathComponent())
+        lock.withLock {
+            stops += 1
+            atStop.append(session)
+            self.recording = nil
+        }
+    }
+}
+
+/// Keeps how long each track it was given is.
+private final class LengthTranscriber: Transcriber, @unchecked Sendable {
+    private let lock = NSLock()
+    private var given: [(path: String, seconds: Double)] = []
+    var lengths: [Double] { lock.withLock { given.map(\.seconds) } }
+    var paths: [String] { lock.withLock { given.map(\.path) } }
+
+    func transcribe(_ audio: URL, locale: Locale) async throws -> [Heard] {
+        let file = try AVAudioFile(forReading: audio)
+        let seconds = Double(file.length) / file.fileFormat.sampleRate
+        lock.withLock { given.append((audio.path, seconds)) }
+        return []
+    }
+}
+
+private struct NoTurns: Diariser {
+    func turns(_ audio: URL) async throws -> [Turn] { [] }
+}
+
+/// Takes its time, as transcribing does.
+private struct SlowFinisher: Finisher {
+    let then: Finisher
+
+    func finish(_ folder: URL, _ session: Session) async throws -> URL {
+        try await Task.sleep(for: .milliseconds(300))
+        return try await then.finish(folder, session)
+    }
+}
+
+private struct Rig {
+    let folders: Folders
+    var env: Env
+    let held: URL
+    let clock = Clock()
+    let meet: FakeMeet
+    let capture: ClockCapture
+    let terminal = FakeTerminal(key: nil)
+    let transcriber = LengthTranscriber()
+
+    init() throws {
+        folders = try Folders()
+        held = folders.root.appendingPathComponent("held")
+        try FileManager.default.createDirectory(at: held, withIntermediateDirectories: true)
+        var env = folders.env
+        env.held = held
+        self.env = env
+        meet = FakeMeet(clock)
+        capture = ClockCapture(clock)
+    }
+
+    /// Watches for `seconds` of the test's clock, then presses `key`. `each` runs between ticks.
+    @discardableResult
+    func watch(
+        _ seconds: TimeInterval, source: ConsentSource? = nil, people: People? = nil,
+        finisher: Finisher? = nil, each: @escaping @Sendable (TimeInterval) -> Void = { _ in }
+    ) async -> Int32 {
+        let (clock, capture, terminal) = (clock, capture, terminal)
+        let began = clock.now()
+        return await MeetCore.watch(
+            env: env, terminal: terminal, capture: capture,
+            finisher: finisher ?? Engines(transcriber: transcriber, diariser: NoTurns()),
+            source: source ?? meet.source, people: people, now: { clock.now() },
+            pause: { tick in
+                clock.advance(Double(tick.components.attoseconds) / 1e18 + Double(tick.components.seconds))
+                capture.pulse()
+                each(clock.now().timeIntervalSince(t0))
+                if clock.now().timeIntervalSince(began) >= seconds {
+                    terminal.press(.keep)
+                    try? await Task.sleep(for: .milliseconds(5))
+                } else {
+                    await Task.yield()
+                }
+            })
+    }
+
+    func notes(_ folder: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).map { name in
+            (try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)) ?? ""
+        }
+    }
+
+    var sessions: [String] { folders.sessions.filter { $0 != "recording" && $0 != "watch-state.json" } }
+
+    /// A call a watch was recording when it was killed: forty seconds of audio, vouched for to thirty.
+    func killed(firstSeen: [String: TimeInterval] = [alice: 0], notOk: Set<String> = []) throws -> URL {
+        let started = clock.now() - 100
+        let folder = try folders.left("20261203-090000", started: started)
+        var session = try Session.read(folder)
+        var watched = Watched(room: room, cleanUntil: started + 30)
+        watched.firstSeen = firstSeen.mapValues { started + $0 }
+        watched.notOk = notOk
+        session.watched = watched
+        session.youOffset = 0
+        session.themOffset = 0
+        try session.save(folder)
+        try writeAudio(folder.appendingPathComponent("you.caf"), seconds: 40)
+        try writeAudio(folder.appendingPathComponent("them.caf"), seconds: 40)
+        return folder
+    }
+}
+
+private func calling(_ room: String = room, until: TimeInterval) -> @Sendable (TimeInterval) -> Answer {
+    { $0 < until ? .live(room: room) : .nobody }
+}
+
+/// Alice from the start, Bea from 20 s, and at 30 s Bea says no.
+private let beaDeclines: @Sendable (TimeInterval) -> Answer = { at in
+    if at < 20 { return .live(room: room) }
+    return .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea, ok: at < 30)])
+}
+
+private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
+    !lengths.isEmpty && lengths.allSatisfy { abs($0 - seconds) < 0.01 }
+}
+
+@Test func `an all-clean call writes one note when the host leaves`() async throws {
+    let rig = try Rig()
+    rig.meet.script = calling(until: 20)
+    #expect(await rig.watch(40) == 0)
+    #expect(rig.capture.starts == 1)
+    #expect(rig.notes(rig.env.notes).count == 1)
+    #expect(rig.notes(rig.held).isEmpty)
+    #expect(rig.sessions.isEmpty)
+    // The last clean read was sent at 18 s, and the margin is 6.
+    #expect(close(rig.transcriber.lengths, 12))
+    let changes = rig.meet.posts.filter { $0["state"] != "idle" }
+    #expect(changes.first == ["room": room, "state": "recording"])
+    #expect(changes.last == ["room": room, "state": "stopped", "reason": "ended", "kept": "all"])
+}
+
+@Test func `a guest declined from the first poll starts nothing and posts stopped guest_declined`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, ok: false)]) }
+    await rig.watch(40)
+    #expect(rig.capture.starts == 0)
+    #expect(rig.sessions.isEmpty)
+    // Said once, however long it stays so.
+    #expect(rig.meet.posts.filter { $0["state"] == "stopped" } == [["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]])
+}
+
+@Test func `a guest at read N leaves audio only before their firstSeen less the margin`() async throws {
+    let rig = try Rig()
+    rig.meet.script = beaDeclines
+    await rig.watch(50)
+    #expect(close(rig.transcriber.lengths, 14))
+    #expect(rig.transcriber.lengths.count == 2)
+    #expect(rig.notes(rig.env.notes).count == 1)
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "part"]))
+    // The room was stopped: it does not start again, though it goes on being live.
+    #expect(rig.capture.starts == 1)
+}
+
+@Test func `a withdrawn consent from a guest present from the start deletes everything and writes no note`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { .live(room: room, guests: [Guest(pid: alice, ok: $0 < 30)]) }
+    await rig.watch(40)
+    #expect(rig.transcriber.lengths.isEmpty)
+    #expect(rig.notes(rig.env.notes).isEmpty)
+    #expect(rig.sessions.isEmpty)
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]))
+}
+
+@Test func `a watch session's notes folder is the vault meetings folder`() async throws {
+    let rig = try Rig()
+    rig.meet.script = calling(until: 20)
+    let finisher = FakeFinisher()
+    await rig.watch(30, finisher: finisher)
+    #expect(finisher.finished.map(\.notes) == [rig.env.notes.path])
+    #expect(finisher.finished.first?.with == [])
+}
+
+@Test func `a held read writes the note to held, not the vault`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { $0 < 20 ? .live(room: room, hold: $0 >= 6 && $0 < 8) : .nobody }
+    await rig.watch(30)
+    #expect(rig.notes(rig.env.notes).isEmpty)
+    #expect(rig.notes(rig.held).count == 1)
+}
+
+@Test func `no consent-source value reaches a line, a post body or the transcriber`() async throws {
+    let rig = try Rig()
+    rig.meet.extra = ["name": "Planted Extra"]
+    rig.meet.script = { at in
+        if at < 20 { return .live(room: room, guests: [Guest(pid: bea)]) }
+        return .live(room: room, guests: [Guest(pid: bea)], why: "Planted Why")
+    }
+    await rig.watch(40)
+    let posted = rig.meet.requests.compactMap(\.body).map { String(decoding: $0, as: UTF8.self) }
+    let seen = [rig.terminal.everything] + posted + rig.transcriber.paths + rig.notes(rig.env.notes)
+    #expect(!rig.transcriber.paths.isEmpty)
+    for planted in ["Planted", bea] {
+        #expect(!seen.contains { $0.contains(planted) }, "\(planted)")
+    }
+}
+
+@Test func label_is_never_logged_or_posted() async throws {
+    let rig = try Rig()
+    rig.meet.script = { at in
+        if at >= 40 { return .nobody }
+        let first = Guest(pid: alice, label: "Planted Label")
+        if at < 20 { return .live(room: room, guests: [first]) }
+        return .live(room: room, guests: [first, Guest(pid: bea, ok: at < 30, label: "Other Label")])
+    }
+    let brain = FakePeople()
+    brain.status = 0
+    await rig.watch(50, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn))
+    let posted = rig.meet.requests.compactMap(\.body).map { String(decoding: $0, as: UTF8.self) }
+    let saved = (rig.capture.atStart + rig.capture.atStop).compactMap { $0 }.map { String(decoding: (try? JSONEncoder().encode($0)) ?? Data(), as: UTF8.self) }
+    let state = try String(contentsOf: rig.env.work.appendingPathComponent("watch-state.json"), encoding: .utf8)
+    let seen = [rig.terminal.everything, state] + posted + saved + rig.transcriber.paths + rig.notes(rig.env.notes)
+    #expect(!rig.transcriber.paths.isEmpty && !saved.isEmpty)
+    #expect(!seen.contains { $0.contains("Label") })
+}
+
+@Test func `brain is asked about each clean read and told of each guest's no once`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { at in
+        let gone = Guest(pid: "00000000000000000000000000000000", ok: false, here: false, label: "Gone Example")
+        let guests = [Guest(pid: alice, label: "Sam Example"), Guest(pid: bea, ok: at < 10, label: "Lee Example")]
+        return .live(room: room, guests: at < 10 ? guests : guests + [gone])
+    }
+    let brain = FakePeople()
+    await rig.watch(40, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn))
+    let commands = brain.started.map { $0.arguments.last ?? "" }
+    // Clean reads at 0, 2, 4, 6 and 8 s.
+    #expect(commands.filter { $0 == "may-record" }.count == 5)
+    #expect(commands.filter { $0 == "note-decline" }.count == 1)
+}
+
+@Test func `brain's no starts nothing, and a failed note of a guest's no names nobody`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, label: "Sam Example")]) }
+    let brain = FakePeople()
+    brain.status = 1
+    brain.output = Data("{\"verdict\":\"deny\",\"pids\":[\"\(alice)\"]}".utf8)
+    await rig.watch(20, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn))
+    #expect(rig.capture.starts == 0)
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]))
+
+    let second = try Rig()
+    second.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, ok: false, label: "Sam Example")]) }
+    brain.status = 2
+    await second.watch(20, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn))
+    #expect(second.terminal.said.count == 1)
+    #expect(!second.terminal.everything.contains("Sam"))
+}
+
+@Test func `a room turned away is said again once nobody has been on a call, or a call has been recorded`() async throws {
+    let declined = Answer.live(room: room, guests: [Guest(pid: alice, ok: false)])
+    let turnedAway = ["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]
+
+    let empty = try Rig()
+    empty.meet.script = { $0 >= 10 && $0 < 20 ? .nobody : declined }
+    await empty.watch(30)
+    #expect(empty.meet.posts.filter { $0 == turnedAway }.count == 2)
+
+    let between = try Rig()
+    between.meet.script = { at in
+        if at >= 6 && at < 20 { return .live(room: other, guests: [Guest(pid: bea, ok: at < 14)]) }
+        return declined
+    }
+    await between.watch(30)
+    #expect(between.capture.starts == 1)
+    #expect(between.meet.posts.filter { $0 == turnedAway }.count == 2)
+}
+
+@Test func `a missing token file starts nothing and says so on one line`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    var env = rig.env
+    env.watchURL = "https://consent.example"
+    env.tokenFile = rig.folders.root.appendingPathComponent("no-token").path
+    let client = try source(env, transport: { _ in rig.meet.transport })
+    await rig.watch(100, source: client)
+    #expect(rig.capture.starts == 0)
+    #expect(rig.meet.requests.isEmpty)
+    #expect(rig.terminal.said.count == 1)
+    #expect(rig.terminal.everything.contains("token"))
+}
+
+@Test func `the token is read from its file for every request`() async throws {
+    let rig = try Rig()
+    let file = rig.folders.root.appendingPathComponent("token")
+    try Data("first\n".utf8).write(to: file)
+    var env = rig.env
+    env.watchURL = "https://consent.example/base"
+    env.tokenFile = file.path
+    final class Base: @unchecked Sendable { var url: URL? }
+    let base = Base()
+    let client = try source(env, transport: { base.url = $0; return rig.meet.transport })
+    _ = try await client.read()
+    try Data("second\n".utf8).write(to: file)
+    _ = try await client.read()
+    try Data("  \n".utf8).write(to: file)
+    await #expect(throws: ConsentError.noToken) { try await client.read() }
+    #expect(rig.meet.requests.map { $0.headers["Authorization"] } == ["Bearer first", "Bearer second"])
+    #expect(base.url?.absoluteString == "https://consent.example/base")
+}
+
+@Test func `an http source is refused`() throws {
+    var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "robin")
+    let transport: (URL) -> Transport = { _ in { _, _, _, _ in (200, Data()) } }
+    #expect(throws: SourceError.unset) { try source(env, transport: transport) }
+    env.tokenFile = "/brain/token"
+    for address in ["http://consent.example", "ftp://consent.example", "consent.example", "https:", ""] {
+        env.watchURL = address
+        #expect(throws: SourceError.notHTTPS, "\(address)") { try source(env, transport: transport) }
+    }
+    env.watchURL = "https://consent.example"
+    #expect(throws: Never.self) { try source(env, transport: transport) }
+    env.tokenFile = "~/token"
+    #expect(throws: Never.self) { try source(env, transport: transport) }
+    env.tokenFile = "token"
+    #expect(throws: SourceError.relativeTokenFile) { try source(env, transport: transport) }
+}
+
+@Test func `requests hit only the two paths with only the four body keys`() async throws {
+    let rig = try Rig()
+    rig.meet.script = beaDeclines
+    await rig.watch(60)
+    let requests = rig.meet.requests
+    #expect(Set(requests.map { "\($0.method) \($0.path)" }) == ["GET /device/live", "POST /device/state"])
+    let keys = requests.compactMap(\.body).flatMap { ((try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] ?? [:]).keys }
+    #expect(Set(keys) == ["room", "state", "reason", "kept"])
+    #expect(requests.filter { $0.method == "GET" }.allSatisfy { $0.body == nil })
+}
+
+@Test func `silence is fed from capture levels: 30 quiet seconds on both sides ends the call as no_sound`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    rig.capture.loud = { _, _ in false }
+    await rig.watch(60)
+    #expect(rig.capture.stops == 1)
+    #expect(rig.sessions.isEmpty)
+    #expect(rig.transcriber.lengths.isEmpty)
+    let stopped = rig.meet.requests.filter { $0.method == "POST" && String(decoding: $0.body ?? Data(), as: UTF8.self).contains("no_sound") }
+    #expect(stopped.count == 1)
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "no_sound", "kept": "none"]))
+    #expect((rig.capture.atStop.first??.watched?.silent) == true)
+}
+
+@Test func `one quiet side, or quiet after something was heard, does not end the call`() async throws {
+    typealias Loud = @Sendable (Side, TimeInterval) -> Bool
+    let oneSide: Loud = { side, _ in side == .you }
+    let early: Loud = { side, at in side == .them && at < 4 }
+    for loud in [oneSide, early] {
+        let rig = try Rig()
+        rig.meet.script = { _ in .live(room: room) }
+        rig.capture.loud = loud
+        await rig.watch(60)
+        #expect(rig.capture.starts == 1)
+        #expect(!rig.meet.posts.contains { $0["state"] == "stopped" })
+    }
+}
+
+@Test func `a persistent 401 backs off to one attempt per 30 seconds and logs one line`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .status(401) }
+    await rig.watch(100)
+    // The one read at start, before anything is recovered, is the first attempt.
+    #expect(rig.meet.polls == [0, 30, 60, 90])
+    #expect(rig.meet.posts.isEmpty)
+    #expect(rig.terminal.said.count == 1)
+}
+
+@Test func `a token that works again is polled every 2 seconds again`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { $0 < 10 ? .status(401) : .nobody }
+    await rig.watch(40)
+    #expect(Array(rig.meet.polls.prefix(4)) == [0, 30, 32, 34])
+}
+
+@Test func `a token turned down again after working is said again`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { $0 < 10 || $0 >= 40 ? .status(401) : .nobody }
+    await rig.watch(50)
+    #expect(rig.terminal.said.count == 2)
+}
+
+@Test func `the loop posts idle every 15 seconds`() async throws {
+    let rig = try Rig()
+    await rig.watch(59)
+    #expect(rig.meet.posts == Array(repeating: ["state": "idle"], count: 4))
+    #expect(rig.meet.polls.count >= 29)
+}
+
+@Test func `a recording is said again every 15 seconds`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    await rig.watch(44)
+    #expect(rig.meet.posts == Array(repeating: ["room": room, "state": "recording"], count: 3))
+}
+
+@Test func `a killed recorder is finished on the next start with no prompt`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed()
+    await rig.watch(10)
+    // Vouched for to 30 s, less the margin.
+    #expect(close(rig.transcriber.lengths, 24))
+    #expect(rig.notes(rig.env.notes).count == 1)
+    #expect(rig.sessions.isEmpty)
+    #expect(!rig.terminal.everything.contains("?"))
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "ended", "kept": "all"]))
+}
+
+@Test func `a killed recorder is cut at start and written up only after a read that can be used`() async throws {
+    let rig = try Rig()
+    let folder = try rig.killed()
+    rig.meet.script = { $0 < 20 ? .status(500) : .nobody }
+    final class Seen: @unchecked Sendable {
+        var onDisk: Double?
+        var transcribed: [Double]?
+    }
+    let seen = Seen()
+    let transcriber = rig.transcriber
+    await rig.watch(30, each: { at in
+        if at == 1 {
+            let file = try? AVAudioFile(forReading: folder.appendingPathComponent("you.caf"))
+            seen.onDisk = file.map { Double($0.length) / $0.fileFormat.sampleRate }
+        }
+        if at == 18 { seen.transcribed = transcriber.lengths }
+    })
+    #expect(seen.onDisk == 24)
+    #expect(seen.transcribed == [])
+    #expect(close(rig.transcriber.lengths, 24))
+}
+
+@Test func `a killed call with nothing to keep is gone at start and posted so`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed(notOk: [alice])
+    rig.meet.script = { _ in .status(500) }
+    await rig.watch(4)
+    #expect(rig.sessions.isEmpty)
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "ended", "kept": "none"]))
+}
+
+@Test func `a recovered session is tried once, even when writing it up fails`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed()
+    let finisher = FakeFinisher()
+    finisher.fails = true
+    await rig.watch(20, finisher: finisher)
+    #expect(finisher.finished.count == 1)
+    #expect(rig.sessions.count == 1)
+}
+
+@Test func `a fresh read that holds the room moves a recovered note to held`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed()
+    rig.meet.script = { _ in .live(room: room, hold: true) }
+    await rig.watch(4)
+    #expect(rig.notes(rig.env.notes).isEmpty)
+    #expect(rig.notes(rig.held).count == 1)
+}
+
+@Test func `watch waits for a write up before it returns`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed()
+    await rig.watch(2, finisher: SlowFinisher(then: Engines(transcriber: rig.transcriber, diariser: NoTurns())))
+    #expect(rig.notes(rig.env.notes).count == 1)
+}
+
+@Test func `a fresh read can only shorten a recovered session`() async throws {
+    let clean = try Rig()
+    _ = try clean.killed(firstSeen: [alice: 0, bea: 10])
+    clean.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea)]) }
+    await clean.watch(4)
+    #expect(close(clean.transcriber.lengths, 24))
+
+    let withdrawn = try Rig()
+    _ = try withdrawn.killed(firstSeen: [alice: 0, bea: 10])
+    withdrawn.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea, ok: false)]) }
+    await withdrawn.watch(4)
+    #expect(close(withdrawn.transcriber.lengths, 4))
+    #expect(withdrawn.meet.posts.contains(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "part"]))
+}
+
+@Test func `a room a fresh read took from is not recorded again`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed(firstSeen: [alice: 0, bea: 10])
+    // Bea said no while nothing was watching, and the room reads clean again after the first read.
+    rig.meet.script = { at in .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea, ok: at > 0)]) }
+    await rig.watch(20)
+    #expect(rig.capture.starts == 0)
+}
+
+@Test func `watch start leaves a hand run's recording alone`() async throws {
+    let rig = try Rig()
+    let folder = try rig.folders.left("20261203-080000", started: rig.clock.now() - 100)
+    let finisher = FakeFinisher()
+    await rig.watch(4, finisher: finisher)
+    #expect(rig.sessions == [folder.lastPathComponent])
+    #expect(finisher.finished.isEmpty)
+}
+
+@Test func `two calls back to back keep separate firstSeen`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { at in
+        if at < 20 { return .live(room: room) }
+        if at < 30 { return .nobody }
+        return at < 50 ? .live(room: other, guests: [Guest(pid: bea)]) : .nobody
+    }
+    let finisher = FakeFinisher()
+    await rig.watch(60, finisher: finisher)
+    #expect(finisher.finished.map { $0.watched.map { Array($0.firstSeen.keys) } } == [[alice], [bea]])
+    #expect(rig.capture.starts == 2)
+}
+
+@Test func `a session has what it vouched for before capture begins, and every read is saved`() async throws {
+    let rig = try Rig()
+    rig.meet.script = beaDeclines
+    final class Seen: @unchecked Sendable { var clean: [Date] = [] }
+    let seen = Seen()
+    let capture = rig.capture
+    await rig.watch(40, each: { at in
+        if at == 12, let folder = capture.folder, let watched = (try? Session.read(folder))?.watched { seen.clean.append(watched.cleanUntil) }
+    })
+    #expect(rig.capture.atStart.first??.watched?.room == room)
+    #expect(seen.clean == [t0 + 10] || seen.clean == [t0 + 12])
+    // The read that ended the call is on disk before the capture is stopped.
+    #expect(rig.capture.atStop.first??.watched?.notOk == [bea])
+    #expect(rig.capture.atStop.first??.watched?.keepUntil == t0 + 14)
+}
+
+@Test func `a call whose history cannot be saved keeps nothing`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    let capture = rig.capture
+    await rig.watch(40, each: { at in
+        guard at == 20, let folder = capture.folder else { return }
+        let file = folder.appendingPathComponent("session.json")
+        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    })
+    #expect(rig.capture.stops == 1)
+    #expect(rig.capture.starts == 1)
+    #expect(rig.sessions.isEmpty)
+    #expect(rig.transcriber.lengths.isEmpty)
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "no_sound", "kept": "none"]))
+}
+
+@Test func `a call whose last read cannot be saved keeps nothing`() async throws {
+    let rig = try Rig()
+    rig.meet.script = beaDeclines
+    let capture = rig.capture
+    await rig.watch(40, each: { at in
+        // The read at 30 s ends the call.
+        guard at == 30, let folder = capture.folder else { return }
+        let file = folder.appendingPathComponent("session.json")
+        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    })
+    #expect(rig.sessions.isEmpty)
+    #expect(rig.transcriber.lengths.isEmpty)
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "no_sound", "kept": "none"]))
+}
+
+@Test func `a call whose audio can be neither cut nor removed is not written up`() async throws {
+    let rig = try Rig()
+    rig.meet.script = beaDeclines
+    rig.capture.stopped = { try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: $0.path) }
+    await rig.watch(40)
+    let folder = rig.env.work.appendingPathComponent(try #require(rig.sessions.first))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+    #expect(rig.transcriber.lengths.isEmpty)
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]))
+}
+
+@Test func `offsets count from when capture has started`() async throws {
+    let rig = try Rig()
+    rig.meet.script = beaDeclines
+    rig.capture.slow = 3
+    await rig.watch(50)
+    let watched = try #require(rig.capture.atStop.first??.watched)
+    #expect(close(rig.transcriber.lengths, watched.keepUntil.timeIntervalSince(t0) - 3))
+}
+
+@Test func `a capture that cannot start leaves nothing and is not tried again`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    rig.capture.fails = true
+    await rig.watch(40)
+    #expect(rig.capture.starts == 1)
+    #expect(rig.sessions.isEmpty)
+    #expect(rig.terminal.said.count == 1)
+    #expect(rig.meet.posts.filter { $0["state"] == "stopped" } == [["room": room, "state": "stopped", "reason": "no_sound", "kept": "none"]])
+}
+
+@Test func `ending the watch while it records leaves the call to the next start`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    await rig.watch(20)
+    #expect(rig.capture.stops == 1)
+    #expect(rig.sessions.count == 1)
+    #expect(rig.transcriber.lengths.isEmpty)
+}
+
+@Test func `a watch with no keyboard runs until it is ended`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    let (env, capture, source, clock, transcriber) = (rig.env, rig.capture, rig.meet.source, rig.clock, rig.transcriber)
+    let running = Task {
+        await MeetCore.watch(
+            env: env, terminal: WatchTerminal(), capture: capture,
+            finisher: Engines(transcriber: transcriber, diariser: NoTurns()), source: source, people: nil,
+            now: { clock.now() },
+            pause: { _ in
+                clock.advance(0.5)
+                capture.pulse()
+                try? await Task.sleep(for: .microseconds(200))
+            })
+    }
+    while clock.now() < t0 + 100 { try await Task.sleep(for: .milliseconds(5)) }
+    running.cancel()
+    #expect(await running.value == 0)
+    #expect(try #require(rig.meet.polls.last) >= 90)
+    #expect(rig.capture.stops == 1)
+}
+
+@Test func `the recording lock is held while recording and only then`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { $0 >= 10 && $0 < 30 ? .live(room: room) : .nobody }
+    final class Seen: @unchecked Sendable { var free: [TimeInterval: Bool] = [:] }
+    let seen = Seen()
+    let work = rig.env.work
+    await rig.watch(50, each: { at in
+        if [6, 20, 44].contains(at) { seen.free[at] = recordingLock(in: work) != nil }
+    })
+    #expect(seen.free == [6: true, 20: false, 44: true])
+}
+
+@Test func `watch does not start while a hand run is recording`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    final class Hand: @unchecked Sendable {
+        var lock: FileLock?
+        var startsWhileHeld = 0
+    }
+    let hand = Hand()
+    hand.lock = recordingLock(in: rig.env.work)
+    #expect(hand.lock != nil)
+    let (capture, meet) = (rig.capture, rig.meet)
+    await rig.watch(30, each: { at in
+        guard at == 20 else { return }
+        hand.startsWhileHeld = capture.starts + meet.posts.filter { $0["room"] != nil }.count
+        hand.lock = nil
+    })
+    #expect(hand.startsWhileHeld == 0)
+    // The room was not stopped: once the hand run is done it is recorded.
+    #expect(rig.capture.starts == 1)
+}
+
+@Test func `a refused room is not posted while a hand run is recording`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, ok: false)]) }
+    let lock = recordingLock(in: rig.env.work)
+    await rig.watch(20)
+    #expect(lock != nil)
+    #expect(!rig.meet.posts.contains { $0["room"] != nil })
+}
+
+@Test func `the recording lock of a killed process is free`() throws {
+    let folders = try Folders()
+    #expect(recordingLock(in: folders.env.work) != nil)
+    let holder = Process()
+    holder.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+    holder.arguments = [
+        "-MFcntl=:flock", "-e", "open(my $f, '+<', $ARGV[0]) or die; flock($f, LOCK_EX) or die; $| = 1; print 'held'; sleep 60",
+        folders.env.work.appendingPathComponent("recording/lock").path,
+    ]
+    let said = Pipe()
+    holder.standardOutput = said
+    try holder.run()
+    #expect(String(decoding: said.fileHandleForReading.availableData, as: UTF8.self) == "held")
+    #expect(recordingLock(in: folders.env.work) == nil)
+    kill(holder.processIdentifier, SIGKILL)
+    holder.waitUntilExit()
+    #expect(recordingLock(in: folders.env.work) != nil)
+}
+
+@Test func `watch without a held folder refuses`() async throws {
+    var rig = try Rig()
+    rig.env.held = nil
+    #expect(await rig.watch(4) == 1)
+    #expect(rig.meet.requests.isEmpty)
+}
