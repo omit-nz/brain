@@ -93,19 +93,25 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
     #expect(fake.terminated == 1)
 }
 
-@Test func `a brain slow to start is given up at the limit, and ended once it has started`() async {
+@Test func `brains slow to start are given up at the limit, and ended once they have started`() async {
     let fake = FakePeople()
     let start = DispatchSemaphore(value: 0)
     let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100)) { run in
-        // Held until the answer is in; a caller that waits for the start gets it after a minute.
+        // Held until every answer is in; a caller that waits for a start gets it after a minute.
         _ = start.wait(timeout: .now() + 60)
         return try fake.spawn(run)
     }
-    #expect(await people.mayRecord([sam]) == .failed)
+    // One more than the limit's pool has threads, so starts made on it would leave the limit none.
+    let asked = ProcessInfo.processInfo.activeProcessorCount + 1
+    await withTaskGroup(of: Verdict.self) { group in
+        for _ in 0..<asked { group.addTask { await people.mayRecord([sam]) } }
+        for await verdict in group { #expect(verdict == .failed) }
+    }
     #expect(fake.started.isEmpty)
-    start.signal()
-    await until { fake.terminated == 1 }
-    #expect(fake.started.count == 1 && fake.terminated == 1)
+    for _ in 0..<asked { start.signal() }
+    await until { fake.terminated == asked }
+    #expect(fake.started.count == asked)
+    #expect(fake.terminated == asked)
 }
 
 @Test func people_garbage_or_exit_2_stops_as_unreachable() async {
