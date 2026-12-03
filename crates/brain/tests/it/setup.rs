@@ -935,6 +935,34 @@ fn setup_counts_agent_files_and_leaves_them_unticked() {
 }
 
 #[test]
+fn setup_ticking_agents_reads_the_files_again_once_and_unticking_drops_theirs() {
+    use super::sessions::{ago, session, turn};
+    let h = Home::new();
+    let aside = turn(
+        "s1",
+        "u1",
+        &work("kiln"),
+        ago(3_600),
+        "the celadon glaze",
+        "noted",
+    )
+    .replace("\"isSidechain\":false", "\"isSidechain\":true");
+    session(&h, "-work", "s1", &aside);
+    ran(&h, &["--me", "Ann Example"], "");
+    let run = || h.run(&["transcripts", "run"]);
+    assert!(run().contains("read 1 session file:"));
+    assert_eq!(held(&h), 0);
+    ran(&h, &["--agent-sessions", "on"], "");
+    run();
+    assert_eq!(held(&h), 1);
+    ran(&h, &["--agent-sessions", "on"], "");
+    let said = run();
+    assert!(said.contains("read 0 session files"), "{said}");
+    ran(&h, &["--agent-sessions", "off"], "");
+    assert_eq!(held(&h), 0);
+}
+
+#[test]
 fn a_setup_after_off_stays_off() {
     for no in [&["transcripts", "off"][..], &["transcripts", "reset"]] {
         let h = Home::new();

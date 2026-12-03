@@ -236,7 +236,8 @@ fn a_nested_agent_file_is_read_only_once_ticked() {
         "{hits}"
     );
     assert!(found(&h, "shino").contains("(agent)"));
-    h.run(&["transcripts", "agents", "off"]);
+    let said = h.run(&["transcripts", "agents", "off"]);
+    assert!(said.contains("2 exchanges dropped."), "{said}");
     assert!(!found(&h, "tenmoku").contains("top shelf"));
     assert!(found(&h, "celadon").contains("top shelf"));
 }
@@ -970,6 +971,7 @@ fn every_removal_a_person_asks_for_says_when_the_log_was_kept() {
     assert_eq!(exchanges(&h), 2);
     let held = reader(&h);
     let said = h.run(&["transcripts", "skip", &work("kiln")]);
+    assert!(said.contains("1 exchange dropped."), "{said}");
     assert!(said.contains("may stay in its log"), "{said}");
     drop(held);
     let held = reader(&h);
