@@ -962,7 +962,7 @@ fn setup_counts_agent_files_and_leaves_them_unticked() {
 
 #[test]
 fn setup_ticking_agents_reads_the_files_again_once_and_unticking_drops_theirs() {
-    use super::sessions::{ago, session, turn};
+    use super::sessions::{ago, reader, session, turn};
     let h = Home::new();
     let aside = turn(
         "s1",
@@ -984,7 +984,10 @@ fn setup_ticking_agents_reads_the_files_again_once_and_unticking_drops_theirs() 
     ran(&h, &["--agent-sessions", "on"], "");
     let said = run();
     assert!(said.contains("read 0 session files"), "{said}");
-    ran(&h, &["--agent-sessions", "off"], "");
+    let open = reader(&h);
+    let said = ran(&h, &["--agent-sessions", "off"], "");
+    assert!(said.contains("may stay in its log"), "{said}");
+    drop(open);
     assert_eq!(held(&h), 0);
 }
 

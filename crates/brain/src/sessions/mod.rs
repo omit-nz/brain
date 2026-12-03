@@ -479,16 +479,21 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             }
             "no longer left out; it is read again at the next pass.".into()
         }
-        TranscriptsAction::Agents { switch } => match switch_agents(&mut store, switch)? {
-            None => "what agents said is read too; every session file is read again.".into(),
-            Some(removed) => {
-                let said = format!(
-                    "what agents said is no longer read; {} dropped.",
-                    plural(removed.exchanges, "exchange")
-                );
-                with_log_kept(said, removed.log_kept)
+        TranscriptsAction::Agents { switch } => {
+            let removed = switch_agents(&mut store, switch)?;
+            match switch {
+                cli::Switch::On => {
+                    "what agents said is read too; every session file is read again.".into()
+                }
+                cli::Switch::Off => {
+                    let said = format!(
+                        "what agents said is no longer read; {} dropped.",
+                        plural(removed.exchanges, "exchange")
+                    );
+                    with_log_kept(said, removed.log_kept)
+                }
             }
-        },
+        }
         TranscriptsAction::Run => {
             drop(store);
             return run(dirs, now);
@@ -689,9 +694,7 @@ pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<
     match choices.agents {
         // Ticked already: nothing new to read the files again for.
         Some(cli::Switch::On) if store.settings()?.agents => {}
-        Some(switch) => {
-            log_kept |= switch_agents(&mut store, switch)?.is_some_and(|r| r.log_kept);
-        }
+        Some(switch) => log_kept |= switch_agents(&mut store, switch)?.log_kept,
         None => {}
     }
     match choices.switch {
@@ -731,16 +734,16 @@ fn leave_out(store: &mut Sessions, folder: &Path) -> anyhow::Result<Removed> {
 
 /// Ticks what agents said, so every file is read again to find it, or unticks it and drops it.
 /// Only unticking removes anything.
-fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Option<Removed>> {
+fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Removed> {
     match switch {
         cli::Switch::On => {
             store.set_agents(true)?;
             store.forget_reads()?;
-            Ok(None)
+            Ok(Removed::default())
         }
         cli::Switch::Off => {
             store.set_agents(false)?;
-            Ok(Some(store.drop_agents()?))
+            store.drop_agents()
         }
     }
 }

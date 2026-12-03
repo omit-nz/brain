@@ -946,7 +946,7 @@ fn a_title_never_outlives_the_words_it_was_made_from() {
 }
 
 /// Holds a read of the store open, so its log cannot be emptied.
-fn reader(h: &Home) -> rusqlite::Connection {
+pub(crate) fn reader(h: &Home) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(h.home.path().join("data/transcripts.db")).unwrap();
     conn.execute_batch("BEGIN").unwrap();
     conn.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
