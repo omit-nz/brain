@@ -163,7 +163,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     }
     // Before the config, as the folder and the index are: whoever finds it finds this settled.
     let past_line = past
-        .and_then(|past| sessions::choose(dirs, clock.now(), &past))
+        .and_then(|past| sessions::choose(dirs, clock.now(), &projects, &past))
         .unwrap_or_else(|e| sessions::unreadable(&e));
     let found = memory_folder.clone();
     let mut sent = true;

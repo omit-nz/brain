@@ -682,7 +682,12 @@ pub struct Choices {
 
 /// Stores what setup chose, everything before the switch, so no pass reads what was just left
 /// out, and says what comes of it.
-pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<String> {
+pub fn choose(
+    dirs: &Dirs,
+    now: Timestamp,
+    projects: &Path,
+    choices: &Choices,
+) -> anyhow::Result<String> {
     let mut store = open(dirs, now)?;
     if let Some(days) = choices.days {
         store.set_days(days)?;
@@ -715,7 +720,7 @@ pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<
     if !settings.agents {
         line.push_str(&format!(
             " What agents said is not read ({} there); `brain transcripts agents on` reads it.",
-            plural(agent_files(&projects()?), "agent file")
+            plural(agent_files(projects), "agent file")
         ));
     }
     Ok(with_log_kept(line, log_kept))
