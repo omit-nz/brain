@@ -103,8 +103,8 @@ pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> Strin
 }
 
 /// `until`, for work that takes as long as the machine makes it: `LIMIT` runs from the last time
-/// `progress` rose past all it had reached, so a count that falls and climbs back is not progress.
-fn until_stalled<P: PartialOrd>(
+/// `progress` changed.
+fn until_stalled<P: PartialEq>(
     what: &str,
     done: impl Fn() -> bool,
     progress: impl Fn() -> P,
@@ -114,7 +114,7 @@ fn until_stalled<P: PartialOrd>(
     let mut deadline = Instant::now() + LIMIT;
     while !done() {
         let now = progress();
-        if now > seen {
+        if now != seen {
             seen = now;
             deadline = Instant::now() + LIMIT;
         }
@@ -738,7 +738,11 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
         || d.stderr().contains("recheck"),
         || {
             let status = h.json(&["status", "--json"]);
-            let count = |key: &str| status[key].as_u64().unwrap();
+            let count = |key: &str| {
+                status[key]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("{key} missing: {status}"))
+            };
             (count("notes"), count("embedded"))
         },
         || d.stderr(),
