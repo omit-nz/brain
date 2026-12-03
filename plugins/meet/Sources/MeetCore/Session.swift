@@ -5,6 +5,14 @@ public struct Env: Sendable {
     public let notes: URL
     public let work: URL
     public let me: String
+    /// Where a held call's note goes, which nothing reads.
+    public var held: URL?
+    /// The consent source's base URL and its token file, as config names them.
+    public var watchURL: String?
+    public var tokenFile: String?
+    /// brain itself, and whether it says it has the `people` commands.
+    public var brain: String?
+    public var people = false
 
     public init(notes: URL, work: URL, me: String) {
         self.notes = notes
@@ -14,7 +22,13 @@ public struct Env: Sendable {
 
     public static func from(_ variables: [String: String]) -> Env? {
         guard let notes = variables["BRAIN_NOTES"], let work = variables["BRAIN_WORK"], let me = variables["BRAIN_ME"] else { return nil }
-        return Env(notes: URL(fileURLWithPath: notes), work: URL(fileURLWithPath: work), me: me)
+        var env = Env(notes: URL(fileURLWithPath: notes), work: URL(fileURLWithPath: work), me: me)
+        env.held = variables["BRAIN_HELD"].map { URL(fileURLWithPath: $0) }
+        env.watchURL = variables["BRAIN_WATCH_URL"]
+        env.tokenFile = variables["BRAIN_WATCH_TOKEN_FILE"]
+        env.brain = variables["BRAIN_BIN"]
+        env.people = variables["BRAIN_PEOPLE"] == "1"
+        return env
     }
 }
 
