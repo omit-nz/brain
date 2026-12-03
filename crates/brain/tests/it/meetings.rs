@@ -488,11 +488,17 @@ fn watch_refuses_with_one_line_when_no_vault_is_configured() {
     assert!(!nowhere.exists());
 }
 
+/// Taking the table out is how the watch is turned off: launchd leaves a clean exit alone.
 #[test]
-fn watch_refuses_with_one_line_when_meetings_watch_is_not_configured() {
+fn watch_with_no_meetings_watch_says_it_is_off_and_exits_cleanly() {
     let h = set_up();
     ai(&h, true);
-    refused_on_one_line(&h, &watch(&h, &[]), "[meetings.watch]");
+    let out = watch(&h, &[]);
+    ran(&out);
+    let text = said(&out);
+    assert_eq!(text.trim_end().lines().count(), 1, "{text}");
+    assert!(text.contains("[meetings.watch]"), "{text}");
+    assert_eq!(last_notes(&h), None);
 }
 
 #[test]

@@ -200,7 +200,7 @@ enum Command {
     },
     /// Run the daemon at every login, and now (macOS).
     Start,
-    /// Stop the daemon, and keep it from starting at login.
+    /// Stop the daemon and the meeting watch, and keep them from starting at login.
     Stop,
     /// Check a release archive's signature against this build's release key.
     /// What Claude Code's hooks call. `main` takes it before this parser, so that nothing here
@@ -534,7 +534,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         },
         Command::Start => start(dirs),
         Command::Stop => {
-            launchctl().stop()?;
+            // The watch first, so a daemon that cannot be stopped never leaves a recorder running.
+            if launchctl().stop_if_loaded(service::MEET_WATCH_LABEL)? {
+                println!("brain meet watch is stopped and will not start at login");
+            }
+            launchctl().stop(service::LABEL)?;
             println!("brain's daemon is stopped and will not start at login");
             Ok(())
         }

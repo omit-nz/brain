@@ -19,6 +19,10 @@ private func playSound() async throws {
     try await FluidDiariser().prepare()
 }
 
+private func stayAwake() -> NSObjectProtocol {
+    ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "recording a call")
+}
+
 /// Keeps the Mac from sleeping while a watch is recording, and only then.
 private final class Awake: Capture, @unchecked Sendable {
     private let capture: Capture
@@ -27,7 +31,7 @@ private final class Awake: Capture, @unchecked Sendable {
     init(_ capture: Capture) { self.capture = capture }
 
     func start(you: URL, them: URL, events: @escaping @Sendable (CaptureEvent) -> Void) async throws {
-        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "recording a call")
+        activity = stayAwake()
         try await capture.start(you: you, them: them, events: events)
     }
 
@@ -43,9 +47,7 @@ private final class Awake: Capture, @unchecked Sendable {
 /// stops the run.
 private func consent(_ env: Env) -> ConsentClient? {
     do {
-        return try source(env, transport: urlSessionTransport)
-    } catch SourceError.unset {
-        return nil
+        return try configuredSource(env, transport: urlSessionTransport)
     } catch {
         print("brain meet could not start: \(error.localizedDescription)")
         exit(1)
@@ -59,7 +61,8 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments == ["check"] {
     exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))
 }
-guard arguments.count <= 1, [nil, "retry", "drop", "watch"].contains(arguments.first) else {
+// `watch --check` is brain's, asked before it has launchd run a watch.
+guard [[], ["retry"], ["drop"], ["watch"], ["watch", "--check"]].contains(arguments) else {
     print("usage: brain meet [--no-ai | check | retry | drop | watch [--install]]")
     exit(2)
 }
@@ -77,12 +80,13 @@ case "watch":
         print("brain meet watch could not start: \(SourceError.unset.localizedDescription)")
         exit(1)
     }
+    if arguments.last == "--check" { exit(0) }
     exit(
         await watch(
             env: env, terminal: terminal, capture: Awake(MacCapture()), finisher: engines, source: source,
             people: BrainPeople(env, spawn: spawnProgram), now: { Date() }))
 default:
-    let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "recording a call")
+    let activity = stayAwake()
     let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, source: consent(env), now: { Date() })
     ProcessInfo.processInfo.endActivity(activity)
     exit(code)

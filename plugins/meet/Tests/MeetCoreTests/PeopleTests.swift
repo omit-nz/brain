@@ -36,8 +36,8 @@ final class FakePeople: @unchecked Sendable {
     }
 
     var spawn: Spawn {
-        { executable, arguments, input in
-            self.lock.withLock { self.started.append((executable.path, arguments, input)) }
+        { run in
+            self.lock.withLock { self.started.append((run.executable.path, run.arguments, run.input)) }
             return Running(people: self)
         }
     }
@@ -85,7 +85,7 @@ private func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/br
     let fake = FakePeople()
     fake.sleeps = .seconds(2)
     let began = ContinuousClock.now
-    #expect(await brainPeople(fake).mayRecord([sam]) == .failed)
+    #expect(await BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100), spawn: fake.spawn).mayRecord([sam]) == .failed)
     #expect(ContinuousClock.now - began < .milliseconds(1900))
     #expect(fake.terminated == 1)
 }
@@ -101,7 +101,7 @@ private func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/br
         fake.output = Data(output.utf8)
         #expect(await brainPeople(fake).mayRecord([sam]) == .failed, "\(status) \(output)")
     }
-    let missing = BrainPeople(brain: "/usr/local/bin/brain", spawn: { _, _, _ in throw CocoaError(.fileNoSuchFile) })
+    let missing = BrainPeople(brain: "/usr/local/bin/brain", spawn: { _ in throw CocoaError(.fileNoSuchFile) })
     #expect(await missing.mayRecord([sam]) == .failed)
 }
 

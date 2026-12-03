@@ -15,8 +15,21 @@ public protocol Spawned: Sendable {
     func terminate()
 }
 
-/// Starts a program with `input` on its stdin.
-public typealias Spawn = @Sendable (_ executable: URL, _ arguments: [String], _ input: Data) throws -> Spawned
+/// One run of `brain people`. Only this file makes one, so whoever starts it can start nothing else.
+public struct PeopleRun: Sendable {
+    public let executable: URL
+    public let arguments: [String]
+    public let input: Data
+
+    fileprivate init(brain: String, command: String, input: Data) {
+        executable = URL(fileURLWithPath: brain)
+        arguments = ["people", command]
+        self.input = input
+    }
+}
+
+/// Starts a run, with its input on its stdin.
+public typealias Spawn = @Sendable (PeopleRun) throws -> Spawned
 
 private struct Who: Encodable {
     var pid: String?
@@ -38,12 +51,13 @@ private struct Answer: Decodable {
 /// `brain people`, asked on stdin and answered on stdout. Anything but a clear answer in time is no
 /// answer.
 public struct BrainPeople: People {
-    private static let patience = Duration.seconds(1)
+    let patience: Duration
     private let brain: String?
     private let spawn: Spawn
 
-    public init(brain: String?, spawn: @escaping Spawn) {
+    init(brain: String?, patience: Duration = .seconds(1), spawn: @escaping Spawn) {
         self.brain = brain
+        self.patience = patience
         self.spawn = spawn
     }
 
@@ -74,9 +88,9 @@ public struct BrainPeople: People {
     private func run(_ command: String, _ ask: Ask) async -> (status: Int32, output: Data)? {
         // Only a full path says which brain is meant.
         guard let brain, brain.hasPrefix("/"), let input = try? JSONEncoder().encode(ask),
-            let running = try? spawn(URL(fileURLWithPath: brain), ["people", command], input)
+            let running = try? spawn(PeopleRun(brain: brain, command: command, input: input))
         else { return nil }
-        let ended = try? await within(Self.patience) { await running.result() }
+        let ended = try? await within(patience) { await running.result() }
         if ended == nil { running.terminate() }
         return ended
     }

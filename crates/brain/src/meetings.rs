@@ -14,7 +14,7 @@ use brain_note::{Split, Value};
 use brain_platform::dirs::Dirs;
 use brain_platform::editor;
 use brain_platform::fs::{self, is_link};
-use brain_platform::service;
+use brain_platform::{process, service};
 
 use crate::cli;
 use crate::config::Config;
@@ -55,14 +55,24 @@ fn watched(config: &Config) -> anyhow::Result<PathBuf> {
     Ok(readable(config))
 }
 
-/// `brain meet watch --install`: has launchd run the watch now and at every login.
-pub fn install(dirs: &Dirs, config: &Config) -> anyhow::Result<()> {
-    watched(config)?;
+/// `brain meet watch --install`: has launchd run the watch now and at every login, once brain meet
+/// at `program`, given `env`, says it can watch.
+pub fn install(dirs: &Dirs, program: &Path, env: &[(&str, OsString)]) -> anyhow::Result<()> {
     anyhow::ensure!(
         service::SUPPORTED,
         "brain meet watch --install makes a launchd agent, which is macOS only; run `brain meet watch` in a terminal instead"
     );
     let exe = cli::installed(dirs)?;
+    // brain meet owns what a usable consent source is, so it is asked before launchd is handed a
+    // watch that would exit at once, every 30 seconds.
+    let checked = process::with_env(program, env)
+        .args(["watch", "--check"])
+        .status()
+        .with_context(|| format!("starting {}", program.display()))?;
+    anyhow::ensure!(
+        checked.success(),
+        "brain meet cannot watch with these settings, so nothing was installed"
+    );
     let log = cli::load_agent(
         service::MEET_WATCH_LABEL,
         "meet-watch.log",

@@ -21,12 +21,12 @@ private final class Stay: NSObject, URLSessionTaskDelegate {
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
     let session = URLSession(configuration: configuration, delegate: Stay(), delegateQueue: nil)
-    return { path, method, headers, body in
-        var request = URLRequest(url: base.appending(path: path))
-        request.httpMethod = method
+    return { asked in
+        var request = URLRequest(url: base.appending(path: asked.path))
+        request.httpMethod = asked.method
         request.httpShouldHandleCookies = false
-        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
-        request.httpBody = body
+        for (field, value) in asked.headers { request.setValue(value, forHTTPHeaderField: field) }
+        request.httpBody = asked.body
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         return (response.statusCode, data)

@@ -126,26 +126,41 @@ impl Launchctl {
         self.run(&["bootstrap", &domain, &home.join(&rel).to_string_lossy()])
     }
 
-    /// Unloads the agent and keeps it from starting at the next login.
-    pub fn stop(&self) -> io::Result<()> {
+    /// Unloads the agent `label` and keeps it from starting at the next login.
+    pub fn stop(&self, label: &str) -> io::Result<()> {
         unsupported()?;
-        let service = format!("{}/{LABEL}", domain()?);
+        let service = format!("{}/{label}", domain()?);
         self.run(&["bootout", &service])?;
         self.run(&["disable", &service])
     }
 
-    /// Restarts the agent when one is loaded; `Ok(false)` when none is, or on a system without
+    /// Stops the agent `label` when one is loaded; `Ok(false)` when none is, or on a system
+    /// without agents.
+    pub fn stop_if_loaded(&self, label: &str) -> io::Result<bool> {
+        if self.loaded(label)?.is_none() {
+            return Ok(false);
+        }
+        self.stop(label)?;
+        Ok(true)
+    }
+
+    /// Restarts the daemon when one is loaded; `Ok(false)` when none is, or on a system without
     /// agents.
     pub fn restart_if_loaded(&self) -> io::Result<bool> {
-        if !SUPPORTED {
+        let Some(service) = self.loaded(LABEL)? else {
             return Ok(false);
-        }
-        let service = format!("{}/{LABEL}", domain()?);
-        if self.run(&["print", &service]).is_err() {
-            return Ok(false);
-        }
+        };
         self.run(&["kickstart", "-k", &service])?;
         Ok(true)
+    }
+
+    /// The loaded agent `label`, as launchctl names it.
+    fn loaded(&self, label: &str) -> io::Result<Option<String>> {
+        if !SUPPORTED {
+            return Ok(None);
+        }
+        let service = format!("{}/{label}", domain()?);
+        Ok(self.run(&["print", &service]).is_ok().then_some(service))
     }
 
     fn run(&self, args: &[&str]) -> io::Result<()> {

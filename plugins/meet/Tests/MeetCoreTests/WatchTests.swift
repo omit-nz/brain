@@ -57,7 +57,8 @@ private final class FakeMeet: @unchecked Sendable {
     }
 
     var transport: Transport {
-        { path, method, headers, body in
+        { asked in
+            let (path, method, headers, body) = (asked.path, asked.method, asked.headers, asked.body)
             let at = self.clock.now().timeIntervalSince(t0)
             self.lock.withLock { self.all.append(Request(path: path, method: method, headers: headers, body: body, at: at)) }
             if method == "POST" { return (204, Data()) }
@@ -209,7 +210,7 @@ private struct Rig {
     @discardableResult
     func watch(
         _ seconds: TimeInterval, source: ConsentSource? = nil, people: People? = nil, finisher: Finisher? = nil,
-        now: (@Sendable () -> Date)? = nil, each: @escaping @Sendable (TimeInterval) -> Void = { _ in }
+        now: (@Sendable () -> Date)? = nil, each: @escaping @Sendable (TimeInterval) async -> Void = { _ in }
     ) async -> Int32 {
         let (env, clock, capture, terminal) = (env, clock, capture, terminal)
         let finisher = finisher ?? Engines(transcriber: transcriber, diariser: NoTurns())
@@ -224,7 +225,7 @@ private struct Rig {
                 pause: { tick in
                     clock.advance(Double(tick.components.attoseconds) / 1e18 + Double(tick.components.seconds))
                     capture.pulse()
-                    each(clock.now().timeIntervalSince(t0))
+                    await each(clock.now().timeIntervalSince(t0))
                     if clock.now().timeIntervalSince(began) >= seconds {
                         end.yield()
                         try? await Task.sleep(for: .seconds(3600))
@@ -463,9 +464,83 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     #expect(base.url?.absoluteString == "https://consent.example/base")
 }
 
+@Test func `a named source that cannot be used is an error and never no source`() throws {
+    var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "robin")
+    let transport: (URL) -> Transport = { _ in { _ in (200, Data()) } }
+    #expect(try configuredSource(env, transport: transport) == nil)
+    env.tokenFile = "/brain/token"
+    env.watchURL = "http://consent.example"
+    #expect(throws: SourceError.notHTTPS) { try configuredSource(env, transport: transport) }
+    env.watchURL = "https://consent.example"
+    #expect(try configuredSource(env, transport: transport) != nil)
+    env.tokenFile = "token"
+    #expect(throws: SourceError.relativeTokenFile) { try configuredSource(env, transport: transport) }
+}
+
+/// One answer that takes `after`, whatever is done to whoever waits for it, and word that it landed.
+private final class Late: Sendable {
+    let landed: AsyncStream<Void>
+    private let land: AsyncStream<Void>.Continuation
+
+    init() { (landed, land) = AsyncStream.makeStream() }
+
+    func take(_ after: Duration) async {
+        await Task.detached { try? await Task.sleep(for: after) }.value
+        land.yield()
+    }
+
+    func wait() async {
+        for await _ in landed { break }
+    }
+}
+
+/// What is left of the call that stopped at the poll twenty seconds in: what the read before it
+/// vouched for, less the margin, said once and written up once.
+private func endedAtTwenty(_ rig: Rig) {
+    #expect(rig.capture.starts == 1 && rig.capture.stops == 1)
+    #expect(rig.meet.posts.filter { $0["state"] == "stopped" } == [["room": room, "state": "stopped", "reason": "unreachable", "kept": "part"]])
+    #expect(rig.transcriber.lengths == [12, 12])
+}
+
+@Test func `an answer that comes after the limit is unreachable, and moves nothing when it lands`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    let (late, wire, clock) = (Late(), rig.meet.transport, rig.clock)
+    let source = ConsentClient(
+        transport: { request in
+            if request.method == "GET" && clock.now().timeIntervalSince(t0) == 20 { await late.take(.milliseconds(600)) }
+            return try await wire(request)
+        }, patience: .milliseconds(100), token: { "device-token" })
+    await rig.watch(40, source: source, each: { if $0 == 30 { await late.wait() } })
+    endedAtTwenty(rig)
+}
+
+@Test func `an allow that comes after the limit is not clean, and moves nothing when it lands`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, label: "Sam Example")]) }
+    let (brain, late, clock) = (FakePeople(), Late(), rig.clock)
+    let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100)) { run in
+        clock.now().timeIntervalSince(t0) == 20 ? Slow(late: late) : try brain.spawn(run)
+    }
+    await rig.watch(40, people: people, each: { if $0 == 30 { await late.wait() } })
+    endedAtTwenty(rig)
+}
+
+/// A brain whose allow takes six times the limit.
+private struct Slow: Spawned {
+    let late: Late
+
+    func result() async -> (status: Int32, output: Data) {
+        await late.take(.milliseconds(600))
+        return (0, Data(#"{"verdict":"allow"}"#.utf8))
+    }
+
+    func terminate() {}
+}
+
 @Test func `an http source is refused`() throws {
     var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "robin")
-    let transport: (URL) -> Transport = { _ in { _, _, _, _ in (200, Data()) } }
+    let transport: (URL) -> Transport = { _ in { _ in (200, Data()) } }
     #expect(throws: SourceError.unset) { try source(env, transport: transport) }
     env.tokenFile = "/brain/token"
     for address in ["http://consent.example", "ftp://consent.example", "consent.example", "https:", ""] {

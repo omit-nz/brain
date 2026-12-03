@@ -431,8 +431,8 @@ private final class FakeTransport: @unchecked Sendable {
     var answer: Result<(status: Int, data: Data), Error> = .success((200, Data()))
 
     var transport: Transport {
-        { path, method, headers, body in
-            self.lock.withLock { self.asked.append((path, method, headers, body)) }
+        { request in
+            self.lock.withLock { self.asked.append((request.path, request.method, request.headers, request.body)) }
             return try self.answer.get()
         }
     }
@@ -510,7 +510,7 @@ private final class Hanging: @unchecked Sendable {
     var letGo: Int { lock.withLock { count } }
 
     var transport: Transport {
-        { _, _, _, _ in
+        { _ in
             await withTaskCancellationHandler {
                 await Task.detached { try? await Task.sleep(for: .seconds(20)) }.value
             } onCancel: {
@@ -521,63 +521,26 @@ private final class Hanging: @unchecked Sendable {
     }
 }
 
-@Test func `a request not answered in four seconds is given up, read or post`() async throws {
+@Test func `a request not answered in time is given up, read or post`() async throws {
     let source = Hanging()
-    let client = ConsentClient(transport: source.transport, token: { "tok" })
+    let client = ConsentClient(transport: source.transport, patience: .milliseconds(100), token: { "tok" })
     let began = ContinuousClock.now
     async let posted: Void = client.post(room: nil, state: .idle, reason: nil, kept: nil)
     await #expect(throws: URLError(.timedOut)) { try await client.read() }
     await posted
     let waited = ContinuousClock.now - began
-    #expect(waited >= .seconds(4))
+    #expect(waited >= .milliseconds(100))
     #expect(waited < .seconds(15))
     #expect(source.letGo == 2)
 }
 
-/// A tracker a clean read has started a call on.
-private func calling(_ now: Date) async throws -> Tracker {
-    let fake = FakeTransport()
-    fake.answer = .success((200, try body("live", "clean")))
-    let clean = await ConsentClient(transport: fake.transport, token: { "tok" }).answer()
-    var tracker = Tracker()
-    #expect(tracker.step(read: clean, sent: now, now: now, hearing: true, people: .allow) == .start(room: "abcdefghijklmnopqrst"))
-    return tracker
-}
-
-@Test func `an answer at four and a half seconds is unreachable, and moves nothing when it lands`() async throws {
-    let now = Date(timeIntervalSince1970: 1_796_300_000)
-    var tracker = try await calling(now)
-    let vouched = try #require(tracker.watched).keepUntil
-    let (landed, land) = AsyncStream<Void>.makeStream()
-    let late = ConsentClient(
-        transport: { _, _, _, _ in
-            await Task.detached { try? await Task.sleep(for: .milliseconds(4500)) }.value
-            land.yield()
-            return (200, try body("live", "clean"))
-        }, token: { "tok" })
-    let answer = await late.answer()
-    let step = tracker.step(read: answer, sent: now + 2, now: now + 6, hearing: true, people: .allow)
-    #expect(step == .end(keepUntil: vouched, stop: .unreachable))
-    for await _ in landed { break }
-    #expect(tracker.watched?.keepUntil == vouched)
-}
-
-@Test func `an allow after a second and a fifth is not clean, and moves nothing when it lands`() async throws {
-    let now = Date(timeIntervalSince1970: 1_796_300_000)
-    var tracker = try await calling(now)
-    let vouched = try #require(tracker.watched).keepUntil
-    let people = FakePeople()
-    people.sleeps = .milliseconds(1200)
-    let clean = Reading(
-        asOf: now + 2, presenceAt: now + 2, marginMs: 12000, room: "abcdefghijklmnopqrst", hold: false, clean: true, why: nil,
-        guests: [Seat(pid: "0123456789abcdef0123456789abcdef", ok: true, here: true, label: "Sam Example")])
-    let verdict = await BrainPeople(brain: "/usr/local/bin/brain", spawn: people.spawn).mayRecord(clean.guests)
-    #expect(verdict == .failed)
-    #expect(people.terminated == 1)
-    let step = tracker.step(read: .success(clean), sent: now + 2, now: now + 2, hearing: true, people: verdict)
-    #expect(step == .end(keepUntil: vouched, stop: .unreachable))
-    while people.ended == 0 { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(tracker.watched?.keepUntil == vouched)
+@Test func `a request is given four seconds and brain people one`() throws {
+    var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "robin")
+    env.watchURL = "https://consent.example"
+    env.tokenFile = "/brain/token"
+    env.people = true
+    #expect(try source(env, transport: { _ in FakeTransport().transport }).patience == .seconds(4))
+    #expect(BrainPeople(env, spawn: FakePeople().spawn)?.patience == .seconds(1))
 }
 
 @Test func `the token is read for every call, and none sends nothing`() async throws {

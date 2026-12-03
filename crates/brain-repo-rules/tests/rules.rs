@@ -968,10 +968,12 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
 }
 
 /// What brain-meet fetches is the speaker models and Apple's speech assets, both through the
-/// libraries. Its own code reaches the network in one file, which sends only the requests it is
-/// handed: the two paths and four body keys of a consent source, as the Swift test `requests hit
-/// only the two paths with only the four body keys` pins, so no audio and no call text leaves. The
-/// two programs it starts, afplay and brain, are on this computer.
+/// libraries. Its own code reaches the network in one file, which can be handed only a
+/// `ConsentRequest`, and starts brain only from a `PeopleRun`: only the consent client's file and the
+/// people file make those, which the compiler holds. The requests are the two paths and four body
+/// keys of a consent source, as the Swift test `requests hit only the two paths with only the four
+/// body keys` pins, so no audio and no call text leaves. The two programs it starts, afplay and
+/// brain, are on this computer.
 #[test]
 fn brain_meet_names_no_network_client() {
     assert_eq!(reaching_out(&meet_sources()), Vec::<String>::new());

@@ -13,12 +13,17 @@ pub fn replace(program: &Path, args: &[OsString]) -> io::Error {
     replace_with(program, args, &[])
 }
 
+/// `program` as `replace_with` would run it, for a caller that wants to hear back.
+pub fn with_env(program: &Path, envs: &[(&str, OsString)]) -> Command {
+    let mut command = Command::new(program);
+    command.envs(envs.iter().map(|(key, value)| (key, value)));
+    command
+}
+
 /// `replace`, with `envs` added to the environment `program` inherits.
 pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]) -> io::Error {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .envs(envs.iter().map(|(key, value)| (key, value)));
+    let mut command = with_env(program, envs);
+    command.args(args);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

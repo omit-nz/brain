@@ -26,6 +26,16 @@ public func source(_ env: Env, transport: (URL) -> Transport) throws -> ConsentC
     }
 }
 
+/// The consent source config names, or nil when it names none. One that is named and cannot be used
+/// is an error: it is never taken for none.
+public func configuredSource(_ env: Env, transport: (URL) -> Transport) throws -> ConsentClient? {
+    do {
+        return try source(env, transport: transport)
+    } catch SourceError.unset {
+        return nil
+    }
+}
+
 private enum Beat: Sendable {
     case tick
     case capture(CaptureEvent)
