@@ -223,3 +223,27 @@ private struct SilentDiariser: Diariser {
     #expect(try FileManager.default.contentsOfDirectory(atPath: held.path).count == 1)
     #expect(try FileManager.default.contentsOfDirectory(atPath: folders.env.notes.path).isEmpty)
 }
+
+/// Audio times stand still while the Mac sleeps, so the track is told how long it has slept.
+@Test func `a sleep is written to a track as silence`() throws {
+    let url = try Folders().env.work.appendingPathComponent("you.caf")
+    final class Mac: @unchecked Sendable {
+        var slept = 7.0
+        var offsets: [Double] = []
+    }
+    let mac = Mac()
+    let track = try TrackWriter(url, side: .you, zero: 100, slept: { mac.slept }) { event in
+        if case .started(_, let offset) = event { mac.offsets.append(offset) }
+    }
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: TrackWriter.rate, channels: 1))
+    let second = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(TrackWriter.rate)))
+    second.frameLength = second.frameCapacity
+    mac.slept += 3
+    track.write(second, hostTime: AVAudioTime.hostTime(forSeconds: 100))
+    mac.slept += 90
+    track.write(second, hostTime: AVAudioTime.hostTime(forSeconds: 101))
+    track.close()
+    #expect(mac.offsets.map { ($0 * 1000).rounded() } == [3000])
+    // One second heard, ninety asleep, one more heard.
+    #expect(abs(try seconds(url) - 92) < 0.01)
+}
