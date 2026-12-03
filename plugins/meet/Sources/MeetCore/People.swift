@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// What brain itself knows of the people on a call. It can only take a recording away.
 public protocol People: Sendable {
@@ -54,6 +55,9 @@ public struct BrainPeople: People {
     let patience: Duration
     private let brain: String?
     private let spawn: Spawn
+    /// The commands whose start has not returned. One start of each is on its way at a time, so a
+    /// start that never returns holds one thread, not one more at every read.
+    private let starting = OSAllocatedUnfairLock(initialState: Set<String>())
 
     init(brain: String?, patience: Duration = .seconds(1), spawn: @escaping Spawn) {
         self.brain = brain
@@ -84,16 +88,24 @@ public struct BrainPeople: People {
         await run("note-decline", Ask(source: "meet", evidence: room, who: [Who(names: [name])]))?.status == 0
     }
 
-    /// Nil when the program could not be started or did not end in time. The limit covers its start,
+    /// Nil when the program could not be started or did not end in time, or an earlier start of the
+    /// command is still on its way. The limit covers its start,
     /// and one given up on is ended, even when its start returns only later.
     private func run(_ command: String, _ ask: Ask) async -> (status: Int32, output: Data)? {
         // Only a full path says which brain is meant.
-        guard let brain, brain.hasPrefix("/"), let input = try? JSONEncoder().encode(ask) else { return nil }
-        let (spawn, program) = (spawn, PeopleRun(brain: brain, command: command, input: input))
+        guard let brain, brain.hasPrefix("/"), let input = try? JSONEncoder().encode(ask),
+            starting.withLock({ $0.insert(command).inserted })
+        else { return nil }
+        let (spawn, starting, program) = (spawn, starting, PeopleRun(brain: brain, command: command, input: input))
         return try? await within(patience) {
-            // Starting blocks its thread, so it is not given one of those the limit is kept on.
+            // Starting blocks its thread, so it is given one of its own: none of those the limit is
+            // kept on, and no queue that other work can fill.
             let running: Spawned = try await withCheckedThrowingContinuation { started in
-                DispatchQueue.global().async { started.resume(with: Result { try spawn(program) }) }
+                Thread.detachNewThread {
+                    let result = Result { try spawn(program) }
+                    starting.withLock { _ = $0.remove(command) }
+                    started.resume(with: result)
+                }
             }
             return await withTaskCancellationHandler {
                 await running.result()

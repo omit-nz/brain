@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import MeetCore
 
@@ -96,7 +97,7 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
 @Test func `brains slow to start are given up at the limit, and ended once they have started`() async {
     let fake = FakePeople()
     let start = DispatchSemaphore(value: 0)
-    let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100)) { run in
+    let spawn: Spawn = { run in
         // Held until every answer is in; a caller that waits for a start gets it after a minute.
         _ = start.wait(timeout: .now() + 60)
         return try fake.spawn(run)
@@ -104,7 +105,10 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
     // One more than the limit's pool has threads, so starts made on it would leave the limit none.
     let asked = ProcessInfo.processInfo.activeProcessorCount + 1
     await withTaskGroup(of: Verdict.self) { group in
-        for _ in 0..<asked { group.addTask { await people.mayRecord([sam]) } }
+        for _ in 0..<asked {
+            let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100), spawn: spawn)
+            group.addTask { await people.mayRecord([sam]) }
+        }
         for await verdict in group { #expect(verdict == .failed) }
     }
     #expect(fake.started.isEmpty)
@@ -112,6 +116,38 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
     await until { fake.terminated == asked }
     #expect(fake.started.count == asked)
     #expect(fake.terminated == asked)
+}
+
+@Test func `a brain is started though the shared dispatch queue is full`() async {
+    let fake = FakePeople()
+    let full = DispatchSemaphore(value: 0)
+    // More than the shared queue has threads for, so whatever is put on it next waits.
+    let blockers = 128
+    for _ in 0..<blockers { DispatchQueue.global().async { _ = full.wait(timeout: .now() + 60) } }
+    defer { for _ in 0..<blockers { full.signal() } }
+    let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .seconds(10), spawn: fake.spawn)
+    #expect(await people.mayRecord([sam]) == .allow)
+}
+
+@Test func `a brain that never starts holds one start of each command, however many reads ask`() async {
+    let fake = FakePeople()
+    let start = DispatchSemaphore(value: 0)
+    let begun = OSAllocatedUnfairLock(initialState: [String]())
+    let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100)) { run in
+        begun.withLock { $0.append(run.arguments[1]) }
+        _ = start.wait(timeout: .now() + 60)
+        return try fake.spawn(run)
+    }
+    for _ in 0..<10 { #expect(await people.mayRecord([sam]) == .failed) }
+    for _ in 0..<2 { #expect(await !people.noteDecline(room: "abcdefghijklmnopqrst", name: "Lee Example")) }
+    await until { begun.withLock { $0.count } >= 2 }
+    #expect(begun.withLock { $0.sorted() } == ["may-record", "note-decline"])
+    // Once the start that hung returns, the next read starts brain again.
+    for _ in 0..<3 { start.signal() }
+    await until { fake.terminated == 2 }
+    _ = await people.mayRecord([sam])
+    await until { begun.withLock { $0.count } >= 3 }
+    #expect(begun.withLock { $0.count } == 3)
 }
 
 @Test func people_garbage_or_exit_2_stops_as_unreachable() async {
