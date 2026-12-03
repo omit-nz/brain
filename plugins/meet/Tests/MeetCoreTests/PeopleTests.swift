@@ -132,23 +132,45 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
 @Test func `a brain that never starts holds one start of may-record, however many reads ask`() async {
     let fake = FakePeople()
     let start = DispatchSemaphore(value: 0)
-    let begun = OSAllocatedUnfairLock(initialState: [String]())
+    let begun = OSAllocatedUnfairLock(initialState: 0)
     let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100)) { run in
-        begun.withLock { $0.append(run.arguments[1]) }
+        begun.withLock { $0 += 1 }
         _ = start.wait(timeout: .now() + 60)
         return try fake.spawn(run)
     }
     for _ in 0..<10 { #expect(await people.mayRecord([sam]) == .failed) }
-    // A guest's no is told once, so a note waits on no start: not a read's, not an earlier note's.
-    for _ in 0..<2 { #expect(await !people.noteDecline(room: "abcdefghijklmnopqrst", name: "Lee Example")) }
-    await until { begun.withLock { $0.count } >= 3 }
-    #expect(begun.withLock { $0.sorted() } == ["may-record", "note-decline", "note-decline"])
-    // Each start that hung is ended once it returns, and the next read starts brain again.
-    for _ in 0..<4 { start.signal() }
-    await until { fake.terminated == 3 }
+    await until { begun.withLock { $0 } >= 1 }
+    #expect(begun.withLock { $0 } == 1)
+    // The start that hung is ended once it returns, and the next read starts brain again.
+    for _ in 0..<2 { start.signal() }
+    await until { fake.terminated == 1 }
     _ = await people.mayRecord([sam])
-    await until { begun.withLock { $0.count } >= 4 }
-    #expect(begun.withLock { $0.count } == 4)
+    await until { begun.withLock { $0 } >= 2 }
+    #expect(begun.withLock { $0 } == 2)
+}
+
+@Test func `a decline note is told while earlier starts of brain hang`() async {
+    let fake = FakePeople()
+    let start = DispatchSemaphore(value: 0)
+    let begun = OSAllocatedUnfairLock(initialState: 0)
+    let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .seconds(60)) { run in
+        // The first two starts hang until the later note has been told.
+        let nth = begun.withLock { begun in
+            begun += 1
+            return begun
+        }
+        if nth <= 2 { _ = start.wait(timeout: .now() + 60) }
+        return try fake.spawn(run)
+    }
+    async let read = people.mayRecord([sam])
+    await until { begun.withLock { $0 } == 1 }
+    async let earlier = people.noteDecline(room: "abcdefghijklmnopqrst", name: "Lee Example")
+    await until { begun.withLock { $0 } == 2 }
+    // A guest's no is told once, so a note waits on no other start: not a read's, not an earlier note's.
+    #expect(await people.noteDecline(room: "abcdefghijklmnopqrst", name: "Sam Example"))
+    #expect(fake.started.count == 1)
+    for _ in 0..<2 { start.signal() }
+    _ = await (read, earlier)
 }
 
 @Test func `a brain that could not be started is started again at the next read`() async {
