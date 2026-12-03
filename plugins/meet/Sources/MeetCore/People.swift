@@ -75,7 +75,7 @@ public struct BrainPeople: People {
         else { return .failed }
         switch (status, answer.verdict) {
         case (0, "allow"): return .allow
-        case (1, "deny") where answer.pids != nil: return .deny
+        case (1, "deny"): return answer.pids.map(Verdict.deny) ?? .failed
         default: return .failed
         }
     }

@@ -350,6 +350,42 @@ private func run(
     #expect(terminal.said.first == question)
 }
 
+/// A call a watch was recording when it was killed, and a source that now says a guest who had left
+/// by then does not agree.
+private struct Withdrawn: ConsentSource {
+    let clock: Clock
+
+    func read() async throws -> Reading {
+        Reading(
+            asOf: clock.now(), presenceAt: clock.now(), marginMs: 6000, room: "r1", hold: false, clean: true, why: nil,
+            guests: [Seat(pid: "b", ok: false, here: false, label: nil)])
+    }
+
+    func post(room: String?, state: State, reason: Reason?, kept: Kept?) async {}
+}
+
+@Test func `a hand run cuts a killed watch session by the read it just made`() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    let started = clock.now() - 100
+    let folder = try folders.left("20261203-080000", started: started)
+    var session = try Session.read(folder)
+    var watched = Watched(room: "r1", cleanUntil: started + 30)
+    watched.firstSeen = ["a": started, "b": started + 10]
+    session.watched = watched
+    session.youOffset = 0
+    try session.save(folder)
+    try writeAudio(folder.appendingPathComponent("you.caf"), seconds: 40)
+    var env = folders.env
+    env.held = folders.root.appendingPathComponent("held")
+    let finisher = FakeFinisher()
+    _ = await record(
+        env: env, terminal: FakeTerminal(["y", "y", ""]), capture: FakeCapture(), finisher: finisher,
+        source: Withdrawn(clock: clock), now: clock.now, tick: .milliseconds(5))
+    #expect(finisher.finished.first?.ended == started + 4)
+    #expect(finisher.finished.first?.watched?.stop == .guestDeclined)
+}
+
 @Test func `a hand run refuses while watch holds the marker`() async throws {
     let folders = try Folders()
     try folders.left("20261203-080000", started: Clock().now() - 100)

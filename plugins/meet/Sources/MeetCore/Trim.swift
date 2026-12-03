@@ -14,6 +14,18 @@ public func recoverable(in work: URL, cutAway: (Session) -> Void = { _ in }) -> 
     }
 }
 
+/// Takes from a session a watch left what a read made since says against it. False when that could
+/// not be saved, and then nothing of the call is kept.
+@discardableResult
+func withdraw(_ read: Reading, from session: inout Session, in folder: URL, held: URL) -> Bool {
+    guard var watched = session.watched else { return true }
+    watched.withdraw(read)
+    session.vouch(watched, held: held)
+    if (try? session.save(folder)) != nil { return true }
+    try? FileManager.default.removeItem(at: folder)
+    return false
+}
+
 /// Cuts a watched session back to what it vouched for, before anything can fail to write it up.
 /// False when none of its audio may be written up. A call started by hand is left as it is.
 public func settle(_ folder: URL) -> Bool {

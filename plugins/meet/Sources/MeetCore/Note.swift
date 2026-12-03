@@ -40,7 +40,7 @@ public func note(_ session: Session, lines: [Line], timeZone: TimeZone = .curren
     if let watched = session.watched {
         let last = date("HH:mm:ss", timeZone).string(from: watched.cleanUntil)
         consent = [
-            "consent: \(quoted("every guest chose 'That's fine, join' before admission; checked every 2 seconds, last at \(last)"))",
+            "consent: \(quoted("every guest chose 'That's fine, join' before admission; checked every \(Int(Tracker.poll)) seconds, last at \(last)"))",
             "guests: \(watched.firstSeen.count)",
         ]
         if let why = watched.stop.flatMap(because) {

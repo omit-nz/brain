@@ -44,5 +44,5 @@ private let crowd = (0..<2000).map { Seat(pid: "\($0)", ok: true, here: true, la
     let brain = try standIn(
         "cat > /dev/null; printf '{\"verdict\":\"deny\",\"pids\":[\"'; head -c 300000 /dev/zero | tr '\\0' a; printf '\"]}'; exit 1",
         patience: .seconds(5))
-    #expect(await brain.mayRecord(crowd) == .deny)
+    #expect(await brain.mayRecord(crowd) == .deny([String(repeating: "a", count: 300_000)]))
 }

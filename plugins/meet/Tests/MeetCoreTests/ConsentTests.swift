@@ -144,15 +144,6 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(tracker.watched?.cleanUntil == at(4))
 }
 
-@Test func `notOk survives the none_live read`() {
-    var tracker = recording()
-    tracker.cleanPolls(2, 8, guests: [seat("a"), seat("b")])
-    // b tightened after leaving; the room itself still reads clean.
-    tracker.cleanPolls(10, 20, guests: [seat("a"), seat("b", ok: false, here: false)])
-    _ = tracker.poll(22, noneLive(22))
-    #expect(tracker.poll(24, noneLive(24)) == .end(keepUntil: at(-4), stop: nil))
-}
-
 @Test func `a usable not-clean read with no why stops the call as unknown`() {
     var tracker = recording()
     #expect(tracker.poll(2, reading(2, clean: false)) == .end(keepUntil: at(-6), stop: .unknown))
@@ -187,7 +178,21 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     var tracker = recording()
     _ = tracker.poll(2, declined(2))
     #expect(tracker.poll(4, noneLive(4)) == .idle)
-    #expect(tracker.poll(6, reading(6)) == .start(room: "r1"))
+    #expect(tracker.poll(6, noneLive(6)) == .idle)
+    #expect(tracker.poll(8, reading(8)) == .start(room: "r1"))
+}
+
+@Test func `after a stop one none_live read does not reopen the room`() {
+    var tracker = recording()
+    _ = tracker.poll(2, declined(2))
+    #expect(tracker.poll(4, reading(4)) == .idle)
+    #expect(tracker.poll(6, noneLive(6)) == .idle)
+    #expect(tracker.poll(8, reading(8)) == .idle)
+    // Nor do two that are not in a row.
+    _ = tracker.poll(10, noneLive(10))
+    _ = tracker.poll(12, .failure(Offline()))
+    _ = tracker.poll(14, noneLive(14))
+    #expect(tracker.poll(16, reading(16)) == .idle)
 }
 
 @Test func `stoppedRooms survives a restart mid-call`() throws {
@@ -224,7 +229,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     defer { try? FileManager.default.removeItem(at: folder) }
     try session.save(folder)
     session = try Session.read(folder)
-    let mode = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("session.json").path)[.posixPermissions] as? Int
+    let mode = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("watch.json").path)[.posixPermissions] as? Int
     #expect(mode == 0o600)
     #expect(session.watched?.keepUntil == at(0))
     #expect(session.watched?.room == "r1")
@@ -246,6 +251,39 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     let gone = declined(32, [seat("a"), seat("b", ok: false, here: false)])
     #expect(tracker.poll(32, gone) == .end(keepUntil: at(6), stop: .guestDeclined))
     #expect(Kept(keepUntil: at(6), started: at(0), stop: .guestDeclined) == .part)
+}
+
+@Test func `a guest who withdraws after leaving stops the call at that read`() {
+    var tracker = recording()
+    tracker.cleanPolls(2, 8)
+    tracker.cleanPolls(10, 20, guests: [seat("a"), seat("b")])
+    // The room itself still reads clean.
+    let read = reading(22, guests: [seat("a"), seat("b", ok: false, here: false)])
+    #expect(tracker.poll(22, read) == .end(keepUntil: at(4), stop: .guestDeclined))
+    #expect(Kept(keepUntil: at(4), started: at(0), stop: .guestDeclined) == .part)
+}
+
+@Test func `nothing past the last clean presence is kept however stale the reads`() {
+    var tracker = Tracker()
+    for second in stride(from: 0.0, through: 20, by: 2) {
+        _ = tracker.poll(second, reading(second, presenceAt: at(second - 9)))
+    }
+    #expect(tracker.poll(22, .failure(Offline())) == .end(keepUntil: at(5), stop: .unreachable))
+}
+
+@Test func `a later read with an older presence takes back nothing vouched for`() {
+    var tracker = recording()
+    _ = tracker.poll(2, reading(2))
+    _ = tracker.poll(4, reading(4, presenceAt: at(-5)))
+    #expect(tracker.watched?.cleanUntil == at(2))
+}
+
+@Test func `a not-clean read about another room stops the call as unreachable and adds nothing`() {
+    var tracker = recording()
+    let read = reading(2, clean: false, why: .guestDeclined, guests: [seat("z", ok: false)], room: "r2")
+    #expect(tracker.poll(2, read) == .end(keepUntil: at(-6), stop: .unreachable))
+    #expect(tracker.watched?.firstSeen == ["a": at(0)])
+    #expect(tracker.watched?.notOk == [])
 }
 
 @Test func `a second guest joining at read 5 and staying ok does not extend it`() {
@@ -316,7 +354,8 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     var again = Tracker(folders.env.work)
     #expect(again.poll(13 * 3600 + 2, reading(13 * 3600 + 2)) == .idle)
     #expect(again.poll(13 * 3600 + 4, noneLive(13 * 3600 + 4)) == .idle)
-    #expect(again.poll(13 * 3600 + 6, reading(13 * 3600 + 6)) == .start(room: "r1"))
+    #expect(again.poll(13 * 3600 + 6, noneLive(13 * 3600 + 6)) == .idle)
+    #expect(again.poll(13 * 3600 + 8, reading(13 * 3600 + 8)) == .start(room: "r1"))
 }
 
 @Test func `with no watch-state file a clean read starts`() throws {
@@ -330,22 +369,20 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(tracker.step(read: read, sent: at(0), now: at(3), hearing: true, people: .allow) == .start(room: "r1"))
 }
 
-@Test func `a normally ended room waits for a none_live read`() {
+@Test func `a call that ended on two none_live reads is over and its room may start again`() {
     var tracker = recording()
     _ = tracker.poll(2, noneLive(2))
     #expect(tracker.poll(4, noneLive(4)) == .end(keepUntil: at(-6), stop: nil))
-    #expect(tracker.poll(6, reading(6)) == .idle)
-    #expect(tracker.poll(8, noneLive(8)) == .idle)
-    #expect(tracker.poll(10, reading(10)) == .start(room: "r1"))
+    #expect(tracker.poll(6, reading(6)) == .start(room: "r1"))
 }
 
 @Test func `a people deny stops as guest_declined and a failure as unreachable`() {
-    for (verdict, stop) in [(Verdict.deny, Stop.guestDeclined), (.failed, .unreachable)] {
+    for (verdict, stop) in [(Verdict.deny(["a"]), Stop.guestDeclined), (.failed, .unreachable)] {
         var tracker = recording()
         #expect(tracker.poll(2, reading(2), people: verdict) == .end(keepUntil: at(-6), stop: stop))
     }
     var idle = Tracker()
-    #expect(idle.poll(0, reading(0), people: .deny) == .refuse(room: "r1", stop: .guestDeclined))
+    #expect(idle.poll(0, reading(0), people: .deny(["a"])) == .refuse(room: "r1", stop: .guestDeclined))
     #expect(idle.poll(2, reading(2), people: .failed) == .idle)
 }
 
@@ -354,7 +391,24 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     var tracker = recording(guests: [seat("a"), seat("b")])
     tracker.cleanPolls(2, 20, guests: [seat("a"), seat("b")])
     let read = reading(22, guests: [seat("a"), seat("b", ok: false, here: false)])
-    #expect(tracker.poll(22, read, people: .failed) == .end(keepUntil: at(-6), stop: .unreachable))
+    #expect(tracker.poll(22, read, people: .failed) == .end(keepUntil: at(-6), stop: .guestDeclined))
+}
+
+/// brain's no and the source's, of the same guest on the same read, keep the same.
+@Test func `a brain deny cuts what the source's own no would`() {
+    let rows = [seat("a"), seat("b")]
+    var bySource = recording()
+    bySource.cleanPolls(2, 20)
+    let no = reading(22, clean: false, why: .guestDeclined, guests: [seat("a"), seat("b", ok: false)], presenceAt: at(13))
+    #expect(bySource.poll(22, no) == .end(keepUntil: at(7), stop: .guestDeclined))
+    var byBrain = recording()
+    byBrain.cleanPolls(2, 20)
+    #expect(byBrain.poll(22, reading(22, guests: rows, presenceAt: at(13)), people: .deny(["b"])) == .end(keepUntil: at(7), stop: .guestDeclined))
+    // Even when the read comes too late to keep recording on.
+    var late = recording()
+    late.cleanPolls(2, 8)
+    late.cleanPolls(10, 20, guests: rows)
+    #expect(late.poll(30, reading(30, guests: rows), people: .deny(["b"])) == .end(keepUntil: at(4), stop: .guestDeclined))
 }
 
 @Test func hold_is_sticky_for_the_session() throws {
@@ -392,6 +446,61 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     var tracker = recording()
     _ = tracker.poll(2, reading(2, clean: false, why: .unknown, room: "r2", hold: true))
     #expect(tracker.watched?.hold == false)
+}
+
+/// The released brain meet knows sessions by `session.json` and would write any it finds up uncut.
+@Test func `a watched session is saved where a released brain meet does not look`() throws {
+    let folders = try Folders()
+    let folder = try folders.left("watched", started: at(0))
+    try FileManager.default.removeItem(at: folder.appendingPathComponent("session.json"))
+    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
+    session.watched = Watched(room: "r1", cleanUntil: at(4))
+    try session.save(folder)
+    #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("session.json").path))
+    #expect(try Session.read(folder).watched?.room == "r1")
+    #expect(unfinished(in: folders.env.work).map(\.lastPathComponent) == ["watched"])
+    let mode = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("watch.json").path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+}
+
+@Test func `a lock is told as held without being taken`() throws {
+    let folders = try Folders()
+    let work = folders.env.work
+    #expect(!recordingHeld(in: work))
+    var lock = recordingLock(in: work)
+    #expect(recordingHeld(in: work))
+    lock = nil
+    _ = lock
+    #expect(!recordingHeld(in: work))
+}
+
+/// How often another process is refused the lock on `folder` while `asking` is done over and over.
+/// It is another process so that nothing this one spawns can hold a copy of what it takes.
+private func refusals(of folder: URL, while asking: () -> Void) throws -> String {
+    let taker = Process()
+    taker.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+    taker.arguments = [
+        "-MFcntl=:flock", "-e",
+        "open(my $f, '+>>', $ARGV[0]) or die; my $n = 0; for (1..100000) { if (flock($f, LOCK_EX|LOCK_NB)) { flock($f, LOCK_UN) } else { $n++ } } print $n",
+        folder.appendingPathComponent("lock").path,
+    ]
+    let said = Pipe()
+    taker.standardOutput = said
+    try taker.run()
+    while taker.isRunning { asking() }
+    return String(decoding: said.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+}
+
+@Test func `asking whether a call is being recorded never takes the lock`() throws {
+    let work = try Folders().env.work
+    _ = recordingLock(in: work)
+    #expect(try refusals(of: work.appendingPathComponent("recording")) { _ = recordingHeld(in: work) } == "0")
+}
+
+@Test func `listing unfinished sessions never takes their locks`() throws {
+    let folders = try Folders()
+    let folder = try folders.left("one", started: at(0))
+    #expect(try refusals(of: folder) { _ = unfinished(in: folders.env.work) } == "0")
 }
 
 @Test func `an old 0.4.0 session.json decodes`() throws {

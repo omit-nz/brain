@@ -78,7 +78,7 @@ private func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/br
     let fake = FakePeople()
     fake.status = 1
     fake.output = Data("{\"verdict\":\"deny\",\"pids\":[\"\(pid)\"]}\n".utf8)
-    #expect(await brainPeople(fake).mayRecord([sam]) == .deny)
+    #expect(await brainPeople(fake).mayRecord([sam]) == .deny([pid]))
 }
 
 @Test func people_timeout_stops_as_unreachable() async {

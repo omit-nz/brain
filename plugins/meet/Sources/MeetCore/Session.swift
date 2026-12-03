@@ -60,14 +60,22 @@ public struct Session: Codable, Sendable {
         if watched.hold { notes = held.path }
     }
 
-    static let file = "session.json"
+    private static let byHand = "session.json"
+    /// A watched call's file has its own name: a released brain meet knows sessions by the other one,
+    /// and would write up whatever it found there uncut.
+    private static let byWatch = "watch.json"
+
+    /// The session's file in `folder`, when there is one.
+    static func file(in folder: URL) -> URL? {
+        [byWatch, byHand].map(folder.appendingPathComponent).first { FileManager.default.fileExists(atPath: $0.path) }
+    }
 
     public static func read(_ folder: URL) throws -> Session {
-        try JSONDecoder().decode(Session.self, from: Data(contentsOf: folder.appendingPathComponent(file)))
+        try JSONDecoder().decode(Session.self, from: Data(contentsOf: file(in: folder) ?? folder.appendingPathComponent(byHand)))
     }
 
     public func save(_ folder: URL) throws {
-        let url = folder.appendingPathComponent(Self.file)
+        let url = folder.appendingPathComponent(watched == nil ? Self.byHand : Self.byWatch)
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
@@ -89,11 +97,32 @@ public final class FileLock: Sendable {
     }
 
     deinit { close(descriptor) }
+
+    /// Whether anyone holds the lock on `folder`, asked without taking it: a lock taken to look turns
+    /// away whoever wants it at that moment. What cannot be asked counts as held.
+    static func held(_ folder: URL) -> Bool {
+        let descriptor = open(folder.appendingPathComponent("lock").path, O_RDONLY)
+        if descriptor < 0 { return errno != ENOENT }
+        defer { close(descriptor) }
+        var query = Darwin.flock()
+        query.l_type = Int16(F_WRLCK)
+        query.l_whence = Int16(SEEK_SET)
+        return fcntl(descriptor, F_GETLK, &query) != 0 || query.l_type != Int16(F_UNLCK)
+    }
+}
+
+private func recordingFolder(in work: URL) -> URL {
+    work.appendingPathComponent("recording")
+}
+
+/// Whether someone is recording a call in `work`.
+func recordingHeld(in work: URL) -> Bool {
+    FileLock.held(recordingFolder(in: work))
 }
 
 /// Held by whoever is recording a call in `work`, one at a time.
 public func recordingLock(in work: URL) -> FileLock? {
-    let folder = work.appendingPathComponent("recording")
+    let folder = recordingFolder(in: work)
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     return FileLock(folder)
 }
@@ -102,7 +131,7 @@ public func recordingLock(in work: URL) -> FileLock? {
 public func unfinished(in work: URL) -> [URL] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []
     return names.sorted().map { work.appendingPathComponent($0) }.filter { folder in
-        FileManager.default.fileExists(atPath: folder.appendingPathComponent(Session.file).path) && FileLock(folder) != nil
+        Session.file(in: folder) != nil && !FileLock.held(folder)
     }
 }
 
@@ -112,8 +141,9 @@ public func expire(in work: URL, now: Date) {
         // A session that cannot be read still ages, by its folder.
         let started = (try? Session.read(folder))?.started
             ?? (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date
-        if let started, now.timeIntervalSince(started) > 7 * 86400 {
+        if let started, now.timeIntervalSince(started) > 7 * 86400, let lock = FileLock(folder) {
             try? FileManager.default.removeItem(at: folder)
+            withExtendedLifetime(lock) {}
         }
     }
 }

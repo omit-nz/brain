@@ -15,7 +15,7 @@ private final class Stay: NSObject, URLSessionTaskDelegate {
 /// URLSession's own limit on the whole of a request fires up to a second late.
 @Sendable func urlSessionTransport(_ base: URL) -> Transport {
     let configuration = URLSessionConfiguration.ephemeral
-    configuration.timeoutIntervalForResource = 4
+    configuration.timeoutIntervalForResource = ConsentClient.limit
     configuration.httpShouldSetCookies = false
     configuration.httpCookieAcceptPolicy = .never
     configuration.urlCache = nil

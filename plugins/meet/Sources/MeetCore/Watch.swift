@@ -43,7 +43,6 @@ private enum Beat: Sendable {
     case wrap
 }
 
-private let poll: TimeInterval = 2
 private let backOff: TimeInterval = 30
 private let heartbeat: TimeInterval = 15
 /// A call with nothing to hear on either side this long after it began is not a call.
@@ -81,7 +80,6 @@ public func watch(
         case .wrap: watcher.wrap()
         }
     }
-    await watcher.leave()
     return 0
 }
 
@@ -149,7 +147,7 @@ private struct Watcher {
     mutating func tick() async {
         let wait = next.timeIntervalSince(now())
         // A clock set back must not leave a stretch unpolled.
-        if wait <= 0 || wait > (shut ? backOff : poll) {
+        if wait <= 0 || wait > (shut ? backOff : Tracker.poll) {
             // A watch stays up for weeks, so old audio is expired as it goes.
             expire(in: env.work, now: now())
             await ask()
@@ -166,7 +164,7 @@ private struct Watcher {
         shut = refused != nil
         if let refused, !saidShut { terminal.say(refused) }
         if case .success = read { saidShut = false } else if shut { saidShut = true }
-        next = sent + (shut ? backOff : poll)
+        next = sent + (shut ? backOff : Tracker.poll)
 
         let usable = Tracker.usable(read, now: taken)
         var verdict = Verdict.allow
@@ -174,7 +172,6 @@ private struct Watcher {
             // Two live calls name no guest, so they say nothing of a call that was left.
             if unrecovered && usable.why != .multiple { recover(usable) }
             pass(on: usable)
-            if usable.why == .noneLive { turnedAway = nil }
             if usable.clean, let people {
                 // What the read says of who is on the call is on disk before brain is waited for.
                 tracker.heed(usable, sent: sent)
@@ -183,7 +180,9 @@ private struct Watcher {
             }
         }
         let hearing = call.map { $0.heard || now().timeIntervalSince($0.session.started) < patience } ?? true
-        switch tracker.step(read: read, sent: sent, now: taken, hearing: hearing, people: verdict) {
+        let step = tracker.step(read: read, sent: sent, now: taken, hearing: hearing, people: verdict)
+        if tracker.over { turnedAway = nil }
+        switch step {
         case .idle: try? tracker.save(env.work)
         case .refuse(let room, let stop): turnAway(room, stop)
         case .start(let room): await begin(room)
@@ -208,15 +207,10 @@ private struct Watcher {
     private mutating func recover(_ read: Reading) {
         unrecovered = false
         for folder in unfinished(in: env.work) {
-            guard let lock = FileLock(folder), var session = try? Session.read(folder), var watched = session.watched
+            guard let lock = FileLock(folder), var session = try? Session.read(folder), let before = session.watched?.keepUntil
             else { continue }
-            let before = watched.keepUntil
-            watched.withdraw(read)
-            if watched.keepUntil < before { tracker.stop(watched.room, at: now()) }
-            session.vouch(watched, held: held)
-            // A withdrawal that cannot be kept on disk keeps nothing.
-            let saved = (try? session.save(folder)) != nil
-            if !saved { try? FileManager.default.removeItem(at: folder) }
+            let saved = withdraw(read, from: &session, in: folder, held: held)
+            if let watched = session.watched, watched.keepUntil < before { tracker.stop(watched.room, at: now()) }
             let settled = saved && settle(folder)
             report(session, settled: settled)
             if settled { writeUpLater(folder, lock) }
@@ -241,7 +235,7 @@ private struct Watcher {
     private mutating func turnAway(_ room: String?, _ stop: Stop) {
         let away = Told(room: room, state: .stopped, reason: Reason(stop), kept: Kept.none)
         // While a call is being recorded by hand there is nothing here to say about it.
-        guard away != turnedAway, recordingLock(in: env.work) != nil else { return }
+        guard away != turnedAway, !recordingHeld(in: env.work) else { return }
         turnedAway = away
         tell(away)
     }
@@ -357,24 +351,14 @@ private struct Watcher {
         }
     }
 
-    /// A call still being recorded is left as it stands for the next start.
-    mutating func leave() async {
-        if call != nil {
-            await capture.stop()
-            call = nil
-        }
-        await posts?.value
-        await telling?.value
-        await writing?.value
-    }
 }
 
 /// The line for a token that no sooner poll will mend.
 private func refusal(_ read: Result<Reading, Error>) -> String? {
     guard case .failure(let error) = read else { return nil }
     switch error as? ConsentError {
-    case .status(401): return "The consent source refused the token. Trying again every 30 seconds."
-    case .noToken: return "There is no token in the file meetings.watch names. Trying again every 30 seconds."
+    case .status(401): return "The consent source refused the token. Trying again every \(Int(backOff)) seconds."
+    case .noToken: return "There is no token in the file meetings.watch names. Trying again every \(Int(backOff)) seconds."
     default: return nil
     }
 }

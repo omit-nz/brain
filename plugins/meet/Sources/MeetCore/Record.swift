@@ -56,9 +56,22 @@ public func record(
         return 1
     }
     // Held through the questions and the call, so a watch cannot start beside them.
-    var recording = await claim(env: env, terminal: terminal, source: source, now: now)
-    if recording == nil { return 1 }
+    var recording: FileLock?
+    var heard: Reading?
+    if let claimed = await claim(env: env, terminal: terminal, source: source, now: now) {
+        (recording, heard) = claimed
+    } else {
+        return 1
+    }
     defer { withExtendedLifetime(recording) {} }
+    // What the read says against a call a watch left is taken from it before it can be written up.
+    if let read = heard, let held = env.held {
+        for folder in unfinished(in: env.work) {
+            guard let lock = FileLock(folder), var session = try? Session.read(folder) else { continue }
+            withdraw(read, from: &session, in: folder, held: held)
+            withExtendedLifetime(lock) {}
+        }
+    }
     expire(in: env.work, now: now())
     for folder in recoverable(in: env.work) {
         let when = (try? Session.read(folder)).map { $0.started.formatted(date: .abbreviated, time: .shortened) } ?? "an unknown time"
@@ -66,7 +79,7 @@ public func record(
             // Writing up records nothing and takes a while, so the call is asked about again after it.
             recording = nil
             _ = await writeUp(folder, terminal: terminal, finisher: finisher)
-            recording = await claim(env: env, terminal: terminal, source: source, now: now)
+            recording = await claim(env: env, terminal: terminal, source: source, now: now)?.lock
             if recording == nil { return 1 }
         }
     }
@@ -232,21 +245,23 @@ private func yes(_ answer: String?) -> Bool {
     answer == "y" || answer == "Y"
 }
 
-/// The recording lock, when a run started by hand may go on. Such a run answers for the whole call,
-/// so a guest's no refuses it before anything is asked.
-private func claim(env: Env, terminal: Terminal, source: ConsentSource?, now: @Sendable () -> Date) async -> FileLock? {
+/// The recording lock, and the source's read when it gave one, if a run started by hand may go on.
+/// Such a run answers for the whole call, so a guest's no refuses it before anything is asked.
+private func claim(
+    env: Env, terminal: Terminal, source: ConsentSource?, now: @Sendable () -> Date
+) async -> (lock: FileLock, read: Reading?)? {
     guard let lock = recordingLock(in: env.work) else {
         terminal.say("A call is already being recorded on this computer, so this does not start.")
         return nil
     }
-    guard let source else { return lock }
+    guard let source else { return (lock, nil) }
     if let read = Tracker.usable(await source.answer(), now: now()) {
-        if read.clean || read.why == .noneLive { return lock }
+        if read.clean || read.why == .noneLive { return (lock, read) }
         terminal.say("Not recording: a guest asked.")
     } else {
         // Only a clear no says this call is not the source's to decide.
         let answer = terminal.ask("Is this call on the consent source? [y/n] ")
-        if answer == "n" || answer == "N" { return lock }
+        if answer == "n" || answer == "N" { return (lock, nil) }
         terminal.say("Not recording: the consent check could not be reached.")
     }
     return nil
