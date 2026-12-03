@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use super::Home;
 #[cfg(unix)]
+use super::extension::install;
+#[cfg(unix)]
 use super::update::archive_of;
 use super::update::{archive, key, public};
 
@@ -194,6 +196,80 @@ fn the_plist_is_not_written_through_a_link() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     assert!(s.stub.calls().is_empty());
+}
+
+/// `brain meet watch --install`, over a meet extension that leaves a mark if it is ever run, with
+/// a consent source in config when `watch` says so.
+#[cfg(unix)]
+fn install_watch(s: &Setup, watch: bool) -> std::process::Output {
+    s.h.init();
+    install(&s.h, "meet", "#!/bin/sh\n: > \"$BRAIN_HOME/meet-ran\"\n");
+    if watch {
+        super::meetings::watching(&s.h);
+    }
+    s.brain(&["meet", "watch", "--install"])
+}
+
+#[cfg(unix)]
+fn nothing_installed(s: &Setup, out: &std::process::Output, naming: &str) {
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(naming), "{said}");
+    assert!(!s.user.path().join("Library").exists());
+    assert!(s.stub.calls().is_empty());
+    assert!(!s.h.home.path().join("meet-ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_install_refuses_and_writes_nothing_without_meetings_watch() {
+    let s = Setup::new(true);
+    let out = install_watch(&s, false);
+    nothing_installed(&s, &out, "[meetings.watch]");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn watch_install_refuses_without_an_install() {
+    let s = Setup::new(false);
+    let out = install_watch(&s, true);
+    nothing_installed(&s, &out, "install brain from brain.pkg");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn watch_install_writes_its_own_agent_and_bootstraps_it() {
+    let s = Setup::new(true);
+    let out = install_watch(&s, true);
+    assert!(out.status.success(), "{out:?}");
+    let uid = uid();
+    let agents = s.user.path().join("Library/LaunchAgents");
+    let agent = agents.join("nz.omit.brain.meet-watch.plist");
+    assert_eq!(
+        s.stub.calls(),
+        vec![
+            format!("enable gui/{uid}/nz.omit.brain.meet-watch"),
+            format!("bootout gui/{uid}/nz.omit.brain.meet-watch"),
+            format!("bootstrap gui/{uid} {}", agent.display()),
+        ]
+    );
+    assert_eq!(
+        fs::read_dir(&agents).unwrap().count(),
+        1,
+        "only the watch's"
+    );
+    let plist = fs::read_to_string(&agent).unwrap();
+    let exe = s.h.home.path().join("data/bin/brain-current/brain");
+    let log = s.user.path().join("Library/Logs/brain/meet-watch.log");
+    for path in [&exe, &log] {
+        assert!(
+            plist.contains(&format!("<string>{}</string>", path.display())),
+            "{plist}"
+        );
+    }
+    assert!(plist.contains(&format!("<string>{}</string>", s.h.home.path().display())));
+    // launchd runs the watch; installing it does not.
+    assert!(!s.h.home.path().join("meet-ran").exists());
 }
 
 /// A newer release, signed with a test key the debug build is told to trust.

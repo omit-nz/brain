@@ -14,9 +14,12 @@ use brain_note::{Split, Value};
 use brain_platform::dirs::Dirs;
 use brain_platform::editor;
 use brain_platform::fs::{self, is_link};
+use brain_platform::service;
 
+use crate::cli;
 use crate::config::Config;
 use crate::extension;
+use crate::out::terminal;
 
 /// The extension that records meetings, the one extension brain treats specially.
 pub const NAME: &str = "meet";
@@ -50,6 +53,29 @@ fn watched(config: &Config) -> anyhow::Result<PathBuf> {
         bail!("brain meet watch needs [meetings.watch], with url and token_file, in config.toml");
     }
     Ok(readable(config))
+}
+
+/// `brain meet watch --install`: has launchd run the watch now and at every login.
+pub fn install(dirs: &Dirs, config: &Config) -> anyhow::Result<()> {
+    watched(config)?;
+    anyhow::ensure!(
+        service::SUPPORTED,
+        "brain meet watch --install makes a launchd agent, which is macOS only; run `brain meet watch` in a terminal instead"
+    );
+    let exe = cli::installed(dirs)?;
+    let log = cli::load_agent(
+        service::MEET_WATCH_LABEL,
+        "meet-watch.log",
+        |log, brain_home| service::meet_watch_plist(&exe, log, brain_home),
+    )?;
+    println!(
+        "{}",
+        terminal(&format!(
+            "brain meet watch is running and starts at every login; its log is {}",
+            log.display()
+        ))
+    );
+    Ok(())
 }
 
 /// What `brain meet` is given beyond what every extension is: the folder a held call's note goes

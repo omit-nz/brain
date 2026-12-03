@@ -45,6 +45,9 @@ pub fn run(
     mut args: Vec<OsString>,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
+    if name == meetings::NAME && args == ["watch", "--install"] {
+        return meetings::install(dirs, &config);
+    }
     let home = home(dirs, name);
     let notes = if name == meetings::NAME {
         meetings::notes_dir(dirs, &config, &mut args)?

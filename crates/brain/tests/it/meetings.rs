@@ -407,7 +407,7 @@ fn a_link_in_a_meetings_folder_is_not_a_meeting() {
 /// A consent source as config names one: a base URL and the file its token is read from.
 const WATCH: &str = "[meetings.watch]\nurl = \"https://consent.example.test/meet\"\ntoken_file = \"~/consent-token\"\n";
 
-fn watching(h: &Home) {
+pub(crate) fn watching(h: &Home) {
     let mut text = fs::read_to_string(config(h)).unwrap();
     text.push('\n');
     text.push_str(WATCH);

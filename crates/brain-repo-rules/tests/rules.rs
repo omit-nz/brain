@@ -915,8 +915,12 @@ fn meet_sources() -> Vec<(PathBuf, String)> {
     files
 }
 
-/// Each source of brain-meet that could reach the network, or start another program anywhere but
-/// where it plays the sound `check` listens for.
+const TRANSPORT: &str = "plugins/meet/Sources/brain-meet/URLSessionTransport.swift";
+const PEOPLE: &str = "plugins/meet/Sources/brain-meet/PeopleProcess.swift";
+const MAIN: &str = "plugins/meet/Sources/brain-meet/main.swift";
+
+/// Each source of brain-meet that could reach the network anywhere but in its one transport, or
+/// start another program anywhere but in the two files that each start one.
 fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
     const NETWORK: [&str; 9] = [
         "URLSession",
@@ -932,8 +936,10 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in files {
         let name = path.file_name().unwrap().to_string_lossy();
+        let at = path.strip_prefix(root()).unwrap_or(path);
         for word in NETWORK {
-            if text.contains(word) {
+            // The exemption lifts one word from one file, which is still read for every other.
+            if text.contains(word) && !(word == "URLSession" && at == Path::new(TRANSPORT)) {
                 found.push(format!("{name}: {word}"));
             }
         }
@@ -949,9 +955,11 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
                 found.push(format!("{name}: {word}"));
             }
         }
-        // One program is started, by `main.swift`, to play the sound `check` listens for.
+        // `main.swift` starts afplay, to play the sound `check` listens for; the people file
+        // starts brain, to ask it about the people on a call.
         let started = text.matches("Process()").count();
-        let allowed = usize::from(name == "main.swift" && text.contains("\"/usr/bin/afplay\""));
+        let afplay = at == Path::new(MAIN) && text.contains("\"/usr/bin/afplay\"");
+        let allowed = usize::from(afplay || at == Path::new(PEOPLE));
         if started > allowed {
             found.push(format!("{name}: starts a program"));
         }
@@ -960,7 +968,10 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
 }
 
 /// What brain-meet fetches is the speaker models and Apple's speech assets, both through the
-/// libraries; its own code sends no audio and no text anywhere.
+/// libraries. Its own code reaches the network in one file, which sends only the requests it is
+/// handed: the two paths and four body keys of a consent source, as the Swift test `requests hit
+/// only the two paths with only the four body keys` pins, so no audio and no call text leaves. The
+/// two programs it starts, afplay and brain, are on this computer.
 #[test]
 fn brain_meet_names_no_network_client() {
     assert_eq!(reaching_out(&meet_sources()), Vec::<String>::new());
@@ -968,9 +979,19 @@ fn brain_meet_names_no_network_client() {
         ("A.swift", "URLSession.shared.data(from: u)"),
         ("B.swift", "import Network"),
         ("C.swift", "let p = Process()"),
-        ("main.swift", "\"/usr/bin/afplay\" let p = Process()"),
-        ("main.swift", "\"/usr/bin/afplay\" Process() Process()"),
-        ("main.swift", "let p = Process()"),
+        (
+            "plugins/meet/Sources/brain-meet/main.swift",
+            "\"/usr/bin/afplay\" let p = Process()",
+        ),
+        (
+            "plugins/meet/Sources/brain-meet/main.swift",
+            "\"/usr/bin/afplay\" Process() Process()",
+        ),
+        (
+            "plugins/meet/Sources/brain-meet/main.swift",
+            "let p = Process()",
+        ),
+        ("Other/main.swift", "\"/usr/bin/afplay\" let p = Process()"),
         ("D.swift", "try Process.run(u, arguments: [])"),
         ("E.swift", "system(\"curl x\") posix_spawn"),
     ]
@@ -983,9 +1004,81 @@ fn brain_meet_names_no_network_client() {
             "C.swift: starts a program",
             "main.swift: starts a program",
             "main.swift: starts a program",
+            "main.swift: starts a program",
             "D.swift: Process.run",
             "E.swift: posix_spawn",
             "E.swift: system(",
+        ]
+    );
+}
+
+/// What the rule finds in files given by their place in the repository.
+fn found_in(files: &[(&str, &str)]) -> Vec<String> {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, text)| (root().join(path), text.to_string()))
+        .collect();
+    reaching_out(&files)
+}
+
+#[test]
+fn a_second_network_file_fails_the_rule() {
+    assert_eq!(
+        found_in(&[
+            (TRANSPORT, "URLSession"),
+            ("plugins/meet/Sources/brain-meet/Upload.swift", "URLSession"),
+        ]),
+        ["Upload.swift: URLSession"]
+    );
+}
+
+#[test]
+fn a_same_named_file_elsewhere_fails() {
+    assert_eq!(
+        found_in(&[
+            (
+                "plugins/meet/Sources/MeetCore/URLSessionTransport.swift",
+                "URLSession"
+            ),
+            (
+                "plugins/meet/Sources/MeetCore/PeopleProcess.swift",
+                "Process()"
+            ),
+        ]),
+        [
+            "URLSessionTransport.swift: URLSession",
+            "PeopleProcess.swift: starts a program"
+        ]
+    );
+}
+
+#[test]
+fn the_exempt_file_may_not_name_http_or_nwconnection() {
+    assert_eq!(
+        found_in(&[(
+            TRANSPORT,
+            "URLSession http:// https:// NWConnection import Network Process()"
+        )]),
+        [
+            "URLSessionTransport.swift: import Network",
+            "URLSessionTransport.swift: NWConnection",
+            "URLSessionTransport.swift: http://",
+            "URLSessionTransport.swift: https://",
+            "URLSessionTransport.swift: starts a program",
+        ]
+    );
+}
+
+#[test]
+fn the_people_file_starts_one_program_and_reaches_nothing() {
+    assert_eq!(found_in(&[(PEOPLE, "Process()")]), Vec::<String>::new());
+    assert_eq!(
+        found_in(&[(PEOPLE, "Process() Process() URLSession https:// system(")]),
+        [
+            "PeopleProcess.swift: URLSession",
+            "PeopleProcess.swift: https://",
+            "PeopleProcess.swift: system(",
+            "PeopleProcess.swift: starts a program",
         ]
     );
 }

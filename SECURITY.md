@@ -18,6 +18,8 @@ The answers below follow what NIST SP 800-218 v1.1 (the Secure Software Developm
 
 omit looks at usage, never at notes. brain sends one report a day of counts of its own use, signed with a key made for each install, and never note text, titles, questions or paths. `docs/usage.md` lists every field; `brain usage off` stops it.
 
+brain meet sends nothing unless `config.toml` names a consent source (`[meetings.watch]`). Then it asks that address, over https and following no redirect, who has agreed to be recorded, and tells it whether it is recording: a room, a state, a reason and how much was kept. No audio and no call text is sent. One file in brain meet may reach the network, and a test holds that.
+
 ## Not done yet
 
 - Reproducible builds and a published SBOM (later).

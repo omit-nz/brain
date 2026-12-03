@@ -1096,13 +1096,8 @@ fn launchctl() -> Launchctl {
     )
 }
 
-/// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
-/// handed a daemon that exits at once and restarts every ten seconds.
-fn start(dirs: &Dirs) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        service::SUPPORTED,
-        "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
-    );
+/// The installed brain, which is what a launch agent runs.
+pub(crate) fn installed(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     anyhow::ensure!(
         exe.is_file(),
@@ -1110,16 +1105,40 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
         exe.display(),
         service::HOW_TO_INSTALL
     );
+    Ok(exe)
+}
+
+/// Writes and loads the launch agent `label`, whose property list `plist` makes from where its log
+/// goes and `BRAIN_HOME` as set here. Returns where the log goes.
+pub(crate) fn load_agent(
+    label: &str,
+    log: &str,
+    plist: impl FnOnce(&Path, Option<&Path>) -> String,
+) -> anyhow::Result<PathBuf> {
+    let home = std::env::home_dir().context("no home folder for the launch agent")?;
+    let log = home.join("Library/Logs/brain").join(log);
+    let brain_home = std::env::var_os("BRAIN_HOME").map(PathBuf::from);
+    launchctl().start(&home, label, &plist(&log, brain_home.as_deref()))?;
+    Ok(log)
+}
+
+/// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
+/// handed a daemon that exits at once and restarts every ten seconds.
+fn start(dirs: &Dirs) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        service::SUPPORTED,
+        "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
+    );
+    let exe = installed(dirs)?;
     let config = Config::load(dirs)?;
     // The daemon's first step, taken here so a failure is said now; a writer already running
     // has taken it.
     if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
-    let home = std::env::home_dir().context("no home folder for the launch agent")?;
-    let log = home.join("Library/Logs/brain/daemon.log");
-    let brain_home = std::env::var_os("BRAIN_HOME").map(PathBuf::from);
-    launchctl().start(&home, &service::plist(&exe, &log, brain_home.as_deref()))?;
+    let log = load_agent(service::LABEL, "daemon.log", |log, brain_home| {
+        service::plist(&exe, log, brain_home)
+    })?;
     println!(
         "{}",
         terminal(&format!(
