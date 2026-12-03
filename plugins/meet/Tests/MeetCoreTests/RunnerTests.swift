@@ -5,21 +5,35 @@ import os
 @testable import MeetCore
 @testable import brain_meet
 
-/// A folder for one test's stand-in and its notes, which the test removes.
-private func scratch() throws -> URL {
+/// A folder for one test's script that stands in for brain, with the list of the processes it started.
+private struct StandIn {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("brain-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-    return folder
-}
+    /// A pid a line: each start of the script, and whatever it lists of its own.
+    var list: URL { folder.appendingPathComponent("pids") }
 
-/// brain meet's own runner, over a script that stands in for brain.
-private func standIn(
-    in folder: URL, _ body: String, patience: Duration, spawn: @escaping Spawn = spawnProgram
-) throws -> BrainPeople {
-    let script = folder.appendingPathComponent("brain")
-    try Data("#!/bin/sh\n\(body)\n".utf8).write(to: script)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-    return BrainPeople(brain: script.path, patience: patience, spawn: spawn)
+    init() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    }
+
+    func pids() -> [pid_t] {
+        let lines = (try? String(contentsOf: list, encoding: .utf8))?.split(separator: "\n", omittingEmptySubsequences: false)
+        // What follows the last newline is not a whole line yet.
+        return (lines ?? []).dropLast().compactMap { pid_t($0) }
+    }
+
+    /// brain meet's own runner, over the script.
+    func brain(_ body: String, patience: Duration, spawn: @escaping Spawn = spawnProgram) throws -> BrainPeople {
+        let script = folder.appendingPathComponent("brain")
+        try Data("#!/bin/sh\necho $$ >> '\(list.path)'\n\(body)\n".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        return BrainPeople(brain: script.path, patience: patience, spawn: spawn)
+    }
+
+    /// Ends everything listed, however the test went, and removes the folder.
+    func end() {
+        for pid in pids() { kill(pid, SIGKILL) }
+        try? FileManager.default.removeItem(at: folder)
+    }
 }
 
 /// How long a stand-in is given to start and answer where speed is not the claim: a busy runner takes
@@ -30,16 +44,16 @@ private let ample = Duration.seconds(30)
 private let crowd = (0..<2000).map { Seat(pid: "\($0)", ok: true, here: true, label: String(repeating: "n", count: 100)) }
 
 @Test func `the runner hands brain its input and takes its answer`() async throws {
-    let folder = try scratch()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let brain = try standIn(in: folder, "cat > /dev/null; echo '{\"verdict\":\"allow\"}'", patience: ample)
+    let script = try StandIn()
+    defer { script.end() }
+    let brain = try script.brain("cat > /dev/null; echo '{\"verdict\":\"allow\"}'", patience: ample)
     #expect(await brain.mayRecord(crowd) == .allow)
 }
 
 @Test func `the runner answers though the shared dispatch queue is full`() async throws {
-    let folder = try scratch()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let brain = try standIn(in: folder, "cat > /dev/null; echo '{\"verdict\":\"allow\"}'", patience: ample)
+    let script = try StandIn()
+    defer { script.end() }
+    let brain = try script.brain("cat > /dev/null; echo '{\"verdict\":\"allow\"}'", patience: ample)
     let full = DispatchSemaphore(value: 0)
     // More than the shared queue has threads for, so whatever is put on it next waits.
     let blockers = 128
@@ -52,30 +66,27 @@ private let crowd = (0..<2000).map { Seat(pid: "\($0)", ok: true, here: true, la
 /// comes on, or the one its input goes down, with more than the pipe holds still to be written.
 @Test(arguments: ["sleep 60 &", "exec 3<&0; sleep 60 >/dev/null &"])
 func `a call of brain whose pipe stays open is the only one, however many reads ask`(keeps: String) async throws {
-    let folder = try scratch()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let note = folder.appendingPathComponent("left")
-    let left: @Sendable () -> pid_t? = {
-        (try? String(contentsOf: note, encoding: .utf8)).flatMap { $0.hasSuffix("\n") ? pid_t($0.dropLast()) : nil }
-    }
-    // Whatever the program last left behind is ended, however the test ends.
-    defer { if let pid = left() { kill(pid, SIGKILL) } }
+    let script = try StandIn()
+    defer { script.end() }
     let (starts, returns) = (OSAllocatedUnfairLock(initialState: 0), OSAllocatedUnfairLock(initialState: 0))
-    let brain = try standIn(in: folder, "\(keeps) echo $! > '\(note.path)'; exec sleep 60", patience: .milliseconds(200)) { run in
-        starts.withLock { $0 += 1 }
+    let brain = try script.brain("\(keeps) echo $! >> '\(script.list.path)'; exec sleep 60", patience: .milliseconds(200)) { run in
+        let started = starts.withLock { count in
+            count += 1
+            return count
+        }
         let child = try spawnProgram(run)
+        // Each start lists two: the program, then what it leaves behind.
         let latest = ContinuousClock.now + ample
-        while left() == nil, ContinuousClock.now < latest { usleep(10_000) }
+        while script.pids().count < 2 * started, ContinuousClock.now < latest { usleep(10_000) }
         returns.withLock { $0 += 1 }
         return child
     }
     #expect(await brain.mayRecord(crowd) == .failed)
     #expect(await until { returns.withLock { $0 } == 1 })
-    let kept = try #require(left())
+    let kept = try #require(script.pids().dropFirst().first)
     for _ in 0..<10 { #expect(await brain.mayRecord(crowd) == .failed) }
     #expect(starts.withLock { $0 } == 1)
     // Once the pipe is let go the call has ended, and the next read starts brain again.
-    try FileManager.default.removeItem(at: note)
     kill(kept, SIGKILL)
     let latest = ContinuousClock.now + ample
     while starts.withLock({ $0 }) < 2, ContinuousClock.now < latest {
@@ -84,33 +95,31 @@ func `a call of brain whose pipe stays open is the only one, however many reads 
     }
     #expect(starts.withLock { $0 } == 2)
     #expect(await until { returns.withLock { $0 } == 2 })
+    #expect(script.pids().count == 4)
 }
 
 @Test func `a brain that never reads is given up in time`() async throws {
-    let folder = try scratch()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let brain = try standIn(in: folder, "exec sleep 60", patience: .milliseconds(200))
+    let script = try StandIn()
+    defer { script.end() }
+    let brain = try script.brain("exec sleep 60", patience: .milliseconds(200))
     let began = ContinuousClock.now
     #expect(await brain.mayRecord(crowd) == .failed)
     #expect(ContinuousClock.now - began < .seconds(30))
 }
 
 @Test func `a brain given up on is ended`() async throws {
-    let folder = try scratch()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let note = folder.appendingPathComponent("pid")
-    // Its start returns once the program has said it runs, so there is one to end.
-    let brain = try standIn(in: folder, "echo $$ > '\(note.path)'; exec sleep 60", patience: .milliseconds(200)) { run in
+    let script = try StandIn()
+    defer { script.end() }
+    // Its start returns once the program is listed, so there is one to end.
+    let brain = try script.brain("exec sleep 60", patience: .milliseconds(200)) { run in
         let child = try spawnProgram(run)
         let latest = ContinuousClock.now + ample
-        while (try? String(contentsOf: note, encoding: .utf8))?.hasSuffix("\n") != true, ContinuousClock.now < latest {
-            usleep(10_000)
-        }
+        while script.pids().isEmpty, ContinuousClock.now < latest { usleep(10_000) }
         return child
     }
     #expect(await brain.mayRecord([crowd[0]]) == .failed)
-    await until { (try? String(contentsOf: note, encoding: .utf8))?.hasSuffix("\n") == true }
-    let pid = try #require(pid_t(try String(contentsOf: note, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+    #expect(await until { !script.pids().isEmpty })
+    let pid = try #require(script.pids().first)
     var running = true
     for _ in 0..<100 where running {
         running = kill(pid, 0) == 0
@@ -120,10 +129,10 @@ func `a call of brain whose pipe stays open is the only one, however many reads 
 }
 
 @Test func `an answer longer than a pipe holds is read`() async throws {
-    let folder = try scratch()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let brain = try standIn(
-        in: folder, "cat > /dev/null; printf '{\"verdict\":\"deny\",\"pids\":[\"'; head -c 300000 /dev/zero | tr '\\0' a; printf '\"]}'; exit 1",
+    let script = try StandIn()
+    defer { script.end() }
+    let brain = try script.brain(
+        "cat > /dev/null; printf '{\"verdict\":\"deny\",\"pids\":[\"'; head -c 300000 /dev/zero | tr '\\0' a; printf '\"]}'; exit 1",
         patience: ample)
     #expect(await brain.mayRecord(crowd) == .deny([String(repeating: "a", count: 300_000)]))
 }
