@@ -47,8 +47,6 @@ impl Daemon {
         let pipe = child.stderr.take().unwrap();
         std::thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                // Also on the test's own stderr, which a run nextest kills still shows.
-                eprintln!("{line}");
                 let mut s = sink.lock().unwrap();
                 s.push_str(&line);
                 s.push('\n');
@@ -103,8 +101,8 @@ pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> Strin
 }
 
 /// `until`, for work that takes as long as the machine makes it: `LIMIT` runs from the last time
-/// `progress` changed.
-fn until_stalled<P: PartialEq>(
+/// `progress` changed. Each change is printed, so a run nextest kills still shows how far it got.
+fn until_stalled<P: PartialEq + std::fmt::Debug>(
     what: &str,
     done: impl Fn() -> bool,
     progress: impl Fn() -> P,
@@ -115,6 +113,7 @@ fn until_stalled<P: PartialEq>(
     while !done() {
         let now = progress();
         if now != seen {
+            eprintln!("{what}: progress {now:?}");
             seen = now;
             deadline = Instant::now() + LIMIT;
         }
@@ -127,8 +126,14 @@ fn until_stalled<P: PartialEq>(
     }
 }
 
+fn count(status: &Value, key: &str) -> u64 {
+    status[key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{key} missing: {status}"))
+}
+
 fn notes(h: &Home) -> u64 {
-    h.json(&["status", "--json"])["notes"].as_u64().unwrap()
+    count(&h.json(&["status", "--json"]), "notes")
 }
 
 fn wait_for_notes(h: &Home, d: &Daemon, n: u64) {
@@ -738,16 +743,12 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
         || d.stderr().contains("recheck"),
         || {
             let status = h.json(&["status", "--json"]);
-            let count = |key: &str| {
-                status[key]
-                    .as_u64()
-                    .unwrap_or_else(|| panic!("{key} missing: {status}"))
-            };
-            (count("notes"), count("embedded"))
+            (count(&status, "notes"), count(&status, "embedded"))
         },
         || d.stderr(),
     );
-    assert_eq!(h.json(&["status", "--json"])["embedded"], NOTES);
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(count(&status, "embedded"), NOTES as u64);
 }
 
 /// A recheck's counts go to the day the person is living, as every other count does: a day that
