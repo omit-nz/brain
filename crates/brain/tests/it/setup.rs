@@ -329,7 +329,8 @@ fn setup_refuses_a_home_folder_as_the_vault() {
     refused(
         &h,
         &["--vault", h.user.path().to_str().unwrap()],
-        "your home folder",
+        "is your home folder; brain would read and search every note in it, so name your notes \
+         folder with --vault",
     );
     assert!(!set_up(&h));
 }
@@ -1215,8 +1216,8 @@ fn a_way_through_a_missing_folder_reaches_no_found_notes() {
     assert!(!set_up(&h));
 }
 
-/// Notes written there later would be given ids, so an Obsidian vault is theirs before its first
-/// note. One whose notes all hold ids is brain's, and so is the folder already set up.
+/// An Obsidian vault is theirs before its first note. One whose notes all hold ids is brain's, and
+/// so is the folder already set up.
 #[test]
 fn an_obsidian_vault_with_no_notes_is_refused() {
     let h = Home::new();

@@ -443,7 +443,7 @@ pub fn followable(projects: &Path) -> Option<PathBuf> {
     projects.canonicalize().ok().filter(|p| p.is_dir())
 }
 
-/// Refuses a folder brain must not take as its vault, writing nothing. brain writes an id into
+/// Refuses a folder brain must not take as its vault, writing nothing. brain reads and searches
 /// every note under its vault, so a folder holding far more than notes is refused (a git
 /// repository only when the folder was not `named`, since a notes folder synced with git is a
 /// vault once its owner names it), and so is one that is the person's own, unless it is the vault
@@ -460,7 +460,7 @@ pub fn check_vault(root: &Path, named: bool, configured: Option<&Path>) -> anyho
     };
     if let Some(what) = what {
         bail!(
-            "{} is {what}; brain writes an id into every note in its vault, so name your notes \
+            "{} is {what}; brain would read and search every note in it, so name your notes \
              folder with --vault",
             root.display()
         );
