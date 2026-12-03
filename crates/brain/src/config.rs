@@ -188,7 +188,7 @@ impl Default for UsageConfig {
     fn default() -> UsageConfig {
         UsageConfig {
             send: true,
-            endpoint: "https://usage.brain.omit.nz/v1/day".into(),
+            endpoint: format!("https://usage.brain.omit.nz{}", brain_report::DAY_PATH),
         }
     }
 }

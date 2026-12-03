@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u32 = 1;
 /// The largest body `accept` reads; the endpoint stops reading past it.
 pub const MAX_BODY: usize = 65_536;
+/// The path a report is posted to.
+pub const DAY_PATH: &str = "/v1/day";
+/// The header a report's signature travels in, beside the body.
+pub const SIGNATURE_HEADER: &str = "brain-signature";
 const MAX_COUNTS: usize = 500;
 const MAX_N: u64 = 10_000_000;
 const MAX_AGE_DAYS: i64 = 30;
@@ -39,14 +43,34 @@ pub struct Count {
     pub n: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refused {
-    TooLarge,
-    Malformed,
-    BadKey,
-    BadSignature,
-    DayOutOfRange,
-    TooMany,
+macro_rules! refusals {
+    ($($variant:ident = $status:literal),+ $(,)?) => {
+        /// Why a report is turned away.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Refused {
+            $($variant),+
+        }
+
+        impl Refused {
+            pub const ALL: &[Refused] = &[$(Refused::$variant),+];
+
+            /// The HTTP status the endpoint answers it with.
+            pub fn status(self) -> u16 {
+                match self {
+                    $(Refused::$variant => $status),+
+                }
+            }
+        }
+    };
+}
+
+refusals! {
+    TooLarge = 413,
+    Malformed = 422,
+    BadKey = 401,
+    BadSignature = 401,
+    DayOutOfRange = 422,
+    TooMany = 422,
 }
 
 impl Report {
