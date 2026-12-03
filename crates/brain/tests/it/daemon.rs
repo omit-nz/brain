@@ -97,7 +97,7 @@ impl Drop for Daemon {
 }
 
 pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> String) {
-    until_stalled(what, done, || (), log);
+    until_stalled(what, done, || "not watched", log);
 }
 
 /// `until`, for work that takes as long as the machine makes it: `LIMIT` runs from the last time
@@ -119,20 +119,20 @@ fn until_stalled<P: PartialEq + std::fmt::Debug>(
         }
         assert!(
             Instant::now() < deadline,
-            "no {what} within {LIMIT:?}:\n{}",
+            "no {what} within {LIMIT:?}, last progress {seen:?}:\n{}",
             log()
         );
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-fn count(status: &Value, key: &str) -> u64 {
+pub(crate) fn count(status: &Value, key: &str) -> u64 {
     status[key]
         .as_u64()
         .unwrap_or_else(|| panic!("{key} missing: {status}"))
 }
 
-fn notes(h: &Home) -> u64 {
+pub(crate) fn notes(h: &Home) -> u64 {
     count(&h.json(&["status", "--json"]), "notes")
 }
 
@@ -438,7 +438,7 @@ fn the_daemon_embeds_every_pending_note_a_batch_at_a_time() {
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
     until(
         "100 embedded",
-        || h.json(&["status", "--json"])["embedded"] == 100,
+        || count(&h.json(&["status", "--json"]), "embedded") == 100,
         || d.stderr(),
     );
     assert_eq!(d.passes(), 1, "{}", d.stderr());
@@ -743,7 +743,8 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
         || d.stderr().contains("recheck"),
         || {
             let status = h.json(&["status", "--json"]);
-            (count(&status, "notes"), count(&status, "embedded"))
+            let read = |key| count(&status, key);
+            format!("{} notes, {} embedded", read("notes"), read("embedded"))
         },
         || d.stderr(),
     );
