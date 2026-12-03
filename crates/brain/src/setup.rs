@@ -12,7 +12,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
-use crate::config::Config;
+use crate::config::{Config, REVIEW_RANGE, review_range};
 use crate::daemon::writer_lock;
 use crate::import::{self, Ledger};
 use crate::offer;
@@ -54,8 +54,12 @@ pub struct SetupArgs {
     /// How many days of sessions to keep (7 to 365).
     #[arg(long)]
     session_days: Option<u16>,
-    /// How many days until a note is checked again (7 to 365).
-    #[arg(long, value_parser = clap::value_parser!(u16).range(7..=365))]
+    #[arg(
+        long,
+        help = format!("How many days until a note is checked again ({})", review_range()),
+        value_parser = clap::value_parser!(u16)
+            .range(i64::from(*REVIEW_RANGE.start())..=i64::from(*REVIEW_RANGE.end()))
+    )]
     review_days: Option<u16>,
 }
 
@@ -312,14 +316,14 @@ fn ask_days(before: Option<&Config>) -> anyhow::Result<Option<u16>> {
     let kept = before.map_or(crate::config::REVIEW_DAYS, Config::review_days);
     loop {
         let answer = ask(
-            "Days until a note is checked again (7 to 365)",
+            &format!("Days until a note is checked again ({})", review_range()),
             &kept.to_string(),
         )?;
         match answer.as_deref() {
             None | Some("") => return Ok(None),
             Some(typed) => match typed.parse() {
-                Ok(days @ 7..=365) => return Ok(Some(days)),
-                _ => println!("type a number from 7 to 365"),
+                Ok(days) if REVIEW_RANGE.contains(&days) => return Ok(Some(days)),
+                _ => println!("type a number from {}", review_range()),
             },
         }
     }

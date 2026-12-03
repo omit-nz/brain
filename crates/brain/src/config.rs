@@ -14,7 +14,12 @@ use crate::setup::resolved;
 /// Days from a note's creation, or a person's "still true", to its next review, unless set.
 pub const REVIEW_DAYS: i64 = 90;
 /// What `[review] days` may be.
-const REVIEW_RANGE: std::ops::RangeInclusive<u16> = 7..=365;
+pub(crate) const REVIEW_RANGE: std::ops::RangeInclusive<u16> = 7..=365;
+
+/// `REVIEW_RANGE` as a person is told it.
+pub(crate) fn review_range() -> String {
+    format!("{} to {}", REVIEW_RANGE.start(), REVIEW_RANGE.end())
+}
 
 pub(crate) const FILE: &str = "config.toml";
 
@@ -230,9 +235,8 @@ impl Config {
         let days = self.review.days.filter(|d| !REVIEW_RANGE.contains(d));
         let days = days.map(|days| {
             format!(
-                "[review] days = {days} is outside {} to {}; brain uses {}",
-                REVIEW_RANGE.start(),
-                REVIEW_RANGE.end(),
+                "[review] days = {days} is outside {}; brain uses {}",
+                review_range(),
                 self.review_days()
             )
         });
