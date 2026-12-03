@@ -122,8 +122,9 @@ pub fn settle(dirs: &Dirs) {
     let work = extension::home(dirs, NAME).join("work");
     let done = process::with_env(&program, &[("BRAIN_WORK", Some(work.into()))])
         .arg("settle")
-        .status();
-    if !done.is_ok_and(|status| status.success()) {
+        .output();
+    // What it prints is swallowed: an older brain meet answers a word it lacks with its usage.
+    if !done.is_ok_and(|done| done.status.success()) {
         println!("brain meet could not cut back what its watch left; run brain meet retry");
     }
 }

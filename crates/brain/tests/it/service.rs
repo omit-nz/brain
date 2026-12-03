@@ -198,7 +198,7 @@ fn settling(h: &Home, code: u8) {
         h,
         "meet",
         &format!(
-            "#!/bin/sh\nprintf '%s %s' \"$*\" \"$BRAIN_WORK\" > \"$BRAIN_HOME/settled\"\nexit {code}\n"
+            "#!/bin/sh\nprintf '%s %s' \"$*\" \"$BRAIN_WORK\" > \"$BRAIN_HOME/settled\"\necho 'usage: old'\necho 'usage: old' >&2\nexit {code}\n"
         ),
     );
 }
@@ -231,16 +231,19 @@ fn a_brain_meet_that_cannot_settle_is_said_and_the_daemon_still_stops() {
     s.stub.watch_loaded();
     let out = s.brain(&["stop"]);
     assert!(out.status.success(), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("could not cut back"),
-        "{out:?}"
+    // One line of brain's own, and none of what an old brain meet prints for a word it lacks.
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
+    assert_eq!(said.matches("could not cut back").count(), 1, "{said}");
+    assert!(!said.contains("usage"), "{said}");
     let uid = uid();
-    assert!(
-        s.stub
-            .calls()
-            .contains(&format!("bootout gui/{uid}/nz.omit.brain"))
-    );
+    for label in ["nz.omit.brain.meet-watch", "nz.omit.brain"] {
+        let bootout = format!("bootout gui/{uid}/{label}");
+        assert!(s.stub.calls().contains(&bootout), "{label}");
+    }
 }
 
 #[cfg(target_os = "macos")]
