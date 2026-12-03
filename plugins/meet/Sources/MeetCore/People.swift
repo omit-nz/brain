@@ -76,17 +76,17 @@ public struct BrainPeople: People {
         guard let brain, brain.hasPrefix("/"), let input = try? JSONEncoder().encode(ask),
             let running = try? spawn(URL(fileURLWithPath: brain), ["people", command], input)
         else { return nil }
-        return await withTaskGroup(of: (status: Int32, output: Data)?.self) { group in
-            group.addTask { await running.result() }
-            group.addTask {
-                try? await Task.sleep(for: Self.patience)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            // Ending the program is what ends the wait for it.
-            if first == nil { running.terminate() }
-            group.cancelAll()
-            return first
+        // The wait ends at the deadline whether or not the program does.
+        let (answers, send) = AsyncStream<(status: Int32, output: Data)?>.makeStream()
+        Task { send.yield(await running.result()) }
+        let deadline = Task {
+            try? await Task.sleep(for: Self.patience)
+            send.yield(nil)
         }
+        defer { deadline.cancel() }
+        var waiting = answers.makeAsyncIterator()
+        let first = await waiting.next() ?? nil
+        if first == nil { running.terminate() }
+        return first
     }
 }

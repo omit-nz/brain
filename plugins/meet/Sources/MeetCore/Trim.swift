@@ -2,11 +2,15 @@ import AVFoundation
 import Foundation
 
 /// Sessions left to write up, oldest first, each watched one first cut back to what it vouched for.
-public func recoverable(in work: URL) -> [URL] {
+/// `cutAway` is told of each that had nothing left.
+public func recoverable(in work: URL, cutAway: (Session) -> Void = { _ in }) -> [URL] {
     unfinished(in: work).filter { folder in
         guard let lock = FileLock(folder) else { return false }
         defer { withExtendedLifetime(lock) {} }
-        return settle(folder)
+        let session = try? Session.read(folder)
+        if settle(folder) { return true }
+        if let session { cutAway(session) }
+        return false
     }
 }
 

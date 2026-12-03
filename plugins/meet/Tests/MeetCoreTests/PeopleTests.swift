@@ -18,8 +18,12 @@ final class FakePeople: @unchecked Sendable {
     private struct Running: Spawned {
         let people: FakePeople
 
+        /// Ends when the program does, whatever is done to whoever waits for it.
         func result() async -> (status: Int32, output: Data) {
-            try? await Task.sleep(for: people.sleeps)
+            let wait = Double(people.sleeps.components.seconds)
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().asyncAfter(deadline: .now() + wait) { continuation.resume() }
+            }
             return (people.status, people.output)
         }
 

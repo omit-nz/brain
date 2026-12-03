@@ -240,6 +240,11 @@ public struct Tracker: Sendable {
         return read
     }
 
+    /// Takes who a read of the call says is on it, ahead of deciding anything from it.
+    mutating func heed(_ read: Reading, sent: Date) {
+        if live != nil && read.room == watched?.room { watched?.fold(read, sent: sent) }
+    }
+
     /// The call just started was never recorded: its room may start again.
     mutating func forget() {
         live = nil
@@ -280,7 +285,10 @@ public struct Tracker: Sendable {
         guard let read, !read.clean || read.room == watched.room else { return end(.unreachable) }
         // Every usable read says who is here and who is not ok, whatever else it decides.
         watched.fold(read, sent: sent)
-        guard milliseconds(sent.timeIntervalSince(live.sent)) <= milliseconds(Self.gapLimit) else { return end(.unreachable) }
+        // A read sent before the last one means the clock was set back, which hides how long it was.
+        guard (0...milliseconds(Self.gapLimit)).contains(milliseconds(sent.timeIntervalSince(live.sent))) else {
+            return end(.unreachable)
+        }
         live.sent = sent
         if read.clean {
             switch people {

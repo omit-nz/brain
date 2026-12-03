@@ -532,3 +532,22 @@ private final class FakeTransport: @unchecked Sendable {
         #expect(got == want, "\(name)")
     }
 }
+
+@Test func `a read sent before the last one is a gap`() {
+    var tracker = recording()
+    tracker.cleanPolls(2, 20)
+    // The last good read was sent at 20 s, and the margin is 6.
+    #expect(tracker.poll(19, reading(19)) == .end(keepUntil: at(14), stop: .unreachable))
+}
+
+@Test func `only a read of the call's own room is heeded ahead of the step`() {
+    var tracker = recording()
+    guard case .success(let other) = reading(2, guests: [seat("z", ok: false)], room: "r2", margin: 20_000),
+        case .success(let own) = reading(2, guests: [seat("a"), seat("b", ok: false, here: false)])
+    else { return }
+    tracker.heed(other, sent: at(2))
+    #expect(tracker.watched?.notOk == [])
+    #expect(tracker.watched?.margin == 6)
+    tracker.heed(own, sent: at(2))
+    #expect(tracker.watched?.notOk == ["b"])
+}

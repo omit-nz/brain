@@ -40,6 +40,8 @@ private final class FakeMeet: @unchecked Sendable {
     private let clock: Clock
     var script: @Sendable (TimeInterval) -> Answer = { _ in .nobody }
     var extra: [String: String] = [:]
+    /// How far the source's clock runs ahead.
+    var ahead: TimeInterval = 0
 
     init(_ clock: Clock) { self.clock = clock }
 
@@ -59,14 +61,14 @@ private final class FakeMeet: @unchecked Sendable {
             let at = self.clock.now().timeIntervalSince(t0)
             self.lock.withLock { self.all.append(Request(path: path, method: method, headers: headers, body: body, at: at)) }
             if method == "POST" { return (204, Data()) }
-            let stamp = Int(self.clock.now().timeIntervalSince1970 * 1000)
+            let stamp = Int(((self.clock.now().timeIntervalSince1970 + self.ahead) * 1000).rounded())
             var live: [String: Any] = ["asOf": stamp, "presenceAt": stamp, "marginMs": 6000, "hold": false]
             switch self.script(at) {
             case .status(let status): return (status, Data())
             case .nobody:
                 live.merge(["room": NSNull(), "clean": false, "why": "none_live", "guests": [Any]()]) { $1 }
             case .live(let room, let guests, let why, let hold):
-                let clean = why == nil && guests.allSatisfy(\.ok)
+                let clean = why == nil && guests.allSatisfy { $0.ok || !$0.here }
                 live.merge(["room": room, "clean": clean, "hold": hold]) { $1 }
                 if !clean { live["why"] = why ?? "guest_declined" }
                 live["guests"] = guests.map { guest -> [String: Any] in
@@ -96,6 +98,10 @@ private final class ClockCapture: Capture, @unchecked Sendable {
     /// How long, by the test's clock, capture takes to start.
     var slow: TimeInterval = 0
     var stopped: @Sendable (URL) -> Void = { _ in }
+    var starting: @Sendable (URL) -> Void = { _ in }
+    /// Where both tracks begin; nil sends no word of it.
+    var offset: TimeInterval? = 0
+    private(set) var folderAtStop: [Bool] = []
     /// Which sides have something to say, by the seconds since the test began.
     var loud: @Sendable (Side, TimeInterval) -> Bool = { _, _ in true }
 
@@ -116,8 +122,11 @@ private final class ClockCapture: Capture, @unchecked Sendable {
         if fails { throw NoDevice() }
         clock.advance(slow)
         lock.withLock { recording = (you, them, clock.now(), events) }
-        events(.started(.you, offset: 0))
-        events(.started(.them, offset: 0))
+        starting(you.deletingLastPathComponent())
+        if let offset {
+            events(.started(.you, offset: offset))
+            events(.started(.them, offset: offset))
+        }
     }
 
     func pulse() {
@@ -130,6 +139,8 @@ private final class ClockCapture: Capture, @unchecked Sendable {
     func stop() async {
         guard let recording = lock.withLock({ recording }) else { return }
         let session = try? Session.read(recording.you.deletingLastPathComponent())
+        let there = FileManager.default.fileExists(atPath: recording.you.deletingLastPathComponent().path)
+        lock.withLock { folderAtStop.append(there) }
         let seconds = clock.now().timeIntervalSince(recording.since)
         try? writeAudio(recording.you, seconds: seconds)
         try? writeAudio(recording.them, seconds: seconds)
@@ -178,7 +189,7 @@ private struct Rig {
     let clock = Clock()
     let meet: FakeMeet
     let capture: ClockCapture
-    let terminal = FakeTerminal(key: nil)
+    var terminal = FakeTerminal(key: nil)
     let transcriber = LengthTranscriber()
 
     init() throws {
@@ -192,29 +203,39 @@ private struct Rig {
         capture = ClockCapture(clock)
     }
 
-    /// Watches for `seconds` of the test's clock, then presses `key`. `each` runs between ticks.
+    /// Watches for `seconds` of the test's clock, then ends the watch. `each` runs between ticks.
     @discardableResult
     func watch(
-        _ seconds: TimeInterval, source: ConsentSource? = nil, people: People? = nil,
-        finisher: Finisher? = nil, each: @escaping @Sendable (TimeInterval) -> Void = { _ in }
+        _ seconds: TimeInterval, source: ConsentSource? = nil, people: People? = nil, finisher: Finisher? = nil,
+        now: (@Sendable () -> Date)? = nil, each: @escaping @Sendable (TimeInterval) -> Void = { _ in }
     ) async -> Int32 {
-        let (clock, capture, terminal) = (clock, capture, terminal)
+        let (env, clock, capture, terminal) = (env, clock, capture, terminal)
+        let finisher = finisher ?? Engines(transcriber: transcriber, diariser: NoTurns())
+        let source = source ?? meet.source
+        let now = now ?? { clock.now() }
         let began = clock.now()
-        return await MeetCore.watch(
-            env: env, terminal: terminal, capture: capture,
-            finisher: finisher ?? Engines(transcriber: transcriber, diariser: NoTurns()),
-            source: source ?? meet.source, people: people, now: { clock.now() },
-            pause: { tick in
-                clock.advance(Double(tick.components.attoseconds) / 1e18 + Double(tick.components.seconds))
-                capture.pulse()
-                each(clock.now().timeIntervalSince(t0))
-                if clock.now().timeIntervalSince(began) >= seconds {
-                    terminal.press(.keep)
-                    try? await Task.sleep(for: .milliseconds(5))
-                } else {
-                    await Task.yield()
-                }
-            })
+        let (over, end) = AsyncStream<Void>.makeStream()
+        let running = Task {
+            let code = await MeetCore.watch(
+                env: env, terminal: terminal, capture: capture, finisher: finisher, source: source,
+                people: people, now: now,
+                pause: { tick in
+                    clock.advance(Double(tick.components.attoseconds) / 1e18 + Double(tick.components.seconds))
+                    capture.pulse()
+                    each(clock.now().timeIntervalSince(t0))
+                    if clock.now().timeIntervalSince(began) >= seconds {
+                        end.yield()
+                        try? await Task.sleep(for: .seconds(3600))
+                    } else {
+                        await Task.yield()
+                    }
+                })
+            end.yield()
+            return code
+        }
+        for await _ in over { break }
+        running.cancel()
+        return await running.value
     }
 
     func notes(_ folder: URL) -> [String] {
@@ -224,13 +245,14 @@ private struct Rig {
     }
 
     /// A call a watch was recording when it was killed: forty seconds of audio, vouched for to thirty.
-    func killed(firstSeen: [String: TimeInterval] = [alice: 0], notOk: Set<String> = []) throws -> URL {
+    func killed(firstSeen: [String: TimeInterval] = [alice: 0], notOk: Set<String> = [], stop: Stop? = nil) throws -> URL {
         let started = clock.now() - 100
         let folder = try folders.left("20261203-090000", started: started)
         var session = try Session.read(folder)
         var watched = Watched(room: room, cleanUntil: started + 30)
         watched.firstSeen = firstSeen.mapValues { started + $0 }
         watched.notOk = notOk
+        watched.stop = stop
         session.watched = watched
         session.youOffset = 0
         session.themOffset = 0
@@ -675,6 +697,8 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
         try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
     })
     #expect(rig.capture.stops == 1)
+    // Given up, so off the disk before capture is waited for: a kill there leaves nothing.
+    #expect(rig.capture.folderAtStop == [false])
     #expect(rig.capture.starts == 1)
     #expect(rig.folders.sessions.isEmpty)
     #expect(rig.transcriber.lengths.isEmpty)
@@ -737,26 +761,12 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     #expect(rig.transcriber.lengths.isEmpty)
 }
 
-@Test func `a watch with no keyboard runs until it is ended`() async throws {
-    let rig = try Rig()
+@Test func `a watch never listens for a key`() async throws {
+    var rig = try Rig()
+    rig.terminal = FakeTerminal(key: .stop)
     rig.meet.script = { _ in .live(room: room) }
-    let (env, capture, source, clock, transcriber) = (rig.env, rig.capture, rig.meet.source, rig.clock, rig.transcriber)
-    let running = Task {
-        await MeetCore.watch(
-            env: env, terminal: WatchTerminal(), capture: capture,
-            finisher: Engines(transcriber: transcriber, diariser: NoTurns()), source: source, people: nil,
-            now: { clock.now() },
-            pause: { _ in
-                clock.advance(0.5)
-                capture.pulse()
-                try? await Task.sleep(for: .microseconds(200))
-            })
-    }
-    while clock.now() < t0 + 100 { try await Task.sleep(for: .milliseconds(5)) }
-    running.cancel()
-    #expect(await running.value == 0)
-    #expect(try #require(rig.meet.polls.last) >= 90)
-    #expect(rig.capture.stops == 1)
+    await rig.watch(40)
+    #expect(try #require(rig.meet.polls.last) >= 38)
 }
 
 @Test func `the recording lock is held while recording and only then`() async throws {
@@ -832,14 +842,15 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     let (env, capture, source, clock) = (rig.env, rig.capture, rig.meet.source, rig.clock)
     let watching = Task {
         await MeetCore.watch(
-            env: env, terminal: WatchTerminal(), capture: capture, finisher: FakeFinisher(), source: source,
+            env: env, terminal: FakeTerminal(key: .stop), capture: capture, finisher: FakeFinisher(), source: source,
             people: nil, now: { clock.now() },
             pause: { _ in
                 clock.advance(0.5)
                 try? await Task.sleep(for: .microseconds(200))
             })
     }
-    while rig.meet.polls.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+    for _ in 0..<1000 where rig.meet.polls.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(rig.meet.polls.count >= 3)
     let byHand = FakeCapture()
     let code = await record(
         env: env, terminal: FakeTerminal(["y", ""]), capture: byHand, finisher: FakeFinisher(), source: source,
@@ -849,4 +860,168 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     #expect(code == 0)
     #expect(byHand.starts == 1)
     #expect(capture.starts == 0)
+}
+
+/// Waits to be let through, as a long transcription does.
+private final class Gate: Finisher, @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    func open() { lock.withLock { isOpen = true } }
+
+    func finish(_ folder: URL, _ session: Session) async throws -> URL {
+        while !lock.withLock({ isOpen }) { try await Task.sleep(for: .milliseconds(2)) }
+        return folder
+    }
+}
+
+/// Looks at what is on disk each time it is asked about a call.
+private final class Looking: People, @unchecked Sendable {
+    private let lock = NSLock()
+    private let capture: ClockCapture
+    private(set) var seen: [(guests: Int, notOk: Set<String>)] = []
+
+    init(_ capture: ClockCapture) { self.capture = capture }
+
+    func mayRecord(_ guests: [Seat]) async -> Verdict {
+        if let folder = capture.folder, let watched = (try? Session.read(folder))?.watched {
+            lock.withLock { seen.append((guests.count, watched.notOk)) }
+        }
+        return .allow
+    }
+
+    func noteDecline(room: String, name: String) async -> Bool { true }
+}
+
+@Test func `a recovered session whose withdrawal cannot be saved is never written up`() async throws {
+    let rig = try Rig()
+    let folder = try rig.killed(firstSeen: [alice: 0, bea: 10])
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+    rig.meet.script = { at in
+        // The folder stops taking writes between the cut at start and the first read.
+        if at == 0 { try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path) }
+        return .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea, ok: at >= 4)])
+    }
+    await rig.watch(20)
+    #expect(rig.transcriber.lengths.isEmpty)
+    #expect(rig.notes(rig.env.notes).isEmpty)
+    #expect(rig.capture.starts == 0)
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]))
+}
+
+@Test func `a watch that stays up still expires old audio`() async throws {
+    let rig = try Rig()
+    try rig.folders.left("20261127-080000", started: rig.clock.now() - 6 * 86400)
+    let clock = rig.clock
+    await rig.watch(2 * 86400 + 20, each: { if $0 == 10 { clock.advance(2 * 86400) } })
+    #expect(rig.folders.sessions.isEmpty)
+}
+
+@Test func `a call whose start time cannot be saved is never said to be recording`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    rig.capture.offset = nil
+    rig.capture.starting = { folder in
+        let file = folder.appendingPathComponent("session.json")
+        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    }
+    await rig.watch(10)
+    #expect(!rig.meet.posts.contains { $0["state"] == "recording" })
+    #expect(rig.folders.sessions.isEmpty)
+}
+
+@Test func `offsets are on disk before the next poll`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    rig.capture.offset = 0.25
+    final class Seen: @unchecked Sendable { var offsets: [Double?] = [] }
+    let seen = Seen()
+    let capture = rig.capture
+    await rig.watch(4, each: { at in
+        guard at == 1, let folder = capture.folder, let session = try? Session.read(folder) else { return }
+        seen.offsets = [session.youOffset, session.themOffset]
+    })
+    #expect(seen.offsets == [0.25, 0.25])
+}
+
+@Test func `a read is judged once, so brain is asked about every read that starts a call`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, label: "Sam Example")]) }
+    // Too far ahead to use when it arrives, and near enough a moment later.
+    rig.meet.ahead = 10.3
+    let brain = FakePeople()
+    brain.status = 1
+    brain.output = Data("{\"verdict\":\"deny\",\"pids\":[\"\(alice)\"]}".utf8)
+    let clock = rig.clock
+    await rig.watch(20, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn), now: {
+        clock.advance(0.2)
+        return clock.now()
+    })
+    #expect(rig.capture.starts == 0)
+}
+
+@Test func `what a read says of the people is on disk before brain is asked`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { at in
+        at < 6 ? .live(room: room) : .live(room: room, guests: [Guest(pid: alice), Guest(pid: bea, ok: false, here: false)])
+    }
+    let people = Looking(rig.capture)
+    await rig.watch(12, people: people)
+    let first = try #require(people.seen.first { $0.guests == 2 })
+    #expect(first.notOk == [bea])
+}
+
+@Test func `a read of two live calls does not use up the one recovery`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed()
+    rig.meet.script = { $0 < 20 ? .live(room: room, guests: [], why: "multiple") : .nobody }
+    final class Seen: @unchecked Sendable { var transcribed: [Double]? }
+    let seen = Seen()
+    let transcriber = rig.transcriber
+    await rig.watch(30, each: { if $0 == 18 { seen.transcribed = transcriber.lengths } })
+    #expect(seen.transcribed == [])
+    #expect(close(rig.transcriber.lengths, 24))
+}
+
+@Test func `a call waiting to be written up stays locked`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { at in
+        if at < 20 { return .live(room: room) }
+        if at < 30 { return .nobody }
+        return at < 50 ? .live(room: other, guests: [Guest(pid: bea)]) : .nobody
+    }
+    let gate = Gate()
+    final class Seen: @unchecked Sendable { var unlocked: Int? }
+    let seen = Seen()
+    let work = rig.env.work
+    await rig.watch(70, finisher: gate, each: { at in
+        guard at == 66 else { return }
+        seen.unlocked = unfinished(in: work).count
+        gate.open()
+    })
+    #expect(rig.capture.starts == 2)
+    #expect(seen.unlocked == 0)
+}
+
+@Test func `a room whose saved call was stopped is not recorded again after a kill`() async throws {
+    let rig = try Rig()
+    _ = try rig.killed(stop: .guestDeclined)
+    rig.meet.script = { _ in .live(room: room) }
+    await rig.watch(20)
+    #expect(rig.capture.starts == 0)
+}
+
+@Test func `a clock set back during a call is polled at once and ends it`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    let clock = rig.clock
+    final class Once: @unchecked Sendable { var done = false }
+    let once = Once()
+    await rig.watch(30, each: { at in
+        guard at == 20, !once.done else { return }
+        once.done = true
+        clock.advance(-11)
+    })
+    #expect(rig.meet.polls.contains(9))
+    #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "unreachable", "kept": "part"]))
 }

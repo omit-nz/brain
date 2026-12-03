@@ -26,28 +26,11 @@ public func source(_ env: Env, transport: (URL) -> Transport) throws -> ConsentC
     }
 }
 
-/// The terminal of a watch: what it says goes to its log. It asks nothing and nothing is typed at
-/// it. A signal ends the process, and the next start finishes what it was recording, as after a
-/// crash.
-public struct WatchTerminal: Terminal {
-    public init() {}
-    public var interactive: Bool { false }
-    public func say(_ line: String) {
-        print(line)
-        fflush(stdout)
-    }
-    public func ask(_ prompt: String) -> String? { nil }
-    public func status(_ line: String) {}
-    public func keys() -> AsyncStream<Key> { AsyncStream { _ in } }
-    public func stopListening() {}
-}
-
 private enum Beat: Sendable {
     case tick
     case capture(CaptureEvent)
     /// The call that just ended is cut back and handed on, once its last events are in.
     case wrap
-    case quit
 }
 
 private let poll: TimeInterval = 2
@@ -57,7 +40,8 @@ private let heartbeat: TimeInterval = 15
 private let patience: TimeInterval = 30
 
 /// `brain meet watch`: records a call only while the consent source vouches for every guest, and
-/// writes it up with no question.
+/// writes it up with no question. Nothing is typed at it: a signal ends it, and the next start
+/// finishes what it was recording, as after a crash.
 public func watch(
     env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, source: ConsentSource, people: People?,
     now: @escaping @Sendable () -> Date, tick: Duration = .milliseconds(500),
@@ -68,19 +52,13 @@ public func watch(
         return 1
     }
     let (beats, send) = AsyncStream<Beat>.makeStream()
-    let keys = terminal.keys()
-    let listening = Task {
-        for await _ in keys { send.yield(.quit) }
-    }
-    defer { listening.cancel() }
-    expire(in: env.work, now: now())
     var watcher = Watcher(
         env: env, held: held, terminal: terminal, capture: capture, finisher: finisher, source: source,
         people: people, now: now, send: send, tracker: Tracker(env.work))
     watcher.cutBack()
 
     send.yield(.tick)
-    loop: for await beat in beats {
+    for await beat in beats {
         switch beat {
         case .tick:
             await watcher.tick()
@@ -91,10 +69,9 @@ public func watch(
             }
         case .capture(let event): await watcher.take(event)
         case .wrap: watcher.wrap()
-        case .quit: break loop
         }
     }
-    await watcher.quit()
+    await watcher.leave()
     return 0
 }
 
@@ -160,29 +137,43 @@ private struct Watcher {
     }
 
     mutating func tick() async {
-        if now() >= next { await ask() }
+        let wait = next.timeIntervalSince(now())
+        // A clock set back must not leave a stretch unpolled.
+        if wait <= 0 || wait > (shut ? backOff : poll) {
+            // A watch stays up for weeks, so old audio is expired as it goes.
+            expire(in: env.work, now: now())
+            await ask()
+        }
         if !shut && now().timeIntervalSince(saidAt) >= heartbeat { tell(standing) }
     }
 
     private mutating func ask() async {
         let sent = now()
         let read = await source.answer()
+        // When the read arrived, which is the one moment it is judged at.
+        let taken = now()
         let refused = refusal(read)
         shut = refused != nil
         if let refused, !saidShut { terminal.say(refused) }
         if case .success = read { saidShut = false } else if shut { saidShut = true }
         next = sent + (shut ? backOff : poll)
 
-        let usable = Tracker.usable(read, now: now())
+        let usable = Tracker.usable(read, now: taken)
         var verdict = Verdict.allow
         if let usable {
-            if unrecovered { recover(usable) }
+            // Two live calls name no guest, so they say nothing of a call that was left.
+            if unrecovered && usable.why != .multiple { recover(usable) }
             pass(on: usable)
             if usable.why == .noneLive { turnedAway = nil }
-            if usable.clean, let people { verdict = await people.mayRecord(usable.guests) }
+            if usable.clean, let people {
+                // What the read says of who is on the call is on disk before brain is waited for.
+                tracker.heed(usable, sent: sent)
+                _ = persist()
+                verdict = await people.mayRecord(usable.guests)
+            }
         }
         let hearing = call.map { $0.heard || now().timeIntervalSince($0.session.started) < patience } ?? true
-        switch tracker.step(read: read, sent: sent, now: now(), hearing: hearing, people: verdict) {
+        switch tracker.step(read: read, sent: sent, now: taken, hearing: hearing, people: verdict) {
         case .idle: try? tracker.save(env.work)
         case .refuse(let room, let stop): turnAway(room, stop)
         case .start(let room): await begin(room)
@@ -194,30 +185,31 @@ private struct Watcher {
     /// What a killed watch left is cut back before anything is waited for, so declined audio never
     /// waits on disk for a read.
     mutating func cutBack() {
-        let found = unfinished(in: env.work).compactMap { folder in (try? Session.read(folder)).map { (folder, $0) } }
-        let left = Set(recoverable(in: env.work).map(\.lastPathComponent))
-        for (folder, session) in found where !left.contains(folder.lastPathComponent) {
-            report(session, settled: false)
+        for folder in unfinished(in: env.work) {
+            // A call that was stopped stays stopped, even when the kill came before that was noted.
+            if let watched = (try? Session.read(folder))?.watched, watched.stop != nil {
+                tracker.stop(watched.room, at: now())
+            }
         }
+        _ = recoverable(in: env.work) { report($0, settled: false) }
     }
 
     /// Sessions a killed watch left, cut back by what this first usable read adds, and written up.
     private mutating func recover(_ read: Reading) {
         unrecovered = false
         for folder in unfinished(in: env.work) {
-            guard var session = try? Session.read(folder), var watched = session.watched else { continue }
+            guard let lock = FileLock(folder), var session = try? Session.read(folder), var watched = session.watched
+            else { continue }
             let before = watched.keepUntil
             watched.withdraw(read)
-            session.vouch(watched, held: held)
-            do { try session.save(folder) } catch {
-                try? FileManager.default.removeItem(at: folder)
-                continue
-            }
             if watched.keepUntil < before { tracker.stop(watched.room, at: now()) }
-            report(session, settled: true)
-        }
-        for folder in recoverable(in: env.work) where (try? Session.read(folder))?.watched != nil {
-            writeUpLater(folder)
+            session.vouch(watched, held: held)
+            // A withdrawal that cannot be kept on disk keeps nothing.
+            let saved = (try? session.save(folder)) != nil
+            if !saved { try? FileManager.default.removeItem(at: folder) }
+            let settled = saved && settle(folder)
+            report(session, settled: settled)
+            if settled { writeUpLater(folder, lock) }
         }
     }
 
@@ -291,8 +283,9 @@ private struct Watcher {
         guard let room = tracker.watched?.room else { return }
         tracker.stop(room, at: now())
         try? tracker.save(env.work)
-        await capture.stop()
+        // Off the disk before anything is waited for, so a kill leaves nothing of it.
         if let folder = call?.folder { try? FileManager.default.removeItem(at: folder) }
+        await capture.stop()
         call = nil
         standing = Told()
         tell(Told(room: room, state: .stopped, reason: .no_sound, kept: Kept.none))
@@ -319,16 +312,13 @@ private struct Watcher {
 
     /// Cut first, then said, then written up.
     mutating func wrap() {
-        if let folder = close() { writeUpLater(folder) }
-    }
-
-    /// Lets go of the call that ended. Its folder, when something of it may be written up.
-    private mutating func close() -> URL? {
-        guard let call else { return nil }
+        guard let call else { return }
         self.call = nil
+        // Whoever records next waits until this one is cut.
+        defer { withExtendedLifetime(call.recording) {} }
         let settled = settle(call.folder)
         report(call.session, settled: settled)
-        return settled ? call.folder : nil
+        if settled { writeUpLater(call.folder, call.lock) }
     }
 
     private mutating func report(_ session: Session, settled: Bool) {
@@ -337,11 +327,12 @@ private struct Watcher {
         tell(Told(room: watched.room, state: .stopped, reason: Reason(watched.stop), kept: kept))
     }
 
-    private mutating func writeUpLater(_ folder: URL) {
+    /// The session stays locked while it waits its turn, so nothing takes it for abandoned.
+    private mutating func writeUpLater(_ folder: URL, _ lock: FileLock) {
         let (before, terminal, finisher) = (writing, terminal, finisher)
         writing = Task {
             await before?.value
-            _ = await writeUp(folder, terminal: terminal, finisher: finisher)
+            _ = await writeUp(folder, terminal: terminal, finisher: finisher, held: lock)
         }
     }
 
@@ -357,13 +348,11 @@ private struct Watcher {
     }
 
     /// A call still being recorded is left as it stands for the next start.
-    mutating func quit() async {
+    mutating func leave() async {
         if call != nil {
             await capture.stop()
             call = nil
         }
-        // From here Ctrl-C ends the process; a write-up it cuts short is done at the next start.
-        terminal.stopListening()
         await posts?.value
         await telling?.value
         await writing?.value

@@ -75,7 +75,7 @@ public struct Session: Codable, Sendable {
 
 /// Held while a session is recorded or written up, so no other run touches it. The system frees it
 /// when the process ends, however it ends.
-public final class FileLock {
+public final class FileLock: Sendable {
     private let descriptor: Int32
 
     public init?(_ folder: URL) {
