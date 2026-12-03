@@ -142,7 +142,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         agents: args.agent_sessions,
     };
     // A store that cannot be read is named in the report, and nothing is asked or written of it.
-    let past = past_choices(dirs, clock, &home, guided, past);
+    let past = past_choices(dirs, clock, &home, &projects, guided, past);
     // Asked last, so answers written for the questions before it still reach them.
     let review_days = match args.review_days {
         None if guided => ask_days(before.as_ref())?,
@@ -259,6 +259,7 @@ fn past_choices(
     dirs: &Dirs,
     clock: &dyn Clock,
     home: &Path,
+    projects: &Path,
     guided: bool,
     given: Choices,
 ) -> anyhow::Result<Choices> {
@@ -301,7 +302,7 @@ fn past_choices(
             .collect();
     }
     if past.agents.is_none() {
-        let files = cli::plural(sessions::agent_files(&sessions::projects()?), "agent file");
+        let files = cli::plural(sessions::agent_files(projects), "agent file");
         past.agents = ask_switch(
             &format!("Also read what agents said? {files}"),
             before.is_some_and(|s| s.agents),
