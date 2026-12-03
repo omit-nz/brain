@@ -2,12 +2,29 @@ import Foundation
 
 /// A guest of the live room, as the consent source lists them.
 public struct Seat: Decodable, Sendable {
+    /// meet's own id for the guest, which is saved with the call.
     public let pid: String
     public let ok: Bool
     public let here: Bool
     /// The name the guest typed, on a row that is here. Held in memory for the people calls only:
     /// never printed, posted, saved or given to a transcriber.
     public let label: String?
+}
+
+extension Seat {
+    private enum Field: String, CodingKey { case pid, ok, here, label }
+
+    public init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: Field.self)
+        pid = try row.decode(String.self, forKey: .pid)
+        // 32 hex digits and nothing else, so no guest's own words pass for it.
+        guard pid.utf8.count == 32, pid.allSatisfy(\.isHexDigit) else {
+            throw DecodingError.dataCorruptedError(forKey: .pid, in: row, debugDescription: "not a guest's id")
+        }
+        ok = try row.decode(Bool.self, forKey: .ok)
+        here = try row.decode(Bool.self, forKey: .here)
+        label = try row.decodeIfPresent(String.self, forKey: .label)
+    }
 }
 
 public enum Why: String, Decodable, Sendable {
@@ -231,7 +248,7 @@ public struct Watched: Codable, Sendable {
         silent ? .distantPast : notOk.compactMap { firstSeen[$0] }.reduce(cleanUntil, min) - margin
     }
 
-    /// Takes a read that is about this call, or about no room.
+    /// Takes what a read says of who is on a call and of what may be kept of this one.
     mutating func fold(_ read: Reading, sent: Date) {
         let presence = read.presence(sent: sent)
         for seat in read.guests {
@@ -242,17 +259,49 @@ public struct Watched: Codable, Sendable {
         margin = max(margin, Double(read.marginMs) / 1000)
     }
 
-    /// Moves how far the call is vouched for to the presence `read` speaks of, when it vouches for
-    /// it: of a meet call, that every guest on it has agreed; of one recorded by hand, that nobody is
-    /// on a meet call. What was vouched for stays so.
-    mutating func vouch(by read: Reading, sent: Date) {
-        if room == nil ? read.why == .noneLive : read.clean { cleanUntil = max(cleanUntil, read.presence(sent: sent)) }
+    /// Takes the next answer for a call being recorded, asked after the one at `last`, and says
+    /// whether the call goes on. A read vouches for a meet call when every guest on it has agreed,
+    /// and for one recorded by hand when nobody is on a meet call; what was vouched for stays so.
+    /// `over` once nobody has been on a call for two reads, `hearing` false once the recording has
+    /// been silent on both sides since it started.
+    mutating func follow(_ read: Reading?, sent: Date, after last: Date, over: Bool, hearing: Bool, people: Verdict) -> Step {
+        // Before anything can end the call, since every end says how far it keeps.
+        if !hearing { silent = true }
+        func end(_ why: Stop?) -> Step {
+            halted = why
+            return .end(keepUntil: keepUntil, stop: stop)
+        }
+        // An answer about another room says nothing about this one. A call recorded by hand has no
+        // room: a read naming any is one that does not vouch for it.
+        guard let read, room == nil || read.room == nil || read.room == room else { return end(.unreachable) }
+        // Every such read says who is here and who is not ok, whatever else it decides.
+        fold(read, sent: sent)
+        if case .deny(let pids) = people { notOk.formUnion(pids) }
+        // Decision row 3: nothing is carried across a gap in the answers.
+        guard milliseconds(sent.timeIntervalSince(last)) <= milliseconds(Tracker.gapLimit) else { return end(.unreachable) }
+        if room == nil ? read.why == .noneLive : read.clean {
+            switch people {
+            case .deny: return end(.guestDeclined)
+            case .failed: return end(.unreachable)
+            case .allow: break
+            }
+            // Vouched for only as of the presence the read speaks of.
+            cleanUntil = max(cleanUntil, read.presence(sent: sent))
+        } else if read.why == .noneLive {
+            if over { return end(nil) }
+        } else {
+            return end(Stop(read.why))
+        }
+        if silent { return end(.noSound) }
+        // A no that has fixed the cut leaves nothing further to record.
+        return stop == nil ? .keep : end(.guestDeclined)
     }
 
     /// A read made after the call, folded as any other: it moves no clean read, so it can only take
-    /// from what was vouched for. One about another room says nothing of it.
+    /// from what was vouched for. One about another room says nothing of it, and none is about a
+    /// call recorded by hand once that is over.
     mutating func withdraw(_ read: Reading, sent: Date) {
-        if read.room == room { fold(read, sent: sent) }
+        if let room, read.room == room { fold(read, sent: sent) }
     }
 }
 
@@ -377,46 +426,12 @@ public struct Tracker: Sendable {
         let usable = Self.usable(read, now: now)
         gone = usable?.why == .noneLive ? gone + 1 : 0
         defer { if over { stopped = [:] } }
-        guard var watched, var last = lastSent else { return begin(usable, sent: sent, people: people) }
-        let step = follow(&watched, &last, usable, sent: sent, hearing: hearing, people: people)
-        lastSent = last
+        guard var watched, let last = lastSent else { return begin(usable, sent: sent, people: people) }
+        let step = watched.follow(usable, sent: sent, after: last, over: over, hearing: hearing, people: people)
+        lastSent = sent
         if case .end = step, let room = watched.room { stop(room, at: now) }
         self.watched = watched
         return step
-    }
-
-    private func follow(
-        _ watched: inout Watched, _ last: inout Date, _ read: Reading?, sent: Date, hearing: Bool, people: Verdict
-    ) -> Step {
-        // Before anything can end the call, since every end says how far it keeps.
-        if !hearing { watched.silent = true }
-        func end(_ stop: Stop?) -> Step {
-            watched.halted = stop
-            return .end(keepUntil: watched.keepUntil, stop: watched.stop)
-        }
-        // An answer about another room says nothing about this one.
-        guard let read, read.room == nil || read.room == watched.room else { return end(.unreachable) }
-        // Every such read says who is here and who is not ok, whatever else it decides.
-        watched.fold(read, sent: sent)
-        if case .deny(let pids) = people { watched.notOk.formUnion(pids) }
-        guard milliseconds(sent.timeIntervalSince(last)) <= milliseconds(Self.gapLimit) else { return end(.unreachable) }
-        last = sent
-        if read.clean {
-            switch people {
-            case .deny: return end(.guestDeclined)
-            case .failed: return end(.unreachable)
-            case .allow: break
-            }
-            // Clean only as of the presence it was read from.
-            watched.vouch(by: read, sent: sent)
-        } else if read.why == .noneLive {
-            if over { return end(nil) }
-        } else {
-            return end(Stop(read.why))
-        }
-        if watched.silent { return end(.noSound) }
-        // A no that has fixed the cut leaves nothing further to record.
-        return watched.stop == nil ? .keep : end(.guestDeclined)
     }
 
     private mutating func begin(_ read: Reading?, sent: Date, people: Verdict) -> Step {

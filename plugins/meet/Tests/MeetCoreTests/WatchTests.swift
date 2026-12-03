@@ -72,9 +72,10 @@ private final class FakeMeet: @unchecked Sendable {
             let at = self.clock.now().timeIntervalSince(t0)
             self.lock.withLock { self.all.append(Request(path: path, method: method, headers: headers, body: body, at: at)) }
             if method == "POST" { return (204, Data()) }
+            let answer = self.script(at)
             let stamp = Int(((self.clock.now().timeIntervalSince1970 + self.ahead) * 1000).rounded())
             var live: [String: Any] = ["asOf": stamp, "presenceAt": stamp, "marginMs": 6000, "hold": false]
-            switch self.script(at) {
+            switch answer {
             case .status(let status): return (status, Data())
             case .nobody:
                 live.merge(["room": NSNull(), "clean": false, "why": "none_live", "guests": [Any]()]) { $1 }
@@ -1364,10 +1365,11 @@ private final class Free: Finisher, @unchecked Sendable {
 /// the run ends itself or Enter is pressed `press` seconds in.
 private func byHand(
     _ rig: Rig, _ finisher: Finisher, answers: [String] = ["y", ""], press: TimeInterval = 60, key: Key = .stop,
-    wall: Wall = Wall(),
+    wall: Wall = Wall(), listening: (@Sendable () -> Void)? = nil,
     script: @escaping @Sendable (TimeInterval) -> Answer
 ) async -> (code: Int32, said: FakeTerminal) {
     let terminal = FakeTerminal(answers, key: nil)
+    terminal.listening = listening
     // Enter, should neither the script nor the run itself end it: five seconds of the machine's time.
     let backstop = Task {
         try await Task.sleep(for: .seconds(5))
@@ -1467,6 +1469,7 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
     #expect(run.code == 0)
     #expect(finisher.finished.isEmpty)
     #expect(rig.folders.sessions.isEmpty)
+    #expect(run.said.said.last == "Nothing was kept: the recording could not be saved.")
 }
 
 @Test func `a wall clock stepped while capture starts moves no cut`() async throws {
@@ -1801,7 +1804,8 @@ func `a hand run ended by a key keeps nothing past its last empty read less the 
         if at >= 10, let folder = capture.folder { try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path) }
         return .nobody
     }
-    #expect(run.said.everything.contains("the recording could not be saved"))
+    // Nothing can be written there, and nothing deleted.
+    #expect(run.said.said.last == "Not written up: the recording could not be saved, and it could not be deleted. brain meet drop deletes it.")
     #expect(rig.transcriber.lengths.isEmpty)
 }
 
@@ -1897,4 +1901,88 @@ func `a hand run ended by a key keeps nothing past its last empty read less the 
     let clock = rig.clock
     #expect(await record(env: rig.env, terminal: terminal, capture: rig.capture, finisher: finisher, source: nil, now: { clock.now() }, steady: seconds(clock), tick: .milliseconds(5)) == 0)
     #expect(finisher.finished.count == 1)
+}
+
+/// The Mac sleeps for 100 s after the answer to the read asked at 30 s, and a call may have started
+/// just before it did.
+@Test(arguments: [9.0, 100.0], [false, true])
+func `a hand run its source limits ends at a gap in the answers and keeps nothing from it on`(
+    asleep: Double, joined: Bool
+) async throws {
+    let rig = try Rig()
+    final class Slept: @unchecked Sendable { var at: TimeInterval? }
+    let (slept, clock) = (Slept(), rig.clock)
+    let run = await byHand(rig, Free(rig), press: 200) { at in
+        if at >= 30 && slept.at == nil {
+            slept.at = at
+            clock.advance(asleep)
+            return .nobody
+        }
+        return joined && slept.at != nil ? .live(room: room) : .nobody
+    }
+    #expect(run.code == 0)
+    #expect(run.said.everything.contains(joined ? "a meet call is on" : "the consent check could not be reached"))
+    // Capture starts at 2 s, and the last read before the sleep was asked at 30 s.
+    #expect(close(rig.transcriber.lengths, 22))
+}
+
+@Test func `a hand run that sleeps before its first read in the call keeps nothing`() async throws {
+    let rig = try Rig()
+    let clock = rig.clock
+    let run = await byHand(rig, Free(rig), press: 200, listening: { clock.advance(100) }) { _ in .nobody }
+    #expect(run.said.everything.contains("the consent check could not be reached"))
+    #expect(rig.transcriber.lengths.isEmpty)
+}
+
+/// The gap in a run is counted from when it is recorded, however long that took to begin.
+@Test func `a capture slow to start is no gap in a hand run`() async throws {
+    let rig = try Rig()
+    rig.capture.slow = 20
+    let run = await byHand(rig, Free(rig)) { _ in .nobody }
+    #expect(!run.said.everything.contains("Stopped:"))
+    #expect(!rig.transcriber.lengths.isEmpty)
+}
+
+@Test func `a later hand run's reads cut nothing from one that ended before it`() async throws {
+    let rig = try Rig()
+    _ = await byHand(rig, FakeFinisher(), press: 40, key: .keep) { _ in .nobody }
+    let folder = rig.env.work.appendingPathComponent(try #require(rig.folders.sessions.first))
+    let before = try left(folder)
+    rig.meet.extra = ["marginMs": 12000]
+    _ = await byHand(rig, FakeFinisher(), answers: ["n", "n"]) { _ in .nobody }
+    #expect(try left(folder) == before)
+}
+
+@Test func `a hand run whose end cannot be saved says that`() async throws {
+    let rig = try Rig()
+    let capture = rig.capture
+    let run = await byHand(rig, FakeFinisher(), press: 30) { at in
+        if at >= 30, let file = capture.folder?.appendingPathComponent("watch.json") {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        }
+        return .nobody
+    }
+    #expect(run.said.said.last == "Nothing was kept: the recording could not be saved.")
+    #expect(rig.folders.sessions.isEmpty)
+}
+
+/// meet derives each guest's id, 32 hex digits. Anything else may be a guest's own words, which
+/// would be saved with the call.
+@Test(arguments: [
+    "Gail Example", "0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdef0",
+    "0123456789abcdef0123456789abcdeg",
+])
+func `a guest listed under anything but meet's id records nothing`(pid: String) async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: pid)]) }
+    await rig.watch(10)
+    #expect(rig.capture.starts == 0)
+}
+
+@Test func `a guest's id may be written in either case`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice.uppercased())]) }
+    await rig.watch(10)
+    #expect(rig.capture.starts == 1)
 }

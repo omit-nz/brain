@@ -153,6 +153,8 @@ public func record(
     var watch = SilenceWatch(start: began.timeIntervalSinceReferenceDate)
     var devices: [Side: String] = [:]
     var peaks: [Side: Float] = [:]
+    /// When the last answer was asked for, or when recording began.
+    var asked = session.started
     // The stream ending without a key keeps the audio.
     var pressed = Key.keep
     /// Why the consent source ended the run, when it did.
@@ -178,11 +180,16 @@ public func record(
             pressed = key
             break loop
         case .read(let read, let sent):
-            if let read { claimed.hear(read, sent: sent) }
-            // A run that went on without the source is ended by a meet call, and limited from then.
-            if read?.why != .noneLive && (read != nil || claimed.limited) {
-                ended = read == nil ? "the consent check could not be reached" : "a meet call is on"
+            let step = claimed.follow(read, sent: sent, after: asked)
+            asked = sent
+            // A meet call ends any run, one that went on without the source too, and limits it. A run
+            // already limited ends with whatever else would end a watched call: an answer missing or
+            // late.
+            if let read, read.why != .noneLive {
+                ended = "a meet call is on"
                 claimed.limited = true
+            } else if step != .keep && claimed.limited {
+                ended = "the consent check could not be reached"
             }
             claimed.limit(&session, held: env.held)
             if claimed.limited && (try? session.save(folder)) == nil { ended = ended ?? "the recording could not be saved" }
@@ -209,9 +216,15 @@ public func record(
     // Whoever records next waits until this one is cut.
     claimed.lock = nil
     guard kept else {
+        let why =
+            unsaved
+            ? "the recording could not be saved"
+            : ended.map { "\($0) and the recording could not be cut to before it" }
+                ?? "the consent check vouched for none of the recording"
         terminal.say(
-            ended.map { "Nothing was kept: \($0) and the recording could not be cut to before it." }
-                ?? "Nothing was kept: the consent check vouched for none of the recording.")
+            FileManager.default.fileExists(atPath: folder.path)
+                ? "Not written up: \(why), and it could not be deleted. brain meet drop deletes it."
+                : "Nothing was kept: \(why).")
         return 0
     }
     if ended == nil && pressed == .keep {
@@ -297,9 +310,10 @@ private struct Claim {
     /// The run is kept only as far as that.
     var limited = false
 
-    mutating func hear(_ read: Reading, sent: Date) {
-        heard.fold(read, sent: sent)
-        heard.vouch(by: read, sent: sent)
+    /// Follows the run by one answer, asked after the one at `last`, as a watched call is followed.
+    /// No people are asked and silence ends nothing: nobody is on a meet call while it goes on.
+    mutating func follow(_ read: Reading?, sent: Date, after last: Date) -> Step {
+        heard.follow(read, sent: sent, after: last, over: false, hearing: true, people: .allow)
     }
 
     /// Puts the run's limit in its session, when it has one. `held` is there whenever a source is.
@@ -322,7 +336,8 @@ private func claim(
     let sent = time()
     if let read = Tracker.usable(await source.answer(), now: now()) {
         take(read, sent: sent, fromSessionsLeftIn: env)
-        claim.hear(read, sent: sent)
+        // The run's first answer comes after none.
+        _ = claim.follow(read, sent: sent, after: sent)
         if read.why == .noneLive {
             claim.limited = true
             return claim

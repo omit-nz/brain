@@ -272,6 +272,8 @@ private final class Answers: ConsentSource, @unchecked Sendable {
     private var answers: [(clean: Bool, why: Why?)?]
     private let clock: Clock
     private(set) var reads = 0
+    /// Runs as each read is answered, with how many have been.
+    var answered: @Sendable (Int) -> Void = { _ in }
 
     init(_ clock: Clock, _ answers: [(clean: Bool, why: Why?)?]) {
         self.clock = clock
@@ -279,10 +281,11 @@ private final class Answers: ConsentSource, @unchecked Sendable {
     }
 
     func read() async throws -> Reading {
-        let answer = lock.withLock {
+        let (count, answer) = lock.withLock {
             reads += 1
-            return answers.count > 1 ? answers.removeFirst() : answers[0]
+            return (reads, answers.count > 1 ? answers.removeFirst() : answers[0])
         }
+        defer { answered(count) }
         guard let answer else { throw Offline() }
         let room: String? = answer.why == .noneLive ? nil : "r1"
         return Reading(
@@ -458,16 +461,9 @@ private final class Probe: Terminal, Finisher, @unchecked Sendable {
         return terminal.ask(prompt)
     }
     func status(_ line: String) {}
-    /// Twenty seconds into the call, and Enter once the source has been asked in them.
     func keys() -> AsyncStream<Key> {
         note("recording")
-        clock.advance(20)
-        let keys = terminal.keys()
-        Task { [terminal] in
-            try? await Task.sleep(for: .milliseconds(100))
-            terminal.press(.stop)
-        }
-        return keys
+        return terminal.keys()
     }
     func stopListening() { terminal.stopListening() }
 
@@ -481,7 +477,16 @@ private final class Probe: Terminal, Finisher, @unchecked Sendable {
     let folders = try Folders()
     try folders.left("20261203-080000", started: Clock().now() - 100)
     let probe = Probe(["y", "y", ""], folders.env.work)
-    #expect(await run(folders, probe, Audible(), probe, [nobody], clock: probe.clock) == 0)
+    let (clock, terminal, source) = (probe.clock, probe.terminal, Answers(probe.clock, [nobody]))
+    // Two seconds go by with each read, and Enter comes some twenty into the call.
+    source.answered = { count in
+        clock.advance(2)
+        if count >= 12 { terminal.press(.stop) }
+    }
+    #expect(
+        await record(
+            env: folders.env, terminal: probe, capture: Audible(), finisher: probe, source: source, now: clock.now,
+            steady: seconds(clock), tick: .milliseconds(5), poll: .milliseconds(1)) == 0)
     #expect(probe.seen == ["question held", "write up free", "question held", "question held", "recording held", "write up free"])
 }
 

@@ -75,7 +75,11 @@ final class FakeTerminal: Terminal, @unchecked Sendable {
         onStatus?(line, self)
     }
 
+    /// Runs as brain meet begins to listen, with capture running.
+    var listening: (@Sendable () -> Void)?
+
     func keys() -> AsyncStream<Key> {
+        listening?()
         let (stream, continuation) = AsyncStream<Key>.makeStream()
         lock.withLock { self.continuation = continuation }
         if let key { continuation.yield(key) }
