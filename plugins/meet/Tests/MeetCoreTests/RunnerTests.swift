@@ -120,14 +120,18 @@ func `a call of brain whose pipe stays open is the only one, however many reads 
     let script = try StandIn()
     defer { script.end() }
     // Its start returns once the program is listed, so there is one to end.
-    // It ignores every signal it can that would end it, so only one that cannot be ignored does.
+    // It ignores hangup, interrupt, quit and terminate, so a runner that sends one of those leaves it
+    // running.
     let brain = try script.brain("trap '' HUP INT QUIT TERM; echo $$ >> '\(script.list.path)'; linger", patience: .milliseconds(200)) { run in
         let child = try spawnProgram(run)
         let latest = ContinuousClock.now + ample
         while script.pids().isEmpty, ContinuousClock.now < latest { usleep(10_000) }
         return child
     }
+    let began = ContinuousClock.now
     #expect(await brain.mayRecord([crowd[0]]) == .failed)
+    // Given up on, not waited for until it ran out by itself.
+    #expect(ContinuousClock.now - began < .seconds(30))
     #expect(await until { !script.pids().isEmpty })
     let pid = try #require(script.pids().first)
     #expect(await until { kill(pid, 0) != 0 })
