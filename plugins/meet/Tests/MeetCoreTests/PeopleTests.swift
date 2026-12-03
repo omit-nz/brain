@@ -21,8 +21,11 @@ final class FakePeople: @unchecked Sendable {
         /// Ends when the program does, whatever is done to whoever waits for it.
         func result() async -> (status: Int32, output: Data) {
             let wait = Double(people.sleeps.components.seconds)
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global().asyncAfter(deadline: .now() + wait) { continuation.resume() }
+            // One that answers at once takes no turn on a queue a busy machine is slow to give.
+            if wait > 0 {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + wait) { continuation.resume() }
+                }
             }
             return (people.status, people.output)
         }

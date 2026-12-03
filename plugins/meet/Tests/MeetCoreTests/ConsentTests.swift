@@ -503,6 +503,37 @@ private final class FakeTransport: @unchecked Sendable {
     await #expect(throws: ConsentError.status(401)) { try await client.read() }
 }
 
+/// A request that goes on for twenty seconds whatever is asked of it, and notes being let go.
+private final class Hanging: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var letGo: Int { lock.withLock { count } }
+
+    var transport: Transport {
+        { _, _, _, _ in
+            await withTaskCancellationHandler {
+                await Task.detached { try? await Task.sleep(for: .seconds(20)) }.value
+            } onCancel: {
+                self.lock.withLock { self.count += 1 }
+            }
+            return (200, try body("live", "clean"))
+        }
+    }
+}
+
+@Test func `a request not answered in four seconds is given up, read or post`() async throws {
+    let source = Hanging()
+    let client = ConsentClient(transport: source.transport, token: { "tok" })
+    let began = ContinuousClock.now
+    async let posted: Void = client.post(room: nil, state: .idle, reason: nil, kept: nil)
+    await #expect(throws: URLError(.timedOut)) { try await client.read() }
+    await posted
+    let waited = ContinuousClock.now - began
+    #expect(waited >= .seconds(4))
+    #expect(waited < .seconds(15))
+    #expect(source.letGo == 2)
+}
+
 @Test func `the token is read for every call, and none sends nothing`() async throws {
     let fake = FakeTransport()
     let client = ConsentClient(transport: fake.transport, token: { throw CocoaError(.fileNoSuchFile) })

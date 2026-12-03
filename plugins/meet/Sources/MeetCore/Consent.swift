@@ -80,6 +80,26 @@ extension ConsentSource {
 /// One request to the consent source, whose base URL the transport holds.
 public typealias Transport = @Sendable (_ path: String, _ method: String, _ headers: [String: String], _ body: Data?) async throws -> (status: Int, data: Data)
 
+/// What `work` gave within `patience`. The wait ends then whether or not the work does, and the work
+/// is told to stop.
+func within<T: Sendable>(_ patience: Duration, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+    let (answers, send) = AsyncThrowingStream<T, Error>.makeStream()
+    let working = Task {
+        do { send.yield(try await work()) } catch { send.finish(throwing: error) }
+    }
+    let deadline = Task {
+        try await Task.sleep(for: patience)
+        send.finish(throwing: URLError(.timedOut))
+    }
+    defer {
+        working.cancel()
+        deadline.cancel()
+    }
+    var waiting = answers.makeAsyncIterator()
+    guard let first = try await waiting.next() else { throw CancellationError() }
+    return first
+}
+
 public enum ConsentError: Error, Equatable {
     case status(Int)
     case noToken
@@ -105,6 +125,8 @@ private struct Post: Encodable {
 
 /// The two requests brain makes of a consent source.
 public final class ConsentClient: ConsentSource {
+    /// For the whole of each request.
+    private static let patience = Duration.seconds(4)
     private let transport: Transport
     private let token: @Sendable () throws -> String
 
@@ -114,7 +136,7 @@ public final class ConsentClient: ConsentSource {
     }
 
     public func read() async throws -> Reading {
-        let (status, data) = try await transport("/device/live", "GET", ["Authorization": "Bearer \(try token())"], nil)
+        let (status, data) = try await send("/device/live", "GET", ["Authorization": "Bearer \(try token())"], nil)
         guard status == 200 else { throw ConsentError.status(status) }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
@@ -126,7 +148,11 @@ public final class ConsentClient: ConsentSource {
         guard let token = try? token(),
             let body = try? JSONEncoder().encode(Post(room: room, state: state.rawValue, reason: reason?.rawValue, kept: kept?.rawValue))
         else { return }
-        _ = try? await transport("/device/state", "POST", ["Authorization": "Bearer \(token)", "Content-Type": "application/json"], body)
+        _ = try? await send("/device/state", "POST", ["Authorization": "Bearer \(token)", "Content-Type": "application/json"], body)
+    }
+
+    private func send(_ path: String, _ method: String, _ headers: [String: String], _ body: Data?) async throws -> (status: Int, data: Data) {
+        try await within(Self.patience) { [transport] in try await transport(path, method, headers, body) }
     }
 }
 
