@@ -498,7 +498,7 @@ private final class FakeTransport: @unchecked Sendable {
         await #expect(throws: (any Error).self) { try await client.read() }
     }
     #expect(fake.asked.allSatisfy { $0.path == "/device/live" && $0.method == "GET" && $0.body == nil })
-    #expect(fake.asked.allSatisfy { $0.headers["Authorization"] == "Bearer tok" })
+    #expect(fake.asked.allSatisfy { $0.headers == ["Authorization": "Bearer tok"] })
     fake.answer = .success((401, clean))
     await #expect(throws: ConsentError.status(401)) { try await client.read() }
 }

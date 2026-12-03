@@ -27,6 +27,19 @@ private let crowd = (0..<2000).map { Seat(pid: "\($0)", ok: true, here: true, la
     #expect(ContinuousClock.now - began < .seconds(6))
 }
 
+@Test func `a brain given up on is ended`() async throws {
+    let note = FileManager.default.temporaryDirectory.appendingPathComponent("brain-pid-\(UUID().uuidString)")
+    let brain = try standIn("echo $$ > '\(note.path)'; exec sleep 30", patience: .seconds(5))
+    #expect(await brain.mayRecord([crowd[0]]) == .failed)
+    let pid = try #require(pid_t(try String(contentsOf: note, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+    var running = true
+    for _ in 0..<100 where running {
+        running = kill(pid, 0) == 0
+        if running { try await Task.sleep(for: .milliseconds(50)) }
+    }
+    #expect(!running)
+}
+
 @Test func `an answer longer than a pipe holds is read`() async throws {
     let brain = try standIn(
         "cat > /dev/null; printf '{\"verdict\":\"deny\",\"pids\":[\"'; head -c 300000 /dev/zero | tr '\\0' a; printf '\"]}'; exit 1",

@@ -701,6 +701,53 @@ private struct Slow: Spawned {
     #expect(rig.notes(rig.env.notes).count == 1)
 }
 
+/// The consent source, with the word that a call is being recorded held up on the way by `held`.
+private func slowToHearOfRecording(_ rig: Rig, held: @escaping @Sendable () async -> Void) -> ConsentClient {
+    let wire = rig.meet.transport
+    return ConsentClient(
+        transport: { request in
+            if request.body.map({ String(decoding: $0, as: UTF8.self).contains("recording") }) == true { await held() }
+            return try await wire(request)
+        }, patience: .seconds(60), token: { "device-token" })
+}
+
+@Test func `watch waits for its last post before it returns`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room) }
+    let source = slowToHearOfRecording(rig) { await Task.detached { try? await Task.sleep(for: .seconds(2)) }.value }
+    await rig.watch(2, source: source)
+    #expect(rig.meet.posts.compactMap { $0["state"] } == ["recording"])
+}
+
+@Test func `a post waits for the one said before it`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { $0 < 10 ? .live(room: room) : .nobody }
+    let (gate, open) = AsyncStream<Void>.makeStream()
+    let source = slowToHearOfRecording(rig) {
+        await Task.detached { for await _ in gate { break } }.value
+    }
+    // Long after the call has ended, and what was said of its end has had time to overtake.
+    await rig.watch(
+        24, source: source,
+        each: { at in
+            if at != 20 { return }
+            try? await Task.sleep(for: .milliseconds(200))
+            open.yield()
+        })
+    let states = rig.meet.posts.compactMap { $0["state"] }
+    #expect(Array(states.prefix(2)) == ["recording", "stopped"])
+}
+
+@Test func `watch waits for brain to be told of a guest's no before it returns`() async throws {
+    let rig = try Rig()
+    rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, ok: false, label: "Sam Example")]) }
+    let brain = FakePeople()
+    brain.sleeps = .milliseconds(300)
+    await rig.watch(2, people: BrainPeople(brain: "/usr/local/bin/brain", patience: .seconds(20), spawn: brain.spawn))
+    #expect(brain.started.map(\.arguments) == [["people", "note-decline"]])
+    #expect(brain.ended == 1)
+}
+
 @Test func `a fresh read can only shorten a recovered session`() async throws {
     let clean = try Rig()
     _ = try clean.killed(firstSeen: [alice: 0, bea: 10])
