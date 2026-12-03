@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use super::{Archive, Ledger, hash};
 use crate::config::REVIEW_DAYS;
+use crate::debug_env::test_var;
 
 /// The days an import spread its first reviews over.
 const SPREAD: u64 = 90;
@@ -172,7 +173,8 @@ pub enum Left {
 
 /// A test that kills a run part-way sets one of these; release builds never read them.
 fn abort_at(hook: &str, reached: usize) {
-    if cfg!(debug_assertions) && std::env::var(hook).is_ok_and(|n| n.parse() == Ok(reached)) {
+    let at = test_var(hook).and_then(|n| n.to_str()?.parse().ok());
+    if at == Some(reached) {
         std::process::abort();
     }
 }
@@ -180,8 +182,7 @@ fn abort_at(hook: &str, reached: usize) {
 /// A test that acts while a run is part-way makes the file this names: the run renames it to
 /// `<name>.waiting` to say it is there, and waits until that is gone.
 fn wait_at_gate() {
-    let gate = std::env::var_os("BRAIN_TEST_CLEAR_GATE").filter(|_| cfg!(debug_assertions));
-    let Some(gate) = gate.map(PathBuf::from) else {
+    let Some(gate) = test_var("BRAIN_TEST_CLEAR_GATE").map(PathBuf::from) else {
         return;
     };
     let waiting = gate.with_extension("waiting");
