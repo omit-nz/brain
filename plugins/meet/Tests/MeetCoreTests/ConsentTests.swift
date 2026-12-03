@@ -81,6 +81,8 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     ("asOf 11 s ahead", reading(2, asOf: at(13))),
     ("presenceAt after asOf", reading(2, presenceAt: at(2.001))),
     ("presenceAt 11 s before asOf", reading(2, presenceAt: at(-9))),
+    ("times far out of range", reading(2, asOf: Date(timeIntervalSince1970: 1e297))),
+    ("presenceAt far out of range", reading(2, presenceAt: Date(timeIntervalSince1970: -1e297))),
     ("another room read clean", reading(2, room: "r2")),
     ("clean with no room", reading(2, room: nil)),
     ("clean with a why", reading(2, why: .unknown)),
@@ -106,7 +108,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     let old = Date(timeIntervalSince1970: 1_796_299_990.123)
     var tracker = Tracker()
     let read = Reading(asOf: old, presenceAt: old, marginMs: 6000, room: "r1", hold: false, clean: true, why: nil, guests: [seat("a")])
-    #expect(tracker.step(read: .success(read), sent: now, now: now, hearing: true) == .start(room: "r1"))
+    #expect(tracker.step(read: .success(read), sent: now, now: now, hearing: true, people: .allow) == .start(room: "r1"))
 }
 
 @Test func `row 2 idle stays idle on an unusable read`() {
@@ -206,7 +208,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(tracker.poll(2 + 12 * 3600 + 1, reading(2 + 12 * 3600 + 1)) == .start(room: "r1"))
 }
 
-@Test func `every clean poll writes keepUntil`() {
+@Test func `every clean poll writes keepUntil`() throws {
     var tracker = recording()
     var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
     for second in [2.0, 4, 6] {
@@ -215,6 +217,15 @@ private let unusable: [(String, Result<Reading, Error>)] = [
         #expect(session.keepUntil == at(second - 6))
         #expect(session.cleanUntil == at(second))
     }
+    // A killed recorder has only what is on disk.
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("session-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try session.save(folder)
+    session = try Session.read(folder)
+    let mode = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("session.json").path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+    #expect(session.keepUntil == at(0))
     #expect(session.watch == true)
     #expect(session.room == "r1")
     #expect(session.firstSeen == ["a": at(0)])
@@ -256,7 +267,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
 @Test func `firstSeen is the earlier of request-sent and presenceAt`() {
     var tracker = Tracker()
     let read = reading(0, asOf: at(9), presenceAt: at(6))
-    _ = tracker.step(read: read, sent: at(0), now: at(0.5), hearing: true)
+    _ = tracker.step(read: read, sent: at(0), now: at(0.5), hearing: true, people: .allow)
     #expect(tracker.call?.firstSeen == ["a": at(-3)])
 }
 
@@ -276,6 +287,56 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     tracker.cleanPolls(2, 28)
     #expect(tracker.poll(30, reading(30), hearing: false) == .end(keepUntil: at(0), stop: .noSound))
     #expect(Kept(keepUntil: at(0), started: at(0), stop: .noSound) == .none)
+    // The session is what a trim or a recovery reads.
+    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
+    tracker.save(into: &session)
+    #expect(session.keepUntil == at(0))
+    #expect(session.stop == .noSound)
+}
+
+/// A call known silent keeps nothing, however the poll that found it so also ends it.
+@Test func `a silent call keeps nothing whatever else ends it`() {
+    let reads: [(Result<Reading, Error>, Stop)] = [(.failure(Offline()), .unreachable), (declined(30), .guestDeclined)]
+    for (read, stop) in reads {
+        var tracker = recording()
+        tracker.cleanPolls(2, 28)
+        #expect(tracker.poll(30, read, hearing: false) == .end(keepUntil: at(0), stop: stop), "\(stop)")
+        #expect(tracker.call?.keepUntil == at(0))
+    }
+}
+
+@Test func `a damaged watch-state file starts nothing until a none_live read`() throws {
+    let folders = try Folders()
+    try Data("{garbage".utf8).write(to: folders.env.work.appendingPathComponent("watch-state.json"))
+    var tracker = Tracker(folders.env.work)
+    #expect(tracker.poll(0, reading(0)) == .idle)
+    #expect(tracker.poll(13 * 3600, reading(13 * 3600)) == .idle)
+    // Another restart before the way out still starts nothing.
+    try tracker.save(folders.env.work)
+    var again = Tracker(folders.env.work)
+    #expect(again.poll(13 * 3600 + 2, reading(13 * 3600 + 2)) == .idle)
+    #expect(again.poll(13 * 3600 + 4, noneLive(13 * 3600 + 4)) == .idle)
+    #expect(again.poll(13 * 3600 + 6, reading(13 * 3600 + 6)) == .start(room: "r1"))
+}
+
+@Test func `with no watch-state file a clean read starts`() throws {
+    var tracker = Tracker(try Folders().env.work)
+    #expect(tracker.poll(0, reading(0)) == .start(room: "r1"))
+}
+
+@Test func `skew is measured when the read is taken`() {
+    var tracker = Tracker()
+    let read = reading(12)
+    #expect(tracker.step(read: read, sent: at(0), now: at(3), hearing: true, people: .allow) == .start(room: "r1"))
+}
+
+@Test func `a normally ended room waits for a none_live read`() {
+    var tracker = recording()
+    _ = tracker.poll(2, noneLive(2))
+    #expect(tracker.poll(4, noneLive(4)) == .end(keepUntil: at(-6), stop: nil))
+    #expect(tracker.poll(6, reading(6)) == .idle)
+    #expect(tracker.poll(8, noneLive(8)) == .idle)
+    #expect(tracker.poll(10, reading(10)) == .start(room: "r1"))
 }
 
 @Test func `a people deny stops as guest_declined and a failure as unreachable`() {
@@ -395,7 +456,7 @@ private final class FakeTransport: @unchecked Sendable {
         fake.answer = .success((200, try body("live", name)))
         let read = try await ConsentClient(transport: fake.transport, token: { "tok" }).read()
         var tracker = Tracker()
-        #expect(tracker.step(read: .success(read), sent: now, now: now, hearing: true) == step, "\(name)")
+        #expect(tracker.step(read: .success(read), sent: now, now: now, hearing: true, people: .allow) == step, "\(name)")
         #expect((tracker.call?.hold ?? false) == held, "\(name)")
     }
 }

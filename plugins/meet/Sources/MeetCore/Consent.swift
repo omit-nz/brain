@@ -131,9 +131,10 @@ public enum Step: Equatable, Sendable {
     case end(keepUntil: Date, stop: Stop?)
 }
 
-/// Whole milliseconds, which is what the wire carries.
-private func milliseconds(_ interval: TimeInterval) -> Int {
-    Int((interval * 1000).rounded())
+/// Whole milliseconds, which is what the wire carries. A `Double`, since a time the source made up
+/// may fit no integer.
+private func milliseconds(_ interval: TimeInterval) -> Double {
+    (interval * 1000).rounded()
 }
 
 /// Decides from the history of polls what of a call may be kept.
@@ -141,9 +142,11 @@ public struct Tracker: Sendable {
     /// The most that may pass between two usable reads of a call: a poll, its timeout and slack.
     public static let gapLimit: TimeInterval = 8
     private static let marginFloor: TimeInterval = 6
-    private static let skew = 10_000
+    private static let skew = 10_000.0
     private static let stoppedFor: TimeInterval = 12 * 3600
     private static let file = "watch-state.json"
+    /// In place of a room's name: which rooms were stopped is not known.
+    private static let anyRoom = "*"
 
     /// The call being recorded, or the one that just ended.
     public struct Call: Sendable {
@@ -158,9 +161,11 @@ public struct Tracker: Sendable {
         public var over = false
         var lastSent: Date
         var gone = 0
+        /// Nothing was heard on either side from the start, so there is nothing to keep.
+        var silent = false
 
         public var keepUntil: Date {
-            notOk.compactMap { firstSeen[$0] }.reduce(cleanUntil, min) - margin
+            silent ? started : notOk.compactMap { firstSeen[$0] }.reduce(cleanUntil, min) - margin
         }
 
         mutating func fold(_ read: Reading, sent: Date) {
@@ -183,8 +188,13 @@ public struct Tracker: Sendable {
 
     /// With the stopped rooms an earlier run left in `work`.
     public init(_ work: URL) {
-        if let data = try? Data(contentsOf: work.appendingPathComponent(Self.file)) {
-            stopped = (try? JSONDecoder().decode([String: Date].self, from: data)) ?? [:]
+        let url = work.appendingPathComponent(Self.file)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            stopped = try JSONDecoder().decode([String: Date].self, from: Data(contentsOf: url))
+        } catch {
+            // Any room may be one that was stopped, until nobody is on a call.
+            stopped = [Self.anyRoom: .distantFuture]
         }
     }
 
@@ -221,7 +231,7 @@ public struct Tracker: Sendable {
     /// One poll: `sent` is when it was asked, `now` when this Mac took it, `hearing` false once a
     /// recording has been silent on both sides since it started.
     public mutating func step(
-        read: Result<Reading, Error>, sent: Date, now: Date, hearing: Bool, people: Verdict = .allow
+        read: Result<Reading, Error>, sent: Date, now: Date, hearing: Bool, people: Verdict
     ) -> Step {
         stopped = stopped.filter { now.timeIntervalSince($0.value) < Self.stoppedFor }
         let usable = Self.usable(read, now: now)
@@ -239,6 +249,8 @@ public struct Tracker: Sendable {
     }
 
     private func follow(_ call: inout Call, _ read: Reading?, sent: Date, hearing: Bool, people: Verdict) -> Step {
+        // Before anything can end the call, since every end says how far it keeps.
+        if !hearing { call.silent = true }
         func end(_ stop: Stop?) -> Step { .end(keepUntil: call.keepUntil, stop: stop) }
         // A clean answer about another room says nothing about this one.
         guard let read, !read.clean || read.room == call.room else { return end(.unreachable) }
@@ -261,8 +273,7 @@ public struct Tracker: Sendable {
         } else {
             return end(Stop(read.why))
         }
-        if !hearing { return .end(keepUntil: call.started, stop: .noSound) }
-        return .keep
+        return call.silent ? end(.noSound) : .keep
     }
 
     private mutating func begin(_ read: Reading?, sent: Date, now: Date, people: Verdict) -> Step {
@@ -271,6 +282,7 @@ public struct Tracker: Sendable {
             stopped = [:]
             return .idle
         }
+        if stopped[Self.anyRoom] != nil { return .idle }
         if let room = read.room, stopped[room] != nil { return .idle }
         if !read.clean { return .refuse(room: read.room, stop: Stop(read.why)) }
         guard let room = read.room, people != .failed else { return .idle }
