@@ -45,6 +45,11 @@ public struct Session: Codable, Sendable {
     public var ended: Date?
     /// What a call `brain meet watch` recorded has vouched for. Nil on a call started by hand.
     public var watched: Watched?
+    /// How far a call started by hand may be kept, once its consent source cut it short.
+    public var cutAt: Date?
+
+    /// How far the audio may be kept, when that is not all of it.
+    var keepUntil: Date? { watched?.keepUntil ?? cutAt }
 
     public init(started: Date, consentAt: Date, me: String, with: [String], notes: String) {
         self.started = started
@@ -60,28 +65,31 @@ public struct Session: Codable, Sendable {
         if watched.hold { notes = held.path }
     }
 
-    private static let byHand = "session.json"
-    /// A watched call's file has its own name: a released brain meet knows sessions by the other one,
-    /// and would write up whatever it found there uncut.
-    private static let byWatch = "watch.json"
+    private static let whole = "session.json"
+    /// A session that may not all be kept has its own name: a released brain meet knows sessions by
+    /// the other one, and would write up whatever it found there uncut.
+    private static let limited = "watch.json"
 
     /// The session's file in `folder`, when there is one.
     static func file(in folder: URL) -> URL? {
-        [byWatch, byHand].map(folder.appendingPathComponent).first { FileManager.default.fileExists(atPath: $0.path) }
+        [limited, whole].map(folder.appendingPathComponent).first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    static func isWatched(_ folder: URL) -> Bool {
-        file(in: folder)?.lastPathComponent == byWatch
+    static func isLimited(_ folder: URL) -> Bool {
+        file(in: folder)?.lastPathComponent == limited
     }
 
     public static func read(_ folder: URL) throws -> Session {
-        try JSONDecoder().decode(Session.self, from: Data(contentsOf: file(in: folder) ?? folder.appendingPathComponent(byHand)))
+        try JSONDecoder().decode(Session.self, from: Data(contentsOf: file(in: folder) ?? folder.appendingPathComponent(whole)))
     }
 
     public func save(_ folder: URL) throws {
-        let url = folder.appendingPathComponent(watched == nil ? Self.byHand : Self.byWatch)
+        let url = folder.appendingPathComponent(keepUntil == nil ? Self.whole : Self.limited)
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // A call cut short midway leaves nothing under the name it began with.
+        let before = folder.appendingPathComponent(Self.whole)
+        if keepUntil != nil && FileManager.default.fileExists(atPath: before.path) { try FileManager.default.removeItem(at: before) }
     }
 }
 
@@ -131,12 +139,19 @@ public func recordingLock(in work: URL) -> FileLock? {
     return FileLock(folder)
 }
 
+private func folders(in work: URL) -> [URL] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []
+    return names.sorted().map { work.appendingPathComponent($0) }
+}
+
 /// Sessions left on disk that nothing is working on, oldest first.
 public func unfinished(in work: URL) -> [URL] {
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []
-    return names.sorted().map { work.appendingPathComponent($0) }.filter { folder in
-        Session.file(in: folder) != nil && !FileLock.held(folder)
-    }
+    folders(in: work).filter { Session.file(in: $0) != nil && !FileLock.held($0) }
+}
+
+/// Whether a call that may not all be kept is being recorded or written up.
+func limitedHeld(in work: URL) -> Bool {
+    folders(in: work).contains { Session.isLimited($0) && FileLock.held($0) }
 }
 
 /// Removes audio of a call that was never written up once it is seven days old.

@@ -36,6 +36,28 @@ public func configuredSource(_ env: Env, transport: (URL) -> Transport) throws -
     }
 }
 
+/// What `brain stop`, and a watch that config turns off, ask for: no watch may start again, so what
+/// the last one left is cut back now, as a start would. Nothing is asked or written up. Fails when
+/// something of it could not be seen to.
+public func settleLeft(in work: URL, terminal: Terminal, now: Date, patience: Duration = .seconds(5)) async -> Int32 {
+    // The watch just stopped may not have gone yet, and its locks say so.
+    let clock = ContinuousClock()
+    let deadline = clock.now + patience
+    while limitedHeld(in: work) && clock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+    var tracker = Tracker(work)
+    tracker.stopLeft(in: work, at: now)
+    _ = recoverable(in: work)
+    do {
+        try tracker.save(work)
+    } catch {
+        terminal.say(stoppedUnsaved)
+        return 1
+    }
+    return limitedHeld(in: work) ? 1 : 0
+}
+
+private let stoppedUnsaved = "The stopped rooms could not be saved, so a restart may record a stopped call again."
+
 private enum Beat: Sendable {
     case tick
     case capture(CaptureEvent)
@@ -209,7 +231,7 @@ private struct Watcher {
             try tracker.save(env.work)
             unsaved = false
         } catch {
-            if !unsaved { terminal.say("The stopped rooms could not be saved, so a restart may record a stopped call again.") }
+            if !unsaved { terminal.say(stoppedUnsaved) }
             unsaved = true
         }
     }
@@ -217,12 +239,7 @@ private struct Watcher {
     /// What a killed watch left is cut back before anything is waited for, so declined audio never
     /// waits on disk for a read.
     mutating func cutBack() {
-        for folder in unfinished(in: env.work) {
-            // A call that was stopped stays stopped, even when the kill came before that was noted.
-            if let watched = (try? Session.read(folder))?.watched, watched.stop != nil {
-                tracker.stop(watched.room, at: now())
-            }
-        }
+        tracker.stopLeft(in: env.work, at: now())
         _ = recoverable(in: env.work) { report($0, settled: false) }
     }
 

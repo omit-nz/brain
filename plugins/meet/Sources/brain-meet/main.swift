@@ -64,6 +64,10 @@ let engines = Engines(transcriber: AppleTranscriber(), diariser: FluidDiariser()
 let terminal = SystemTerminal()
 let arguments = Array(CommandLine.arguments.dropFirst())
 
+// `settle` is brain's, run when no watch may start again. It needs only the folder of the work.
+if arguments == ["settle"], let work = ProcessInfo.processInfo.environment["BRAIN_WORK"] {
+    exit(await settleLeft(in: URL(fileURLWithPath: work), terminal: terminal, now: Date()))
+}
 if arguments == ["check"] {
     exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))
 }
@@ -93,7 +97,7 @@ case "watch":
             people: BrainPeople(env, spawn: spawnProgram), now: { Date() }, steady: steadySeconds()))
 default:
     let activity = stayAwake()
-    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, source: consent(env), now: { Date() })
+    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, source: consent(env), now: { Date() }, steady: steadySeconds())
     ProcessInfo.processInfo.endActivity(activity)
     exit(code)
 }

@@ -57,7 +57,11 @@ fn watched(config: &Config) -> anyhow::Result<PathBuf> {
 
 /// `brain meet watch --install`: has launchd run the watch now and at every login, once brain meet
 /// at `program`, given `env`, says it can watch.
-pub fn install(dirs: &Dirs, program: &Path, env: &[(&str, OsString)]) -> anyhow::Result<()> {
+pub fn install(
+    dirs: &Dirs,
+    program: &Path,
+    env: &[(&str, Option<OsString>)],
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         service::SUPPORTED,
         "brain meet watch --install makes a launchd agent, which is macOS only; run `brain meet watch` in a terminal instead"
@@ -89,17 +93,39 @@ pub fn install(dirs: &Dirs, program: &Path, env: &[(&str, OsString)]) -> anyhow:
 }
 
 /// What `brain meet` is given beyond what every extension is: the folder a held call's note goes
-/// to, brain itself, and the consent source when config names one.
-pub fn env(dirs: &Dirs, config: &Config) -> anyhow::Result<Vec<(&'static str, OsString)>> {
+/// to, brain itself, and the consent source when config names one. One with no value is taken out
+/// of what brain meet inherits, so only brain and its config say it.
+pub fn env(dirs: &Dirs, config: &Config) -> anyhow::Result<Vec<(&'static str, Option<OsString>)>> {
     let held = held(dirs);
     fs::create_dir_private(&held).with_context(|| format!("creating {}", held.display()))?;
     let brain = std::env::current_exe().context("finding brain")?;
-    let mut env = vec![("BRAIN_HELD", held.into()), ("BRAIN_BIN", brain.into())];
-    if let Some(watch) = &config.meetings.watch {
-        env.push(("BRAIN_WATCH_URL", watch.url.clone().into()));
-        env.push(("BRAIN_WATCH_TOKEN_FILE", watch.token_file.clone().into()));
+    let watch = config.meetings.watch.as_ref();
+    Ok(vec![
+        ("BRAIN_HELD", Some(held.into())),
+        ("BRAIN_BIN", Some(brain.into())),
+        ("BRAIN_WATCH_URL", watch.map(|w| w.url.clone().into())),
+        (
+            "BRAIN_WATCH_TOKEN_FILE",
+            watch.map(|w| w.token_file.clone().into()),
+        ),
+        // This brain has no people commands.
+        ("BRAIN_PEOPLE", None),
+    ])
+}
+
+/// Has brain meet, when it is installed, cut back what its watch left, since no watch may start
+/// again to do it. Nothing is asked or written up.
+pub fn settle(dirs: &Dirs) {
+    let Some(program) = extension::find(dirs, NAME) else {
+        return;
+    };
+    let work = extension::home(dirs, NAME).join("work");
+    let done = process::with_env(&program, &[("BRAIN_WORK", Some(work.into()))])
+        .arg("settle")
+        .status();
+    if !done.is_ok_and(|status| status.success()) {
+        println!("brain meet could not cut back what its watch left; run brain meet retry");
     }
-    Ok(env)
 }
 
 /// The folder this run of `brain meet` writes into. `--no-ai` is brain's own and is taken out of

@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-/// Sessions left to write up, oldest first, each watched one first cut back to what it vouched for.
+/// Sessions left to write up, oldest first, each first cut back to what may be kept of it.
 /// `cutAway` is told of each that had nothing left.
 public func recoverable(in work: URL, cutAway: (Session) -> Void = { _ in }) -> [URL] {
     unfinished(in: work).filter { folder in
@@ -26,22 +26,22 @@ func withdraw(_ read: Reading, from session: inout Session, in folder: URL, held
     return false
 }
 
-/// Cuts a watched session back to what it vouched for, before anything can fail to write it up.
-/// False when none of its audio may be written up. A call started by hand is left as it is.
+/// Cuts a session back to what may be kept of it, before anything can fail to write it up. False
+/// when none of its audio may be written up. One that may all be kept is left as it is.
 public func settle(_ folder: URL) -> Bool {
     guard var session = try? Session.read(folder) else {
-        // A watched call that cannot be read cannot be cut, so none of it stays. One started by hand is
+        // A call with a limit that cannot be read cannot be cut, so none of it stays. Any other is
         // writeUp's to report.
-        guard Session.isWatched(folder) else { return true }
+        guard Session.isLimited(folder) else { return true }
         try? FileManager.default.removeItem(at: folder)
         return false
     }
-    guard let watched = session.watched else { return true }
-    guard cut(folder, session, to: watched.keepUntil) else {
+    guard let keep = session.keepUntil else { return true }
+    guard cut(folder, session, to: keep) else {
         try? FileManager.default.removeItem(at: folder)
         return false
     }
-    session.ended = watched.keepUntil
+    session.ended = keep
     try? session.save(folder)
     return true
 }

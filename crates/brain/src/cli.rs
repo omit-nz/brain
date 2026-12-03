@@ -537,6 +537,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             // The watch first, so a daemon that cannot be stopped never leaves a recorder running.
             if launchctl().stop_if_loaded(service::MEET_WATCH_LABEL)? {
                 println!("brain meet watch is stopped and will not start at login");
+                meetings::settle(dirs);
             }
             launchctl().stop(service::LABEL)?;
             println!("brain's daemon is stopped and will not start at login");

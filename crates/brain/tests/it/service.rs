@@ -191,6 +191,58 @@ fn stop_boots_out_a_loaded_meeting_watch_too() {
     );
 }
 
+/// A brain-meet that says where it was told to settle, and ends as `code`.
+#[cfg(target_os = "macos")]
+fn settling(h: &Home, code: u8) {
+    install(
+        h,
+        "meet",
+        &format!(
+            "#!/bin/sh\nprintf '%s %s' \"$*\" \"$BRAIN_WORK\" > \"$BRAIN_HOME/settled\"\nexit {code}\n"
+        ),
+    );
+}
+
+/// No watch may start again, so what the one just stopped was recording is cut back now.
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_has_brain_meet_cut_back_what_its_watch_left() {
+    let s = Setup::new(true);
+    s.h.init();
+    settling(&s.h, 0);
+    let settled = s.h.home.path().join("settled");
+    assert!(s.brain(&["stop"]).status.success());
+    assert!(!settled.exists(), "no watch was loaded");
+    s.stub.watch_loaded();
+    assert!(s.brain(&["stop"]).status.success());
+    let work = s.h.home.path().join("data/plugins/meet/work");
+    assert_eq!(
+        std::fs::read_to_string(settled).unwrap(),
+        format!("settle {}", work.display())
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_brain_meet_that_cannot_settle_is_said_and_the_daemon_still_stops() {
+    let s = Setup::new(true);
+    s.h.init();
+    settling(&s.h, 2);
+    s.stub.watch_loaded();
+    let out = s.brain(&["stop"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("could not cut back"),
+        "{out:?}"
+    );
+    let uid = uid();
+    assert!(
+        s.stub
+            .calls()
+            .contains(&format!("bootout gui/{uid}/nz.omit.brain"))
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn start_refuses_without_an_install() {

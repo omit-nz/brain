@@ -1087,7 +1087,7 @@ private final class Untyped: Terminal, Sendable {
     let byHand = FakeCapture()
     let code = await record(
         env: env, terminal: FakeTerminal(["y", ""]), capture: byHand, finisher: FakeFinisher(), source: source,
-        now: { clock.now() }, tick: .milliseconds(5))
+        now: { clock.now() }, steady: seconds(clock), tick: .milliseconds(5))
     watching.cancel()
     _ = await watching.value
     #expect(code == 0)
@@ -1286,4 +1286,164 @@ func `a wall clock stepped during a call moves no cut`(step: TimeInterval) async
     rig.meet.script = { _ in .live(room: room) }
     await rig.watch(20)
     #expect(rig.said.everything.components(separatedBy: "stopped rooms could not be saved").count == 2)
+}
+
+private func left(_ folder: URL) throws -> Double {
+    let file = try AVAudioFile(forReading: folder.appendingPathComponent("you.caf"))
+    return Double(file.length) / file.fileFormat.sampleRate
+}
+
+@Test func `stopping a watch cuts back what it left with no further start`() async throws {
+    let rig = try Rig()
+    let folder = try rig.killed(stop: .guestDeclined)
+    let byHand = try rig.folders.left("20261203-100000", started: rig.clock.now())
+    #expect(await settleLeft(in: rig.env.work, terminal: FakeTerminal(), now: rig.clock.now()) == 0)
+    #expect(try left(folder) == 24)
+    #expect(try String(contentsOf: byHand.appendingPathComponent("you.caf"), encoding: .utf8) == "synthetic")
+    #expect(rig.meet.requests.isEmpty)
+    #expect(rig.transcriber.lengths.isEmpty)
+    // Its room stays stopped for the next watch, whatever becomes of the session.
+    try FileManager.default.removeItem(at: folder)
+    rig.meet.script = { _ in .live(room: room) }
+    await rig.watch(20)
+    #expect(rig.capture.starts == 0)
+}
+
+@Test func `a settle waits for the watch being stopped to let go of its call`() async throws {
+    let rig = try Rig()
+    let folder = try rig.killed()
+    var lock = FileLock(folder)
+    let going = Task { [lock] in
+        try? await Task.sleep(for: .milliseconds(200))
+        withExtendedLifetime(lock) {}
+    }
+    lock = nil
+    #expect(await settleLeft(in: rig.env.work, terminal: FakeTerminal(), now: rig.clock.now()) == 0)
+    await going.value
+    #expect(try left(folder) == 24)
+}
+
+@Test func `a settle cuts what it can and fails over a call that is not let go`() async throws {
+    let rig = try Rig()
+    let kept = try rig.killed()
+    let free = rig.env.work.appendingPathComponent("20261203-100000")
+    try FileManager.default.copyItem(at: kept, to: free)
+    let lock = FileLock(kept)
+    let code = await settleLeft(in: rig.env.work, terminal: FakeTerminal(), now: rig.clock.now(), patience: .milliseconds(100))
+    withExtendedLifetime(lock) {}
+    #expect(code == 1)
+    #expect(try left(free) == 24)
+    #expect(try left(kept) == 40)
+}
+
+/// Writes up through `engines`, noting whether a watch could have started meanwhile.
+private final class Free: Finisher, @unchecked Sendable {
+    let engines: Engines
+    let work: URL
+    private(set) var seen: [Bool] = []
+
+    init(_ rig: Rig) {
+        engines = Engines(transcriber: rig.transcriber, diariser: NoTurns())
+        work = rig.env.work
+    }
+
+    func finish(_ folder: URL, _ session: Session) async throws -> URL {
+        seen.append(recordingLock(in: work) != nil)
+        return try await engines.finish(folder, session)
+    }
+}
+
+/// A hand run against `rig`'s source, each read of it taking two seconds of the test's clock, until
+/// the run ends itself or Enter is pressed `press` seconds in.
+private func byHand(
+    _ rig: Rig, _ finisher: Finisher, answers: [String] = ["y", ""], press: TimeInterval = 60,
+    script: @escaping @Sendable (TimeInterval) -> Answer
+) async -> (code: Int32, said: FakeTerminal) {
+    let terminal = FakeTerminal(answers, key: nil)
+    // Enter, should neither the script nor the run itself end it: five seconds of the machine's time.
+    let backstop = Task {
+        try await Task.sleep(for: .seconds(5))
+        terminal.press(.stop)
+    }
+    defer { backstop.cancel() }
+    let clock = rig.clock
+    rig.meet.script = { at in
+        clock.advance(2)
+        if at >= press { terminal.press(.stop) }
+        return script(at)
+    }
+    let code = await record(
+        env: rig.env, terminal: terminal, capture: rig.capture, finisher: finisher, source: rig.meet.source,
+        now: { clock.now() }, steady: seconds(clock), tick: .milliseconds(5), poll: .milliseconds(1))
+    return (code, terminal)
+}
+
+@Test(arguments: [true, false])
+func `a hand run ends when a meet call starts and keeps what came before it`(agreed: Bool) async throws {
+    let rig = try Rig()
+    // Offsets and the cut count from when capture has started, not from the consent.
+    rig.capture.slow = 5
+    let finisher = Free(rig)
+    let run = await byHand(rig, finisher) { at in
+        at < 20 ? .nobody : .live(room: room, guests: [Guest(pid: alice, ok: agreed)])
+    }
+    #expect(run.code == 0)
+    #expect(close(rig.transcriber.lengths, 12))
+    #expect(finisher.seen == [true])
+    #expect(run.said.everything.contains("a meet call is on"))
+}
+
+@Test func `a hand run ends when its source can no longer be reached`() async throws {
+    let rig = try Rig()
+    let run = await byHand(rig, Free(rig)) { $0 < 20 ? .nobody : .status(500) }
+    #expect(run.code == 0)
+    #expect(close(rig.transcriber.lengths, 16))
+    #expect(run.said.everything.contains("the consent check could not be reached"))
+}
+
+@Test func `a hand run told to go on without the source is not ended by its silence`() async throws {
+    let rig = try Rig()
+    let run = await byHand(rig, Free(rig), answers: ["n", "y", ""], press: 40) { _ in .status(500) }
+    #expect(run.code == 0)
+    #expect(rig.transcriber.lengths.count == 2 && rig.transcriber.lengths.allSatisfy { $0 >= 38 })
+}
+
+@Test func `a meet call ends a hand run that went on without the source, keeping up to the last empty read`() async throws {
+    let rig = try Rig()
+    let run = await byHand(rig, Free(rig), answers: ["n", "y", ""]) { at in
+        if at < 10 { return .status(500) }
+        return at < 20 ? .nobody : .live(room: room)
+    }
+    #expect(run.code == 0)
+    #expect(close(rig.transcriber.lengths, 16))
+
+    let never = try Rig()
+    let cut = await byHand(never, Free(never), answers: ["n", "y", ""]) { $0 < 20 ? .status(500) : .live(room: room) }
+    #expect(cut.code == 0)
+    #expect(never.transcriber.lengths.isEmpty)
+    #expect(never.folders.sessions.isEmpty)
+}
+
+/// A released brain meet writes up any session it knows, uncut.
+@Test func `a hand run cut by a meet call is saved with its limit where a released brain meet does not look`() async throws {
+    let rig = try Rig()
+    final class Seen: @unchecked Sendable { var files: [String] = [] }
+    let seen = Seen()
+    rig.capture.stopped = { seen.files = ((try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? []).filter { $0.hasSuffix(".json") } }
+    let finisher = FakeFinisher()
+    finisher.fails = true
+    let run = await byHand(rig, finisher) { $0 < 20 ? .nobody : .live(room: room) }
+    #expect(run.code == 1)
+    #expect(seen.files == ["watch.json"])
+    #expect(finisher.finished.first?.watched == nil)
+}
+
+@Test func `a hand run whose limit cannot be saved keeps nothing`() async throws {
+    let rig = try Rig()
+    rig.capture.starting = { try? FileManager.default.createDirectory(at: $0.appendingPathComponent("watch.json"), withIntermediateDirectories: false) }
+    let finisher = FakeFinisher()
+    let run = await byHand(rig, finisher) { $0 < 20 ? .nobody : .live(room: room) }
+    #expect(run.code == 0)
+    #expect(finisher.finished.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
 }

@@ -15,6 +15,7 @@ use super::mcp::Mcp;
 /// with what it was run. The note is due, owned and private, so every surface that could show a
 /// note would show this one.
 const MEET: &str = r#"#!/bin/sh
+if [ "$1" = settle ]; then printf '%s' "$BRAIN_WORK" > "$BRAIN_HOME/settled"; exit 0; fi
 printf '%s' "$BRAIN_NOTES" > "$BRAIN_HOME/last-notes"
 printf '%s' "$*" > "$BRAIN_HOME/last-args"
 env | grep -E '^BRAIN_(HELD|BIN|PEOPLE|WATCH_URL|WATCH_TOKEN_FILE)=' > "$BRAIN_HOME/last-env"
@@ -499,6 +500,11 @@ fn watch_with_no_meetings_watch_says_it_is_off_and_exits_cleanly() {
     assert_eq!(text.trim_end().lines().count(), 1, "{text}");
     assert!(text.contains("[meetings.watch]"), "{text}");
     assert_eq!(last_notes(&h), None);
+    // What the watch left is cut back first, since this one will not start to do it.
+    assert_eq!(
+        PathBuf::from(fs::read_to_string(h.home.path().join("settled")).unwrap()),
+        h.home.path().join("data/plugins/meet/work")
+    );
 }
 
 #[test]
@@ -514,6 +520,32 @@ fn the_watch_env_reaches_a_hand_started_run() {
     assert_eq!(env["BRAIN_WATCH_URL"], "https://consent.example.test/meet");
     // As written: brain meet expands it.
     assert_eq!(env["BRAIN_WATCH_TOKEN_FILE"], "~/consent-token");
+}
+
+/// A variable of the caller's never stands in for what config says, or switches on what this brain
+/// never sets.
+#[test]
+fn the_callers_environment_switches_nothing_on() {
+    let h = set_up();
+    let run = || {
+        ran(&h
+            .brain()
+            .args(["meet", "retry"])
+            .env("BRAIN_PEOPLE", "1")
+            .env("BRAIN_WATCH_URL", "https://other.example.test")
+            .env("BRAIN_WATCH_TOKEN_FILE", "/elsewhere")
+            .output()
+            .unwrap());
+        given(&h)
+    };
+    let env = run();
+    for name in ["BRAIN_PEOPLE", "BRAIN_WATCH_URL", "BRAIN_WATCH_TOKEN_FILE"] {
+        assert_eq!(env.get(name), None, "{name}");
+    }
+    watching(&h);
+    let env = run();
+    assert_eq!(env.get("BRAIN_PEOPLE"), None);
+    assert_eq!(env["BRAIN_WATCH_URL"], "https://consent.example.test/meet");
 }
 
 /// A held call's note goes here, so every run of brain meet is told where it is.

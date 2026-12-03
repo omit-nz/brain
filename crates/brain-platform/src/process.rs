@@ -14,14 +14,24 @@ pub fn replace(program: &Path, args: &[OsString]) -> io::Error {
 }
 
 /// `program` as `replace_with` would run it, for a caller that wants to hear back.
-pub fn with_env(program: &Path, envs: &[(&str, OsString)]) -> Command {
+pub fn with_env(program: &Path, envs: &[(&str, Option<OsString>)]) -> Command {
     let mut command = Command::new(program);
-    command.envs(envs.iter().map(|(key, value)| (key, value)));
+    for (key, value) in envs {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
     command
 }
 
-/// `replace`, with `envs` added to the environment `program` inherits.
-pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]) -> io::Error {
+/// `replace`, with `envs` laid over the environment `program` inherits: each is set, or taken out
+/// where its value is `None`.
+pub fn replace_with(
+    program: &Path,
+    args: &[OsString],
+    envs: &[(&str, Option<OsString>)],
+) -> io::Error {
     let mut command = with_env(program, envs);
     command.args(args);
     #[cfg(unix)]

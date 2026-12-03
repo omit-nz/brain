@@ -344,6 +344,14 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(large.poll(2, .failure(Offline())) == .end(keepUntil: at(-12), stop: .unreachable))
 }
 
+@Test func `the margin only grows within a call, so a later read loosens no cut`() {
+    var tracker = Tracker()
+    _ = tracker.poll(0, reading(0, margin: 6000))
+    _ = tracker.poll(2, reading(2, margin: 12_000))
+    _ = tracker.poll(4, reading(4, margin: 6000))
+    #expect(tracker.watched?.keepUntil == at(-8))
+}
+
 @Test func `row 7 silence ends with no_sound and keeps nothing`() throws {
     var tracker = recording()
     tracker.cleanPolls(2, 28)

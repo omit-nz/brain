@@ -170,7 +170,7 @@ private func has(_ folder: URL, _ track: String) -> Bool {
     let byHand = try Folders()
     _ = try left(byHand, watched: vouched(-6))
     let terminal = FakeTerminal(["n"])
-    _ = await record(env: byHand.env, terminal: terminal, capture: FakeCapture(), finisher: finisher, source: nil, now: { t0 + 60 })
+    _ = await record(env: byHand.env, terminal: terminal, capture: FakeCapture(), finisher: finisher, source: nil, now: { t0 + 60 }, steady: { 0 })
     #expect(!terminal.everything.contains("Transcribe it now?"))
     #expect(byHand.sessions.isEmpty)
 
@@ -183,7 +183,7 @@ private func has(_ folder: URL, _ track: String) -> Bool {
 @Test func `the hand run's recovery cuts a watched call before it asks`() async throws {
     let folders = try Folders()
     let folder = try left(folders, watched: vouched(4))
-    _ = await record(env: folders.env, terminal: FakeTerminal(["n", "n"]), capture: FakeCapture(), finisher: FakeFinisher(), source: nil, now: { t0 + 60 })
+    _ = await record(env: folders.env, terminal: FakeTerminal(["n", "n"]), capture: FakeCapture(), finisher: FakeFinisher(), source: nil, now: { t0 + 60 }, steady: { 0 })
     #expect(try length(folder, "you.caf") == 3.5)
 }
 

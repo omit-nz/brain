@@ -238,7 +238,7 @@ public struct Watched: Codable, Sendable {
             if !seat.ok { notOk.insert(seat.pid) }
         }
         if read.hold { hold = true }
-        margin = max(Watched.marginFloor, Double(read.marginMs) / 1000)
+        margin = max(margin, Double(read.marginMs) / 1000)
     }
 
     /// A read made after the call can only take from what it vouched for. One about another room says
@@ -253,7 +253,7 @@ public struct Watched: Codable, Sendable {
 /// Decides from the history of polls what of a call may be kept.
 public struct Tracker: Sendable {
     /// How often the source is asked.
-    static let poll: TimeInterval = 2
+    public static let poll: TimeInterval = 2
     /// The most that may pass between two usable reads of a call: a poll, its timeout and slack.
     public static let gapLimit: TimeInterval = poll + ConsentClient.limit + 2
     private static let skew = 10_000.0
@@ -325,6 +325,13 @@ public struct Tracker: Sendable {
     mutating func stop(_ room: String, at: Date) {
         stopped[room] = at
         lastSent = nil
+    }
+
+    /// A call a watch left stopped stays stopped, even when the kill came before that was noted.
+    mutating func stopLeft(in work: URL, at: Date) {
+        for folder in unfinished(in: work) {
+            if let watched = (try? Session.read(folder))?.watched, watched.stop != nil { stop(watched.room, at: at) }
+        }
     }
 
     /// One poll: `sent` is when it was asked, `now` when this Mac took it, `hearing` false once a

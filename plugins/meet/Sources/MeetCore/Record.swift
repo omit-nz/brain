@@ -42,45 +42,39 @@ private enum Message: Sendable {
     case capture(CaptureEvent)
     case key(Key)
     case tick
+    /// An answer of the consent source, nil when there is none to decide from, and when it was asked.
+    case read(Reading?, sent: Date)
 }
 
 private let sayThis = "Say this to them: \"\(consentLine)\""
 
-/// `brain meet`: asks for consent, records until told to stop, and writes the call up.
+/// `brain meet`: asks for consent, records until told to stop, and writes the call up. With a
+/// consent source it records only while the source says nobody is on a meet call: such a call is
+/// watch's to record.
 public func record(
     env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, source: ConsentSource?,
-    now: @escaping @Sendable () -> Date, tick: Duration = .seconds(1)
+    now: @escaping @Sendable () -> Date, steady: @escaping @Sendable () -> TimeInterval, tick: Duration = .seconds(1),
+    poll: Duration = .seconds(Tracker.poll)
 ) async -> Int32 {
     guard terminal.interactive else {
         terminal.say("brain meet asks for consent, so run it in a terminal.")
         return 1
     }
-    // Held through the questions and the call, so a watch cannot start beside them.
-    var recording: FileLock?
-    var heard: Reading?
-    if let claimed = await claim(env: env, terminal: terminal, source: source, now: now) {
-        (recording, heard) = claimed
-    } else {
-        return 1
-    }
-    defer { withExtendedLifetime(recording) {} }
-    // What the read says against a call a watch left is taken from it before it can be written up.
-    if let read = heard, let held = env.held {
-        for folder in unfinished(in: env.work) {
-            guard let lock = FileLock(folder), var session = try? Session.read(folder) else { continue }
-            withdraw(read, from: &session, in: folder, held: held)
-            withExtendedLifetime(lock) {}
-        }
-    }
+    // A cut is told from one steady clock, so a wall clock stepped during the call moves none.
+    let epoch = now().addingTimeInterval(-steady())
+    let time: @Sendable () -> Date = { epoch.addingTimeInterval(steady()) }
+    // Its lock is held through the questions and the call, so a watch cannot start beside them.
+    guard var claimed = await claim(env: env, terminal: terminal, source: source, now: now, time: time) else { return 1 }
+    defer { withExtendedLifetime(claimed) {} }
     expire(in: env.work, now: now())
     for folder in recoverable(in: env.work) {
         let when = (try? Session.read(folder)).map { $0.started.formatted(date: .abbreviated, time: .shortened) } ?? "an unknown time"
         if yes(terminal.ask("A recording from \(when) was never written up. Transcribe it now? [y/N] ")) {
             // Writing up records nothing and takes a while, so the call is asked about again after it.
-            recording = nil
+            claimed.lock = nil
             _ = await writeUp(folder, terminal: terminal, finisher: finisher)
-            recording = await claim(env: env, terminal: terminal, source: source, now: now)?.lock
-            if recording == nil { return 1 }
+            guard let again = await claim(env: env, terminal: terminal, source: source, now: now, time: time) else { return 1 }
+            claimed = again
         }
     }
 
@@ -89,7 +83,7 @@ public func record(
         terminal.say("Nothing was recorded.")
         return 0
     }
-    let consentAt = now()
+    let consentAt = time()
     let names = (terminal.ask("Who else is on the call? (names, comma separated, or Enter) ") ?? "")
         .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
 
@@ -115,6 +109,9 @@ public func record(
         try? FileManager.default.removeItem(at: folder)
         return 1
     }
+    // Offsets and any cut count from the capture's start, which is now.
+    session.started = time()
+    try? session.save(folder)
     terminal.say("Recording. Enter stops and transcribes. d then Enter stops and deletes.")
 
     let keys = terminal.keys()
@@ -127,21 +124,34 @@ public func record(
             send.yield(.tick)
         }
     }
+    let asking = source.map { source in
+        Task {
+            while !Task.isCancelled {
+                let sent = time()
+                let answer = await source.answer()
+                send.yield(.read(Tracker.usable(answer, now: now()), sent: sent))
+                try? await Task.sleep(for: poll)
+            }
+        }
+    }
     defer {
         listening.cancel()
         ticking.cancel()
+        asking?.cancel()
     }
 
-    let began = now()
+    let began = time()
     var watch = SilenceWatch(start: began.timeIntervalSinceReferenceDate)
     var devices: [Side: String] = [:]
     var peaks: [Side: Float] = [:]
     // The stream ending without a key keeps the audio.
     var pressed = Key.keep
+    /// Why the consent source ended the run, when it did.
+    var ended: String?
     loop: for await message in messages {
         switch message {
         case .capture(.level(let side, let peak)):
-            watch.note(side, peak: peak, at: now().timeIntervalSinceReferenceDate)
+            watch.note(side, peak: peak, at: time().timeIntervalSinceReferenceDate)
             peaks[side] = max(peaks[side] ?? 0, peak)
         case .capture(.started(let side, let offset)):
             if side == .you { session.youOffset = offset } else { session.themOffset = offset }
@@ -152,24 +162,52 @@ public func record(
             }
             devices[side] = name
         case .tick:
-            let silent = watch.tick(at: now().timeIntervalSinceReferenceDate)
-            terminal.status(statusLine(elapsed: now().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices))
+            let silent = watch.tick(at: time().timeIntervalSinceReferenceDate)
+            terminal.status(statusLine(elapsed: time().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices))
             peaks = [:]
         case .key(let key):
             pressed = key
             break loop
+        case .read(let read, let sent):
+            if read?.why == .noneLive {
+                claimed.empty = sent
+            } else if read != nil || !claimed.without {
+                ended = read == nil ? "the consent check could not be reached" : "a meet call is on"
+                break loop
+            }
+        }
+    }
+    if ended != nil {
+        // The limit is saved before anything is waited for, so a kill from here on finds it.
+        session.cutAt = claimed.empty
+        do {
+            try session.save(folder)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
         }
     }
     await capture.stop()
     terminal.stopListening()
-    recording = nil
+
+    if let ended {
+        terminal.say("Stopped: \(ended). Only what came before is kept.")
+        // Whoever records next waits until this one is cut.
+        let kept = FileManager.default.fileExists(atPath: folder.path) && settle(folder)
+        claimed.lock = nil
+        guard kept else {
+            terminal.say("There was nothing from before that to keep.")
+            return 0
+        }
+        return await writeUp(folder, terminal: terminal, finisher: finisher, lock: lock)
+    }
+    claimed.lock = nil
 
     if pressed == .discard {
         try? FileManager.default.removeItem(at: folder)
         terminal.say("Deleted. Nothing was kept.")
         return 0
     }
-    session.ended = now()
+    session.ended = time()
     try? session.save(folder)
     if pressed == .keep {
         terminal.say("Kept. brain meet retry writes it up.")
@@ -245,26 +283,49 @@ private func yes(_ answer: String?) -> Bool {
     answer == "y" || answer == "Y"
 }
 
-/// The recording lock, and the source's read when it gave one, if a run started by hand may go on.
-/// Such a run answers for the whole call, so a guest's no refuses it before anything is asked.
+/// Leave for a run started by hand to record.
+private struct Claim {
+    /// The recording lock, while the run needs it.
+    var lock: FileLock?
+    /// When the source last said nobody is on a meet call.
+    var empty = Date.distantPast
+    /// The person chose to go on without the source.
+    var without = false
+}
+
+/// The recording lock, if a run started by hand may go on: with a source, only while nobody is on a
+/// meet call.
 private func claim(
-    env: Env, terminal: Terminal, source: ConsentSource?, now: @Sendable () -> Date
-) async -> (lock: FileLock, read: Reading?)? {
+    env: Env, terminal: Terminal, source: ConsentSource?, now: @Sendable () -> Date, time: @Sendable () -> Date
+) async -> Claim? {
     guard let lock = recordingLock(in: env.work) else {
         terminal.say("A call is already being recorded on this computer, so this does not start.")
         return nil
     }
-    guard let source else { return (lock, nil) }
+    guard let source else { return Claim(lock: lock) }
+    let sent = time()
     if let read = Tracker.usable(await source.answer(), now: now()) {
-        if read.clean || read.why == .noneLive { return (lock, read) }
-        terminal.say("Not recording: a guest asked.")
+        take(read, fromSessionsLeftIn: env)
+        if read.why == .noneLive { return Claim(lock: lock, empty: sent) }
+        terminal.say(read.clean ? "Not recording: a meet call is on, and only brain meet watch records one." : "Not recording: a guest asked.")
     } else {
         // Only a clear no says this call is not the source's to decide.
         let answer = terminal.ask("Is this call on the consent source? [y/n] ")
-        if answer == "n" || answer == "N" { return (lock, nil) }
+        if answer == "n" || answer == "N" { return Claim(lock: lock, without: true) }
         terminal.say("Not recording: the consent check could not be reached.")
     }
     return nil
+}
+
+/// What a read says against a call a watch left is taken from it, and cut, before it can be written
+/// up.
+private func take(_ read: Reading, fromSessionsLeftIn env: Env) {
+    guard let held = env.held else { return }
+    for folder in unfinished(in: env.work) {
+        guard let lock = FileLock(folder), var session = try? Session.read(folder) else { continue }
+        if withdraw(read, from: &session, in: folder, held: held) { _ = settle(folder) }
+        withExtendedLifetime(lock) {}
+    }
 }
 
 func newSession(in work: URL, at: Date) throws -> (URL, FileLock) {
