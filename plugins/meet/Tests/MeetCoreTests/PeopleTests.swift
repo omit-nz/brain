@@ -11,6 +11,7 @@ final class FakePeople: @unchecked Sendable {
     private let lock = NSLock()
     private(set) var started: [(executable: String, arguments: [String], input: Data)] = []
     private(set) var terminated = 0
+    private(set) var ended = 0
     var status: Int32 = 0
     var output = Data(#"{"verdict":"allow"}"#.utf8)
     var sleeps = Duration.zero
@@ -20,13 +21,14 @@ final class FakePeople: @unchecked Sendable {
 
         /// Ends when the program does, whatever is done to whoever waits for it.
         func result() async -> (status: Int32, output: Data) {
-            let wait = Double(people.sleeps.components.seconds)
+            let wait = people.sleeps / .seconds(1)
             // One that answers at once takes no turn on a queue a busy machine is slow to give.
             if wait > 0 {
                 await withCheckedContinuation { continuation in
                     DispatchQueue.global().asyncAfter(deadline: .now() + wait) { continuation.resume() }
                 }
             }
+            people.lock.withLock { people.ended += 1 }
             return (people.status, people.output)
         }
 

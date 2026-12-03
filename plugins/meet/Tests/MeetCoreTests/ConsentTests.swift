@@ -534,6 +534,52 @@ private final class Hanging: @unchecked Sendable {
     #expect(source.letGo == 2)
 }
 
+/// A tracker a clean read has started a call on.
+private func calling(_ now: Date) async throws -> Tracker {
+    let fake = FakeTransport()
+    fake.answer = .success((200, try body("live", "clean")))
+    let clean = await ConsentClient(transport: fake.transport, token: { "tok" }).answer()
+    var tracker = Tracker()
+    #expect(tracker.step(read: clean, sent: now, now: now, hearing: true, people: .allow) == .start(room: "abcdefghijklmnopqrst"))
+    return tracker
+}
+
+@Test func `an answer at four and a half seconds is unreachable, and moves nothing when it lands`() async throws {
+    let now = Date(timeIntervalSince1970: 1_796_300_000)
+    var tracker = try await calling(now)
+    let vouched = try #require(tracker.watched).keepUntil
+    let (landed, land) = AsyncStream<Void>.makeStream()
+    let late = ConsentClient(
+        transport: { _, _, _, _ in
+            await Task.detached { try? await Task.sleep(for: .milliseconds(4500)) }.value
+            land.yield()
+            return (200, try body("live", "clean"))
+        }, token: { "tok" })
+    let answer = await late.answer()
+    let step = tracker.step(read: answer, sent: now + 2, now: now + 6, hearing: true, people: .allow)
+    #expect(step == .end(keepUntil: vouched, stop: .unreachable))
+    for await _ in landed { break }
+    #expect(tracker.watched?.keepUntil == vouched)
+}
+
+@Test func `an allow after a second and a fifth is not clean, and moves nothing when it lands`() async throws {
+    let now = Date(timeIntervalSince1970: 1_796_300_000)
+    var tracker = try await calling(now)
+    let vouched = try #require(tracker.watched).keepUntil
+    let people = FakePeople()
+    people.sleeps = .milliseconds(1200)
+    let clean = Reading(
+        asOf: now + 2, presenceAt: now + 2, marginMs: 12000, room: "abcdefghijklmnopqrst", hold: false, clean: true, why: nil,
+        guests: [Seat(pid: "0123456789abcdef0123456789abcdef", ok: true, here: true, label: "Sam Example")])
+    let verdict = await BrainPeople(brain: "/usr/local/bin/brain", spawn: people.spawn).mayRecord(clean.guests)
+    #expect(verdict == .failed)
+    #expect(people.terminated == 1)
+    let step = tracker.step(read: .success(clean), sent: now + 2, now: now + 2, hearing: true, people: verdict)
+    #expect(step == .end(keepUntil: vouched, stop: .unreachable))
+    while people.ended == 0 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(tracker.watched?.keepUntil == vouched)
+}
+
 @Test func `the token is read for every call, and none sends nothing`() async throws {
     let fake = FakeTransport()
     let client = ConsentClient(transport: fake.transport, token: { throw CocoaError(.fileNoSuchFile) })
