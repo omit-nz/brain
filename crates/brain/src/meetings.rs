@@ -13,7 +13,7 @@ use anyhow::{Context, bail};
 use brain_note::{Split, Value};
 use brain_platform::dirs::Dirs;
 use brain_platform::editor;
-use brain_platform::fs::is_link;
+use brain_platform::fs::{self, is_link};
 
 use crate::config::Config;
 use crate::extension;
@@ -37,6 +37,35 @@ pub fn readable(config: &Config) -> PathBuf {
     config.vault.join(FOLDER)
 }
 
+/// The folder `brain meet watch` writes into: the vault, whatever the settings for a call started
+/// by hand say, and with no question, since nobody is there to answer one.
+fn watched(config: &Config) -> anyhow::Result<PathBuf> {
+    if !config.vault.is_dir() {
+        bail!(
+            "brain meet watch writes into your notes folder, and there is none at {}",
+            config.vault.display()
+        );
+    }
+    if config.meetings.watch.is_none() {
+        bail!("brain meet watch needs [meetings.watch], with url and token_file, in config.toml");
+    }
+    Ok(readable(config))
+}
+
+/// What `brain meet` is given beyond what every extension is: the folder a held call's note goes
+/// to, brain itself, and the consent source when config names one.
+pub fn env(dirs: &Dirs, config: &Config) -> anyhow::Result<Vec<(&'static str, OsString)>> {
+    let held = held(dirs);
+    fs::create_dir_private(&held).with_context(|| format!("creating {}", held.display()))?;
+    let brain = std::env::current_exe().context("finding brain")?;
+    let mut env = vec![("BRAIN_HELD", held.into()), ("BRAIN_BIN", brain.into())];
+    if let Some(watch) = &config.meetings.watch {
+        env.push(("BRAIN_WATCH_URL", watch.url.clone().into()));
+        env.push(("BRAIN_WATCH_TOKEN_FILE", watch.token_file.clone().into()));
+    }
+    Ok(env)
+}
+
 /// The folder this run of `brain meet` writes into. `--no-ai` is brain's own and is taken out of
 /// what the extension is given.
 pub fn notes_dir(
@@ -46,6 +75,9 @@ pub fn notes_dir(
 ) -> anyhow::Result<PathBuf> {
     let given = args.len();
     args.retain(|a| a != "--no-ai");
+    if args.first().is_some_and(|a| a == "watch") {
+        return watched(config);
+    }
     let held_back = args.len() < given
         || args
             .first()

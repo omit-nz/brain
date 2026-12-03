@@ -990,6 +990,56 @@ fn brain_meet_names_no_network_client() {
     );
 }
 
+/// Each file that names the meeting host of whoever configured brain meet, which only their own
+/// config may name.
+fn naming_a_host(files: &[(PathBuf, String)]) -> Vec<String> {
+    let needle = ["meet.", "omit"].concat();
+    files
+        .iter()
+        .filter(|(_, text)| text.contains(&needle))
+        .map(|(path, _)| path.display().to_string())
+        .collect()
+}
+
+#[test]
+fn the_repo_names_no_omit_host() {
+    let mut files = Vec::new();
+    let mut dirs = vec![root().join("plugins/meet")];
+    while let Some(dir) = dirs.pop() {
+        for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            // What SwiftPM builds is not what the repo holds.
+            let hidden = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+            if hidden {
+                continue;
+            }
+            match path.is_dir() {
+                true => dirs.push(path),
+                false => files.push(path),
+            }
+        }
+    }
+    for file in ["meetings.rs", "extension.rs"] {
+        files.push(root().join("crates/brain/src").join(file));
+        files.push(root().join("crates/brain/tests/it").join(file));
+    }
+    assert!(files.iter().any(|p| p.ends_with("consent-contract.json")));
+    let files: Vec<(PathBuf, String)> = files
+        .into_iter()
+        .map(|p| {
+            let text = String::from_utf8_lossy(&fs::read(&p).unwrap()).into_owned();
+            (p, text)
+        })
+        .collect();
+    assert_eq!(naming_a_host(&files), Vec::<String>::new());
+    let stray = format!("url = \"https://meet.{}.example\"", "omit");
+    assert_eq!(
+        naming_a_host(&[(PathBuf::from("a.swift"), stray)]),
+        ["a.swift"]
+    );
+}
+
 /// Help answers what the person is doing, and is not a list of commands.
 #[test]
 fn the_help_command_text_names_at_most_one_command() {
