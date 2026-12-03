@@ -1420,6 +1420,7 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
     let never = try Rig()
     let cut = await byHand(never, Free(never), answers: ["n", "y", ""]) { $0 < 20 ? .status(500) : .live(room: room) }
     #expect(cut.code == 0)
+    #expect(cut.said.said.last == "Nothing was kept: a meet call is on and the recording could not be cut to before it.")
     #expect(never.transcriber.lengths.isEmpty)
     #expect(never.folders.sessions.isEmpty)
 }
@@ -1460,7 +1461,7 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
 @Test func `a wall clock stepped during a quiet start does not shorten the wait for sound`() async throws {
     let rig = try Rig()
     rig.meet.script = { $0 < 40 ? .live(room: room) : .nobody }
-    rig.capture.loud = { _, at in at >= 20 }
+    rig.capture.loud = { _, at in at >= 24 }
     let (wall, clock) = (Wall(), rig.clock)
     await rig.watch(60, now: { clock.now() + wall.step }, each: { if $0 == 6 { wall.step = 9.5 } })
     #expect(await rig.meet.posted(["room": room, "state": "stopped", "reason": "ended", "kept": "all"]))
@@ -1515,4 +1516,18 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
     let terminal = FakeTerminal()
     #expect(await settleLeft(in: rig.env.work, terminal: terminal, now: rig.clock.now()) == 1)
     #expect(terminal.everything.contains("stopped rooms could not be saved"))
+}
+
+@Test func `a hand run whose limit can be neither saved nor removed is not written up`() async throws {
+    let rig = try Rig()
+    rig.capture.starting = { try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: $0.path) }
+    defer {
+        for folder in rig.folders.sessions {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rig.env.work.appendingPathComponent(folder).path)
+        }
+    }
+    let finisher = FakeFinisher()
+    let run = await byHand(rig, finisher) { $0 < 20 ? .nobody : .live(room: room) }
+    #expect(run.code == 0)
+    #expect(finisher.finished.isEmpty)
 }

@@ -177,14 +177,12 @@ public func record(
             }
         }
     }
+    // A cut run's limit is saved before anything is waited for, so a kill from here on finds it.
+    var unsaved = false
     if ended != nil {
-        // The limit is saved before anything is waited for, so a kill from here on finds it.
         session.cutAt = claimed.empty
-        do {
-            try session.save(folder)
-        } catch {
-            try? FileManager.default.removeItem(at: folder)
-        }
+        unsaved = (try? session.save(folder)) == nil
+        if unsaved { try? FileManager.default.removeItem(at: folder) }
     }
     await capture.stop()
     terminal.stopListening()
@@ -192,10 +190,11 @@ public func record(
     if let ended {
         terminal.say("Stopped: \(ended). Only what came before is kept.")
         // Whoever records next waits until this one is cut.
-        let kept = FileManager.default.fileExists(atPath: folder.path) && settle(folder)
+        // Without its limit on disk nothing can say how much of it may be written up.
+        let kept = !unsaved && settle(folder)
         claimed.lock = nil
         guard kept else {
-            terminal.say("There was nothing from before that to keep.")
+            terminal.say("Nothing was kept: \(ended) and the recording could not be cut to before it.")
             return 0
         }
         return await writeUp(folder, terminal: terminal, finisher: finisher, lock: lock)
