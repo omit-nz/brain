@@ -148,8 +148,10 @@ struct Folders {
         env = Env(notes: notes, work: work, me: "robin")
     }
 
+    /// What is in the work folder besides the recording lock and what a watch remembers.
     var sessions: [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: env.work.path)) ?? []).sorted()
+        ((try? FileManager.default.contentsOfDirectory(atPath: env.work.path)) ?? [])
+            .filter { $0 != "recording" && $0 != "watch-state.json" }.sorted()
     }
 
     /// A session left on disk, as a crash leaves one.

@@ -166,8 +166,7 @@ private struct Watcher {
 
     private mutating func ask() async {
         let sent = now()
-        let read: Result<Reading, Error>
-        do { read = .success(try await source.read()) } catch { read = .failure(error) }
+        let read = await source.answer()
         let refused = refusal(read)
         shut = refused != nil
         if let refused, !saidShut { terminal.say(refused) }

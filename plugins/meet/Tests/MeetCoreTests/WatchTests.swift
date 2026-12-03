@@ -223,8 +223,6 @@ private struct Rig {
         }
     }
 
-    var sessions: [String] { folders.sessions.filter { $0 != "recording" && $0 != "watch-state.json" } }
-
     /// A call a watch was recording when it was killed: forty seconds of audio, vouched for to thirty.
     func killed(firstSeen: [String: TimeInterval] = [alice: 0], notOk: Set<String> = []) throws -> URL {
         let started = clock.now() - 100
@@ -264,7 +262,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     #expect(rig.capture.starts == 1)
     #expect(rig.notes(rig.env.notes).count == 1)
     #expect(rig.notes(rig.held).isEmpty)
-    #expect(rig.sessions.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
     // The last clean read was sent at 18 s, and the margin is 6.
     #expect(close(rig.transcriber.lengths, 12))
     let changes = rig.meet.posts.filter { $0["state"] != "idle" }
@@ -277,7 +275,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     rig.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, ok: false)]) }
     await rig.watch(40)
     #expect(rig.capture.starts == 0)
-    #expect(rig.sessions.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
     // Said once, however long it stays so.
     #expect(rig.meet.posts.filter { $0["state"] == "stopped" } == [["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]])
 }
@@ -300,7 +298,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     await rig.watch(40)
     #expect(rig.transcriber.lengths.isEmpty)
     #expect(rig.notes(rig.env.notes).isEmpty)
-    #expect(rig.sessions.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
     #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]))
 }
 
@@ -475,7 +473,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     rig.capture.loud = { _, _ in false }
     await rig.watch(60)
     #expect(rig.capture.stops == 1)
-    #expect(rig.sessions.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
     #expect(rig.transcriber.lengths.isEmpty)
     let stopped = rig.meet.requests.filter { $0.method == "POST" && String(decoding: $0.body ?? Data(), as: UTF8.self).contains("no_sound") }
     #expect(stopped.count == 1)
@@ -542,7 +540,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     // Vouched for to 30 s, less the margin.
     #expect(close(rig.transcriber.lengths, 24))
     #expect(rig.notes(rig.env.notes).count == 1)
-    #expect(rig.sessions.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
     #expect(!rig.terminal.everything.contains("?"))
     #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "ended", "kept": "all"]))
 }
@@ -574,7 +572,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     _ = try rig.killed(notOk: [alice])
     rig.meet.script = { _ in .status(500) }
     await rig.watch(4)
-    #expect(rig.sessions.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
     #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "ended", "kept": "none"]))
 }
 
@@ -585,7 +583,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     finisher.fails = true
     await rig.watch(20, finisher: finisher)
     #expect(finisher.finished.count == 1)
-    #expect(rig.sessions.count == 1)
+    #expect(rig.folders.sessions.count == 1)
 }
 
 @Test func `a fresh read that holds the room moves a recovered note to held`() async throws {
@@ -633,7 +631,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     let folder = try rig.folders.left("20261203-080000", started: rig.clock.now() - 100)
     let finisher = FakeFinisher()
     await rig.watch(4, finisher: finisher)
-    #expect(rig.sessions == [folder.lastPathComponent])
+    #expect(rig.folders.sessions == [folder.lastPathComponent])
     #expect(finisher.finished.isEmpty)
 }
 
@@ -678,7 +676,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     })
     #expect(rig.capture.stops == 1)
     #expect(rig.capture.starts == 1)
-    #expect(rig.sessions.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
     #expect(rig.transcriber.lengths.isEmpty)
     #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "no_sound", "kept": "none"]))
 }
@@ -694,7 +692,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
         try? FileManager.default.removeItem(at: file)
         try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
     })
-    #expect(rig.sessions.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
     #expect(rig.transcriber.lengths.isEmpty)
     #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "no_sound", "kept": "none"]))
 }
@@ -704,7 +702,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     rig.meet.script = beaDeclines
     rig.capture.stopped = { try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: $0.path) }
     await rig.watch(40)
-    let folder = rig.env.work.appendingPathComponent(try #require(rig.sessions.first))
+    let folder = rig.env.work.appendingPathComponent(try #require(rig.folders.sessions.first))
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
     #expect(rig.transcriber.lengths.isEmpty)
     #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "guest_declined", "kept": "none"]))
@@ -725,7 +723,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     rig.capture.fails = true
     await rig.watch(40)
     #expect(rig.capture.starts == 1)
-    #expect(rig.sessions.isEmpty)
+    #expect(rig.folders.sessions.isEmpty)
     #expect(rig.terminal.said.count == 1)
     #expect(rig.meet.posts.filter { $0["state"] == "stopped" } == [["room": room, "state": "stopped", "reason": "no_sound", "kept": "none"]])
 }
@@ -735,7 +733,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     rig.meet.script = { _ in .live(room: room) }
     await rig.watch(20)
     #expect(rig.capture.stops == 1)
-    #expect(rig.sessions.count == 1)
+    #expect(rig.folders.sessions.count == 1)
     #expect(rig.transcriber.lengths.isEmpty)
 }
 
@@ -827,4 +825,28 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     rig.env.held = nil
     #expect(await rig.watch(4) == 1)
     #expect(rig.meet.requests.isEmpty)
+}
+
+@Test func `an idle watch does not block a hand run`() async throws {
+    let rig = try Rig()
+    let (env, capture, source, clock) = (rig.env, rig.capture, rig.meet.source, rig.clock)
+    let watching = Task {
+        await MeetCore.watch(
+            env: env, terminal: WatchTerminal(), capture: capture, finisher: FakeFinisher(), source: source,
+            people: nil, now: { clock.now() },
+            pause: { _ in
+                clock.advance(0.5)
+                try? await Task.sleep(for: .microseconds(200))
+            })
+    }
+    while rig.meet.polls.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+    let byHand = FakeCapture()
+    let code = await record(
+        env: env, terminal: FakeTerminal(["y", ""]), capture: byHand, finisher: FakeFinisher(), source: source,
+        now: { clock.now() }, tick: .milliseconds(5))
+    watching.cancel()
+    _ = await watching.value
+    #expect(code == 0)
+    #expect(byHand.starts == 1)
+    #expect(capture.starts == 0)
 }

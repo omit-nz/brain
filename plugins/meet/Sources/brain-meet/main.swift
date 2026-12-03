@@ -41,7 +41,7 @@ case "drop":
     exit(await drop(env: env, terminal: terminal))
 default:
     let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "recording a call")
-    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, now: { Date() })
+    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, source: nil, now: { Date() })
     ProcessInfo.processInfo.endActivity(activity)
     exit(code)
 }

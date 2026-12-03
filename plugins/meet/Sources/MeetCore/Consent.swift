@@ -70,6 +70,13 @@ public protocol ConsentSource: Sendable {
     func post(room: String?, state: State, reason: Reason?, kept: Kept?) async
 }
 
+extension ConsentSource {
+    /// A read, or why there was none.
+    func answer() async -> Result<Reading, Error> {
+        do { return .success(try await read()) } catch { return .failure(error) }
+    }
+}
+
 /// One request to the consent source, whose base URL the transport holds.
 public typealias Transport = @Sendable (_ path: String, _ method: String, _ headers: [String: String], _ body: Data?) async throws -> (status: Int, data: Data)
 

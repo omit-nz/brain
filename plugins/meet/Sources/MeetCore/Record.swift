@@ -48,18 +48,26 @@ private let sayThis = "Say this to them: \"\(consentLine)\""
 
 /// `brain meet`: asks for consent, records until told to stop, and writes the call up.
 public func record(
-    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher,
+    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, source: ConsentSource?,
     now: @escaping @Sendable () -> Date, tick: Duration = .seconds(1)
 ) async -> Int32 {
     guard terminal.interactive else {
         terminal.say("brain meet asks for consent, so run it in a terminal.")
         return 1
     }
+    // Held through the questions and the call, so a watch cannot start beside them.
+    var recording = await claim(env: env, terminal: terminal, source: source, now: now)
+    if recording == nil { return 1 }
+    defer { withExtendedLifetime(recording) {} }
     expire(in: env.work, now: now())
     for folder in recoverable(in: env.work) {
         let when = (try? Session.read(folder)).map { $0.started.formatted(date: .abbreviated, time: .shortened) } ?? "an unknown time"
         if yes(terminal.ask("A recording from \(when) was never written up. Transcribe it now? [y/N] ")) {
+            // Writing up records nothing and takes a while, so the call is asked about again after it.
+            recording = nil
             _ = await writeUp(folder, terminal: terminal, finisher: finisher)
+            recording = await claim(env: env, terminal: terminal, source: source, now: now)
+            if recording == nil { return 1 }
         }
     }
 
@@ -141,6 +149,7 @@ public func record(
     }
     await capture.stop()
     terminal.stopListening()
+    recording = nil
 
     if pressed == .discard {
         try? FileManager.default.removeItem(at: folder)
@@ -220,6 +229,26 @@ private func finish(_ folder: URL, _ session: Session, terminal: Terminal, finis
 
 private func yes(_ answer: String?) -> Bool {
     answer == "y" || answer == "Y"
+}
+
+/// The recording lock, when a run started by hand may go on. Such a run answers for the whole call,
+/// so a guest's no refuses it before anything is asked.
+private func claim(env: Env, terminal: Terminal, source: ConsentSource?, now: @Sendable () -> Date) async -> FileLock? {
+    guard let lock = recordingLock(in: env.work) else {
+        terminal.say("A call is already being recorded on this computer, so this does not start.")
+        return nil
+    }
+    guard let source else { return lock }
+    if let read = Tracker.usable(await source.answer(), now: now()) {
+        if read.clean || read.why == .noneLive { return lock }
+        terminal.say("Not recording: a guest asked.")
+    } else {
+        // Only a clear no says this call is not the source's to decide.
+        let answer = terminal.ask("Is this call on the consent source? [y/n] ")
+        if answer == "n" || answer == "N" { return lock }
+        terminal.say("Not recording: the consent check could not be reached.")
+    }
+    return nil
 }
 
 func newSession(in work: URL, at: Date) throws -> (URL, FileLock) {
