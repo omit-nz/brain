@@ -746,7 +746,7 @@ private final class Hanging: @unchecked Sendable {
     env.tokenFile = "/brain/token"
     env.people = true
     #expect(try source(env, transport: { _ in FakeTransport().transport }).patience == .seconds(4))
-    #expect(BrainPeople(env, spawn: FakePeople().spawn)?.patience == .seconds(1))
+    #expect(BrainPeople(env, terminal: FakeTerminal(), spawn: FakePeople().spawn)?.patience == .seconds(1))
 }
 
 @Test func `the token is read for every call, and none sends nothing`() async throws {

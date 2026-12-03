@@ -1,9 +1,9 @@
 import Foundation
 import MeetCore
 
-/// One started program: its stdin written and closed, its stdout read as it comes. Both pipes are
-/// worked off the caller's task, so neither a program that does not read nor one that writes at
-/// length holds up whoever waits with a limit.
+/// One started program: its stdin written and closed, its stdout read as it comes. Each pipe has a
+/// thread of its own, so neither a program that does not read nor one that writes at length holds up
+/// whoever waits with a limit, and no queue that other work can fill holds up the answer.
 private final class Child: Spawned, @unchecked Sendable {
     private let process: Process
     private let outcome: Task<(status: Int32, output: Data), Never>
@@ -20,29 +20,28 @@ private final class Child: Spawned, @unchecked Sendable {
         process.standardOutput = stdout
         // What it might say of a person goes nowhere.
         process.standardError = FileHandle.nullDevice
-        let (ends, end) = AsyncStream<Int32>.makeStream()
-        process.terminationHandler = {
-            end.yield($0.terminationStatus)
-            end.finish()
-        }
         try process.run()
         self.process = process
         let (writing, reading) = (stdin.fileHandleForWriting, stdout.fileHandleForReading)
-        DispatchQueue.global().async {
+        let written = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
             try? writing.write(contentsOf: run.input)
             try? writing.close()
+            written.signal()
         }
-        let (reads, read) = AsyncStream<Data>.makeStream()
-        DispatchQueue.global().async {
-            read.yield((try? reading.readToEnd()) ?? Data())
-            read.finish()
+        let (answers, answer) = AsyncStream<(status: Int32, output: Data)>.makeStream()
+        Thread.detachNewThread {
+            let output = (try? reading.readToEnd()) ?? Data()
+            process.waitUntilExit()
+            // Done with only once the input is too, so nothing is left working either pipe.
+            written.wait()
+            answer.yield((process.terminationStatus, output))
+            answer.finish()
         }
         outcome = Task {
-            var status: Int32 = -1
-            var output = Data()
-            for await code in ends { status = code }
-            for await data in reads { output = data }
-            return (status, output)
+            var last: (status: Int32, output: Data) = (-1, Data())
+            for await ended in answers { last = ended }
+            return last
         }
     }
 

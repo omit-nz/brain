@@ -94,7 +94,7 @@ case "watch":
     exit(
         await watch(
             env: env, terminal: terminal, capture: Awake(MacCapture()), finisher: engines, source: source,
-            people: BrainPeople(env, spawn: spawnProgram), now: { Date() }, steady: steadySeconds()))
+            people: BrainPeople(env, terminal: terminal, spawn: spawnProgram), now: { Date() }, steady: steadySeconds()))
 default:
     let activity = stayAwake()
     let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, source: consent(env), now: { Date() }, steady: steadySeconds())

@@ -54,6 +54,16 @@ private func contract(_ name: String) throws -> NSDictionary {
     return try #require((all["people"] as? [String: Any])?[name] as? NSDictionary)
 }
 
+/// Asks until `started`: brain is not asked again until the question before has ended.
+private func ask(_ people: BrainPeople, until started: @Sendable () -> Bool) async -> Bool {
+    let latest = ContinuousClock.now + .seconds(60)
+    while !started() && ContinuousClock.now < latest {
+        _ = await people.mayRecord([sam])
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+    return started()
+}
+
 /// Brain people over `fake`, given as long as a busy machine needs: only a test of the limit sets a
 /// short one.
 func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") -> BrainPeople {
@@ -63,9 +73,9 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
 @Test func people_absent_records_on_meet_consent_alone() {
     let fake = FakePeople()
     let env = ["BRAIN_NOTES": "/n", "BRAIN_WORK": "/w", "BRAIN_ME": "robin", "BRAIN_BIN": "/usr/local/bin/brain"]
-    #expect(BrainPeople(Env.from(env)!, spawn: fake.spawn) == nil)
-    #expect(BrainPeople(Env.from(env.merging(["BRAIN_PEOPLE": "0"]) { $1 })!, spawn: fake.spawn) == nil)
-    #expect(BrainPeople(Env.from(env.merging(["BRAIN_PEOPLE": "1"]) { $1 })!, spawn: fake.spawn) != nil)
+    #expect(BrainPeople(Env.from(env)!, terminal: FakeTerminal(), spawn: fake.spawn) == nil)
+    #expect(BrainPeople(Env.from(env.merging(["BRAIN_PEOPLE": "0"]) { $1 })!, terminal: FakeTerminal(), spawn: fake.spawn) == nil)
+    #expect(BrainPeople(Env.from(env.merging(["BRAIN_PEOPLE": "1"]) { $1 })!, terminal: FakeTerminal(), spawn: fake.spawn) != nil)
     #expect(fake.started.isEmpty)
 }
 
@@ -143,9 +153,8 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
     #expect(begun.withLock { $0 } == 1)
     // The start that hung is ended once it returns, and the next read starts brain again.
     for _ in 0..<2 { start.signal() }
-    await until { fake.terminated == 1 }
-    _ = await people.mayRecord([sam])
-    await until { begun.withLock { $0 } >= 2 }
+    #expect(await until { fake.terminated == 1 })
+    #expect(await ask(people) { begun.withLock { $0 } >= 2 })
     #expect(begun.withLock { $0 } == 2)
 }
 
@@ -163,14 +172,42 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
         return try fake.spawn(run)
     }
     async let read = people.mayRecord([sam])
-    await until { begun.withLock { $0 } == 1 }
+    #expect(await until { begun.withLock { $0 } == 1 })
     async let earlier = people.noteDecline(room: "abcdefghijklmnopqrst", name: "Lee Example")
-    await until { begun.withLock { $0 } == 2 }
+    #expect(await until { begun.withLock { $0 } == 2 })
     // A guest's no is told once, so a note waits on no other start: not a read's, not an earlier note's.
     #expect(await people.noteDecline(room: "abcdefghijklmnopqrst", name: "Sam Example"))
     #expect(fake.started.count == 1)
     for _ in 0..<2 { start.signal() }
     _ = await (read, earlier)
+}
+
+@Test func `a question brain has not finished is said once, and once again for the next`() async throws {
+    let fake = FakePeople()
+    let start = DispatchSemaphore(value: 0)
+    let terminal = FakeTerminal()
+    let begun = OSAllocatedUnfairLock(initialState: 0)
+    let env = try #require(Env.from(["BRAIN_NOTES": "/n", "BRAIN_WORK": "/w", "BRAIN_ME": "robin", "BRAIN_BIN": "/usr/local/bin/brain", "BRAIN_PEOPLE": "1"]))
+    let people = try #require(
+        BrainPeople(env, terminal: terminal) { run in
+            begun.withLock { $0 += 1 }
+            _ = start.wait(timeout: .now() + 60)
+            return try fake.spawn(run)
+        })
+    let line = "brain people has not finished an earlier question, so nothing is recorded until it has."
+    #expect(await people.mayRecord([sam]) == .failed)
+    #expect(terminal.said == [])
+    for _ in 0..<3 { #expect(await people.mayRecord([sam]) == .failed) }
+    // A note is refused for no start, so it says nothing.
+    #expect(await !people.noteDecline(room: "abcdefghijklmnopqrst", name: "Lee Example"))
+    #expect(terminal.said == [line])
+    for _ in 0..<2 { start.signal() }
+    #expect(await until { fake.terminated == 2 })
+    #expect(await ask(people) { begun.withLock { $0 } >= 3 })
+    for _ in 0..<3 { #expect(await people.mayRecord([sam]) == .failed) }
+    #expect(terminal.said == [line, line])
+    start.signal()
+    #expect(await until { fake.terminated == 3 })
 }
 
 @Test func `a brain that could not be started is started again at the next read`() async {

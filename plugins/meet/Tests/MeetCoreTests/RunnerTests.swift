@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import MeetCore
 @testable import brain_meet
@@ -22,6 +23,51 @@ private let crowd = (0..<2000).map { Seat(pid: "\($0)", ok: true, here: true, la
 @Test func `the runner hands brain its input and takes its answer`() async throws {
     let brain = try standIn("cat > /dev/null; echo '{\"verdict\":\"allow\"}'", patience: ample)
     #expect(await brain.mayRecord(crowd) == .allow)
+}
+
+@Test func `the runner answers though the shared dispatch queue is full`() async throws {
+    let brain = try standIn("cat > /dev/null; echo '{\"verdict\":\"allow\"}'", patience: ample)
+    let full = DispatchSemaphore(value: 0)
+    // More than the shared queue has threads for, so whatever is put on it next waits.
+    let blockers = 128
+    for _ in 0..<blockers { DispatchQueue.global().async { _ = full.wait(timeout: .now() + 60) } }
+    defer { for _ in 0..<blockers { full.signal() } }
+    #expect(await brain.mayRecord([crowd[0]]) == .allow)
+}
+
+/// What a program leaves behind may keep a pipe of its open after it is ended: here the one its answer
+/// comes on, or the one its input goes down, with more than the pipe holds still to be written.
+@Test(arguments: ["sleep 60 &", "exec 3<&0; sleep 60 >/dev/null &"])
+func `a call of brain whose pipe stays open is the only one, however many reads ask`(keeps: String) async throws {
+    let note = FileManager.default.temporaryDirectory.appendingPathComponent("brain-left-\(UUID().uuidString)")
+    let left: @Sendable () -> pid_t? = {
+        (try? String(contentsOf: note, encoding: .utf8)).flatMap { $0.hasSuffix("\n") ? pid_t($0.dropLast()) : nil }
+    }
+    let (starts, returns) = (OSAllocatedUnfairLock(initialState: 0), OSAllocatedUnfairLock(initialState: 0))
+    let brain = try standIn("\(keeps) echo $! > '\(note.path)'; exec sleep 60", patience: .milliseconds(200)) { run in
+        starts.withLock { $0 += 1 }
+        let child = try spawnProgram(run)
+        let latest = ContinuousClock.now + ample
+        while left() == nil, ContinuousClock.now < latest { usleep(10_000) }
+        returns.withLock { $0 += 1 }
+        return child
+    }
+    #expect(await brain.mayRecord(crowd) == .failed)
+    #expect(await until { returns.withLock { $0 } == 1 })
+    let kept = try #require(left())
+    for _ in 0..<10 { #expect(await brain.mayRecord(crowd) == .failed) }
+    #expect(starts.withLock { $0 } == 1)
+    // Once the pipe is let go the call has ended, and the next read starts brain again.
+    try FileManager.default.removeItem(at: note)
+    kill(kept, SIGKILL)
+    let latest = ContinuousClock.now + ample
+    while starts.withLock({ $0 }) < 2, ContinuousClock.now < latest {
+        _ = await brain.mayRecord(crowd)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(starts.withLock { $0 } == 2)
+    #expect(await until { returns.withLock { $0 } == 2 })
+    kill(try #require(left()), SIGKILL)
 }
 
 @Test func `a brain that never reads is given up in time`() async throws {
