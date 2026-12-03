@@ -13,7 +13,7 @@ use anyhow::{Context, bail};
 use brain::fence::{TITLE_CHARS, escape};
 pub use brain_index::sessions::{DAYS, Switch as Recorded};
 use brain_index::sessions::{
-    Deleted, Newer, Sessions, Settings, Switch, Taken, Which, day_of, under,
+    Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
 };
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive_name, is_link, rename_within, write_atomic};
@@ -466,17 +466,12 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             )
         }
         TranscriptsAction::Skip { folder } => {
-            let (mut dropped, mut log_kept) = (0, false);
-            for folder in spellings(&folder)? {
-                let removed = store.skip(&folder)?;
-                dropped += removed.exchanges;
-                log_kept |= removed.log_kept;
-            }
+            let removed = leave_out(&mut store, &folder)?;
             let said = format!(
                 "left out from now on; {} dropped.",
-                plural(dropped, "exchange")
+                plural(removed.exchanges, "exchange")
             );
-            with_log_kept(said, log_kept)
+            with_log_kept(said, removed.log_kept)
         }
         TranscriptsAction::Unskip { folder } => {
             for folder in spellings(&folder)? {
@@ -484,15 +479,9 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             }
             "no longer left out; it is read again at the next pass.".into()
         }
-        TranscriptsAction::Agents { switch } => match switch {
-            cli::Switch::On => {
-                store.set_agents(true)?;
-                store.forget_reads()?;
-                "what agents said is read too; every session file is read again.".into()
-            }
-            cli::Switch::Off => {
-                store.set_agents(false)?;
-                let removed = store.drop_agents()?;
+        TranscriptsAction::Agents { switch } => match switch_agents(&mut store, switch)? {
+            None => "what agents said is read too; every session file is read again.".into(),
+            Some(removed) => {
                 let said = format!(
                     "what agents said is no longer read; {} dropped.",
                     plural(removed.exchanges, "exchange")
@@ -671,10 +660,10 @@ pub fn recorded(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Settings>>
     Ok(Some(open(dirs, now)?.settings()?))
 }
 
-/// The agent files there are, counted by name: none is opened.
-pub fn agent_files() -> anyhow::Result<usize> {
-    let files = listed(&projects()?, true, &mut Vec::new());
-    Ok(files.iter().filter(|f| f.nested).count())
+/// The agent files there are under `projects`, counted by name: none is opened.
+pub fn agent_files(projects: &Path) -> usize {
+    let files = listed(projects, true, &mut Vec::new());
+    files.iter().filter(|f| f.nested).count()
 }
 
 /// What `brain setup` was told or answered about past sessions.
@@ -695,20 +684,15 @@ pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<
     }
     let mut log_kept = false;
     for folder in &choices.leave_out {
-        for folder in spellings(folder)? {
-            log_kept |= store.skip(&folder)?.log_kept;
-        }
+        log_kept |= leave_out(&mut store, folder)?.log_kept;
     }
     match choices.agents {
-        Some(cli::Switch::On) if !store.settings()?.agents => {
-            store.set_agents(true)?;
-            store.forget_reads()?;
+        // Ticked already: nothing new to read the files again for.
+        Some(cli::Switch::On) if store.settings()?.agents => {}
+        Some(switch) => {
+            log_kept |= switch_agents(&mut store, switch)?.is_some_and(|r| r.log_kept);
         }
-        Some(cli::Switch::Off) => {
-            store.set_agents(false)?;
-            log_kept |= store.drop_agents()?.log_kept;
-        }
-        _ => {}
+        None => {}
     }
     match choices.switch {
         Some(cli::Switch::On) => store.set_switch(Switch::On)?,
@@ -728,10 +712,37 @@ pub fn choose(dirs: &Dirs, now: Timestamp, choices: &Choices) -> anyhow::Result<
     if !settings.agents {
         line.push_str(&format!(
             " What agents said is not read ({} there); `brain transcripts agents on` reads it.",
-            plural(agent_files()?, "agent file")
+            plural(agent_files(&projects()?), "agent file")
         ));
     }
     Ok(with_log_kept(line, log_kept))
+}
+
+/// Leaves `folder` out under each of its spellings, and says what that dropped.
+fn leave_out(store: &mut Sessions, folder: &Path) -> anyhow::Result<Removed> {
+    let mut all = Removed::default();
+    for folder in spellings(folder)? {
+        let removed = store.skip(&folder)?;
+        all.exchanges += removed.exchanges;
+        all.log_kept |= removed.log_kept;
+    }
+    Ok(all)
+}
+
+/// Ticks what agents said, so every file is read again to find it, or unticks it and drops it.
+/// Only unticking removes anything.
+fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Option<Removed>> {
+    match switch {
+        cli::Switch::On => {
+            store.set_agents(true)?;
+            store.forget_reads()?;
+            Ok(None)
+        }
+        cli::Switch::Off => {
+            store.set_agents(false)?;
+            Ok(Some(store.drop_agents()?))
+        }
+    }
 }
 
 /// A folder as given and as the computer resolves it, since a session records the latter.
@@ -770,11 +781,6 @@ fn status(dirs: &Dirs, store: &Sessions, now: Timestamp) -> anyhow::Result<Strin
         ),
         format!("kept: {} days", settings.days),
     ];
-    // Counted by name alone: none is opened.
-    let agents = listed(&projects, true, &mut Vec::new())
-        .iter()
-        .filter(|f| f.nested)
-        .count();
     lines.push(format!(
         "agents: {}; {} there",
         if settings.agents {
@@ -782,7 +788,7 @@ fn status(dirs: &Dirs, store: &Sessions, now: Timestamp) -> anyhow::Result<Strin
         } else {
             "not read (`brain transcripts agents on` reads them)"
         },
-        plural(agents, "agent file")
+        plural(agent_files(&projects), "agent file")
     ));
     for folder in store.skipped()? {
         lines.push(format!("left out: {}", folder.display()));

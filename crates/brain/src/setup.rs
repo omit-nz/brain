@@ -297,7 +297,7 @@ fn past_choices(
             .collect();
     }
     if past.agents.is_none() {
-        let files = cli::plural(sessions::agent_files()?, "agent file");
+        let files = cli::plural(sessions::agent_files(&sessions::projects()?), "agent file");
         past.agents = ask_switch(
             &format!("Also read what agents said? {files}"),
             before.is_some_and(|s| s.agents),
