@@ -129,7 +129,7 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
     #expect(await people.mayRecord([sam]) == .allow)
 }
 
-@Test func `a brain that never starts holds one start of each command, however many reads ask`() async {
+@Test func `a brain that never starts holds one start of may-record, however many reads ask`() async {
     let fake = FakePeople()
     let start = DispatchSemaphore(value: 0)
     let begun = OSAllocatedUnfairLock(initialState: [String]())
@@ -139,15 +139,32 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
         return try fake.spawn(run)
     }
     for _ in 0..<10 { #expect(await people.mayRecord([sam]) == .failed) }
+    // A guest's no is told once, so a note waits on no start: not a read's, not an earlier note's.
     for _ in 0..<2 { #expect(await !people.noteDecline(room: "abcdefghijklmnopqrst", name: "Lee Example")) }
-    await until { begun.withLock { $0.count } >= 2 }
-    #expect(begun.withLock { $0.sorted() } == ["may-record", "note-decline"])
-    // Once the start that hung returns, the next read starts brain again.
-    for _ in 0..<3 { start.signal() }
-    await until { fake.terminated == 2 }
-    _ = await people.mayRecord([sam])
     await until { begun.withLock { $0.count } >= 3 }
-    #expect(begun.withLock { $0.count } == 3)
+    #expect(begun.withLock { $0.sorted() } == ["may-record", "note-decline", "note-decline"])
+    // Each start that hung is ended once it returns, and the next read starts brain again.
+    for _ in 0..<4 { start.signal() }
+    await until { fake.terminated == 3 }
+    _ = await people.mayRecord([sam])
+    await until { begun.withLock { $0.count } >= 4 }
+    #expect(begun.withLock { $0.count } == 4)
+}
+
+@Test func `a brain that could not be started is started again at the next read`() async {
+    let fake = FakePeople()
+    let gone = OSAllocatedUnfairLock(initialState: true)
+    let people = BrainPeople(brain: "/usr/local/bin/brain", patience: .seconds(60)) { run in
+        if gone.withLock({ gone in
+            defer { gone = false }
+            return gone
+        }) {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return try fake.spawn(run)
+    }
+    #expect(await people.mayRecord([sam]) == .failed)
+    #expect(await people.mayRecord([sam]) == .allow)
 }
 
 @Test func people_garbage_or_exit_2_stops_as_unreachable() async {

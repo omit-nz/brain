@@ -55,9 +55,9 @@ public struct BrainPeople: People {
     let patience: Duration
     private let brain: String?
     private let spawn: Spawn
-    /// The commands whose start has not returned. One start of each is on its way at a time, so a
-    /// start that never returns holds one thread, not one more at every read.
-    private let starting = OSAllocatedUnfairLock(initialState: Set<String>())
+    /// Whether a start for may-record has not returned. It is asked at every read, so only one is on
+    /// its way at a time: a start that never returns holds one thread, not one more at every read.
+    private let asking = OSAllocatedUnfairLock(initialState: false)
 
     init(brain: String?, patience: Duration = .seconds(1), spawn: @escaping Spawn) {
         self.brain = brain
@@ -74,7 +74,7 @@ public struct BrainPeople: People {
     public func mayRecord(_ guests: [Seat]) async -> Verdict {
         let who = guests.filter(\.here).compactMap { seat in seat.label.map { Who(pid: seat.pid, names: [$0]) } }
         if who.isEmpty { return .allow }
-        guard let (status, output) = await run("may-record", Ask(who: who)),
+        guard let (status, output) = await run("may-record", Ask(who: who), starting: asking),
             let answer = try? JSONDecoder().decode(Answer.self, from: output)
         else { return .failed }
         switch (status, answer.verdict) {
@@ -85,25 +85,30 @@ public struct BrainPeople: People {
     }
 
     public func noteDecline(room: String, name: String) async -> Bool {
-        await run("note-decline", Ask(source: "meet", evidence: room, who: [Who(names: [name])]))?.status == 0
+        // Told once a guest, so a note's start is its own: none is dropped for another that hangs.
+        let ask = Ask(source: "meet", evidence: room, who: [Who(names: [name])])
+        return await run("note-decline", ask, starting: OSAllocatedUnfairLock(initialState: false))?.status == 0
     }
 
-    /// Nil when the program could not be started or did not end in time, or an earlier start of the
-    /// command is still on its way. The limit covers its start,
-    /// and one given up on is ended, even when its start returns only later.
-    private func run(_ command: String, _ ask: Ask) async -> (status: Int32, output: Data)? {
+    /// Nil when the program could not be started or did not end in time, or an earlier start sharing
+    /// `starting` is still on its way. The limit covers its start, and one given up on is ended, even
+    /// when its start returns only later.
+    private func run(_ command: String, _ ask: Ask, starting: OSAllocatedUnfairLock<Bool>) async -> (status: Int32, output: Data)? {
         // Only a full path says which brain is meant.
         guard let brain, brain.hasPrefix("/"), let input = try? JSONEncoder().encode(ask),
-            starting.withLock({ $0.insert(command).inserted })
+            starting.withLock({ busy in
+                defer { busy = true }
+                return !busy
+            })
         else { return nil }
-        let (spawn, starting, program) = (spawn, starting, PeopleRun(brain: brain, command: command, input: input))
+        let (spawn, program) = (spawn, PeopleRun(brain: brain, command: command, input: input))
         return try? await within(patience) {
             // Starting blocks its thread, so it is given one of its own: none of those the limit is
             // kept on, and no queue that other work can fill.
             let running: Spawned = try await withCheckedThrowingContinuation { started in
                 Thread.detachNewThread {
                     let result = Result { try spawn(program) }
-                    starting.withLock { _ = $0.remove(command) }
+                    starting.withLock { $0 = false }
                     started.resume(with: result)
                 }
             }
