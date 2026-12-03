@@ -5,10 +5,12 @@ import os
 @testable import MeetCore
 @testable import brain_meet
 
-/// A folder for one test's script that stands in for brain, with the list of the processes it started.
+/// A folder for one test's script that stands in for brain. What the script leaves running calls
+/// `linger`, which ends once the folder is gone, or after a minute if the test never got to remove it:
+/// no test signals a process to clean up after itself.
 private struct StandIn {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("brain-\(UUID().uuidString)")
-    /// A pid a line: each start of the script, and whatever it lists of its own.
+    /// A pid a line, as a script lists the ones its test asks about.
     var list: URL { folder.appendingPathComponent("pids") }
 
     init() throws {
@@ -24,14 +26,13 @@ private struct StandIn {
     /// brain meet's own runner, over the script.
     func brain(_ body: String, patience: Duration, spawn: @escaping Spawn = spawnProgram) throws -> BrainPeople {
         let script = folder.appendingPathComponent("brain")
-        try Data("#!/bin/sh\necho $$ >> '\(list.path)'\n\(body)\n".utf8).write(to: script)
+        let linger = #"linger() { n=0; while [ -e "$0" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done; }"#
+        try Data("#!/bin/sh\n\(linger)\n\(body)\n".utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         return BrainPeople(brain: script.path, patience: patience, spawn: spawn)
     }
 
-    /// Ends everything listed, however the test went, and removes the folder.
     func end() {
-        for pid in pids() { kill(pid, SIGKILL) }
         try? FileManager.default.removeItem(at: folder)
     }
 }
@@ -64,26 +65,26 @@ private let crowd = (0..<2000).map { Seat(pid: "\($0)", ok: true, here: true, la
 
 /// What a program leaves behind may keep a pipe of its open after it is ended: here the one its answer
 /// comes on, or the one its input goes down, with more than the pipe holds still to be written.
-@Test(arguments: ["sleep 60 &", "exec 3<&0; sleep 60 >/dev/null &"])
+@Test(arguments: ["linger &", "exec 3<&0; linger >/dev/null &"])
 func `a call of brain whose pipe stays open is the only one, however many reads ask`(keeps: String) async throws {
     let script = try StandIn()
     defer { script.end() }
     let (starts, returns) = (OSAllocatedUnfairLock(initialState: 0), OSAllocatedUnfairLock(initialState: 0))
-    let brain = try script.brain("\(keeps) echo $! >> '\(script.list.path)'; exec sleep 60", patience: .milliseconds(200)) { run in
+    let brain = try script.brain("\(keeps) echo $! >> '\(script.list.path)'; linger", patience: .milliseconds(200)) { run in
         let started = starts.withLock { count in
             count += 1
             return count
         }
         let child = try spawnProgram(run)
-        // Each start lists two: the program, then what it leaves behind.
+        // Each start lists what it leaves behind.
         let latest = ContinuousClock.now + ample
-        while script.pids().count < 2 * started, ContinuousClock.now < latest { usleep(10_000) }
+        while script.pids().count < started, ContinuousClock.now < latest { usleep(10_000) }
         returns.withLock { $0 += 1 }
         return child
     }
     #expect(await brain.mayRecord(crowd) == .failed)
     #expect(await until { returns.withLock { $0 } == 1 })
-    let kept = try #require(script.pids().dropFirst().first)
+    let kept = try #require(script.pids().first)
     for _ in 0..<10 { #expect(await brain.mayRecord(crowd) == .failed) }
     #expect(starts.withLock { $0 } == 1)
     // Once the pipe is let go the call has ended, and the next read starts brain again.
@@ -95,13 +96,13 @@ func `a call of brain whose pipe stays open is the only one, however many reads 
     }
     #expect(starts.withLock { $0 } == 2)
     #expect(await until { returns.withLock { $0 } == 2 })
-    #expect(script.pids().count == 4)
+    #expect(script.pids().count == 2)
 }
 
 @Test func `a brain that never reads is given up in time`() async throws {
     let script = try StandIn()
     defer { script.end() }
-    let brain = try script.brain("exec sleep 60", patience: .milliseconds(200))
+    let brain = try script.brain("linger", patience: .milliseconds(200))
     let began = ContinuousClock.now
     #expect(await brain.mayRecord(crowd) == .failed)
     #expect(ContinuousClock.now - began < .seconds(30))
@@ -111,7 +112,7 @@ func `a call of brain whose pipe stays open is the only one, however many reads 
     let script = try StandIn()
     defer { script.end() }
     // Its start returns once the program is listed, so there is one to end.
-    let brain = try script.brain("exec sleep 60", patience: .milliseconds(200)) { run in
+    let brain = try script.brain("echo $$ >> '\(script.list.path)'; linger", patience: .milliseconds(200)) { run in
         let child = try spawnProgram(run)
         let latest = ContinuousClock.now + ample
         while script.pids().isEmpty, ContinuousClock.now < latest { usleep(10_000) }
