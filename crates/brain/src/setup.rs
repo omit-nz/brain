@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use brain_note::{Entry, Note, Vault};
+use brain_note::{Entry, Layout, Note, Vault};
 use brain_platform::account;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
@@ -68,7 +68,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     // An unreadable config stops here, before anything is asked or written.
     let before = Config::find(dirs)?;
     let home = std::env::home_dir().context("this computer names no home folder")?;
-    let projects = home.join(".claude").join("projects");
+    let projects = sessions::projects()?;
 
     let held = before.as_ref().map(|c| c.me.clone());
     let mut found = None;
@@ -421,11 +421,12 @@ fn notes_folder(
 
 /// `~/brain`, or `~/brain-notes`, whichever is first free to be brain's.
 fn default_folder(home: &Path) -> anyhow::Result<PathBuf> {
+    let layout = Layout::default();
     let free = |root: &Path| match std::fs::read_dir(root) {
         _ if is_link(root) => false,
         Ok(mut entries) => {
             entries.all(|e| e.is_ok_and(|e| e.file_name() == ".DS_Store"))
-                || ["0-inbox", "working-memory"]
+                || [&layout.inbox, &layout.memory]
                     .iter()
                     .all(|folder| root.join(folder).is_dir())
         }
