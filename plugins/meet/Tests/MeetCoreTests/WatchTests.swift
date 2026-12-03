@@ -189,7 +189,9 @@ private struct Rig {
     let clock = Clock()
     let meet: FakeMeet
     let capture: ClockCapture
-    var terminal = FakeTerminal(key: nil)
+    var terminal: Terminal = FakeTerminal(key: nil)
+    /// The lines, when the terminal is the scripted one.
+    var said: FakeTerminal { terminal as! FakeTerminal }
     let transcriber = LengthTranscriber()
 
     init() throws {
@@ -350,7 +352,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     }
     await rig.watch(40)
     let posted = rig.meet.requests.compactMap(\.body).map { String(decoding: $0, as: UTF8.self) }
-    let seen = [rig.terminal.everything] + posted + rig.transcriber.paths + rig.notes(rig.env.notes)
+    let seen = [rig.said.everything] + posted + rig.transcriber.paths + rig.notes(rig.env.notes)
     #expect(!rig.transcriber.paths.isEmpty)
     for planted in ["Planted", bea] {
         #expect(!seen.contains { $0.contains(planted) }, "\(planted)")
@@ -371,7 +373,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     let posted = rig.meet.requests.compactMap(\.body).map { String(decoding: $0, as: UTF8.self) }
     let saved = (rig.capture.atStart + rig.capture.atStop).compactMap { $0 }.map { String(decoding: (try? JSONEncoder().encode($0)) ?? Data(), as: UTF8.self) }
     let state = try String(contentsOf: rig.env.work.appendingPathComponent("watch-state.json"), encoding: .utf8)
-    let seen = [rig.terminal.everything, state] + posted + saved + rig.transcriber.paths + rig.notes(rig.env.notes)
+    let seen = [rig.said.everything, state] + posted + saved + rig.transcriber.paths + rig.notes(rig.env.notes)
     #expect(!rig.transcriber.paths.isEmpty && !saved.isEmpty)
     #expect(!seen.contains { $0.contains("Label") })
 }
@@ -405,8 +407,8 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     second.meet.script = { _ in .live(room: room, guests: [Guest(pid: alice, ok: false, label: "Sam Example")]) }
     brain.status = 2
     await second.watch(20, people: BrainPeople(brain: "/usr/local/bin/brain", spawn: brain.spawn))
-    #expect(second.terminal.said.count == 1)
-    #expect(!second.terminal.everything.contains("Sam"))
+    #expect(second.said.said.count == 1)
+    #expect(!second.said.everything.contains("Sam"))
 }
 
 @Test func `a room turned away is said again once nobody has been on a call, or a call has been recorded`() async throws {
@@ -438,8 +440,8 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     await rig.watch(100, source: client)
     #expect(rig.capture.starts == 0)
     #expect(rig.meet.requests.isEmpty)
-    #expect(rig.terminal.said.count == 1)
-    #expect(rig.terminal.everything.contains("token"))
+    #expect(rig.said.said.count == 1)
+    #expect(rig.said.everything.contains("token"))
 }
 
 @Test func `the token is read from its file for every request`() async throws {
@@ -524,7 +526,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     // The one read at start, before anything is recovered, is the first attempt.
     #expect(rig.meet.polls == [0, 30, 60, 90])
     #expect(rig.meet.posts.isEmpty)
-    #expect(rig.terminal.said.count == 1)
+    #expect(rig.said.said.count == 1)
 }
 
 @Test func `a token that works again is polled every 2 seconds again`() async throws {
@@ -538,7 +540,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     let rig = try Rig()
     rig.meet.script = { $0 < 10 || $0 >= 40 ? .status(401) : .nobody }
     await rig.watch(50)
-    #expect(rig.terminal.said.count == 2)
+    #expect(rig.said.said.count == 2)
 }
 
 @Test func `the loop posts idle every 15 seconds`() async throws {
@@ -563,7 +565,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     #expect(close(rig.transcriber.lengths, 24))
     #expect(rig.notes(rig.env.notes).count == 1)
     #expect(rig.folders.sessions.isEmpty)
-    #expect(!rig.terminal.everything.contains("?"))
+    #expect(!rig.said.everything.contains("?"))
     #expect(rig.meet.posts.contains(["room": room, "state": "stopped", "reason": "ended", "kept": "all"]))
 }
 
@@ -748,7 +750,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     await rig.watch(40)
     #expect(rig.capture.starts == 1)
     #expect(rig.folders.sessions.isEmpty)
-    #expect(rig.terminal.said.count == 1)
+    #expect(rig.said.said.count == 1)
     #expect(rig.meet.posts.filter { $0["state"] == "stopped" } == [["room": room, "state": "stopped", "reason": "no_sound", "kept": "none"]])
 }
 
@@ -761,11 +763,29 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
     #expect(rig.transcriber.lengths.isEmpty)
 }
 
+/// A terminal nothing may be typed at: a watch under launchd has an empty stdin, which listening
+/// for keys would read as a quit.
+private final class Untyped: Terminal, Sendable {
+    var interactive: Bool { false }
+    func say(_ line: String) {}
+    func ask(_ prompt: String) -> String? {
+        Issue.record("a watch asked a question")
+        return nil
+    }
+    func status(_ line: String) {}
+    func keys() -> AsyncStream<Key> {
+        Issue.record("a watch listened for keys")
+        return AsyncStream { $0.finish() }
+    }
+    func stopListening() {}
+}
+
 @Test func `a watch never listens for a key`() async throws {
     var rig = try Rig()
-    rig.terminal = FakeTerminal(key: .stop)
-    rig.meet.script = { _ in .live(room: room) }
+    rig.terminal = Untyped()
+    rig.meet.script = { $0 < 20 ? .live(room: room) : .nobody }
     await rig.watch(40)
+    #expect(rig.capture.stops == 1)
     #expect(try #require(rig.meet.polls.last) >= 38)
 }
 
