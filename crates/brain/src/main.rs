@@ -6,7 +6,6 @@ mod cli;
 mod config;
 mod connect;
 mod daemon;
-mod debug_env;
 mod extension;
 mod gaps;
 mod hook;

@@ -16,7 +16,6 @@ use brain_reflex::{Env, Point, REGISTRY, TRACE_WAIT, fire};
 
 use crate::brief;
 use crate::config::Config;
-use crate::debug_env::test_ms;
 use crate::offer;
 use crate::out::terminal;
 use crate::post_write;
@@ -27,7 +26,12 @@ pub const BUDGET: Duration = Duration::from_millis(250);
 /// The budget a test asked for instead, in a debug build only, so a slow runner is not a failed
 /// test.
 fn widened() -> Option<Duration> {
-    test_ms("BRAIN_TEST_HOOK_BUDGET_MS")
+    let asked = cfg!(debug_assertions)
+        .then(|| std::env::var("BRAIN_TEST_HOOK_BUDGET_MS").ok())
+        .flatten();
+    asked
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
 }
 
 pub fn main(word: Option<String>) -> ExitCode {
