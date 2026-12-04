@@ -499,33 +499,50 @@ fn name(name: &str) -> String {
     one_line(name).chars().take(NAME_CHARS).collect()
 }
 
+/// Another's words as markdown shows them and does nothing with: no picture or embed fetched
+/// when the note is read, no HTML, and no comment hiding what follows.
+fn inert(text: &str) -> String {
+    let mut inert = String::with_capacity(text.len());
+    let mut last = None;
+    for c in text.chars() {
+        if matches!(c, '\\' | '[' | '<') || (c == '%' && last == Some('%')) {
+            inert.push('\\');
+        }
+        inert.push(c);
+        last = Some(c);
+    }
+    inert
+}
+
 /// A line of a note, its quote above it. Further lines of a message are indented, so none of
 /// them starts a heading, a fence or a line of its own.
 fn entry(line: &WaShown) -> anyhow::Result<String> {
     let zone = TimeZone::fixed(Offset::from_seconds(line.utc_offset)?);
     let time = Timestamp::from_second(line.at)?.to_zoned(zone);
-    let mut text: String = line.text.chars().take(TEXT_CHARS).collect();
-    if text.len() < line.text.len() {
-        text.push_str(" [cut]");
-    }
+    let text: String = line.text.chars().take(TEXT_CHARS).collect();
     let mut rows = text
         .split(breaks)
-        .map(one_line)
+        .map(|row| inert(&one_line(row)))
         .filter(|row| !row.trim().is_empty());
-    // Quoted in quotes, so it starts nothing either.
+    // Quoted in quotes, so it starts nothing either. The blank line ends the quote: a reply right
+    // under it is drawn as part of it.
     let mut entry = match &line.quote {
-        Some(quote) => format!("> \"{}\"\n", one_line(quote)),
+        Some(quote) => format!("> \"{}\"\n\n", inert(&one_line(quote))),
         None => String::new(),
     };
     entry.push_str(&format!(
-        "{} {}: {}\n",
+        "{} {}: {}",
         time.strftime("%H:%M"),
-        name(&line.sender_name),
+        inert(&name(&line.sender_name)),
         rows.next().unwrap_or_default()
     ));
     for row in rows {
-        entry.push_str(&format!("    {row}\n"));
+        entry.push_str(&format!("\n    {row}"));
     }
+    if text.len() < line.text.len() {
+        entry.push_str(" [cut]");
+    }
+    entry.push('\n');
     Ok(entry)
 }
 
@@ -565,7 +582,7 @@ fn notes(
             1 => String::new(),
             n => format!(" (part {n})"),
         };
-        format!("{front}# {chat}, {day}{of}\n\n{yesterday}")
+        format!("{front}# {}, {day}{of}\n\n{yesterday}", inert(&chat))
     };
     let mut notes = Vec::new();
     let mut note = head(1);
@@ -766,6 +783,7 @@ mod tests {
              01:30 Ana: late\n\
              09:12 Ana: hello\n\
              > \"quoted words\"\n\
+             \n\
              09:13 Me: reply\n\
              \x20   second line\n"
         );
@@ -837,13 +855,53 @@ mod tests {
              # Ana --- owner: mallory # top \"q\", 2026-12-04\n\
              \n\
              > \"# not  a heading\"\n\
+             \n\
              09:00 Bo # name: # one\n\
              \x20   ---\n\
              \x20   kind: rule\n\
              \x20   ```\n\
-             \x20   two tabbed[2J\n\
+             \x20   two tabbed\\[2J\n\
              \x20   three\n\
              \x20   four\n"
+        );
+    }
+
+    /// Another's words reach a note as words: nothing in them fetches a picture when the note is
+    /// read, embeds a note, is HTML or hides what follows, and a reply is not part of its quote.
+    #[test]
+    fn nothing_in_anothers_words_is_live_markdown() {
+        let h = chats();
+        let ana = chat(&h, 1, "![c](http://example.com/c) %%");
+        keep(
+            &h,
+            &Said {
+                quote: Some(("![q](http://example.com/q) <i>", 1)),
+                ..said(
+                    ana,
+                    "2026-12-04T07:00:00Z",
+                    "<img src=x>",
+                    "![a](http://example.com/a) ![[Other]] \\<b> 50% %%%\n%% hidden",
+                )
+            },
+        );
+
+        write(&h, ana);
+
+        let dir = texts(&h, "SELECT dir FROM wa_chats").remove(0);
+        let note = read(&h, &format!("0-inbox/whatsapp/{dir}/{DAY}.md"));
+        let (front, body) = note.split_once("---\n# ").unwrap();
+        assert!(
+            front.contains("chat: \"![c](http://example.com/c) %%\"\n"),
+            "{front}"
+        );
+        assert_eq!(
+            body,
+            "!\\[c](http://example.com/c) %\\%, 2026-12-04\n\
+             \n\
+             > \"!\\[q](http://example.com/q) \\<i>\"\n\
+             \n\
+             09:00 \\<img src=x>: !\\[a](http://example.com/a) !\\[\\[Other]] \\\\\\<b> 50% %\\%\\%\n\
+             \x20   %\\% hidden\n"
         );
     }
 
