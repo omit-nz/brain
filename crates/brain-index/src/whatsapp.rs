@@ -7,6 +7,7 @@ use anyhow::Context;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
+use crate::db;
 use crate::store::Store;
 
 /// How long a write waits for other writers, retrying, before it fails: a message not stored is
@@ -21,6 +22,41 @@ pub struct WaAccount {
     pub state: WaState,
     /// When WhatsApp's temporary ban of it ends.
     pub ban_until: Option<Timestamp>,
+    /// What was asked of the daemon and not yet done, and when.
+    pub request: Option<(WaRequest, Timestamp)>,
+    /// The last digits of the linked number.
+    pub number_tail: Option<String>,
+    /// Whether the person has said which chats to keep out, since this link was made.
+    pub reviewed: bool,
+}
+
+/// What a door asks the daemon to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaRequest {
+    Link,
+    Unlink,
+}
+
+impl WaRequest {
+    const ALL: [WaRequest; 2] = [WaRequest::Link, WaRequest::Unlink];
+
+    fn name(self) -> &'static str {
+        match self {
+            WaRequest::Link => "linking",
+            WaRequest::Unlink => "unlink",
+        }
+    }
+}
+
+/// The `meta` key of what last went wrong with the link, as a person is told it.
+const SAID: &str = "whatsapp.said";
+
+/// A chat brain has lines of.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WaChat {
+    pub id: i64,
+    pub name: String,
+    pub group: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +127,28 @@ impl WaTx<'_> {
         Ok(())
     }
 
+    /// Records that the person holds the chat whose address hashes to `jid_hash`, and deletes
+    /// what the store has of it, its name included.
+    fn hold(&self, jid_hash: &[u8]) -> anyhow::Result<()> {
+        self.0.execute(
+            "INSERT INTO wa_holds(jid_hash, held_by) VALUES (?1, 'person')
+             ON CONFLICT DO NOTHING",
+            [jid_hash],
+        )?;
+        for table in ["wa_lines", "wa_pending", "wa_days"] {
+            self.0.execute(
+                &format!(
+                    "DELETE FROM {table}
+                     WHERE chat IN (SELECT id FROM wa_chats WHERE jid_hash = ?1)"
+                ),
+                [jid_hash],
+            )?;
+        }
+        self.0
+            .execute("DELETE FROM wa_chats WHERE jid_hash = ?1", [jid_hash])?;
+        Ok(())
+    }
+
     /// Whether anyone holds the chat whose address hashes to `jid_hash`.
     pub fn held(&self, jid_hash: &[u8]) -> anyhow::Result<bool> {
         Ok(self.0.query_row(
@@ -126,26 +184,195 @@ impl Store {
         Ok(done)
     }
     pub fn wa_account(&self) -> anyhow::Result<Option<WaAccount>> {
-        let row: Option<(String, String, Option<String>)> = self
+        type Row = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+        );
+        let row: Option<Row> = self
             .conn
-            .query_row("SELECT vault, state, ban_until FROM wa_account", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
+            .query_row(
+                "SELECT vault, state, ban_until, request, asked_at, number_tail, reviewed
+                 FROM wa_account",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
             .optional()?;
-        row.map(|(vault, state, ban_until)| {
-            let state = WaState::ALL
-                .into_iter()
-                .find(|s| s.name() == state)
-                .with_context(|| {
-                    format!("the WhatsApp account is in no state brain has: {state}")
-                })?;
-            Ok(WaAccount {
-                vault,
-                state,
-                ban_until: ban_until.map(|at| at.parse()).transpose()?,
-            })
-        })
+        row.map(
+            |(vault, state, ban_until, request, asked_at, number_tail, reviewed)| {
+                let state = WaState::ALL
+                    .into_iter()
+                    .find(|s| s.name() == state)
+                    .with_context(|| {
+                        format!("the WhatsApp account is in no state brain has: {state}")
+                    })?;
+                let request = request
+                    .map(|asked| {
+                        let what = WaRequest::ALL
+                            .into_iter()
+                            .find(|r| r.name() == asked)
+                            .with_context(|| format!("brain has no WhatsApp request {asked}"))?;
+                        let at = asked_at.context("a WhatsApp request says no time")?;
+                        anyhow::Ok((what, at.parse()?))
+                    })
+                    .transpose()?;
+                Ok(WaAccount {
+                    vault,
+                    state,
+                    ban_until: ban_until.map(|at| at.parse()).transpose()?,
+                    request,
+                    number_tail,
+                    reviewed,
+                })
+            },
+        )
         .transpose()
+    }
+
+    /// Asks the daemon for `what`, replacing an older request. It links nothing: the account's
+    /// row, made when there is none, is `unlinked` until the daemon says otherwise, and an
+    /// account that is not keeps its vault.
+    pub fn wa_request(&self, vault: &str, what: WaRequest, now: Timestamp) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            tx.0.execute(
+                "INSERT INTO wa_account(id, vault, state, request, asked_at)
+                 VALUES (1, ?1, 'unlinked', ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET request = ?2, asked_at = ?3,
+                     vault = CASE WHEN state = 'unlinked' THEN ?1 ELSE vault END",
+                params![vault, what.name(), now.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Drops the request, if it is still for `what`.
+    pub fn wa_drop_request(&self, what: WaRequest) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            tx.0.execute(
+                "UPDATE wa_account SET request = NULL WHERE request = ?1",
+                [what.name()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Starts linking, for a yes in a window: nothing, and `false`, unless a link is still asked
+    /// for. With no session kept the link is a new one, which nobody has reviewed.
+    pub fn wa_start_linking(&self, now: Timestamp) -> anyhow::Result<bool> {
+        self.wa_write(|tx| {
+            let rows = tx.0.execute(
+                "UPDATE wa_account SET state = 'linking', request = NULL, asked_at = ?1,
+                     reviewed = reviewed AND EXISTS(SELECT 1 FROM wa_session)
+                 WHERE request = ?2",
+                params![now.to_string(), WaRequest::Link.name()],
+            )?;
+            Ok(rows == 1)
+        })
+    }
+
+    /// Records a login of the number ending `tail`, for an account being linked or linked.
+    pub fn wa_linked(&self, tail: &str) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            tx.0.execute(
+                "UPDATE wa_account SET state = 'linked', number_tail = ?1
+                 WHERE state IN ('linking', 'linked')",
+                [tail],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The chats brain has anything of, by name. A held chat is none of them.
+    pub fn wa_chats(&self) -> anyhow::Result<Vec<WaChat>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, name, is_group FROM wa_chats ORDER BY name, id")?;
+        let rows = st.query_map([], |r| {
+            Ok(WaChat {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                group: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// What the person said of the chats they were shown: each of `chats` is held and its words
+    /// deleted, and the account is reviewed, all at once, so nothing is rendered in between.
+    pub fn wa_review(&self, chats: &[i64]) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            for id in chats {
+                let hash: Option<Vec<u8>> =
+                    tx.0.query_row("SELECT jid_hash FROM wa_chats WHERE id = ?1", [id], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                if let Some(hash) = hash {
+                    tx.hold(&hash)?;
+                }
+            }
+            tx.0.execute("UPDATE wa_account SET reviewed = 1", [])?;
+            Ok(())
+        })?;
+        db::forget_wal(&self.conn, "main")
+    }
+
+    /// Deletes the session and what belongs to one connection of it, and marks the account
+    /// unlinked. Chats, lines and holds stay.
+    pub fn wa_forget(&self) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            tx.0.execute_batch(
+                "DELETE FROM wa_session;
+                 DELETE FROM wa_pending_lids;
+                 DELETE FROM wa_backoff;
+                 UPDATE wa_account SET state = 'unlinked', number_tail = NULL,
+                     ban_code = NULL, ban_until = NULL;",
+            )?;
+            Ok(())
+        })?;
+        db::forget_wal(&self.conn, "main")
+    }
+
+    /// Keeps what a person is to be told of the link, or that there is nothing. What is already
+    /// kept is not told again.
+    pub fn wa_say(&self, what: &str) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if self.wa_said()?.unwrap_or_default() != what {
+            self.set_meta(SAID, what)?;
+            tx.execute("UPDATE wa_account SET told = 0", [])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// What there is to say of the link.
+    pub fn wa_said(&self) -> anyhow::Result<Option<String>> {
+        Ok(self.meta(SAID)?.filter(|said| !said.is_empty()))
+    }
+
+    /// `wa_said`, the first time it is asked for only.
+    pub fn wa_tell(&self) -> anyhow::Result<Option<String>> {
+        let Some(said) = self.wa_said()? else {
+            return Ok(None);
+        };
+        let untold = self
+            .conn
+            .execute("UPDATE wa_account SET told = 1 WHERE told = 0", [])?;
+        Ok((untold == 1).then_some(said))
     }
 
     pub fn wa_set_state(&self, state: WaState) -> anyhow::Result<()> {

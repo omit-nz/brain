@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use brain_index::db::{self, Durability};
 use brain_index::store::{self, MIGRATIONS, Store, Updating};
-use brain_index::whatsapp::{WaAccount, WaState};
+use brain_index::whatsapp::{WaAccount, WaChat, WaRequest, WaState};
 use brain_index::{Index, files};
 use brain_note::Vault;
 use brain_platform::fs::FileId;
@@ -2305,6 +2305,9 @@ fn the_whatsapp_account_reads_back_its_state_and_ban() {
         vault: "v".to_owned(),
         state: WaState::Linked,
         ban_until: None,
+        request: None,
+        number_tail: None,
+        reviewed: false,
     };
     assert_eq!(account(), expected);
 
@@ -2325,6 +2328,257 @@ fn the_whatsapp_account_reads_back_its_state_and_ban() {
         store.wa_set_state(state).unwrap();
         assert_eq!(account().state, state);
     }
+}
+
+fn at(second: i64) -> jiff::Timestamp {
+    jiff::Timestamp::from_second(second).unwrap()
+}
+
+/// A store with a vault `v` and no WhatsApp account.
+fn wa_vault() -> (tempfile::TempDir, Store) {
+    let (data, store) = fresh_store();
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('v', '/v', 'inbox', 0);
+             INSERT INTO vaults(id, path, save_folder, made) VALUES ('w', '/w', 'inbox', 0);",
+        )
+        .unwrap();
+    (data, store)
+}
+
+fn account_of(store: &Store) -> WaAccount {
+    store.wa_account().unwrap().unwrap()
+}
+
+/// Asking makes the account's row without linking anything. An account that is not unlinked
+/// keeps its state and its vault.
+#[test]
+fn a_whatsapp_request_changes_neither_a_state_nor_a_linked_accounts_vault() {
+    let (_data, store) = wa_vault();
+    store.wa_request("v", WaRequest::Link, at(1)).unwrap();
+    let asked = account_of(&store);
+    assert_eq!(asked.state, WaState::Unlinked);
+    assert_eq!(asked.request, Some((WaRequest::Link, at(1))));
+    // Unlinked, so another vault may take the row.
+    store.wa_request("w", WaRequest::Link, at(2)).unwrap();
+    assert_eq!(account_of(&store).vault, "w");
+
+    store.wa_set_state(WaState::Linked).unwrap();
+    store.wa_request("v", WaRequest::Unlink, at(3)).unwrap();
+    let after = account_of(&store);
+    assert_eq!(after.vault, "w");
+    assert_eq!(after.state, WaState::Linked);
+    assert_eq!(after.request, Some((WaRequest::Unlink, at(3))));
+
+    store.wa_drop_request(WaRequest::Link).unwrap();
+    assert_eq!(account_of(&store).request, after.request);
+    store.wa_drop_request(WaRequest::Unlink).unwrap();
+    assert_eq!(account_of(&store).request, None);
+}
+
+/// A yes in the window starts a link only while its request stands, and a link with no session
+/// starts unreviewed.
+#[test]
+fn linking_starts_only_while_a_link_request_stands() {
+    let (data, store) = wa_vault();
+    store.wa_request("v", WaRequest::Unlink, at(1)).unwrap();
+    assert!(!store.wa_start_linking(at(2)).unwrap());
+    assert_eq!(account_of(&store).state, WaState::Unlinked);
+
+    let reviewed = || {
+        Connection::open(data.path().join(files::STORE))
+            .unwrap()
+            .execute("UPDATE wa_account SET reviewed = 1", [])
+            .unwrap();
+    };
+    reviewed();
+    store.wa_request("v", WaRequest::Link, at(3)).unwrap();
+    assert!(store.wa_start_linking(at(4)).unwrap());
+    let linking = account_of(&store);
+    assert_eq!(linking.state, WaState::Linking);
+    assert_eq!(linking.request, None);
+    assert!(!linking.reviewed);
+    let asked_at: String = Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .query_row("SELECT asked_at FROM wa_account", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(asked_at, at(4).to_string());
+
+    // A session kept from before is the same link, reviewed as it was.
+    store.wa_write(|tx| tx.put(&[1], b"kept")).unwrap();
+    reviewed();
+    store.wa_set_state(WaState::Attention).unwrap();
+    store.wa_request("v", WaRequest::Link, at(5)).unwrap();
+    assert!(store.wa_start_linking(at(6)).unwrap());
+    assert!(account_of(&store).reviewed);
+}
+
+#[test]
+fn only_an_account_being_linked_or_linked_is_marked_linked() {
+    let (_data, store) = wa_vault();
+    store.wa_request("v", WaRequest::Link, at(1)).unwrap();
+    store.wa_linked("0001").unwrap();
+    assert_eq!(account_of(&store).state, WaState::Unlinked);
+    assert!(store.wa_start_linking(at(2)).unwrap());
+    store.wa_linked("0001").unwrap();
+    let linked = account_of(&store);
+    assert_eq!(linked.state, WaState::Linked);
+    assert_eq!(linked.number_tail.as_deref(), Some("0001"));
+    for state in [WaState::Unlinked, WaState::Attention] {
+        store.wa_set_state(state).unwrap();
+        store.wa_linked("0002").unwrap();
+        assert_eq!(account_of(&store).state, state);
+    }
+}
+
+/// Two chats with a line, a parked edit and a rendered day each.
+fn wa_two_chats() -> (tempfile::TempDir, Store) {
+    let (data, store) = wa_linked();
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group) VALUES
+                 (7, 'v', X'0A', 'quokka-private', 0), (9, 'v', X'0B', 'Book club', 1);
+             INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text) VALUES
+                 (7, X'01', 'M', 0, '2026-12-04', 'text', 'quokka-secret-words'),
+                 (9, X'01', 'M', 0, '2026-12-04', 'text', 'chapter two');
+             INSERT INTO wa_pending(chat, sender, msg_id, kind, payload, at) VALUES
+                 (7, X'01', 'N', 'edit', 'quokka-secret-edit', 0),
+                 (9, X'01', 'N', 'edit', 'chapter three', 0);
+             INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at) VALUES
+                 (7, '2026-12-04', 1, 'a.md', X'00', 'x'), (9, '2026-12-04', 1, 'b.md', X'00', 'x');",
+        )
+        .unwrap();
+    (data, store)
+}
+
+/// How many rows of `table` the chat `id` has.
+fn of_chat(data: &Path, table: &str, id: i64) -> i64 {
+    let column = if table == "wa_chats" { "id" } else { "chat" };
+    Connection::open(data.join(files::STORE))
+        .unwrap()
+        .query_row(
+            &format!("SELECT count(*) FROM {table} WHERE {column} = ?1"),
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// What the store's database and its log hold of `words`.
+fn on_disk(data: &Path, words: &str) -> bool {
+    [files::STORE.to_string(), format!("{}-wal", files::STORE)]
+        .iter()
+        .filter_map(|name| fs::read(data.join(name)).ok())
+        .any(|bytes| bytes.windows(words.len()).any(|w| w == words.as_bytes()))
+}
+
+/// What the person ticks is held by them, everything the store had of it is gone, its words
+/// from the files too, and the account is reviewed. A chat that is gone by then is passed over.
+#[test]
+fn the_review_holds_what_was_ticked_and_leaves_none_of_its_words() {
+    let (data, store) = wa_two_chats();
+    assert_eq!(
+        store.wa_chats().unwrap(),
+        [
+            WaChat {
+                id: 9,
+                name: "Book club".into(),
+                group: true
+            },
+            WaChat {
+                id: 7,
+                name: "quokka-private".into(),
+                group: false
+            }
+        ]
+    );
+    assert!(on_disk(data.path(), "quokka-secret-words"));
+
+    store.wa_review(&[7, 1234]).unwrap();
+
+    for table in ["wa_chats", "wa_lines", "wa_pending", "wa_days"] {
+        assert_eq!(of_chat(data.path(), table, 7), 0, "{table}");
+        assert_eq!(of_chat(data.path(), table, 9), 1, "{table}");
+    }
+    let holds: Vec<(Vec<u8>, String)> = {
+        let conn = Connection::open(data.path().join(files::STORE)).unwrap();
+        let mut st = conn
+            .prepare("SELECT jid_hash, held_by FROM wa_holds")
+            .unwrap();
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(holds, [(vec![0x0a], "person".to_string())]);
+    assert!(account_of(&store).reviewed);
+    for words in [
+        "quokka-secret-words",
+        "quokka-secret-edit",
+        "quokka-private",
+    ] {
+        assert!(!on_disk(data.path(), words), "{words}");
+    }
+    // Ticked again, as a second window might: the hold stands once.
+    store.wa_review(&[7]).unwrap();
+}
+
+/// What a link leaves behind goes, and what the person has of their chats stays.
+#[test]
+fn forgetting_a_link_keeps_chats_lines_and_holds() {
+    let (data, store) = wa_two_chats();
+    store.wa_write(|tx| tx.put(&[1], b"session")).unwrap();
+    store.wa_set_backoff(4).unwrap();
+    store.wa_set_ban(Some((101, at(9)))).unwrap();
+    store.wa_pend_lid("1", &[], at(1)).unwrap();
+    store.wa_linked("0001").unwrap();
+    store.wa_request("v", WaRequest::Link, at(2)).unwrap();
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute_batch(
+            "UPDATE wa_account SET reviewed = 1;
+             INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0C', 'person');",
+        )
+        .unwrap();
+
+    store.wa_forget().unwrap();
+
+    assert!(store.wa_session_empty().unwrap());
+    assert_eq!(store.wa_backoff().unwrap(), 0);
+    assert_eq!(store.wa_pending_lids().unwrap(), []);
+    let account = account_of(&store);
+    assert_eq!(account.state, WaState::Unlinked);
+    assert_eq!(account.number_tail, None);
+    assert_eq!(account.ban_until, None);
+    // Still asked, and what was rendered may still be rendered.
+    assert_eq!(account.request, Some((WaRequest::Link, at(2))));
+    assert!(account.reviewed);
+    assert_eq!(store.wa_chats().unwrap().len(), 2);
+    assert_eq!(of_chat(data.path(), "wa_lines", 7), 1);
+    assert!(store.wa_read(|tx| tx.held(&[0x0c])).unwrap());
+}
+
+/// What went wrong with the link is kept to be shown, and told once, until it is something else.
+#[test]
+fn what_is_said_of_whatsapp_is_told_once() {
+    let (_data, store) = wa_linked();
+    assert_eq!(store.wa_said().unwrap(), None);
+    assert_eq!(store.wa_tell().unwrap(), None);
+    store.wa_say("unlinked").unwrap();
+    assert_eq!(store.wa_said().unwrap().as_deref(), Some("unlinked"));
+    assert_eq!(store.wa_tell().unwrap().as_deref(), Some("unlinked"));
+    assert_eq!(store.wa_tell().unwrap(), None);
+    // The same thing again, as a retry finds it, is not news.
+    store.wa_say("unlinked").unwrap();
+    assert_eq!(store.wa_tell().unwrap(), None);
+    assert_eq!(store.wa_said().unwrap().as_deref(), Some("unlinked"));
+    store.wa_say("stopped").unwrap();
+    assert_eq!(store.wa_tell().unwrap().as_deref(), Some("stopped"));
+    store.wa_say("").unwrap();
+    assert_eq!(store.wa_said().unwrap(), None);
+    assert_eq!(store.wa_tell().unwrap(), None);
+    store.wa_say("stopped").unwrap();
+    assert_eq!(store.wa_tell().unwrap().as_deref(), Some("stopped"));
 }
 
 /// A ban brain cannot read is not a ban that has ended.
