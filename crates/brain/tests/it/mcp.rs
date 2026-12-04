@@ -542,6 +542,28 @@ fn search_with_the_runtime_offers_only_what_answers() {
     assert!(!text.contains("recipe.md"), "{text}");
 }
 
+/// With ONNX Runtime a gap lists the notes on its subject, under the line saying they may not
+/// answer.
+#[test]
+fn a_reranked_gap_lists_the_closest_notes() {
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let h = indexed(&[(
+        "pruning.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    )]);
+    let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
+    let (text, err) = m.text(
+        "search_my_brain",
+        json!({"query": "orchard pruning frost spray diary harvest"}),
+    );
+    assert!(!err, "{text}");
+    let listed = "Nothing in your brain answers this yet; it is logged as a gap.\n\
+                  Closest notes, which may not answer it:\n<note ";
+    assert!(text.contains(listed), "{text}");
+    assert!(text.contains("pruning.md"), "{text}");
+}
+
 #[test]
 fn a_gap_with_close_hits_lists_them_after_the_gap_line() {
     let h = Home::new();
