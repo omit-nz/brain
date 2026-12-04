@@ -525,7 +525,7 @@ fn a_store_marker_beside_an_old_index_migrates() {
     // A daily copy too: an index.db with notes still migrates (spec: "always migrates").
     let copies = data_file(&f, files::COPIES);
     fs::create_dir(&copies).unwrap();
-    let copy = copies.join(format!("{}.db", crate::today()));
+    let copy = copies.join(format!("1.{}.db", crate::today()));
     drop(db::open(&copy, brain_index::store::MIGRATIONS, db::Durability::Full).unwrap());
     let up = upgrade(&f).expect("built from the walk");
     assert_eq!(up.ids_kept, 3);

@@ -9,7 +9,7 @@ use anyhow::Context;
 use brain_note::mark;
 use brain_platform::fs::{FileId, create_dir_private, remove};
 use jiff::civil::Date;
-use jiff::{SignedDuration, Span, Timestamp};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
@@ -331,41 +331,63 @@ fn hashed(path: &str) -> String {
     }
 }
 
-/// Makes today's copy of the store in `store-copies/` unless it is there, and removes the copies
-/// more than seven days older or newer, and any a cut run left half made. `true` when it made one.
-/// A clock once set far ahead would otherwise keep its copies for good, and one that now runs a
-/// few days behind keeps every real copy.
+/// How many daily copies are kept.
+const KEPT: usize = 7;
+
+/// Makes a copy of the store in `store-copies/`, numbered one above the highest there, unless that
+/// one is dated `today`; then removes all but the `KEPT` highest numbered, and any a cut run left
+/// half made. `true` when it made one. The number orders them, so a clock set wrong deletes none.
 pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     let dir = data.join(files::COPIES);
     create_dir_private(&dir)?;
-    let week = Span::new().days(7);
-    let (oldest, newest) = (today.checked_sub(week)?, today.checked_add(week)?);
     for entry in fs::read_dir(&dir)? {
         let path = entry?.path();
-        let stale = match day_of(&path) {
-            Some(day) => day < oldest || day > newest,
-            None => path.to_string_lossy().contains(".tmp."),
-        };
-        if stale {
+        if path.to_string_lossy().contains(".tmp.") {
             remove(&path)?;
         }
     }
-    let to = dir.join(format!("{today}.db"));
-    if to.exists() {
-        return Ok(false);
+    let newest = copies(&dir)?.into_iter().next();
+    let made = !newest.as_ref().is_some_and(|c| c.day == today);
+    if made {
+        let number = newest.map_or(1, |c| c.number + 1);
+        let to = dir.join(format!("{number}.{today}.db"));
+        db::vacuum_into(&Store::open(data)?.conn, &to)
+            .context("copying brain's record of your notes")?;
     }
-    db::vacuum_into(&Store::open(data)?.conn, &to)
-        .context("copying brain's record of your notes")?;
-    Ok(true)
+    for old in copies(&dir)?.into_iter().skip(KEPT) {
+        remove(&old.path)?;
+    }
+    Ok(made)
 }
 
-/// The day a copy was made, from its name.
-fn day_of(path: &Path) -> Option<Date> {
-    path.file_name()?
-        .to_str()?
-        .strip_suffix(".db")?
-        .parse()
-        .ok()
+/// A copy of the store, named `<number>.<day>.db`.
+struct Daily {
+    number: u64,
+    day: Date,
+    path: PathBuf,
+}
+
+/// The copies in `dir`, the highest number first; none when there is no such folder.
+fn copies(dir: &Path) -> anyhow::Result<Vec<Daily>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut found: Vec<Daily> = entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let (number, day) = path
+                .file_name()?
+                .to_str()?
+                .strip_suffix(".db")?
+                .split_once('.')?;
+            let (number, day) = (number.parse().ok()?, day.parse().ok()?);
+            Some(Daily { number, day, path })
+        })
+        .collect();
+    found.sort_by_key(|c| std::cmp::Reverse(c.number));
+    Ok(found)
 }
 
 /// Where a lost store came back from.
@@ -376,22 +398,13 @@ pub enum Restored {
     Fresh,
 }
 
-/// Puts the newest copy that reads whole in place of a lost store, migrated to this release's
+/// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's
 /// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
 /// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
 pub fn restore(data: &Path) -> anyhow::Result<Restored> {
-    let mut copies: Vec<(Date, PathBuf)> = match fs::read_dir(data.join(files::COPIES)) {
-        Ok(entries) => entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter_map(|path| Some((day_of(&path)?, path)))
-            .collect(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
-    copies.sort_by_key(|c| std::cmp::Reverse(c.0));
     let built = data.join(files::building(files::STORE));
-    for (day, copy) in copies {
-        let Some(conn) = whole(&copy) else {
+    for copy in copies(&data.join(files::COPIES))? {
+        let Some(conn) = whole(&copy.path) else {
             continue;
         };
         db::clear(&built)?;
@@ -407,7 +420,7 @@ pub fn restore(data: &Path) -> anyhow::Result<Restored> {
                 remove(&entry.path())?;
             }
         }
-        return Ok(Restored::FromCopy(day));
+        return Ok(Restored::FromCopy(copy.day));
     }
     Ok(Restored::Fresh)
 }

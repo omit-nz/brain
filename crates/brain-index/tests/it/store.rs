@@ -1459,25 +1459,85 @@ fn record_ids(f: &Fixture) -> Vec<String> {
         .collect()
 }
 
+/// The name of the copy numbered `number`, made on `day(n)`.
+fn copy_name(number: u64, n: i64) -> String {
+    format!("{number}.{}.db", day(n))
+}
+
+fn copy_on(f: &Fixture, n: i64) -> bool {
+    store::copy_today(f.data.path(), day(n)).unwrap()
+}
+
 #[test]
-fn the_daemon_keeps_today_and_seven_days_of_copies() {
+fn the_newest_seven_copies_are_kept() {
     let f = Fixture::new();
     f.put("a.md", "a note\n");
     pass(&f);
     for n in 0..10 {
-        assert!(store::copy_today(f.data.path(), day(n)).unwrap(), "day {n}");
+        assert!(copy_on(&f, n), "day {n}");
         if n == 0 {
-            // A copy a cut run left half made holds words with no day to age out by.
-            let half = format!("{}.db.tmp.999", day(5));
+            // A copy a cut run left half made holds words with no number to age out by.
+            let half = format!("{}.tmp.999", copy_name(2, 1));
             fs::write(f.data.path().join(files::COPIES).join(half), "x").unwrap();
         }
     }
-    assert!(
-        !store::copy_today(f.data.path(), day(9)).unwrap(),
-        "one a day"
-    );
-    let kept: Vec<String> = (2..10).map(|n| format!("{}.db", day(n))).collect();
+    // Ten is past nine: the numbers are compared as numbers.
+    let mut kept: Vec<String> = (4..=10).map(|k| copy_name(k, k as i64 - 1)).collect();
+    kept.sort();
     assert_eq!(copy_names(&f), kept);
+}
+
+#[test]
+fn one_copy_a_day() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert!(copy_on(&f, 0));
+    assert!(!copy_on(&f, 0));
+    assert_eq!(copy_names(&f), [copy_name(1, 0)]);
+}
+
+#[test]
+fn a_clock_set_wrong_deletes_no_copy() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    for n in 0..7 {
+        assert!(copy_on(&f, n));
+    }
+    // Set to 2062, then back to the first day.
+    assert!(copy_on(&f, 13_000));
+    assert!(copy_on(&f, 0));
+    let mut kept: Vec<String> = (3..=7).map(|k| copy_name(k, k as i64 - 1)).collect();
+    kept.extend([copy_name(8, 13_000), copy_name(9, 0)]);
+    kept.sort();
+    assert_eq!(copy_names(&f), kept);
+}
+
+#[test]
+fn restore_takes_the_highest_numbered_copy_that_reads() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    // Made while the clock ran ahead, so its date is the latest and its number is not.
+    copy_on(&f, 400);
+    f.put("b.md", "beta\n");
+    f.pass(&mut idx);
+    copy_on(&f, 0);
+    let copied = record_ids(&f);
+    f.put("c.md", "gamma\n");
+    f.pass(&mut idx);
+    copy_on(&f, 1);
+    drop(idx);
+    let dir = f.data.path().join(files::COPIES);
+    fs::write(dir.join(copy_name(3, 1)), b"0123456789").unwrap();
+    lose_store(&f);
+    assert!(matches!(
+        store::restore(f.data.path()).unwrap(),
+        store::Restored::FromCopy(d) if d == day(0)
+    ));
+    assert_eq!(record_ids(&f), copied);
 }
 
 #[test]
@@ -1515,36 +1575,6 @@ fn a_lost_store_is_restored_from_the_latest_copy() {
     assert_eq!(idx.stats().unwrap().pending, 0, "the vectors were kept");
 }
 
-#[test]
-fn an_unreadable_copy_is_passed_over() {
-    let f = Fixture::new();
-    f.put("a.md", "alpha\n");
-    let mut idx = f.index();
-    f.pass(&mut idx);
-    // An older copy that reads, which the newer one is taken over.
-    store::copy_today(f.data.path(), day(-1)).unwrap();
-    f.put("b.md", "beta\n");
-    f.pass(&mut idx);
-    store::copy_today(f.data.path(), day(0)).unwrap();
-    let copied = record_ids(&f);
-    f.put("c.md", "gamma\n");
-    f.pass(&mut idx);
-    store::copy_today(f.data.path(), day(1)).unwrap();
-    drop(idx);
-    let newest = f
-        .data
-        .path()
-        .join(files::COPIES)
-        .join(format!("{}.db", day(1)));
-    fs::write(newest, b"0123456789").unwrap();
-    lose_store(&f);
-    assert!(matches!(
-        store::restore(f.data.path()).unwrap(),
-        store::Restored::FromCopy(d) if d == day(0)
-    ));
-    assert_eq!(record_ids(&f), copied);
-}
-
 /// A copy that opens and reads, but that SQLite's own check finds damaged.
 #[test]
 fn a_damaged_copy_is_passed_over() {
@@ -1558,11 +1588,7 @@ fn a_damaged_copy_is_passed_over() {
     f.pass(&mut idx);
     store::copy_today(f.data.path(), day(1)).unwrap();
     drop(idx);
-    let newest = f
-        .data
-        .path()
-        .join(files::COPIES)
-        .join(format!("{}.db", day(1)));
+    let newest = f.data.path().join(files::COPIES).join(copy_name(2, 1));
     // An index whose definition no longer matches its rows: every query still answers.
     Connection::open(&newest)
         .unwrap()
@@ -2069,21 +2095,6 @@ fn a_withheld_memorys_confirmed_words_leave_the_files() {
     let held = holding(&f, word);
     assert!(held.is_empty(), "{word} is still in {held:?}");
     drop(idx);
-}
-
-/// A copy named more than seven days ahead, made while the clock ran far ahead, ages out rather
-/// than staying for good; one from a clock that now runs a few days behind is kept.
-#[test]
-fn a_copy_from_a_clock_set_ahead_ages_out() {
-    let f = Fixture::new();
-    f.put("a.md", "a note\n");
-    pass(&f);
-    for n in [400, 7, 3] {
-        assert!(store::copy_today(f.data.path(), day(n)).unwrap());
-    }
-    assert!(store::copy_today(f.data.path(), day(0)).unwrap());
-    let kept: Vec<String> = [0, 3, 7].map(|n| format!("{}.db", day(n))).into();
-    assert_eq!(copy_names(&f), kept);
 }
 
 /// A vault a pass meets first is marked made by brain by the same rule as the upgrade's.

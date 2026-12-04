@@ -140,7 +140,7 @@ fn a_restored_store_is_said() {
     let data = h.home.path().join("data");
     let store = data.join(files::STORE);
     fs::create_dir(data.join(files::COPIES)).unwrap();
-    let copy = data.join(files::COPIES).join("2026-11-30.db");
+    let copy = data.join(files::COPIES).join("1.2026-11-30.db");
     Connection::open(&store)
         .unwrap()
         .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
