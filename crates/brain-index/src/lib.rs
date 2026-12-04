@@ -16,6 +16,7 @@ mod sharing;
 pub mod store;
 pub mod upgrade;
 mod vaults;
+pub mod whatsapp;
 
 use std::collections::BTreeMap;
 use std::path::Path;

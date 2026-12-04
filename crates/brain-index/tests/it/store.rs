@@ -2184,3 +2184,90 @@ fn the_whatsapp_tables_take_a_line_once_and_a_hold_per_holder() {
         assert!(conn.execute(refused, []).is_err(), "{refused}");
     }
 }
+
+fn fresh_store() -> (tempfile::TempDir, Store) {
+    let data = tempfile::tempdir().unwrap();
+    drop(
+        db::open(
+            &data.path().join(files::STORE),
+            MIGRATIONS,
+            Durability::Full,
+        )
+        .unwrap(),
+    );
+    let store = Store::open(data.path()).unwrap();
+    (data, store)
+}
+
+/// A scan takes every key under its prefix and none past it, one ending in 0xff bytes included.
+#[test]
+fn the_ports_storage_is_read_by_key_and_by_prefix() {
+    let (_data, store) = fresh_store();
+    store
+        .wa_write(|tx| {
+            for key in [&[1, 0xfe][..], &[1, 0xff], &[1, 0xff, 0xff], &[2], &[2, 0]] {
+                tx.put(key, key)?;
+            }
+            tx.put(&[2], b"again")?;
+            tx.delete(&[2, 0])
+        })
+        .unwrap();
+    store
+        .wa_read(|tx| {
+            let keys = |prefix: &[u8]| -> anyhow::Result<Vec<Vec<u8>>> {
+                Ok(tx.scan(prefix)?.into_iter().map(|(k, _)| k).collect())
+            };
+            assert_eq!(keys(&[1, 0xff])?, [vec![1, 0xff], vec![1, 0xff, 0xff]]);
+            assert_eq!(keys(&[2])?, [vec![2]]);
+            assert_eq!(keys(&[])?.len(), 4);
+            assert_eq!(tx.get(&[2])?, Some(b"again".to_vec()));
+            assert_eq!(tx.get(&[2, 0])?, None);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_write_to_the_ports_storage_that_fails_leaves_nothing() {
+    let (_data, store) = fresh_store();
+    let done: anyhow::Result<()> = store.wa_write(|tx| {
+        tx.put(&[1], b"half")?;
+        anyhow::bail!("cut")
+    });
+    assert!(done.is_err());
+    assert_eq!(store.wa_read(|tx| tx.get(&[1])).unwrap(), None);
+}
+
+/// A writer that holds the store longer than SQLite's usual five seconds delays the write, and
+/// never loses it.
+#[test]
+fn a_write_to_the_ports_storage_waits_out_a_writer() {
+    let (data, store) = fresh_store();
+    let other = Connection::open(data.path().join(files::STORE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(6000));
+        other.execute_batch("COMMIT").unwrap();
+    });
+    store.wa_write(|tx| tx.put(&[1], b"kept")).unwrap();
+    holder.join().unwrap();
+    assert_eq!(
+        store.wa_read(|tx| tx.get(&[1])).unwrap(),
+        Some(b"kept".to_vec())
+    );
+}
+
+#[test]
+fn a_hold_by_either_holder_is_found_by_its_chats_hash() {
+    let (data, store) = fresh_store();
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person');
+             INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'02', 'crm');",
+        )
+        .unwrap();
+    let held = |hash: &[u8]| store.wa_read(|tx| tx.held(hash)).unwrap();
+    assert!(held(&[1]) && held(&[2]));
+    assert!(!held(&[3]));
+}
