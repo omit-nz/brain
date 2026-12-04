@@ -14,9 +14,9 @@
 
 ## Global Constraints
 
-- The write is never blocked, and nothing is recorded. Guard: test: `post_write_leaves_the_data_folder_as_it_was`, extended with a record outside the notes (T1).
-- Nothing from the file is quoted; only its path, escaped. Guard: test: `a_created_recap_outside_the_notes_is_advised` asserts the whole message (T1).
-- No title, body or note of the person's goes into a session. Guard: the same exact-message test (T1).
+- The write is never blocked, and nothing is recorded. Guard: held with Task 1 on its branch.
+- Nothing from the file is quoted; only its path, escaped. Guard: held with Task 1 on its branch.
+- No title, body or note of the person's goes into a session. Guard: held with Task 1 on its branch.
 - The hook answers within its 250 ms or says nothing. Guard: test: `post_write_over_its_budget_says_nothing` (existing).
 - Server instructions stay under 2,048 characters. Guard: test: `the_instructions_fit_what_claude_code_keeps` (T2).
 - Test data is synthetic; the repo is public. No em or en dash in anything written.
