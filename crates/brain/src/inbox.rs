@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain_note::gate::{self, GateFacts};
-use brain_note::{Entry, Note, Place, Split, Value, Vault, rel_key};
+use brain_note::{Entry, Note, Place, Split, Value, Vault, rel_key, under};
 use brain_platform::fs::{archive, rename_within};
 use clap::ValueEnum;
 
 use crate::out::terminal;
-use crate::whatsapp::is_chat_note;
+use crate::whatsapp::FOLDER;
 
 /// learning-loop's folders a kept note moves to.
 #[derive(Clone, Copy, ValueEnum)]
@@ -41,23 +41,24 @@ struct Item {
     broken: bool,
 }
 
+/// The notes there are to keep or skip. The chats' folder holds none, whatever its files say: it
+/// is what others said, and a note moved out of it leaves the rule that keeps it out of git.
+pub fn paths(vault: &Vault) -> impl Iterator<Item = PathBuf> {
+    let chats = vault.layout.inbox.join(FOLDER);
+    vault.walk().filter_map(move |e| match e {
+        Entry::Note {
+            rel,
+            place: Place::Inbox,
+        } if !under(&rel, &chats) => Some(rel),
+        _ => None,
+    })
+}
+
 /// Inbox notes, oldest `date` first, then by path.
 fn items(vault: &Vault) -> Vec<Item> {
-    let mut out: Vec<Item> = vault
-        .walk()
-        .filter_map(|e| match e {
-            Entry::Note {
-                rel,
-                place: Place::Inbox,
-            } => Some(rel),
-            _ => None,
-        })
+    let mut out: Vec<Item> = paths(vault)
         .filter_map(|rel| {
             let raw = vault.read(&rel).ok()?;
-            // What others said is nothing to keep or skip.
-            if is_chat_note(&raw) {
-                return None;
-            }
             let split = Split::parse(&raw);
             let note = Note::parse(&rel, &raw, Place::Inbox);
             let fm = split.fm.as_ref().ok().and_then(Option::as_ref);

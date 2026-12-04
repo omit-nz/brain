@@ -12,7 +12,7 @@ use anyhow::{Context, anyhow, ensure};
 use brain_index::Index;
 use brain_index::store::Store;
 use brain_index::whatsapp::{WaLeft, WaNoted, WaPart, WaShown, WaTx};
-use brain_note::{Split, Value, Vault, rel_key};
+use brain_note::{Vault, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive, is_folder, remove_unchanged, replace_unchanged};
 use jiff::civil::Date;
@@ -31,15 +31,8 @@ const DIR_BYTES: usize = 80;
 const PACE: SignedDuration = SignedDuration::from_secs(1);
 /// The most days one turn writes, so the daemon's other work waits no longer.
 const TURN: usize = 50;
-/// The frontmatter's `source` of a day note.
-const SOURCE: &str = "whatsapp";
-
-/// Whether `raw` is a day note: what others said, with nothing in it to keep or skip.
-pub fn is_chat_note(raw: &str) -> bool {
-    let split = Split::parse(raw);
-    let fm = split.fm.as_ref().ok().and_then(Option::as_ref);
-    fm.and_then(|fm| fm.get("source")) == Some(Value::Text(SOURCE.into()))
-}
+/// The folder of the save folder that day notes are written in and that is kept out of git.
+pub const FOLDER: &str = "whatsapp";
 
 /// The daemon's writing of day notes.
 #[derive(Default)]
@@ -194,7 +187,7 @@ pub fn resume(
 fn move_aside(vault: &Vault, save: &Path, parts: &[WaPart]) -> anyhow::Result<()> {
     // Before anything of theirs moves: nothing is archived that could not be written again, or
     // that git would then take.
-    keep_out_of_git(&vault.root, &save.join("whatsapp"))?;
+    keep_out_of_git(&vault.root, &save.join(FOLDER))?;
     for part in parts {
         let chats = Path::new(&part.path)
             .ancestors()
@@ -265,7 +258,7 @@ fn write(
             dir
         }
     };
-    let chats = save.join("whatsapp");
+    let chats = save.join(FOLDER);
     let before = day.yesterday()?;
     let linked =
         !tx.day_parts(chat, before)?.is_empty() || !tx.shown_lines(chat, before)?.is_empty();
@@ -567,7 +560,7 @@ fn notes(
         .map(|who| format!("  - {}\n", quoted(who)))
         .collect();
     let front = format!(
-        "---\nsource: {SOURCE}\nchat: {}\ngroup: {}\nparticipants:\n{spoke}date: {day}\n\
+        "---\nsource: whatsapp\nchat: {}\ngroup: {}\nparticipants:\n{spoke}date: {day}\n\
          visibility: private\n---\n",
         quoted(&chat),
         noted.group

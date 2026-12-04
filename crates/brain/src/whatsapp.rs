@@ -31,7 +31,7 @@ use crate::out::terminal;
 
 mod render;
 
-pub use render::{Renderer, is_chat_note};
+pub use render::{FOLDER, Renderer};
 
 /// Whether a link can be asked for. Not until brain applies edits and deletes to what it stores
 /// and writes its notes: WhatsApp is told a message arrived, and does not send it again.

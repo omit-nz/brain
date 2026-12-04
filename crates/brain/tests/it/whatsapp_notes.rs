@@ -2,6 +2,7 @@
 //! The Keychain is a folder of the made-up home.
 
 use std::fs;
+use std::path::Path;
 
 use brain_index::store::Store;
 use brain_index::whatsapp::WaLine;
@@ -10,9 +11,9 @@ use brain_platform::keychain::Item;
 use jiff::Timestamp;
 use serde_json::json;
 
-use crate::Home;
 use crate::daemon::{Daemon, until};
 use crate::mcp::{Mcp, indexed};
+use crate::{Home, confined};
 
 const DAY: &str = "2026-12-04";
 
@@ -144,6 +145,62 @@ fn works_when_the_save_folder_is_0_inbox() {
     assert!(!listed.contains("whatsapp"), "{listed}");
     let stands = Mcp::start(&h).text("tutorial", json!({ "step": 4 })).0;
     assert!(stands.contains("In the inbox: 1."), "{stands}");
+}
+
+/// A day note is kept out of git by the rule of the folder it is in, and the person may edit any
+/// of its words: so by their place the notes there are neither listed, kept nor skipped.
+#[test]
+fn a_chat_note_without_its_source_line_is_not_skipped_or_kept() {
+    let h = indexed(&[("0-inbox/mine.md", "my own capture\n")]);
+    let git = |args: &[&str]| {
+        let none = h.user.path().join("no-config");
+        let out = confined(Path::new("git"), h.user.path())
+            .args(args)
+            .current_dir(h.vault.path())
+            .env("GIT_CONFIG_GLOBAL", &none)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    h.put("0-inbox/whatsapp/.gitignore", "*\n");
+    // The source line removed, changed, and the frontmatter broken.
+    let edited = [
+        ("removed", "---\ndate: 2026-12-04\n---\nquokkaword\n"),
+        ("changed", "---\nsource: mine\n---\nquokkaword\n"),
+        ("broken", "---\nsource: [\n---\nquokkaword\n"),
+    ]
+    .map(|(chat, text)| {
+        let rel = format!("0-inbox/whatsapp/{chat}/{DAY}.md");
+        h.put(&rel, text);
+        (rel, text)
+    });
+
+    let listed = h.run(&["inbox"]);
+    assert!(listed.contains("0-inbox/mine.md"), "{listed}");
+    assert!(!listed.contains("whatsapp"), "{listed}");
+    let stands = Mcp::start(&h).text("tutorial", json!({ "step": 4 })).0;
+    assert!(stands.contains("In the inbox: 1."), "{stands}");
+    for (rel, text) in &edited {
+        for action in ["skip", "keep"] {
+            let out = h.brain().args(["inbox", action, rel]).output().unwrap();
+
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{action} {rel}: {out:?}");
+            assert!(said.contains("no note in the inbox is"), "{action}: {said}");
+            let there = fs::read_to_string(h.vault.path().join(rel)).unwrap();
+            assert!(there.ends_with("quokkaword\n"), "{action} {rel}: {text}");
+        }
+    }
+    git(&["add", "-A"]);
+    let taken = git(&["ls-files"]);
+    assert!(taken.contains("0-inbox/mine.md"), "{taken}");
+    assert!(!taken.contains("whatsapp"), "{taken}");
 }
 
 #[test]
