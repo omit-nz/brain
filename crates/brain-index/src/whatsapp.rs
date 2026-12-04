@@ -1065,6 +1065,17 @@ pub(crate) fn watch(conn: &Connection) -> rusqlite::Result<()> {
          END;
          CREATE TEMP TRIGGER wa_chat_gone AFTER DELETE ON main.wa_chats BEGIN
              DELETE FROM wa_stale WHERE chat = OLD.id;
+         END;
+         -- What a hold kept out of notes may be shown again: of its chat, of what its address
+         -- wrote, of what quotes it; and the next day's header, which links such a day.
+         CREATE TEMP TRIGGER wa_hold_lifted AFTER DELETE ON main.wa_holds BEGIN
+             INSERT INTO wa_stale(chat, day)
+                 SELECT n.chat, n.day FROM wa_lines l
+                     JOIN wa_chats c ON c.id = l.chat
+                     JOIN wa_lines n ON n.chat = l.chat
+                         AND n.day IN (l.day, date(l.day, '+1 day'))
+                 WHERE OLD.jid_hash IN (c.jid_hash, l.sender, l.quote_chat, l.quote_author)
+                 ON CONFLICT DO NOTHING;
          END;"
     ))
 }

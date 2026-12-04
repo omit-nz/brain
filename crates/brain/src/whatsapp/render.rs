@@ -1248,6 +1248,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_unhold_renders_the_days_the_hold_filtered() {
+        let h = chats();
+        let club = chat(&h, 3, "Ana");
+        keep(
+            &h,
+            &Said {
+                quote: Some(("quokka-quoted", 2)),
+                ..said(club, "2026-12-04T07:02:00Z", "Ana", "mine")
+            },
+        );
+        hold(&h, 2, HeldBy::Person, Delete::OnAYes);
+        write(&h, club);
+        assert!(!read(&h, ANA).contains("quokka-quoted"));
+        assert!(waiting(&h).is_empty());
+
+        let store = h.store();
+        store
+            .wa_write(|tx| {
+                let held = [address(2).to_vec()];
+                tx.ask_lift(&held, HeldBy::Person, None, Timestamp::UNIX_EPOCH)
+            })
+            .unwrap();
+        let lifts = store.wa_lifts(Timestamp::UNIX_EPOCH).unwrap();
+        store.wa_answer_lift(&lifts, true).unwrap();
+
+        assert_eq!(waiting(&h), [(club, DAY.parse().unwrap())]);
+        write(&h, club);
+        assert!(read(&h, ANA).contains("quokka-quoted"));
+    }
+
     /// A day that may hold words of someone kept out is the daemon's purge to settle.
     #[test]
     fn a_day_with_held_words_is_never_written() {

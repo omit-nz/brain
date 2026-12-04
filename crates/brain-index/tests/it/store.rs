@@ -3103,6 +3103,45 @@ fn heard<'a>(chat: i64, msg_id: &'a str, day: &str) -> WaLine<'a> {
     }
 }
 
+/// A hold keeps lines and quotes out of notes while it stands, so lifting it marks every day it
+/// filtered: of its own chat, of what its address wrote, and of what quotes it. The next day's
+/// header links such a day.
+#[test]
+fn lifting_a_hold_marks_the_days_it_filtered() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "UPDATE wa_account SET reviewed = 1;
+         INSERT INTO wa_chats(id, vault, jid_hash, name, is_group) VALUES (11, 'v', X'50', 'Bo', 0);
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, quote_chat, quote_author) VALUES
+             (11, X'01', 'own', 0, '2026-11-14', 'text', NULL, NULL),
+             (9, X'01', 'apart', 0, '2026-11-11', 'text', NULL, NULL),
+             (9, X'01', 'author', 0, '2026-11-08', 'text', X'0B', X'50'),
+             (9, X'01', 'chat', 0, '2026-11-05', 'text', X'50', X'01'),
+             (9, X'01', 'next', 0, '2026-11-02', 'text', NULL, NULL),
+             (9, X'50', 'sent', 0, '2026-11-01', 'text', NULL, NULL);
+         INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'50', 'crm');",
+    );
+    rendered(&store);
+    store
+        .wa_write(|tx| tx.ask_lift(&[vec![0x50]], HeldBy::Crm, None, at(1)))
+        .unwrap();
+    let lifts = store.wa_lifts(at(0)).unwrap();
+
+    store.wa_answer_lift(&lifts, true).unwrap();
+
+    assert_eq!(
+        stale(&store),
+        [
+            "11 2026-11-14",
+            "9 2026-11-08",
+            "9 2026-11-05",
+            "9 2026-11-02",
+            "9 2026-11-01"
+        ]
+    );
+}
+
 /// Whichever write changes what a day note is rendered from, the day is waiting to be rendered.
 #[test]
 fn a_change_to_what_a_day_is_rendered_from_marks_it() {
