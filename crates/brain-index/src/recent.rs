@@ -72,7 +72,8 @@ pub(crate) struct Named {
     pub supersedes: Option<String>,
     /// Whether the search's view holds it.
     pub seen: bool,
-    /// When its file was made, or last written where the system does not say.
+    /// The earlier of when its file was made and last written: brain rewrites a file keeping its
+    /// time, which on Linux makes it a new one.
     pub file_ns: i64,
 }
 

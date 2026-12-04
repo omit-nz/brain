@@ -122,11 +122,15 @@ impl Mcp {
         }
     }
 
-    /// Calls `tool` with each of `args` at once, as a client that does not wait for a reply, and
-    /// returns when all have answered.
-    fn call_together(&mut self, tool: &str, args: [Value; 2]) {
+    /// Calls `tool` with each of `args`, `apart` from each other and without waiting for a reply,
+    /// and returns when all have answered.
+    fn call_together(&mut self, tool: &str, args: [Value; 2], apart: std::time::Duration) {
+        let first = self.next;
         let ids = args.map(|a| {
             let id = self.next;
+            if id != first {
+                std::thread::sleep(apart);
+            }
             self.next += 1;
             let params = json!({"name": tool, "arguments": a});
             self.send(
@@ -507,29 +511,26 @@ fn a_save_sent_while_another_judges_still_takes_its_gap_back() {
     let h = indexed(&[]);
     let ort = std::env::var("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
-    // Enough gaps that the first save is still judging them when the second arrives.
-    for animal in [
-        "pelican", "heron", "otter", "badger", "lynx", "walrus", "ibex", "gecko",
-    ] {
-        let query = format!("what does the {animal} at the zoo eat");
-        let (said, _) = m.text("search_my_brain", json!({"query": query}));
-        assert!(said.contains("logged as a gap"), "{said}");
-    }
+    let env = [
+        ("ORT_DYLIB_PATH", ort.as_str()),
+        ("BRAIN_TEST_JUDGING_PAUSE_MS", "2000"),
+    ];
+    let mut m = Mcp::start_with(&h, &env);
     let van = "which day does the van go to the garage";
     let (said, _) = m.text("search_my_brain", json!({"query": van}));
     assert!(said.contains("logged as a gap"), "{said}");
+    // The second arrives while the first, which answers nothing, holds the gaps.
     m.call_together(
         "capture",
         [
             json!({"text": "Quotes hold for 30 days."}),
             json!({"text": "The van goes to the garage on Friday."}),
         ],
+        std::time::Duration::from_millis(500),
     );
     drop(m);
     let gaps = h.run(&["gaps", "--json"]);
     assert!(!gaps.contains("garage"), "{gaps}");
-    assert!(gaps.contains("pelican"), "{gaps}");
 }
 
 #[test]
@@ -568,7 +569,7 @@ fn a_note_written_later_that_day_outranks_a_correction() {
 }
 
 #[test]
-fn a_file_time_of_no_birth_falls_back_to_its_last_write() {
+fn a_file_time_is_the_earlier_of_made_and_last_written() {
     let h = indexed(&[("plan.md", "---\ntitle: Plan\n---\nthe plan\n")]);
     corrected(&mut Mcp::start(&h), "plan.md", "the plan is Tuesday");
     let today = SystemClock.today();
@@ -578,12 +579,30 @@ fn a_file_time_of_no_birth_falls_back_to_its_last_write() {
         &format!("---\ndate: {today}\nsupersedes: plan.md\n---\nthe plan is Friday\n"),
     );
     h.run(&["index"]);
-    // As Windows stores every file.
-    rusqlite::Connection::open(h.store_db())
-        .unwrap()
-        .execute("UPDATE notes SET birth_ns = 0", [])
-        .unwrap();
-    assert_eq!(overtaker(&h, "plan.md"), "later.md");
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    // As Windows stores every file; then as Linux leaves one brain rewrote, made after its words.
+    for birth in ["0", "9000000000000000000"] {
+        let set = format!("UPDATE notes SET birth_ns = {birth} WHERE path = 'later.md'");
+        assert_eq!(store.execute(&set, []).unwrap(), 1);
+        assert_eq!(overtaker(&h, "plan.md"), "later.md");
+    }
+}
+
+#[test]
+fn a_note_rewritten_with_its_time_kept_is_not_redated() {
+    let h = indexed(&[("plan.md", "---\ntitle: Plan\n---\nthe plan\n")]);
+    let today = SystemClock.today();
+    h.put(
+        "older.md",
+        &format!("---\ndate: {today}\nsupersedes: plan.md\n---\nthe plan is Tuesday\n"),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    corrected(&mut Mcp::start(&h), "plan.md", "the plan is Friday");
+    h.run(&["index"]);
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    let set = "UPDATE notes SET birth_ns = 9000000000000000000 WHERE path = 'older.md'";
+    assert_eq!(store.execute(set, []).unwrap(), 1);
+    assert_eq!(overtaker(&h, "plan.md"), "0-inbox/correction-plan.md");
 }
 
 #[test]
