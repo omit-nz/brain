@@ -1,7 +1,7 @@
 //! A chat's rows become its day notes, `<save folder>/whatsapp/<chat>/<day>.md`. A note is made
 //! from rows alone and never read back for a line. brain writes over a file only while it holds
-//! what brain wrote: anything else there, or nothing where brain left a file, is the person's
-//! doing, and the day is stopped.
+//! what brain wrote, or said it was about to: anything else there, or nothing where brain left a
+//! file, is the person's doing, and the day is stopped.
 
 use std::collections::HashMap;
 use std::fs;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, ensure};
 use brain_index::Index;
 use brain_index::store::Store;
-use brain_index::whatsapp::{WaNoted, WaPart, WaShown, WaTx};
+use brain_index::whatsapp::{WaLeft, WaNoted, WaPart, WaShown, WaTx};
 use brain_note::{Split, Value, Vault, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive, is_folder, remove_within, replace_unchanged};
@@ -100,8 +100,25 @@ pub fn day(
     day: Date,
     now: Timestamp,
 ) -> anyhow::Result<()> {
-    // One transaction from the first read to the record of the write, so no hold passes it.
-    store.wa_write(|tx| Ok(write(tx, root, save, chat, day, now)))?
+    // Each pass is one transaction from its first read to its record, so no hold passes it.
+    let pass = || store.wa_write(|tx| Ok(write(tx, root, save, chat, day, now)))?;
+    // The first records what is about to be written, the second writes it. Rows that change
+    // between the two have the second record anew, and a later turn writes.
+    if pass()? == Pass::Claimed {
+        pass()?;
+    }
+    Ok(())
+}
+
+/// How far a pass got with a day.
+#[derive(PartialEq)]
+enum Pass {
+    /// Nothing more is owed.
+    Settled,
+    /// It is not to be written yet.
+    Waits,
+    /// What is about to be written is on record now, and no file was touched.
+    Claimed,
 }
 
 /// Writes again a day brain had stopped writing, as the person asked: what stands where its files
@@ -171,9 +188,9 @@ pub fn resume(
             }
             tx.unkeep(&noted.vault, &part.path)?;
         }
-        tx.drop_day(chat, day)?;
-        Ok(write(tx, &vault.root, &save, chat, day, now))
-    })?
+        tx.drop_day(chat, day)
+    })?;
+    self::day(store, &vault.root, &save, chat, day, now)
 }
 
 /// Whether `path` is one of `queued` or inside one, as a disk that ignores case has it.
@@ -200,22 +217,23 @@ fn write(
     chat: i64,
     day: Date,
     now: Timestamp,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Pass> {
     let Some(noted) = tx.noted(chat)? else {
-        return Ok(());
+        return Ok(Pass::Settled);
     };
     let parts = tx.day_parts(chat, day)?;
     // These wait: for the review, an unhold, or the purge that settles a day with held words.
     if !tx.reviewed()? || tx.held(&noted.jid_hash)? || parts.iter().any(|p| p.held_words) {
-        return Ok(());
+        return Ok(Pass::Waits);
     }
+    let settled = || tx.rendered(chat, day).map(|()| Pass::Settled);
     if parts.iter().any(|p| p.stopped) {
-        return tx.rendered(chat, day);
+        return settled();
     }
     let lines = tx.shown_lines(chat, day)?;
     // Nothing is written empty: after a restore a day's file is there and its lines are not.
     if lines.is_empty() {
-        return tx.rendered(chat, day);
+        return settled();
     }
     let dir = match &noted.dir {
         Some(dir) => dir.clone(),
@@ -256,7 +274,7 @@ fn write(
     // What a hold queued is deleted with what was written to it since.
     let queued = tx.queued(&noted.vault)?;
     if files.iter().any(|f| doomed(&queued, &rel_key(&f.rel))) {
-        return Ok(());
+        return Ok(Pass::Waits);
     }
     // All are looked at before any is written.
     let mut there = Vec::new();
@@ -274,9 +292,25 @@ fn write(
     }
     if theirs {
         tx.stop_day(chat, day)?;
-        return tx.rendered(chat, day);
+        return settled();
     }
     keep_out_of_git(root, &chats)?;
+    // What is to be left at each path is on record before any file is touched.
+    let mut claimed = false;
+    for (file, there) in files.iter().zip(&there) {
+        let new = file.new.map(str::as_bytes);
+        let left = WaLeft {
+            wrote: there.as_deref().map_or_else(Vec::new, hash),
+            claim: Some(new.map_or_else(Vec::new, hash)),
+        };
+        if there.as_deref() != new && file.wrote.is_none_or(|w| w.left.claim != left.claim) {
+            tx.claim_part(chat, day, file.part, &rel_key(&file.rel), &left, now)?;
+            claimed = true;
+        }
+    }
+    if claimed {
+        return Ok(Pass::Claimed);
+    }
     for (file, there) in files.iter().zip(there) {
         match file.new {
             Some(text) => {
@@ -290,8 +324,7 @@ fn write(
                         Privacy::Normal,
                     )?;
                 }
-                let hash = Sha256::digest(bytes);
-                tx.wrote_part(chat, day, file.part, &rel_key(&file.rel), &hash, now)?;
+                tx.wrote_part(chat, day, file.part, &rel_key(&file.rel), &hash(bytes), now)?;
             }
             None => {
                 remove_within(root, &file.rel)?;
@@ -299,7 +332,11 @@ fn write(
             }
         }
     }
-    tx.rendered(chat, day)
+    settled()
+}
+
+fn hash(bytes: &[u8]) -> Vec<u8> {
+    Sha256::digest(bytes).to_vec()
 }
 
 /// What brain may write over where `file` goes: the bytes there, or none, when that is nothing
@@ -309,7 +346,8 @@ fn standing(root: &Path, file: &File) -> io::Result<Option<Option<Vec<u8>>>> {
     let found = match fs::symlink_metadata(&path) {
         // A file brain wrote that is gone was deleted or moved.
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Ok(file.wrote.is_none().then_some(None));
+            let ours = file.wrote.is_none_or(|wrote| wrote.left.may_be_gone());
+            return Ok(ours.then_some(None));
         }
         found => found?,
     };
@@ -317,11 +355,9 @@ fn standing(root: &Path, file: &File) -> io::Result<Option<Option<Vec<u8>>>> {
         return Ok(None);
     }
     let bytes = fs::read(&path)?;
-    // What it would write is there already, or what it last wrote.
+    // What it would write is there already, or what it wrote or said it would.
     let ours = file.new.is_some_and(|new| new.as_bytes() == bytes)
-        || file
-            .wrote
-            .is_some_and(|wrote| Sha256::digest(&bytes)[..] == wrote.wrote_hash[..]);
+        || file.wrote.is_some_and(|wrote| wrote.left.is(&hash(&bytes)));
     Ok(ours.then_some(Some(bytes)))
 }
 
@@ -961,7 +997,10 @@ mod tests {
 
         assert!(read(&h, ANA).ends_with("09:00 Ana: one\n09:01 Ana: two\n"));
         assert!(waiting(&h).is_empty());
-        assert_eq!(texts(&h, "SELECT '' || removing FROM wa_days"), ["0"]);
+        assert_eq!(
+            texts(&h, "SELECT removing || (claim_hash IS NULL) FROM wa_days"),
+            ["01"]
+        );
         // The same rows leave the file as it is, its time with it.
         let stamp = || {
             fs::metadata(h.vault.root.join(ANA))
@@ -1475,6 +1514,216 @@ mod tests {
             parts(&h),
             [format!("{DAY} 1 {ANA}"), format!("{DAY} 2 {second}")]
         );
+    }
+
+    /// Writes the day, and loses the record of it after its files are written, as a death or a
+    /// failed commit there does. Marking the day rendered is the last thing a write records.
+    fn cut(h: &Home, chat: i64) {
+        h.run("CREATE TRIGGER cut BEFORE DELETE ON wa_stale BEGIN SELECT RAISE(ROLLBACK, 'cut'); END");
+        write_on(h, chat, DAY).unwrap_err();
+        h.run("DROP TRIGGER cut");
+    }
+
+    fn purge(h: &Home) {
+        let mut idx = h.index();
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        crate::whatsapp::purge(&h.dirs, &h.vault, &mut idx, Timestamp::UNIX_EPOCH).unwrap();
+    }
+
+    #[test]
+    fn a_hold_after_a_cut_first_write_takes_the_note() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:00", "one");
+        cut(&h, ana);
+        assert!(there(&h, ANA));
+
+        hold(&h, 1, HeldBy::Person, Delete::Now);
+        purge(&h);
+
+        assert!(!there(&h, ANA));
+    }
+
+    /// A group with a line of Bo's, who the company's records may come to hold, and one of Ana's.
+    fn group() -> (Home, i64) {
+        let h = chats();
+        let club = chat(&h, 3, "Ana");
+        keep(
+            &h,
+            &Said {
+                sender: 2,
+                ..said(club, "2026-12-04T07:00:00Z", "Bo", "quokka-theirs")
+            },
+        );
+        line(&h, club, "07:01", "mine");
+        (h, club)
+    }
+
+    #[test]
+    fn a_company_hold_after_a_cut_first_write_takes_their_words() {
+        let (h, club) = group();
+        cut(&h, club);
+
+        hold(&h, 2, HeldBy::Crm, Delete::Now);
+        purge(&h);
+
+        assert!(!there(&h, ANA));
+        write(&h, club);
+        let note = read(&h, ANA);
+        assert!(note.ends_with("2026-12-04\n\n09:01 Ana: mine\n"), "{note}");
+    }
+
+    #[test]
+    fn a_write_cut_before_its_record_is_still_brains() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:00", "one");
+        write(&h, ana);
+        line(&h, ana, "07:01", "two");
+        cut(&h, ana);
+        assert!(read(&h, ANA).ends_with("two\n"));
+        line(&h, ana, "07:02", "three");
+
+        write(&h, ana);
+
+        assert!(read(&h, ANA).ends_with("three\n"));
+        assert_eq!(parts(&h), [format!("{DAY} 1 {ANA}")]);
+    }
+
+    /// A part brain removed, with the record of that lost, was not deleted by the person.
+    #[test]
+    fn a_part_removed_before_its_record_does_not_stop_the_day() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        let long = "x".repeat(60_000);
+        for minute in 10..30 {
+            line(&h, ana, &format!("07:{minute}"), &long);
+        }
+        write(&h, ana);
+        let second = "0-inbox/whatsapp/Ana/2026-12-04-2.md";
+        h.run("DELETE FROM wa_lines WHERE at > (SELECT min(at) FROM wa_lines)");
+        cut(&h, ana);
+        assert!(!there(&h, second));
+
+        write(&h, ana);
+
+        assert_eq!(parts(&h), [format!("{DAY} 1 {ANA}")]);
+        assert!(waiting(&h).is_empty());
+    }
+
+    /// As far as a death between the record of what is to be written and the write gets.
+    fn claimed(h: &Home, chat: i64) {
+        let store = h.store();
+        let save = store.save_folder(&h.vault_id()).unwrap();
+        let day = DAY.parse().unwrap();
+        let root = &h.vault.root;
+        let pass = store
+            .wa_write(|tx| {
+                Ok(super::write(
+                    tx,
+                    root,
+                    &save,
+                    chat,
+                    day,
+                    Timestamp::UNIX_EPOCH,
+                ))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(pass == Pass::Claimed);
+    }
+
+    /// Such a death leaves nothing at the path, or what was there: neither is the person's doing.
+    #[test]
+    fn a_death_before_the_write_leaves_the_day_brains() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:00", "one");
+        claimed(&h, ana);
+        assert!(!there(&h, ANA));
+
+        write(&h, ana);
+        assert!(read(&h, ANA).ends_with("one\n"));
+
+        // And over a file of brain's that was never recorded as written.
+        line(&h, ana, "07:01", "two");
+        cut(&h, ana);
+        line(&h, ana, "07:02", "three");
+        claimed(&h, ana);
+        line(&h, ana, "07:03", "four");
+        write(&h, ana);
+        assert!(read(&h, ANA).ends_with("four\n"));
+        assert_eq!(parts(&h), [format!("{DAY} 1 {ANA}")]);
+    }
+
+    #[test]
+    fn a_file_the_person_deleted_stays_deleted_whatever_was_about_to_be_written() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:00", "one");
+        write(&h, ana);
+        line(&h, ana, "07:01", "two");
+        claimed(&h, ana);
+        remove(&h.vault.root.join(ANA)).unwrap();
+
+        write(&h, ana);
+
+        assert!(!there(&h, ANA));
+        assert_eq!(parts(&h), [format!("{DAY} 1 {ANA} stopped")]);
+    }
+
+    /// Nothing is written that is not on record: the trigger changes the line as the record is
+    /// made.
+    #[test]
+    fn rows_that_change_before_the_write_are_recorded_first() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:00", "one");
+        h.run(
+            "CREATE TRIGGER more AFTER INSERT ON wa_days
+             BEGIN UPDATE wa_lines SET text = text || '!'; END",
+        );
+
+        write(&h, ana);
+
+        assert!(!there(&h, ANA));
+        assert_eq!(waiting(&h).len(), 1);
+        write(&h, ana);
+        assert!(read(&h, ANA).ends_with("one!\n"));
+    }
+
+    /// A hold can land between the two passes of a write.
+    #[test]
+    fn a_day_held_before_it_was_ever_written_is_written_without_them() {
+        let (h, club) = group();
+        claimed(&h, club);
+
+        hold(&h, 2, HeldBy::Crm, Delete::Now);
+        purge(&h);
+
+        assert!(parts(&h).is_empty());
+        write(&h, club);
+        let note = read(&h, ANA);
+        assert!(note.ends_with("2026-12-04\n\n09:01 Ana: mine\n"), "{note}");
+    }
+
+    #[test]
+    fn a_company_hold_after_a_cut_removal_settles_the_part_that_is_gone() {
+        let (h, club) = group();
+        let long = "x".repeat(60_000);
+        for minute in 10..30 {
+            line(&h, club, &format!("07:{minute}"), &long);
+        }
+        write(&h, club);
+        h.run("DELETE FROM wa_lines WHERE length(text) > 1000");
+        cut(&h, club);
+        assert_eq!(parts(&h).len(), 2);
+
+        hold(&h, 2, HeldBy::Crm, Delete::Now);
+        purge(&h);
+
+        assert!(parts(&h).is_empty(), "{:?}", parts(&h));
+        assert!(!there(&h, ANA));
     }
 
     fn turn(h: &Home, renderer: &mut Renderer, millis: i64) -> anyhow::Result<()> {

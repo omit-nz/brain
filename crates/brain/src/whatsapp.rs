@@ -263,7 +263,7 @@ pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> any
         let path = Path::new(&day.path);
         match std::fs::read(vault.root.join(path)) {
             // Compared as it is deleted: what was written to it since is not brain's to delete.
-            Ok(file) if Sha256::digest(&file)[..] == day.wrote_hash[..] => {
+            Ok(file) if day.left.is(&Sha256::digest(&file)) => {
                 store.wa_day_removing(day.id, true)?;
                 match remove_within(&vault.root, path) {
                     Ok(()) => store.wa_day_removed(day.id, now)?,
@@ -278,8 +278,12 @@ pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> any
             // Seen elsewhere, it was moved, which makes it theirs.
             Err(e) if e.kind() == ErrorKind::NotFound && day.moved => store.wa_day_stop(day.id)?,
             // brain was deleting it, and did.
-            Err(e) if e.kind() == ErrorKind::NotFound && day.removing => {
+            Err(e) if e.kind() == ErrorKind::NotFound && (day.removing || day.left.removes()) => {
                 store.wa_day_removed(day.id, now)?;
+            }
+            // brain was about to write the first file there and never did.
+            Err(e) if e.kind() == ErrorKind::NotFound && day.left.unwritten() => {
+                store.wa_day_unwritten(day.id)?;
             }
             // Otherwise a file that is not there settles nothing, since the folder may be an
             // empty stand-in for the person's.

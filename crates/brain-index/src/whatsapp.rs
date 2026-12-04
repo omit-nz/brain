@@ -121,8 +121,7 @@ pub struct WaDay {
     pub id: i64,
     /// Where brain wrote it.
     pub path: String,
-    /// The hash of what brain wrote.
-    pub wrote_hash: Vec<u8>,
+    pub left: WaLeft,
     /// Whether the file that was at its path has been seen somewhere else.
     pub moved: bool,
     /// Whether brain has said it is deleting the file and not recorded that it did.
@@ -164,11 +163,44 @@ pub struct WaShown {
     pub quote: Option<String>,
 }
 
-/// A file brain wrote of a day.
+/// What a day's record says brain has left at its path, and is about to.
+#[derive(Debug)]
+pub struct WaLeft {
+    /// The hash of what is recorded as there, empty for nothing.
+    pub wrote: Vec<u8>,
+    /// The hash of what brain said it was about to leave there, empty for no file; none once that
+    /// is recorded as done.
+    pub claim: Option<Vec<u8>>,
+}
+
+impl WaLeft {
+    /// Whether the bytes that hash to `hash` are brain's.
+    pub fn is(&self, hash: &[u8]) -> bool {
+        self.wrote == hash || self.claim.as_deref() == Some(hash)
+    }
+
+    /// Whether no file at the path may be brain's own doing: it was about to write the first
+    /// file there, or to remove the one there.
+    pub fn may_be_gone(&self) -> bool {
+        self.removes() || self.unwritten()
+    }
+
+    /// Whether brain said it was about to remove the file.
+    pub fn removes(&self) -> bool {
+        self.claim.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    /// Whether brain said what it would write where nothing was, and never recorded it done.
+    pub fn unwritten(&self) -> bool {
+        self.wrote.is_empty() && self.claim.is_some()
+    }
+}
+
+/// A file of a day, written or about to be.
 pub struct WaPart {
     pub part: u32,
     pub path: String,
-    pub wrote_hash: Vec<u8>,
+    pub left: WaLeft,
     /// Whether the person has made it theirs.
     pub stopped: bool,
     /// Whether words of someone kept out may be in it.
@@ -689,14 +721,17 @@ impl WaTx<'_> {
     /// What brain wrote of a day, a part a row.
     pub fn day_parts(&self, chat: i64, day: Date) -> anyhow::Result<Vec<WaPart>> {
         let mut st = self.0.prepare_cached(
-            "SELECT part, note_path, wrote_hash, stopped, held_words FROM wa_days
+            "SELECT part, note_path, wrote_hash, stopped, held_words, claim_hash FROM wa_days
              WHERE chat = ?1 AND day = ?2",
         )?;
         let rows = st.query_map(params![chat, day.to_string()], |r| {
             Ok(WaPart {
                 part: r.get(0)?,
                 path: r.get(1)?,
-                wrote_hash: r.get(2)?,
+                left: WaLeft {
+                    wrote: r.get(2)?,
+                    claim: r.get(5)?,
+                },
                 stopped: r.get(3)?,
                 held_words: r.get(4)?,
             })
@@ -720,8 +755,37 @@ impl WaTx<'_> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(chat, day, part) DO UPDATE SET
                  wrote_hash = excluded.wrote_hash, rendered_at = excluded.rendered_at,
-                 removing = 0",
+                 removing = 0, claim_hash = NULL",
             params![chat, day.to_string(), part, path, hash, now.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Records what brain is about to do with the part `part` of a day at `path`, before it
+    /// touches the file: a hold then finds the file, and brain knows it for its own.
+    pub fn claim_part(
+        &self,
+        chat: i64,
+        day: Date,
+        part: u32,
+        path: &str,
+        left: &WaLeft,
+        now: Timestamp,
+    ) -> anyhow::Result<()> {
+        self.0.execute(
+            "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, claim_hash, rendered_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(chat, day, part) DO UPDATE SET
+                 wrote_hash = excluded.wrote_hash, claim_hash = excluded.claim_hash",
+            params![
+                chat,
+                day.to_string(),
+                part,
+                path,
+                left.wrote,
+                left.claim,
+                now.to_string()
+            ],
         )?;
         Ok(())
     }
@@ -1012,7 +1076,7 @@ pub(crate) fn restored(conn: &Connection) -> rusqlite::Result<()> {
         "DELETE FROM wa_session;
          DELETE FROM wa_lines;
          DELETE FROM wa_pending;
-         UPDATE wa_days SET wrote_hash = X'';
+         UPDATE wa_days SET wrote_hash = X'', claim_hash = NULL;
          UPDATE wa_account SET reviewed = 0;",
     )
 }
@@ -1366,7 +1430,7 @@ impl Store {
                  SELECT 1 FROM history h JOIN notes n ON n.id = h.note
                      JOIN sources s ON s.id = n.source
                  WHERE h.old_path = d.note_path AND s.vault = c.vault AND {seen}),
-                 d.removing
+                 d.removing, d.claim_hash
              FROM wa_days d JOIN wa_chats c ON c.id = d.chat
              WHERE c.vault = ?1 AND d.held_words = 1 AND d.stopped = 0"
         ))?;
@@ -1374,7 +1438,10 @@ impl Store {
             Ok(WaDay {
                 id: r.get(0)?,
                 path: r.get(1)?,
-                wrote_hash: r.get(2)?,
+                left: WaLeft {
+                    wrote: r.get(2)?,
+                    claim: r.get(5)?,
+                },
                 moved: r.get(3)?,
                 removing: r.get(4)?,
             })
@@ -1406,6 +1473,15 @@ impl Store {
                  WHERE d.rowid = ?1",
                 params![day, now.to_string(), archived()],
             )?;
+            tx.0.execute("DELETE FROM wa_days WHERE rowid = ?1", [day])?;
+            Ok(())
+        })
+    }
+
+    /// For a day of `wa_days_to_judge` that brain was about to write and never did: there is
+    /// nothing to judge, so its record goes and the day is written from what is left.
+    pub fn wa_day_unwritten(&self, day: i64) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
             tx.0.execute("DELETE FROM wa_days WHERE rowid = ?1", [day])?;
             Ok(())
         })

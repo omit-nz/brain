@@ -103,6 +103,11 @@ CREATE TABLE wa_days (
     removing INTEGER NOT NULL DEFAULT 0 CHECK (removing IN (0, 1)),
     -- The person has asked for the day to be written again, which the daemon does.
     resume_asked INTEGER NOT NULL DEFAULT 0 CHECK (resume_asked IN (0, 1)),
+    -- What brain is about to leave at the path, recorded before it touches the file, so that a
+    -- death between the two leaves no file that brain or a hold knows nothing of: the hash of the
+    -- bytes, or empty for no file. NULL once that is recorded as done. `wrote_hash` is then what
+    -- was there, empty for nothing.
+    claim_hash BLOB,
     PRIMARY KEY (chat, day, part)
 );
 

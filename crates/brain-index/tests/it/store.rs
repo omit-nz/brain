@@ -3037,8 +3037,8 @@ fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
          INSERT INTO wa_pending(chat, sender, msg_id, kind, payload, at)
              VALUES (1, X'0A', 'N', 'edit', 'quokka-secret-edit', 0);
          INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0C', 'person');
-         INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
-             VALUES (1, '2026-12-04', 1, 'a.md', X'00', 'x');",
+         INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, claim_hash, rendered_at)
+             VALUES (1, '2026-12-04', 1, 'a.md', X'00', X'01', 'x');",
     );
     store::copy_today(f.data.path(), day(0)).unwrap();
     lose_store(&f);
@@ -3067,6 +3067,9 @@ fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
     // The lines of a written day are gone, so its file is no longer one brain may write over.
     let hashes: i64 = one(&c, "SELECT sum(length(wrote_hash)) FROM wa_days", []);
     assert_eq!(hashes, 0);
+    let claimed = "SELECT count(*) FROM wa_days WHERE claim_hash IS NOT NULL";
+    let claims: i64 = one(&c, claimed, []);
+    assert_eq!(claims, 0);
 }
 
 /// The days waiting to be rendered, as `chat day`.
