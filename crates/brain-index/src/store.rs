@@ -10,9 +10,8 @@ use brain_note::mark;
 use brain_platform::fs::{FileId, create_dir_private, remove, rename_within};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::config::DbConfig;
 use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use uuid::Uuid;
 
@@ -472,14 +471,7 @@ pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Resu
 /// Whether SQLite says the file at `path` is not a database it can read whole. Any other failure
 /// says nothing of what it holds, and is left to the open that follows.
 fn unreadable(path: &Path) -> bool {
-    let check = || -> rusqlite::Result<String> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(path, flags)?;
-        // A log beside it stays as it was found.
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-        conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
-    };
-    match check() {
+    match db::quick_check(path) {
         Ok(said) => said != "ok",
         Err(e) => matches!(
             e.sqlite_error_code(),

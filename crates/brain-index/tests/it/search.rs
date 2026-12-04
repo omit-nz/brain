@@ -555,6 +555,7 @@ fn a_shared_search_names_no_private_note_as_close() {
         "---\nvisibility: private\ncorrects: pruning.md\n---\nAugust now.\n",
     );
     f.pass(&mut idx);
+    f.share_all();
     let mut q = query(BARELY);
     q.rerank = true;
     q.scope = Scope::SharedOnly;
