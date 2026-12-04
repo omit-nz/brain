@@ -213,6 +213,31 @@ async fn a_group_line_names_its_sender_and_leaves_the_group_its_short_name() {
     assert_eq!(sender_of(&h, "g2"), hash(OTHER));
 }
 
+/// In a note `Me` is the person, so no name another gives themselves reads as it.
+#[tokio::test]
+async fn no_name_another_gives_themselves_reads_as_me() {
+    let (h, session) = linked().await;
+
+    for (id, name) in [
+        ("g1", "Me"),
+        ("g2", " me "),
+        ("g3", "ME."),
+        ("g4", "M\u{200b}e"),
+        ("g5", "Me: yes"),
+        ("g6", "Mel"),
+        ("g7", "Me Smith"),
+    ] {
+        keep(&session, info(GROUP, OTHER, id, name), words("sent")).await;
+    }
+
+    let names = h.text("SELECT sender_name FROM wa_lines ORDER BY msg_id");
+    let number = "+15550002222";
+    assert_eq!(
+        names,
+        [number, number, number, number, number, "Mel", "Me Smith"]
+    );
+}
+
 /// The person's own words are `Me`, and never name the chat. The other side's name does, once
 /// they write.
 #[tokio::test]

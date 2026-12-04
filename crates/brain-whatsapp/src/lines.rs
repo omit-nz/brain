@@ -128,6 +128,17 @@ fn given(text: &Option<String>) -> Option<&str> {
     text.as_deref().filter(|text| !text.is_empty())
 }
 
+/// Whether the name another gives themselves would read as `Me`, which in a note is the person:
+/// what comes before a colon is read as who spoke.
+fn reads_as_me(name: &str) -> bool {
+    let speaker = name.split(':').next().unwrap_or_default();
+    speaker
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .eq("me".chars())
+}
+
 fn length(seconds: Option<u32>) -> String {
     let seconds = seconds.unwrap_or(0);
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -318,7 +329,8 @@ impl Who<'_, '_> {
         let wa = self.tx.wa;
         let [chat_hash, sender_hash] = [&chat, &sender].map(|a| self.hash(a));
         let group = chat.server == Server::Group;
-        let pushed = Some(heard.push_name).filter(|name| !name.is_empty());
+        let pushed =
+            Some(heard.push_name).filter(|name| !name.is_empty() && !reads_as_me(name));
         let sender_name = match heard.from_me {
             true => "Me".to_owned(),
             false => wa
