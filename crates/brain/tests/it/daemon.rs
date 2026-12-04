@@ -20,6 +20,29 @@ use super::mcp::Mcp;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
+/// A child that ends with whoever holds it, so a test that fails leaves no daemon watching.
+pub(crate) struct Reaped(pub(crate) Child);
+
+impl std::ops::Deref for Reaped {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Reaped {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A running `brain daemon`, killed when dropped, with everything it printed to stderr.
 pub(crate) struct Daemon {
     child: Child,
@@ -31,9 +54,17 @@ impl Daemon {
         Daemon::start_with(h, &[])
     }
 
+    /// A daemon that hears of a save from its watcher or not at all, within a test's wait.
+    fn watching(h: &Home) -> Daemon {
+        Daemon::start_with(h, &[("BRAIN_TEST_BACKSTOP_FLOOR_MS", "600000")])
+    }
+
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
         let mut child = crate::confined(&crate::built(), h.user.path())
             .arg("daemon")
+            // A watch can be dead from the start, so a test that is not about the watcher
+            // does not wait on it alone.
+            .env("BRAIN_TEST_BACKSTOP_FLOOR_MS", "2000")
             .envs(env.iter().copied())
             .env("BRAIN_HOME", h.home.path())
             .env_remove("ORT_DYLIB_PATH")
@@ -194,7 +225,7 @@ fn recheck_runs_at_most_hourly() {
 fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
     let h = Home::new();
     h.init();
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     d.wait_for_passes(1);
     for n in 0..500 {
         h.put(&format!("x/n{n:03}.md"), &note_with_id(n, "burst note"));
@@ -243,7 +274,7 @@ fn hidden_folders_do_not_wake_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "seeded"));
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     let settled = d.settled();
     for n in 0..50 {
         h.put(&format!(".obsidian/w{n}.md"), "workspace");
@@ -269,7 +300,7 @@ fn the_watcher_does_not_walk_a_linked_folder() {
     }
     link_dir(elsewhere.path(), &h.vault.path().join("linked"));
     let started = Instant::now();
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     d.wait_for_passes(1);
     assert!(
         started.elapsed() < Duration::from_secs(5),
@@ -411,7 +442,7 @@ fn import_leaves_indexing_to_a_running_daemon() {
 fn a_folder_of_notes_moved_in_is_indexed() {
     let h = Home::new();
     h.init();
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     d.wait_for_passes(1);
     let outside = h.vault.path().with_extension("outside");
     fs::create_dir_all(&outside).unwrap();
@@ -424,6 +455,27 @@ fn a_folder_of_notes_moved_in_is_indexed() {
     }
     fs::rename(&outside, h.vault.path().join("moved")).unwrap();
     wait_for_notes(&h, &d, 3);
+}
+
+/// A watch can be dead from the moment it starts (macOS says the history is replayed, then
+/// sends nothing), so a save is found by the routine pass too, which comes in about a minute.
+#[test]
+fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_FLOOR_MS", "500"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
+    // A routine pass that finds nothing says nothing.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(d.passes() <= 3, "{}", d.stderr());
 }
 
 /// The daemon embeds a batch a turn and keeps turning while notes are pending, without waiting
@@ -453,7 +505,7 @@ fn the_daemon_follows_its_vault_away_and_back() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "before"));
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     wait_for_notes(&h, &d, 1);
     let away = h.vault.path().with_extension("away");
     fs::rename(h.vault.path(), &away).unwrap();
@@ -510,16 +562,35 @@ fn updating_daemon(
     exe: &std::path::Path,
     releases: &std::path::Path,
     hex: &str,
-) -> std::process::Child {
-    crate::confined(exe, h.user.path())
+) -> Reaped {
+    let child = crate::confined(exe, h.user.path())
         .args(["daemon", "--from-dir", releases.to_str().unwrap()])
         .env("BRAIN_HOME", h.home.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
+        .env("BRAIN_TEST_BACKSTOP_FLOOR_MS", "2000")
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
         .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap())
         .spawn()
-        .unwrap()
+        .unwrap();
+    Reaped(child)
+}
+
+/// A test that panics drops its daemon without reaching its own kill.
+#[cfg(unix)]
+#[test]
+fn a_dropped_updating_daemon_is_ended() {
+    let (h, _) = installed_home();
+    let (dir, hex) = releases(7);
+    let d = updating_daemon(&h, &crate::built(), dir.path(), &hex);
+    let pid = d.id().to_string();
+    drop(d);
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "daemon {pid} outlived its test");
 }
 
 /// Waits up to 60 s for `line` in the daemon's stderr, and returns all of it.
@@ -549,7 +620,7 @@ fn the_daemon_installs_a_newer_release_and_runs_it_in_its_place() {
 /// Waits for the daemon `d` to install 9.9.9 from `releases` and become it, in the same process
 /// and with the same arguments.
 #[cfg(unix)]
-fn assert_runs_9_9_9(h: &Home, mut d: std::process::Child, releases: &std::path::Path) {
+fn assert_runs_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let status = loop {
         if let Some(s) = d.try_wait().unwrap() {

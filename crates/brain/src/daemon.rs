@@ -31,8 +31,13 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::{gaps, plugin, usage};
 
-/// A full pass this long after the last, for whatever the watcher missed.
+/// A routine full pass comes this long after the last at the latest, for whatever the watcher
+/// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
+/// cheap: after `IDLE_PER_PASS` times what the last one took, and no sooner than
+/// `BACKSTOP_FLOOR`.
 const BACKSTOP: Duration = Duration::from_secs(600);
+const BACKSTOP_FLOOR: Duration = Duration::from_secs(60);
+const IDLE_PER_PASS: u32 = 50;
 /// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
 /// soon.
 const RETRY: Duration = Duration::from_secs(6);
@@ -105,6 +110,23 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
     } else {
         sessions_every()
     }
+}
+
+/// How long after a pass that took `took` the routine one comes; a debug build lets a test
+/// hurry it.
+fn backstop(took: Duration) -> Duration {
+    let hurried = cfg!(debug_assertions)
+        .then(|| std::env::var("BRAIN_TEST_BACKSTOP_FLOOR_MS").ok())
+        .flatten();
+    let floor = hurried
+        .and_then(|ms| ms.parse().ok())
+        .map_or(BACKSTOP_FLOOR, Duration::from_millis);
+    took.saturating_mul(IDLE_PER_PASS).max(floor).min(BACKSTOP)
+}
+
+/// Whether a debug build is to hear nothing from its watcher, as a dead one does.
+fn deaf_watch() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some()
 }
 
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
@@ -330,6 +352,8 @@ fn serve(
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
     let mut next = Instant::now();
+    // The next pass is the routine one, and nothing has asked for it sooner.
+    let mut routine = false;
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
@@ -337,21 +361,30 @@ fn serve(
             return Ok(None);
         }
         if due {
-            passes += 1;
             if rewatch && watcher.watch(&vault.root, RecursiveMode::Recursive).is_ok() {
                 rewatch = false;
             }
+            let started = Instant::now();
             match idx.reindex(&vault, clock.now()) {
                 Ok(r) => {
+                    let took = started.elapsed();
                     forget(dirs, &r, clock.now());
-                    eprintln!("{}", terminal(&format!("pass {passes}: {}", summary(&r))));
-                    next = Instant::now() + if r.removed > 0 { RETRY } else { BACKSTOP };
+                    let found = r.added + r.changed + r.moved + r.removed > 0;
+                    // A routine pass that finds nothing says nothing, or the log fills.
+                    if found || !routine {
+                        passes += 1;
+                        eprintln!("{}", terminal(&format!("pass {passes}: {}", summary(&r))));
+                    }
+                    routine = r.removed == 0;
+                    next = Instant::now() + if routine { backstop(took) } else { RETRY };
                     changed |= r.added + r.changed + r.removed > 0;
                 }
                 Err(e) => {
+                    passes += 1;
                     eprintln!("{}", terminal(&format!("pass {passes} failed: {e:#}")));
                     usage::count(&store, clock.today(), Event::ErrorIndex, None);
                     next = Instant::now() + RETRY;
+                    routine = false;
                     // A vault folder that went away and came back is a new folder to the
                     // watcher on some systems; watching it again costs nothing when it is not.
                     let _ = watcher.unwatch(&vault.root);
@@ -455,12 +488,18 @@ fn serve(
             Err(RecvTimeoutError::Disconnected) => anyhow::bail!("the vault watcher stopped"),
         }
         events.extend(rx.try_iter());
+        if deaf_watch() {
+            events.clear();
+        }
         due = Instant::now() >= next;
         for event in &events {
             if event.is_err() {
                 usage::count(&store, clock.today(), Event::ErrorWatch, None);
             }
-            due |= matters(&vault.root, event);
+            if matters(&vault.root, event) {
+                due = true;
+                routine = false;
+            }
         }
     }
 }
