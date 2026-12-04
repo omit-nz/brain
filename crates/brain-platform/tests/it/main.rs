@@ -666,3 +666,5 @@ fn file_systems_without_stable_ids_fall_back_to_bytes() {
         assert!(stable_ids(name), "{name}");
     }
 }
+
+mod dialog;
