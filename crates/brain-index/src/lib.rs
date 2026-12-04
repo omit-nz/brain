@@ -70,6 +70,15 @@ impl Index {
         Ok(Index { conn })
     }
 
+    /// The notices `door` has not said, each with its kind.
+    pub fn notices(&self, door: store::Door) -> anyhow::Result<Vec<(&'static str, String)>> {
+        let mut unsaid = Vec::new();
+        for kind in store::NOTICES {
+            unsaid.extend(self.notice(kind, door)?.map(|text| (kind, text)));
+        }
+        Ok(unsaid)
+    }
+
     /// The notice `kind`, unless `door` has said it.
     pub fn notice(&self, kind: &str, door: store::Door) -> anyhow::Result<Option<String>> {
         Ok(self

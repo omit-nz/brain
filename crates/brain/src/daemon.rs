@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
-use brain_index::store::Store;
+use brain_index::store::{MOVED, Store, Updating};
 use brain_index::{Index, Reindexed, embed};
-use brain_note::Vault;
+use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::Lock;
+use brain_platform::fs::{DirId, Lock};
 use brain_platform::process;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -32,6 +32,7 @@ use crate::config::Config;
 use crate::import::{self, Archive, Followed, Written};
 use crate::out::terminal;
 use crate::sessions;
+use crate::setup::resolved;
 use crate::share;
 use crate::{gaps, plugin, usage, whatsapp};
 
@@ -405,17 +406,12 @@ fn serve(
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;
-    let mut said = false;
-    while !root.exists() {
-        if !said {
-            eprintln!(
-                "{}",
-                terminal(&format!(
-                    "no vault at {} yet; waiting for it",
-                    root.display()
-                ))
-            );
-            said = true;
+    let mut missing = HashSet::new();
+    while !root.is_dir() {
+        if Config::load(dirs).is_ok_and(|c| c.vault != root)
+            || seek(dirs, &root, &resolved(&root), &mut missing)
+        {
+            return Ok(None);
         }
         std::thread::sleep(RETRY);
     }
@@ -472,6 +468,12 @@ fn serve(
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
             eprintln!("the vault has changed; starting over on it");
+            return Ok(None);
+        }
+        // Before any pass: a folder that moved is followed, not read as gone.
+        if vault.root.is_dir() {
+            missing.clear();
+        } else if seek(dirs, &root, &vault.root, &mut missing) {
             return Ok(None);
         }
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
@@ -644,6 +646,103 @@ fn recheck(
     })
 }
 
+/// One look for a notes folder that is no longer at `known`, which the config names as
+/// `configured`: true when brain followed it. Each thing there is to say is said once in `said`.
+fn seek(dirs: &Dirs, configured: &Path, known: &Path, said: &mut HashSet<String>) -> bool {
+    // What failed is what is said once: its cause may name a temporary file of its own each try.
+    let (what, line) = match follow(dirs, configured, known) {
+        Ok(true) => return true,
+        Ok(false) => {
+            let line = format!(
+                "no vault at {} yet; waiting for it; if you moved it to another disk, run \
+                 `brain init` in the new place",
+                configured.display()
+            );
+            (line.clone(), line)
+        }
+        Err(e) => (e.to_string(), format!("{e:#}")),
+    };
+    if said.insert(what) {
+        eprintln!("{}", terminal(&line));
+    }
+    false
+}
+
+/// Finds the folder that was at `known` by its identity, and follows it when it may.
+fn follow(dirs: &Dirs, configured: &Path, known: &Path) -> anyhow::Result<bool> {
+    let store = match Store::open(&dirs.data) {
+        Err(e) if e.is::<Updating>() => return Ok(false),
+        store => store?,
+    };
+    let Some(vault) = store.vault_id(known)? else {
+        return Ok(false);
+    };
+    let identity = store.vault_identity(&vault)?;
+    let found = identity
+        .and_then(|held| held.parse::<DirId>().ok())
+        .and_then(|held| held.resolve());
+    let Some(found) = followable(&vault, known, found)? else {
+        return Ok(false);
+    };
+    settle(dirs, &vault, configured, known, &found)?;
+    Ok(true)
+}
+
+/// `found`, when brain may follow the notes folder of the vault `vault` there from `root`: a
+/// folder, not `root` itself, not in a Trash, and with no `.brain` or this vault's.
+fn followable(vault: &str, root: &Path, found: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+    let trashed = |f: &Path| {
+        f.components()
+            .any(|c| c.as_os_str() == ".Trash" || c.as_os_str() == ".Trashes")
+    };
+    let Some(found) = found.filter(|f| f != root && !trashed(f)) else {
+        return Ok(None);
+    };
+    let why = match mark::read(&found) {
+        Ok(None) => return Ok(Some(found)),
+        Ok(Some(m)) if m.id.to_string() == vault => return Ok(Some(found)),
+        Ok(Some(_)) => "its .brain names another vault".to_string(),
+        Err(e) => e.to_string(),
+    };
+    anyhow::bail!(
+        "your notes folder is now at {}, but {why}, so brain did not follow it",
+        found.display()
+    )
+}
+
+/// Keeps the vault `vault` as followed from `from` to `to`: the record first, then the config,
+/// then the notice, so no notice says a move that did not finish. A config that no longer names
+/// `configured` is someone's newer choice and is left alone.
+fn settle(
+    dirs: &Dirs,
+    vault: &str,
+    configured: &Path,
+    from: &Path,
+    to: &Path,
+) -> anyhow::Result<()> {
+    let store = Store::open(&dirs.data)?;
+    store.move_vault(vault, to)?;
+    let mut followed = false;
+    Config::edit(dirs, |c| {
+        followed = c.vault == configured;
+        if followed {
+            c.vault = to.to_path_buf();
+        }
+    })
+    .context("brain could not write the new folder to its config")?;
+    if followed {
+        // Quoted, since a folder's name must not read as brain's words.
+        let notice = format!("your notes folder moved from {from:?} to {to:?}; brain followed it");
+        store.notify(MOVED, &notice)?;
+        let said = format!(
+            "your notes folder moved to {}; brain followed it",
+            to.display()
+        );
+        eprintln!("{}", terminal(&said));
+    }
+    Ok(())
+}
+
 /// Whether a batch of watcher events can change the index. The exact events an editor's save
 /// makes differ by system and editor, so any `.md` path counts, and so does any creation, rename
 /// or removal, which can bring or take a folder of notes (Windows reports a folder moved in as
@@ -671,4 +770,74 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
                         ))
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brain_platform::clock::SystemClock;
+    use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
+
+    /// Writes a file in `root`, making its folders.
+    fn put(root: &Path, rel: &str) {
+        write_atomic(root, Path::new(rel), b"not a mark\n", Privacy::Private).unwrap();
+    }
+
+    #[test]
+    fn a_resolved_path_equal_to_the_root_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, other) = (dir.path().join("root"), dir.path().join("other"));
+        create_dir_private(&root).unwrap();
+        create_dir_private(&other).unwrap();
+        assert_eq!(followable("id", &root, Some(root.clone())).unwrap(), None);
+        let elsewhere = followable("id", &root, Some(other.clone())).unwrap();
+        assert_eq!(elsewhere, Some(other));
+    }
+
+    #[test]
+    fn a_folder_in_a_trash_or_with_a_mark_brain_cannot_read_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        for trash in [".Trash", ".Trashes/501"] {
+            let found = dir.path().join(trash).join("notes");
+            create_dir_private(&found).unwrap();
+            assert_eq!(followable("id", &root, Some(found)).unwrap(), None);
+        }
+        let found = dir.path().join("notes");
+        put(&found, ".brain");
+        let refused = followable("id", &root, Some(found)).unwrap_err();
+        assert!(
+            refused.to_string().contains("did not follow it"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_config_changed_under_the_daemon_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (old, new, other) = (root.join("old"), root.join("new"), root.join("other"));
+        put(&old, "a.md");
+        let dirs = Dirs::from_home(&root.join("home"));
+        Config::update(&dirs, |_| Ok(Config::new(old.clone(), "robin".into()))).unwrap();
+        let vault = Vault::open(&old).unwrap();
+        let now = SystemClock.now();
+        writer_index(&dirs, &vault, now)
+            .unwrap()
+            .reindex(&vault, now)
+            .unwrap();
+        let id = Store::open(&dirs.data)
+            .unwrap()
+            .vault_id(&old)
+            .unwrap()
+            .unwrap();
+        rename_within(&root, Path::new("old"), Path::new("new")).unwrap();
+        create_dir_private(&other).unwrap();
+        Config::edit(&dirs, |c| c.vault = other.clone()).unwrap();
+        settle(&dirs, &id, &old, &old, &new).unwrap();
+        assert_eq!(Config::load(&dirs).unwrap().vault, other);
+        let store = Store::open(&dirs.data).unwrap();
+        assert_eq!(store.vault_paths(&id).unwrap()[0], new.to_string_lossy());
+        assert_eq!(store.meta("notice.moved").unwrap(), None);
+    }
 }

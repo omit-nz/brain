@@ -46,6 +46,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
+      # Dev dependencies can turn a feature on for the tests alone, so ask what the shipped build has.
+      - name: The shipped TLS prefers the post-quantum hybrid
+        run: |
+          cargo tree --locked --color never -p brain -e normal,features -i rustls |
+            grep -F 'rustls feature "prefer-post-quantum"' >/dev/null
       - run: cargo test --doc --workspace --locked
 
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the

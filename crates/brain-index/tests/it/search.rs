@@ -468,6 +468,7 @@ fn a_hit_carries_its_body_and_place() {
 fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     let found = |words, reranked| Found {
         hits: Vec::new(),
+        near: Vec::new(),
         words,
         reranked,
     };
@@ -477,6 +478,89 @@ fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     );
     assert!(is_gap(&found(false, false)));
     assert!(!is_gap(&found(true, false)));
+}
+
+/// Invented notes for a keyword search no note answers: one on the subject, one on something else
+/// that shares a word with it.
+fn orchard() -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put(
+        "pruning.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    );
+    f.put(
+        "dentist.md",
+        "Book the dentist and write the date in my diary.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    (f, idx)
+}
+
+const BARELY: &str = "orchard pruning frost spray diary harvest";
+
+/// A search the floor leaves empty is still a gap, and says which notes came closest, apart from
+/// the hits, so nothing reads them as an answer.
+#[test]
+fn a_gap_names_the_closest_notes_apart_from_the_hits() {
+    let (_f, idx) = orchard();
+    let found = judged(&idx, BARELY);
+    assert_eq!(paths(&found.hits), Vec::<&str>::new());
+    assert!(is_gap(&found));
+    assert_eq!(paths(&found.near), vec!["pruning.md"]);
+}
+
+#[test]
+fn an_answered_search_names_no_closest_notes() {
+    let (_f, idx) = orchard();
+    let found = judged(&idx, "when are the apple trees pruned");
+    assert_eq!(paths(&found.hits), vec!["pruning.md"]);
+    assert_eq!(paths(&found.near), Vec::<&str>::new());
+}
+
+/// A close note another note has replaced is shown under its replacement, as a hit would be.
+#[test]
+fn a_close_note_lists_what_overtakes_it_above_it() {
+    let (f, mut idx) = orchard();
+    f.put("fix.md", "---\ncorrects: pruning.md\n---\nAugust now.\n");
+    f.pass(&mut idx);
+    let found = judged(&idx, BARELY);
+    assert_eq!(paths(&found.near), vec!["fix.md", "pruning.md"]);
+    assert_eq!(found.near[1].overtaken_by.as_deref(), Some("fix.md"));
+}
+
+#[test]
+fn only_the_three_closest_are_named() {
+    let (f, mut idx) = orchard();
+    for n in 1..5 {
+        f.put(
+            &format!("block{n}.md"),
+            &format!("# Orchard pruning\n\nPrune block {n} of the apple trees in July.\n"),
+        );
+    }
+    f.pass(&mut idx);
+    assert_eq!(judged(&idx, BARELY).near.len(), 3);
+}
+
+/// A shared-only search draws its close notes, and what overtakes them, from what is shared.
+#[test]
+fn a_shared_search_names_no_private_note_as_close() {
+    let (f, mut idx) = orchard();
+    f.put(
+        "mine.md",
+        "---\nvisibility: private\n---\n# Orchard pruning\n\nPrune the pear trees in July.\n",
+    );
+    f.put(
+        "fix.md",
+        "---\nvisibility: private\ncorrects: pruning.md\n---\nAugust now.\n",
+    );
+    f.pass(&mut idx);
+    f.share_all();
+    let mut q = query(BARELY);
+    q.rerank = true;
+    q.scope = Scope::SharedOnly;
+    let found = idx.search(&q, None).unwrap();
+    assert_eq!(paths(&found.near), vec!["pruning.md"]);
 }
 
 #[test]

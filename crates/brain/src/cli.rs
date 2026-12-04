@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_index::activity::Activity;
-use brain_index::store::{self, SILENT_SHARED, Updating};
+use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
@@ -836,7 +836,8 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
     let ms = started.elapsed().as_millis();
     usage::searched(&usage::store(dirs), clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
-    let hits = found.hits;
+    let answers = found.hits.len();
+    let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();
     // An unreadable ledger flags nothing: the notes are still worth showing.
     let vault = Vault::open(&config.vault).ok();
     let ledger = Ledger::load(dirs).ok();
@@ -865,15 +866,20 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
                 })
             })
             .collect();
+        let (hits, near) = rows.split_at(answers);
         let v = json!({
             "gap": gap,
-            "hits": rows,
+            "hits": hits,
+            "near": near,
         });
         println!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(());
     }
     if gap {
         println!("no note answers this; logged as a gap");
+        if !hits.is_empty() {
+            println!("closest notes, which may not answer it:");
+        }
     } else if hits.is_empty() {
         println!("nothing found");
     }
@@ -1281,14 +1287,15 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
     let folder = idx.shared_folder()?;
-    let notice = idx.notice(SILENT_SHARED, store::Door::Status)?;
+    let unsaid = idx.notices(store::Door::Status)?;
+    let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
-        if notice.is_some()
-            && let Err(e) = idx.said(SILENT_SHARED, store::Door::Status)
-        {
-            eprintln!("{}", terminal(&format!("{e:#}")));
+        for (kind, _) in &unsaid {
+            if let Err(e) = idx.said(kind, store::Door::Status) {
+                eprintln!("{}", terminal(&format!("{e:#}")));
+            }
         }
     };
     // A store that cannot be read is named, and the rest is still said.
@@ -1317,7 +1324,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "daemon": daemon,
                 "index": why,
                 "setup_unreadable": aside,
-            "store_unreadable": aside_stores,
+                "store_unreadable": aside_stores,
                 "vault": config.vault,
                 "version": version,
             });
@@ -1353,9 +1360,9 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             },
             "mark": mark,
             "shared_folder": folder,
-            "notices": notice.iter().collect::<Vec<_>>(),
+            "notices": notices,
             "setup_unreadable": aside,
-            "store_unreadable": aside_stores,
+                "store_unreadable": aside_stores,
             "vault": config.vault,
             "version": version,
         });
@@ -1376,7 +1383,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
-    lines.extend(notice.clone());
+    lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_stores.iter().map(|name| {
         format!(
             "brain could not read its record of your notes and set it aside as {name}; \

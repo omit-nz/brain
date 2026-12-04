@@ -33,6 +33,7 @@ notify.workspace = true
 notify-debouncer-full.workspace = true
 reqwest.workspace = true
 rmcp.workspace = true
+rustls.workspace = true
 schemars.workspace = true
 serde.workspace = true
 self_update.workspace = true

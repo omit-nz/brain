@@ -10,9 +10,8 @@ use brain_note::mark;
 use brain_platform::fs::{FileId, create_dir_private, remove, rename_within};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::config::DbConfig;
 use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use uuid::Uuid;
 
@@ -28,6 +27,10 @@ pub(crate) const RESTORED_GAP: &str = "restored.gap";
 /// The notice the upgrade leaves of the notes a release before the shared folder shared only
 /// because they said nothing.
 pub const SILENT_SHARED: &str = "silent_shared";
+/// The notice that the daemon followed the notes folder to a new place.
+pub const MOVED: &str = "moved";
+/// Every notice there is, in the order a door says them.
+pub const NOTICES: [&str; 2] = [SILENT_SHARED, MOVED];
 
 /// A place a notice is said, once at each.
 #[derive(Debug, Clone, Copy)]
@@ -194,6 +197,27 @@ impl Store {
     pub fn move_vault(&self, vault: &str, root: &Path) -> anyhow::Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         vaults::move_to(&tx, "main", vault, root)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The folder identity every pass keeps for the vault `vault`, when the system gives one.
+    pub fn vault_identity(&self, vault: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT fs_identity FROM vaults WHERE id = ?1",
+            [vault],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Leaves the notice `kind` to be said once at each door, whatever was said of it before.
+    pub fn notify(&self, kind: &str, text: &str) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM meta WHERE key IN (?1, ?2)",
+            [said_key(kind, Door::Status), said_key(kind, Door::Session)],
+        )?;
+        self.set_meta(&notice_key(kind), text)?;
         tx.commit()?;
         Ok(())
     }
@@ -473,14 +497,7 @@ pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Resu
 /// Whether SQLite says the file at `path` is not a database it can read whole. Any other failure
 /// says nothing of what it holds, and is left to the open that follows.
 fn unreadable(path: &Path) -> bool {
-    let check = || -> rusqlite::Result<String> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(path, flags)?;
-        // A log beside it stays as it was found.
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-        conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
-    };
-    match check() {
+    match db::quick_check(path) {
         Ok(said) => said != "ok",
         Err(e) => matches!(
             e.sqlite_error_code(),

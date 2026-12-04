@@ -725,6 +725,62 @@ fn a_folders_identity_survives_a_rename() {
     assert_eq!(dir_id(&dir.path().join("f")).unwrap(), None);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_is_found_after_it_moved_while_nothing_held_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, into) = (dir.path().join("a"), dir.path().join("into"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&into).unwrap();
+    let id: DirId = dir_id(&a)
+        .unwrap()
+        .expect("the main disk keeps folder ids")
+        .to_string()
+        .parse()
+        .unwrap();
+    let moved = into.join("b");
+    std::fs::rename(&a, &moved).unwrap();
+    let found = id.resolve().expect("found where it went");
+    assert_eq!(found, moved.canonicalize().unwrap());
+    assert_eq!(dir_id(&found).unwrap().unwrap(), id);
+    std::fs::remove_dir(&moved).unwrap();
+    assert_eq!(id.resolve(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_directory_that_took_the_inode_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir_id(dir.path())
+        .unwrap()
+        .expect("the main disk keeps folder ids");
+    let DirId::Mac {
+        fsid,
+        inode,
+        birth_ns,
+    } = held
+    else {
+        panic!("{held}")
+    };
+    assert!(held.resolve().is_some());
+    let other = DirId::Mac {
+        fsid,
+        inode,
+        birth_ns: birth_ns + 1,
+    };
+    assert_eq!(other.resolve(), None);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn resolve_is_none_off_macos() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir_id(dir.path())
+        .unwrap()
+        .expect("the main disk keeps folder ids");
+    assert_eq!(held.resolve(), None);
+}
+
 #[test]
 fn a_file_system_without_stable_ids_has_no_dir_id() {
     for name in ["exfat", "smbfs", "nfs"] {
