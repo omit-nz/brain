@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -21,7 +20,7 @@ use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{DirId, Lock};
+use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::process;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -427,9 +426,15 @@ fn serve(
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;
     let mut missing = HashSet::new();
-    while !there(&root) {
+    while !is_folder(&root) {
+        // Where the folder was: a link left there is not resolved, or the folder it leads to
+        // would be the one already known.
+        let known = match (root.parent(), root.file_name()) {
+            (Some(parent), Some(name)) => resolved(parent).join(name),
+            _ => root.clone(),
+        };
         if Config::load(dirs).is_ok_and(|c| c.vault != root)
-            || seek(dirs, &root, &resolved(&root), &mut missing)
+            || seek(dirs, &root, &known, &mut missing)
         {
             return Ok(None);
         }
@@ -441,7 +446,7 @@ fn serve(
     }
     let (vault, mut idx, provider, rx, mut watcher) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
-        Err(_) if !there(&root) => return Ok(None),
+        Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
     let store = usage::store(dirs);
@@ -477,10 +482,18 @@ fn serve(
             return Ok(None);
         }
         // Before any pass: a folder that moved is followed, not read as gone.
-        if there(&vault.root) {
+        if !is_folder(&vault.root) {
+            if seek(dirs, &root, &vault.root, &mut missing) {
+                return Ok(None);
+            }
+        } else if !missing.is_empty() {
+            // Back from away: some systems report nothing of the return, and their watch went
+            // with the folder.
             missing.clear();
-        } else if seek(dirs, &root, &vault.root, &mut missing) {
-            return Ok(None);
+            let _ = watcher.unwatch(&vault.root);
+            rewatch = true;
+            due = true;
+            routine = false;
         }
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
@@ -662,12 +675,6 @@ fn serve(
             }
         }
     }
-}
-
-/// Whether a folder is at `path` itself: a link there is not the folder, which may have moved and
-/// left it behind.
-fn there(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 type Service = (

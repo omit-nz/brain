@@ -683,14 +683,14 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
     };
     setup::check_vault(&root, named, ours)?;
     let vault = setup::make_vault(&root)?;
-    let was = setup::keep_record(dirs, &vault.root, &recorded)?;
+    let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
     // quietly switching usage sending back on.
     let mut first = false;
     Config::update(dirs, |before| {
         first = before.is_none();
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
-        config.name_vault(&vault.root, &was);
+        setup::name_vault(dirs, &mut config, &vault.root, kept)?;
         config.me = me.clone();
         Ok(config)
     })?;

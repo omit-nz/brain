@@ -812,6 +812,7 @@ fn another_vault_at_a_path_this_one_used_keeps_its_guards() {
     fs::rename(&p1, &p2).unwrap();
     assert!(init_in(&h, &p2, "").status.success());
     assert!(init_in(&h, &p1, "").status.success());
+    h.run(&["index"]);
     let theirs = p1.join("clients");
     guard(&h, &theirs);
     fs::rename(&p2, &p3).unwrap();

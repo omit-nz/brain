@@ -1,6 +1,7 @@
 //! `brain share`: the folder a person asks to share. A request grants nothing: the daemon asks
 //! them in a window, and only their yes does.
 
+use brain_platform::fs::is_folder;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -53,6 +54,10 @@ pub struct Request {
 /// vault reached without a link, or one that is never shared: `save` is the save folder.
 pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String> {
     let outside = || format!("{typed:?} is not inside your notes folder");
+    ensure!(
+        is_folder(&vault.root),
+        "your notes folder is not there; nothing is shared"
+    );
     let root = fs::canonicalize(&vault.root)?;
     let given = Path::new(typed);
     let rel = if given.is_absolute() {

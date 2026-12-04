@@ -78,16 +78,6 @@ impl Config {
             }
         }
     }
-
-    /// Names `root` as the notes folder, `was` being everywhere brain's record of it has been:
-    /// when the folder named now is among them it is the same one, moved.
-    pub fn name_vault(&mut self, root: &Path, was: &[String]) {
-        let now = resolved(&self.vault);
-        match was.iter().any(|p| resolved(Path::new(p)) == now) {
-            true => self.move_vault(root),
-            false => self.vault = root.to_path_buf(),
-        }
-    }
 }
 
 impl GuardsConfig {
