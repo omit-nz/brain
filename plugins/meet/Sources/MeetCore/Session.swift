@@ -29,6 +29,8 @@ public struct Session: Codable, Sendable {
     public var youOffset: Double?
     public var themOffset: Double?
     public var ended: Date?
+    /// The sides that never made a sound above the noise of an open input. Nil before the call ends.
+    public var unheard: [Side]?
 
     public init(started: Date, consentAt: Date, me: String, with: [String], notes: String) {
         self.started = started

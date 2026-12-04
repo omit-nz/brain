@@ -51,6 +51,12 @@ public struct Engines: Finisher {
             let length = max(try seconds(you) + (session.youOffset ?? 0), try seconds(them) + (session.themOffset ?? 0))
             session.ended = session.started + length
         }
+        // A call that died never recorded which sides it heard: the tracks say.
+        if session.unheard == nil {
+            session.unheard = [Side.you, .them].filter { side in
+                !heard([peak(of: side == .you ? you : them)])
+            }
+        }
         let said = lines(
             you: yours, youOffset: session.youOffset ?? 0, them: theirs, turns: turns,
             themOffset: session.themOffset ?? 0, me: session.me, with: session.with)
@@ -58,6 +64,20 @@ public struct Engines: Finisher {
             try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
         return try writeNote(note(session, lines: said, timeZone: timeZone), started: session.started, into: notes, timeZone: timeZone)
+    }
+
+    /// The loudest sample of a track, 0 to 1; a missing or unreadable track is silent.
+    private func peak(of track: URL) -> Float {
+        guard let file = try? AVAudioFile(forReading: track),
+            let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 16_000)
+        else { return 0 }
+        var loudest: Float = 0
+        while file.framePosition < file.length, (try? file.read(into: buffer)) != nil, buffer.frameLength > 0 {
+            for channel in 0..<Int(buffer.format.channelCount) {
+                for frame in 0..<Int(buffer.frameLength) { loudest = max(loudest, abs(buffer.floatChannelData?[channel][frame] ?? 0)) }
+            }
+        }
+        return loudest
     }
 
     private func hasAudio(_ track: URL) throws -> Bool {

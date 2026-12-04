@@ -8,8 +8,13 @@ private let line = "Say this to them: \"Mind if I record this? It's for my notes
 private let consent = "Has everyone on the call agreed to being recorded? [y/N] "
 private let who = "Who else is on the call? (names, comma separated, or Enter) "
 
-private func run(_ folders: Folders, _ terminal: FakeTerminal, _ capture: FakeCapture, _ finisher: FakeFinisher, clock: Clock = Clock()) async -> Int32 {
-    await record(env: folders.env, terminal: terminal, capture: capture, finisher: finisher, now: clock.now, tick: .milliseconds(5))
+private func run(
+    _ folders: Folders, _ terminal: FakeTerminal, _ capture: FakeCapture, _ finisher: FakeFinisher, clock: Clock = Clock(),
+    permissions: FakePermissions = FakePermissions()
+) async -> Int32 {
+    await record(
+        env: folders.env, terminal: terminal, capture: capture, finisher: finisher, permissions: permissions.permissions,
+        now: clock.now, tick: .milliseconds(5))
 }
 
 @Test(arguments: [["", ""], ["n", ""], ["maybe", ""], ["yes", ""], []])
