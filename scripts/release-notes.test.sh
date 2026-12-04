@@ -189,24 +189,44 @@ Two things:
 ### Straight to main'
 
 # A cherry-pick has no pull request of its own: the squash commit it copies does, with or
-# without the number in the copy's subject. A subject that only looks alike takes nothing.
+# without the number in the copy's subject. It takes one only when exactly one fits.
 git checkout -q -b squashed
 commit "fix: picked with its number (#20)"
 pr 20 "fix: picked with its number" $'## What and why\nFirst said.'
 commit "feat: picked without it (#21)"
 pr 21 "feat: picked without it" $'## What and why\nSecond said.'
+picked_without=$(git rev-parse HEAD)
 commit "fix: only alike, and more (#22)"
 pr 22 "fix: only alike, and more" $'## What and why\nNot for these notes.'
+commit "fix: typo (#30)"
+pr 30 "fix: typo" $'## What and why\nThe first typo.'
+commit "fix: typo (#35)"
+pr 35 "fix: typo" $'## What and why\nThe second typo.'
+commit "fix: keep it (#40)"
+pr 40 "fix: keep it" $'## What and why\nKept.'
+commit 'Revert "fix: keep it (#40)" (#41)'
+pr 41 'Revert "fix: keep it (#40)"' $'## What and why\nTaken back.'
+commit "fix: another number (#50)"
+pr 51 "fix: another number" $'## What and why\nNot for these notes.'
+git update-ref refs/remotes/origin/main HEAD
+# Only here, so gh has never heard of it.
+commit "feat: picked without it (#21)"
+: >"$FIXTURES/fail-$(git rev-parse HEAD)"
 git checkout -q -b release v0.1.2
 # First, so no copy below has the parent and message, and so the id, of what it copies.
 commit "chore: version 0.1.3"
 commit "fix: picked with its number (#20)"
 commit "feat: picked without it"
 commit "fix: only alike"
+commit "fix: typo (#30)"
+git commit -q --allow-empty -m "fix: typo" -m "A second copy, of which of the two is not said."
+commit "fix: keep it"
+commit "fix: another number"
 git tag v0.1.3
 git checkout -q main
+
 expect 0 "writes the notes of cherry-picks" write v0.1.2 v0.1.3
-is "a cherry-pick takes its pull request's paragraph" '### Version 0.1.3
+is "a cherry-pick takes the one pull request that fits" '### Version 0.1.3
 
 ### Picked with its number (#20)
 
@@ -216,7 +236,25 @@ First said.
 
 Second said.
 
-### Only alike'
+### Only alike
+
+### Typo (#30)
+
+The first typo.
+
+### Typo
+
+### Keep it (#40)
+
+Kept.
+
+### Another number'
+
+: >"$FIXTURES/fail-$picked_without"
+expect 1 "a gh failure on the commit copied writes nothing" write v0.1.2 v0.1.3
+says "HTTP 502"
+is "and prints no notes for the copies" ""
+rm "$FIXTURES/fail-$picked_without"
 
 # gh failing part way through is a failure, not a section written from the subject.
 : >"$FIXTURES/fail-$(git rev-parse HEAD)"

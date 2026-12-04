@@ -5,8 +5,8 @@
 #                                       oldest first: its title, and the first paragraph under
 #                                       "What and why" (or of its body), with what that paragraph
 #                                       leads into. A cherry-pick takes the pull request of the
-#                                       squash commit it copies. A commit no pull request merged
-#                                       is listed by its subject.
+#                                       squash commit it copies, when only one fits. A commit no
+#                                       pull request merged is listed by its subject.
 #   release-notes.sh check <tag>        fails when the tag's GitHub release has an empty body.
 #
 # Needs gh, jq, and for write the history of the range. GITHUB_REPOSITORY names the repository.
@@ -67,19 +67,22 @@ merged() {
 }
 
 # picked <subject>: for a cherry-pick, which GitHub links to no pull request, the one that made
-# the squash commit it copies: the same subject, with that pull request's number after it.
+# the squash commit it copies: the same subject with that pull request's number after it, the
+# copy's own number when it has one. None when more than one fits, since the subject cannot say
+# which.
 picked() {
-  local stem=$1 numbered='^(.*) \(#([0-9]+)\)$' log sha subject number found='[]'
-  [[ $stem =~ $numbered ]] && stem=${BASH_REMATCH[1]}
-  log=$(git log --all -F --grep="$stem (#" --format='%H %s') || return
+  local stem=$1 own='' numbered='^(.*) \(#([0-9]+)\)$' log sha subject number pulls found=''
+  if [[ $stem =~ $numbered ]]; then stem=${BASH_REMATCH[1]} own=${BASH_REMATCH[2]}; fi
+  # Only what was fetched or tagged: gh refuses a commit GitHub does not hold.
+  log=$(git log --remotes --tags -F --grep="$stem (#" --format='%H %s') || return
   while read -r sha subject; do
     [[ $subject =~ $numbered && ${BASH_REMATCH[1]} == "$stem" ]] || continue
     number=${BASH_REMATCH[2]}
-    found=$(merged "$sha") || return
-    found=$(jq --argjson n "$number" 'map(select(.number == $n))' <<<"$found")
-    [ "$found" = '[]' ] || break
+    [ "${own:-$number}" = "$number" ] || continue
+    pulls=$(merged "$sha") || return
+    found+=$(jq --argjson n "$number" 'map(select(.number == $n))' <<<"$pulls")$'\n'
   done <<<"$log"
-  echo "$found"
+  jq -s '(add // []) | unique_by(.number) | if length == 1 then . else [] end' <<<"$found"
 }
 
 write() {
