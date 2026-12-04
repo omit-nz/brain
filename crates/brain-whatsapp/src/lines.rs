@@ -19,6 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use whatsapp_rust::client::Client;
 use whatsapp_rust::types::events::{DecryptFailMode, Event as PortEvent, InboundMessage};
 use whatsapp_rust::wacore::history_sync::{HistorySyncStream, MAX_DECOMPRESSED};
+use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore::time::now_secs;
 use whatsapp_rust::wacore::types::message::{EditAttribute, MessageCategory, MessageInfo};
 use whatsapp_rust::waproto::protobuf::Message as _;
@@ -881,7 +882,8 @@ impl SessionStore {
     }
 
     /// Keeps what an event says that no hook was given: a message that could not be decrypted,
-    /// one the port recovered without its hook, and a contact's name in the address book.
+    /// one the port recovered without its hook, a contact's name in the address book, and a
+    /// group's new subject.
     pub async fn keep_event(
         &self,
         event: &PortEvent,
@@ -901,6 +903,21 @@ impl SessionStore {
                 let (info, zone) = (lost.info.clone(), zone.clone());
                 self.bring(move |tx| apply(tx, &told(&info, None), &zone))
                     .await
+            }
+            PortEvent::GroupUpdate(update) => {
+                let GroupNotificationAction::Subject { subject, .. } = update.action.as_ref()
+                else {
+                    return Ok(Vec::new());
+                };
+                let (group, subject) = (update.group_jid.clone(), subject.clone());
+                self.bring(move |tx| {
+                    if !subject.is_empty() {
+                        tx.wa
+                            .rename_group(&chat_hash(tx.names(), &group), &subject)?;
+                    }
+                    Ok((Vec::new(), false))
+                })
+                .await
             }
             PortEvent::ContactUpdate(update) => {
                 let (address_of, action) = (update.jid.clone(), update.action.clone());

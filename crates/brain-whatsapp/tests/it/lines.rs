@@ -14,9 +14,10 @@ use jiff::civil::{Date, date};
 use jiff::tz::{Offset, TimeZone};
 use whatsapp_rust::Jid;
 use whatsapp_rust::types::events::{
-    ContactUpdate, DecryptFailMode, DeleteMessageForMeUpdate, Event, InboundMessage,
+    ContactUpdate, DecryptFailMode, DeleteMessageForMeUpdate, Event, GroupUpdate, InboundMessage,
     UnavailableType, UndecryptableMessage,
 };
+use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore::store::Device;
 use whatsapp_rust::wacore::store::traits::{DeviceStore, ProtocolStore};
 use whatsapp_rust::wacore::time::Timestamp;
@@ -734,6 +735,42 @@ async fn a_held_chat_takes_no_new_words_and_still_gives_up_old_ones() {
     for words in ["quokka-one", "quokka-two", "quokka-new", "quokka-parked"] {
         assert!(!h.on_disk(words), "{words}");
     }
+}
+
+async fn renamed(session: &SessionStore, group: &str, subject: &str) {
+    let action = GroupNotificationAction::subject()
+        .subject(subject.to_owned())
+        .build();
+    let event = Event::GroupUpdate(
+        GroupUpdate::builder()
+            .group_jid(jid(group))
+            .timestamp(Timestamp::from_secs(seconds()).unwrap())
+            .is_lid_addressing_mode(false)
+            .action(Box::new(action))
+            .build(),
+    );
+    session.keep_event(&event, &zone()).await.unwrap();
+}
+
+/// A group's new subject renames the chat brain has of it. It makes no chat, and renames no held
+/// one: a subject is words of the chat.
+#[tokio::test]
+async fn a_new_subject_renames_only_a_chat_brain_keeps() {
+    let (h, session) = linked().await;
+    let held = "120363000000000002@g.us";
+    keep(&session, info(GROUP, PN, "g1", "Pat"), words("one")).await;
+    keep(&session, info(held, PN, "g2", "Pat"), words("two")).await;
+    // A group has no number, so it is held by what it is called.
+    h.set("120363000000000002", HeldBy::Person, Delete::OnAYes);
+    assert_eq!(h.count("wa_holds"), 1);
+
+    renamed(&session, GROUP, "Book club").await;
+    renamed(&session, GROUP, "").await;
+    renamed(&session, held, "quokka-subject").await;
+    renamed(&session, "120363000000000003@g.us", "Never heard of").await;
+
+    assert_eq!(chat_names(&h), ["120363000000000002", "Book club"]);
+    assert!(!h.on_disk("quokka-subject"));
 }
 
 /// A message of a history chunk that is a notice where a deleted one was.

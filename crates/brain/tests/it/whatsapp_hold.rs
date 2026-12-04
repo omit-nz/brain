@@ -303,7 +303,7 @@ const SESSION_KEY: [u8; 32] = [0xa7; 32];
 const NAMES_KEY: [u8; 32] = [0x5c; 32];
 
 /// The two keys, as the folder Keychain of the made-up home holds them too.
-struct Keys;
+pub(crate) struct Keys;
 
 impl Keychain for Keys {
     fn read(&self, item: Item) -> Result<Vec<u8>, KeyError> {

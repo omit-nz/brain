@@ -7,13 +7,20 @@ use std::path::Path;
 use brain_index::store::Store;
 use brain_index::whatsapp::{DELETED, WaChange, WaLine, WaNamed};
 use brain_platform::fs::Lock;
-use brain_platform::keychain::Item;
+use brain_platform::keychain::{Item, Keychain};
+use brain_whatsapp::SessionStore;
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde_json::json;
+use whatsapp_rust::types::events::{Event, GroupUpdate, InboundMessage};
+use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
+use whatsapp_rust::wacore::time::Timestamp as PortTimestamp;
+use whatsapp_rust::wacore::types::message::{MessageInfo, MessageSource};
+use whatsapp_rust::waproto::whatsapp as wa;
 
 use crate::daemon::{Daemon, until};
 use crate::mcp::{Mcp, indexed};
-use crate::whatsapp_hold::on_disk;
+use crate::whatsapp_hold::{Keys, on_disk};
 use crate::{Home, confined};
 
 const DAY: &str = "2026-12-04";
@@ -548,4 +555,92 @@ fn delete_for_everyone_clears_store_note_index_vectors_and_traces() {
         found.contains("stays") && !found.contains(SECRET),
         "{found}"
     );
+}
+
+/// A group renamed keeps its one folder, and its notes are headed by the new name.
+#[test]
+fn group_rename_keeps_one_folder() {
+    let h = linked();
+    let session = SessionStore::new(
+        Store::open(&h.home.path().join("data")).unwrap(),
+        Keys.get(Item::Session).unwrap(),
+        Keys.get(Item::Names).unwrap(),
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let group = "120363000000000001@g.us";
+    let said = |id: &str, at: &str| {
+        let mut info = MessageInfo {
+            source: MessageSource {
+                chat: group.parse().unwrap(),
+                sender: "15550001111@s.whatsapp.net".parse().unwrap(),
+                is_group: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        info.id = id.into();
+        info.push_name = "Ana".into();
+        let at: Timestamp = at.parse().unwrap();
+        info.timestamp = PortTimestamp::from_secs(at.as_second()).unwrap();
+        let mut message = wa::Message::default();
+        message.conversation = Some(format!("words of {id}"));
+        let heard = InboundMessage::builder()
+            .message(message.into())
+            .info(info.into())
+            .build();
+        runtime
+            .block_on(session.keep_messages(&[heard], &TimeZone::UTC))
+            .unwrap();
+    };
+    let renamed = |subject: &str| {
+        let action = GroupNotificationAction::subject()
+            .subject(subject.to_string())
+            .build();
+        let event = Event::GroupUpdate(
+            GroupUpdate::builder()
+                .group_jid(group.parse().unwrap())
+                .timestamp(PortTimestamp::from_secs(0).unwrap())
+                .is_lid_addressing_mode(false)
+                .action(Box::new(action))
+                .build(),
+        );
+        runtime
+            .block_on(session.keep_event(&event, &TimeZone::UTC))
+            .unwrap();
+    };
+    let chats = h.vault.path().join("0-inbox/whatsapp");
+    let note = |day: &str| chats.join("Book club").join(format!("{day}.md"));
+    said("one", &format!("{DAY}T07:00:00Z"));
+    renamed("Book club");
+    let daemon = daemon(&h);
+    until(
+        "the first name",
+        || reads(&note(DAY), &format!("# Book club, {DAY}")),
+        || daemon.stderr(),
+    );
+
+    renamed("Chess club");
+
+    until(
+        "the new header",
+        || reads(&note(DAY), &format!("# Chess club, {DAY}")),
+        || daemon.stderr(),
+    );
+    assert!(reads(&note(DAY), "chat: \"Chess club\""));
+    said("two", "2026-12-05T07:00:00Z");
+    until(
+        "the next day",
+        || reads(&note("2026-12-05"), "words of two"),
+        || daemon.stderr(),
+    );
+    let folders: Vec<_> = fs::read_dir(&chats)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(folders, ["Book club"]);
 }

@@ -631,6 +631,18 @@ impl WaTx<'_> {
             .context("no WhatsApp account is linked, so its chat is in no vault")
     }
 
+    /// Calls the group's chat at `jid_hash` `name`, its new subject, unless it is held. Its
+    /// folder stays.
+    pub fn rename_group(&self, jid_hash: &[u8], name: &str) -> anyhow::Result<()> {
+        if !self.held(jid_hash)? {
+            self.0.execute(
+                "UPDATE wa_chats SET name = ?2 WHERE jid_hash = ?1",
+                params![jid_hash, name],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Calls the chat `chat` `to`, if it is still called `from`.
     pub fn name_chat(&self, chat: i64, from: &str, to: &str) -> anyhow::Result<()> {
         self.0
