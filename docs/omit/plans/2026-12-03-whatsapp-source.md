@@ -82,9 +82,11 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 | presence | `PresencePolicy::Manual` is the setting; Task 4 sets it and tests it | src/features/presence.rs:36 |
 | after every connect | an active IQ `set_passive(false)`, then the offline drain; no builder option skips it, so it is on the allowlist | src/client/node_io.rs:1798 |
 | reconnect | the port has its own; Task 4 turns it off with `set_auto_reconnect(false)`, and `run` then returns on every disconnect with what the server said | src/client/accessors.rs:28, src/client/lifecycle.rs:903 |
-| what a login sends | `ib` unified_session; `iq` passive (active), abt, blocklist, privacy, usync (own devices), encrypt and w:sync:app:state; acks; `receipt` inactive, sender, peer_msg, retry and the call offer; peer `message` to the own account; with the default presence policy also `presence` available | brain: crates/brain-whatsapp/tests/it/client.rs `ALLOWED` |
+| what a login sends | `ib` unified_session and offline_batch; `iq` passive (active), abt, blocklist, privacy, usync (own devices), encrypt, w:sync:app:state and the dirty bit clean; acks; `receipt` inactive, sender, peer_msg, hist_sync (own account), retry and the call offer; peer `message` to the own account; with the default presence policy also `presence` available | brain: crates/brain-whatsapp/tests/it/client.rs `ALLOWED` |
 | device props | not serialized, so a store restores the defaults on load or the device registers with none | wacore/src/store/device.rs:361 |
 | signed prekey | the port rotates it by itself at login and from its keepalive when 27 days old | src/features/rotate_key.rs:19 |
+| a rate limit | a 429 stream error is told only as `Event::StreamError`: the run ends with no protocol error and no length is named, only five more steps of the port's own backoff. brain waits five minutes, kept in the account's ban columns | src/client/node_io.rs:2723 |
+| privacy tokens | on a contact's new identity the port gives them a token again if the store says when one was last given; brain's store keeps no such time. With none kept the port would also give one after any message to a contact, and brain sends none | src/send/tctoken_lifecycle.rs:267 |
 | a linked id's number | `get_lid_pn_entry` reads the cache, then the store, and asks no server | src/client/lid_pn.rs:1463 |
 | call events | `IncomingCall`, `MissedCall`, `CallEndedElsewhere`, present with voip off | wacore/src/types/events.rs:264 |
 | read receipts | an API, not sent automatically | src/receipt.rs:1329 |
