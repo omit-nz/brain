@@ -689,6 +689,8 @@ async fn a_stop_while_the_keychain_waits_makes_no_connection() {
     client.stop.stop();
     drop(answer);
     assert_eq!(client.ended().await.unwrap(), Ended::Stopped);
+    // Not even counted as an attempt.
+    assert_eq!(tried(data.path()), 0);
     assert_eq!(client.network.count(), 0);
 }
 
