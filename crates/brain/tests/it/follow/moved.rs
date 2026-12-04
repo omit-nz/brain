@@ -259,11 +259,36 @@ fn a_lost_record_still_knows_its_copies_by_the_mark() {
     assert!(!said.contains("kept as it is"), "{said}");
 }
 
+/// Memory is unfollowed first: a follow pass records the id on every source it sees, so only
+/// `rekey` is left to write it.
 #[test]
 fn the_daemon_rekeys_after_its_first_pass() {
     let (h, _p, root) = followed(&["one"]);
+    h.run(&["memory", "unfollow"]);
     as_older(&h);
     let d = crate::daemon::Daemon::start_with(&h, &[]);
+    let id = vault_id(&h, &root.join("old"));
+    crate::daemon::until(
+        "the ledger rekeyed",
+        || read(&h, LEDGER)[KEY]["vault_id"] == id.as_str(),
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn the_daemon_rekeys_once_the_import_lock_is_free() {
+    let (h, _p, root) = followed(&["one"]);
+    h.run(&["memory", "unfollow"]);
+    as_older(&h);
+    let held = Lock::acquire(&h.home.path().join("data/import.lock")).unwrap();
+    let d = crate::daemon::Daemon::start_with(&h, &[]);
+    crate::daemon::until(
+        "the first pass",
+        || d.stderr().contains("pass 1: "),
+        || d.stderr(),
+    );
+    assert_eq!(read(&h, LEDGER)[KEY]["vault_id"], Value::Null);
+    drop(held);
     let id = vault_id(&h, &root.join("old"));
     crate::daemon::until(
         "the ledger rekeyed",
