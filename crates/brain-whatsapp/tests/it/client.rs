@@ -1144,6 +1144,10 @@ async fn a_full_session(data: &Path, server: &FakeServer) {
     let mut sent = first_message(&device, &phone, "M6", "on my way").await;
     sent.attrs.insert("recipient", stranger.clone());
     server.deliver(sent);
+    // The next one's failure has the port ask the phone for it, once, over the session the
+    // phone's own messages make. Chats are read side by side, and this server refuses the keys
+    // to open a session any other way.
+    answered(server, "M6").await;
     // Encrypted to a key this device does not have, so it asks for it again.
     let mut stale = device.clone();
     stale.signed_pre_key_id += 1;
