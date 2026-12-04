@@ -1,7 +1,7 @@
 //! The client task: one connection to WhatsApp at a time, which reads and never sends.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use brain_index::store::Store;
@@ -27,12 +27,15 @@ use whatsapp_rust::{
     TokioRuntime,
 };
 
+use crate::backoff::CAP;
 use crate::{NeedsLink, SessionStore, backoff_delay};
 
 /// How often the clock and the running client are looked at.
 const TICK: Duration = Duration::from_millis(100);
 /// How long a connection stays up before the count of attempts starts over.
 const STAYED: SignedDuration = SignedDuration::from_secs(60);
+/// The longest between two looks for a linked id's number.
+const SLOWEST_LOOK: SignedDuration = SignedDuration::from_secs(30);
 
 /// What the client reaches the world by.
 pub struct Deps {
@@ -62,6 +65,8 @@ pub enum Event {
     },
     /// The number of a linked id that stood in for one.
     Resolved { lid: String, phone: String },
+    /// What brain could not name, look up or write down while connected. The connection goes on.
+    Failed(String),
 }
 
 /// Who a message is from, as its line names them.
@@ -168,7 +173,7 @@ pub fn run(deps: Deps, stop: Stop) -> anyhow::Result<Ended> {
         let client = Client {
             deps,
             stop,
-            store,
+            store: Arc::new(Mutex::new(store)),
             session,
         };
         client.supervise().await
@@ -176,6 +181,7 @@ pub fn run(deps: Deps, stop: Stop) -> anyhow::Result<Ended> {
 }
 
 /// What follows the end of a connection.
+#[derive(Clone, Copy)]
 enum Next {
     /// At once: the server asked for a restart.
     Now,
@@ -184,7 +190,7 @@ enum Next {
     /// brain was asked to stop.
     Stopped,
     LoggedOut,
-    /// WhatsApp banned the account for a while.
+    /// WhatsApp banned the account for a while, or said it asks too often.
     Banned {
         code: i32,
         until: Timestamp,
@@ -198,28 +204,32 @@ enum Next {
 fn next(ended: &RunCompletionReason, ban: Option<(i32, Duration)>, now: Timestamp) -> Next {
     use ConnectFailureReason as Failure;
     use ProtocolTerminalReason as Told;
+    // A ban with no end brain can wait for is none.
+    let banned = ban.and_then(|(code, length)| {
+        let until = now.checked_add(length).ok()?;
+        Some(Next::Banned { code, until })
+    });
     let RunCompletionReason::AutoReconnectDisabled {
         connection,
         connect_error,
         protocol_error,
     } = ended
     else {
-        return Next::Wait;
+        // A run brain stopped says nothing of the server, and what it asked to be waited out
+        // still holds.
+        return banned.unwrap_or(Next::Wait);
     };
     match protocol_error {
+        // A rate limit is told as it comes and ends no run itself.
+        None if let Some(banned) = banned => banned,
         // The link was lost, or never made.
         None if connection.is_some() || connect_error.is_some() => Next::Wait,
         None => Next::Now,
         Some(Told::ConnectFailure(reason)) => match reason {
             Failure::InternalServerError | Failure::ServiceUnavailable => Next::Wait,
             Failure::LoggedOut => Next::LoggedOut,
-            // A ban with no end brain can wait for is for the person, like any other refusal.
-            Failure::TempBanned
-                if let Some((code, length)) = ban
-                    && let Ok(until) = now.checked_add(length) =>
-            {
-                Next::Banned { code, until }
-            }
+            // With no end to wait for, it is for the person, like any other refusal.
+            Failure::TempBanned if let Some(banned) = banned => banned,
             Failure::AccountLocked => Next::Attention(Why::Locked),
             Failure::ClientOutdated => Next::Attention(Why::Outdated),
             Failure::BadUserAgent => Next::Attention(Why::UserAgent),
@@ -236,19 +246,33 @@ fn next(ended: &RunCompletionReason, ban: Option<(i32, Duration)>, now: Timestam
     }
 }
 
-/// Hands each of the port's events to the task.
-struct Forward(UnboundedSender<Arc<PortEvent>>);
+/// Hands each of the port's events to the task. What one asks to be waited out is kept as it is
+/// told, so nothing the task then fails at loses it.
+struct Forward {
+    events: UnboundedSender<Arc<PortEvent>>,
+    /// A temporary ban's code and length, or a rate limit's.
+    ban: Arc<Mutex<Option<(i32, Duration)>>>,
+}
 
 impl EventHandler for Forward {
     fn handle_event(&self, event: Arc<PortEvent>) {
-        let _ = self.0.send(event);
+        let told = match &*event {
+            PortEvent::TemporaryBan(told) => Some((told.code.code(), told.expire)),
+            // The port names no length for a rate limit, only more steps of its own backoff.
+            PortEvent::StreamError(told) if told.code == "429" => Some((429, CAP)),
+            _ => None,
+        };
+        if told.is_some() {
+            *self.ban.lock().unwrap_or_else(PoisonError::into_inner) = told;
+        }
+        let _ = self.events.send(event);
     }
 }
 
 struct Client {
     deps: Deps,
     stop: Stop,
-    store: Store,
+    store: Arc<Mutex<Store>>,
     session: Arc<SessionStore>,
 }
 
@@ -257,18 +281,26 @@ impl Client {
         let _ = self.deps.events.send(event);
     }
 
-    /// Reads what the port has told: who sent each message, and the code and length of a
-    /// temporary ban.
-    async fn pass_on(
+    fn failed(&self, e: anyhow::Error) {
+        self.tell(Event::Failed(format!("{e:#}")));
+    }
+
+    /// Runs `work` on the store off this task, so the port is read and a stop is seen while a
+    /// write waits for another writer.
+    async fn on_store<T: Send + 'static>(
         &self,
-        port: &PortClient,
-        events: &mut UnboundedReceiver<Arc<PortEvent>>,
-        ban: &mut Option<(i32, Duration)>,
-    ) -> anyhow::Result<()> {
+        work: impl FnOnce(&Store) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            work(&store.lock().unwrap_or_else(PoisonError::into_inner))
+        })
+        .await?
+    }
+
+    /// Says who sent each message the port has told of.
+    async fn pass_on(&self, port: &PortClient, events: &mut UnboundedReceiver<Arc<PortEvent>>) {
         while let Ok(event) = events.try_recv() {
-            if let PortEvent::TemporaryBan(told) = &*event {
-                *ban = Some((told.code.code(), told.expire));
-            }
             for message in event.messages() {
                 let source = &message.info.source;
                 let chat = &source.chat;
@@ -277,15 +309,16 @@ impl Client {
                 if source.is_from_me || !(person || chat.server == Server::Group) {
                     continue;
                 }
-                let sender = self.sender(port, source).await?;
-                self.tell(Event::Sender {
-                    chat: chat.clone(),
-                    id: message.info.id.to_string(),
-                    sender,
-                });
+                match self.sender(port, source).await {
+                    Ok(sender) => self.tell(Event::Sender {
+                        chat: chat.clone(),
+                        id: message.info.id.to_string(),
+                        sender,
+                    }),
+                    Err(e) => self.failed(e),
+                }
             }
         }
-        Ok(())
     }
 
     /// The number the message carries, then the one the port knows. Else the linked id, kept to
@@ -305,9 +338,11 @@ impl Client {
         }
         let chat = self.session.chat_hash(&source.chat);
         let own = self.session.chat_hash(from);
-        self.store
-            .wa_pend_lid(&from.user, &[&chat, &own], self.deps.clock.now())?;
-        Ok(Sender::Lid(from.user.to_string()))
+        let (lid, now) = (from.user.to_string(), self.deps.clock.now());
+        let pending = lid.clone();
+        self.on_store(move |store| store.wa_pend_lid(&pending, &[&chat, &own], now))
+            .await?;
+        Ok(Sender::Lid(lid))
     }
 
     /// Looks every pending linked id up again, in what the port has learned: nothing is asked of
@@ -316,7 +351,7 @@ impl Client {
     async fn look_up(&self, port: &PortClient) -> anyhow::Result<SignedDuration> {
         let mut missed = Vec::new();
         let mut least = None;
-        for (lid, tries) in self.store.wa_pending_lids()? {
+        for (lid, tries) in self.on_store(|store| store.wa_pending_lids()).await? {
             let jid = Jid::new(lid.as_str(), Server::Lid);
             let Some(entry) = port.get_lid_pn_entry(&jid).await? else {
                 let looked = tries.saturating_add(1);
@@ -324,16 +359,19 @@ impl Client {
                 missed.push(lid);
                 continue;
             };
-            self.store.wa_lid_resolved(&lid)?;
+            let resolved = lid.clone();
+            self.on_store(move |store| store.wa_lid_resolved(&resolved))
+                .await?;
             let phone = entry.phone_number.to_string();
             self.tell(Event::Resolved { lid, phone });
         }
         if !missed.is_empty() {
-            self.store.wa_lids_tried(&missed)?;
+            self.on_store(move |store| store.wa_lids_tried(&missed))
+                .await?;
         }
-        Ok(SignedDuration::from_secs(
-            least.map_or(1, |l| l.min(30)).into(),
-        ))
+        Ok(least.map_or(SignedDuration::from_secs(1), |looked| {
+            SignedDuration::from_secs(looked.into()).min(SLOWEST_LOOK)
+        }))
     }
 
     /// Connects, again and again as the outcome table allows. The count of attempts is stored
@@ -342,7 +380,7 @@ impl Client {
         let mut first = true;
         let mut at_once = false;
         loop {
-            let tried = self.store.wa_backoff()?;
+            let tried = self.on_store(|store| store.wa_backoff()).await?;
             let now = self.deps.clock.now();
             let mut backoff = None;
             if !(at_once || first && tried == 0) {
@@ -352,7 +390,8 @@ impl Client {
                     Some(now + backoff_delay(tried.saturating_sub(1), u32::from_le_bytes(random)));
             }
             // A temporary ban is waited out whole, whatever the count says.
-            let banned = self.store.wa_account()?.and_then(|a| a.ban_until);
+            let account = self.on_store(|store| store.wa_account()).await?;
+            let banned = account.and_then(|a| a.ban_until);
             if let Some(until) = backoff.max(banned) {
                 self.wait(until).await;
             }
@@ -360,26 +399,33 @@ impl Client {
                 return Ok(Ended::Stopped);
             }
             first = false;
-            self.store.wa_set_backoff(tried.saturating_add(1))?;
+            self.on_store(move |store| store.wa_set_backoff(tried.saturating_add(1)))
+                .await?;
             let next = self.connect().await?;
             // Never two at once in a row, so a server that keeps asking is not looped on.
             at_once = matches!(next, Next::Now) && !at_once;
             match next {
                 Next::Now | Next::Wait => {}
-                Next::Banned { code, until } => self.store.wa_set_ban(Some((code, until)))?,
+                Next::Banned { code, until } => {
+                    self.on_store(move |store| store.wa_set_ban(Some((code, until))))
+                        .await?;
+                }
                 Next::Stopped => return Ok(Ended::Stopped),
                 Next::LoggedOut => {
-                    self.store.wa_set_state(WaState::Unlinked)?;
+                    self.on_store(|store| store.wa_set_state(WaState::Unlinked))
+                        .await?;
                     return Ok(Ended::LoggedOut);
                 }
                 Next::Attention(why) => {
-                    self.store.wa_set_state(WaState::Attention)?;
+                    self.on_store(|store| store.wa_set_state(WaState::Attention))
+                        .await?;
                     return Ok(Ended::Attention(why));
                 }
             }
             // Only a person can scan another code, so an unfinished link is not dialled again.
             if !paired(&self.session).await? {
-                self.store.wa_set_state(WaState::Unlinked)?;
+                self.on_store(|store| store.wa_set_state(WaState::Unlinked))
+                    .await?;
                 return Ok(Ended::NotPaired);
             }
         }
@@ -419,51 +465,79 @@ impl Client {
         // The port ends its run on every disconnect, and this task decides what follows.
         client.set_auto_reconnect(false);
         let (sender, mut events) = unbounded_channel();
-        let _subscribed = client.subscribe_handler(Arc::new(Forward(sender)));
+        let ban = Arc::new(Mutex::new(None));
+        let _subscribed = client.subscribe_handler(Arc::new(Forward {
+            events: sender,
+            ban: ban.clone(),
+        }));
 
         let mut run = std::pin::pin!(bot.run());
-        let mut tick = tokio::time::interval(TICK);
-        let mut up_since = None;
-        let mut stayed = false;
-        let mut ban = None;
-        let mut look_up_at = None;
-        let ended = loop {
-            tokio::select! {
+        let over = Stop::default();
+        let connection = async {
+            let ended = tokio::select! {
                 ended = &mut run => {
                     // The port ends a run without writing what is still unsaved, a pairing
                     // included.
                     let _ = client.shutdown().await;
-                    break Some(ended);
+                    (ended, false)
                 }
-                _ = self.stop.stopped() => {
-                    let _ = tokio::join!(client.shutdown(), &mut run);
-                    break None;
+                () = self.stop.stopped() => (tokio::join!(client.shutdown(), &mut run).1, true),
+            };
+            over.stop();
+            ended
+        };
+        let ((ended, stopped), ()) =
+            tokio::join!(connection, self.follow(&client, &mut events, &over));
+        let ban = *ban.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(match next(&ended, ban, self.deps.clock.now()) {
+            // Nothing was told that outlasts the stop.
+            Next::Now | Next::Wait if stopped => Next::Stopped,
+            next => next,
+        })
+    }
+
+    /// Runs beside the port while a connection lasts: says who sent what, keeps the account's
+    /// record and looks linked ids up again. Once `over` is told it reads what was still queued
+    /// and returns. What fails is said and ends nothing.
+    async fn follow(
+        &self,
+        port: &PortClient,
+        events: &mut UnboundedReceiver<Arc<PortEvent>>,
+        over: &Stop,
+    ) {
+        let mut up_since = None;
+        let mut stayed = false;
+        let mut look_up_at = None;
+        loop {
+            let last = over.asked();
+            self.pass_on(port, events).await;
+            if last {
+                return;
+            }
+            if port.is_logged_in() {
+                let now = self.deps.clock.now();
+                if up_since.is_none() {
+                    if let Err(e) = self.on_store(|store| store.wa_set_ban(None)).await {
+                        self.failed(e);
+                    }
+                    self.tell(Event::Up);
                 }
-                _ = tick.tick() => {
-                    self.pass_on(&client, &mut events, &mut ban).await?;
-                    if client.is_logged_in() {
-                        let now = self.deps.clock.now();
-                        if up_since.is_none() {
-                            self.store.wa_set_ban(None)?;
-                            self.tell(Event::Up);
-                        }
-                        let since = *up_since.get_or_insert(now);
-                        if !stayed && now.duration_since(since) >= STAYED {
-                            stayed = true;
-                            self.store.wa_set_backoff(0)?;
-                        }
-                        if look_up_at.is_none_or(|at| now >= at) {
-                            look_up_at = Some(now + self.look_up(&client).await?);
-                        }
+                let since = *up_since.get_or_insert(now);
+                if !stayed && now.duration_since(since) >= STAYED {
+                    stayed = true;
+                    if let Err(e) = self.on_store(|store| store.wa_set_backoff(0)).await {
+                        self.failed(e);
                     }
                 }
+                if look_up_at.is_none_or(|at| now >= at) {
+                    let wait = self.look_up(port).await.unwrap_or_else(|e| {
+                        self.failed(e);
+                        SLOWEST_LOOK
+                    });
+                    look_up_at = Some(now + wait);
+                }
             }
-        };
-        // What the port told while it ended, a ban included.
-        self.pass_on(&client, &mut events, &mut ban).await?;
-        Ok(match ended {
-            Some(ended) => next(&ended, ban, self.deps.clock.now()),
-            None => Next::Stopped,
-        })
+            tokio::time::sleep(TICK).await;
+        }
     }
 }

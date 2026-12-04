@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 const BASE: Duration = Duration::from_secs(1);
-const CAP: Duration = Duration::from_secs(300);
+/// The longest the count of attempts waits, and the least a rate limit does.
+pub(crate) const CAP: Duration = Duration::from_secs(300);
 
 /// `2^attempt` seconds, never over five minutes: half of it, plus the share of the other half
 /// that `random` is of its range. So the wait is never under half a second, and two machines, or

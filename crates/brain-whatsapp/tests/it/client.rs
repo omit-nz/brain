@@ -456,15 +456,10 @@ async fn reconnect_backs_off_with_jitter_and_stops_on_logout() {
     assert_eq!(stored(data.path()).state, WaState::Unlinked);
 }
 
-/// Rows: a server's own trouble, and a rate limit, are tried again after a wait.
+/// Rows: a server's own trouble is tried again after a wait.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_error_or_rate_limit_reconnects_after_a_wait() {
-    for first in [
-        failure(500),
-        failure(503),
-        stream_error("429"),
-        stream_error("503"),
-    ] {
+async fn a_server_error_reconnects_after_a_wait() {
+    for first in [failure(500), failure(503), stream_error("503")] {
         let data = linked().await;
         let said = format!("{first:?}");
         let mut client = start(data.path(), Network::meeting([Meet::Say(Box::new(first))]));
@@ -479,6 +474,54 @@ async fn a_server_error_or_rate_limit_reconnects_after_a_wait() {
         assert_eq!(client.stopped().await, Ended::Stopped, "{said}");
         assert_eq!(stored(data.path()).state, WaState::Linked, "{said}");
     }
+}
+
+/// Row: a rate limit is waited out for five minutes, the longest the count of
+/// attempts ever gives, however long the connection had been up, and a restart
+/// of the daemon does not cut it short.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limit_waits_five_minutes_and_over_a_restart() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    client.clock.advance(Duration::from_secs(61));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(tried(data.path()), 0);
+    server.deliver(stream_error("429"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    server.drop_link();
+    let wait = client.waiting().await;
+    assert_eq!(wait, Duration::from_secs(300));
+    let until = client.clock.now() + SignedDuration::from_secs(300);
+    assert_eq!(stored(data.path()).ban_until, Some(until));
+    assert_eq!(ban_code(data.path()), Some(429));
+    assert_eq!(stored(data.path()).state, WaState::Linked);
+    assert_eq!(client.stopped().await, Ended::Stopped);
+
+    let clock = client.clock.clone();
+    let mut again = start_with(data.path(), Network::default(), Keys::default(), clock);
+    assert_eq!(again.waiting().await, Duration::from_secs(300));
+    again.clock.advance(Duration::from_secs(299));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(again.network.count(), 0);
+    again.clock.advance(Duration::from_secs(1));
+    again.up(0).await;
+    assert_eq!(ban_code(data.path()), None);
+    assert_eq!(again.stopped().await, Ended::Stopped);
+}
+
+/// A daemon that stops before the server has closed the connection still keeps
+/// what it was told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limit_told_before_a_stop_is_kept() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    server.deliver(stream_error("429"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+    let until = client.clock.now() + SignedDuration::from_secs(300);
+    assert_eq!(stored(data.path()).ban_until, Some(until));
 }
 
 /// Row: only a logout reads as one.
@@ -986,7 +1029,7 @@ async fn from_the_phone(device: &Device, id: &str, message: &wa::Message) -> Nod
 async fn history(device: &Device, contact: &Jid) -> Node {
     let mut chat = wa::Conversation::default();
     chat.id = contact.to_string();
-    chat.tc_token = Some(b"theirs".to_vec().into());
+    chat.tc_token = Some(b"theirs".to_vec());
     chat.tc_token_timestamp = Some(now_secs() as u64);
     chat.tc_token_sender_timestamp = Some(now_secs() as u64);
     let mut sync = wa::HistorySync::default();
@@ -996,7 +1039,7 @@ async fn history(device: &Device, contact: &Jid) -> Node {
     zlib.write_all(&sync.encode_to_vec()).unwrap();
     let mut notice = wa::message::HistorySyncNotification::default();
     notice.sync_type = Some(wa::message::HistorySyncType::RECENT);
-    notice.initial_hist_bootstrap_inline_payload = Some(zlib.finish().unwrap().into());
+    notice.initial_hist_bootstrap_inline_payload = Some(zlib.finish().unwrap());
     let mut protocol = wa::message::ProtocolMessage::default();
     protocol.r#type = Some(wa::message::protocol_message::Type::HISTORY_SYNC_NOTIFICATION);
     protocol.history_sync_notification = Some(notice).into();
@@ -1593,4 +1636,145 @@ async fn an_idle_connection_takes_no_write_lock() {
         .expect("the client waits for the write lock");
     other.execute_batch("ROLLBACK").unwrap();
     client.stopped().await;
+}
+
+/// A store that refuses what the client keeps while it is up.
+fn refusing(data: &Path, write: &str) {
+    Connection::open(data.join(files::STORE))
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER \"{write}\" BEFORE {write}
+             BEGIN SELECT RAISE(ABORT, 'refused: {write}'); END"
+        ))
+        .unwrap();
+}
+
+/// What the server says to end a connection for good still ends it for good when
+/// the store would not keep a linked id just before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_id_that_cannot_be_kept_loses_nothing_that_follows() {
+    let data = linked().await;
+    refusing(data.path(), "INSERT ON wa_pending_lids");
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let unknown = linked_id("200000000000003");
+    server.deliver(first_message(&device, &unknown, "D", "hello").await);
+    assert_eq!(client.failure().await, "refused: INSERT ON wa_pending_lids");
+    server.deliver(conflict("replaced"));
+    assert_eq!(
+        client.ended().await.unwrap(),
+        Ended::Attention(Why::Replaced)
+    );
+    assert!(server.closed());
+    assert_eq!(stored(data.path()).state, WaState::Attention);
+}
+
+impl Running {
+    /// What the client says it failed at next.
+    async fn failure(&mut self) -> String {
+        let why = self
+            .event("said what failed", |e| match e {
+                Event::Failed(why) => Some(why),
+                _ => None,
+            })
+            .await;
+        // The store's own words follow the trigger's.
+        why.split(": Error code").next().unwrap().to_owned()
+    }
+}
+
+/// Whatever the store refuses while a connection is up is said, and the
+/// connection stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_fails_while_up_is_said_and_ends_nothing() {
+    let data = linked().await;
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute(
+            "INSERT INTO wa_pending_lids(lid, first_seen, tries)
+             VALUES ('200000000000009', '2027-01-01T00:00:00Z', 0)",
+            [],
+        )
+        .unwrap();
+    // The ban cleared at login, the look written down, and the count reset.
+    let writes = [
+        "UPDATE OF ban_code ON wa_account",
+        "UPDATE ON wa_pending_lids",
+        // Counting an attempt before the dial still works.
+        "UPDATE ON wa_backoff WHEN new.attempt = 0",
+    ];
+    for write in writes {
+        refusing(data.path(), write);
+    }
+    // The count is there to be reset.
+    Store::open(data.path()).unwrap().wa_set_backoff(0).unwrap();
+    let mut client = start(data.path(), Network::default());
+    for write in &writes[..2] {
+        assert_eq!(client.failure().await, format!("refused: {write}"));
+    }
+    client.clock.advance(Duration::from_secs(60));
+    // The count and the look are both due again.
+    let said = [client.failure().await, client.failure().await];
+    assert!(
+        said.contains(&format!("refused: {}", writes[2])),
+        "{said:?}"
+    );
+    assert_eq!(client.stopped().await, Ended::Stopped);
+    assert_eq!(client.network.count(), 1);
+}
+
+/// A write that waits for another writer holds up neither the reading of the
+/// port nor a stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_waits_holds_up_neither_the_port_nor_a_stop() {
+    let data = linked().await;
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute(
+            "INSERT INTO wa_pending_lids(lid, first_seen, tries)
+             VALUES ('200000000000009', '2027-01-01T00:00:00Z', 0)",
+            [],
+        )
+        .unwrap();
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    looked_up(data.path(), 1).await;
+    // What the login stores has been stored.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let other = Connection::open(data.path().join(files::STORE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // The next look is due, and has to be written down.
+    client.clock.advance(Duration::from_secs(5));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    server.deliver(
+        NodeBuilder::new("iq")
+            .attr("from", Jid::new("", Server::Pn))
+            .attr("id", "PING2")
+            .attr("type", "get")
+            .attr("xmlns", "urn:xmpp:ping")
+            .children([NodeBuilder::new("ping").build()])
+            .build(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        server.wait_for("an answer to the ping", |node| {
+            node.as_node_ref()
+                .attrs()
+                .optional_string("id")
+                .is_some_and(|id| id == "PING2")
+        }),
+    )
+    .await
+    .expect("the port was not read while a write waited");
+    client.stop.stop();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !server.closed() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the stop was not seen while a write waited");
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(client.ended().await.unwrap(), Ended::Stopped);
 }

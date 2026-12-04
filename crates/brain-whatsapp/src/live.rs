@@ -11,12 +11,19 @@ use whatsapp_rust::handshake::NoiseCertPolicy;
 use whatsapp_rust::http::UreqHttpClient;
 use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 
-use crate::{Deps, Ended, Stop};
+use crate::{Deps, Ended, Event, Stop};
 
 /// Runs the account's client against WhatsApp, as `run` does.
 pub fn run(data: PathBuf, stop: Stop) -> anyhow::Result<Ended> {
-    // Nothing reads the events yet, so they are dropped.
-    let (events, _) = unbounded_channel();
+    let (events, mut told) = unbounded_channel();
+    // Only a failure is said: nothing reads the rest yet. The thread ends with the client.
+    std::thread::spawn(move || {
+        while let Some(event) = told.blocking_recv() {
+            if let Event::Failed(why) = event {
+                eprintln!("whatsapp: {why}");
+            }
+        }
+    });
     let deps = Deps {
         data,
         keychain: Box::new(MacKeychain),
