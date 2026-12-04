@@ -1131,6 +1131,21 @@ async fn history_does_not_replace_a_saved_name() {
     );
 }
 
+/// A chunk is inflated no further than the port's own limit, however little of it was sent.
+#[tokio::test]
+async fn a_history_chunk_that_inflates_past_the_ports_limit_is_an_error() {
+    let (_h, session) = linked().await;
+    // A `HistorySync` that reads: one field it does not know, of 65 MiB (the varint) of zeros.
+    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::fast());
+    zlib.write_all(&[0xa2, 0x06, 0x80, 0x80, 0xc0, 0x20])
+        .unwrap();
+    zlib.write_all(&vec![0; 65 << 20]).unwrap();
+
+    let kept = session.keep_history(&zlib.finish().unwrap(), &zone()).await;
+
+    assert!(kept.is_err(), "{kept:?}");
+}
+
 /// A chunk that cannot be read is an error, so no receipt says it was stored.
 #[tokio::test]
 async fn a_history_chunk_that_does_not_read_is_an_error() {
