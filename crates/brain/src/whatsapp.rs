@@ -43,11 +43,7 @@ fn spawn(run: impl FnOnce(Stop) -> anyhow::Result<Ended> + Send + 'static) -> Cl
     let stop = Stop::default();
     let asked = stop.clone();
     let thread = std::thread::spawn(move || {
-        let line = match run(asked) {
-            Ok(ended) => said(ended),
-            Err(e) => Some(format!("{e:#}")),
-        };
-        if let Some(line) = line {
+        if let Some(line) = said(run(asked)) {
             eprintln!("{}", terminal(&format!("whatsapp: {line}")));
         }
     });
@@ -58,13 +54,13 @@ fn spawn(run: impl FnOnce(Stop) -> anyhow::Result<Ended> + Send + 'static) -> Cl
 }
 
 /// What is said of how the client ended, where there is anything to say.
-fn said(ended: Ended) -> Option<String> {
+fn said(ended: anyhow::Result<Ended>) -> Option<String> {
     let line = match ended {
-        Ended::Stopped | Ended::NotLinked => return None,
-        Ended::NeedsLink => "this computer has no session; link it again".into(),
-        Ended::LoggedOut => "the phone unlinked this computer; link it again".into(),
-        Ended::NotPaired => "linking did not finish".into(),
-        Ended::Attention(why) => {
+        Ok(Ended::Stopped | Ended::NotLinked) => return None,
+        Ok(Ended::NeedsLink) => "this computer has no session; link it again".into(),
+        Ok(Ended::LoggedOut) => "the phone unlinked this computer; link it again".into(),
+        Ok(Ended::NotPaired) => "linking did not finish".into(),
+        Ok(Ended::Attention(why)) => {
             let why = match why {
                 Why::Replaced => "another client took this one's place".into(),
                 Why::UserAgent => "WhatsApp refused what brain says it is".into(),
@@ -75,6 +71,7 @@ fn said(ended: Ended) -> Option<String> {
             };
             format!("stopped: {why}; link it again")
         }
+        Err(e) => format!("{e:#}"),
     };
     Some(line)
 }
@@ -146,7 +143,12 @@ mod tests {
                 again("WhatsApp ended the connection"),
             ),
         ] {
-            assert_eq!(said(ended), line);
+            assert_eq!(said(Ok(ended)), line);
         }
+        let failed = anyhow::anyhow!("the disk is full").context("saving the session");
+        assert_eq!(
+            said(Err(failed)),
+            Some("saving the session: the disk is full".to_owned())
+        );
     }
 }
