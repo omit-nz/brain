@@ -999,10 +999,11 @@ pub(super) mod tests {
             said_on(&h, day.parse().unwrap(), id);
         }
         look(&h, &mut idx, SignedDuration::ZERO).unwrap();
-        let files = days.map(|day| h.vault.root.join(format!("whatsapp/Ana/{day}.md")));
+        let files = days.map(|day| format!("whatsapp/Ana/{day}.md"));
         for file in &files {
-            let mine = std::fs::read_to_string(file).unwrap() + "and my own\n";
-            std::fs::write(file, mine).unwrap();
+            let mine = std::fs::read_to_string(h.vault.root.join(file)).unwrap() + "and my own\n";
+            let rel = Path::new(file);
+            write_atomic(&h.vault.root, rel, mine.as_bytes(), Privacy::Normal).unwrap();
         }
         idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
         take_back(&h, "a");
@@ -1014,7 +1015,7 @@ pub(super) mod tests {
         assert!(told(&h).contains(two), "{}", told(&h));
 
         // A file that is gone has nothing left to say.
-        std::fs::remove_file(&files[0]).unwrap();
+        remove(&h.vault.root.join(&files[0])).unwrap();
         idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
         let one = "1 day note of yours may still have words their sender has since edited or \
                    deleted";
@@ -1054,14 +1055,14 @@ pub(super) mod tests {
         let paths = ["mine.md".to_string()];
         assert!(h.store().notes_under(&vault, &paths).unwrap().is_empty());
 
-        let traces = h.dirs.data.join(brain_reflex::TRACES);
-        std::fs::write(&traces, "not a database").unwrap();
+        let traces = Path::new(brain_reflex::TRACES);
+        write_atomic(&h.dirs.data, traces, b"no database", Privacy::Private).unwrap();
         take_back(&h, "M");
         let said = look(&h, &mut idx, SignedDuration::ZERO).unwrap_err();
         assert!(format!("{said:#}").contains("next time"), "{said:#}");
         assert_eq!(count(&h, "wa_withdrawn"), 1);
 
-        std::fs::remove_file(&traces).unwrap();
+        remove(&h.dirs.data.join(traces)).unwrap();
         let root = h.vault.root.clone();
         let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
         let away = name.with_extension("away");
@@ -1082,9 +1083,7 @@ pub(super) mod tests {
     #[test]
     fn a_withdrawn_line_in_a_stopped_day_is_said_in_status() {
         for moved in [false, true] {
-            let h = home();
-            h.linked(&h.vault_id());
-            h.run("UPDATE wa_account SET reviewed = 1; UPDATE vaults SET save_folder = ''");
+            let h = reviewed();
             let day: Date = "2026-12-04".parse().unwrap();
             said_on(&h, day, "M");
             let mut idx = h.index();
@@ -1110,7 +1109,8 @@ pub(super) mod tests {
                 )
                 .unwrap();
             } else {
-                std::fs::write(&written, &text).unwrap();
+                let rel = Path::new("whatsapp/Ana/2026-12-04.md");
+                write_atomic(&h.vault.root, rel, text.as_bytes(), Privacy::Normal).unwrap();
             }
             let said = || told(&h);
             let still = "1 day note of yours may still have words their sender has since \
