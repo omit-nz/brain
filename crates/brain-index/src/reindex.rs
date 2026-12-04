@@ -143,12 +143,24 @@ impl Index {
         let abort_after = abort_after();
         let (vault_id, source) = self.vault_row(&vault.root)?;
         self.belong_to(&vault_id)?;
+        // The folder as it was when the pass began: a change of folder between passes owes nothing,
+        // since a note that only changed membership because the folder did is never compared.
+        let sharing = self.sharing(&vault_id)?;
+        let shared = |path: &str, own: Disclosure| {
+            sharing.effective(Path::new(path), own) == Disclosure::Shared
+        };
         // Read before the mend: a row a cut pass left shared is still what was shown shared.
-        let shared_before: HashSet<String> = self
-            .pairs("SELECT note, disclosure FROM main.notes")?
-            .into_iter()
-            .filter(|(_, d)| d == "shared")
-            .map(|(n, _)| n)
+        let indexed_before: Vec<(String, String, String)> = {
+            let mut st = self
+                .conn
+                .prepare("SELECT note, path, disclosure FROM main.notes")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        let shared_before: HashSet<&str> = indexed_before
+            .iter()
+            .filter(|(_, path, own)| shared(path, Disclosure::parse(own)))
+            .map(|(note, _, _)| note.as_str())
             .collect();
         self.mend()?;
         let records = self.records(source)?;
@@ -379,10 +391,14 @@ impl Index {
                 [id.to_string()],
             )?;
         }
-        for id in unsearched
-            .iter()
-            .filter(|id| shared_before.contains(&id.to_string()))
-        {
+        // A copy found to hold a secret owes a purge whether it was shared or not: the traces may
+        // hold the secret. Once, while its row is still there to see it leave search.
+        for id in unsearched.iter().filter(|id| {
+            let id = id.to_string();
+            shared_before.contains(id.as_str())
+                || unworded.iter().any(|u| u.to_string() == id)
+                    && indexed_before.iter().any(|(n, ..)| *n == id)
+        }) {
             owe(&tx, id, &at)?;
         }
         tx.commit()?;
@@ -455,8 +471,8 @@ impl Index {
                             out.changed += 1;
                         }
                         update(&tx, &records[r], note, file, today, &at)?;
-                        if shared_before.contains(&c.id.to_string())
-                            && !matches!(note.disclosure, Disclosure::Shared)
+                        if shared_before.contains(c.id.to_string().as_str())
+                            && !shared(&seen[c.seen].path, note.disclosure)
                         {
                             owe(&tx, &c.id, &at)?;
                         }

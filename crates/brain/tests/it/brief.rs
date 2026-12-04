@@ -422,6 +422,7 @@ fn brain_index_purges_a_removed_note() {
 #[test]
 fn brain_index_purges_a_newly_private_note() {
     let h = briefed();
+    h.share_all();
     h.put(
         "due.md",
         &note(1, "review: 2020-01-01\nvisibility: private"),

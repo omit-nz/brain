@@ -444,6 +444,7 @@ fn a_note_made_private_is_gone_even_across_a_cut() {
     f.put("a.md", "a note\n");
     f.put("b.md", "b note\n");
     pass(&f);
+    f.share_all();
     let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
     let private = "---\nvisibility: private\n---\n";
     f.put("a.md", &format!("{private}a note\n"));
@@ -466,6 +467,7 @@ fn a_purge_owed_is_asked_for_until_it_is_done() {
     f.put("a.md", "a note\n");
     f.put("b.md", "b note\n");
     pass(&f);
+    f.share_all();
     let id = |p: &str| f.record_of(p).unwrap().parse::<uuid::Uuid>().unwrap();
     let (a, b) = (id("a.md"), id("b.md"));
     f.put("a.md", "---\nvisibility: private\n---\na note\n");
@@ -540,6 +542,7 @@ fn only_a_note_that_leaves_sharing_owes_a_purge() {
     f.put("private.md", &format!("{private}a note\n"));
     f.put("large.md", &format!("{private}a note\n"));
     pass(&f);
+    f.share_all();
     f.put("shared.md", "a note, edited\n");
     f.put("private.md", &format!("{private}a note, edited\n"));
     let large = "x".repeat(brain_note::MAX_NOTE_BYTES as usize);

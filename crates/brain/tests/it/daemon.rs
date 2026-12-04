@@ -933,6 +933,7 @@ fn a_purge_is_done_once_and_later_traces_stay() {
         h.put("due.md", &shared);
         let d = Daemon::start(&h);
         wait_for_notes(&h, &d, 1);
+        h.share_all();
         session_start(&h);
         assert_eq!(traced(&h), 1, "{leave}");
         if leave == "private" {

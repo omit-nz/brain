@@ -67,6 +67,29 @@ impl Index {
             .flatten())
     }
 
+    /// The sharing of the vault `vault` as the store holds it now; a vault with no row shares
+    /// nothing.
+    pub(crate) fn sharing(&self, vault: &str) -> anyhow::Result<Sharing> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT shared_folder, save_folder FROM store.vaults WHERE id = ?1",
+                [vault],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(row.map_or(
+            Sharing {
+                shared: None,
+                save: PathBuf::new(),
+            },
+            |(shared, save)| Sharing {
+                shared: shared.map(PathBuf::from),
+                save: save.into(),
+            },
+        ))
+    }
+
     /// How many notes would be shared were `folder` chosen.
     pub fn shared_count(&self, folder: &str) -> anyhow::Result<usize> {
         let n: i64 = self.conn.query_row(

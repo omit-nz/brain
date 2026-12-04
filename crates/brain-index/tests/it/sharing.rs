@@ -216,3 +216,160 @@ fn shared_count_counts_by_the_same_rule() {
     assert_eq!(shared(&idx, "quokka").len(), counted);
     assert_eq!(counted, 2);
 }
+
+/// The records owed a purge, by path.
+fn owed(f: &Fixture) -> Vec<String> {
+    let store = f.store();
+    let mut st = store
+        .prepare("SELECT path FROM notes WHERE purge_owed_at IS NOT NULL ORDER BY path")
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Settles the purges a test has seen, so the next assertion reads only new ones.
+fn purged(f: &Fixture) {
+    f.store()
+        .execute("UPDATE notes SET purge_owed_at = NULL", [])
+        .unwrap();
+}
+
+fn put_all(f: &Fixture, dir: &str, n: usize) {
+    for i in 0..n {
+        f.put(&format!("{dir}/n{i}.md"), &format!("quokka number {i}\n"));
+    }
+}
+
+#[test]
+fn upgrading_purges_no_trace() {
+    let f = Fixture::new();
+    let notes: Vec<(String, String)> = (0..10)
+        .map(|i| (format!("n{i}.md"), format!("quokka number {i}\n")))
+        .collect();
+    let notes: Vec<(&str, &str)> = notes
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    crate::upgrade::old_brain(&f, &notes);
+    upgrade::ready(f.data.path(), &f.vault(), super::now()).unwrap();
+    let mut idx = Index::open(f.data.path()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(f.pass(&mut idx).gone, Vec::<uuid::Uuid>::new());
+    }
+    assert_eq!(owed(&f), Vec::<String>::new());
+}
+
+#[test]
+fn share_and_share_off_purge_nothing() {
+    let f = Fixture::new();
+    put_all(&f, "work", 3);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    for folder in [Some("work"), Some("other"), None, Some("work"), Some("")] {
+        f.share(folder);
+        assert_eq!(
+            f.pass(&mut idx).gone,
+            Vec::<uuid::Uuid>::new(),
+            "{folder:?}"
+        );
+    }
+}
+
+#[test]
+fn a_note_edited_to_private_has_its_traces_purged() {
+    let f = Fixture::new();
+    put_all(&f, "work", 2);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("work"));
+    f.pass(&mut idx);
+    f.put(
+        "work/n0.md",
+        "---\nvisibility: private\n---\nquokka number 0\n",
+    );
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["work/n0.md"]);
+    purged(&f);
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), Vec::<String>::new());
+}
+
+#[test]
+fn a_note_moved_out_of_the_shared_folder_has_its_traces_purged() {
+    let f = Fixture::new();
+    put_all(&f, "work", 2);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("work"));
+    f.pass(&mut idx);
+    fs::create_dir_all(f.vault.path().join("work/sub")).unwrap();
+    fs::create_dir_all(f.vault.path().join("other")).unwrap();
+    fs::rename(
+        f.vault.path().join("work/n0.md"),
+        f.vault.path().join("work/sub/n0.md"),
+    )
+    .unwrap();
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), Vec::<String>::new(), "a move inside the folder");
+    fs::rename(
+        f.vault.path().join("work/n1.md"),
+        f.vault.path().join("other/n1.md"),
+    )
+    .unwrap();
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["other/n1.md"]);
+}
+
+#[test]
+fn a_note_deleted_from_the_shared_folder_is_owed_after_two_passes() {
+    let f = Fixture::new();
+    put_all(&f, "work", 2);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("work"));
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join("work/n0.md")).unwrap();
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), Vec::<String>::new());
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["work/n0.md"]);
+}
+
+#[test]
+fn a_note_that_was_never_shared_is_never_owed_by_a_move_or_an_edit() {
+    let f = Fixture::new();
+    put_all(&f, "other", 2);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("work"));
+    f.pass(&mut idx);
+    f.put(
+        "other/n0.md",
+        "---\nvisibility: private\n---\nquokka number 0\n",
+    );
+    fs::rename(
+        f.vault.path().join("other/n1.md"),
+        f.vault.path().join("other/moved.md"),
+    )
+    .unwrap();
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), Vec::<String>::new());
+}
+
+#[test]
+fn renaming_the_shared_folder_owes_a_purge_for_its_notes() {
+    let f = Fixture::new();
+    put_all(&f, "work", 3);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("work"));
+    f.pass(&mut idx);
+    fs::rename(f.vault.path().join("work"), f.vault.path().join("work2")).unwrap();
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["work2/n0.md", "work2/n1.md", "work2/n2.md"]);
+    purged(&f);
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), Vec::<String>::new());
+}

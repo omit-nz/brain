@@ -20,7 +20,7 @@ const THREE: &str = "0193b000-0000-7000-8000-000000000003";
 
 /// Writes `notes` into the vault and an `index.db` beside the data as 0.6.0's reindex left it:
 /// each note as parsed, with a vector made by the `hash` model from the text the pass embeds.
-fn old_brain(f: &Fixture, notes: &[(&str, &str)]) {
+pub(crate) fn old_brain(f: &Fixture, notes: &[(&str, &str)]) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-0.6.0");
     let c = Connection::open(f.data.path().join(files::OLD_INDEX)).unwrap();
     for sql in ["0001_notes.sql", "0002_dates.sql"] {
