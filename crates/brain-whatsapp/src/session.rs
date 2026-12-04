@@ -1071,9 +1071,16 @@ impl ProtocolStore for SessionStore {
             .collect()
     }
 
+    /// When a token was last given to a contact is never kept: finding one, the port gives them
+    /// a fresh one when their identity changes, and brain writes to no one. What a contact gave
+    /// this account is kept whole.
     async fn put_tc_token(&self, jid: &str, entry: &TcTokenEntry) -> Result<()> {
         let at = self.rows.tc_token_key(jid);
-        let value = serde_json::to_vec(entry).map_err(serialization)?;
+        let entry = TcTokenEntry {
+            sender_timestamp: None,
+            ..entry.clone()
+        };
+        let value = serde_json::to_vec(&entry).map_err(serialization)?;
         self.set(at, jid.into(), value).await
     }
 
@@ -1093,40 +1100,40 @@ impl ProtocolStore for SessionStore {
         .await
     }
 
-    async fn delete_expired_tc_tokens(&self, token_cutoff: i64, sender_cutoff: i64) -> Result<u32> {
+    async fn delete_expired_tc_tokens(&self, token_cutoff: i64, _: i64) -> Result<u32> {
         let all = self.rows.key(Table::TcToken, &[]);
         self.sweep(all, move |_, row| {
             let entry: TcTokenEntry = serde_json::from_slice(&row.value).map_err(serialization)?;
-            let token_lives = !entry.token.is_empty() && entry.token_timestamp >= token_cutoff;
-            let sender_lives = entry.sender_timestamp.is_some_and(|at| at >= sender_cutoff);
-            Ok(token_lives || sender_lives)
+            Ok(!entry.token.is_empty() && entry.token_timestamp >= token_cutoff)
         })
         .await
     }
 
-    async fn touch_tc_token_sender_timestamp(
-        &self,
-        jid: &str,
-        sender_timestamp: i64,
-    ) -> Result<()> {
-        self.merge_tc_token(jid, sender_timestamp, move |entry| {
-            entry.sender_timestamp = entry.sender_timestamp.max(Some(sender_timestamp));
-        })
-        .await
+    /// Not kept, as `put_tc_token` says.
+    async fn touch_tc_token_sender_timestamp(&self, _: &str, _: i64) -> Result<()> {
+        Ok(())
     }
 
+    /// Read, changed and written in one transaction, so an older token never lands on a newer.
     async fn store_received_tc_token(
         &self,
         jid: &str,
         token: &[u8],
         token_timestamp: i64,
     ) -> Result<()> {
-        let token = token.to_vec();
-        self.merge_tc_token(jid, token_timestamp, move |entry| {
+        let key = self.rows.tc_token_key(jid);
+        let (jid, token) = (jid.to_owned(), token.to_vec());
+        self.write(move |tx| {
+            let mut entry = tx.json(&key)?.unwrap_or(TcTokenEntry {
+                token: Vec::new(),
+                token_timestamp,
+                sender_timestamp: None,
+            });
             if entry.token.is_empty() || token_timestamp >= entry.token_timestamp {
                 entry.token = token;
                 entry.token_timestamp = token_timestamp;
             }
+            tx.put_json(&key, jid.as_bytes(), &entry)
         })
         .await
     }
@@ -1337,30 +1344,6 @@ impl ProtocolStore for SessionStore {
             }
             tx.delete(&at)?;
             Ok(PendingInboundMutation::Applied)
-        })
-        .await
-    }
-}
-
-impl SessionStore {
-    /// Reads, changes and writes the token of `jid` in one transaction, starting from an empty
-    /// one dated `at`.
-    async fn merge_tc_token(
-        &self,
-        jid: &str,
-        at: i64,
-        change: impl FnOnce(&mut TcTokenEntry) + Send + 'static,
-    ) -> Result<()> {
-        let key = self.rows.tc_token_key(jid);
-        let jid = jid.to_owned();
-        self.write(move |tx| {
-            let mut entry = tx.json(&key)?.unwrap_or(TcTokenEntry {
-                token: Vec::new(),
-                token_timestamp: at,
-                sender_timestamp: None,
-            });
-            change(&mut entry);
-            tx.put_json(&key, jid.as_bytes(), &entry)
         })
         .await
     }

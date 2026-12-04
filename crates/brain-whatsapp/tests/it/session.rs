@@ -688,17 +688,16 @@ async fn tokens(s: &dyn Backend, log: &mut Log) {
     );
 }
 
+/// The script gives no token a sender timestamp and touches none: there brain differs from the
+/// port's store on purpose, and `no_sender_timestamp_is_kept_unlike_the_ports_store` says how.
 async fn trusted(s: &dyn Backend, log: &mut Log) {
     let entry = TcTokenEntry {
         token: b"token".to_vec(),
         token_timestamp: 100,
-        sender_timestamp: Some(50),
+        sender_timestamp: None,
     };
     s.put_tc_token("t1", &entry).await.unwrap();
-    s.touch_tc_token_sender_timestamp("t1", 40).await.unwrap();
-    s.touch_tc_token_sender_timestamp("t2", 70).await.unwrap();
     tokens(s, log).await;
-    s.touch_tc_token_sender_timestamp("t1", 60).await.unwrap();
     s.store_received_tc_token("t1", b"older", 99).await.unwrap();
     s.store_received_tc_token("t2", b"filled", 10)
         .await
@@ -714,14 +713,13 @@ async fn trusted(s: &dyn Backend, log: &mut Log) {
     s.put_tc_token("t4", &entry).await.unwrap();
     tokens(s, log).await;
     s.delete_tc_token("t4").await.unwrap();
-    // t1 lives by its sender bucket, t3 by its token, t2 by neither.
+    // t3 lives by its token, t1 and t2 are too old.
     log.see(
         "expired",
         s.delete_expired_tc_tokens(200, 60).await.unwrap(),
     );
     tokens(s, log).await;
     // An empty token does not keep a row alive.
-    s.touch_tc_token_sender_timestamp("t4", 5).await.unwrap();
     s.put_tc_token(
         "t2",
         &TcTokenEntry {
@@ -1582,24 +1580,55 @@ async fn written_at<F: Future<Output = Result<(), StoreError>>>(write: impl Fn()
     }
 }
 
+/// brain's one difference from the port's store: when a token was last given to a contact is
+/// not kept, so the port finds nothing to give them again. Their own token is kept as the port's
+/// store keeps it.
+#[tokio::test]
+async fn no_sender_timestamp_is_kept_unlike_the_ports_store() {
+    let data = data();
+    let (ours, theirs) = (open(&data), InMemoryBackend::new());
+    let backends: [(&dyn Backend, Option<i64>); 2] = [(&ours, None), (&theirs, Some(70))];
+    for (s, given) in backends {
+        let entry = TcTokenEntry {
+            token: b"token".to_vec(),
+            token_timestamp: 100,
+            sender_timestamp: Some(70),
+        };
+        s.put_tc_token("t1", &entry).await.unwrap();
+        s.touch_tc_token_sender_timestamp("t2", 70).await.unwrap();
+        s.store_received_tc_token("t1", b"newer", 101)
+            .await
+            .unwrap();
+        let held = s.get_tc_token("t1").await.unwrap().unwrap();
+        assert_eq!(
+            (held.token.as_slice(), held.token_timestamp),
+            (&b"newer"[..], 101)
+        );
+        assert_eq!(held.sender_timestamp, given);
+        // A touch alone makes no row.
+        let touched = s.get_tc_token("t2").await.unwrap();
+        assert_eq!(touched.and_then(|e| e.sender_timestamp), given);
+        let rows = s.get_all_tc_token_jids().await.unwrap().len();
+        assert_eq!(rows, 1 + usize::from(given.is_some()));
+        // And no row lives by when it was given.
+        let swept = s.delete_expired_tc_tokens(200, 60).await.unwrap();
+        assert_eq!(swept, u32::from(given.is_none()));
+    }
+}
+
 /// Every sweep deletes what is older than its cutoff, so a row dated at the cutoff stays.
 #[tokio::test]
 async fn a_row_dated_at_the_cutoff_survives_the_sweep() {
     let data = data();
     let store = open(&data);
 
-    let token = |token: &[u8], sender_timestamp| TcTokenEntry {
-        token: token.to_vec(),
+    let token = TcTokenEntry {
+        token: b"x".to_vec(),
         token_timestamp: 200,
-        sender_timestamp,
+        sender_timestamp: None,
     };
-    store.put_tc_token("t", &token(b"x", None)).await.unwrap();
+    store.put_tc_token("t", &token).await.unwrap();
     assert_eq!(store.delete_expired_tc_tokens(200, 0).await.unwrap(), 0);
-    store
-        .put_tc_token("u", &token(b"", Some(60)))
-        .await
-        .unwrap();
-    assert_eq!(store.delete_expired_tc_tokens(200, 60).await.unwrap(), 0);
 
     let at = written_at(|| store.save_base_key(A, "m1", b"base")).await;
     let gone = store.delete_expired_base_keys(at).await.unwrap();

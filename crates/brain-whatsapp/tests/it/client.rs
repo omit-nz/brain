@@ -970,6 +970,7 @@ async fn a_full_session(data: &Path, server: &FakeServer) {
             .attr("t", "1800000000")
             .build(),
     );
+    reinstalls(data, server, &stranger).await;
 }
 
 /// A message the person's phone sends this device alone.
@@ -1002,6 +1003,38 @@ async fn history(device: &Device, contact: &Jid) -> Node {
     let mut message = wa::Message::default();
     message.protocol_message = Some(protocol).into();
     from_the_phone(device, "HISTORY", &message).await
+}
+
+/// `contact` installs WhatsApp again, as the server tells it, once the token the
+/// history carried for them is stored.
+async fn reinstalls(data: &Path, server: &FakeServer, contact: &Jid) {
+    let session = sessions(data);
+    tokio::time::timeout(DEADLINE, async {
+        while session.get_tc_token(&contact.user).await.unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the history's token was never stored");
+    // The rest of what the history says of them is stored right after.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    server.deliver(
+        NodeBuilder::new("notification")
+            .attr("from", contact.clone())
+            .attr("id", "N2")
+            .attr("type", "encrypt")
+            .attr("t", "1800000000")
+            .children([NodeBuilder::new("identity").build()])
+            .build(),
+    );
+    server
+        .wait_for("its answer to the new identity", |node| {
+            node.as_node_ref()
+                .attrs()
+                .optional_string("id")
+                .is_some_and(|id| id == "N2")
+        })
+        .await;
 }
 
 /// Who a stanza goes to.
@@ -1193,6 +1226,48 @@ async fn outbound_stanzas_stay_inside_the_allowlist() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     client.stopped().await;
     assert_inside_the_list(&server);
+}
+
+/// The phone gave `contact` a privacy token, and the history says when. The port
+/// would give them a fresh one on seeing their new identity, which is brain
+/// writing to another person. What they gave the account is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contacts_new_identity_is_given_no_privacy_token() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let stranger = Jid::new("15550000002", Server::Pn);
+    server.deliver(
+        NodeBuilder::new("ib")
+            .children([NodeBuilder::new("offline").attr("count", "0").build()])
+            .build(),
+    );
+    server.deliver(first_message(&device, &stranger, "M1", "see you at ten").await);
+    assert_eq!(client.sender().await.0, "M1");
+    server.deliver(history(&device, &stranger).await);
+    // The server says so.
+    reinstalls(data.path(), &server, &stranger).await;
+    // And a message shows it by itself: each one here is from keys not seen yet.
+    for id in ["M2", "M3"] {
+        server.deliver(first_message(&device, &stranger, id, "new phone").await);
+        assert_eq!(client.sender().await.0, id);
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    client.stopped().await;
+    let issued: Vec<_> = server
+        .sent()
+        .into_iter()
+        .filter(|n| key(n).1 == "set privacy")
+        .collect();
+    assert!(issued.is_empty(), "a token was issued: {issued:#?}");
+    let held = sessions(data.path())
+        .get_tc_token(&stranger.user)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.token, b"theirs");
+    assert_eq!(held.sender_timestamp, None);
 }
 
 /// The phone sends the history it chooses, brain asks it for nothing, and the
