@@ -598,14 +598,16 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             from: ImportFrom::ClearReviewDates(args),
         } => clear_review_dates(dirs, clock.today(), args),
         Command::Inbox { action } => {
-            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let config = Config::load(dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            let idx = reader(dirs, &config)?;
             let (result, event) = match action {
-                None => return inbox::list(&vault),
+                None => return inbox::list(&vault, &idx),
                 Some(InboxAction::Keep { target, to }) => {
-                    (inbox::keep(&vault, &target, to), Event::CaptureKept)
+                    (inbox::keep(&vault, &idx, &target, to), Event::CaptureKept)
                 }
                 Some(InboxAction::Skip { target }) => {
-                    (inbox::skip(&vault, &target), Event::CaptureSkipped)
+                    (inbox::skip(&vault, &idx, &target), Event::CaptureSkipped)
                 }
             };
             result?;

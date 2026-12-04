@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain_index::Index;
 use brain_note::gate::{self, GateFacts};
 use brain_note::{Entry, Note, Place, Split, Value, Vault, rel_key, under};
 use brain_platform::fs::{archive, rename_within};
@@ -42,21 +43,23 @@ struct Item {
 }
 
 /// The notes there are to keep or skip. The chats' folder holds none, whatever its files say: it
-/// is what others said, and a note moved out of it leaves the rule that keeps it out of git.
-pub fn paths(vault: &Vault) -> impl Iterator<Item = PathBuf> {
+/// is what others said, and a note moved out of it leaves the rule that keeps it out of git. Nor
+/// is a note the index keeps out of every answer one, wherever it was moved.
+pub fn paths(vault: &Vault, index: &Index) -> anyhow::Result<impl Iterator<Item = PathBuf>> {
     let chats = vault.layout.inbox.join(FOLDER);
-    vault.walk().filter_map(move |e| match e {
+    let out = index.kept_out()?;
+    Ok(vault.walk().filter_map(move |e| match e {
         Entry::Note {
             rel,
             place: Place::Inbox,
-        } if !under(&rel, &chats) => Some(rel),
+        } if !under(&rel, &chats) && !out.contains(&rel_key(&rel)) => Some(rel),
         _ => None,
-    })
+    }))
 }
 
 /// Inbox notes, oldest `date` first, then by path.
-fn items(vault: &Vault) -> Vec<Item> {
-    let mut out: Vec<Item> = paths(vault)
+fn items(vault: &Vault, index: &Index) -> anyhow::Result<Vec<Item>> {
+    let mut out: Vec<Item> = paths(vault, index)?
         .filter_map(|rel| {
             let raw = vault.read(&rel).ok()?;
             let split = Split::parse(&raw);
@@ -77,13 +80,13 @@ fn items(vault: &Vault) -> Vec<Item> {
         })
         .collect();
     out.sort_by(|a, b| (&a.date, &a.rel).cmp(&(&b.date, &b.rel)));
-    out
+    Ok(out)
 }
 
 /// The inbox note `target` names, by id or by its path in the vault.
-fn find(vault: &Vault, target: &str) -> anyhow::Result<Item> {
+fn find(vault: &Vault, index: &Index, target: &str) -> anyhow::Result<Item> {
     let id = uuid::Uuid::parse_str(target).ok();
-    items(vault)
+    items(vault, index)?
         .into_iter()
         .find(|i| match id {
             Some(id) => i.id == Some(id),
@@ -92,8 +95,8 @@ fn find(vault: &Vault, target: &str) -> anyhow::Result<Item> {
         .with_context(|| format!("no note in the inbox is {target}"))
 }
 
-pub fn list(vault: &Vault) -> anyhow::Result<()> {
-    let items = items(vault);
+pub fn list(vault: &Vault, index: &Index) -> anyhow::Result<()> {
+    let items = items(vault, index)?;
     if items.is_empty() {
         println!("the inbox is empty");
     }
@@ -135,8 +138,8 @@ pub fn list(vault: &Vault) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<()> {
-    let item = find(vault, target)?;
+pub fn keep(vault: &Vault, index: &Index, target: &str, to: Dest) -> anyhow::Result<()> {
+    let item = find(vault, index, target)?;
     let Some(name) = item.rel.file_name() else {
         bail!("{} has no file name", rel_key(&item.rel));
     };
@@ -147,8 +150,8 @@ pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn skip(vault: &Vault, target: &str) -> anyhow::Result<()> {
-    let item = find(vault, target)?;
+pub fn skip(vault: &Vault, index: &Index, target: &str) -> anyhow::Result<()> {
+    let item = find(vault, index, target)?;
     let moved = archive(&vault.root, &item.rel, &vault.layout.archive)?;
     println!("{}", terminal(&format!("archived: {}", rel_key(&moved))));
     Ok(())

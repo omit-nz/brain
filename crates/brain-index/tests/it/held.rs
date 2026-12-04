@@ -195,6 +195,33 @@ fn a_kept_note_with_held_words_is_out_even_where_it_was_moved_to() {
     assert_eq!(found(&idx, "quokka", Scope::Mine).len(), 2);
 }
 
+/// A hold whose deleting still waits for its yes has the chat's days on record, and so where one
+/// was moved from.
+#[test]
+fn a_held_chats_moved_note_is_out_before_its_deleting_has_its_yes() {
+    let day = "old/whatsapp/ada/d.md";
+    let (f, mut idx) = chat_notes(&["kept.md"], "ada");
+    f.put(
+        day,
+        "quokka, said at enough length to be known when it is moved elsewhere\n",
+    );
+    f.pass(&mut idx);
+    f.store()
+        .execute(
+            "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             VALUES (1, '2026-12-04', 1, ?1, X'00', 'x')",
+            [day],
+        )
+        .unwrap();
+    std::fs::rename(f.vault.path().join(day), f.vault.path().join("mine.md")).unwrap();
+    f.pass(&mut idx);
+    assert_eq!(found(&idx, "quokka", Scope::Mine), ["kept.md", "mine.md"]);
+
+    hold(&f);
+
+    assert_eq!(found(&idx, "quokka", Scope::Mine), ["kept.md"]);
+}
+
 /// A chat's folder name that is not one plain name would reach further than the chat: every
 /// chat's folder, or one outside them.
 #[test]

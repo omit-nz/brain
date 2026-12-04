@@ -1,6 +1,7 @@
 //! The store's WhatsApp tables. `wa_session` is the port's storage and only bytes here: its caller
 //! hashes the keys and seals the values.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -9,8 +10,8 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::db;
 use crate::store::{PATHS, Store, found};
+use crate::{Index, db};
 
 /// How long a write waits for other writers, retrying, before it fails: a message not stored is
 /// not acknowledged, so waiting beats failing.
@@ -1122,8 +1123,8 @@ fn at_or_under(path: &str, root: &str) -> String {
 }
 
 /// `readable`: the index's notes without those of a held chat, those still to be deleted, and day
-/// notes with words of a sender the company's records hold, wherever they were moved. Every answer
-/// reads notes through it, so a hold takes them out before any file goes.
+/// notes with words of a sender the company's records hold; such day notes wherever they were
+/// moved. Every answer reads notes through it, so a hold takes them out before any file goes.
 pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     let mine = "(SELECT value FROM main.meta WHERE key = 'vault')";
     let held = "EXISTS (SELECT 1 FROM store.wa_holds h WHERE h.jid_hash = c.jid_hash)";
@@ -1145,9 +1146,20 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
                  SELECT h.note FROM store.wa_days d
                  JOIN store.wa_chats c ON c.id = d.chat AND c.vault = {mine}
                  CROSS JOIN store.history h ON h.old_path = d.note_path
-                 WHERE d.held_words = 1)",
+                 WHERE {held} OR d.held_words = 1)",
         under = at_or_under("n.path", "w.path")
     ))
+}
+
+impl Index {
+    /// The paths of the notes `readable` leaves out, for whoever reads the vault's files itself.
+    pub fn kept_out(&self) -> anyhow::Result<HashSet<String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT path FROM main.notes EXCEPT SELECT path FROM readable")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
 }
 
 /// The first key after every key that starts with `prefix`; `None` when there is none.

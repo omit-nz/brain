@@ -147,6 +147,76 @@ fn works_when_the_save_folder_is_0_inbox() {
     assert!(stands.contains("In the inbox: 1."), "{stands}");
 }
 
+/// A day note moved elsewhere in the inbox is the person's, but one the store keeps out of every
+/// answer is no more listed there than a search finds it.
+#[test]
+fn a_moved_note_with_held_words_is_not_listed() {
+    // Kept out by a company hold, by its record, and by a hold whose deleting waits.
+    let moved = ["moved", "recorded", "waiting"];
+    let day = |chat: &str| format!("0-inbox/whatsapp/{chat}/{DAY}.md");
+    let text = |chat: &str| {
+        format!("---\ndate: {DAY}\n---\n07:00 Ana: quokkaword in {chat}, said at some length\n")
+    };
+    let h = indexed(&[("0-inbox/mine.md", "my own capture\n")]);
+    for chat in moved {
+        h.put(&day(chat), &text(chat));
+    }
+    h.run(&["index"]);
+    // The hold hashes the number under a key only brain has, so a first one asks it for the hash.
+    let hold = ["whatsapp", "hold", "--number", "+15550001111"];
+    h.run(&hold);
+    sql(
+        &h,
+        &format!(
+            "INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
+             SELECT column1, (SELECT id FROM vaults), column2, column3, column3, column4
+             FROM (VALUES (1, X'0A', 'moved', 1), (2, X'0B', 'recorded', 0),
+                 (3, X'0C', 'waiting', 0));
+             INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
+             SELECT 1, jid_hash, 'm1', 0, '{DAY}', 'text', 'quokkaword' FROM wa_holds;
+             INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             SELECT id, '{DAY}', 1, '0-inbox/whatsapp/' || dir || '/{DAY}.md', X'00', 'x'
+             FROM wa_chats;
+             DELETE FROM wa_holds;"
+        ),
+    );
+    for chat in moved {
+        let to = h.vault.path().join(format!("0-inbox/{chat}.md"));
+        fs::rename(h.vault.path().join(day(chat)), to).unwrap();
+    }
+    h.run(&["index"]);
+    let listed = h.run(&["inbox"]);
+    for chat in moved {
+        assert!(listed.contains(&format!("0-inbox/{chat}.md")), "{listed}");
+    }
+
+    h.run(&hold);
+    sql(
+        &h,
+        "INSERT INTO wa_kept(note) SELECT note FROM history WHERE new_path = '0-inbox/recorded.md';
+         DELETE FROM wa_days WHERE chat = 2;
+         INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0C', 'person');",
+    );
+
+    let listed = h.run(&["inbox"]);
+    assert!(listed.contains("0-inbox/mine.md"), "{listed}");
+    let stands = Mcp::start(&h).text("tutorial", json!({ "step": 4 })).0;
+    for chat in moved {
+        let rel = format!("0-inbox/{chat}.md");
+        assert!(!listed.contains(&rel), "{listed}");
+        for action in ["skip", "keep"] {
+            let out = h.brain().args(["inbox", action, &rel]).output().unwrap();
+
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{action} {rel}: {out:?}");
+            assert!(said.contains("no note in the inbox is"), "{action}: {said}");
+            let there = fs::read_to_string(h.vault.path().join(&rel)).unwrap();
+            assert_eq!(there, text(chat), "{action} {rel}");
+        }
+    }
+    assert!(stands.contains("In the inbox: 1."), "{stands}");
+}
+
 /// A day note is kept out of git by the rule of the folder it is in, and the person may edit any
 /// of its words: so by their place the notes there are neither listed, kept nor skipped.
 #[test]

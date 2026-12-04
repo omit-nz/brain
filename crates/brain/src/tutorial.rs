@@ -151,7 +151,7 @@ fn stands(
         },
         Err(_) => "cannot be read",
     };
-    let inbox = inbox::paths(vault).count();
+    let inbox = inbox::paths(vault, index)?.count();
     let due = index
         .due(&config.me, today)
         .context("counting what is due")?
