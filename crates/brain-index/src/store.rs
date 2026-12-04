@@ -16,7 +16,10 @@ use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
 
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/store/0001_store.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/store/0001_store.sql"),
+    include_str!("../migrations/store/0002_shown.sql"),
+];
 
 /// The store does not exist yet: brain is still making it.
 #[derive(Debug)]

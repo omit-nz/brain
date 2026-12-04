@@ -236,6 +236,18 @@ fn purged(f: &Fixture) {
         .unwrap();
 }
 
+fn history_of(f: &Fixture, path: &str) -> Vec<String> {
+    let id = f.record_of(path).unwrap();
+    let store = f.store();
+    let mut st = store
+        .prepare("SELECT what FROM history WHERE note = ?1 ORDER BY id")
+        .unwrap();
+    st.query_map([id], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
 fn put_all(f: &Fixture, dir: &str, n: usize) {
     for i in 0..n {
         f.put(&format!("{dir}/n{i}.md"), &format!("quokka number {i}\n"));
@@ -370,6 +382,173 @@ fn renaming_the_shared_folder_owes_a_purge_for_its_notes() {
     f.pass(&mut idx);
     assert_eq!(owed(&f), ["work2/n0.md", "work2/n1.md", "work2/n2.md"]);
     purged(&f);
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), Vec::<String>::new());
+}
+
+/// A note long enough to keep its record when it is moved out of the vault and back.
+const LONG: &str =
+    "quokka numbats and wombats walk the long road home before the night comes down\n";
+const PRIVATE: &str = "---\nvisibility: private\n---\n";
+
+/// A vault shared at `work` whose one note a pass has seen as shared.
+fn seen_shared() -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put("work/a.md", LONG);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("work"));
+    f.pass(&mut idx);
+    (f, idx)
+}
+
+fn rename(f: &Fixture, from: &str, to: &str) {
+    let to = f.vault.path().join(to);
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::rename(f.vault.path().join(from), to).unwrap();
+}
+
+#[test]
+fn a_note_moved_into_a_private_folder_is_never_shared_across_a_cut() {
+    for to in ["work/private/a.md", "work/inbox/a.md"] {
+        let (f, idx) = seen_shared();
+        drop(idx);
+        rename(&f, "work/a.md", to);
+        crate::store::cut(&f, ("BRAIN_TEST_ABORT_AFTER_NOTES", "1"));
+        let mut idx = f.index();
+        assert_eq!(shared(&idx, "quokka"), Vec::<String>::new(), "{to}");
+        f.pass(&mut idx);
+        assert_eq!(shared(&idx, "quokka"), Vec::<String>::new(), "{to}");
+        assert_eq!(owed(&f), [to]);
+    }
+}
+
+#[test]
+fn a_move_out_of_sharing_is_owed_when_the_pass_fails_part_way() {
+    for to in ["other/a.md", "work/private/a.md"] {
+        let (f, mut idx) = seen_shared();
+        rename(&f, "work/a.md", to);
+        f.store()
+            .execute_batch(
+                "CREATE TRIGGER stop BEFORE UPDATE OF file_hash ON notes
+                 BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+            )
+            .unwrap();
+        assert!(idx.reindex(&f.vault(), super::now()).is_err());
+        f.store().execute_batch("DROP TRIGGER stop").unwrap();
+        f.pass(&mut idx);
+        assert_eq!(owed(&f), [to]);
+    }
+}
+
+#[test]
+fn a_note_missed_once_and_back_unshared_is_owed() {
+    for to in ["other/a.md", "work/private/a.md"] {
+        let (f, mut idx) = seen_shared();
+        let away = tempfile::tempdir().unwrap();
+        let held = away.path().join("a.md");
+        fs::rename(f.vault.path().join("work/a.md"), &held).unwrap();
+        f.pass(&mut idx);
+        assert_eq!(owed(&f), Vec::<String>::new());
+        let back = f.vault.path().join(to);
+        fs::create_dir_all(back.parent().unwrap()).unwrap();
+        fs::rename(&held, back).unwrap();
+        f.pass(&mut idx);
+        assert_eq!(owed(&f), [to]);
+    }
+}
+
+#[test]
+fn a_note_missed_once_whose_path_returns_unsearchable_is_owed() {
+    let (f, mut idx) = seen_shared();
+    fs::remove_file(f.vault.path().join("work/a.md")).unwrap();
+    f.pass(&mut idx);
+    f.put(
+        "work/a.md",
+        &"x".repeat(brain_note::MAX_NOTE_BYTES as usize + 1),
+    );
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["work/a.md"]);
+    purged(&f);
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), Vec::<String>::new(), "once");
+}
+
+#[test]
+fn a_note_gone_and_back_unshared_is_owed_once() {
+    let (f, mut idx) = seen_shared();
+    let away = tempfile::tempdir().unwrap();
+    let held = away.path().join("a.md");
+    fs::rename(f.vault.path().join("work/a.md"), &held).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["work/a.md"]);
+    purged(&f);
+    f.put("other/.keep", "");
+    fs::rename(&held, f.vault.path().join("other/a.md")).unwrap();
+    f.pass(&mut idx);
+    assert_eq!(
+        history_of(&f, "other/a.md"),
+        ["new", "gone", "returned", "moved"]
+    );
+    assert_eq!(owed(&f), Vec::<String>::new());
+}
+
+#[test]
+fn a_note_made_private_while_the_index_was_gone_is_owed() {
+    let (f, idx) = seen_shared();
+    drop(idx);
+    fs::remove_file(f.db()).unwrap();
+    f.put("work/a.md", &format!("{PRIVATE}{LONG}"));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["work/a.md"]);
+}
+
+/// A change to the file is owed for what was shown shared, whatever the folder setting is by the
+/// time a pass reads it.
+#[test]
+fn an_edit_to_private_is_owed_though_sharing_went_off_before_the_pass() {
+    let (f, mut idx) = seen_shared();
+    f.put("work/a.md", &format!("{PRIVATE}{LONG}"));
+    f.share(None);
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["work/a.md"]);
+}
+
+#[test]
+fn a_note_first_seen_inside_the_shared_folder_is_owed_the_same_way() {
+    let (f, mut idx) = seen_shared();
+    f.put("work/new.md", "a new note about bilbies\n");
+    f.pass(&mut idx);
+    f.put(
+        "work/new.md",
+        &format!("{PRIVATE}a new note about bilbies\n"),
+    );
+    f.share(None);
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["work/new.md"]);
+}
+
+/// Once a pass has seen a note leave sharing by the folder setting, a later edit owes nothing.
+#[test]
+fn an_edit_after_the_folder_changed_owes_nothing() {
+    let (f, mut idx) = seen_shared();
+    f.share(Some("other"));
+    f.pass(&mut idx);
+    f.put("work/a.md", &format!("{PRIVATE}{LONG}"));
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), Vec::<String>::new());
+}
+
+#[test]
+fn a_purge_done_is_not_owed_again() {
+    let (f, mut idx) = seen_shared();
+    f.put("work/a.md", &format!("{PRIVATE}{LONG}"));
+    f.pass(&mut idx);
+    assert_eq!(owed(&f), ["work/a.md"]);
+    purged(&f);
+    f.put("work/a.md", &format!("{PRIVATE}{LONG}and one line more\n"));
     f.pass(&mut idx);
     assert_eq!(owed(&f), Vec::<String>::new());
 }

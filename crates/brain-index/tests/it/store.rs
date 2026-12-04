@@ -393,7 +393,7 @@ fn index_rows_with_no_record_are_dropped() {
 }
 
 /// Runs a pass in a child that `abort` (an environment variable and its value) stops.
-fn cut(f: &Fixture, abort: (&str, &str)) {
+pub(crate) fn cut(f: &Fixture, abort: (&str, &str)) {
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["reindex_child", "--exact", "--ignored", "--nocapture"])
         .env("BRAIN_TEST_VAULT", f.vault.path())
@@ -1284,13 +1284,13 @@ fn an_attached_store_from_a_newer_brain_is_refused() {
     drop(f.index());
     f.store()
         .execute(
-            "UPDATE meta SET value = '2' WHERE key = 'schema_version'",
+            "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
             [],
         )
         .unwrap();
     let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
     assert!(
-        err.contains("schema version 2") && err.contains("brain's 1"),
+        err.contains("schema version 3") && err.contains("brain's 2"),
         "{err}"
     );
 }

@@ -12,6 +12,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use brain_note::mark::{self, Mark};
+use brain_note::sharing::Sharing;
 use brain_note::{Disclosure, Entry, Layout, Note, Place, Skip, Vault, rel_key};
 use brain_platform::fs::{FileId, file_id};
 use jiff::Timestamp;
@@ -63,6 +64,8 @@ struct Record {
     mtime_ns: i64,
     lines: [Option<String>; 4],
     ids: Vec<Uuid>,
+    /// The shared folder it was last shown shared under.
+    shown: Option<String>,
 }
 
 /// A file the walk found and the pass claims a record for.
@@ -147,24 +150,25 @@ impl Index {
         let (vault_id, source) = self.vault_row(&vault.root)?;
         let mark_problem = self.mark(&vault.root, &vault_id)?;
         self.belong_to(&vault_id)?;
-        // The folder as it was when the pass began: a change of folder between passes owes nothing,
-        // since a note that only changed membership because the folder did is never compared.
+        // The folder as it was when the pass began.
         let sharing = self.sharing(&vault_id)?;
-        let shared = |path: &str, own: Disclosure| {
-            sharing.effective(Path::new(path), own) == Disclosure::Shared
+        let shown_as = |path: &str, own: Disclosure| {
+            let folder = sharing.shared.as_ref()?;
+            (sharing.effective(Path::new(path), own) == Disclosure::Shared)
+                .then(|| folder.to_string_lossy().into_owned())
         };
-        // Read before the mend: a row a cut pass left shared is still what was shown shared.
-        let indexed_before: Vec<(String, String, String)> = {
-            let mut st = self
-                .conn
-                .prepare("SELECT note, path, disclosure FROM main.notes")?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<_, _>>()?
-        };
-        let shared_before: HashSet<&str> = indexed_before
-            .iter()
-            .filter(|(_, path, own)| shared(path, Disclosure::parse(own)))
-            .map(|(note, _, _)| note.as_str())
+        // What is shared as the index stands, a folder chosen since the last pass included, kept in
+        // the records before the mend: they outlive the rows and the setting.
+        self.conn.execute(
+            "UPDATE store.notes SET shown_under = v.shared_folder FROM store.vaults v
+             WHERE v.id = ?1 AND shown_under IS NOT v.shared_folder
+               AND store.notes.id IN (SELECT note FROM shared_notes)",
+            [&vault_id],
+        )?;
+        let indexed_before: HashMap<String, Disclosure> = self
+            .pairs("SELECT note, disclosure FROM main.notes")?
+            .into_iter()
+            .map(|(note, own)| (note, Disclosure::parse(&own)))
             .collect();
         self.mend()?;
         let records = self.records(source)?;
@@ -354,7 +358,8 @@ impl Index {
             let (rec, id) = (&records[i], records[i].id.to_string());
             if rec.missed {
                 tx.execute(
-                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1 WHERE id = ?2",
+                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1, shown_under = NULL
+                     WHERE id = ?2",
                     params![at, id],
                 )?;
                 owe(&tx, &rec.id, &at)?;
@@ -398,35 +403,56 @@ impl Index {
                 [id.to_string()],
             )?;
         }
-        // A copy found to hold a secret owes a purge whether it was shared or not: the traces may
-        // hold the secret. Once, while its row is still there to see it leave search.
-        for id in unsearched.iter().filter(|id| {
-            let id = id.to_string();
-            shared_before.contains(id.as_str())
-                || unworded.iter().any(|u| u.to_string() == id)
-                    && indexed_before.iter().any(|(n, ..)| *n == id)
-        }) {
-            owe(&tx, id, &at)?;
+        // A purge for what leaves sharing is owed here, in the write that moves the record and
+        // before the index follows: what was shown shared and, as its file and place now are,
+        // would not be shared under that folder.
+        for c in claims.iter().filter(|c| c.step != Step::New) {
+            let r = &records[record_of[&c.id]];
+            let path = &seen[c.seen].path;
+            let own = match &found[c.seen] {
+                Found::Read { note, .. } => note.disclosure,
+                Found::Unread => indexed_before
+                    .get(&c.id.to_string())
+                    .copied()
+                    .unwrap_or(Disclosure::Private),
+            };
+            if r.shown.as_ref().is_some_and(|folder| {
+                let then = Sharing {
+                    shared: Some(folder.into()),
+                    save: sharing.save.clone(),
+                };
+                then.effective(Path::new(path), own) != Disclosure::Shared
+            }) {
+                owe(&tx, &c.id, &at)?;
+            }
+            let now = shown_as(path, own);
+            if r.shown != now {
+                show(&tx, &c.id, now.as_deref())?;
+            }
+        }
+        // A note leaving search leaves sharing. A copy found to hold a secret owes a purge whether
+        // it was shared or not, since the traces may hold the secret: once, while its row is there.
+        for id in &unsearched {
+            let shown = records[record_of[id]].shown.is_some();
+            if shown || unworded.contains(id) && indexed_before.contains_key(&id.to_string()) {
+                owe(&tx, id, &at)?;
+                show(&tx, id, None)?;
+            }
         }
         tx.commit()?;
         abort_at("store-committed");
 
         let tx = self.conn.transaction()?;
-        let dropped = missed.iter().map(|&i| &records[i].id).chain(&unsearched);
-        for id in dropped {
+        // A moved note's row goes too: what it discloses was read at its old path, and the batches
+        // write it again.
+        let moved = moves.iter().map(|&(r, _)| &records[r].id);
+        for id in missed
+            .iter()
+            .map(|&i| &records[i].id)
+            .chain(&unsearched)
+            .chain(moved)
+        {
             tx.execute("DELETE FROM main.notes WHERE note = ?1", [id.to_string()])?;
-        }
-        for &(r, _) in &moves {
-            tx.execute(
-                "UPDATE main.notes SET path = char(0) || note WHERE note = ?1",
-                [records[r].id.to_string()],
-            )?;
-        }
-        for &(r, s) in &moves {
-            tx.execute(
-                "UPDATE main.notes SET path = ?1 WHERE note = ?2",
-                params![seen[s].path, records[r].id.to_string()],
-            )?;
         }
         tx.commit()?;
         // A note's words and path leave the WAL too, not only its table.
@@ -471,6 +497,8 @@ impl Index {
                             today,
                             &at,
                         )?;
+                        let now = shown_as(&seen[c.seen].path, note.disclosure);
+                        show(&tx, &c.id, now.as_deref())?;
                         out.added += 1;
                     }
                     Some(&r) => {
@@ -478,11 +506,6 @@ impl Index {
                             out.changed += 1;
                         }
                         update(&tx, &records[r], note, file, today, &at)?;
-                        if shared_before.contains(c.id.to_string().as_str())
-                            && !shared(&seen[c.seen].path, note.disclosure)
-                        {
-                            owe(&tx, &c.id, &at)?;
-                        }
                     }
                 }
             }
@@ -655,7 +678,8 @@ impl Index {
         }
         let mut st = self.conn.prepare(
             "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id, birth_ns, here,
-                    missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status
+                    missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status,
+                    shown_under
              FROM store.notes WHERE source = ?1",
         )?;
         let rows = st.query_map([source], |r| {
@@ -676,6 +700,7 @@ impl Index {
                     mtime_ns: r.get(11)?,
                     lines: [r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?],
                     ids: Vec::new(),
+                    shown: r.get(16)?,
                 },
             ))
         })?;
@@ -704,6 +729,15 @@ impl Index {
             .map(|id| Ok(id?.parse()?))
             .collect()
     }
+}
+
+/// Keeps the shared folder a record is shown shared under, or that it is not.
+fn show(tx: &Transaction<'_>, id: &Uuid, under: Option<&str>) -> anyhow::Result<()> {
+    tx.execute(
+        "UPDATE store.notes SET shown_under = ?1 WHERE id = ?2",
+        params![under, id.to_string()],
+    )?;
+    Ok(())
 }
 
 /// Records that the traces of a record are owed a purge, from `at` unless already owed.

@@ -1153,7 +1153,10 @@ fn no_tool_can_flood_a_session() {
         session(&h, "-work", &format!("s{n}"), &format!("{said}{titled}\n"));
     }
     h.run(&["transcripts", "run"]);
+    h.share_all();
     let mut m = reranking(&h);
+    let (company, _) = m.text("search_company", json!({"query": "quokka"}));
+    assert!(company.contains("<note "), "{company}");
     let huge = "&".repeat(100_000);
     let calls = [
         ("search_my_brain", json!({"query": "quokka", "limit": 20})),

@@ -66,7 +66,11 @@ fn effective_is_private_outside_the_shared_folder_and_in_the_save_folder() {
     let some = sharing(Some("work"), "work/saved");
     let of = |s: &Sharing, rel: &str| s.effective(Path::new(rel), Disclosure::Shared);
     assert_eq!(of(&some, "work/a.md"), Disclosure::Shared);
-    assert_eq!(of(&some, "Work/a.md"), Disclosure::Shared);
+    // The grant is the folder as it was chosen: where a disk holds both, `Work` was not.
+    for rel in ["Work/a.md", "WORK/a.md"] {
+        assert_eq!(of(&some, rel), Disclosure::Private, "{rel}");
+    }
+    assert_eq!(of(&some, "work/Saved/a.md"), Disclosure::Private);
     for rel in ["other/a.md", "work/saved/a.md", "works/a.md", "a.md"] {
         assert_eq!(of(&some, rel), Disclosure::Private, "{rel}");
     }

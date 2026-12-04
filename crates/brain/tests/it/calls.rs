@@ -81,6 +81,7 @@ fn a_call_is_recorded_with_what_was_asked_and_what_came_back() {
 #[test]
 fn no_note_text_is_kept() {
     let h = one_note();
+    h.share_all();
     let mut m = Mcp::start(&h);
     let ok = |m: &mut Mcp, tool: &str, args: Value| {
         let (text, err) = m.text(tool, args);
@@ -88,7 +89,8 @@ fn no_note_text_is_kept() {
         text
     };
     ok(&mut m, "search_my_brain", json!({"query": "orchard"}));
-    ok(&mut m, "search_company", json!({"query": "orchard"}));
+    let company = ok(&mut m, "search_company", json!({"query": "orchard"}));
+    assert!(company.contains("waters the orchard"), "{company}");
     ok(&mut m, "due", json!({}));
     ok(
         &mut m,

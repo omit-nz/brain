@@ -33,7 +33,9 @@ impl Sharing {
     /// outside the chosen folder or inside the save folder.
     pub fn effective(&self, rel: &Path, own: Disclosure) -> Disclosure {
         match &self.shared {
-            Some(shared) if under(rel, shared) && !under(rel, &self.save) => own,
+            // The grant is exact: a disk that tells `Work` from `work` holds two folders, and
+            // one was chosen. The save folder folds case, which errs towards private.
+            Some(shared) if rel.starts_with(shared) && !under(rel, &self.save) => own,
             _ => Disclosure::Private,
         }
     }
