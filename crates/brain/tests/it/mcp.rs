@@ -268,10 +268,10 @@ fn the_tool_list_has_share_and_share_off_and_no_other_way_to_grant() {
     }
 }
 
-/// Goes with `READY` in `src/whatsapp.rs`: while a link is refused, nothing an assistant reads
-/// may offer one.
+/// What an assistant reads says to ask in chat before a link, and that only the person's yes in
+/// the window links.
 #[test]
-fn neither_the_tool_nor_the_skill_offers_a_whatsapp_link() {
+fn the_tool_and_the_skill_say_a_window_decides_a_whatsapp_link() {
     let h = indexed(&[]);
     let r = Mcp::start(&h).request("tools/list", json!({}));
     let tools = r["result"]["tools"].as_array().unwrap();
@@ -279,11 +279,8 @@ fn neither_the_tool_nor_the_skill_offers_a_whatsapp_link() {
     let skill = include_str!("../../../../plugin/SKILL.md");
     for text in [tool["description"].as_str().unwrap(), skill] {
         let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            said.contains("not ready in this version") && said.contains("do not offer it"),
-            "{said}"
-        );
-        assert!(!said.contains("yes there"), "{said}");
+        assert!(said.contains("yes there"), "{said}");
+        assert!(!said.contains("not ready"), "{said}");
     }
 }
 

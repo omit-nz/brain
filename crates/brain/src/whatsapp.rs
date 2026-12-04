@@ -33,12 +33,6 @@ mod render;
 
 pub use render::{FOLDER, Renderer};
 
-/// Whether a link can be asked for. Not until brain applies edits and deletes to what it stores
-/// and writes its notes: WhatsApp is told a message arrived, and does not send it again.
-const READY: bool = false;
-const NOT_READY: &str =
-    "linking WhatsApp is not ready in this version of brain; nothing was linked";
-
 /// The longest a drop waits for the service to end: past a store write that waits its whole time
 /// for another writer.
 const PATIENCE: Duration = WAIT.saturating_add(Duration::from_secs(10));
@@ -88,10 +82,7 @@ pub fn act(
             let (chat, by) = chat.context(which)?;
             read_again(dirs, &chat, by, now)
         }
-        Action::Link => {
-            ensure!(READY, NOT_READY);
-            request_link(dirs, &Vault::open(&config.vault)?, now)
-        }
+        Action::Link => request_link(dirs, &Vault::open(&config.vault)?, now),
         Action::Status => {
             Ok(status(dirs, now)?.unwrap_or_else(|| "WhatsApp: not linked".to_string()))
         }

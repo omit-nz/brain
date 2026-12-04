@@ -194,9 +194,9 @@ enum Command {
         folder: String,
     },
     /// Your WhatsApp chats as a source of notes. brain reads and never sends. Linking asks you
-    /// in a window on your screen, and is not ready yet. `hold` keeps a chat out and deletes what
-    /// brain has of it; `unhold` asks you in a window. `resume` writes a chat's note again for a
-    /// day brain stopped writing.
+    /// in a window on your screen. `hold` keeps a chat out and deletes what brain has of it;
+    /// `unhold` asks you in a window. `resume` writes a chat's note again for a day brain stopped
+    /// writing.
     Whatsapp {
         #[arg(value_enum)]
         action: whatsapp::Action,

@@ -5,6 +5,7 @@
 use brain_index::store::Store;
 use brain_index::whatsapp::{WaRequest, WaState};
 use brain_platform::clock::{Clock, SystemClock};
+use brain_platform::dialog;
 use brain_platform::fs::Lock;
 use jiff::SignedDuration;
 use serde_json::json;
@@ -13,8 +14,6 @@ use crate::Home;
 use crate::daemon::{Daemon, until};
 use crate::mcp::{Mcp, indexed};
 
-const NOT_READY: &str =
-    "linking WhatsApp is not ready in this version of brain; nothing was linked";
 const LOGGED_OUT: &str =
     "WhatsApp unlinked brain from your phone; chats stop here until you link again.";
 
@@ -71,17 +70,32 @@ fn request(h: &Home) -> Option<WaRequest> {
     store(h).wa_account().unwrap().and_then(|a| a.request)
 }
 
-/// Until brain stores lines, no door can start a link, daemon running or not.
+/// A door only asks: the daemon links, after the person's yes in a window. With no daemon, or
+/// where brain has no windows, nothing is asked.
 #[test]
-fn a_link_is_answered_as_not_ready_and_asks_for_nothing() {
+fn a_link_is_only_asked_of_a_running_daemon() {
     let h = home();
-    let _daemon = writer(&h);
     let said = refused(&h, "link");
-    assert!(said.contains(NOT_READY), "{said}");
-    let (reply, err) = tool(&h, "link");
-    assert!(err, "{reply}");
-    assert!(reply.contains(NOT_READY), "{reply}");
+    let why = match dialog::supported() {
+        true => "brain is not running",
+        false => "windows are macOS only at first",
+    };
+    assert!(said.contains(why), "{said}");
     assert_eq!(store(&h).wa_account().unwrap(), None);
+
+    // The lock of a daemon, with no daemon behind it to act.
+    let _daemon = writer(&h);
+    let (reply, err) = tool(&h, "link");
+
+    assert_eq!(err, !dialog::supported(), "{reply}");
+    assert_eq!(
+        request(&h),
+        dialog::supported().then_some(WaRequest::Link),
+        "{reply}"
+    );
+    if !err {
+        assert!(reply.starts_with("waiting for the window"), "{reply}");
+    }
 }
 
 #[test]
