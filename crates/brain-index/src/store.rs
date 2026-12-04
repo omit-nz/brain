@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::mark;
-use brain_platform::fs::{FileId, create_dir_private, remove};
+use brain_platform::fs::{FileId, create_dir_private, remove, rename_within};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::config::DbConfig;
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use uuid::Uuid;
 
 use crate::db::{self, Durability};
@@ -396,6 +399,77 @@ pub enum Restored {
     FromCopy(Date),
     /// No copy could be read.
     Fresh,
+}
+
+/// What the name of an unreadable store set aside starts with.
+fn aside_prefix() -> String {
+    format!("{}.unreadable-", files::STORE)
+}
+
+/// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so
+/// a copy can take its place and nothing of it is lost.
+pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Result<()> {
+    let store = data.join(files::STORE);
+    if !unreadable(&store) {
+        return Ok(());
+    }
+    // The logs go first: a log left beside a missing store is deleted when another takes its place.
+    const ENDS: [&str; 3] = ["-wal", "-shm", ""];
+    let mut second = now.as_second();
+    let name = loop {
+        let name = format!("{}{second}", aside_prefix());
+        let taken = ENDS
+            .iter()
+            .any(|end| fs::symlink_metadata(data.join(format!("{name}{end}"))).is_ok());
+        if !taken {
+            break name;
+        }
+        second += 1;
+    };
+    for end in ENDS {
+        let from = format!("{}{end}", files::STORE);
+        let to = format!("{name}{end}");
+        match rename_within(data, Path::new(&from), Path::new(&to)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            moved => moved.with_context(|| format!("setting {from} aside"))?,
+        }
+    }
+    Ok(())
+}
+
+/// Whether SQLite says the file at `path` is not a database it can read whole. Any other failure
+/// says nothing of what it holds, and is left to the open that follows.
+fn unreadable(path: &Path) -> bool {
+    let check = || -> rusqlite::Result<String> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        // A log beside it stays as it was found.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
+    };
+    match check() {
+        Ok(said) => said != "ok",
+        Err(e) => matches!(
+            e.sqlite_error_code(),
+            Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+        ),
+    }
+}
+
+/// The unreadable stores set aside in `data`, by name.
+pub fn set_aside(data: &Path) -> Vec<String> {
+    let prefix = aside_prefix();
+    let mut names: Vec<String> = fs::read_dir(data)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| {
+            name.strip_prefix(&prefix)
+                .is_some_and(|second| second.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's

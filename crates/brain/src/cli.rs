@@ -1274,6 +1274,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let mark = idx.mark_problem(&config.vault)?;
     let folder = idx.shared_folder()?;
     let notice = idx.notice(SILENT_SHARED, store::Door::Status)?;
+    let aside_stores = store::set_aside(&dirs.data);
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
         if notice.is_some()
@@ -1308,6 +1309,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "daemon": daemon,
                 "index": why,
                 "setup_unreadable": aside,
+            "store_unreadable": aside_stores,
                 "vault": config.vault,
                 "version": version,
             });
@@ -1345,6 +1347,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "shared_folder": folder,
             "notices": notice.iter().collect::<Vec<_>>(),
             "setup_unreadable": aside,
+            "store_unreadable": aside_stores,
             "vault": config.vault,
             "version": version,
         });
@@ -1366,6 +1369,12 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notice.clone());
+    lines.extend(aside_stores.iter().map(|name| {
+        format!(
+            "brain could not read its record of your notes and set it aside as {name}; \
+             it went on from the newest copy that read, or a fresh record"
+        )
+    }));
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
     lines.extend(mark);

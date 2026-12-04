@@ -45,6 +45,8 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     if at(files::STORE).is_file() && !at(files::MADE).exists() {
         made(data)?;
     }
+    // An unreadable store is set aside here, and is lost like any other.
+    store::move_unreadable_aside(data, now)?;
     // U1. A store this folder shows it had, by its marker or its copies, with no old index to
     // migrate from.
     let had = at(files::MADE).exists()

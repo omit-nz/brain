@@ -706,3 +706,136 @@ fn a_notice_said_at_one_door_is_still_unsaid_at_the_other() {
     idx.said(SILENT_SHARED, Door::Session).unwrap();
     assert_eq!(idx.notice(SILENT_SHARED, Door::Session).unwrap(), None);
 }
+
+const GARBAGE: &[u8] = b"not a database, a disk fault wrote over it";
+
+fn lose_logs(f: &Fixture) {
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", data_file(f, files::STORE).display()));
+    }
+}
+
+fn copied_vault() -> (Fixture, Vec<(String, String)>) {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    f.put("b.md", "beta\n");
+    upgrade(&f);
+    f.store()
+        .execute("UPDATE vaults SET shared_folder = ''", [])
+        .unwrap();
+    brain_index::store::copy_today(f.data.path(), crate::today()).unwrap();
+    let ids = record_ids(&f);
+    lose_logs(&f);
+    (f, ids)
+}
+
+#[test]
+fn an_unreadable_store_is_moved_aside_and_restored() {
+    let (f, ids) = copied_vault();
+    fs::write(data_file(&f, files::STORE), GARBAGE).unwrap();
+    fs::write(data_file(&f, "store.db-wal"), b"a log of the fault").unwrap();
+    upgrade(&f);
+    let aside = brain_index::store::set_aside(f.data.path());
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(aside[0].starts_with("store.db.unreadable-"), "{aside:?}");
+    assert_eq!(fs::read(data_file(&f, &aside[0])).unwrap(), GARBAGE);
+    assert_eq!(
+        fs::read(data_file(&f, &format!("{}-wal", aside[0]))).unwrap(),
+        b"a log of the fault"
+    );
+    assert_eq!(record_ids(&f), ids);
+    let shared: Option<String> = one(&f.store(), "SELECT shared_folder FROM vaults", []);
+    assert_eq!(shared, None, "the shared folder is never restored");
+}
+
+#[test]
+fn an_unreadable_store_with_no_copy_starts_fresh_and_keeps_the_file() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    upgrade(&f);
+    lose_logs(&f);
+    fs::write(data_file(&f, files::STORE), GARBAGE).unwrap();
+    upgrade(&f);
+    let aside = brain_index::store::set_aside(f.data.path());
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(fs::read(data_file(&f, &aside[0])).unwrap(), GARBAGE);
+    assert_eq!(record_ids(&f).len(), 1);
+}
+
+/// Two faults within one second keep two files.
+#[test]
+fn a_second_unreadable_store_does_not_replace_the_first() {
+    let (f, _) = copied_vault();
+    let now = crate::now();
+    for text in [&b"first fault"[..], b"second fault"] {
+        lose_logs(&f);
+        fs::write(data_file(&f, files::STORE), text).unwrap();
+        ready(f.data.path(), &f.vault(), now).unwrap();
+    }
+    let mut held: Vec<Vec<u8>> = brain_index::store::set_aside(f.data.path())
+        .iter()
+        .map(|n| fs::read(data_file(&f, n)).unwrap())
+        .collect();
+    held.sort();
+    assert_eq!(held, [&b"first fault"[..], b"second fault"]);
+}
+
+/// A store whose pages are damaged but whose header reads is found by the check.
+#[test]
+fn a_store_that_fails_its_check_is_moved_aside() {
+    let (f, ids) = copied_vault();
+    let store = data_file(&f, files::STORE);
+    let mut bytes = fs::read(&store).unwrap();
+    let page = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+    bytes[page..].fill(0xAB);
+    fs::write(&store, &bytes).unwrap();
+    upgrade(&f);
+    assert_eq!(brain_index::store::set_aside(f.data.path()).len(), 1);
+    assert_eq!(record_ids(&f), ids);
+}
+
+/// With its list of tables damaged SQLite answers no query, and says why with an error.
+#[test]
+fn a_store_whose_schema_is_damaged_is_moved_aside() {
+    let (f, ids) = copied_vault();
+    let store = data_file(&f, files::STORE);
+    let mut bytes = fs::read(&store).unwrap();
+    let page = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+    bytes[100..page].fill(0xAB);
+    fs::write(&store, &bytes).unwrap();
+    upgrade(&f);
+    assert_eq!(brain_index::store::set_aside(f.data.path()).len(), 1);
+    assert_eq!(record_ids(&f), ids);
+}
+
+#[test]
+fn a_store_from_a_newer_brain_is_not_moved_aside() {
+    let (f, _) = copied_vault();
+    f.store()
+        .execute(
+            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+    assert!(ready(f.data.path(), &f.vault(), crate::now()).is_err());
+    assert!(brain_index::store::set_aside(f.data.path()).is_empty());
+    let version: String = one(
+        &f.store(),
+        "SELECT value FROM meta WHERE key = 'schema_version'",
+        [],
+    );
+    assert_eq!(version, "99");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_may_not_be_opened_is_not_moved_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, _) = copied_vault();
+    let store = data_file(&f, files::STORE);
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
+    // brain makes its own file its own again as it opens it.
+    let _ = ready(f.data.path(), &f.vault(), crate::now());
+    assert!(store.is_file());
+    assert!(brain_index::store::set_aside(f.data.path()).is_empty());
+}

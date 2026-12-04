@@ -177,6 +177,34 @@ fn a_lost_store_with_no_copy_is_said() {
     assert!(store.is_file());
 }
 
+#[test]
+fn status_says_a_store_was_set_aside() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    let data = h.home.path().join("data");
+    let store = data.join(files::STORE);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", store.display()));
+    }
+    fs::write(&store, "not a database").unwrap();
+    h.run(&["index"]);
+    let name = fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.starts_with("store.db.unreadable-"))
+        .expect("the unreadable store is kept");
+    let said = format!(
+        "brain could not read its record of your notes and set it aside as {name}; \
+         it went on from the newest copy that read, or a fresh record"
+    );
+    let text = h.run(&["status"]);
+    assert!(text.contains(&said), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
+    assert_eq!(json["store_unreadable"], json!([name]));
+}
+
 fn record_ids(h: &Home) -> Vec<String> {
     let c = Connection::open(h.home.path().join("data").join(files::STORE)).unwrap();
     let mut st = c.prepare("SELECT id FROM notes").unwrap();
