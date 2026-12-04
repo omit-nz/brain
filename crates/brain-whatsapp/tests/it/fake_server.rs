@@ -1,0 +1,311 @@
+//! A WhatsApp that lives in the test process: the server half of the Noise XX
+//! handshake, answers to the queries a login makes, and a record of every
+//! stanza the client sends. Adapted from the port's `bench_support`
+//! (whatsapp-rust 0.8.0, MIT), which is not public.
+//!
+//! Every client here gets this transport, no HTTP, a fixed version and no
+//! certificate check, so nothing reaches WhatsApp.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::{Bytes, BytesMut};
+use wacore_noise::test_util::build_cert_chain_bytes;
+use whatsapp_rust::TokioRuntime;
+use whatsapp_rust::client::{Client, ClientBuilder};
+use whatsapp_rust::handshake::NoiseCertPolicy;
+use whatsapp_rust::http::{HttpClient, HttpError, HttpRequest, HttpResponse};
+use whatsapp_rust::store::commands::DeviceCommand;
+use whatsapp_rust::store::persistence_manager::PersistenceManager;
+use whatsapp_rust::transport::{Transport, TransportError, TransportEvent, TransportFactory};
+use whatsapp_rust::wacore::handshake::{NoiseCipher, NoiseHandshake};
+use whatsapp_rust::wacore::libsignal::protocol::KeyPair;
+use whatsapp_rust::wacore::store::InMemoryBackend;
+use whatsapp_rust::wacore_binary::consts::{NOISE_PATTERN_XX, WA_CONN_HEADER};
+use whatsapp_rust::wacore_binary::{Node, OwnedNodeRef, marshal};
+use whatsapp_rust::waproto;
+use whatsapp_rust::waproto::whatsapp as wa;
+use whatsapp_rust::{Jid, NodeBuilder, Server};
+
+pub const OWN_NUMBER: &str = "15550000001";
+pub const DEADLINE: Duration = Duration::from_secs(30);
+
+enum State {
+    Hello,
+    Finish(Box<NoiseHandshake>, KeyPair),
+    Open {
+        read: NoiseCipher,
+        write: NoiseCipher,
+        received: u32,
+        sent: u32,
+    },
+    Closed,
+}
+
+struct Wire {
+    state: Mutex<State>,
+    to_client: async_channel::Sender<TransportEvent>,
+    from_server: async_channel::Receiver<TransportEvent>,
+    sent: Mutex<Vec<Node>>,
+}
+
+#[derive(Clone)]
+pub struct FakeServer(Arc<Wire>);
+
+impl FakeServer {
+    pub fn start() -> Self {
+        let (to_client, from_server) = async_channel::unbounded();
+        Self(Arc::new(Wire {
+            state: Mutex::new(State::Hello),
+            to_client,
+            from_server,
+            sent: Mutex::new(Vec::new()),
+        }))
+    }
+
+    /// Every stanza the client has sent, in order.
+    pub fn sent(&self) -> Vec<Node> {
+        self.0.sent.lock().unwrap().clone()
+    }
+
+    /// Waits until the client has sent a stanza that matches.
+    pub async fn wait_for(&self, what: &str, matches: impl Fn(&Node) -> bool) {
+        tokio::time::timeout(DEADLINE, async {
+            while !self.sent().iter().any(&matches) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the client never sent {what}: {:?}", self.sent()));
+    }
+
+    /// Sends the client one stanza.
+    pub fn deliver(&self, node: Node) {
+        let mut state = self.0.state.lock().unwrap();
+        let State::Open { write, sent, .. } = &mut *state else {
+            panic!("the handshake has not finished");
+        };
+        let encrypted = write
+            .encrypt_with_counter(*sent, &marshal(&node).unwrap())
+            .unwrap();
+        *sent += 1;
+        let frame = whatsapp_rust::wacore::framing::encode_frame(&encrypted, None).unwrap();
+        self.0
+            .to_client
+            .try_send(TransportEvent::DataReceived(frame.into()))
+            .unwrap();
+    }
+
+    fn handshake_reply(&self, frame: Vec<u8>) {
+        let frame = whatsapp_rust::wacore::framing::encode_frame(&frame, None).unwrap();
+        self.0
+            .to_client
+            .try_send(TransportEvent::DataReceived(frame.into()))
+            .unwrap();
+    }
+
+    /// One frame from the client.
+    fn take(&self, body: &[u8]) {
+        let state = std::mem::replace(&mut *self.0.state.lock().unwrap(), State::Closed);
+        let next = match state {
+            State::Hello => self.hello(body),
+            State::Finish(mut noise, ephemeral) => {
+                let finish = waproto::codec::handshake_message_decode(body)
+                    .unwrap()
+                    .client_finish
+                    .into_option()
+                    .unwrap();
+                let peer: [u8; 32] = noise
+                    .decrypt(&finish.r#static.unwrap())
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+                noise
+                    .mix_shared_secret(ephemeral.private_key.serialize(), &peer)
+                    .unwrap();
+                noise.decrypt(&finish.payload.unwrap()).unwrap();
+                let (read, write) = noise.finish().unwrap();
+                *self.0.state.lock().unwrap() = State::Open {
+                    read,
+                    write,
+                    received: 0,
+                    sent: 0,
+                };
+                self.deliver(
+                    NodeBuilder::new("success")
+                        .attr("lid", "100000000000001:1@lid")
+                        .build(),
+                );
+                return;
+            }
+            State::Open {
+                read,
+                write,
+                received,
+                sent,
+            } => {
+                let mut plain = BytesMut::from(body);
+                read.decrypt_in_place_with_counter(received, &mut plain)
+                    .unwrap();
+                let unpacked = whatsapp_rust::wacore_binary::util::unpack(&plain).unwrap();
+                let node = OwnedNodeRef::new(unpacked.into_owned()).unwrap();
+                let node = node.get().to_owned();
+                *self.0.state.lock().unwrap() = State::Open {
+                    read,
+                    write,
+                    received: received + 1,
+                    sent,
+                };
+                self.answer(&node);
+                self.0.sent.lock().unwrap().push(node);
+                return;
+            }
+            State::Closed => return,
+        };
+        *self.0.state.lock().unwrap() = next;
+    }
+
+    fn hello(&self, body: &[u8]) -> State {
+        let hello = waproto::codec::handshake_message_decode(body).unwrap();
+        let peer: [u8; 32] = hello
+            .client_hello
+            .into_option()
+            .unwrap()
+            .ephemeral
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let identity = KeyPair::generate(&mut rand::rng());
+        let ephemeral = KeyPair::generate(&mut rand::rng());
+        let identity_public: [u8; 32] = *identity.public_key.public_key_bytes();
+        let ephemeral_public = ephemeral.public_key.public_key_bytes().to_vec();
+        let mut noise = NoiseHandshake::new(NOISE_PATTERN_XX, &WA_CONN_HEADER).unwrap();
+        noise.authenticate(&peer);
+        noise.authenticate(&ephemeral_public);
+        noise
+            .mix_shared_secret(ephemeral.private_key.serialize(), &peer)
+            .unwrap();
+        let encrypted_static = noise.encrypt(&identity_public).unwrap();
+        noise
+            .mix_shared_secret(identity.private_key.serialize(), &peer)
+            .unwrap();
+        let payload = noise
+            .encrypt(&build_cert_chain_bytes(&identity_public))
+            .unwrap();
+        let mut server_hello = wa::handshake_message::ServerHello::default();
+        server_hello.ephemeral = Some(ephemeral_public);
+        server_hello.r#static = Some(encrypted_static);
+        server_hello.payload = Some(payload);
+        let mut response = wa::HandshakeMessage::default();
+        response.server_hello = server_hello.into();
+        self.handshake_reply(waproto::codec::handshake_message_to_vec(&response));
+        State::Finish(Box::new(noise), ephemeral)
+    }
+
+    /// Queries are answered, so a login runs to its end: the active mark and
+    /// the keepalive succeed, anything else is an error the port tolerates.
+    fn answer(&self, node: &Node) {
+        let node_ref = node.as_node_ref();
+        if node_ref.tag != "iq" {
+            return;
+        }
+        let Some(id) = node_ref.attrs().optional_string("id") else {
+            return;
+        };
+        let succeeds = node_ref.get_optional_child("active").is_some()
+            || node_ref
+                .attrs()
+                .optional_string("xmlns")
+                .is_some_and(|ns| ns == "w:p");
+        let mut reply = NodeBuilder::new("iq")
+            .attr("id", id.as_ref())
+            .attr("from", Jid::new("", Server::Pn))
+            .attr("type", if succeeds { "result" } else { "error" });
+        if !succeeds {
+            reply = reply.children([NodeBuilder::new("error")
+                .attr("code", "503")
+                .attr("text", "the fake server does not do this")
+                .build()]);
+        }
+        self.deliver(reply.build());
+    }
+}
+
+#[async_trait]
+impl Transport for FakeServer {
+    async fn send(&self, data: Bytes) -> Result<(), TransportError> {
+        let mut rest: &[u8] = &data;
+        if matches!(*self.0.state.lock().unwrap(), State::Hello) {
+            rest = rest.strip_prefix(&WA_CONN_HEADER[..]).unwrap();
+        }
+        while let [a, b, c, tail @ ..] = rest {
+            let length = usize::from(*a) << 16 | usize::from(*b) << 8 | usize::from(*c);
+            self.take(&tail[..length]);
+            rest = &tail[length..];
+        }
+        Ok(())
+    }
+
+    async fn disconnect(&self) {
+        self.0.to_client.close();
+    }
+}
+
+#[async_trait]
+impl TransportFactory for FakeServer {
+    async fn create_transport(
+        &self,
+    ) -> Result<(Arc<dyn Transport>, async_channel::Receiver<TransportEvent>), TransportError> {
+        Ok((Arc::new(self.clone()), self.0.from_server.clone()))
+    }
+}
+
+pub struct NoHttp;
+
+#[async_trait]
+impl HttpClient for NoHttp {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, HttpError> {
+        Err(std::io::Error::other("a test never speaks HTTP").into())
+    }
+}
+
+/// A device that is already linked, with its keys in memory.
+pub async fn linked_device(number: &str) -> Arc<PersistenceManager> {
+    let manager = Arc::new(
+        PersistenceManager::new(Arc::new(InMemoryBackend::new()))
+            .await
+            .unwrap(),
+    );
+    let mut account = wa::ADVSignedDeviceIdentity::default();
+    account.details = Some(vec![0; 32]);
+    account.account_signature_key = Some(vec![0; 32]);
+    account.account_signature = Some(vec![0; 64]);
+    account.device_signature = Some(vec![0; 64]);
+    for command in [
+        DeviceCommand::SetId(Some(Jid::new(number, Server::Pn).with_device(1))),
+        DeviceCommand::SetLid(Some(
+            Jid::new("100000000000001", Server::Lid).with_device(1),
+        )),
+        DeviceCommand::SetPushName("Test Mac".into()),
+        DeviceCommand::SetAccount(Some(account)),
+    ] {
+        manager.process_command(command).await;
+    }
+    manager
+}
+
+/// A client of the port that can only reach `server`.
+pub async fn client(server: &FakeServer) -> Arc<Client> {
+    ClientBuilder::new()
+        .with_runtime(TokioRuntime)
+        .with_persistence_manager(linked_device(OWN_NUMBER).await)
+        .with_transport_factory(server.clone())
+        .with_http_client(NoHttp)
+        .with_version_override((2, 3000, 0))
+        .with_noise_cert_policy(NoiseCertPolicy::DangerSkipCertChainVerify)
+        .build()
+        .await
+        .unwrap()
+        .into_client()
+}

@@ -467,6 +467,12 @@ dependencies = [
 name = "brain-whatsapp"
 version = "0.6.0"
 dependencies = [
+ "async-channel",
+ "async-trait",
+ "bytes",
+ "rand 0.10.4",
+ "tokio",
+ "wacore-noise",
  "whatsapp-rust",
 ]
 

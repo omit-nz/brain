@@ -1316,3 +1316,29 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         assert!(!removes_told(fine), "{fine}");
     }
 }
+
+/// Rust files that turn off the certificate check on WhatsApp's connection and
+/// are not a test. Only the fake server in a test may.
+fn skips_whatsapps_certificate(files: &[(PathBuf, String)]) -> Vec<&Path> {
+    files
+        .iter()
+        .filter(|(path, text)| {
+            text.contains("DangerSkipCertChainVerify")
+                && !path.components().any(|c| c.as_os_str() == "tests")
+        })
+        .map(|(path, _)| path.as_path())
+        .collect()
+}
+
+#[test]
+fn only_a_test_skips_whatsapps_certificate() {
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    assert_eq!(skips_whatsapps_certificate(&files), Vec::<&Path>::new());
+
+    let stray = [(
+        PathBuf::from("crates/brain-whatsapp/src/live.rs"),
+        "NoiseCertPolicy::DangerSkipCertChainVerify".to_owned(),
+    )];
+    assert_eq!(skips_whatsapps_certificate(&stray).len(), 1);
+}
