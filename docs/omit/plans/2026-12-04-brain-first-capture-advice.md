@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use omit:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**What shipped:** Task 2 only. Task 1 was built and is held on `hold/brain-first-record-hook` (last line of the Ledger). The goal, architecture and tasks below are the plan as written.
+**What shipped:** Task 2 only. Task 1 was built and is held on `hold/brain-first-record-hook` (the Ledger's Ruling line). The goal, architecture and tasks below are the plan as written.
 
 **Goal:** a Claude Code session that creates a record outside the notes folder is told at once to search brain and offer to save it.
 
