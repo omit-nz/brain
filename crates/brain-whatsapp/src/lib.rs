@@ -2,6 +2,7 @@
 
 mod backoff;
 mod client;
+pub mod live;
 mod session;
 
 use brain_platform::keychain::Key;

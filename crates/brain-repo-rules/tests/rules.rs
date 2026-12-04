@@ -1343,3 +1343,54 @@ fn only_a_test_skips_whatsapps_certificate() {
     )];
     assert_eq!(skips_whatsapps_certificate(&stray).len(), 1);
 }
+
+/// Rust files that name any of `names`.
+fn naming<'a>(files: &'a [(PathBuf, String)], names: &[&str]) -> Vec<&'a Path> {
+    files
+        .iter()
+        .filter(|(_, text)| names.iter().any(|name| text.contains(name)))
+        .map(|(path, _)| path.as_path())
+        .collect()
+}
+
+/// A test reaches the network if it builds WhatsApp's real transport or HTTP
+/// client, so one file of brain builds them and every test hands the client a
+/// fake. The names are spelled in two parts, so this file is not found.
+#[test]
+fn real_transport_is_built_in_one_file_only() {
+    let real = [
+        concat!("TokioWebSocket", "TransportFactory"),
+        concat!("Ureq", "HttpClient"),
+    ];
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = naming(&files, &real)
+        .into_iter()
+        .map(|path| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(found, [Path::new("crates/brain-whatsapp/src/live.rs")]);
+
+    for name in real {
+        let stray = [(
+            PathBuf::from("crates/brain/tests/it/stray.rs"),
+            format!("{name}::new()"),
+        )];
+        assert_eq!(naming(&stray, &real).len(), 1);
+    }
+}
+
+/// WhatsApp sends what history it chooses. The port can also ask a phone for
+/// older messages, and brain never calls that.
+#[test]
+fn brain_never_asks_whatsapp_for_history() {
+    let asking = [concat!("fetch_message_", "history")];
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    assert_eq!(naming(&files, &asking), Vec::<&Path>::new());
+
+    let stray = [(
+        PathBuf::from("crates/brain-whatsapp/src/client.rs"),
+        format!("client.{}_with_id(chat)", asking[0]),
+    )];
+    assert_eq!(naming(&stray, &asking).len(), 1);
+}

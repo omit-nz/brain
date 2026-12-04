@@ -4360,6 +4360,7 @@ dependencies = [
  "wacore-binary",
  "waproto",
  "whatsapp-rust-tokio-transport",
+ "whatsapp-rust-ureq-http-client",
  "zeroize",
 ]
 
@@ -4382,6 +4383,19 @@ dependencies = [
  "tokio-websockets",
  "wacore",
  "webpki-roots",
+]
+
+[[package]]
+name = "whatsapp-rust-ureq-http-client"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec76bd6e0fb6cf2fd20a4e18eb693c74bfc3bd27164381eca45970f178f365cb"
+dependencies = [
+ "async-trait",
+ "thiserror 2.0.21",
+ "tokio",
+ "ureq",
+ "wacore",
 ]
 
 [[package]]

@@ -1,0 +1,32 @@
+//! The one file that reaches WhatsApp itself: the real transport, HTTP client, Keychain and
+//! clock. Everything else is handed its own, which a repo rule holds.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use brain_platform::clock::SystemClock;
+use brain_platform::keychain::MacKeychain;
+use tokio::sync::mpsc::unbounded_channel;
+use whatsapp_rust::handshake::NoiseCertPolicy;
+use whatsapp_rust::http::UreqHttpClient;
+use whatsapp_rust::transport::TokioWebSocketTransportFactory;
+
+use crate::{Deps, Ended, Stop};
+
+/// Runs the account's client against WhatsApp, as `run` does.
+pub fn run(data: PathBuf, stop: Stop) -> anyhow::Result<Ended> {
+    // Nothing reads the events yet, so they are dropped.
+    let (events, _) = unbounded_channel();
+    let deps = Deps {
+        data,
+        keychain: Box::new(MacKeychain),
+        transport: Arc::new(TokioWebSocketTransportFactory::new()),
+        http: Arc::new(UreqHttpClient::new()),
+        // The port asks WhatsApp which version is current.
+        version: None,
+        certificates: NoiseCertPolicy::Strict,
+        clock: Arc::new(SystemClock),
+        events,
+    };
+    crate::run(deps, stop)
+}
