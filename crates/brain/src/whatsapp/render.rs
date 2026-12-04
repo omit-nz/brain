@@ -1729,6 +1729,24 @@ mod tests {
         }
     }
 
+    /// A hold can land while a day is being resumed. The trigger stands in for it, marking the day
+    /// as the index records where the file went.
+    #[test]
+    fn resume_keeps_a_moved_copy_out_when_a_hold_lands_during_it() {
+        let (h, ana) = stopped();
+        h.index().reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        let moved = record_at(&h, ANA);
+        rename_within(&h.vault.root, Path::new(ANA), Path::new("kept.md")).unwrap();
+        h.run(
+            "CREATE TRIGGER a_hold AFTER INSERT ON history WHEN NEW.what = 'moved'
+             BEGIN UPDATE wa_days SET held_words = 1; END",
+        );
+
+        again(&h, ana).unwrap();
+
+        assert_eq!(kept_out(&h), [moved]);
+    }
+
     /// The record at the day's path is the new note's from now on, whatever was kept out as it.
     #[test]
     fn resume_lets_in_the_note_it_writes_anew() {
