@@ -12,8 +12,9 @@ use super::usage::counted;
 
 const X25519MLKEM768: u16 = 0x11EC;
 
-/// The variables reqwest takes a proxy from.
-const PROXIES: [&str; 6] = [
+/// The variables reqwest takes a proxy from, and REQUEST_METHOD, which makes it ignore them all.
+const PROXIES: [&str; 7] = [
+    "REQUEST_METHOD",
     "HTTPS_PROXY",
     "https_proxy",
     "ALL_PROXY",
