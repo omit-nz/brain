@@ -1,9 +1,7 @@
 //! The notes' links as a search walks them: personalised PageRank from the notes it found first.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-/// A walk stops once its scores move by less than this in all.
-const SETTLED: f64 = 1e-8;
 /// A note the walk barely reaches is not ranked by it.
 const REACHED: f64 = 1e-6;
 
@@ -27,11 +25,12 @@ impl Links {
     /// The `TOP_K` notes the walk reaches from `seeds`, best first, the seeds left out. Notes
     /// that score the same keep the order they were given in.
     pub(crate) fn walk(&self, seeds: &[String], damping: f32, iterations: usize) -> Vec<&str> {
-        let scores = self.scores(seeds, damping, iterations);
-        let seeds: HashSet<&str> = seeds.iter().map(String::as_str).collect();
-        let mut reached: Vec<usize> = (0..scores.len())
-            .filter(|&i| scores[i] > REACHED && !seeds.contains(self.paths[i].as_str()))
-            .collect();
+        let from = self.places(seeds);
+        let mut scores = self.scores(&from, damping, iterations);
+        for &i in &from {
+            scores[i] = 0.0;
+        }
+        let mut reached: Vec<usize> = (0..scores.len()).filter(|&i| scores[i] > REACHED).collect();
         reached.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
         reached.truncate(ll_core::TOP_K);
         reached
@@ -40,21 +39,21 @@ impl Links {
             .collect()
     }
 
-    /// Each note's personalised PageRank, a seed with fewer links to it weighing more.
-    fn scores(&self, seeds: &[String], damping: f32, iterations: usize) -> Vec<f64> {
+    /// Where the `seeds` that name a note are in `paths`.
+    fn places(&self, seeds: &[String]) -> Vec<usize> {
         let wanted: HashSet<&str> = seeds.iter().map(String::as_str).collect();
-        let at: HashMap<&str, usize> = self
-            .paths
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| wanted.contains(p.as_str()))
-            .map(|(i, p)| (p.as_str(), i))
-            .collect();
+        (0..self.paths.len())
+            .filter(|&i| wanted.contains(self.paths[i].as_str()))
+            .collect()
+    }
+
+    /// Each note's personalised PageRank from the notes at `seeds`, a seed with fewer links to
+    /// it weighing more.
+    fn scores(&self, seeds: &[usize], damping: f32, iterations: usize) -> Vec<f64> {
         let mut from: Vec<(usize, f64)> = seeds
             .iter()
-            .filter_map(|s| at.get(s.as_str()).copied())
-            .filter(|&i| !self.to[i].is_empty())
-            .map(|i| (i, 1.0 / (self.to[i].len() as f64 + 1.0)))
+            .filter(|&&i| !self.to[i].is_empty())
+            .map(|&i| (i, 1.0 / (self.to[i].len() as f64 + 1.0)))
             .collect();
         let total: f64 = from.iter().map(|(_, w)| w).sum();
         for (_, w) in &mut from {
@@ -80,11 +79,7 @@ impl Links {
                     }
                 }
             }
-            let moved: f64 = scores.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
             std::mem::swap(&mut scores, &mut next);
-            if moved < SETTLED {
-                break;
-            }
         }
         scores
     }
@@ -93,9 +88,9 @@ impl Links {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::DAMPING;
     use ll_core::graph::{GraphEdges, personalized_pagerank};
-
-    const DAMPING: f32 = 0.5;
+    use std::collections::HashMap;
 
     fn names(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("n{i:03}.md")).collect()
@@ -151,7 +146,7 @@ mod tests {
             let ours = links.walk(&seeds, DAMPING, ll_core::PAGERANK_ITERS);
             assert_eq!(ours.len(), theirs.len(), "round {round}");
             // Compared by score, so that ties at the cut may name different notes.
-            let all = links.scores(&seeds, DAMPING, ll_core::PAGERANK_ITERS);
+            let all = links.scores(&links.places(&seeds), DAMPING, ll_core::PAGERANK_ITERS);
             let mut mine: Vec<f64> = ours
                 .iter()
                 .map(|p| all[paths.iter().position(|q| q == p).unwrap()])

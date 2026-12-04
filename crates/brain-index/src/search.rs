@@ -208,6 +208,8 @@ const POOL: usize = 200;
 /// How many of the top the cross-encoder reorders.
 const RERANK_TOP: usize = 30;
 const SEEDS: usize = 5;
+pub(crate) const DAMPING: f32 = 0.85;
+const SNIPPET_CHARS: usize = 200;
 
 /// The `n` notes the rankings put first. Notes they score the same go by path, so a search
 /// lists the same ones every time.
@@ -217,8 +219,6 @@ fn best(fused: HashMap<String, f64>, n: usize) -> Vec<(String, f64)> {
     best.truncate(n);
     best
 }
-const DAMPING: f32 = 0.85;
-const SNIPPET_CHARS: usize = 200;
 
 fn snippet(body: &str) -> String {
     let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -560,7 +560,9 @@ impl Index {
     /// Links between notes in `items`, both ways, with targets resolved by lowercased file stem
     /// as wikilinks are. A note outside `items` is not in the graph, so it cannot be reached.
     fn links(&self, items: &str) -> anyhow::Result<Links> {
-        let mut st = self.conn.prepare(&format!("SELECT path FROM {items}"))?;
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT path FROM {items} ORDER BY path"))?;
         let paths: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let at: HashMap<&str, usize> = paths.iter().map(String::as_str).zip(0..).collect();
         let by_stem: HashMap<String, usize> = paths.iter().map(|p| stem(p)).zip(0..).collect();
