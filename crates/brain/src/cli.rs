@@ -1220,7 +1220,7 @@ fn lost_rows(lost: &[brain_index::store::Lost]) -> Vec<serde_json::Value> {
 fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     if folder == "off" {
-        share::off(dirs, &config.vault, now)?;
+        share::off(dirs)?;
         println!("{}", share::OFF);
         return Ok(());
     }

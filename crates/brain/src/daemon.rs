@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
 use brain_index::store::Store;
@@ -94,8 +94,8 @@ fn requests_every() -> Duration {
 struct Asking {
     vault: String,
     folder: String,
-    /// When it was asked for.
-    at: jiff::Timestamp,
+    /// How often sharing had been turned off when it was asked for.
+    offs: u64,
     answer: Receiver<io::Result<Answer>>,
 }
 
@@ -126,17 +126,38 @@ fn share_turn(
             Err(e) => Err(e),
         },
     };
+    keep(dirs, outcome, now);
+}
+
+/// Keeps what came of a request for the person to be told, with no window waiting any more.
+fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
     let outcome = outcome.map_or_else(
         |e| {
             eprintln!("{}", terminal(&format!("share: {e:#}")));
-            format!("failed: {e:#}")
+            share::failed(&e)
         },
         str::to_string,
     );
-    let kept = Store::open(&dirs.data)
-        .and_then(|s| s.set_meta(share::RESULT, &format!("{outcome} ({now})")));
+    let kept = Store::open(&dirs.data).and_then(|s| {
+        s.set_meta(share::RESULT, &format!("{outcome} ({now})"))?;
+        s.set_meta(share::OPEN, "")
+    });
     if let Err(e) = kept {
         eprintln!("{}", terminal(&format!("share: {e:#}")));
+    }
+}
+
+/// Says that a window open when an earlier serve ended was never answered: its request is gone,
+/// and nothing reads what it answers now.
+fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
+    match Store::open(&dirs.data).and_then(|s| s.meta(share::OPEN)) {
+        Ok(Some(open)) if !open.is_empty() => keep(
+            dirs,
+            Err(anyhow::anyhow!("it was left unanswered; ask again")),
+            now,
+        ),
+        Ok(_) => {}
+        Err(e) => eprintln!("{}", terminal(&format!("share: {e:#}"))),
     }
 }
 
@@ -151,12 +172,17 @@ fn open_window(
     let Some(request) = share::take(dirs, now)? else {
         return Ok(None);
     };
+    ensure!(
+        request.vault == vault.root,
+        "a share request left for another notes folder was dropped; ask again"
+    );
     let store = Store::open(&dirs.data)?;
     let id = store
         .vault_id(&vault.root)?
         .context("brain has no record of this vault")?;
     let folder = share::resolve(vault, &store.save_folder(&id)?, &request.folder)?;
     let (title, text, yes) = share::window(idx.shared_count(&folder)?, &folder);
+    store.set_meta(share::OPEN, "yes")?;
     let (tx, answer) = mpsc::channel();
     std::thread::spawn(move || {
         let (text, yes) = (&text, yes);
@@ -165,7 +191,7 @@ fn open_window(
     Ok(Some(Asking {
         vault: id,
         folder,
-        at: request.at,
+        offs: request.offs,
         answer,
     }))
 }
@@ -173,7 +199,7 @@ fn open_window(
 /// Acts on a window's answer: the one place a folder becomes shared.
 fn answered(dirs: &Dirs, asking: &Asking, answer: Answer) -> anyhow::Result<&'static str> {
     if answer == Answer::No
-        || !Store::open(&dirs.data)?.grant_share(&asking.vault, &asking.folder, asking.at)?
+        || !Store::open(&dirs.data)?.grant_share(&asking.vault, &asking.folder, asking.offs)?
     {
         return Ok("no");
     }
@@ -436,12 +462,18 @@ fn serve(
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
+    say_unanswered(dirs, clock.now());
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
             eprintln!("the vault has changed; starting over on it");
             return Ok(None);
         }
+        let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
+        // A window says how many notes a folder holds, so a waiting request gets a pass of its
+        // own first: a note saved a moment ago is counted.
+        let request = polled && asking.is_none() && share::waiting(dirs);
+        due |= request;
         if due {
             passes += 1;
             if rewatch && watcher.watch(&vault.root, RecursiveMode::Recursive).is_ok() {
@@ -521,9 +553,12 @@ fn serve(
             }
             follow_said = said;
         }
-        if last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every()) {
+        if polled {
             last_request = Some(Instant::now());
-            share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
+            // A request left since the look above waits for the next poll, and its pass.
+            if request || asking.is_some() {
+                share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
+            }
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);

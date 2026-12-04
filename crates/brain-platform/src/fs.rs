@@ -233,6 +233,14 @@ pub fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes whatever is at `path`, a folder with all in it, and following no link.
+pub fn remove_any(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        _ => remove(path),
+    }
+}
+
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.
 /// Returns the new path relative to `root`.
 pub fn archive(root: &Path, rel: &Path, archive_dir: &Path) -> io::Result<PathBuf> {

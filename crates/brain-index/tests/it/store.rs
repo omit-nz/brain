@@ -1207,7 +1207,7 @@ fn a_mark_another_record_holds_is_not_taken_twice() {
 }
 
 #[test]
-fn clear_share_records_when() {
+fn clear_share_clears_every_vault_and_refuses_a_yes_asked_before() {
     let f = Fixture::new();
     f.put("a.md", "a note\n");
     pass(&f);
@@ -1227,20 +1227,18 @@ fn clear_share_records_when() {
             .map(Result::unwrap)
             .collect::<Vec<_>>()
     };
-    assert_eq!(store.share_off_at().unwrap(), None);
-    let at = crate::now();
-    assert!(store.grant_share(&id, "work", at).unwrap());
-    assert_eq!(rows(), [Some("work".to_string()), None]);
-    assert!(store.grant_share("no such vault", "work", at).is_err());
-    store.clear_share(&id, at).unwrap();
+    let other_id: String = one(&f.store(), "SELECT id FROM vaults WHERE id != ?1", [&id]);
+    let before = store.share_offs().unwrap();
+    assert!(store.grant_share(&id, "work", before).unwrap());
+    assert!(store.grant_share(&other_id, "", before).unwrap());
+    assert_eq!(rows(), [Some("work".to_string()), Some(String::new())]);
+    assert!(store.grant_share("no such vault", "work", before).is_err());
+    store.clear_share().unwrap();
     assert_eq!(rows(), [None, None]);
-    assert_eq!(store.share_off_at().unwrap(), Some(at));
-    let second = jiff::SignedDuration::from_secs(1);
-    for asked in [at - second, at] {
-        assert!(!store.grant_share(&id, "work", asked).unwrap(), "{asked}");
-        assert_eq!(rows(), [None, None]);
-    }
-    assert!(store.grant_share(&id, "work", at + second).unwrap());
+    assert!(!store.grant_share(&id, "work", before).unwrap());
+    assert_eq!(rows(), [None, None]);
+    let after = store.share_offs().unwrap();
+    assert!(store.grant_share(&id, "work", after).unwrap());
     assert_eq!(rows(), [Some("work".to_string()), None]);
 }
 

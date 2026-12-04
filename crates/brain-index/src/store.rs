@@ -17,7 +17,8 @@ use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
 
-const SHARE_OFF_AT: &str = "share.off_at";
+/// How often sharing has been turned off.
+const SHARE_OFFS: &str = "share.offs";
 
 pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/store/0001_store.sql"),
@@ -187,12 +188,12 @@ impl Store {
         Ok(held.into())
     }
 
-    /// Shares `folder` of the vault `vault`, asked for at `asked`: nothing, and `false`, when
-    /// sharing was turned off since. A person's yes in a window is the one reason to, so the
-    /// daemon is the one caller.
-    pub fn grant_share(&self, vault: &str, folder: &str, asked: Timestamp) -> anyhow::Result<bool> {
+    /// Shares `folder` of the vault `vault`, asked for when sharing had been turned off `offs`
+    /// times: nothing, and `false`, when it has been turned off since. A person's yes in a window
+    /// is the one reason to, so the daemon is the one caller.
+    pub fn grant_share(&self, vault: &str, folder: &str, offs: u64) -> anyhow::Result<bool> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        if self.share_off_at()?.is_some_and(|off| off >= asked) {
+        if self.share_offs()? != offs {
             return Ok(false);
         }
         let rows = tx.execute(
@@ -204,21 +205,23 @@ impl Store {
         Ok(true)
     }
 
-    /// Shares nothing of the vault `vault`, and keeps when that was asked.
-    pub fn clear_share(&self, vault: &str, at: Timestamp) -> anyhow::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE vaults SET shared_folder = NULL WHERE id = ?1",
-            [vault],
-        )?;
-        self.set_meta(SHARE_OFF_AT, &at.to_string())?;
+    /// Shares nothing of any vault, and counts that it was asked: a count, so no clock decides
+    /// whether a yes was asked for before it.
+    pub fn clear_share(&self) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        self.set_meta(SHARE_OFFS, &(self.share_offs()? + 1).to_string())?;
         tx.commit()?;
         Ok(())
     }
 
-    /// When sharing was last turned off.
-    pub fn share_off_at(&self) -> anyhow::Result<Option<Timestamp>> {
-        Ok(self.meta(SHARE_OFF_AT)?.map(|at| at.parse()).transpose()?)
+    /// How often sharing has been turned off.
+    pub fn share_offs(&self) -> anyhow::Result<u64> {
+        Ok(self
+            .meta(SHARE_OFFS)?
+            .map(|n| n.parse())
+            .transpose()?
+            .unwrap_or(0))
     }
 
     pub fn meta(&self, key: &str) -> anyhow::Result<Option<String>> {
