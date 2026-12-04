@@ -162,6 +162,15 @@ async fn paired(session: &SessionStore) -> Result<bool, StoreError> {
     Ok(session.load().await?.is_some_and(|d| d.pn.is_some()))
 }
 
+/// Whether a phone has scanned for the stored device. Right only with no client running: one
+/// that has ended has written what it held.
+pub(crate) fn scanned(deps: &Deps) -> anyhow::Result<bool> {
+    let (session_key, names) = keys(&*deps.keychain)?;
+    let session = SessionStore::new(Store::open(&deps.data)?, session_key, names)?;
+    let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+    Ok(runtime.block_on(paired(&session))?)
+}
+
 /// Runs the account's client until it is stopped or may not connect again. It blocks, on a
 /// runtime of its own.
 pub fn run(deps: Deps, stop: Stop) -> anyhow::Result<Ended> {

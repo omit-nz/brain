@@ -19,6 +19,7 @@ use qrcode::render::svg;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use whatsapp_rust::wacore::store::error::StoreError;
 
+use crate::client::scanned;
 use crate::{Deps, Ended, Event, NeedsLink, SessionStore, Stop, Why, backoff_delay, run};
 
 const TICK: Duration = Duration::from_millis(100);
@@ -59,6 +60,8 @@ const LOGGED_OUT: &str =
 const REMOVE_ON_PHONE: &str = "brain unlinked WhatsApp here. Your phone may still list it: open \
 WhatsApp, Settings, Linked devices, and remove it.";
 const UNFINISHED: &str = "linking WhatsApp did not finish";
+const SCANNED: &str = "the code window closed after your phone had scanned, so brain kept the \
+link; ask to unlink WhatsApp if you do not want it";
 
 /// The window that is up.
 enum Pane {
@@ -138,10 +141,7 @@ pub fn serve(
         thread::sleep(TICK);
     }
     link.close();
-    if let Some(client) = link.client.take() {
-        client.stop.stop();
-        let _ = client.thread.join();
-    }
+    link.stop_client();
     Ok(())
 }
 
@@ -246,7 +246,7 @@ impl Link {
     }
 
     /// Draws the code into the file its window shows, and opens the window for the first one.
-    /// Only a device never paired asks for a code, so a link ended here loses no session.
+    /// Only a device never paired asks for a code, so no kept session grows too old here.
     fn draw(&mut self, code: &str) -> anyhow::Result<()> {
         let shown = matches!(self.window, Some((Pane::Code, _)));
         // A code nobody is waiting for is not drawn.
@@ -279,7 +279,10 @@ impl Link {
 
     fn up(&mut self) -> anyhow::Result<()> {
         self.failures = 0;
-        self.say("")?;
+        // A login ends what had failed, and not that a link was kept past its closed window.
+        if self.store()?.wa_said()?.as_deref() != Some(SCANNED) {
+            self.say("")?;
+        }
         if !self.offered {
             self.offered = true;
             self.review = Some((0, self.now()));
@@ -315,12 +318,22 @@ impl Link {
         }
     }
 
-    /// Ends a link that is being made. What it stored goes at the next look.
-    fn abandon(&mut self, why: &str) -> anyhow::Result<()> {
-        if let Some(client) = &self.client {
+    fn stop_client(&mut self) {
+        if let Some(client) = self.client.take() {
             client.stop.stop();
+            let _ = client.thread.join();
         }
+    }
+
+    /// Ends a link that is being made, and what it stored goes at the next look. A phone that
+    /// scanned may list the device, heard of here or not, and only a logout deletes a session,
+    /// so a scanned link is kept.
+    fn abandon(&mut self, why: &str) -> anyhow::Result<()> {
+        self.stop_client();
         self.close();
+        if scanned(&self.deps)? {
+            return self.say(SCANNED);
+        }
         self.store()?.wa_set_state(WaState::Unlinked)?;
         self.say(why)
     }
@@ -352,7 +365,10 @@ impl Link {
                     let held: Vec<i64> =
                         ticked.iter().filter_map(|&n| ids.get(n).copied()).collect();
                     if let Err(e) = self.store().and_then(|store| store.wa_review(&held)) {
-                        self.say("brain could not save what you ticked; ask to link again")?;
+                        let words = "brain could not save what you ticked; ask to link again";
+                        if let Err(unsaid) = self.say(words) {
+                            self.failed(unsaid);
+                        }
                         return Err(e);
                     }
                     self.say("")?;
@@ -530,13 +546,24 @@ impl Link {
         if !due {
             return Ok(());
         }
+        // Read while there is a key to read it by. A link still being made is on the phone only
+        // once it has scanned, and one that cannot be told of may be.
+        let listed = match state {
+            WaState::Linking => scanned(&self.deps).unwrap_or(true),
+            WaState::Linked | WaState::Attention => true,
+            WaState::Unlinked => false,
+        };
         if let Err(e) = self.forget() {
             self.put_off();
             return self.say(&format!("{e:#}"));
         }
         let removed = std::mem::take(&mut self.confirmed);
-        let listed = matches!(state, WaState::Linked | WaState::Attention) && !removed;
-        self.finish(WaRequest::Unlink, if listed { REMOVE_ON_PHONE } else { "" })
+        let words = if listed && !removed {
+            REMOVE_ON_PHONE
+        } else {
+            ""
+        };
+        self.finish(WaRequest::Unlink, words)
     }
 
     /// Shows the chats of a new link, once history has stopped bringing new ones.

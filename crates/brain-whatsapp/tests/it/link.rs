@@ -4,7 +4,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -146,6 +146,8 @@ struct Pane {
     closed: Vec<bool>,
     /// A kind of window that cannot be opened.
     broken: Option<&'static str>,
+    /// A window whose next look for an answer waits: it says it is waiting, then waits to go on.
+    held: Option<(usize, mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
 
 /// Windows nobody sees: the test reads them and answers.
@@ -156,6 +158,11 @@ struct Open(Screen, usize);
 
 impl Window for Open {
     fn answer(&mut self) -> Option<io::Result<Option<Vec<usize>>>> {
+        let held = self.0.0.lock().unwrap().held.take_if(|h| h.0 == self.1);
+        if let Some((_, waiting, go)) = held {
+            waiting.send(()).unwrap();
+            go.recv_timeout(DEADLINE).unwrap();
+        }
         self.0.0.lock().unwrap().answers[self.1].take()
     }
 }
@@ -240,6 +247,16 @@ impl Screen {
 
     fn answer(&self, n: usize, answer: io::Result<Option<Vec<usize>>>) {
         self.0.lock().unwrap().answers[n] = Some(answer);
+    }
+
+    /// Keeps the service inside its next look at window `n`, where it hears nothing of the
+    /// client, until the sender returned is told.
+    fn hold(&self, n: usize) -> mpsc::Sender<()> {
+        let (waiting, waits) = mpsc::channel();
+        let (go, told) = mpsc::channel();
+        self.0.lock().unwrap().held = Some((n, waiting, told));
+        waits.recv_timeout(DEADLINE).expect("never looked at");
+        go
     }
 
     fn yes(&self, n: usize) {
@@ -628,6 +645,77 @@ async fn closing_the_code_window_ends_the_link() {
     assert_eq!(serving.chain.item(Item::Session), None);
     assert!(!h.code_file().exists());
     serving.stays_at(1).await;
+    serving.end();
+}
+
+/// The phone has scanned and brain has not heard of it yet: the device may be listed on the
+/// phone, so closing the window ends nothing, and only a logout deletes the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_window_closed_after_the_scan_keeps_the_pairing() {
+    let h = home(None);
+    let mut serving = start(&h, Chain::default(), Network::meeting([Meet::Silent]));
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+    let server = serving.network.server(0).await;
+    server.open().await;
+    server.deliver(codes(&["ref-one"]));
+    serving.screen.window(1, "image").await;
+    let go = serving.screen.hold(1);
+    server.deliver(pair_success(serving.chain.session(h.data())).await);
+    server
+        .wait_for("its own signature", |node| {
+            node.as_node_ref()
+                .get_optional_child("pair-device-sign")
+                .is_some()
+        })
+        .await;
+    serving.screen.no(1);
+    go.send(()).unwrap();
+    until("the connection closing", || server.closed()).await;
+    until("it being said", || !h.said().is_empty()).await;
+    let words = "the code window closed after your phone had scanned, so brain kept the link; \
+                 ask to unlink WhatsApp if you do not want it";
+    assert_eq!(h.said(), words);
+    assert_eq!(h.state(), WaState::Linking);
+
+    // The client waits before it dials again.
+    a_look().await;
+    serving.clock.advance(Duration::from_secs(60));
+    serving.up(1).await;
+    assert_eq!(h.state(), WaState::Linked);
+    a_look().await;
+    assert_eq!(h.said(), words, "the login took the words away");
+    assert_eq!(
+        serving.chain.changed(),
+        [("write", Item::Session), ("write", Item::Names)]
+    );
+    serving.end();
+}
+
+/// With no key to open the session by, whether the phone scanned cannot be told, and what
+/// cannot be told is not deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_window_closed_while_the_keychain_is_locked_deletes_nothing() {
+    let h = home(None);
+    let mut serving = start(&h, Chain::default(), Network::meeting([Meet::Silent]));
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+    let server = serving.network.server(0).await;
+    server.open().await;
+    server.deliver(codes(&["ref-one"]));
+    serving.screen.window(1, "image").await;
+    serving.chain.refuse(Some(KeyError::Locked));
+    serving.screen.no(1);
+    until("it being said", || !h.said().is_empty()).await;
+    assert_eq!(h.said(), "brain needs Keychain access");
+    a_look().await;
+    assert_eq!(h.state(), WaState::Linking);
+    assert_eq!(
+        serving.chain.changed(),
+        [("write", Item::Session), ("write", Item::Names)]
+    );
     serving.end();
 }
 
@@ -1106,6 +1194,61 @@ async fn unlink_while_offline_says_remove_it_on_the_phone() {
     assert_eq!(h.count("wa_session"), 0);
     assert!(h.said().contains("Linked devices"), "{}", h.said());
     assert_eq!(serving.network.count(), 0);
+    serving.end();
+}
+
+const REMOVE_ON_PHONE: &str = "brain unlinked WhatsApp here. Your phone may still list it: \
+open WhatsApp, Settings, Linked devices, and remove it.";
+
+/// Unlinks, and returns what is said of it once the session is gone.
+async fn unlinked(h: &Home, serving: &Serving) -> String {
+    h.ask(WaRequest::Unlink, &serving.clock);
+    until("the request going", || h.request().is_none()).await;
+    assert_eq!(h.count("wa_session"), 0);
+    h.said()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlink_of_a_relink_not_yet_logged_in_says_to_remove_it_on_the_phone() {
+    let h = with_session("attention").await;
+    let network = Network::meeting([Meet::Refuse]);
+    let mut serving = start(&h, Chain::keyed(), network.clone());
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+    network.server(0).await;
+    assert_eq!(h.state(), WaState::Linking);
+    assert_eq!(unlinked(&h, &serving).await, REMOVE_ON_PHONE);
+    serving.end();
+}
+
+/// A code nobody scanned left nothing on the phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlink_of_a_link_never_scanned_says_nothing() {
+    let h = home(None);
+    let mut serving = start(&h, Chain::default(), Network::meeting([Meet::Silent]));
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+    let server = serving.network.server(0).await;
+    server.open().await;
+    server.deliver(codes(&["ref-one"]));
+    serving.screen.window(1, "image").await;
+    assert_eq!(unlinked(&h, &serving).await, "");
+    serving.end();
+}
+
+/// With the keys gone, whether the phone scanned cannot be told: the unlink is done all the
+/// same, and says what may be left.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlink_that_cannot_tell_whether_the_phone_scanned_says_it_may_have() {
+    let h = with_session("linking").await;
+    h.sql(
+        "INSERT INTO vaults(id, path, save_folder, made) VALUES ('w', '/nowhere', 'inbox', 0);
+           UPDATE wa_account SET vault = 'w';",
+    );
+    let mut serving = start(&h, Chain::default(), Network::default());
+    assert_eq!(unlinked(&h, &serving).await, REMOVE_ON_PHONE);
     serving.end();
 }
 
@@ -1677,6 +1820,26 @@ async fn ticks_that_cannot_be_saved_are_said_and_asked_again() {
     until("the review", || h.reviewed()).await;
     assert_eq!(h.count("wa_lines"), 0);
     until("the failure being past", || h.said().is_empty()).await;
+    serving.end();
+}
+
+/// What failed first is not lost to the failure to say it.
+#[tokio::test(flavor = "multi_thread")]
+async fn ticks_that_can_be_neither_saved_nor_said_log_both_failures() {
+    let (h, mut serving) = just_linked().await;
+    h.chat(1, &[1], "Dana");
+    shown_chats(&serving, 2, "pick").await;
+    h.sql(
+        "CREATE TRIGGER no_review BEFORE UPDATE OF reviewed ON wa_account
+         BEGIN SELECT RAISE(ABORT, 'no review'); END;
+         CREATE TRIGGER no_words BEFORE INSERT ON meta WHEN new.key = 'whatsapp.said'
+         BEGIN SELECT RAISE(ABORT, 'no words'); END",
+    );
+    serving.screen.answer(2, Ok(Some(vec![0])));
+    let first = serving.failure().await;
+    assert!(first.contains("no words"), "{first}");
+    let then = serving.failure().await;
+    assert!(then.contains("no review"), "{then}");
     serving.end();
 }
 
