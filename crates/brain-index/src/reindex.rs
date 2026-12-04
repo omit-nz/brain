@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::embed::{RECIPE, input};
 use crate::identity::{Held, Seen, Step, claim, hashed_path};
+use crate::vaults::Recognised;
 use crate::{Index, store, vaults};
 
 const BATCH: usize = 200;
@@ -566,36 +567,41 @@ impl Index {
     /// record of another vault is never walked here, so never marked gone.
     fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
         let tx = self.conn.transaction()?;
-        let held: Option<String> = tx
-            .query_row(
-                "SELECT id FROM store.vaults WHERE path = ?1",
-                [&*root.to_string_lossy()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let vault = match held {
-            Some(id) => id,
-            None => {
-                let mut mark = mark::read(root).ok().flatten();
-                // A mark another row holds came with a renamed or copied folder.
-                if let Some(m) = &mark
-                    && tx.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM store.vaults WHERE id = ?1)",
-                        [m.id.to_string()],
-                        |r| r.get(0),
-                    )?
-                {
-                    mark = None;
-                }
-                new_vault(&tx, root, mark)?
+        let mut remark = None;
+        let vault = match vaults::look(&tx, "store", root)? {
+            Recognised::Known(id) => id,
+            Recognised::Rebind(id) => {
+                vaults::move_to(&tx, "store", &id, root)?;
+                id
+            }
+            Recognised::New { id } => {
+                let mark = mark::read(root).ok().flatten();
+                // A mark that names a vault brain holds elsewhere came with a copy of its folder,
+                // which takes a mark of its own.
+                let copied = mark.filter(|m| Some(m.id) != id);
+                let mark = mark.map(|m| Mark {
+                    id: id.unwrap_or_else(Uuid::now_v7),
+                    made: m.made,
+                });
+                let vault = new_vault(&tx, root, mark)?;
+                remark = mark.filter(|_| copied.is_some());
+                vault
+            }
+            Recognised::Ask(doubt) => {
+                anyhow::bail!(vaults::question(&tx, "store", root, &doubt)?)
             }
         };
+        vaults::refresh(&tx, "store", &vault, root)?;
         let source: i64 = tx.query_row(
             "SELECT id FROM store.sources WHERE vault = ?1 AND kind = 'home'",
             [&vault],
             |r| r.get(0),
         )?;
         tx.commit()?;
+        if let Some(mark) = remark {
+            // Best effort: a mark that stays as it was is said by `mark`.
+            let _ = mark::write(root, &mark);
+        }
         Ok((vault, source))
     }
 
@@ -971,6 +977,8 @@ fn update(
 /// pass, a note back from gone or an older version put back comes back to the words it confirmed,
 /// never to the words there now. A day still to come, a typo or a clock run ahead, is taken as
 /// `today`, and one already held, from a pass whose own clock ran ahead, holds nothing back.
+/// A day between a restore's copy and the restore keeps no words: the store never saw what was
+/// confirmed then, and the words there now may have been edited since.
 fn keep_words(
     tx: &Transaction<'_>,
     id: &str,
@@ -980,12 +988,30 @@ fn keep_words(
 ) -> anyhow::Result<()> {
     let today = today.to_string();
     let day = day.min(today.as_str());
+    let gap: Option<String> = tx
+        .query_row(
+            "SELECT value FROM store.meta WHERE key = ?1",
+            [store::RESTORED_GAP],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let unseen = gap
+        .as_deref()
+        .and_then(|gap| gap.split_once(' '))
+        .is_some_and(|(copied, restored)| copied <= day && day <= restored);
     let later = tx.execute(
-        "UPDATE store.notes SET confirmed_hash = words_hash, confirmed_for = ?2
+        "UPDATE store.notes
+         SET confirmed_hash = CASE WHEN ?4 THEN NULL ELSE words_hash END,
+             confirmed_for = CASE WHEN ?4 THEN NULL ELSE ?2 END
          WHERE id = ?1 AND (confirmed_for IS NULL OR confirmed_for < ?2 OR confirmed_for > ?3)",
-        params![id, day, today],
+        params![id, day, today, unseen],
     )?;
-    if later == 1 {
+    if later == 0 {
+        return Ok(());
+    }
+    if unseen {
+        tx.execute("DELETE FROM store.confirmed_words WHERE note = ?1", [id])?;
+    } else {
         tx.execute(
             "INSERT OR REPLACE INTO store.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)",
             params![id, n.title, n.body],

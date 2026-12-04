@@ -227,7 +227,7 @@ fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-const BUSY_MS: u64 = 5000;
+pub(crate) const BUSY_MS: u64 = 5000;
 
 /// Writes `schema`'s WAL into its database and empties it, so rows deleted with secure_delete
 /// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and

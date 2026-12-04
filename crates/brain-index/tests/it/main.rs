@@ -8,6 +8,7 @@ mod sessions;
 mod sharing;
 mod store;
 mod upgrade;
+mod vaults;
 
 use std::fs;
 use std::path::{Path, PathBuf};

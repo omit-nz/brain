@@ -929,7 +929,8 @@ impl Server {
     )]
     async fn share_off(&self, Parameters(a): Parameters<ShareOffArgs>) -> Result<String, String> {
         self.blocking("share_off", a, |s, _| {
-            share::off(&s.dirs, &Config::load(&s.dirs)?.vault, s.clock.now())?;
+            Config::load(&s.dirs)?;
+            share::off(&s.dirs)?;
             Ok(share::OFF.to_string())
         })
         .await

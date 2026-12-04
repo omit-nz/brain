@@ -332,9 +332,22 @@ fn leave_raw(h: &Home, raw: &str) {
     fs::rename(tmp, requests(h).join("share.json")).unwrap();
 }
 
+/// A request as `brain share` writes it for this home's notes folder, asked at `at`.
 #[cfg(unix)]
 fn leave(h: &Home, folder: &str, at: jiff::Timestamp) {
-    leave_raw(h, &json!({"folder": folder, "at": at}).to_string());
+    leave_for(h, h.vault.path(), folder, at);
+}
+
+#[cfg(unix)]
+fn leave_for(h: &Home, vault: &std::path::Path, folder: &str, at: jiff::Timestamp) {
+    let offs: u64 = brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .meta("share.offs")
+        .unwrap()
+        .map_or(0, |n| n.parse().unwrap());
+    let vault = vault.canonicalize().unwrap();
+    let request = json!({"vault": vault, "folder": folder, "at": at, "offs": offs});
+    leave_raw(h, &request.to_string());
 }
 
 #[cfg(unix)]
@@ -617,4 +630,124 @@ fn one_request_opens_one_window() {
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(shown(&h).len(), 2, "{:?}", shown(&h));
     assert!(!requests(&h).join("share.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_left_for_another_notes_folder_opens_no_window() {
+    let h = two();
+    let other = tempfile::tempdir().unwrap();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    d.wait_for_passes(1);
+    leave_for(&h, other.path(), "work", SystemClock.now());
+    wait_result(&h, &d, "failed: ");
+    wait_said(&d, "another notes folder");
+    assert_eq!(shown(&h), Vec::<String>::new());
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_half_taken_when_brain_stopped_is_cleared_and_said() {
+    let h = two();
+    fs::create_dir_all(requests(&h)).unwrap();
+    fs::write(requests(&h).join("share.taking"), "{}").unwrap();
+    let d = asking(&h, &window(&h, "exit 1"), &[]);
+    wait_said(&d, "was lost");
+    assert!(!requests(&h).join("share.taking").exists());
+    leave(&h, "work", SystemClock.now());
+    wait_result(&h, &d, "no");
+    assert_eq!(shown(&h).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_where_a_request_goes_does_not_stop_sharing() {
+    let h = two();
+    fs::create_dir_all(requests(&h).join("share.json").join("in")).unwrap();
+    let d = asking(&h, &window(&h, "exit 1"), &[]);
+    until(
+        "the folder cleared",
+        || !requests(&h).join("share.json").exists() && !requests(&h).join("share.taking").exists(),
+        || d.stderr(),
+    );
+    leave(&h, "work", SystemClock.now());
+    wait_result(&h, &d, "no");
+    assert_eq!(shown(&h).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_left_unanswered_is_said_after_a_restart() {
+    let h = two();
+    let stub = window(&h, "exec sleep 20");
+    let d = asking(&h, &stub, &[]);
+    leave(&h, "work", SystemClock.now());
+    until("the window", || !shown(&h).is_empty(), || d.stderr());
+    drop(d);
+    let d = asking(&h, &stub, &[]);
+    wait_result(&h, &d, "failed: ");
+    wait_said(&d, "left unanswered");
+    assert!(result(&h).contains("ask again"), "{}", result(&h));
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answered_window_is_not_said_as_unanswered_after_a_restart() {
+    let h = two();
+    let stub = window(&h, "exit 1");
+    let d = asking(&h, &stub, &[]);
+    leave(&h, "work", SystemClock.now());
+    wait_result(&h, &d, "no");
+    drop(d);
+    let d = asking(&h, &stub, &[]);
+    d.wait_for_passes(1);
+    assert!(result(&h).starts_with("no"), "{}", result(&h));
+}
+
+#[test]
+fn share_off_stops_sharing_of_every_notes_folder() {
+    let h = two();
+    h.share(Some("work"));
+    let other = tempfile::tempdir().unwrap();
+    h.run(&[
+        "init",
+        "--me",
+        "robin",
+        "--vault",
+        other.path().to_str().unwrap(),
+    ]);
+    assert_eq!(h.run(&["share", "off"]), "nothing is shared\n");
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_yes_after_share_off_is_ignored_though_the_clock_went_back() {
+    let h = two();
+    let (gate, stub) = held_window(&h);
+    let d = asking(&h, &stub, &[]);
+    leave(&h, "work", SystemClock.now());
+    until("the window", || !shown(&h).is_empty(), || d.stderr());
+    let earlier = (SystemClock.now() - jiff::SignedDuration::from_mins(2)).to_string();
+    h.run(&["--now", &earlier, "share", "off"]);
+    fs::write(gate, "").unwrap();
+    wait_result(&h, &d, "no");
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_window_counts_notes_saved_just_before_the_ask() {
+    let h = two();
+    let d = asking(&h, &window(&h, "exit 1"), &[]);
+    d.wait_for_passes(1);
+    for n in 0..5 {
+        h.put(&format!("work/new-{n}.md"), "quokka\n");
+    }
+    leave(&h, "work", SystemClock.now());
+    wait_result(&h, &d, "no");
+    let said = &shown(&h)[0];
+    assert!(said.contains("6 notes in \"work\""), "{said}");
 }

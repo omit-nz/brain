@@ -2,6 +2,7 @@
 //! one away is a move into the archive, so nothing is lost without its owner saying so. `remove`
 //! is for brain's own files: leftovers and old copies of its stores.
 
+use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
@@ -233,6 +234,14 @@ pub fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes whatever is at `path`, a folder with all in it, and following no link.
+pub fn remove_any(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        _ => remove(path),
+    }
+}
+
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.
 /// Returns the new path relative to `root`.
 pub fn archive(root: &Path, rel: &Path, archive_dir: &Path) -> io::Result<PathBuf> {
@@ -356,6 +365,114 @@ pub fn file_id(path: &Path) -> io::Result<Option<FileId>> {
         file,
         birth_ns,
     }))
+}
+
+/// A folder's identity, which follows it through a rename on its volume. Its text is only ever
+/// compared with another of this machine's, or read back to find the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirId {
+    Mac {
+        fsid: [i32; 2],
+        inode: u64,
+        birth_ns: i128,
+    },
+    /// With no birth time, as `FileId` there.
+    Windows { volume: u64, file: u128 },
+    Linux {
+        volume: u64,
+        inode: u64,
+        birth_ns: i128,
+    },
+}
+
+/// `m:`, `w:` or `l:`, then the ids as the hex of their bits and the birth time in decimal.
+impl fmt::Display for DirId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            DirId::Mac {
+                fsid: [a, b],
+                inode,
+                birth_ns,
+            } => write!(f, "m:{a:x}:{b:x}:{inode:x}:{birth_ns}"),
+            DirId::Windows { volume, file } => write!(f, "w:{volume:x}:{file:x}:0"),
+            DirId::Linux {
+                volume,
+                inode,
+                birth_ns,
+            } => write!(f, "l:{volume:x}:{inode:x}:{birth_ns}"),
+        }
+    }
+}
+
+impl std::str::FromStr for DirId {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> anyhow::Result<DirId> {
+        let hex = |s: &str| u64::from_str_radix(s, 16);
+        let word = |s: &str| u32::from_str_radix(s, 16).map(|w| w as i32);
+        Ok(match text.split(':').collect::<Vec<_>>()[..] {
+            ["m", a, b, inode, birth] => DirId::Mac {
+                fsid: [word(a)?, word(b)?],
+                inode: hex(inode)?,
+                birth_ns: birth.parse()?,
+            },
+            ["w", volume, file, "0"] => DirId::Windows {
+                volume: hex(volume)?,
+                file: u128::from_str_radix(file, 16)?,
+            },
+            ["l", volume, inode, birth] => DirId::Linux {
+                volume: hex(volume)?,
+                inode: hex(inode)?,
+                birth_ns: birth.parse()?,
+            },
+            _ => anyhow::bail!("{text:?} is no folder identity"),
+        })
+    }
+}
+
+/// The identity of the folder at `path`, never following a link there. `None` when it is no
+/// folder or the platform cannot give one that lasts, as for `file_id`.
+pub fn dir_id(path: &Path) -> io::Result<Option<DirId>> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Ok(None);
+    }
+    own_id(path, &meta)
+}
+
+#[cfg(target_os = "macos")]
+fn own_id(path: &Path, meta: &fs::Metadata) -> io::Result<Option<DirId>> {
+    use std::os::unix::fs::MetadataExt;
+    let stat = rustix::fs::statfs(path)?;
+    // SAFETY: `fsid_t` is two `i32` words and nothing else; `libc` keeps its field private.
+    let fsid: [i32; 2] = unsafe { std::mem::transmute(stat.f_fsid) };
+    Ok(birth_ns(meta)
+        .filter(|_| stable_ids(&file_system_name(&stat)))
+        .map(|birth_ns| DirId::Mac {
+            fsid,
+            inode: meta.ino(),
+            birth_ns,
+        }))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn own_id(path: &Path, meta: &fs::Metadata) -> io::Result<Option<DirId>> {
+    use std::os::unix::fs::MetadataExt;
+    let volume = rustix::fs::statvfs(path)?.f_fsid;
+    let file_system = file_system_name(&rustix::fs::statfs(path)?);
+    Ok(birth_ns(meta)
+        .filter(|_| volume != 0 && stable_ids(&file_system))
+        .map(|birth_ns| DirId::Linux {
+            volume,
+            inode: meta.ino(),
+            birth_ns,
+        }))
+}
+
+#[cfg(windows)]
+fn own_id(path: &Path, meta: &fs::Metadata) -> io::Result<Option<DirId>> {
+    let (volume, file, file_system) = volume_and_file(path, meta)?;
+    Ok((volume != 0 && stable_ids(&file_system)).then_some(DirId::Windows { volume, file }))
 }
 
 /// The birth time tells a reused inode from the file that had it.

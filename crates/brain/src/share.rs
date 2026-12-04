@@ -10,7 +10,9 @@ use brain_index::store::Store;
 use brain_note::sharing::named_private;
 use brain_note::{Vault, under};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Lock, Privacy, file_id, is_link, remove, rename_within, write_atomic};
+use brain_platform::fs::{
+    Lock, Privacy, file_id, is_link, remove, remove_any, rename_within, write_atomic,
+};
 use brain_platform::{dialog, service};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,10 @@ const TAKING: &str = "share.taking";
 const STALE: SignedDuration = SignedDuration::from_mins(10);
 /// The store's key for what the last window did.
 pub const RESULT: &str = "share.result";
+/// The store's key that is not empty while a window waits for its answer.
+pub const OPEN: &str = "share.open";
+/// What `RESULT` starts with when the last window did not work.
+const FAILED: &str = "failed: ";
 /// What a person is told once their request is left.
 pub const ASKED: &str =
     "brain is asking you in a window on your screen; nothing is shared until you say yes";
@@ -33,9 +39,13 @@ pub const OFF: &str = "nothing is shared";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
+    /// The notes folder it was asked about.
+    pub vault: PathBuf,
     /// The folder, relative to the vault root, as `resolve` spells it.
     pub folder: String,
     pub at: Timestamp,
+    /// How often sharing had been turned off when it was asked.
+    pub offs: u64,
 }
 
 /// The folder `typed` names, relative to the vault root, spelled as the disk spells it and
@@ -117,22 +127,40 @@ pub fn ask(dirs: &Dirs, vault: &Vault, typed: &str, now: Timestamp) -> anyhow::R
         }
         bail!("brain is not running");
     }
-    let request = serde_json::to_vec(&Request { folder, at: now })?;
+    let request = serde_json::to_vec(&Request {
+        vault: vault.root.clone(),
+        folder,
+        at: now,
+        offs: store.share_offs()?,
+    })?;
     let rel = Path::new(REQUESTS).join(REQUEST);
     write_atomic(&dirs.data, &rel, &request, Privacy::Private)?;
     Ok(())
+}
+
+/// Whether there is anything for `take` to read or clear away.
+pub fn waiting(dirs: &Dirs) -> bool {
+    let folder = dirs.data.join(REQUESTS);
+    [REQUEST, TAKING]
+        .iter()
+        .any(|name| fs::symlink_metadata(folder.join(name)).is_ok())
 }
 
 /// The waiting request, moved aside before it is read, so one left meanwhile is a new file, and
 /// gone once read. An error is a request that opens no window.
 pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
     let folder = dirs.data.join(REQUESTS);
+    let taken = folder.join(TAKING);
+    // Only the daemon takes, one at a time, so one found here is from a daemon that stopped.
+    if fs::symlink_metadata(&taken).is_ok() {
+        remove_any(&taken)?;
+        bail!("a share request was lost when brain stopped; ask again");
+    }
     match rename_within(&folder, Path::new(REQUEST), Path::new(TAKING)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         moved => moved?,
     }
     wait_at_gate("BRAIN_TEST_SHARE_GATE");
-    let taken = folder.join(TAKING);
     let read = fs::read(&taken);
     remove(&taken)?;
     let request: Request =
@@ -169,27 +197,24 @@ pub fn window(count: usize, folder: &str) -> (&'static str, String, &'static str
     ("Share these notes?", text, "Share")
 }
 
+/// What `RESULT` keeps of a window that did not work.
+pub fn failed(why: &anyhow::Error) -> String {
+    format!("{FAILED}{why:#}")
+}
+
 /// What to say of a last window that did not work.
 pub fn last_failure(dirs: &Dirs) -> anyhow::Result<Option<String>> {
     let held = Store::open(&dirs.data)?.meta(RESULT)?;
     Ok(held
         .as_deref()
-        .and_then(|r| r.strip_prefix("failed: "))
+        .and_then(|r| r.strip_prefix(FAILED))
         .map(|why| format!("the last window did not work: {why}")))
 }
 
-/// Stops sharing at once, with no window and no daemon, and drops a request still waiting.
-pub fn off(dirs: &Dirs, vault: &Path, now: Timestamp) -> anyhow::Result<()> {
-    // A folder that is not there can still be taken out of sharing.
-    let root = &Vault::open(vault).map_or_else(|_| vault.to_path_buf(), |v| v.root);
-    let store = Store::open(&dirs.data)?;
-    let id = store.vault_id(root)?.with_context(|| {
-        format!(
-            "brain has no record of the notes folder at {}; run `brain index` first",
-            root.display()
-        )
-    })?;
-    store.clear_share(&id, now)?;
+/// Stops sharing of every notes folder at once, with no window and no daemon, and drops a
+/// request still waiting.
+pub fn off(dirs: &Dirs) -> anyhow::Result<()> {
+    Store::open(&dirs.data)?.clear_share()?;
     remove(&dirs.data.join(REQUESTS).join(REQUEST))?;
     Ok(())
 }

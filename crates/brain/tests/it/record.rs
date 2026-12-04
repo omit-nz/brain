@@ -1,7 +1,7 @@
 //! brain's own record of the notes: made, or upgraded from an older release, by a writer.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brain_index::files;
 use rusqlite::Connection;
@@ -14,7 +14,7 @@ use crate::mcp::Mcp;
 const ID: &str = "0195f2e0-0000-7000-8000-0000000000c1";
 
 /// A home as a release before the store left it: notes, and an `index.db` that holds their ids.
-fn old_home() -> Home {
+pub(crate) fn old_home() -> Home {
     let h = Home::new();
     h.init();
     h.put("plan.md", &format!("---\nid: {ID}\n---\nthe quince plan\n"));
@@ -140,7 +140,7 @@ fn a_restored_store_is_said() {
     let data = h.home.path().join("data");
     let store = data.join(files::STORE);
     fs::create_dir(data.join(files::COPIES)).unwrap();
-    let copy = data.join(files::COPIES).join("2026-11-30.db");
+    let copy = data.join(files::COPIES).join("1.2026-11-30.db");
     Connection::open(&store)
         .unwrap()
         .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
@@ -175,6 +175,34 @@ fn a_lost_store_with_no_copy_is_said() {
         "{said}"
     );
     assert!(store.is_file());
+}
+
+#[test]
+fn status_says_a_store_was_set_aside() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    let data = h.home.path().join("data");
+    let store = data.join(files::STORE);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", store.display()));
+    }
+    fs::write(&store, "not a database").unwrap();
+    h.run(&["index"]);
+    let name = fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.starts_with("store.db.unreadable-"))
+        .expect("the unreadable store is kept");
+    let said = format!(
+        "brain could not read its record of your notes and set it aside as {name}; \
+         it went on from the newest copy that read, or a fresh record"
+    );
+    let text = h.run(&["status"]);
+    assert!(text.contains(&said), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
+    assert_eq!(json["store_unreadable"], json!([name]));
 }
 
 fn record_ids(h: &Home) -> Vec<String> {
@@ -427,4 +455,161 @@ fn the_unreadable_mark_message_is_the_one_a_person_can_act_on() {
     fs::remove_file(mark_path(&h)).unwrap();
     h.run(&["index"]);
     assert!(data.join(files::STORE).exists());
+}
+
+const SILENT: &str = "1 of your notes counted as shared only because they said nothing about it. \
+    Nothing is shared now. To share a folder, ask your AI to share it; a window on your screen \
+    asks you to say yes.";
+
+#[test]
+fn status_says_the_upgrade_notice_once() {
+    let h = old_home();
+    h.run(&["index"]);
+    let first = h.run(&["status"]);
+    assert!(first.contains(SILENT), "{first}");
+    let second = h.run(&["status"]);
+    assert!(!second.contains("counted as shared"), "{second}");
+}
+
+#[test]
+fn status_as_json_says_the_upgrade_notice_once() {
+    let h = old_home();
+    h.run(&["index"]);
+    assert_eq!(h.json(&["status", "--json"])["notices"], json!([SILENT]));
+    assert_eq!(h.json(&["status", "--json"])["notices"], json!([]));
+}
+
+// A notes folder that moved.
+
+/// brain set up over `old` inside the home's vault folder, which can then be renamed, holding
+/// five notes with no ids, as brain leaves a person's own.
+fn init_over_old(h: &Home) -> PathBuf {
+    let root = h.vault.path().canonicalize().unwrap();
+    let old = root.join("old");
+    h.run(&["init", "--me", "robin", "--vault", old.to_str().unwrap()]);
+    h.usage("send = false");
+    for word in ["alpha", "beta", "gamma", "delta", "epsilon"] {
+        fs::write(old.join(format!("{word}.md")), format!("{word} words\n")).unwrap();
+    }
+    h.run(&["index"]);
+    root
+}
+
+fn init_in(h: &Home, root: &Path, stdin: &str) -> std::process::Output {
+    h.brain()
+        .args(["init", "--me", "robin", "--vault", root.to_str().unwrap()])
+        .write_stdin(stdin)
+        .output()
+        .unwrap()
+}
+
+fn config_text(h: &Home) -> String {
+    fs::read_to_string(h.home.path().join("config/config.toml")).unwrap()
+}
+
+fn vault_rows(h: &Home) -> Vec<String> {
+    let c = Connection::open(h.store_db()).unwrap();
+    let mut st = c.prepare("SELECT id || ' ' || path FROM vaults").unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn found(h: &Home, word: &str) -> serde_json::Value {
+    h.json(&["search", word, "--json"])
+}
+
+#[test]
+fn init_in_the_new_place_recognises_the_mark_with_no_question() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let before = (record_ids(&h), found(&h, "gamma")["hits"][0]["id"].clone());
+    assert!(before.1.is_string(), "{}", found(&h, "gamma"));
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let out = init_in(&h, &root.join("new"), "");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("kept your record of these notes"), "{said}");
+    assert_eq!(found(&h, "gamma")["hits"][0]["id"], before.1);
+    assert_eq!(record_ids(&h), before.0);
+    // With no daemon, init rebinds the record itself, before any pass.
+    let rows = vault_rows(&h);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].ends_with("new"), "{rows:?}");
+}
+
+#[test]
+fn init_asks_before_taking_a_folder_by_overlap() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let copy = root.join("copy");
+    fs::create_dir(&copy).unwrap();
+    for word in ["alpha", "beta", "gamma"] {
+        let name = format!("{word}.md");
+        fs::copy(root.join("old").join(&name), copy.join(&name)).unwrap();
+    }
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let before = (config_text(&h), vault_rows(&h), record_ids(&h));
+    for stdin in ["", "no\n"] {
+        let out = init_in(&h, &copy, stdin);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(1), "{stdin:?}: {said}");
+        assert!(said.contains("Is this your notes folder, moved?"), "{said}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("left everything as it was"), "{err}");
+        assert_eq!((config_text(&h), vault_rows(&h), record_ids(&h)), before);
+        assert_eq!(fs::read_dir(&copy).unwrap().count(), 3, "nothing is made");
+    }
+    let out = init_in(&h, &copy, "yes\n");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(config_text(&h).contains("copy"));
+    let rows = vault_rows(&h);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].ends_with("copy"), "{rows:?}");
+}
+
+#[test]
+fn setup_in_the_new_place_keeps_the_record() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let ids = record_ids(&h);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let new = root.join("new");
+    let out = crate::setup::setup(&h, &["--auto", "--vault", new.to_str().unwrap()], "");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("kept your record of these notes"), "{said}");
+    assert_eq!(record_ids(&h), ids);
+    assert_eq!(vault_rows(&h).len(), 1);
+}
+
+#[test]
+fn a_rebind_keeps_traces_and_the_ledger_records() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let mut mcp = Mcp::start(&h);
+    mcp.call("search_my_brain", json!({ "query": "gamma" }));
+    drop(mcp);
+    let ledger = h.home.path().join("data/import-ledger.json");
+    fs::write(&ledger, "{}").unwrap();
+    let before = h.json(&["calls", "--json"]);
+    assert!(!before.as_array().unwrap().is_empty());
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    assert!(init_in(&h, &root.join("new"), "").status.success());
+    h.run(&["index"]);
+    assert_eq!(h.json(&["calls", "--json"]), before);
+    assert_eq!(fs::read_to_string(&ledger).unwrap(), "{}");
 }

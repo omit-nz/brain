@@ -45,12 +45,14 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     if at(files::STORE).is_file() && !at(files::MADE).exists() {
         made(data)?;
     }
+    // An unreadable store is set aside here, and is lost like any other.
+    store::move_unreadable_aside(data, now)?;
     // U1. A store this folder shows it had, by its marker or its copies, with no old index to
     // migrate from.
     let had = at(files::MADE).exists()
         || fs::read_dir(at(files::COPIES)).is_ok_and(|mut d| d.next().is_some());
     if !at(files::STORE).is_file() && had && !old {
-        match store::restore(data)? {
+        match store::restore(data, now.to_zoned(TimeZone::system()).date())? {
             store::Restored::FromCopy(day) => {
                 eprintln!("brain restored its record of your notes from its copy of {day}");
             }
@@ -62,7 +64,7 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     // U2. A store from an earlier release is migrated here, the one place a writer starts, so no
     // reader or writer finds it behind.
     if !at(files::STORE).is_file() {
-        let (records, ids_kept) = build_store(data, vault, now)?;
+        let (records, ids_kept) = build_store(data, vault, old, now)?;
         let u = up.get_or_insert_with(Upgraded::default);
         (u.records, u.ids_kept) = (records, ids_kept);
     } else {
@@ -130,8 +132,14 @@ struct Read {
 }
 
 /// U2: a record for every note the walk reads, built under a temporary name and renamed into
-/// place whole. Returns the records made and how many kept their file's id.
-fn build_store(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<(usize, usize)> {
+/// place whole; from an older release's index when `old`. Returns the records made and how many kept
+/// their file's id.
+fn build_store(
+    data: &Path,
+    vault: &Vault,
+    old: bool,
+    now: Timestamp,
+) -> anyhow::Result<(usize, usize)> {
     let found = mark::read(&vault.root)
         .map_err(|e| anyhow::anyhow!(vaults::unreadable(&vault.root, &e)))?;
     let built = data.join(files::building(files::STORE));
@@ -172,6 +180,16 @@ fn build_store(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<(us
         insert(&tx, source, id, &r.path, &r.note, file, today, &at)?;
         abort_at(&format!("store-records:{}", i + 1));
     }
+    let silent = notes.iter().filter(|r| r.note.silent).count();
+    if old && silent > 0 {
+        tx.execute(
+            "INSERT INTO store.meta(key, value) VALUES (?1, ?2)",
+            [
+                store::notice_key(store::SILENT_SHARED),
+                silent_shared(silent),
+            ],
+        )?;
+    }
     tx.commit()?;
     conn.execute("DETACH DATABASE store", [])?;
     drop(conn);
@@ -180,6 +198,15 @@ fn build_store(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<(us
     abort_at("store-renamed");
     made(data)?;
     Ok((notes.len(), kept))
+}
+
+/// What a person is told once of the `count` notes that are shared no longer.
+fn silent_shared(count: usize) -> String {
+    format!(
+        "{count} of your notes counted as shared only because they said nothing about it. \
+         Nothing is shared now. To share a folder, ask your AI to share it; a window on your \
+         screen asks you to say yes."
+    )
 }
 
 /// Which path the old index held each id at.

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_index::activity::Activity;
-use brain_index::store::Updating;
+use brain_index::store::{self, SILENT_SHARED, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
@@ -674,8 +674,16 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    setup::check_vault(&root, named, configured.as_deref())?;
+    setup::check_reach(&root, named)?;
+    let recorded = setup::recorded(dirs, &root)?;
+    // A folder on record is brain's already, wherever it is now.
+    let ours = match recorded {
+        setup::Recorded::No => configured.as_deref(),
+        _ => Some(root.as_path()),
+    };
+    setup::check_vault(&root, named, ours)?;
     let vault = setup::make_vault(&root)?;
+    setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
     // quietly switching usage sending back on.
     let mut first = false;
@@ -1220,7 +1228,7 @@ fn lost_rows(lost: &[brain_index::store::Lost]) -> Vec<serde_json::Value> {
 fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     if folder == "off" {
-        share::off(dirs, &config.vault, now)?;
+        share::off(dirs)?;
         println!("{}", share::OFF);
         return Ok(());
     }
@@ -1273,6 +1281,16 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
     let folder = idx.shared_folder()?;
+    let notice = idx.notice(SILENT_SHARED, store::Door::Status)?;
+    let aside_stores = store::set_aside(&dirs.data);
+    // Marked once it is printed; if that cannot be written it is only said again.
+    let said = || {
+        if notice.is_some()
+            && let Err(e) = idx.said(SILENT_SHARED, store::Door::Status)
+        {
+            eprintln!("{}", terminal(&format!("{e:#}")));
+        }
+    };
     // A store that cannot be read is named, and the rest is still said.
     let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
@@ -1299,6 +1317,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "daemon": daemon,
                 "index": why,
                 "setup_unreadable": aside,
+            "store_unreadable": aside_stores,
                 "vault": config.vault,
                 "version": version,
             });
@@ -1334,11 +1353,14 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             },
             "mark": mark,
             "shared_folder": folder,
+            "notices": notice.iter().collect::<Vec<_>>(),
             "setup_unreadable": aside,
+            "store_unreadable": aside_stores,
             "vault": config.vault,
             "version": version,
         });
         println!("{}", serde_json::to_string_pretty(&v)?);
+        said();
         return Ok(());
     }
     let mut lines = vec![
@@ -1354,6 +1376,13 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
+    lines.extend(notice.clone());
+    lines.extend(aside_stores.iter().map(|name| {
+        format!(
+            "brain could not read its record of your notes and set it aside as {name}; \
+             it went on from the newest copy that read, or a fresh record"
+        )
+    }));
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
     lines.extend(mark);
@@ -1418,6 +1447,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         lines.push("the index is empty; run `brain index`".into());
     }
     println!("{}", terminal(&lines.join("\n")));
+    said();
     Ok(())
 }
 
