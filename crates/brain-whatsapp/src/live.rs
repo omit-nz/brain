@@ -1,27 +1,29 @@
 //! The one file that reaches WhatsApp itself: the real transport, HTTP client, Keychain and
 //! clock. Everything else is handed its own. Repo rules hold that for the transport, the HTTP
-//! client and the Keychain, and that only the daemon runs the client built here.
+//! client, the Keychain and the windows, and that only the daemon runs what is built here.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use brain_platform::clock::SystemClock;
+use brain_platform::dialog::SystemWindows;
 use brain_platform::keychain::MacKeychain;
 use tokio::sync::mpsc::unbounded_channel;
 use whatsapp_rust::handshake::NoiseCertPolicy;
 use whatsapp_rust::http::UreqHttpClient;
 use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 
-use crate::{Deps, Ended, Event, Stop};
+use crate::{Deps, Event, Stop};
 
-/// Runs the account's client against WhatsApp, as `run` does.
-pub fn run_live(data: PathBuf, stop: Stop) -> anyhow::Result<Ended> {
+/// Serves the link against WhatsApp, with this computer's windows, as `serve` does. `say` is
+/// given what is worth a line of the daemon's log.
+pub fn run_live(data: PathBuf, vault: PathBuf, stop: Stop, say: fn(&str)) -> anyhow::Result<()> {
     let (events, mut told) = unbounded_channel();
-    // Only a failure is said: nothing reads the rest yet. The thread ends with the client.
+    // Nothing reads the rest yet. The thread ends with the service.
     std::thread::spawn(move || {
         while let Some(event) = told.blocking_recv() {
-            if let Event::Failed(why) = event {
-                eprintln!("whatsapp: {why}");
+            if let Event::Failed(line) | Event::Said(line) = event {
+                say(&line);
             }
         }
     });
@@ -36,5 +38,5 @@ pub fn run_live(data: PathBuf, stop: Stop) -> anyhow::Result<Ended> {
         clock: Arc::new(SystemClock),
         events,
     };
-    crate::run(deps, stop)
+    crate::serve(deps, Arc::new(SystemWindows), vault, stop)
 }

@@ -1435,6 +1435,63 @@ fn only_the_daemons_handle_runs_the_live_client() {
     assert_eq!(namings(&stray, live).len(), 1);
 }
 
+/// A window on this computer is a question to the person, so no test may open one: the live
+/// client alone is handed the real ones.
+#[test]
+fn only_the_live_file_takes_the_real_windows() {
+    let real = concat!("System", "Windows");
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = namings(&files, real)
+        .into_iter()
+        .map(|(path, _)| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Path::new("crates/brain-platform/src/dialog.rs"),
+            Path::new("crates/brain-whatsapp/src/live.rs"),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain-whatsapp/tests/it/stray.rs"),
+        format!("{real}.open(&ask)"),
+    )];
+    assert_eq!(namings(&stray, real).len(), 1);
+}
+
+/// A link starts from the yes in its window, which the supervisor alone hears: the store writes
+/// it, and no door can.
+#[test]
+fn only_the_supervisor_starts_a_link() {
+    let start = concat!("wa_start_", "linking");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    let found: Vec<_> = namings(&files, start)
+        .into_iter()
+        .map(|(path, _)| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Path::new("crates/brain-index/src/whatsapp.rs"),
+            Path::new("crates/brain-whatsapp/src/link.rs"),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain/src/mcp.rs"),
+        format!("store.{start}(now)?"),
+    )];
+    assert_eq!(namings(&stray, start).len(), 1);
+}
+
 /// A test that holds the real Keychain reads or writes the person's own items,
 /// so only the live client takes it. The platform crate defines it, and its one
 /// test of it is built only where there is no Keychain.

@@ -787,8 +787,8 @@ async fn a_ban_with_an_end_out_of_reach_needs_the_person() {
 
 /// The `pair-success` a phone's scan of this client's code brings, signed as the
 /// port checks it.
-pub(crate) async fn pair_success(data: &Path) -> Node {
-    let device = sessions(data).load().await.unwrap().unwrap();
+pub(crate) async fn pair_success(session: Arc<SessionStore>) -> Node {
+    let device = session.load().await.unwrap().unwrap();
     let account = KeyPair::generate(&mut rand::rng());
     let mut identity = wa::ADVDeviceIdentity::default();
     identity.key_index = Some(1);
@@ -847,7 +847,7 @@ async fn pairing_survives_the_515_restart() {
     let first = client.network.server(0).await;
     first.open().await;
     assert_eq!(login(&first).username, None);
-    first.deliver(pair_success(data.path()).await);
+    first.deliver(pair_success(sessions(data.path())).await);
     first
         .wait_for("its own signature", |node| {
             node.as_node_ref()
@@ -910,7 +910,7 @@ async fn each_code_to_scan_is_told_and_the_scan_after_it() {
             .await;
         assert!(code.contains(reference), "{reference} is not in the code");
     }
-    first.deliver(pair_success(data.path()).await);
+    first.deliver(pair_success(sessions(data.path())).await);
     client
         .event("told of the scan", |e| {
             matches!(e, Event::Paired).then_some(())
@@ -991,7 +991,7 @@ async fn a_pairing_that_failed_to_save_is_written_before_the_restart() {
     let mut client = start(data.path(), Network::meeting([Meet::Silent]));
     let first = client.network.server(0).await;
     first.open().await;
-    let pairing = pair_success(data.path()).await;
+    let pairing = pair_success(sessions(data.path())).await;
     let unpaired = rows(data.path());
     assert_eq!(unpaired.len(), 1, "the device is not the only row");
     let device: String = unpaired[0].0.iter().map(|b| format!("{b:02x}")).collect();

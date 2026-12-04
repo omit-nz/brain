@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use brain::update;
 use brain_index::activity::Activity;
 use brain_index::store::{MOVED, Store, Updating};
@@ -22,7 +22,7 @@ use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{DirId, Lock};
-use brain_platform::process;
+use brain_platform::{process, service};
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
@@ -55,6 +55,17 @@ const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
+}
+
+/// Refuses what only a running daemon can do.
+pub fn must_be_running(dirs: &Dirs) -> anyhow::Result<()> {
+    if !Lock::is_held(&writer_lock(dirs)) {
+        if service::SUPPORTED {
+            bail!("brain is not running; start it with `brain start`, then ask again");
+        }
+        bail!("brain is not running");
+    }
+    Ok(())
 }
 
 /// The line a pass prints, and `brain index` too.
@@ -446,10 +457,7 @@ fn serve(
     let mut asking = None;
     say_unanswered(dirs, clock.now());
     // Declared after the writer lock, so it has stopped before the lock is let go.
-    let _whatsapp = whatsapp::start(dirs, &vault)
-        .map_err(|e| eprintln!("{}", terminal(&format!("whatsapp: {e:#}"))))
-        .ok()
-        .flatten();
+    let _whatsapp = whatsapp::start(dirs, &vault);
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {

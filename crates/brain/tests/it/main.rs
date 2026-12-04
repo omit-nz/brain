@@ -30,6 +30,7 @@ mod tutorial;
 mod update;
 mod usage;
 mod vault;
+mod whatsapp;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -74,6 +74,8 @@ pub enum Event {
     Resolved { lid: String, phone: String },
     /// What brain could not name, look up or write down while connected. The connection goes on.
     Failed(String),
+    /// What the person is to be told of the link, as it is first kept.
+    Said(String),
 }
 
 /// Who a message is from, as its line names them.

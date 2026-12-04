@@ -339,7 +339,7 @@ fn the_daemon_starts_the_whatsapp_client_of_its_own_vault_only() {
             "INSERT INTO wa_account(id, vault, state) SELECT 1, id, 'linked' FROM vaults",
         )
         .unwrap();
-    let said = "whatsapp: this computer has no session; link it again";
+    let said = "whatsapp: brain has no session for WhatsApp any more; link it again";
     let mut linked = Daemon::start(&h);
     until(
         "the client's word",
@@ -351,7 +351,7 @@ fn the_daemon_starts_the_whatsapp_client_of_its_own_vault_only() {
     store
         .execute_batch(
             "INSERT INTO vaults(id, path, save_folder, made) VALUES ('other', '/other', 'inbox', 0);
-             UPDATE wa_account SET vault = 'other'",
+             UPDATE wa_account SET vault = 'other', state = 'linked'",
         )
         .unwrap();
     let elsewhere = Daemon::start(&h);

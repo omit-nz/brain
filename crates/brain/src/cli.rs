@@ -36,6 +36,7 @@ use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::usage;
+use crate::whatsapp;
 
 #[derive(Parser)]
 #[command(
@@ -190,6 +191,12 @@ enum Command {
     Share {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
+    },
+    /// Your WhatsApp chats as a source of notes. brain reads and never sends. Linking asks you
+    /// in a window on your screen, and is not ready yet.
+    Whatsapp {
+        #[arg(value_enum)]
+        action: whatsapp::Action,
     },
     /// What the index holds.
     Status {
@@ -535,6 +542,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
+        Command::Whatsapp { action } => {
+            let said = whatsapp::act(dirs, action, clock.now())?;
+            println!("{}", terminal(&said));
+            Ok(())
+        }
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -1036,6 +1048,7 @@ fn due(
     let due = index.due(&config.me, by)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
+    let whatsapp = store::Store::open(&dirs.data)?.wa_tell()?;
     let shown = open.notes.iter().take(open::SHOWN);
     let more = open.notes.len().saturating_sub(open::SHOWN);
     if as_json {
@@ -1066,6 +1079,7 @@ fn due(
             "open": left,
             "open_more": more,
             "open_unread": open.unread,
+            "whatsapp": whatsapp,
         });
         println!("{}", serde_json::to_string_pretty(&all)?);
         return Ok(());
@@ -1101,6 +1115,9 @@ fn due(
     }
     if let Some(line) = open.unread_line() {
         println!("{line}");
+    }
+    if let Some(told) = whatsapp {
+        println!("{}", terminal(&told));
     }
     Ok(())
 }
@@ -1287,6 +1304,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
     let folder = idx.shared_folder()?;
+    // A store that cannot be read is named further down.
+    let whatsapp = whatsapp::status(dirs, now).ok().flatten();
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
@@ -1360,6 +1379,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             },
             "mark": mark,
             "shared_folder": folder,
+            "whatsapp": whatsapp,
             "notices": notices,
             "setup_unreadable": aside,
             "store_unreadable": aside_stores,
@@ -1383,6 +1403,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
+    lines.extend(whatsapp);
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_stores.iter().map(|name| {
         format!(

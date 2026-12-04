@@ -2,6 +2,7 @@
 
 mod backoff;
 mod client;
+mod link;
 mod live;
 mod session;
 
@@ -10,6 +11,7 @@ use whatsapp_rust::Jid;
 
 pub use backoff::delay as backoff_delay;
 pub use client::{Deps, Ended, Event, Sender, Stop, Why, run};
+pub use link::serve;
 pub use live::run_live;
 pub use session::{NeedsLink, SessionStore};
 

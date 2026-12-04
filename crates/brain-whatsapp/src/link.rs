@@ -1,0 +1,599 @@
+//! The link as the daemon serves it. A door leaves a request in the store, and only a yes in a
+//! window acts on one that widens what brain reads. The client runs while there is an account to
+//! connect, and what ends it is kept to be told once.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use brain_index::store::{Store, Updating};
+use brain_index::whatsapp::{WaAccount, WaRequest, WaState};
+use brain_platform::dialog::{Ask, Window, Windows};
+use brain_platform::fs::{Privacy, remove, write_atomic};
+use brain_platform::keychain::Item;
+use jiff::{SignedDuration, Timestamp};
+use qrcode::QrCode;
+use qrcode::render::svg;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use whatsapp_rust::wacore::store::error::StoreError;
+
+use crate::{Deps, Ended, Event, NeedsLink, SessionStore, Stop, Why, backoff_delay, run};
+
+const TICK: Duration = Duration::from_millis(100);
+/// How often the store is looked at for what was asked.
+const LOOK: Duration = Duration::from_secs(1);
+/// How long after it was asked for a link may still bring up a window.
+const STALE: SignedDuration = SignedDuration::from_secs(600);
+/// How long no new chat has to come before the chats are shown: history arrives in pieces.
+const QUIET: SignedDuration = SignedDuration::from_secs(30);
+/// How long the window of chats stays up unanswered.
+const LEFT_OPEN: SignedDuration = SignedDuration::from_secs(900);
+/// The code to scan, drawn. It holds a secret of the link, so it goes with its window.
+const CODE_FILE: &str = "whatsapp-code.svg";
+
+const QUESTION: &str = "brain will read your direct and group chats, what you send and what \
+others send you, as your email does, and see that calls came in. It never sends, replies or marks \
+anything read. The chats are kept on this computer, where your AI can search them, and the people \
+you chat with are not asked. Disappearing messages are kept. You get recent history, not \
+everything.\n\n\
+Every chat is read unless you keep it out: after the scan you tick the ones to keep out, and you \
+can hold any chat later.\n\n\
+WhatsApp's terms bar unofficial apps like this one. Your account can be warned, restricted or \
+banned, and brain cannot promise otherwise.";
+const CODE: &str =
+    "On your phone, open WhatsApp, Settings, Linked devices, Link a device, and scan this code.";
+const CHATS: &str = "brain reads every chat except those you tick. A ticked chat is not \
+recorded, and what brain has of it is deleted. A chat that shows up later is read, and you can \
+hold it by asking.";
+const NO_CHATS: &str = "brain has found no chats yet. Chats it sees from now on are read, and \
+you can hold any of them by asking.";
+const NOTICE: &str = "brain keeps your chats from now on. You may want to tell the people you \
+chat with. Here is a message you can copy and send yourself; brain never sends it.";
+const TO_COPY: &str = "A privacy note: I use brain, an app that keeps our WhatsApp messages on \
+my computer, and my AI assistant may read them. If you would like our chat left out, just ask me.";
+
+const LOGGED_OUT: &str =
+    "WhatsApp unlinked brain from your phone; chats stop here until you link again.";
+const REMOVE_ON_PHONE: &str = "brain unlinked WhatsApp here. Your phone may still list it: open \
+WhatsApp, Settings, Linked devices, and remove it.";
+const UNFINISHED: &str = "linking WhatsApp did not finish";
+
+/// The window that is up.
+enum Pane {
+    Question,
+    Code,
+    /// The chats as listed, closed at `until` when nobody answers.
+    Chats {
+        ids: Vec<i64>,
+        until: Timestamp,
+    },
+    Notice,
+}
+
+/// The client, on a thread of its own.
+struct Running {
+    stop: Stop,
+    events: UnboundedReceiver<Event>,
+    thread: JoinHandle<anyhow::Result<Ended>>,
+}
+
+struct Link {
+    deps: Deps,
+    windows: Arc<dyn Windows>,
+    vault: PathBuf,
+    window: Option<(Pane, Box<dyn Window>)>,
+    client: Option<Running>,
+    /// WhatsApp said it removed this device, or that it had.
+    confirmed: bool,
+    /// The chats are to be shown, once their count has stood since the time.
+    review: Option<(usize, Timestamp)>,
+    /// Whether they were to be shown already, for this link.
+    offered: bool,
+    /// How many times something failed, and when it is next tried.
+    failures: u32,
+    retry: Option<Timestamp>,
+    /// The failure last told, so one that stays is told once.
+    told: String,
+}
+
+/// Serves the link of the account in `deps.data`, for the notes folder `vault`, until `stop`.
+pub fn serve(
+    deps: Deps,
+    windows: Arc<dyn Windows>,
+    vault: PathBuf,
+    stop: Stop,
+) -> anyhow::Result<()> {
+    let mut link = Link {
+        deps,
+        windows,
+        vault,
+        window: None,
+        client: None,
+        confirmed: false,
+        review: None,
+        offered: false,
+        failures: 0,
+        retry: None,
+        told: String::new(),
+    };
+    // A daemon that died left its code behind.
+    link.close();
+    let mut looked: Option<Instant> = None;
+    while !stop.asked() {
+        let look = looked.is_none_or(|at| at.elapsed() >= LOOK);
+        if look {
+            looked = Some(Instant::now());
+        }
+        // A store that is not there yet is waited for.
+        if let Err(e) = link.turn(look)
+            && !e.is::<Updating>()
+        {
+            link.failed(e);
+        }
+        thread::sleep(TICK);
+    }
+    link.close();
+    if let Some(client) = link.client.take() {
+        client.stop.stop();
+        let _ = client.thread.join();
+    }
+    Ok(())
+}
+
+impl Link {
+    fn turn(&mut self, look: bool) -> anyhow::Result<()> {
+        self.hear()?;
+        self.answered()?;
+        if look {
+            self.look()?;
+        }
+        Ok(())
+    }
+
+    fn now(&self) -> Timestamp {
+        self.deps.clock.now()
+    }
+
+    fn store(&self) -> anyhow::Result<Store> {
+        Store::open(&self.deps.data)
+    }
+
+    fn tell(&self, event: Event) {
+        let _ = self.deps.events.send(event);
+    }
+
+    fn failed(&mut self, e: anyhow::Error) {
+        let why = format!("{e:#}");
+        if why != self.told {
+            self.told.clone_from(&why);
+            self.tell(Event::Failed(why));
+        }
+    }
+
+    /// Keeps what the person is to be told of the link.
+    fn say(&self, what: &str) -> anyhow::Result<()> {
+        let store = self.store()?;
+        if store.wa_said()?.unwrap_or_default() != what {
+            store.wa_say(what)?;
+            if !what.is_empty() {
+                self.tell(Event::Said(what.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts what failed off, longer each time.
+    fn put_off(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+        let mut random = [0; 4];
+        // With no randomness the wait is the shortest of its range.
+        let _ = getrandom::fill(&mut random);
+        let wait = backoff_delay(self.failures.saturating_add(4), u32::from_le_bytes(random));
+        self.retry = Some(self.now() + wait);
+    }
+
+    fn show(&mut self, pane: Pane, ask: &Ask<'_>) -> io::Result<()> {
+        self.window = Some((pane, self.windows.open(ask)?));
+        Ok(())
+    }
+
+    /// Closes the window that is up, and with it the code's file.
+    fn close(&mut self) {
+        self.window = None;
+        let _ = remove(&self.deps.data.join(CODE_FILE));
+    }
+
+    fn close_code(&mut self) {
+        if matches!(self.window, Some((Pane::Code, _))) {
+            self.close();
+        }
+    }
+
+    /// Passes on what the client tells, and acts on its end.
+    fn hear(&mut self) -> anyhow::Result<()> {
+        let Some(client) = &mut self.client else {
+            return Ok(());
+        };
+        // Read before the events, so none told before the end is left behind.
+        let over = client.thread.is_finished();
+        let events: Vec<Event> = std::iter::from_fn(|| client.events.try_recv().ok()).collect();
+        for event in events {
+            match &event {
+                Event::Code(code) => {
+                    if let Err(e) = self.draw(code) {
+                        self.abandon(&format!("brain could not show the code to scan: {e:#}"))?;
+                    }
+                }
+                Event::Paired => self.close_code(),
+                Event::Up => self.up()?,
+                Event::SignedOut => self.confirmed = true,
+                _ => {}
+            }
+            self.tell(event);
+        }
+        if over {
+            self.over()?;
+        }
+        Ok(())
+    }
+
+    /// Draws the code into the file its window shows, and opens the window for the first one.
+    fn draw(&mut self, code: &str) -> anyhow::Result<()> {
+        let drawn = QrCode::new(code)?
+            .render::<svg::Color>()
+            .min_dimensions(380, 380)
+            .build();
+        let data = &self.deps.data;
+        write_atomic(
+            data,
+            Path::new(CODE_FILE),
+            drawn.as_bytes(),
+            Privacy::Private,
+        )?;
+        if !matches!(self.window, Some((Pane::Code, _))) {
+            let image = data.join(CODE_FILE);
+            let ask = Ask::Image {
+                title: "Scan with your phone",
+                text: CODE,
+                image: &image,
+            };
+            self.show(Pane::Code, &ask)?;
+        }
+        Ok(())
+    }
+
+    fn up(&mut self) -> anyhow::Result<()> {
+        self.say("")?;
+        if !self.offered {
+            self.offered = true;
+            self.review = Some((0, self.now()));
+        }
+        Ok(())
+    }
+
+    /// What follows the end of the client.
+    fn over(&mut self) -> anyhow::Result<()> {
+        let Some(client) = self.client.take() else {
+            return Ok(());
+        };
+        let ended = client
+            .thread
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("WhatsApp stopped unexpectedly")));
+        self.close_code();
+        match ended {
+            Ok(Ended::Stopped | Ended::NotLinked) => Ok(()),
+            Ok(Ended::NeedsLink) => {
+                self.store()?.wa_set_state(WaState::Attention)?;
+                self.say("brain has no session for WhatsApp any more; link it again")
+            }
+            Ok(Ended::LoggedOut) => self.say(LOGGED_OUT),
+            Ok(Ended::NotPaired) => self.say(UNFINISHED),
+            Ok(Ended::Attention(why)) => {
+                self.say(&format!("WhatsApp stopped: {}; link it again", words(why)))
+            }
+            Err(e) => {
+                self.put_off();
+                self.say(&format!("{e:#}"))
+            }
+        }
+    }
+
+    /// Ends a link that is being made. What it stored goes at the next look.
+    fn abandon(&mut self, why: &str) -> anyhow::Result<()> {
+        if let Some(client) = &self.client {
+            client.stop.stop();
+        }
+        self.close();
+        self.store()?.wa_set_state(WaState::Unlinked)?;
+        self.say(why)
+    }
+
+    /// Acts on the answer of the window that is up.
+    fn answered(&mut self) -> anyhow::Result<()> {
+        let Some((pane, mut window)) = self.window.take() else {
+            return Ok(());
+        };
+        let Some(answer) = window.answer() else {
+            if !matches!(pane, Pane::Chats { until, .. } if self.now() >= until) {
+                self.window = Some((pane, window));
+            }
+            return Ok(());
+        };
+        match pane {
+            Pane::Question => match answer {
+                Ok(Some(_)) => self.start_linking(),
+                Ok(None) => self.store()?.wa_drop_request(WaRequest::Link),
+                Err(e) => self.cannot_ask(&e),
+            },
+            Pane::Code => {
+                let why = answer.err().map(|e| e.to_string());
+                let why = why.as_deref().unwrap_or("the code window was closed");
+                self.abandon(&format!("linking did not finish: {why}"))
+            }
+            Pane::Chats { ids, .. } => match answer {
+                Ok(Some(ticked)) => {
+                    let held: Vec<i64> =
+                        ticked.iter().filter_map(|&n| ids.get(n).copied()).collect();
+                    self.store()?.wa_review(&held)?;
+                    self.offer_notice()
+                }
+                Ok(None) => Ok(()),
+                Err(e) => self.say(&format!("brain could not show your chats: {e}")),
+            },
+            Pane::Notice => Ok(()),
+        }
+    }
+
+    /// Ends a request. What came of it is kept first, so whoever sees the request gone
+    /// can read it.
+    fn finish(&self, request: WaRequest, why: &str) -> anyhow::Result<()> {
+        self.say(why)?;
+        self.store()?.wa_drop_request(request)
+    }
+
+    fn cannot_ask(&self, why: &io::Error) -> anyhow::Result<()> {
+        let why = format!("brain could not ask you in a window: {why}");
+        self.finish(WaRequest::Link, &why)
+    }
+
+    /// The yes in the window: the keys are made, and the account is linked anew or again.
+    fn start_linking(&mut self) -> anyhow::Result<()> {
+        if let Err(e) = self.keys() {
+            return self.finish(WaRequest::Link, &format!("{e:#}"));
+        }
+        // The store starts nothing unless a link is still asked for.
+        self.store()?.wa_start_linking(self.now())?;
+        self.offered = false;
+        self.retry = None;
+        self.say("")
+    }
+
+    /// Makes the keys that are not there, and drops a stored session they do not open.
+    fn keys(&self) -> anyhow::Result<()> {
+        let session = self.deps.keychain.make(Item::Session)?;
+        let names = self.deps.keychain.make(Item::Names)?;
+        match SessionStore::new(self.store()?, session, names) {
+            Err(StoreError::Database(e)) if e.is::<NeedsLink>() => self.store()?.wa_forget()?,
+            opened => drop(opened?),
+        }
+        Ok(())
+    }
+
+    fn offer_notice(&mut self) -> anyhow::Result<()> {
+        let ask = Ask::Offer {
+            title: "WhatsApp is linked",
+            text: NOTICE,
+            yes: "Copy",
+            copy: TO_COPY,
+        };
+        match self.show(Pane::Notice, &ask) {
+            Ok(()) => Ok(()),
+            Err(e) => self.say(&format!("brain could not show the message to copy: {e}")),
+        }
+    }
+
+    /// Does what the store asks for.
+    fn look(&mut self) -> anyhow::Result<()> {
+        let store = self.store()?;
+        let Some(mut account) = store.wa_account()? else {
+            return Ok(());
+        };
+        let now = self.now();
+        let age = now.duration_since(account.asked_at.unwrap_or_default());
+        // Only a link grows old: an unlink narrows what brain reads, whenever it was asked.
+        if account.request == Some(WaRequest::Link) && (age > STALE || age.is_negative()) {
+            self.close();
+            let why = "a request to link was too old to act on; ask again";
+            self.finish(WaRequest::Link, why)?;
+            account.request = None;
+        }
+        let due = self.retry.is_none_or(|at| now >= at);
+        if account.request == Some(WaRequest::Unlink) {
+            return self.unlink(account.state, due);
+        }
+        // An account that is unlinked keeps no session, however it came to be unlinked.
+        if due
+            && account.state == WaState::Unlinked
+            && self.client.is_none()
+            && !store.wa_session_empty()?
+            && let Err(e) = self.forget()
+        {
+            self.put_off();
+            return Err(e);
+        }
+        if store.vault_id(&self.vault)?.as_ref() != Some(&account.vault) {
+            return Ok(());
+        }
+        if account.request == Some(WaRequest::Link) {
+            self.asked(&account)?;
+        }
+        if due
+            && self.client.is_none()
+            && matches!(account.state, WaState::Linked | WaState::Linking)
+        {
+            // A code nobody is waiting for is not drawn.
+            if account.state == WaState::Linking && age > STALE {
+                store.wa_set_state(WaState::Unlinked)?;
+                self.say(UNFINISHED)?;
+            } else {
+                self.start();
+            }
+        }
+        self.show_chats(&account)
+    }
+
+    /// A link asked for: a window asks, or for an account already linked shows its chats.
+    fn asked(&mut self, account: &WaAccount) -> anyhow::Result<()> {
+        let store = self.store()?;
+        match account.state {
+            // Its chats are shown at once, if it has not been told which to keep out.
+            WaState::Linked => {
+                self.review = Some((store.wa_chats()?.len(), self.now() - QUIET));
+                store.wa_drop_request(WaRequest::Link)
+            }
+            WaState::Linking => store.wa_drop_request(WaRequest::Link),
+            WaState::Unlinked | WaState::Attention => {
+                if matches!(self.window, Some((Pane::Question, _))) {
+                    return Ok(());
+                }
+                let ask = Ask::Confirm {
+                    title: "Link your WhatsApp?",
+                    text: QUESTION,
+                    yes: "Link",
+                };
+                match self.show(Pane::Question, &ask) {
+                    Ok(()) => Ok(()),
+                    Err(e) => self.cannot_ask(&e),
+                }
+            }
+        }
+    }
+
+    fn start(&mut self) {
+        let (events, told) = unbounded_channel();
+        let deps = Deps {
+            events,
+            ..self.deps.clone()
+        };
+        let stop = Stop::default();
+        let asked = stop.clone();
+        self.client = Some(Running {
+            stop,
+            events: told,
+            thread: thread::spawn(move || run(deps, asked)),
+        });
+    }
+
+    /// Deletes the session's key, then the session. A Keychain that refuses keeps both.
+    fn forget(&mut self) -> anyhow::Result<()> {
+        self.deps.keychain.delete(Item::Session)?;
+        self.store()?.wa_forget()
+    }
+
+    /// An unlink asked for: the client signs the device out, and once it has ended the session
+    /// and its key go.
+    fn unlink(&mut self, state: WaState, due: bool) -> anyhow::Result<()> {
+        // A window still up belongs to a link that is not wanted.
+        self.close();
+        if let Some(client) = &self.client {
+            client.stop.sign_out();
+            return Ok(());
+        }
+        if !due {
+            return Ok(());
+        }
+        if let Err(e) = self.forget() {
+            self.put_off();
+            return self.say(&format!("{e:#}"));
+        }
+        let removed = std::mem::take(&mut self.confirmed);
+        let listed = matches!(state, WaState::Linked | WaState::Attention) && !removed;
+        self.finish(WaRequest::Unlink, if listed { REMOVE_ON_PHONE } else { "" })
+    }
+
+    /// Shows the chats of a new link, once history has stopped bringing new ones.
+    fn show_chats(&mut self, account: &WaAccount) -> anyhow::Result<()> {
+        let Some((seen, since)) = self.review else {
+            return Ok(());
+        };
+        if account.state != WaState::Linked || account.reviewed || self.window.is_some() {
+            return Ok(());
+        }
+        let chats = self.store()?.wa_chats()?;
+        let now = self.now();
+        if chats.len() != seen {
+            self.review = Some((chats.len(), now));
+            return Ok(());
+        }
+        if now.duration_since(since) < QUIET {
+            return Ok(());
+        }
+        self.review = None;
+        let ids = chats.iter().map(|c| c.id).collect();
+        let items: Vec<String> = chats
+            .into_iter()
+            .map(|c| match c.group {
+                true => format!("{} (group)", c.name),
+                false => c.name,
+            })
+            .collect();
+        let ask = if items.is_empty() {
+            Ask::Confirm {
+                title: "Keep any chats out of brain?",
+                text: NO_CHATS,
+                yes: "Start reading",
+            }
+        } else {
+            Ask::Pick {
+                title: "Keep any chats out of brain?",
+                text: CHATS,
+                yes: "Done",
+                items: &items,
+            }
+        };
+        let pane = Pane::Chats {
+            ids,
+            until: now + LEFT_OPEN,
+        };
+        match self.show(pane, &ask) {
+            Ok(()) => Ok(()),
+            Err(e) => self.say(&format!("brain could not show your chats: {e}")),
+        }
+    }
+}
+
+fn words(why: Why) -> String {
+    match why {
+        Why::Replaced => "another client took this one's place".into(),
+        Why::UserAgent => "WhatsApp refused what brain says it is".into(),
+        Why::Outdated => "WhatsApp no longer takes this version".into(),
+        Why::Locked => "WhatsApp locked the account".into(),
+        Why::Refused(Some(code)) => format!("WhatsApp refused the connection, {code}"),
+        Why::Refused(None) => "WhatsApp ended the connection".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_reason_to_link_anew_is_said_in_words() {
+        for (why, said) in [
+            (Why::Replaced, "another client took this one's place"),
+            (Why::UserAgent, "WhatsApp refused what brain says it is"),
+            (Why::Outdated, "WhatsApp no longer takes this version"),
+            (Why::Locked, "WhatsApp locked the account"),
+            (
+                Why::Refused(Some(418)),
+                "WhatsApp refused the connection, 418",
+            ),
+            (Why::Refused(None), "WhatsApp ended the connection"),
+        ] {
+            assert_eq!(words(why), said);
+        }
+    }
+}
