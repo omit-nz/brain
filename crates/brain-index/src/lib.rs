@@ -142,6 +142,7 @@ impl Index {
                 |r| r.get(0),
             )
             .optional()?
+            .filter(|path: &String| !path.is_empty())
             .unwrap_or_else(|| "another vault's notes".into());
         anyhow::bail!(
             "brain's index still holds {path}; it is being rebuilt for {} (or run `brain index`)",

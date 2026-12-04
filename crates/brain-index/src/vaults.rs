@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use anyhow::Context;
 use brain_note::mark::{self, Mark};
 use brain_note::{Entry, Note, Vault};
 use brain_platform::fs::dir_id;
@@ -53,9 +54,9 @@ pub fn recognise(
     rows: &[Row],
     overlap: &dyn Fn(&str) -> f64,
 ) -> Recognised {
-    // V1.
-    if let Some(row) = rows.iter().find(|r| r.path == root) {
-        return Recognised::Known(row.id.clone());
+    // V0 and V1.
+    if let Some(found) = named(root, root_identity, rows) {
+        return found;
     }
     let Some(mark) = mark else {
         // V7 and V8.
@@ -89,6 +90,22 @@ pub fn recognise(
     })
 }
 
+/// The vault the folder at `root` is by what the rows alone say: the row that records this very
+/// folder, whatever holds its path, failing that the row at this path. Among rows that record the
+/// folder, the one at this path wins.
+fn named(root: &str, root_identity: Option<&str>, rows: &[Row]) -> Option<Recognised> {
+    let records = root_identity.and_then(|here| {
+        rows.iter()
+            .filter(|r| r.identity.as_deref() == Some(here))
+            .min_by_key(|r| r.path != root)
+    });
+    let row = records.or_else(|| rows.iter().find(|r| r.path == root))?;
+    Some(match row.path == root {
+        true => Recognised::Known(row.id.clone()),
+        false => Recognised::Rebind(row.id.clone()),
+    })
+}
+
 /// The identity of the folder at `path` as the store holds it.
 fn identity(path: &Path) -> Option<String> {
     dir_id(path).ok().flatten().map(|id| id.to_string())
@@ -97,46 +114,118 @@ fn identity(path: &Path) -> Option<String> {
 /// `recognise` over the store's rows and the disk. `store` is the schema the store is under in
 /// `conn`.
 pub(crate) fn look(conn: &Connection, store: &str, root: &Path) -> anyhow::Result<Recognised> {
-    // A known path needs nothing of the disk, and a recorded folder on a slow mount none of it.
-    let known = conn
-        .query_row(
-            &format!("SELECT id FROM {store}.vaults WHERE path = ?1"),
-            [root.to_string_lossy()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(id) = known {
-        return Ok(Recognised::Known(id));
+    let at = root.to_string_lossy();
+    let here = identity(root);
+    let mut rows = rows(conn, store)?;
+    // A folder the rows name needs nothing of the others on disk, one on a slow mount included.
+    if let Some(found) = named(&at, here.as_deref(), &rows) {
+        return Ok(found);
     }
+    for row in &mut rows {
+        let there = Path::new(&row.path);
+        row.path_is_dir = !matches!(
+            fs::metadata(there),
+            Err(e) if e.kind() == io::ErrorKind::NotFound
+        );
+        row.path_identity = identity(there);
+    }
+    let found = OnceCell::new();
+    let mark = mark::read(root).ok().flatten();
+    let recognised = recognise(&at, here.as_deref(), mark.as_ref(), &rows, &|vault| {
+        let here = found.get_or_init(|| hashes(root));
+        overlap(conn, store, vault, here).unwrap_or(0.0)
+    });
+    Ok(match recognised {
+        // A vault whose path another took is asked about by the last place it was.
+        Recognised::Ask(Doubt::Overlap { vault, path }) if path.is_empty() => {
+            let path = was(conn, store, &vault)?.pop().unwrap_or_default();
+            Recognised::Ask(Doubt::Overlap { vault, path })
+        }
+        other => other,
+    })
+}
+
+/// The vault the folder at `root` is by its identity or its path, when either names one.
+pub(crate) fn by_folder(
+    conn: &Connection,
+    store: &str,
+    root: &Path,
+) -> anyhow::Result<Option<String>> {
+    let rows = rows(conn, store)?;
+    let found = named(&root.to_string_lossy(), identity(root).as_deref(), &rows);
+    Ok(match found {
+        Some(Recognised::Known(id) | Recognised::Rebind(id)) => Some(id),
+        _ => None,
+    })
+}
+
+/// The store's vault rows, with nothing read of the disk.
+fn rows(conn: &Connection, store: &str) -> anyhow::Result<Vec<Row>> {
     let mut st = conn.prepare(&format!("SELECT id, path, fs_identity FROM {store}.vaults"))?;
     let rows = st
         .query_map([], |r| {
-            let path: String = r.get(1)?;
-            let at = Path::new(&path);
             Ok(Row {
                 id: r.get(0)?,
+                path: r.get(1)?,
                 identity: r.get(2)?,
-                path_is_dir: !matches!(
-                    fs::metadata(at),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound
-                ),
-                path_identity: identity(at),
-                path,
+                path_is_dir: false,
+                path_identity: None,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let found = OnceCell::new();
-    let mark = mark::read(root).ok().flatten();
-    Ok(recognise(
-        &root.to_string_lossy(),
-        identity(root).as_deref(),
-        mark.as_ref(),
-        &rows,
-        &|vault| {
-            let here = found.get_or_init(|| hashes(root));
-            overlap(conn, store, vault, here).unwrap_or(0.0)
-        },
-    ))
+    Ok(rows)
+}
+
+/// Every place the vault `vault` was before where it is, oldest first.
+pub(crate) fn was(conn: &Connection, store: &str, vault: &str) -> anyhow::Result<Vec<String>> {
+    let held: Option<String> = conn
+        .query_row(
+            &format!("SELECT value FROM {store}.meta WHERE key = ?1"),
+            [format!("vault.{vault}.was")],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(held
+        .map(|held| serde_json::from_str(&held))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+/// The key naming the vault that left `path` last.
+pub(crate) fn left_key(path: &str) -> String {
+    format!("left.{path}")
+}
+
+/// Records that the vault `vault` is no longer at `path`.
+fn leave(conn: &Connection, store: &str, vault: &str, path: &str) -> anyhow::Result<()> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    let mut held = was(conn, store, vault)?;
+    if !held.iter().any(|p| p == path) {
+        held.push(path.to_string());
+    }
+    let set = format!(
+        "INSERT INTO {store}.meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    );
+    let places = serde_json::to_string(&held)?;
+    conn.execute(&set, [format!("vault.{vault}.was"), places])?;
+    conn.execute(&set, [&left_key(path), vault])?;
+    Ok(())
+}
+
+/// Writes where the vault `vault` is: its row and its home source.
+fn place(conn: &Connection, store: &str, vault: &str, path: &str) -> anyhow::Result<()> {
+    conn.execute(
+        &format!("UPDATE {store}.vaults SET path = ?2 WHERE id = ?1"),
+        [vault, path],
+    )?;
+    conn.execute(
+        &format!("UPDATE {store}.sources SET path = ?2 WHERE vault = ?1 AND kind = 'home'"),
+        [vault, path],
+    )?;
+    Ok(())
 }
 
 /// The hash of every note the folder at `root` holds.
@@ -197,8 +286,9 @@ pub(crate) fn question(
     })
 }
 
-/// Points the vault `vault` at `root`, keeping where it was. `reread` makes the next pass read
-/// every file once, for files that may be others than the ones recorded.
+/// Points the vault `vault` at `root`, keeping where it was. One vault is at one path: another
+/// recorded at `root` is left with none. `reread` makes the next pass read every file once, for
+/// files that may be others than the ones recorded.
 pub(crate) fn rebind(
     conn: &Connection,
     store: &str,
@@ -208,40 +298,24 @@ pub(crate) fn rebind(
     reread: bool,
 ) -> anyhow::Result<()> {
     let root = root.to_string_lossy();
+    for other in rows(conn, store)? {
+        if other.path == root && other.id != vault {
+            leave(conn, store, &other.id, &root)?;
+            place(conn, store, &other.id, "")?;
+        }
+    }
     let old: String = conn.query_row(
         &format!("SELECT path FROM {store}.vaults WHERE id = ?1"),
         [vault],
         |r| r.get(0),
     )?;
-    conn.execute(
-        &format!("UPDATE {store}.vaults SET path = ?2, fs_identity = ?3 WHERE id = ?1"),
-        params![vault, root, identity],
-    )?;
-    conn.execute(
-        &format!("UPDATE {store}.sources SET path = ?2 WHERE vault = ?1 AND kind = 'home'"),
-        params![vault, root],
-    )?;
-    let key = format!("vault.{vault}.was");
-    let held: Option<String> = conn
-        .query_row(
-            &format!("SELECT value FROM {store}.meta WHERE key = ?1"),
-            [&key],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let mut was: Vec<String> = held
-        .map(|held| serde_json::from_str(&held))
-        .transpose()?
-        .unwrap_or_default();
-    if old != root && !was.contains(&old) {
-        was.push(old);
+    if old != root {
+        leave(conn, store, vault, &old)?;
     }
+    place(conn, store, vault, &root)?;
     conn.execute(
-        &format!(
-            "INSERT INTO {store}.meta(key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        ),
-        params![key, serde_json::to_string(&was)?],
+        &format!("UPDATE {store}.vaults SET fs_identity = ?2 WHERE id = ?1"),
+        params![vault, identity],
     )?;
     if reread {
         conn.execute(
@@ -256,7 +330,7 @@ pub(crate) fn rebind(
 }
 
 /// `rebind` to the folder at `root` as it is now: its files are read again unless it is the very
-/// folder recorded.
+/// folder recorded. A folder that is not there changes nothing.
 pub(crate) fn move_to(
     conn: &Connection,
     store: &str,
@@ -268,24 +342,36 @@ pub(crate) fn move_to(
         [vault],
         |r| r.get(0),
     )?;
-    let now = identity(root);
+    let gone = || format!("the folder {} is not there", root.display());
+    anyhow::ensure!(
+        fs::symlink_metadata(root).with_context(gone)?.is_dir(),
+        gone()
+    );
+    let now = dir_id(root).with_context(gone)?.map(|id| id.to_string());
     let reread = now.is_none() || now != recorded;
     rebind(conn, store, vault, root, now.as_deref(), reread)
 }
 
 /// Keeps the identity of the folder at `root` as the vault's: the folder at a recorded path may be
-/// another by now, or have had its birth time lowered.
+/// another by now, or have had its birth time lowered. What cannot be read now, a link or nothing
+/// at the path included, keeps what is held.
 pub(crate) fn refresh(
     conn: &Connection,
     store: &str,
     vault: &str,
     root: &Path,
 ) -> anyhow::Result<()> {
+    if !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let Ok(now) = dir_id(root) else {
+        return Ok(());
+    };
     conn.execute(
         &format!(
             "UPDATE {store}.vaults SET fs_identity = ?2 WHERE id = ?1 AND fs_identity IS NOT ?2"
         ),
-        params![vault, identity(root)],
+        params![vault, now.map(|id| id.to_string())],
     )?;
     Ok(())
 }
@@ -312,4 +398,25 @@ pub(crate) fn unreadable(root: &Path, why: &mark::MarkError) -> String {
         "brain cannot read .brain in {}: {why}; fix it or take it out, and brain will go on",
         root.display()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{self, Durability};
+
+    #[test]
+    fn a_folder_that_cannot_be_read_keeps_its_identity() {
+        let data = tempfile::tempdir().unwrap();
+        let table = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE vaults(id TEXT, fs_identity TEXT);
+             INSERT INTO vaults VALUES ('v', 'held');";
+        let conn = db::open(&data.path().join("t.db"), &[table], Durability::Normal).unwrap();
+        let gone = tempfile::tempdir().unwrap().path().join("gone");
+        refresh(&conn, "main", "v", &gone).unwrap();
+        let held: Option<String> = conn
+            .query_row("SELECT fs_identity FROM vaults", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(held.as_deref(), Some("held"));
+    }
 }

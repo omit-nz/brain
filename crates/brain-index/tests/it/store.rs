@@ -1247,10 +1247,11 @@ fn a_vault_is_found_by_its_path_or_its_mark() {
     assert_eq!(store.vault_id(moved.path()).unwrap(), None);
     // A root the vault was bound to before answers too.
     assert_eq!(store.vault_paths(&id).unwrap(), [root.to_string_lossy()]);
-    store
-        .set_meta(&format!("vault.{id}.was"), r#"["/old/notes"]"#)
-        .unwrap();
     let was = std::path::Path::new("/old/notes");
+    let identity = store.vault_identity(&id).unwrap();
+    for to in [was, &root] {
+        store.rebind(&id, to, identity.as_deref(), false).unwrap();
+    }
     assert_eq!(store.vault_id(was).unwrap().as_deref(), Some(&*id));
     assert_eq!(
         store.vault_paths(&id).unwrap(),

@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -29,6 +30,7 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, NoCache};
 
 use crate::config::Config;
+use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::out::terminal;
 use crate::sessions;
@@ -407,39 +409,23 @@ fn serve(
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;
     let mut missing = HashSet::new();
-    while !root.is_dir() {
+    while !there(&root) {
         if Config::load(dirs).is_ok_and(|c| c.vault != root)
             || seek(dirs, &root, &resolved(&root), &mut missing)
         {
             return Ok(None);
         }
+        // A link brain cannot follow is the person's to sort out, and opening it says how.
+        if root.is_dir() {
+            break;
+        }
         std::thread::sleep(RETRY);
     }
-    let vault = Vault::open(&root)?;
-    let mut idx = writer_index(dirs, &vault, clock.now())?;
-    let provider = embed::load()
-        .map_err(|e| {
-            eprintln!(
-                "{}",
-                terminal(&format!(
-                    "embeddings off, search uses words and links: {e:#}"
-                ))
-            )
-        })
-        .ok()
-        .map(Arc::<dyn EmbeddingProvider>::from);
-    let (tx, rx) = mpsc::channel();
-    // The default file-id cache walks the tree following links; the daemon needs no rename
-    // pairing, so it keeps none, and the watcher itself follows no link, as the vault walk does not.
-    let config = notify_debouncer_full::Config::default().with_notify_config(
-        notify::Config::default()
-            .with_event_kinds(EventKindMask::CORE)
-            .with_follow_symlinks(false),
-    );
-    let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
-        config, tx, NoCache,
-    )?;
-    watcher.watch(&vault.root, RecursiveMode::Recursive)?;
+    let (vault, mut idx, provider, rx, mut watcher) = match start(dirs, &root, &**clock) {
+        // Moved while this started: the wait above finds it.
+        Err(_) if !there(&root) => return Ok(None),
+        started => started?,
+    };
     let store = usage::store(dirs);
     let mut passes = 0u64;
     let mut due = true;
@@ -471,7 +457,7 @@ fn serve(
             return Ok(None);
         }
         // Before any pass: a folder that moved is followed, not read as gone.
-        if vault.root.is_dir() {
+        if there(&vault.root) {
             missing.clear();
         } else if seek(dirs, &root, &vault.root, &mut missing) {
             return Ok(None);
@@ -625,6 +611,52 @@ fn serve(
     }
 }
 
+/// Whether a folder is at `path` itself: a link there is not the folder, which may have moved and
+/// left it behind.
+fn there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+type Service = (
+    Vault,
+    Index,
+    Option<Arc<dyn EmbeddingProvider>>,
+    Receiver<DebounceEventResult>,
+    notify_debouncer_full::Debouncer<notify::RecommendedWatcher, NoCache>,
+);
+
+/// What the daemon serves the notes folder at `root` with: the vault, its index, the embedder and
+/// the watcher.
+fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service> {
+    let vault = Vault::open(root)?;
+    wait_at_gate("BRAIN_TEST_START_GATE");
+    let idx = writer_index(dirs, &vault, clock.now())?;
+    let provider = embed::load()
+        .map_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!(
+                    "embeddings off, search uses words and links: {e:#}"
+                ))
+            )
+        })
+        .ok()
+        .map(Arc::<dyn EmbeddingProvider>::from);
+    let (tx, rx) = mpsc::channel();
+    // The default file-id cache walks the tree following links; the daemon needs no rename
+    // pairing, so it keeps none, and the watcher itself follows no link, as the vault walk does not.
+    let config = notify_debouncer_full::Config::default().with_notify_config(
+        notify::Config::default()
+            .with_event_kinds(EventKindMask::CORE)
+            .with_follow_symlinks(false),
+    );
+    let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
+        config, tx, NoCache,
+    )?;
+    watcher.watch(&vault.root, RecursiveMode::Recursive)?;
+    Ok((vault, idx, provider, rx, watcher))
+}
+
 /// Searches the open gaps again beside the daemon's loop, on its own read of the index: each is a
 /// reranked search, and a few hundred in turn would keep every save waiting for minutes.
 fn recheck(
@@ -677,14 +709,17 @@ fn follow(dirs: &Dirs, configured: &Path, known: &Path) -> anyhow::Result<bool> 
     let Some(vault) = store.vault_id(known)? else {
         return Ok(false);
     };
-    let identity = store.vault_identity(&vault)?;
+    let Some(identity) = store.vault_identity(&vault)? else {
+        return Ok(false);
+    };
     let found = identity
-        .and_then(|held| held.parse::<DirId>().ok())
+        .parse::<DirId>()
+        .ok()
         .and_then(|held| held.resolve());
     let Some(found) = followable(&vault, known, found)? else {
         return Ok(false);
     };
-    settle(dirs, &vault, configured, known, &found)?;
+    settle(dirs, &vault, configured, known, &found, &identity)?;
     Ok(true)
 }
 
@@ -719,14 +754,16 @@ fn settle(
     configured: &Path,
     from: &Path,
     to: &Path,
+    identity: &str,
 ) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
-    store.move_vault(vault, to)?;
+    // The identity it was found by, not whatever is at `to` by now.
+    store.rebind(vault, to, Some(identity), false)?;
     let mut followed = false;
     Config::edit(dirs, |c| {
         followed = c.vault == configured;
         if followed {
-            c.vault = to.to_path_buf();
+            c.move_vault(to);
         }
     })
     .context("brain could not write the new folder to its config")?;
@@ -780,6 +817,7 @@ mod tests {
 
     /// Writes a file in `root`, making its folders.
     fn put(root: &Path, rel: &str) {
+        create_dir_private(root).unwrap();
         write_atomic(root, Path::new(rel), b"not a mark\n", Privacy::Private).unwrap();
     }
 
@@ -812,11 +850,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_config_changed_under_the_daemon_is_not_overwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let (old, new, other) = (root.join("old"), root.join("new"), root.join("other"));
+    /// brain set up over `old` in `root`, with one pass done: the dirs, the vault's id and the
+    /// folder identity on record.
+    fn recorded(root: &Path) -> (Dirs, String, String) {
+        let old = root.join("old");
         put(&old, "a.md");
         let dirs = Dirs::from_home(&root.join("home"));
         Config::update(&dirs, |_| Ok(Config::new(old.clone(), "robin".into()))).unwrap();
@@ -826,15 +863,52 @@ mod tests {
             .unwrap()
             .reindex(&vault, now)
             .unwrap();
-        let id = Store::open(&dirs.data)
-            .unwrap()
-            .vault_id(&old)
-            .unwrap()
-            .unwrap();
+        let store = Store::open(&dirs.data).unwrap();
+        let id = store.vault_id(&old).unwrap().unwrap();
+        let identity = store.vault_identity(&id).unwrap().unwrap();
+        (dirs, id, identity)
+    }
+
+    #[test]
+    fn a_follow_keeps_the_identity_it_found_when_the_folder_moved_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (old, new) = (root.join("old"), root.join("new"));
+        let (dirs, id, identity) = recorded(&root);
+        // Resolved to `new`, and gone from there before the record was written.
+        rename_within(&root, Path::new("old"), Path::new("third")).unwrap();
+        settle(&dirs, &id, &old, &old, &new, &identity).unwrap();
+        let store = Store::open(&dirs.data).unwrap();
+        assert_eq!(store.vault_identity(&id).unwrap(), Some(identity));
+    }
+
+    #[test]
+    fn a_follow_moves_the_guards_with_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (old, new) = (root.join("old"), root.join("new"));
+        let (dirs, id, identity) = recorded(&root);
+        let kept = root.join("elsewhere");
+        Config::edit(&dirs, |c| {
+            c.guards.require_in = vec![old.join("work"), old.clone(), "plain".into(), kept.clone()];
+        })
+        .unwrap();
+        rename_within(&root, Path::new("old"), Path::new("new")).unwrap();
+        settle(&dirs, &id, &old, &old, &new, &identity).unwrap();
+        let held = Config::load(&dirs).unwrap().guards.require_in;
+        assert_eq!(held, [new.join("work"), new.clone(), "plain".into(), kept]);
+    }
+
+    #[test]
+    fn a_config_changed_under_the_daemon_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (old, new, other) = (root.join("old"), root.join("new"), root.join("other"));
+        let (dirs, id, identity) = recorded(&root);
         rename_within(&root, Path::new("old"), Path::new("new")).unwrap();
         create_dir_private(&other).unwrap();
         Config::edit(&dirs, |c| c.vault = other.clone()).unwrap();
-        settle(&dirs, &id, &old, &old, &new).unwrap();
+        settle(&dirs, &id, &old, &old, &new, &identity).unwrap();
         assert_eq!(Config::load(&dirs).unwrap().vault, other);
         let store = Store::open(&dirs.data).unwrap();
         assert_eq!(store.vault_paths(&id).unwrap()[0], new.to_string_lossy());

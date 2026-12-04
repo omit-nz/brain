@@ -242,6 +242,7 @@ fn a_write_to_a_linked_final_component_is_refused() {
 fn paths_that_leave_the_root_are_refused() {
     let root = tempfile::tempdir().unwrap();
     let inner = root.path().join("vault");
+    fs::create_dir(&inner).unwrap();
     write_atomic(&inner, Path::new("a.md"), b"a", Privacy::Normal).unwrap();
     let escapes = [Path::new("../x.md"), Path::new("a/../../x.md"), root.path()];
     for rel in escapes {
@@ -786,4 +787,22 @@ fn a_file_system_without_stable_ids_has_no_dir_id() {
     for name in ["exfat", "smbfs", "nfs"] {
         assert!(!stable_ids(name), "{name}");
     }
+}
+
+#[test]
+fn a_write_under_a_folder_that_is_gone_makes_nothing() {
+    use brain_platform::fs::{Privacy, create_new, ensure_private_file, write_atomic};
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("gone");
+    for rel in [".brain", "working-memory/p/a.md"] {
+        let rel = std::path::Path::new(rel);
+        assert!(write_atomic(&gone, rel, b"words\n", Privacy::Normal).is_err());
+        assert!(create_new(&gone, rel, b"words\n", Privacy::Normal).is_err());
+        assert!(ensure_private_file(&gone, rel).is_err());
+        assert!(!gone.exists(), "{}", rel.display());
+    }
+    // Folders under a root that is there are made as ever.
+    let rel = std::path::Path::new("a/b/c.md");
+    write_atomic(dir.path(), rel, b"words\n", Privacy::Normal).unwrap();
+    assert!(dir.path().join(rel).is_file());
 }

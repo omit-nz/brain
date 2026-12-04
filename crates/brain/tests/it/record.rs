@@ -555,7 +555,7 @@ fn init_asks_before_taking_a_folder_by_overlap() {
     }
     fs::remove_dir_all(root.join("old")).unwrap();
     let before = (config_text(&h), vault_rows(&h), record_ids(&h));
-    for stdin in ["", "no\n"] {
+    for stdin in ["", "\n"] {
         let out = init_in(&h, &copy, stdin);
         let said = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(1), "{stdin:?}: {said}");
@@ -612,4 +612,184 @@ fn a_rebind_keeps_traces_and_the_ledger_records() {
     h.run(&["index"]);
     assert_eq!(h.json(&["calls", "--json"]), before);
     assert_eq!(fs::read_to_string(&ledger).unwrap(), "{}");
+}
+
+/// brain set up as `init_over_old` does, its notes carrying ids as the ones brain writes do, and
+/// then thrown away, leaving `copy` with three of the five.
+fn mostly_copied(h: &Home) -> (PathBuf, PathBuf) {
+    let root = h.vault.path().canonicalize().unwrap();
+    let old = root.join("old");
+    h.run(&["init", "--me", "robin", "--vault", old.to_str().unwrap()]);
+    h.usage("send = false");
+    for (n, word) in ["alpha", "beta", "gamma", "delta", "epsilon"]
+        .iter()
+        .enumerate()
+    {
+        let text = format!("---\nid: 0193b000-0000-7000-8000-00000000000{n}\n---\n{word} words\n");
+        fs::write(old.join(format!("{word}.md")), text).unwrap();
+    }
+    h.run(&["index"]);
+    let copy = root.join("copy");
+    fs::create_dir(&copy).unwrap();
+    for word in ["alpha", "beta", "gamma"] {
+        let name = format!("{word}.md");
+        fs::copy(old.join(&name), copy.join(&name)).unwrap();
+    }
+    fs::remove_dir_all(&old).unwrap();
+    (old, copy)
+}
+
+#[test]
+fn a_no_to_the_moved_question_starts_a_fresh_record() {
+    let h = Home::new();
+    let (old, copy) = mostly_copied(&h);
+    let before = (vault_rows(&h), record_ids(&h));
+    let out = init_in(&h, &copy, "no\n");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!said.contains("kept your record"), "{said}");
+    assert!(config_text(&h).contains("copy"));
+    let rows = vault_rows(&h);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.contains(&before.0[0]), "the old record: {rows:?}");
+    assert!(rows[0].ends_with(old.to_str().unwrap()), "{rows:?}");
+    let ids = record_ids(&h);
+    assert!(before.1.iter().all(|id| ids.contains(id)), "{ids:?}");
+    let c = Connection::open(h.store_db()).unwrap();
+    let shared: i64 = c
+        .query_row(
+            "SELECT count(*) FROM vaults WHERE shared_folder IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(shared, 0);
+    // Asked once: the folder is on record now.
+    let again = init_in(&h, &copy, "");
+    let said = String::from_utf8_lossy(&again.stdout);
+    assert!(again.status.success() && !said.contains("moved?"), "{said}");
+}
+
+#[test]
+fn a_no_over_notes_without_ids_gets_the_usual_answer() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let copy = root.join("copy");
+    fs::create_dir(&copy).unwrap();
+    for word in ["alpha", "beta", "gamma"] {
+        let name = format!("{word}.md");
+        fs::copy(root.join("old").join(&name), copy.join(&name)).unwrap();
+    }
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let before = (config_text(&h), vault_rows(&h), record_ids(&h));
+    let out = init_in(&h, &copy, "no\n");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("notes you already keep"), "{err}");
+    assert_eq!((config_text(&h), vault_rows(&h), record_ids(&h)), before);
+    assert_eq!(fs::read_dir(&copy).unwrap().count(), 3, "nothing is made");
+}
+
+#[test]
+fn a_folder_moved_onto_another_vaults_path_shares_nothing() {
+    let h = Home::new();
+    let root = h.vault.path().canonicalize().unwrap();
+    let (notes, real) = (root.join("notes"), root.join("real"));
+    h.run(&["init", "--me", "robin", "--vault", notes.to_str().unwrap()]);
+    h.usage("send = false");
+    h.run(&["index"]);
+    let c = Connection::open(h.store_db()).unwrap();
+    c.execute("UPDATE vaults SET shared_folder = 'work'", [])
+        .unwrap();
+    drop(c);
+    h.run(&["init", "--me", "robin", "--vault", real.to_str().unwrap()]);
+    fs::create_dir(real.join("work")).unwrap();
+    fs::write(real.join("work/salary.md"), "egret salary\n").unwrap();
+    h.run(&["index"]);
+    fs::remove_dir_all(&notes).unwrap();
+    fs::rename(&real, &notes).unwrap();
+    let out = init_in(&h, &notes, "");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    h.run(&["index"]);
+    assert_eq!(found(&h, "egret")["hits"].as_array().unwrap().len(), 1);
+    let shared = h.json(&["search", "egret", "--shared-only", "--json"]);
+    assert_eq!(shared["hits"].as_array().map_or(0, Vec::len), 0, "{shared}");
+}
+
+#[test]
+fn init_in_the_new_place_moves_the_guards_with_the_folder() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let (old, new) = (root.join("old"), root.join("new"));
+    let guards = format!(
+        "\n[guards]\nrequire = [\"owner\"]\nrequire_in = ['{}', 'plain']\n",
+        old.join("work").display()
+    );
+    let config = h.home.path().join("config/config.toml");
+    fs::write(&config, config_text(&h) + &guards).unwrap();
+    fs::rename(&old, &new).unwrap();
+    assert!(init_in(&h, &new, "").status.success());
+    let text = config_text(&h);
+    let moved = new.join("work");
+    assert!(text.contains(moved.to_str().unwrap()), "{text}");
+    assert!(!text.contains(old.to_str().unwrap()), "{text}");
+    assert!(text.contains("plain"), "{text}");
+    // Another vault is not the same one moved: what names the one left behind stays.
+    let other = root.join("other");
+    assert!(init_in(&h, &other, "").status.success());
+    assert!(config_text(&h).contains(moved.to_str().unwrap()));
+}
+
+#[test]
+fn a_pass_over_a_folder_moved_onto_another_vaults_path_writes_its_own_mark() {
+    let h = Home::new();
+    let root = h.vault.path().canonicalize().unwrap();
+    let (notes, real) = (root.join("notes"), root.join("real"));
+    h.run(&["init", "--me", "robin", "--vault", real.to_str().unwrap()]);
+    h.usage("send = false");
+    h.run(&["index"]);
+    let moved = vault_rows(&h)[0][..36].to_string();
+    h.run(&["init", "--me", "robin", "--vault", notes.to_str().unwrap()]);
+    h.run(&["index"]);
+    fs::remove_dir_all(&notes).unwrap();
+    fs::remove_file(real.join(".brain")).unwrap();
+    fs::rename(&real, &notes).unwrap();
+    h.run(&["index"]);
+    let mark = fs::read_to_string(notes.join(".brain")).unwrap();
+    assert!(mark.contains(&moved), "{moved}: {mark}");
+}
+
+#[test]
+fn a_no_between_two_folders_leaves_everything() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let copy = root.join("copy");
+    fs::create_dir(&copy).unwrap();
+    for entry in fs::read_dir(root.join("old")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+        }
+    }
+    // Neither folder has the identity on record, so only the person can say.
+    let c = Connection::open(h.store_db()).unwrap();
+    c.execute("UPDATE vaults SET fs_identity = NULL", [])
+        .unwrap();
+    drop(c);
+    let before = (config_text(&h), vault_rows(&h), record_ids(&h));
+    let out = init_in(&h, &copy, "no\n");
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("is this the one?"), "{said}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("left everything as it was"), "{err}");
+    assert_eq!((config_text(&h), vault_rows(&h), record_ids(&h)), before);
 }

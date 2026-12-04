@@ -438,3 +438,121 @@ fn a_reader_takes_a_moved_folder_as_the_vault_and_a_copy_not() {
     m.rename("old", "new");
     check("new").unwrap();
 }
+
+// The folder's identity, before its path and its mark.
+
+fn other(path: &str, identity: Option<&str>, on_disk: Option<Option<&str>>) -> Row {
+    Row {
+        id: OTHER.into(),
+        ..row(path, identity, on_disk)
+    }
+}
+
+#[test]
+fn a_folder_another_row_records_is_that_row_whatever_holds_the_path() {
+    let rows = [
+        other("/new", Some("c"), Some(Some("a"))),
+        row("/old", Some("a"), None),
+    ];
+    assert_eq!(of(Some("a"), Some(&mark(ID)), &rows), rebind());
+    assert_eq!(of(Some("a"), None, &rows), rebind());
+}
+
+#[test]
+fn a_moved_copy_is_its_own_row_not_the_one_its_mark_names() {
+    for original in [Some(Some("a")), None] {
+        let rows = [
+            row("/orig", Some("a"), original),
+            other("/copy", Some("b"), None),
+        ];
+        assert_eq!(
+            of(Some("b"), Some(&mark(ID)), &rows),
+            Recognised::Rebind(OTHER.into())
+        );
+    }
+}
+
+#[test]
+fn a_folder_renamed_only_in_case_is_the_vault() {
+    let rows = [row("/New", Some("a"), Some(Some("a")))];
+    assert_eq!(of(Some("a"), None, &rows), rebind());
+}
+
+#[test]
+fn the_row_at_the_path_wins_among_rows_that_record_the_folder() {
+    let rows = [
+        other("/old", Some("a"), None),
+        row("/new", Some("a"), Some(Some("a"))),
+    ];
+    assert_eq!(of(Some("a"), None, &rows), known());
+}
+
+impl Moved {
+    /// A second vault of the same store, in the folder `name`.
+    fn second(&self, name: &str) -> String {
+        fs::create_dir(self.at(name)).unwrap();
+        fs::write(self.at(name).join("s.md"), format!("{name} words\n")).unwrap();
+        self.pass(name);
+        self.at_path(name).unwrap()
+    }
+
+    fn at_path(&self, name: &str) -> Option<String> {
+        let store = Store::open(self.f.data.path()).unwrap();
+        let at = store.vault_at(&self.at(name)).unwrap();
+        at.map(|(id, _)| id.to_string())
+    }
+
+    fn store(&self) -> Store {
+        Store::open(self.f.data.path()).unwrap()
+    }
+}
+
+#[test]
+fn a_vault_moved_onto_a_path_takes_it_from_the_vault_recorded_there() {
+    let m = Moved::new(1);
+    let shared = m.id();
+    m.store().grant_share(&shared, "work", 0).unwrap();
+    let unshared = m.second("real");
+    fs::remove_dir_all(m.at("old")).unwrap();
+    m.rename("real", "old");
+    m.pass("old");
+    assert_eq!(m.at_path("old").as_deref(), Some(&*unshared));
+    assert_eq!(
+        m.rows("SELECT id FROM vaults WHERE path <> ''"),
+        std::slice::from_ref(&unshared)
+    );
+    let old = m.at("old").to_string_lossy().into_owned();
+    assert_eq!(m.store().vault_paths(&shared).unwrap(), [old]);
+    // Its notes found elsewhere, it is asked about by the place it was at.
+    fs::create_dir(m.at("elsewhere")).unwrap();
+    fs::write(m.at("elsewhere").join("n0.md"), "note 0\n").unwrap();
+    let asked = m.store().recognise(&m.at("elsewhere")).unwrap();
+    let Recognised::Ask(Doubt::Overlap { vault, path }) = asked else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(
+        (vault, path),
+        (shared, m.at("old").to_string_lossy().into_owned())
+    );
+}
+
+#[test]
+fn the_vault_that_left_a_path_last_is_the_one_found_there() {
+    let m = Moved::new(1);
+    let first = m.id();
+    m.rename("old", "archive");
+    m.store().move_vault(&first, &m.at("archive")).unwrap();
+    let last = m.second("old");
+    m.rename("old", "b-new");
+    m.store().move_vault(&last, &m.at("b-new")).unwrap();
+    let found = m.store().vault_id(&m.at("old")).unwrap();
+    assert_eq!(found, Some(last));
+}
+
+#[test]
+fn a_move_to_a_folder_that_is_gone_changes_nothing() {
+    let m = Moved::new(1);
+    let before = m.vaults();
+    assert!(m.store().move_vault(&m.id(), &m.at("nowhere")).is_err());
+    assert_eq!(m.vaults(), before);
+}

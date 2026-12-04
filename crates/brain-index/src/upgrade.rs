@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::db::{self, Durability};
 use crate::embed::{RECIPE, input};
 use crate::reindex::{abort_at, insert, new_vault, sha256, stat};
+use crate::vaults::Recognised;
 use crate::{Index, files, store, vaults};
 
 /// What an upgrade kept.
@@ -107,7 +108,10 @@ fn mark_unmarked(data: &Path, vault: &Vault) -> anyhow::Result<()> {
         return Ok(());
     }
     let store = store::Store::open(data)?;
-    if let Some((id, made)) = store.vault_at(&vault.root)? {
+    if let Some((id, made)) = store.vault_at(&vault.root)?
+        // Not when the folder here is another vault's, moved onto the path.
+        && store.recognise(&vault.root)? == Recognised::Known(id.to_string())
+    {
         let _ = mark::write(&vault.root, &Mark { id, made });
     }
     Ok(())
@@ -166,7 +170,7 @@ fn build_store(
     let mut conn = db::open_memory()?;
     db::attach(&conn, &built, "store", store::MIGRATIONS)?;
     let tx = conn.transaction()?;
-    new_vault(&tx, &vault.root, found)?;
+    new_vault(&tx, "store", &vault.root, found)?;
     let source = tx.last_insert_rowid();
     let mut kept = 0;
     for (i, r) in notes.iter().enumerate() {

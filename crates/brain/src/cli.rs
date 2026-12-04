@@ -678,19 +678,19 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
     let recorded = setup::recorded(dirs, &root)?;
     // A folder on record is brain's already, wherever it is now.
     let ours = match recorded {
-        setup::Recorded::No => configured.as_deref(),
+        setup::Recorded::No | setup::Recorded::Fresh => configured.as_deref(),
         _ => Some(root.as_path()),
     };
     setup::check_vault(&root, named, ours)?;
     let vault = setup::make_vault(&root)?;
-    setup::keep_record(dirs, &vault.root, &recorded)?;
+    let was = setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
     // quietly switching usage sending back on.
     let mut first = false;
     Config::update(dirs, |before| {
         first = before.is_none();
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
-        config.vault = vault.root.clone();
+        config.name_vault(&vault.root, &was);
         config.me = me.clone();
         Ok(config)
     })?;
@@ -1362,7 +1362,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "shared_folder": folder,
             "notices": notices,
             "setup_unreadable": aside,
-                "store_unreadable": aside_stores,
+            "store_unreadable": aside_stores,
             "vault": config.vault,
             "version": version,
         });

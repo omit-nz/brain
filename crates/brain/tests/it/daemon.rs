@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1204,6 +1204,7 @@ fn configured(h: &Home) -> PathBuf {
     PathBuf::from(line["vault = ".len()..].trim_matches(['"', '\'']))
 }
 
+#[cfg(target_os = "macos")]
 fn rows(h: &Home, sql: &str) -> Vec<String> {
     let store = rusqlite::Connection::open(h.store_db()).unwrap();
     let mut st = store.prepare(sql).unwrap();
@@ -1213,10 +1214,12 @@ fn rows(h: &Home, sql: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn ids(h: &Home) -> Vec<String> {
     rows(h, "SELECT id || ' ' || path FROM notes ORDER BY path")
 }
 
+#[cfg(target_os = "macos")]
 fn vault_paths(h: &Home) -> Vec<String> {
     rows(h, "SELECT path FROM vaults")
 }
@@ -1229,8 +1232,9 @@ fn watching(h: &Home) -> Daemon {
     d
 }
 
+#[cfg(target_os = "macos")]
 /// Waits for the daemon to follow its folder to `to` and pass over it there.
-fn wait_followed(h: &Home, d: &Daemon, to: &Path) {
+fn wait_followed(h: &Home, d: &Daemon, to: &std::path::Path) {
     until(
         "a pass on the folder where it went",
         || {
@@ -1496,4 +1500,38 @@ fn a_failed_config_update_is_not_fatal() {
     assert_eq!(configured(&h), root.join("old"));
     mode(0o700);
     wait_followed(&h, &d, &root.join("new"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_moved_with_a_link_left_behind_is_followed() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    let before = ids(&h);
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+    wait_followed(&h, &d, &root.join("cloud/notes"));
+    assert_eq!(ids(&h), before);
+    let identity = rows(&h, "SELECT ifnull(fs_identity, '') FROM vaults");
+    assert!(identity[0].starts_with("m:"), "{identity:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_renamed_while_the_daemon_starts_is_followed_and_not_made_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let before = ids(&h);
+    fs::remove_file(root.join("old/.brain")).unwrap();
+    let gate = h.user.path().join("start-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_GATE", gate.to_str().unwrap())]);
+    until("the held start", || waiting.exists(), || d.stderr());
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    wait_followed(&h, &d, &root.join("new"));
+    assert!(!root.join("old").exists(), "{}", d.stderr());
+    assert_eq!(ids(&h), before);
 }

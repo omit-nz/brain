@@ -583,7 +583,7 @@ impl Index {
                     id: id.unwrap_or_else(Uuid::now_v7),
                     made: m.made,
                 });
-                let vault = new_vault(&tx, root, mark)?;
+                let vault = new_vault(&tx, "store", root, mark)?;
                 remark = mark.filter(|_| copied.is_some());
                 vault
             }
@@ -801,6 +801,7 @@ fn said(n: &Note) -> (Option<String>, Option<String>) {
 /// id is new, and brain made the folder when it holds brain's two.
 pub(crate) fn new_vault(
     tx: &Transaction<'_>,
+    store: &str,
     root: &Path,
     mark: Option<Mark>,
 ) -> anyhow::Result<String> {
@@ -812,11 +813,15 @@ pub(crate) fn new_vault(
     let id = id.to_string();
     let root = root.to_string_lossy();
     tx.execute(
-        "INSERT INTO store.vaults(id, path, save_folder, made) VALUES (?1, ?2, '0-inbox', ?3)",
+        &format!(
+            "INSERT INTO {store}.vaults(id, path, save_folder, made) VALUES (?1, ?2, '0-inbox', ?3)"
+        ),
         params![id, root, made],
     )?;
     tx.execute(
-        "INSERT INTO store.sources(vault, kind, name, path) VALUES (?1, 'home', 'home', ?2)",
+        &format!(
+            "INSERT INTO {store}.sources(vault, kind, name, path) VALUES (?1, 'home', 'home', ?2)"
+        ),
         params![id, root],
     )?;
     Ok(id)

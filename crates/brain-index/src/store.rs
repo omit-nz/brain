@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
+use crate::reindex::new_vault;
 use crate::vaults::{self, Recognised};
 
 /// How often sharing has been turned off.
@@ -222,11 +223,12 @@ impl Store {
         Ok(())
     }
 
-    /// The id of the record of the vault at `root`: the one at that path, failing that the one
-    /// its mark names, failing that the one that was at that path before it moved.
+    /// The id of the record of the vault at `root`: the one that records that very folder or is
+    /// at that path, failing that the one its mark names, failing that the one that left the path
+    /// last.
     pub fn vault_id(&self, root: &Path) -> anyhow::Result<Option<String>> {
-        if let Some((id, _)) = self.vault_at(root)? {
-            return Ok(Some(id.to_string()));
+        if let Some(id) = vaults::by_folder(&self.conn, "main", root)? {
+            return Ok(Some(id));
         }
         if let Ok(Some(mark)) = mark::read(root) {
             let id = mark.id.to_string();
@@ -234,15 +236,7 @@ impl Store {
                 return Ok(Some(id));
             }
         }
-        let mut st = self.conn.prepare("SELECT id FROM vaults")?;
-        let ids = st.query_map([], |r| r.get::<_, String>(0))?;
-        for id in ids {
-            let id = id?;
-            if self.was(&id)?.iter().any(|p| Path::new(p) == root) {
-                return Ok(Some(id));
-            }
-        }
-        Ok(None)
+        self.meta(&vaults::left_key(&root.to_string_lossy()))
     }
 
     /// The paths of the vault `id`: where it is, then every place it was at before.
@@ -250,16 +244,20 @@ impl Store {
         let at = self
             .conn
             .query_row("SELECT path FROM vaults WHERE id = ?1", [id], |r| r.get(0))?;
-        let mut paths = vec![at];
-        paths.extend(self.was(id)?);
+        let mut paths = vaults::was(&self.conn, "main", id)?;
+        paths.retain(|p| *p != at);
+        paths.insert(0, at);
+        // A vault whose path another took is at none.
+        paths.retain(|p: &String| !p.is_empty());
         Ok(paths)
     }
 
-    fn was(&self, id: &str) -> anyhow::Result<Vec<String>> {
-        match self.meta(&format!("vault.{id}.was"))? {
-            Some(held) => Ok(serde_json::from_str(&held)?),
-            None => Ok(Vec::new()),
-        }
+    /// Starts a record for the folder at `root`, which the person said is none brain holds.
+    pub fn new_record(&self, root: &Path) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        new_vault(&tx, "main", root, None)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The folder of the vault `id` that what an AI writes is saved in, relative to its root.
