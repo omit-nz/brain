@@ -173,6 +173,8 @@ check("an expected note sixth fails", code == 1 and "case 1: FAIL" in said, said
 close = {QUESTION: [hit("secret-note.md", near=True)]}
 code, said, _ = run(one, good, close)
 check("an answer turned into a gap blocks", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run(one, good, {QUESTION: [hit("secret-note.md", gap=True)]})
+check("so is an expected note listed on a gap", code == 1 and "case 1: FAIL, blocks" in said, said)
 code, said, _ = run([case(1, ["secret-note.md"], close=True)], {}, close)
 check("a case that allows a close note passes on one", "case 1: pass" in said, said)
 code, said, _ = run([case(1, ["new.md"], ["old.md"], close=True, required_for="0.2.6")], {},
