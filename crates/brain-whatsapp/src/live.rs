@@ -27,7 +27,7 @@ pub fn run_live(data: PathBuf, stop: Stop) -> anyhow::Result<Ended> {
     });
     let deps = Deps {
         data,
-        keychain: Box::new(MacKeychain),
+        keychain: Arc::new(MacKeychain),
         transport: Arc::new(TokioWebSocketTransportFactory::new()),
         http: Arc::new(UreqHttpClient::new()),
         // The port asks WhatsApp which version is current.

@@ -23,8 +23,8 @@ use whatsapp_rust::wacore::store::error::StoreError;
 use whatsapp_rust::wacore::store::traits::DeviceStore;
 use whatsapp_rust::waproto::whatsapp::device_props::PlatformType;
 use whatsapp_rust::{
-    ConflictKind, Jid, PresencePolicy, ProtocolTerminalReason, RunCompletionReason, Server,
-    TokioRuntime,
+    ConflictKind, DeregistrationOutcome, Jid, PresencePolicy, ProtocolTerminalReason,
+    RunCompletionReason, Server, TokioRuntime,
 };
 
 use crate::backoff::CAP;
@@ -38,10 +38,11 @@ const STAYED: SignedDuration = SignedDuration::from_secs(60);
 const SLOWEST_LOOK: SignedDuration = SignedDuration::from_secs(30);
 
 /// What the client reaches the world by.
+#[derive(Clone)]
 pub struct Deps {
     /// brain's data folder, whose store holds the account and the session.
     pub data: PathBuf,
-    pub keychain: Box<dyn Keychain + Send>,
+    pub keychain: Arc<dyn Keychain + Send + Sync>,
     pub transport: Arc<dyn TransportFactory>,
     pub http: Arc<dyn HttpClient>,
     /// The WhatsApp Web version to claim, or `None` to ask WhatsApp.
@@ -55,6 +56,12 @@ pub struct Deps {
 pub enum Event {
     /// A connection logged in.
     Up,
+    /// The text of the code a phone scans to link this computer. It holds a secret of the link.
+    Code(String),
+    /// A phone scanned the code.
+    Paired,
+    /// WhatsApp confirmed that this device is no longer linked, as brain asked.
+    SignedOut,
     /// No connection is made before `until`.
     Waiting { until: Timestamp },
     /// Who sent the message `id` in `chat`, a direct chat or a group.
@@ -79,20 +86,35 @@ pub enum Sender {
 
 /// Asks a running client to end. Every clone asks the same one.
 #[derive(Clone, Default)]
-pub struct Stop(Arc<watch::Sender<bool>>);
+pub struct Stop(Arc<watch::Sender<Asked>>);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Asked {
+    #[default]
+    Nothing,
+    Stop,
+    SignOut,
+}
 
 impl Stop {
     pub fn stop(&self) {
-        self.0.send_replace(true);
+        self.0.send_replace(Asked::Stop);
+    }
+
+    /// Asks it to unlink this device from the account and then end.
+    pub fn sign_out(&self) {
+        self.0.send_replace(Asked::SignOut);
     }
 
     pub fn asked(&self) -> bool {
-        *self.0.borrow()
+        *self.0.borrow() != Asked::Nothing
     }
 
-    async fn stopped(&self) {
-        // The sender lives in `self`, so this ends only by a stop.
-        let _ = self.0.subscribe().wait_for(|stop| *stop).await;
+    async fn stopped(&self) -> Asked {
+        let mut asked = self.0.subscribe();
+        // The sender lives in `self`, so the wait ends only by an ask.
+        let told = asked.wait_for(|a| *a != Asked::Nothing).await;
+        told.map_or(Asked::Stop, |told| *told)
     }
 }
 
@@ -298,9 +320,15 @@ impl Client {
         .await?
     }
 
-    /// Says who sent each message the port has told of.
+    /// Passes on what the port has told of: a code to scan, the scan, and who sent each
+    /// message.
     async fn pass_on(&self, port: &PortClient, events: &mut UnboundedReceiver<Arc<PortEvent>>) {
         while let Ok(event) = events.try_recv() {
+            match &*event {
+                PortEvent::PairingQrCode(code) => self.tell(Event::Code(code.code.clone())),
+                PortEvent::PairSuccess(_) => self.tell(Event::Paired),
+                _ => {}
+            }
             for message in event.messages() {
                 let source = &message.info.source;
                 let chat = &source.chat;
@@ -481,7 +509,19 @@ impl Client {
                     let _ = client.shutdown().await;
                     (ended, false)
                 }
-                () = self.stop.stopped() => (tokio::join!(client.shutdown(), &mut run).1, true),
+                asked = self.stop.stopped() => {
+                    // Only a device that is logged in has anyone to ask.
+                    let ended = if asked == Asked::SignOut && client.is_logged_in() {
+                        let (report, ended) = tokio::join!(client.logout(), &mut run);
+                        if matches!(report.deregistration, DeregistrationOutcome::Confirmed) {
+                            self.tell(Event::SignedOut);
+                        }
+                        ended
+                    } else {
+                        tokio::join!(client.shutdown(), &mut run).1
+                    };
+                    (ended, true)
+                }
             };
             over.stop();
             ended
@@ -494,6 +534,16 @@ impl Client {
             Next::Now | Next::Wait if stopped => Next::Stopped,
             next => next,
         })
+    }
+
+    /// Marks the account linked, with the end of the number that logged in.
+    async fn record_login(&self) -> anyhow::Result<()> {
+        let Some(number) = self.session.load().await?.and_then(|device| device.pn) else {
+            return Ok(());
+        };
+        let tail: Vec<char> = number.user.chars().rev().take(4).collect();
+        let tail: String = tail.into_iter().rev().collect();
+        self.on_store(move |store| store.wa_linked(&tail)).await
     }
 
     /// Runs beside the port while a connection lasts: says who sent what, keeps the account's
@@ -518,6 +568,10 @@ impl Client {
                 let now = self.deps.clock.now();
                 if up_since.is_none() {
                     if let Err(e) = self.on_store(|store| store.wa_set_ban(None)).await {
+                        self.failed(e);
+                    }
+                    // Before `Up`, so whoever hears it reads an account that is linked.
+                    if let Err(e) = self.record_login().await {
                         self.failed(e);
                     }
                     self.tell(Event::Up);

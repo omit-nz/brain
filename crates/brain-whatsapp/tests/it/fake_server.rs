@@ -62,6 +62,7 @@ struct Wire {
     greeting: Meet,
     payload: Mutex<Vec<u8>>,
     closed: AtomicBool,
+    keeps_device: AtomicBool,
     state: Mutex<State>,
     to_client: async_channel::Sender<TransportEvent>,
     from_server: async_channel::Receiver<TransportEvent>,
@@ -82,6 +83,7 @@ impl FakeServer {
             greeting,
             payload: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
+            keeps_device: AtomicBool::new(false),
             state: Mutex::new(State::Hello),
             to_client,
             from_server,
@@ -112,6 +114,11 @@ impl FakeServer {
         })
         .await
         .expect("the handshake never finished");
+    }
+
+    /// From now on a request to remove the device is refused.
+    pub fn refuse_removal(&self) {
+        self.0.keeps_device.store(true, Ordering::SeqCst);
     }
 
     /// The link is lost, with no word from the server.
@@ -258,8 +265,8 @@ impl FakeServer {
     }
 
     /// Queries are answered, so a login runs to its end: the active mark, the
-    /// keepalive and a key upload succeed, anything else is an error the port
-    /// tolerates.
+    /// keepalive, a key upload and the removal of the device succeed, anything
+    /// else is an error the port tolerates.
     fn answer(&self, node: &Node) {
         let node_ref = node.as_node_ref();
         let kind = node_ref.attrs().optional_string("type");
@@ -274,8 +281,14 @@ impl FakeServer {
         let namespace = node_ref.attrs().optional_string("xmlns");
         let namespace = namespace.as_deref();
         let upload = namespace == Some("encrypt") && kind == Some("set");
-        let succeeds =
-            node_ref.get_optional_child("active").is_some() || namespace == Some("w:p") || upload;
+        let removal = node_ref
+            .get_optional_child("remove-companion-device")
+            .is_some()
+            && !self.0.keeps_device.load(Ordering::SeqCst);
+        let succeeds = node_ref.get_optional_child("active").is_some()
+            || namespace == Some("w:p")
+            || upload
+            || removal;
         let mut reply = NodeBuilder::new("iq")
             .attr("id", id.as_ref())
             .attr("from", Jid::new("", Server::Pn))

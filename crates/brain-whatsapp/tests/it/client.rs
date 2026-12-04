@@ -91,16 +91,16 @@ impl Keychain for Keys {
 
 /// A clock that moves when the test moves it.
 #[derive(Clone)]
-struct Hands(Arc<Mutex<Timestamp>>);
+pub(crate) struct Hands(Arc<Mutex<Timestamp>>);
 
 impl Hands {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Hands(Arc::new(Mutex::new(
             Timestamp::from_second(1_800_000_000).unwrap(),
         )))
     }
 
-    fn advance(&self, by: Duration) {
+    pub(crate) fn advance(&self, by: Duration) {
         let mut at = self.0.lock().unwrap();
         *at += SignedDuration::try_from(by).unwrap();
     }
@@ -117,7 +117,7 @@ impl Clock for Hands {
 }
 
 /// A data folder whose WhatsApp account is in `state`, with no session.
-fn account(state: Option<&str>) -> tempfile::TempDir {
+pub(crate) fn account(state: Option<&str>) -> tempfile::TempDir {
     let data = tempfile::tempdir().unwrap();
     let path = data.path().join(files::STORE);
     drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
@@ -136,30 +136,30 @@ fn account(state: Option<&str>) -> tempfile::TempDir {
     data
 }
 
-fn sessions(data: &Path) -> Arc<SessionStore> {
+pub(crate) fn sessions(data: &Path) -> Arc<SessionStore> {
     let key = |item| Keys::default().get(item).unwrap();
     let store = Store::open(data).unwrap();
     Arc::new(SessionStore::new(store, key(Item::Session), key(Item::Names)).unwrap())
 }
 
 /// A linked account whose session is stored, as linking leaves it.
-async fn linked() -> tempfile::TempDir {
+pub(crate) async fn linked() -> tempfile::TempDir {
     let data = account(Some("linked"));
     let device = linked_device_on(sessions(data.path()), OWN_NUMBER).await;
     device.flush().await.unwrap();
     data
 }
 
-fn stored(data: &Path) -> WaAccount {
+pub(crate) fn stored(data: &Path) -> WaAccount {
     Store::open(data).unwrap().wa_account().unwrap().unwrap()
 }
 
-fn tried(data: &Path) -> u32 {
+pub(crate) fn tried(data: &Path) -> u32 {
     Store::open(data).unwrap().wa_backoff().unwrap()
 }
 
 /// The session's rows, as they lie in the store.
-fn rows(data: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub(crate) fn rows(data: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
     Store::open(data)
         .unwrap()
         .wa_read(|tx| tx.scan(&[]))
@@ -182,13 +182,13 @@ fn start(data: &Path, network: Network) -> Running {
 fn start_with(
     data: &Path,
     network: Network,
-    keys: impl Keychain + Send + 'static,
+    keys: impl Keychain + Send + Sync + 'static,
     clock: Hands,
 ) -> Running {
     let (sender, events) = unbounded_channel();
     let deps = Deps {
         data: data.to_path_buf(),
-        keychain: Box::new(keys),
+        keychain: Arc::new(keys),
         transport: Arc::new(network.clone()),
         http: Arc::new(NoHttp),
         version: Some((2, 3000, 0)),
@@ -386,17 +386,17 @@ async fn a_linked_account_whose_device_was_never_paired_is_not_connected() {
 
 // The outcome table, one test a row.
 
-fn stream_error(code: &str) -> Node {
+pub(crate) fn stream_error(code: &str) -> Node {
     NodeBuilder::new("stream:error").attr("code", code).build()
 }
 
-fn conflict(kind: &str) -> Node {
+pub(crate) fn conflict(kind: &str) -> Node {
     NodeBuilder::new("stream:error")
         .children([NodeBuilder::new("conflict").attr("type", kind).build()])
         .build()
 }
 
-fn failure(reason: u16) -> Node {
+pub(crate) fn failure(reason: u16) -> Node {
     NodeBuilder::new("failure")
         .attr("reason", reason.to_string())
         .build()
@@ -787,7 +787,7 @@ async fn a_ban_with_an_end_out_of_reach_needs_the_person() {
 
 /// The `pair-success` a phone's scan of this client's code brings, signed as the
 /// port checks it.
-async fn pair_success(data: &Path) -> Node {
+pub(crate) async fn pair_success(data: &Path) -> Node {
     let device = sessions(data).load().await.unwrap().unwrap();
     let account = KeyPair::generate(&mut rand::rng());
     let mut identity = wa::ADVDeviceIdentity::default();
@@ -870,10 +870,117 @@ async fn pairing_survives_the_515_restart() {
     sends(&second, "iq", "set passive").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(client.stopped().await, Ended::Stopped);
-    // The linking window says when it is linked.
-    assert_eq!(stored(data.path()).state, WaState::Linking);
+    // A login is the link made.
+    let account = stored(data.path());
+    assert_eq!(account.state, WaState::Linked);
+    assert_eq!(account.number_tail.as_deref(), Some("0001"));
     assert_inside_the_list(&first);
     assert_inside_the_list(&second);
+}
+
+/// Codes for a phone to scan, as a server offers them to a device not linked yet.
+pub(crate) fn codes(refs: &[&str]) -> Node {
+    NodeBuilder::new("iq")
+        .attr("from", Jid::new("", Server::Pn))
+        .attr("id", "CODES")
+        .attr("type", "set")
+        .children([NodeBuilder::new("pair-device")
+            .children(
+                refs.iter()
+                    .map(|r| NodeBuilder::new("ref").bytes(r.as_bytes().to_vec()).build())
+                    .collect::<Vec<_>>(),
+            )
+            .build()])
+        .build()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_code_to_scan_is_told_and_the_scan_after_it() {
+    let data = account(Some("linking"));
+    let mut client = start(data.path(), Network::meeting([Meet::Silent]));
+    let first = client.network.server(0).await;
+    first.open().await;
+    for reference in ["ref-one", "ref-two"] {
+        first.deliver(codes(&[reference]));
+        let code = client
+            .event("told a code", |e| match e {
+                Event::Code(code) => Some(code),
+                _ => None,
+            })
+            .await;
+        assert!(code.contains(reference), "{reference} is not in the code");
+    }
+    first.deliver(pair_success(data.path()).await);
+    client
+        .event("told of the scan", |e| {
+            matches!(e, Event::Paired).then_some(())
+        })
+        .await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+/// Whether the events still queued hold a confirmed sign out.
+fn signed_out(client: &mut Running) -> bool {
+    std::iter::from_fn(|| client.events.try_recv().ok()).any(|e| matches!(e, Event::SignedOut))
+}
+
+/// A sign out asks WhatsApp to forget this device before the connection closes, and says so only
+/// when WhatsApp confirms it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_removes_the_device_and_says_whether_whatsapp_confirmed() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    client.stop.sign_out();
+    assert_eq!(client.ended().await.unwrap(), Ended::Stopped);
+    let removal = server
+        .sent()
+        .into_iter()
+        .find(|n| {
+            n.as_node_ref()
+                .get_optional_child("remove-companion-device")
+                .is_some()
+        })
+        .expect("the device was never removed");
+    assert!(allowed(&removal), "{removal:?}");
+    assert!(server.closed());
+    assert!(signed_out(&mut client));
+    assert_inside_the_list(&server);
+
+    // With no connection there is nobody to ask.
+    let data = linked().await;
+    Store::open(data.path()).unwrap().wa_set_backoff(9).unwrap();
+    let mut offline = start(data.path(), Network::default());
+    offline.waiting().await;
+    offline.stop.sign_out();
+    assert_eq!(offline.ended().await.unwrap(), Ended::Stopped);
+    assert!(!signed_out(&mut offline));
+    assert_eq!(offline.network.count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_whatsapp_refuses_is_not_said_to_be_done() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    server.refuse_removal();
+    client.stop.sign_out();
+    assert_eq!(client.ended().await.unwrap(), Ended::Stopped);
+    assert!(!signed_out(&mut client));
+}
+
+/// A stop is not a sign out: the device stays linked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_removes_nothing() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+    assert!(!server.sent().iter().any(|n| {
+        n.as_node_ref()
+            .get_optional_child("remove-companion-device")
+            .is_some()
+    }));
 }
 
 /// The port ends its run without writing what a failed save left. A disk that
@@ -1198,6 +1305,8 @@ const ALLOWED: &[(&str, &str, &str, &[To])] = &[
     ("iq", "get encrypt", "", &[To::Server]),
     // App state: the phone's own settings, synced down.
     ("iq", "set w:sync:app:state", "", &[To::Server]),
+    // This device taking itself off the account, when the person unlinks it.
+    ("iq", "set md", "", &[To::Server]),
     // The keepalive, and the answers to the server's own questions.
     ("iq", "get w:p", "", &[To::Server]),
     ("iq", "result", "", &[To::Server]),
@@ -1229,13 +1338,13 @@ fn allowed(node: &Node) -> bool {
 }
 
 /// Nothing this connection sent is off the list.
-fn assert_inside_the_list(server: &FakeServer) {
+pub(crate) fn assert_inside_the_list(server: &FakeServer) {
     let outside: Vec<_> = server.sent().into_iter().filter(|n| !allowed(n)).collect();
     assert!(outside.is_empty(), "outside the list: {outside:#?}");
 }
 
 /// Waits for a stanza of this tag and kind.
-async fn sends(server: &FakeServer, tag: &str, kind: &str) {
+pub(crate) async fn sends(server: &FakeServer, tag: &str, kind: &str) {
     server
         .wait_for(&format!("a {tag} of kind {kind}"), |node| {
             let key = key(node);
