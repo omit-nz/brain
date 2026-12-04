@@ -11,8 +11,7 @@ use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
 use ll_core::rerank::rerank;
 use ll_core::scoring::{
-    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, fts_escape_or,
-    try_fts_bm25_query,
+    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, fts_escape_or, try_fts_bm25_query,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -209,6 +208,15 @@ const POOL: usize = 200;
 /// How many of the top the cross-encoder reorders.
 const RERANK_TOP: usize = 30;
 const SEEDS: usize = 5;
+
+/// The `n` notes the rankings put first. Notes they score the same go by path, so a search
+/// lists the same ones every time.
+fn best(fused: HashMap<String, f64>, n: usize) -> Vec<(String, f64)> {
+    let mut best: Vec<(String, f64)> = fused.into_iter().collect();
+    best.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    best.truncate(n);
+    best
+}
 const DAMPING: f32 = 0.85;
 const SNIPPET_CHARS: usize = 200;
 
@@ -352,7 +360,7 @@ impl Index {
             );
         }
 
-        let seeds: Vec<String> = finalize_rrf(fused.clone(), SEEDS)
+        let seeds: Vec<String> = best(fused.clone(), SEEDS)
             .into_iter()
             .map(|(p, _)| p)
             .collect();
@@ -363,7 +371,7 @@ impl Index {
         }
 
         let mut hits = Vec::new();
-        for (path, score) in finalize_rrf(fused, POOL) {
+        for (path, score) in best(fused, POOL) {
             hits.extend(self.hit(items, path, score, q)?);
         }
 
@@ -576,5 +584,17 @@ impl Index {
             links.join(source, target);
         }
         Ok(links)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_the_rankings_score_the_same_go_by_path() {
+        let fused: HashMap<String, f64> = (0..40).map(|i| (format!("n{i:02}.md"), 0.5)).collect();
+        let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
     }
 }
