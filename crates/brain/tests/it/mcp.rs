@@ -122,6 +122,34 @@ impl Mcp {
         }
     }
 
+    /// Calls `tool` with each of `args` at once, as a client that does not wait for a reply, and
+    /// returns when all have answered.
+    fn call_together(&mut self, tool: &str, args: [Value; 2]) {
+        let ids = args.map(|a| {
+            let id = self.next;
+            self.next += 1;
+            let params = json!({"name": tool, "arguments": a});
+            self.send(
+                json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}),
+            );
+            id
+        });
+        let mut left = ids.len();
+        while left > 0 {
+            let mut line = String::new();
+            assert_ne!(
+                self.stdout.read_line(&mut line).unwrap(),
+                0,
+                "the server closed"
+            );
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if ids.iter().any(|id| v["id"] == *id) {
+                assert!(v["result"].is_object(), "{v}");
+                left -= 1;
+            }
+        }
+    }
+
     pub(crate) fn call(&mut self, tool: &str, args: Value) -> Value {
         self.request("tools/call", json!({"name": tool, "arguments": args}))
     }
@@ -472,6 +500,36 @@ fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
     assert!(gaps.contains("zeppelin"), "{gaps}");
     let usage = h.run(&["usage"]);
     assert!(usage.contains("gap_logged  claude_code  1"), "{usage}");
+}
+
+#[test]
+fn a_save_sent_while_another_judges_still_takes_its_gap_back() {
+    let h = indexed(&[]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
+    // Enough gaps that the first save is still judging them when the second arrives.
+    for animal in [
+        "pelican", "heron", "otter", "badger", "lynx", "walrus", "ibex", "gecko",
+    ] {
+        let query = format!("what does the {animal} at the zoo eat");
+        let (said, _) = m.text("search_my_brain", json!({"query": query}));
+        assert!(said.contains("logged as a gap"), "{said}");
+    }
+    let van = "which day does the van go to the garage";
+    let (said, _) = m.text("search_my_brain", json!({"query": van}));
+    assert!(said.contains("logged as a gap"), "{said}");
+    m.call_together(
+        "capture",
+        [
+            json!({"text": "Quotes hold for 30 days."}),
+            json!({"text": "The van goes to the garage on Friday."}),
+        ],
+    );
+    drop(m);
+    let gaps = h.run(&["gaps", "--json"]);
+    assert!(!gaps.contains("garage"), "{gaps}");
+    assert!(gaps.contains("pelican"), "{gaps}");
 }
 
 #[test]
