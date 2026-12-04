@@ -817,14 +817,14 @@ fn past(chunk: &Chunk) -> Brought<'_> {
                     change: done.change,
                 });
             }
+            // As in a live message, only an edited message as it now is has words of its own.
             let said = match done {
-                None => said,
                 Some(Done {
                     key: None,
                     change: Change::Edit(now),
                     ..
                 }) => now,
-                Some(_) => None,
+                _ => said,
             };
             if let Some(said) = said {
                 brought.heard.push(Heard {

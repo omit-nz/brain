@@ -694,8 +694,7 @@ impl WaTx<'_> {
                      text = excluded.text, quote = excluded.quote,
                      quote_chat = excluded.quote_chat, quote_author = excluded.quote_author,
                      quote_id = excluded.quote_id, voice = excluded.voice,
-                     media_ref = excluded.media_ref, state = excluded.state,
-                     edited_at = excluded.edited_at
+                     media_ref = excluded.media_ref
                  WHERE wa_lines.kind = ?14 AND excluded.kind <> ?14
                  RETURNING day",
             )?
@@ -775,9 +774,8 @@ impl WaTx<'_> {
                     .execute(named)?;
                 self.days(
                     &format!(
-                        "UPDATE wa_lines SET state = 'deleted', kind = ?6,
-                             text = CASE WHEN text IS NOT NULL THEN '' END, {UNQUOTED},
-                             voice = 'none', media_ref = NULL, edited_at = NULL
+                        "UPDATE wa_lines SET state = 'deleted', kind = ?6, text = '', {UNQUOTED},
+                             voice = 'none', media_ref = NULL
                          WHERE {NAMED} AND state <> 'deleted' RETURNING chat, day"
                     ),
                     params![of.msg_id, sender, other_sender, chat, other_chat, kind],
@@ -865,7 +863,7 @@ impl WaTx<'_> {
             )?,
             WaChange::Delete { kind } => self.0.execute(
                 "INSERT INTO wa_lines(chat, sender, msg_id, at, day, utc_offset, kind, state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'deleted') ON CONFLICT DO NOTHING",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'deleted')",
                 params![
                     missing.chat,
                     missing.sender,
@@ -1311,14 +1309,14 @@ impl WaTx<'_> {
         Ok(())
     }
 
-    /// Of two rows `l` and `p` that `twins` says are one message, deletes the one with less done
-    /// to it: a delete over an edit, over words, over a message that could not be read.
+    /// Of two rows `l` and `p` that `twins` says are one message, deletes the one that says
+    /// less: one that could not be read, an earlier edit or none, a delete that came before its
+    /// message. `catch_up` has already done either row's delete to both.
     fn outranked(&self, twins: &str, params: [impl rusqlite::ToSql; 2]) -> anyhow::Result<()> {
         let rank = |row: &str| {
             format!(
-                "(CASE {row}.state WHEN 'deleted' THEN 3 WHEN 'edited' THEN 2
-                      ELSE {row}.kind <> '{UNREADABLE}' END,
-                  coalesce({row}.edited_at, 0), {row}.text IS NOT NULL)"
+                "({row}.kind <> '{UNREADABLE}', coalesce({row}.edited_at, 0),
+                  {row}.text IS NOT NULL)"
             )
         };
         let [lower, higher] = [rank("p"), rank("l")];
@@ -2047,12 +2045,14 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The index and the traces have nothing more of what `days` of `wa_withdrawn` had.
+    /// The index and the traces have nothing more of what `days` of `wa_withdrawn` had. A day
+    /// whose rows have changed since it was listed stays, to be purged again once written.
     pub fn wa_forgot_withdrawn(&self, days: &[(i64, String, String)]) -> anyhow::Result<()> {
         self.wa_destroy(|tx| {
             for (chat, day, path) in days {
                 tx.0.execute(
-                    "DELETE FROM wa_withdrawn WHERE chat = ?1 AND day = ?2 AND path = ?3",
+                    "DELETE FROM wa_withdrawn WHERE chat = ?1 AND day = ?2 AND path = ?3
+                         AND NOT EXISTS(SELECT 1 FROM wa_stale WHERE chat = ?1 AND day = ?2)",
                     params![chat, day, path],
                 )?;
             }

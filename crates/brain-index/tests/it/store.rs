@@ -5,7 +5,9 @@ use std::time::{Duration, SystemTime};
 
 use brain_index::db::{self, Durability};
 use brain_index::store::{self, MIGRATIONS, Store, Updating};
-use brain_index::whatsapp::{Delete, HeldBy, WaAccount, WaChat, WaLine, WaRequest, WaState, WaTx};
+use brain_index::whatsapp::{
+    DELETED, Delete, HeldBy, WaAccount, WaChange, WaChat, WaLine, WaNamed, WaRequest, WaState, WaTx,
+};
 use brain_index::{Index, files};
 use brain_note::Vault;
 use brain_platform::fs::FileId;
@@ -2520,10 +2522,21 @@ fn a_hold_leaves_none_of_the_chats_words() {
         ]
     );
     assert!(on_disk(data.path(), "quokka-secret-words"));
+    execute(
+        data.path(),
+        "INSERT INTO wa_withdrawn(chat, day, path)
+             VALUES (7, '2026-12-04', 'a.md'), (9, '2026-12-04', 'b.md');",
+    );
 
     hold_chat(&store, &[0x0a]);
 
-    for table in ["wa_chats", "wa_lines", "wa_pending", "wa_days"] {
+    for table in [
+        "wa_chats",
+        "wa_lines",
+        "wa_pending",
+        "wa_days",
+        "wa_withdrawn",
+    ] {
         assert_eq!(of_chat(data.path(), table, 7), 0, "{table}");
         assert_eq!(of_chat(data.path(), table, 9), 1, "{table}");
     }
@@ -2973,13 +2986,27 @@ fn a_pair_keeps_what_was_done_to_a_message_under_either_address() {
              (1, X'10', 'd', 0, '2026-12-04', 'text', 'Ana', 'to be deleted', 'live', NULL),
              (3, X'20', 'd', 0, '2026-12-04', 'deleted', 'Ana', NULL, 'deleted', NULL),
              (1, X'10', 'u', 0, '2026-12-04', 'unreadable', 'Ana', 'not read', 'live', NULL),
-             (3, X'20', 'u', 0, '2026-12-04', 'text', 'Ana', 'read', 'live', NULL);
+             (3, X'20', 'u', 0, '2026-12-04', 'text', 'Ana', 'read', 'live', NULL),
+             (1, X'10', 'n', 0, '2026-12-04', 'text', 'Ana', 'newer', 'edited', 7),
+             (3, X'20', 'n', 0, '2026-12-04', 'text', 'Ana', 'older', 'edited', 3),
+             (1, X'10', 't', 0, '2026-12-04', 'deleted', 'Ana', '', 'deleted', NULL),
+             (3, X'20', 't', 0, '2026-12-04', 'deleted', NULL, NULL, 'deleted', NULL),
+             (2, X'10', 'k', 0, '2026-12-04', 'text', 'Pat', 'twice', 'live', NULL),
+             (2, X'20', 'k', 0, '2026-12-04', 'text', 'Pat', 'twice', 'live', NULL);
+         -- Replies of another's, to a line edited under the linked id and to one nobody changed.
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text, quote, quote_chat,
+             quote_author, quote_id) VALUES
+             (3, X'30', 'to-e', 0, '2026-12-05', 'text', 'x', 'as first said', X'20', X'20', 'e'),
+             (3, X'30', 'to-u', 0, '2026-12-06', 'text', 'x', 'read', X'20', X'20', 'u');
          INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at) VALUES
              (1, X'10', 'p', 'text', 'older', 1, 0), (3, X'20', 'p', 'text', 'newer', 2, 0),
              (1, X'10', 'q', 'text', 'newer', 2, 0), (3, X'20', 'q', 'text', 'older', 1, 0),
-             (2, X'10', 'r', 'text', 'newer', 2, 0), (2, X'20', 'r', 'text', 'older', 1, 0);
-         INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
-             VALUES (3, '2026-12-04', 1, 'a.md', X'00', 'x');",
+             (2, X'10', 'r', 'text', 'newer', 2, 0), (2, X'20', 'r', 'text', 'older', 1, 0),
+             (1, X'10', 's', 'text', 'same', 2, 0), (3, X'20', 's', 'text', 'same', 2, 0),
+             (2, X'10', 'v', 'text', 'same', 2, 0), (2, X'20', 'v', 'text', 'same', 2, 0);
+         INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at) VALUES
+             (3, '2026-12-04', 1, 'a.md', X'00', 'x'), (3, '2026-12-05', 1, 'b.md', X'00', 'x'),
+             (2, '2026-12-04', 1, 'g.md', X'00', 'x');",
     );
 
     readdress(&store);
@@ -2993,19 +3020,168 @@ fn a_pair_keeps_what_was_done_to_a_message_under_either_address() {
     assert_eq!(
         rows(
             "SELECT msg_id || ' ' || chat || ' ' || state || ' ' || coalesce(text, '-')
-             FROM wa_lines WHERE msg_id IN ('d', 'e', 'u') ORDER BY msg_id"
+             FROM wa_lines WHERE msg_id IN ('d', 'e', 'n', 't', 'u') ORDER BY msg_id"
         ),
-        ["d 3 deleted ", "e 3 edited edited", "u 3 live read"]
+        // Of two deleted, the one that was a line, so it is still shown as deleted.
+        [
+            "d 3 deleted ",
+            "e 3 edited edited",
+            "n 3 edited newer",
+            "t 3 deleted ",
+            "u 3 live read"
+        ]
     );
     assert_eq!(
         rows("SELECT msg_id || ' ' || chat || ' ' || text FROM wa_pending ORDER BY msg_id"),
-        ["p 3 newer", "q 3 newer", "r 2 newer"]
+        [
+            "p 3 newer",
+            "q 3 newer",
+            "r 2 newer",
+            "s 3 same",
+            "v 2 same"
+        ]
     );
-    // The note had the words of what the pair took away.
     assert_eq!(
-        rows("SELECT chat || ' ' || day || ' ' || path FROM wa_withdrawn"),
-        ["3 2026-12-04 a.md"]
+        rows("SELECT msg_id FROM wa_lines WHERE quote IS NOT NULL"),
+        ["to-u"]
     );
+    // The notes had the words of what the pair took away.
+    assert_eq!(
+        rows("SELECT chat || ' ' || day || ' ' || path FROM wa_withdrawn ORDER BY chat, day"),
+        [
+            "2 2026-12-04 g.md",
+            "3 2026-12-04 a.md",
+            "3 2026-12-05 b.md"
+        ]
+    );
+}
+
+/// The daemon lists the days, purges, then forgets them: one that changed in between still has
+/// something to purge.
+#[test]
+fn a_day_changed_since_it_was_listed_is_not_forgotten() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "INSERT INTO wa_withdrawn(chat, day, path)
+             VALUES (7, '2026-12-04', 'a.md'), (9, '2026-12-04', 'b.md');",
+    );
+    let listed = store.wa_withdrawn("v").unwrap();
+    assert_eq!(listed.len(), 2);
+
+    let of = WaNamed {
+        chats: [&[0x0a], &[0x0a]],
+        senders: [&[1], &[1]],
+        msg_id: "M",
+    };
+    store
+        .wa_write(|tx| {
+            tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
+                .map(drop)
+        })
+        .unwrap();
+    store.wa_forgot_withdrawn(&listed).unwrap();
+
+    let left: Vec<i64> = store
+        .wa_withdrawn("v")
+        .unwrap()
+        .iter()
+        .map(|d| d.0)
+        .collect();
+    assert_eq!(left, [] as [i64; 0], "the changed day waits to be written");
+    let marks: Vec<i64> = {
+        let conn = Connection::open(data.path().join(files::STORE)).unwrap();
+        let mut st = conn.prepare("SELECT chat FROM wa_withdrawn").unwrap();
+        let rows = st.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(marks, [7]);
+}
+
+/// A day nothing was written for leaves nothing to purge, and another vault's days are not this
+/// one's.
+#[test]
+fn only_a_written_day_of_the_vault_is_marked_as_having_withdrawn_words() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "UPDATE wa_days SET note_path = '' WHERE chat = 7",
+    );
+    for chat in [0x0a, 0x0b] {
+        let hash = [chat];
+        let of = WaNamed {
+            chats: [&hash, &hash],
+            senders: [&[1], &[1]],
+            msg_id: "M",
+        };
+        store
+            .wa_write(|tx| {
+                tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
+                    .map(drop)
+            })
+            .unwrap();
+    }
+    execute(data.path(), "DELETE FROM wa_stale");
+
+    let marked = store.wa_withdrawn("v").unwrap();
+
+    assert_eq!(marked, [(9, "2026-12-04".to_owned(), "b.md".to_owned())]);
+    assert_eq!(store.wa_withdrawn("w").unwrap(), []);
+}
+
+/// A pair that finds nothing under the linked id says so, and the caller leaves the log be.
+#[test]
+fn a_pair_says_whether_anything_was_kept_under_the_linked_id() {
+    let line = "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, sender_name, text,
+                    quote_chat, quote_author)
+                VALUES (3, X'30', 'x', 0, '2026-12-04', 'text', 'Ana', 'x'";
+    for (case, kept) in [
+        (String::new(), false),
+        (
+            "UPDATE wa_chats SET jid_hash = X'10' WHERE id = 3;".to_owned(),
+            true,
+        ),
+        (
+            "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
+             VALUES (3, X'10', 'x', 0, '2026-12-04', 'text', 'x');"
+                .to_owned(),
+            true,
+        ),
+        (format!("{line}, X'30', X'10');"), true),
+        (format!("{line}, X'10', X'30');"), true),
+        (
+            "INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at)
+             VALUES (3, X'10', 'x', 'text', 'x', 0, 0);"
+                .to_owned(),
+            true,
+        ),
+    ] {
+        let (data, store) = wa_linked();
+        execute(
+            data.path(),
+            &format!(
+                "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                     VALUES (3, 'v', X'30', 'Ana', 0);
+                 {case}"
+            ),
+        );
+
+        let said = store
+            .wa_write(|tx| tx.readdress(&[0x10], &[0x20], "lid", "number"))
+            .unwrap();
+
+        assert_eq!(said, kept, "{case}");
+    }
+}
+
+/// Every look of the daemon's asks, so one with nothing to drop takes no turn to write.
+#[test]
+fn expiring_nothing_waits_for_no_writer() {
+    let (data, store) = wa_two_chats();
+    let writer = Connection::open(data.path().join(files::STORE)).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    store.wa_expire_pending(at(0)).unwrap();
 }
 
 /// A chat brain has made something of, or one either address of which is held, stays where it is.

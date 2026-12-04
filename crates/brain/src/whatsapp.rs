@@ -578,6 +578,7 @@ pub(super) mod tests {
     use brain_platform::fs::{
         Lock, Privacy, create_dir_private, remove, rename_within, write_atomic,
     };
+    use jiff::SignedDuration;
     use serde_json::json;
 
     use super::*;
@@ -926,6 +927,156 @@ pub(super) mod tests {
         assert_eq!(asked(), 1);
     }
 
+    /// What `status` says of the linked account.
+    fn told(h: &Home) -> String {
+        status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap()
+    }
+
+    /// Ana says "quokka words" as the message `id`, on `day`.
+    fn said_on(h: &Home, day: Date, id: &str) {
+        h.store()
+            .wa_write(|tx| {
+                let chat = tx.chat(&[1; 32], "Ana", false)?;
+                tx.line(&WaLine {
+                    chat,
+                    sender: &[1; 32],
+                    msg_id: id,
+                    at: Timestamp::UNIX_EPOCH,
+                    day,
+                    utc_offset: 0,
+                    sender_name: "Ana",
+                    kind: "text",
+                    text: Some("quokka words"),
+                    quote: None,
+                    media_ref: None,
+                })
+                .map(drop)
+            })
+            .unwrap();
+    }
+
+    /// Ana deletes the message `id` for everyone.
+    fn take_back(h: &Home, id: &str) {
+        let one = [1; 32];
+        let of = WaNamed {
+            chats: [&one, &one],
+            senders: [&one, &one],
+            msg_id: id,
+        };
+        h.store()
+            .wa_write(|tx| {
+                tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
+                    .map(drop)
+            })
+            .unwrap();
+    }
+
+    /// A linked, reviewed account whose notes go at the vault's root.
+    fn reviewed() -> Home {
+        let h = home();
+        h.linked(&h.vault_id());
+        h.run("UPDATE wa_account SET reviewed = 1; UPDATE vaults SET save_folder = ''");
+        h
+    }
+
+    /// One look of the daemon's, `later` after the epoch.
+    fn look(h: &Home, idx: &mut Index, later: SignedDuration) -> anyhow::Result<()> {
+        let now = Timestamp::UNIX_EPOCH + later;
+        tend(&h.dirs, &h.vault, idx, &mut Renderer::default(), now)
+    }
+
+    fn count(h: &Home, table: &str) -> i64 {
+        let sql = format!("SELECT count(*) FROM {table}");
+        h.sql().query_row(&sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn status_counts_each_day_that_may_still_have_withdrawn_words() {
+        let h = reviewed();
+        let mut idx = h.index();
+        let days = ["2026-12-04", "2026-12-05"];
+        for (id, day) in ["a", "b"].into_iter().zip(days) {
+            said_on(&h, day.parse().unwrap(), id);
+        }
+        look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+        let files = days.map(|day| h.vault.root.join(format!("whatsapp/Ana/{day}.md")));
+        for file in &files {
+            let mine = std::fs::read_to_string(file).unwrap() + "and my own\n";
+            std::fs::write(file, mine).unwrap();
+        }
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        take_back(&h, "a");
+        take_back(&h, "b");
+        look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+
+        let two = "2 day notes of yours may still have words their senders have since edited \
+                   or deleted";
+        assert!(told(&h).contains(two), "{}", told(&h));
+
+        // A file that is gone has nothing left to say.
+        std::fs::remove_file(&files[0]).unwrap();
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        let one = "1 day note of yours may still have words their sender has since edited or \
+                   deleted";
+        assert!(told(&h).contains(one), "{}", told(&h));
+    }
+
+    #[test]
+    fn a_look_drops_the_edits_that_waited_too_long() {
+        let h = reviewed();
+        h.run(
+            "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                 SELECT 1, id, X'01', 'Ana', 0 FROM vaults;
+             INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at)
+                 VALUES (1, X'01', 'M', 'text', 'edited', 0, 0),
+                     (1, X'01', 'N', 'text', 'edited', 0, 1);",
+        );
+        let mut idx = h.index();
+        let week = SignedDuration::from_hours(7 * 24);
+
+        look(&h, &mut idx, week).unwrap();
+        assert_eq!(count(&h, "wa_pending"), 2);
+        look(&h, &mut idx, week + SignedDuration::from_secs(1)).unwrap();
+        assert_eq!(count(&h, "wa_pending"), 1);
+    }
+
+    /// What a look cannot purge now is still owed at the next.
+    #[test]
+    fn withdrawn_words_are_owed_until_the_folder_and_the_traces_give_them_up() {
+        let h = reviewed();
+        let mut idx = h.index();
+        said_on(&h, "2026-12-04".parse().unwrap(), "M");
+        look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+        // With nothing taken back, a look reads no note.
+        h.put("mine.md");
+        look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+        let vault = h.vault_id();
+        let paths = ["mine.md".to_string()];
+        assert!(h.store().notes_under(&vault, &paths).unwrap().is_empty());
+
+        let traces = h.dirs.data.join(brain_reflex::TRACES);
+        std::fs::write(&traces, "not a database").unwrap();
+        take_back(&h, "M");
+        let said = look(&h, &mut idx, SignedDuration::ZERO).unwrap_err();
+        assert!(format!("{said:#}").contains("next time"), "{said:#}");
+        assert_eq!(count(&h, "wa_withdrawn"), 1);
+
+        std::fs::remove_file(&traces).unwrap();
+        let root = h.vault.root.clone();
+        let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
+        let away = name.with_extension("away");
+        rename_within(parent, name, &away).unwrap();
+        let waited = look(&h, &mut idx, SignedDuration::ZERO);
+        let owed = count(&h, "wa_withdrawn");
+        rename_within(parent, &away, name).unwrap();
+        // A folder that is away is waited for, not failed over at each look.
+        waited.unwrap();
+        assert_eq!(owed, 1);
+
+        look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+        assert_eq!(count(&h, "wa_withdrawn"), 0);
+    }
+
     /// A day brain no longer writes keeps the words a sender takes back: the file is the
     /// person's. `status` says so, by a count, until the day is written again.
     #[test]
@@ -935,25 +1086,7 @@ pub(super) mod tests {
             h.linked(&h.vault_id());
             h.run("UPDATE wa_account SET reviewed = 1; UPDATE vaults SET save_folder = ''");
             let day: Date = "2026-12-04".parse().unwrap();
-            h.store()
-                .wa_write(|tx| {
-                    let chat = tx.chat(&[1; 32], "Ana", false)?;
-                    tx.line(&WaLine {
-                        chat,
-                        sender: &[1; 32],
-                        msg_id: "M",
-                        at: Timestamp::UNIX_EPOCH,
-                        day,
-                        utc_offset: 0,
-                        sender_name: "Ana",
-                        kind: "text",
-                        text: Some("quokka words"),
-                        quote: None,
-                        media_ref: None,
-                    })
-                    .map(drop)
-                })
-                .unwrap();
+            said_on(&h, day, "M");
             let mut idx = h.index();
             let tend = |idx: &mut Index| {
                 let mut renderer = Renderer::default();
@@ -979,23 +1112,14 @@ pub(super) mod tests {
             } else {
                 std::fs::write(&written, &text).unwrap();
             }
-            let said = || status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
+            let said = || told(&h);
             let still = "1 day note of yours may still have words their sender has since \
                          edited or deleted";
             assert!(!said().contains(still), "{}", said());
 
-            let one = [1; 32];
-            let of = WaNamed {
-                chats: [&one, &one],
-                senders: [&one, &one],
-                msg_id: "M",
-            };
-            h.store()
-                .wa_write(|tx| {
-                    tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
-                        .map(drop)
-                })
-                .unwrap();
+            take_back(&h, "M");
+            // Not yet looked at: the day is brain's to write until a look finds otherwise.
+            assert!(!said().contains(still), "{}", said());
             tend(&mut idx);
             idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
 
