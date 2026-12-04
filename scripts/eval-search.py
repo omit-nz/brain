@@ -12,6 +12,9 @@ either release could not search with embeddings.
 A case is one JSON object a line: id, question, expect (paths, all of which must be in the top 5),
 must_not_present_as_current (paths each absent, below every expected one, or marked overtaken),
 and optionally required_for (a version it must pass in) and status.
+The notes a gap names as close count as shown, below the hits: the reader of the reply sees them.
+One counts as an expected note only on a case with "close": true, one a gap is an honest reply to,
+so an answer that turns into a gap still fails.
 
 A case whose real_path.brain_calls holds a call of `due` is asked as that call, not as a search: the
 expected notes must each be among the oldest 20 due or the notes listed as left open, and no
@@ -137,9 +140,11 @@ def check(cases, vault):
         sys.exit("no case can be measured")
 
 
-def passes(case, hits):
+def passes(case, found):
+    hits = found["hits"] + found.get("near", [])
     paths = [h["path"] for h in hits]
-    if any(p not in paths[:TOP] for p in case["expect"]):
+    answered = paths if case.get("close") else [h["path"] for h in found["hits"]]
+    if any(p not in answered[:TOP] for p in case["expect"]):
         return False
     lowest = max(paths.index(p) for p in case["expect"])
     return all(
@@ -163,7 +168,7 @@ def answers(binary, env, cases):
             out[case["id"]] = due_passes(case, json.loads(said))
         else:
             said = run(binary, env, "search", "--json", "--limit", str(ASKED), case["question"])
-            out[case["id"]] = passes(case, json.loads(said[said.index("{"):])["hits"])
+            out[case["id"]] = passes(case, json.loads(said[said.index("{"):]))
     return out
 
 

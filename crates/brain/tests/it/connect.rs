@@ -130,6 +130,11 @@ fn connect_installs_the_plugin_beside_the_mcp_server() {
     assert_eq!(hooks["hooks"]["PostToolUse"][0]["matcher"], "Write|Edit");
     let skill = fs::read_to_string(plugin(&h).join("brain/skills/brain/SKILL.md")).unwrap();
     assert!(skill.starts_with("---\nname: brain\n"), "{skill}");
+    assert!(
+        skill.contains("The brain MCP server's instructions say how to search"),
+        "{skill}"
+    );
+    assert!(!skill.contains("\n- "), "{skill}");
     let setup = fs::read_to_string(plugin(&h).join("brain/commands/setup.md")).unwrap();
     let runs = format!("'{}' setup --auto", exe.display());
     assert!(

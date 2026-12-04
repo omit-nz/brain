@@ -809,7 +809,8 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
     let ms = started.elapsed().as_millis();
     usage::searched(&usage::store(dirs), clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
-    let hits = found.hits;
+    let answers = found.hits.len();
+    let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();
     // An unreadable ledger flags nothing: the notes are still worth showing.
     let vault = Vault::open(&config.vault).ok();
     let ledger = Ledger::load(dirs).ok();
@@ -838,15 +839,20 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
                 })
             })
             .collect();
+        let (hits, near) = rows.split_at(answers);
         let v = json!({
             "gap": gap,
-            "hits": rows,
+            "hits": hits,
+            "near": near,
         });
         println!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(());
     }
     if gap {
         println!("no note answers this; logged as a gap");
+        if !hits.is_empty() {
+            println!("closest notes, which may not answer it:");
+        }
     } else if hits.is_empty() {
         println!("nothing found");
     }
