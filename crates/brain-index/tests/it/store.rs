@@ -2326,6 +2326,17 @@ fn the_whatsapp_account_reads_back_its_state_and_ban() {
     }
 }
 
+/// A ban brain cannot read is not a ban that has ended.
+#[test]
+fn a_whatsapp_ban_that_cannot_be_read_is_an_error() {
+    let (data, store) = wa_linked();
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute_batch("UPDATE wa_account SET ban_code = 101, ban_until = 'soon'")
+        .unwrap();
+    assert!(store.wa_account().is_err());
+}
+
 #[test]
 fn the_reconnect_count_starts_at_none_and_is_kept() {
     let (data, store) = fresh_store();

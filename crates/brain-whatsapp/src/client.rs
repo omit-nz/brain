@@ -430,7 +430,8 @@ impl Client {
         let ended = loop {
             tokio::select! {
                 ended = &mut run => {
-                    // Flushes what the connection left, and ends its tasks.
+                    // The port ends a run without writing what is still unsaved, a pairing
+                    // included.
                     let _ = client.shutdown().await;
                     break Some(ended);
                 }

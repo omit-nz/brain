@@ -778,6 +778,50 @@ async fn pairing_survives_the_515_restart() {
     assert_eq!(stored(data.path()).state, WaState::Linking);
 }
 
+/// The port ends its run without writing what a failed save left. A disk that
+/// failed at the pairing must not make a link that worked look unfinished.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_that_failed_to_save_is_written_before_the_restart() {
+    let data = account(Some("linking"));
+    let mut client = start(data.path(), Network::meeting([Meet::Silent]));
+    let first = client.network.server(0).await;
+    first.open().await;
+    let pairing = pair_success(data.path()).await;
+    let unpaired = rows(data.path());
+    assert_eq!(unpaired.len(), 1, "the device is not the only row");
+    let device: String = unpaired[0].0.iter().map(|b| format!("{b:02x}")).collect();
+    let disk = Connection::open(data.path().join(files::STORE)).unwrap();
+    disk.execute_batch(&format!(
+        "CREATE TRIGGER full BEFORE UPDATE ON wa_session WHEN old.key = X'{device}'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    ))
+    .unwrap();
+    first.deliver(pairing);
+    first
+        .wait_for("its own signature", |node| {
+            node.as_node_ref()
+                .get_optional_child("pair-device-sign")
+                .is_some()
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+    first.deliver(stream_error("515"));
+    let second = client.network.server(1).await;
+    assert_eq!(login(&second).username, Some(15550000001));
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+/// brain stopping while a code waits to be scanned says nothing about the link.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_linking_leaves_the_link_open() {
+    let data = account(Some("linking"));
+    let mut client = start(data.path(), Network::meeting([Meet::Silent]));
+    client.network.server(0).await.open().await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+    assert_eq!(stored(data.path()).state, WaState::Linking);
+}
+
 /// Only a person can scan another code, so a link that does not finish is over.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_that_does_not_finish_is_not_tried_again() {
@@ -1249,6 +1293,14 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
     server.deliver(say(&linked_id("200000000000002"), "C").await);
     assert_eq!(client.sender().await, ("C".into(), phone("15550000012")));
     assert_eq!(pending(data.path()), []);
+    // What a message carries comes before what the port knew: it keeps its old
+    // number for an id it has already seen.
+    let mut moved = say(&linked_id("200000000000002"), "C2").await;
+    moved
+        .attrs
+        .insert("sender_pn", Jid::new("15550000014", Server::Pn));
+    server.deliver(moved);
+    assert_eq!(client.sender().await, ("C2".into(), phone("15550000014")));
     // Nobody knows it yet: the id stands in, and is looked up again.
     server.deliver(say(&linked_id("200000000000003"), "D").await);
     assert_eq!(
