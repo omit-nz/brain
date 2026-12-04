@@ -270,7 +270,7 @@ pub(super) fn counted(days: &[&str]) -> Home {
     h
 }
 
-pub(super) fn send(h: &Home) -> String {
+fn send(h: &Home) -> String {
     on(h, TODAY, &["usage", "send"])
 }
 
