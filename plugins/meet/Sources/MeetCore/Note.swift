@@ -3,7 +3,7 @@ import Foundation
 /// The line said to the other people before recording.
 public let consentLine = "Mind if I record this? It's for my notes, and my AI assistant helps me write them up."
 
-private func date(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
+func date(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_NZ_POSIX")
     formatter.timeZone = timeZone
@@ -12,7 +12,7 @@ private func date(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
 }
 
 /// A YAML double-quoted string on one line, whatever a person typed.
-private func quoted(_ text: String) -> String {
+func quoted(_ text: String) -> String {
     let flat = text.components(separatedBy: .controlCharacters).filter { !$0.isEmpty }.joined(separator: " ")
     return "\"" + flat.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
 }
@@ -22,6 +22,7 @@ public func note(_ session: Session, lines: [Line], timeZone: TimeZone = .curren
     let stamp = date("yyyy-MM-dd'T'HH:mm:ssxxx", timeZone)
     let minutes = Int(((session.ended ?? session.started).timeIntervalSince(session.started) / 60).rounded())
     let speakers = Set(lines.map(\.speaker)).count
+    let unheard = session.unheard ?? []
     var text = """
         ---
         kind: history
@@ -32,12 +33,13 @@ public func note(_ session: Session, lines: [Line], timeZone: TimeZone = .curren
         asked: \(quoted(consentLine))
         with: [\(session.with.map(quoted).joined(separator: ", "))]
         speakers: \(speakers)
-        ---
+        \(unheard.isEmpty ? "" : "unheard: [\(unheard.map(\.rawValue).joined(separator: ", "))]\n")---
 
         # Meeting, \(date("d MMMM yyyy HH:mm", timeZone).string(from: session.started))
 
 
         """
+    if let warning = unheardLine(unheard) { text += warning + "\n\n" }
     for line in lines {
         let at = Int(line.start)
         text += "**\(line.speaker)** (\(at / 60):\(String(format: "%02d", at % 60))): \(line.text)\n\n"
@@ -63,5 +65,14 @@ public func writeNote(_ text: String, started: Date, into folder: URL, timeZone:
         }
         guard errno == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         nth += 1
+    }
+}
+
+private func unheardLine(_ unheard: [Side]) -> String? {
+    switch unheard {
+    case []: nil
+    case [.them]: "Nothing was heard from them, so this note holds only your side."
+    case [.you]: "Nothing was heard from you, so this note holds only their side."
+    default: "Nothing was heard from either side."
     }
 }

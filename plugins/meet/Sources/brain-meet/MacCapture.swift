@@ -3,9 +3,7 @@ import CoreAudio
 import MeetCore
 
 struct NoMicrophone: LocalizedError {
-    var errorDescription: String? {
-        "brain meet may not use the microphone: allow it for this terminal in System Settings, Privacy & Security, Microphone"
-    }
+    var errorDescription: String? { Permission.microphone.missing(holder: Holder.current.name) }
 }
 
 /// Touched only on the capture queue.

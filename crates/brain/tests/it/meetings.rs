@@ -16,6 +16,9 @@ use super::mcp::Mcp;
 const MEET: &str = r#"#!/bin/sh
 printf '%s' "$BRAIN_NOTES" > "$BRAIN_HOME/last-notes"
 printf '%s' "$*" > "$BRAIN_HOME/last-args"
+printf '%s' "$BRAIN_HELD" > "$BRAIN_HOME/last-held"
+printf '%s' "$BRAIN_AI" > "$BRAIN_HOME/last-ai"
+printf '%s' "$BRAIN_BIN" > "$BRAIN_HOME/last-bin"
 cat > "$BRAIN_NOTES/2026-12-02-1400-meeting.md" <<'END'
 ---
 kind: history
@@ -183,8 +186,8 @@ fn no_ai_holds_the_call_and_asks_nothing() {
 }
 
 #[test]
-fn check_retry_and_drop_ask_nothing_and_are_held() {
-    for action in ["check", "retry", "drop"] {
+fn check_permissions_retry_and_drop_ask_nothing_and_are_held() {
+    for action in ["check", "permissions", "retry", "drop"] {
         let h = set_up();
         ai(&h, true);
         let out = meet(&h, &[action], "");
@@ -414,4 +417,88 @@ fn an_editor_that_fails_is_said() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(said(&out).contains("opening the meeting"), "{out:?}");
+}
+
+fn kept(h: &Home, name: &str) -> String {
+    fs::read_to_string(h.home.path().join(name)).unwrap_or_default()
+}
+
+#[test]
+fn calls_asks_nothing_and_is_given_both_folders() {
+    let h = set_up();
+    ai(&h, true);
+    let out = meet(&h, &["calls"], "");
+    ran(&out);
+    assert!(!said(&out).contains(QUESTION), "{out:?}");
+    assert_eq!(last_notes(&h).unwrap(), readable(&h));
+    assert_eq!(PathBuf::from(kept(&h, "last-held")), held(&h));
+    assert_eq!(kept(&h, "last-ai"), "1");
+    assert!(
+        kept(&h, "last-bin").ends_with("brain"),
+        "{}",
+        kept(&h, "last-bin")
+    );
+}
+
+#[test]
+fn calls_is_told_when_the_setting_is_off() {
+    let h = set_up();
+    let out = meet(&h, &["calls"], "");
+    ran(&out);
+    assert_eq!(kept(&h, "last-ai"), "0");
+}
+
+#[test]
+fn a_meeting_run_is_given_no_held_folder() {
+    let h = set_up();
+    ai(&h, false);
+    ran(&meet(&h, &["--no-ai"], ""));
+    assert_eq!(kept(&h, "last-held"), "");
+}
+
+#[test]
+fn meetings_lists_a_call_note_with_its_source() {
+    let (h, ..) = two();
+    note(&readable(&h), "2026-12-03-1405-call-ab12cd34.md", 6);
+    note(&readable(&h), "2026-12-03-1405-call-nothex12.md", 6);
+    note(&held(&h), "2026-12-01-1100-call-00ff00ff.md", 2);
+    assert_eq!(
+        h.run(&["meetings"]),
+        "1  2026-12-03 14:05  6 min  call\n2  2026-12-03 09:30  12 min\n3  2026-12-02 14:00  3 min\n4  2026-12-01 11:00  2 min  call\n"
+    );
+}
+
+#[test]
+fn a_held_call_is_not_in_the_index() {
+    let h = set_up();
+    note(&held(&h), "2026-12-03-1405-call-ab12cd34.md", 6);
+    let s = surfaces(&h);
+    for seen in [&s.mine, &s.company, &s.due, &s.cli] {
+        assert!(!seen.contains("quokkaphrase"), "{seen}");
+    }
+}
+
+#[test]
+fn the_writing_folder_is_not_indexed() {
+    let h = set_up();
+    note(
+        &readable(&h).join(".writing"),
+        "2026-12-03-1405-call-ab12cd34.md.tmp.md",
+        6,
+    );
+    let s = surfaces(&h);
+    assert!(!s.mine.contains("quokkaphrase"), "{}", s.mine);
+}
+
+#[test]
+fn a_call_and_a_meeting_in_one_minute_list_in_one_order() {
+    let (h, ..) = two();
+    note(&readable(&h), "2026-12-03-0930-call-ab12cd34.md", 5);
+    note(&held(&h), "2026-12-03-0930-call-00ff00ff.md", 4);
+    let first = h.run(&["meetings"]);
+    assert_eq!(
+        first,
+        "1  2026-12-03 09:30  5 min  call\n2  2026-12-03 09:30  4 min  call\n3  2026-12-03 09:30  12 min\n4  2026-12-02 14:00  3 min\n"
+    );
+    assert_eq!(h.run(&["meetings"]), first);
 }

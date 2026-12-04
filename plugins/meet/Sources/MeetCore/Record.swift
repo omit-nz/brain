@@ -46,15 +46,42 @@ private enum Message: Sendable {
 
 private let sayThis = "Say this to them: \"\(consentLine)\""
 
+/// What brain asks macOS about before a call, and how it opens the pane that fixes it.
+public struct Permissions: Sendable {
+    public var micStatus: @Sendable () -> MicStatus
+    /// Asks macOS for the microphone, which shows its own question the first time.
+    public var requestMicrophone: @Sendable () async -> MicStatus
+    public var testSystemAudio: @Sendable () async -> Verdict
+    public var openPane: @Sendable (Permission) -> Void
+    /// The app macOS charges the microphone and system audio to: brain's own app, or the terminal it runs in.
+    public var holder: String
+    /// Names the recorder's build and its holder. A grant is trusted for a week on the same build, then tested again: macOS can lose or
+    /// revoke it without brain knowing.
+    public var build: String
+
+    public init(
+        micStatus: @escaping @Sendable () -> MicStatus, requestMicrophone: @escaping @Sendable () async -> MicStatus, testSystemAudio: @escaping @Sendable () async -> Verdict,
+        openPane: @escaping @Sendable (Permission) -> Void, holder: String, build: String
+    ) {
+        self.micStatus = micStatus
+        self.requestMicrophone = requestMicrophone
+        self.testSystemAudio = testSystemAudio
+        self.openPane = openPane
+        self.holder = holder
+        self.build = build
+    }
+}
+
 /// `brain meet`: asks for consent, records until told to stop, and writes the call up.
 public func record(
-    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher,
+    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, permissions: Permissions,
     now: @escaping @Sendable () -> Date, tick: Duration = .seconds(1)
 ) async -> Int32 {
     guard terminal.interactive else {
         terminal.say("brain meet asks for consent, so run it in a terminal.")
         return 1
     }
+    if let code = await checkPermissions(permissions, env: env, terminal: terminal, now: now()) { return code }
     expire(in: env.work, now: now())
     for folder in unfinished(in: env.work) {
         let when = (try? Session.read(folder)).map { $0.started.formatted(date: .abbreviated, time: .shortened) } ?? "an unknown time"
@@ -115,6 +142,8 @@ public func record(
     var watch = SilenceWatch(start: began.timeIntervalSinceReferenceDate)
     var devices: [Side: String] = [:]
     var peaks: [Side: Float] = [:]
+    var everHeard: Set<Side> = []
+    var toldFix: Set<Side> = []
     // The stream ending without a key keeps the audio.
     var pressed = Key.keep
     loop: for await message in messages {
@@ -122,6 +151,7 @@ public func record(
         case .capture(.level(let side, let peak)):
             watch.note(side, peak: peak, at: now().timeIntervalSinceReferenceDate)
             peaks[side] = max(peaks[side] ?? 0, peak)
+            if heard([peak]) { everHeard.insert(side) }
         case .capture(.started(let side, let offset)):
             if side == .you { session.youOffset = offset } else { session.themOffset = offset }
             try? session.save(folder)
@@ -132,6 +162,10 @@ public func record(
             devices[side] = name
         case .tick:
             let silent = watch.tick(at: now().timeIntervalSinceReferenceDate)
+            // A side that was heard once has its permission; only a side never heard is told to fix one.
+            for side in silent where !everHeard.contains(side) && toldFix.insert(side).inserted {
+                terminal.say((side == .you ? Permission.microphone : .systemAudio).quiet(holder: permissions.holder))
+            }
             terminal.status(statusLine(elapsed: now().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices))
             peaks = [:]
         case .key(let key):
@@ -148,12 +182,45 @@ public func record(
         return 0
     }
     session.ended = now()
+    session.unheard = [Side.you, .them].filter { !everHeard.contains($0) }
     try? session.save(folder)
     if pressed == .keep {
         terminal.say("Kept. brain meet retry writes it up.")
         return 0
     }
     return await finish(folder, session, terminal: terminal, finisher: finisher)
+}
+
+/// Before anyone is asked anything: the microphone, then system audio. Returns the exit code when the
+/// call should not go on.
+private func checkPermissions(_ permissions: Permissions, env: Env, terminal: Terminal, now: Date) async -> Int32? {
+    // The microphone is asked before anything else, so its question never comes in the middle of the test below.
+    var mic = permissions.micStatus()
+    if mic == .notDetermined { mic = await permissions.requestMicrophone() }
+    if mic != .authorized {
+        terminal.say(Permission.microphone.missing(holder: permissions.holder))
+        permissions.openPane(.microphone)
+        return 1
+    }
+    let stamp = env.work.deletingLastPathComponent().appendingPathComponent("permissions.json")
+    if let last = Stamp.read(stamp), last.build == permissions.build, now.timeIntervalSince(last.heardAt) < 7 * 86400 { return nil }
+    let verdict = await permissions.testSystemAudio()
+    if verdict == .granted {
+        Stamp(build: permissions.build, heardAt: now).write(stamp)
+        return nil
+    }
+    switch verdict {
+    case .notHeard:
+        terminal.say(Permission.systemAudio.missing(holder: permissions.holder))
+        permissions.openPane(.systemAudio)
+    case .soundOff:
+        terminal.say("Your sound is off, so the check could not run.")
+    default:
+        terminal.say("The check that the call can be heard could not run.")
+    }
+    if yes(terminal.ask("Record just your side for now? [y/N] ")) { return nil }
+    terminal.say("Nothing was recorded.")
+    return 0
 }
 
 /// `brain meet retry`: writes up whatever was never written up.

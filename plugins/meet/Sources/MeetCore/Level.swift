@@ -30,3 +30,24 @@ public func padFrames(expected: TimeInterval, arrived: TimeInterval, rate: Doubl
     let gap = arrived - expected
     return gap < 0.1 ? 0 : Int((gap * rate).rounded())
 }
+
+/// What each side has delivered during a check.
+final class Levels: @unchecked Sendable {
+    private let lock = NSLock()
+    private var peaks: [Side: [Float]] = [:]
+    private var devices: [Side: String] = [:]
+
+    func note(_ event: CaptureEvent) {
+        lock.withLock {
+            switch event {
+            case .level(let side, let peak): peaks[side, default: []].append(peak)
+            case .device(let side, let name): devices[side] = name
+            case .started: break
+            }
+        }
+    }
+
+    func report(_ side: Side) -> (heard: Bool, device: String) {
+        lock.withLock { (heard(peaks[side] ?? []), devices[side] ?? "no device") }
+    }
+}
