@@ -196,6 +196,71 @@ fn the_plist_is_not_written_through_a_link() {
     assert!(s.stub.calls().is_empty());
 }
 
+/// The login item of the person's own brain, the one with no `BRAIN_HOME`.
+#[cfg(target_os = "macos")]
+fn own_agent(s: &Setup) -> (PathBuf, String) {
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.plist");
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    let plist = brain_platform::service::plist(
+        Path::new("/Users/sam/brain"),
+        Path::new("/Users/sam/daemon.log"),
+        None,
+    );
+    fs::write(&agent, &plist).unwrap();
+    (agent, plist)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brain_leaves_the_persons_login_item_alone() {
+    for command in ["start", "stop"] {
+        let s = Setup::new(true);
+        s.h.init();
+        let (agent, before) = own_agent(&s);
+        let out = s.brain(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command}: {said}");
+        assert!(said.contains("belongs to another brain"), "{said}");
+        assert_eq!(fs::read_to_string(&agent).unwrap(), before, "{command}");
+        assert!(s.stub.calls().is_empty(), "{command}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_brain_replaces_and_stops_its_own_login_item() {
+    let s = Setup::new(true);
+    s.h.init();
+    for command in ["start", "start", "stop"] {
+        let out = s.brain(&[command]);
+        assert!(
+            out.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_bootstrap_says_where_to_run_it_from() {
+    let s = Setup::new(true);
+    s.h.init();
+    fs::write(
+        s.stub.path(),
+        "#!/bin/sh\n[ \"$1\" != bootstrap ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }\n",
+    )
+    .unwrap();
+    let out = s.brain(&["start"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("Input/output error"), "{said}");
+    assert!(said.contains("new Terminal window"), "{said}");
+}
+
 /// A newer release, signed with a test key the debug build is told to trust.
 fn newer_release(dir: &Path) -> String {
     let k = key(7);

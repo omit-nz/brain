@@ -77,6 +77,36 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     )
 }
 
+fn agent() -> PathBuf {
+    Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
+}
+
+/// Refuses a brain run under `BRAIN_HOME` the login item of another: there is one per person,
+/// so a scratch brain would otherwise become what starts at their next login. Their own brain,
+/// with no `BRAIN_HOME`, may always take it back.
+pub fn check_owner(home: &Path, brain_home: Option<&Path>) -> io::Result<()> {
+    let Some(brain_home) = brain_home else {
+        return Ok(());
+    };
+    let path = home.join(agent());
+    let found = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        read => read?,
+    };
+    let mine = format!(
+        "<key>BRAIN_HOME</key>\n    <string>{}</string>",
+        xml(&brain_home.to_string_lossy())
+    );
+    if found.contains(&mine) {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "the login item {} belongs to another brain, so it is left as it is; to give it to this one, remove that file first",
+            path.display()
+        )))
+    }
+}
+
 /// `launchctl`, named by the path the caller passes, so a test can hand it a stub.
 pub struct Launchctl(pub PathBuf);
 
@@ -86,13 +116,18 @@ impl Launchctl {
     pub fn start(&self, home: &Path, plist: &str) -> io::Result<()> {
         unsupported()?;
         create_dir_private(&home.join("Library/Logs/brain"))?;
-        let rel = Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"));
+        let rel = agent();
         write_atomic(home, &rel, plist.as_bytes(), Privacy::Normal)?;
         let domain = domain()?;
         let service = format!("{domain}/{LABEL}");
         self.run(&["enable", &service])?;
         let _ = self.run(&["bootout", &service]);
         self.run(&["bootstrap", &domain, &home.join(&rel).to_string_lossy()])
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "{e}. macOS refuses this from outside your desktop login (a background or SSH session, or one started before you last logged in): run `brain start` in a new Terminal window. The daemon also starts at your next login."
+                ))
+            })
     }
 
     /// Unloads the agent and keeps it from starting at the next login.
