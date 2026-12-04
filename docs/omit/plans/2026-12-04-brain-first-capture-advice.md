@@ -27,7 +27,11 @@ Codebase care:
 
 ## Rulings made while planning
 
-- A leading date is removed from the heading as from the name, so "# 2026-12-03 minutes" is a record. The number rule is for durations, and a date is not one.
+- Every date written `YYYY-MM-DD` (or with `_`) is removed from the name and the heading before they are split, and the number rule applies to `minutes` only: it is there for durations. So `acme-2026-12-03-recap.md` and `# Q3 decisions` are records.
+- An `Edit` is told apart by `tool_name`, so one that creates a file is quiet in the record case.
+- The heading is the first `# ` line of `Note::parse(..).body`, never `title`: `own_title` is not in `v0.6.0`.
+- The message names the path as the payload gave it; the quiet places are judged on the resolved one.
+- The `docs/omit/` commits stay on `main` and are not cherry-picked.
 - Tags are compared with case ignored, as the words are.
 - `.md` is matched as the vault walk matches it (`extension == "md"`).
 - The tag, name and heading test runs before `holds_secret`, so the secret read costs nothing on files that would say nothing.
@@ -57,6 +61,7 @@ none
 ## Handoffs
 
 - chief of staff: the release question (posted 4 Dec) and the PR.
+- brain store 2, through the chief: `docs/release.md` "Notes for 0.7.0", the own-store plan 1 and spec still call the own-store release 0.7.0; it is 0.8.0.
 
 ## Library contract
 
@@ -92,10 +97,14 @@ Search brain for it first (search_my_brain). Then offer to keep it: if the perso
 
 - [ ] **Step 1: failing tests**, each over a `tempfile::tempdir()` outside the vault:
   - `a_created_recap_outside_the_notes_is_advised`: `2026-12-03-recap.md`, whole message asserted.
-  - `a_record_is_known_by_its_name_heading_or_tags`: advised for `debrief.md`, `team-decisions.md`, `2026-12-03-minutes.md`, `call 1 notes.md`, `Meeting_Summary.md`, `x.md` headed `# Call notes`, `y.md` headed `# 2026-12-03 minutes`, and one file per tag, one written `Client`.
+  - `a_record_is_known_by_its_name_heading_or_tags`: advised for `debrief.md`, `team-decisions.md`, `q3-decisions.md`, `2026-12-03-minutes.md`, `call 1 notes.md`, `Meeting_Summary.md`, `x.md` headed `# Call notes`, `y.md` headed `# 2026-12-03 minutes`, and one file per tag, one written `Client`.
   - `what_claims_nothing_stays_quiet`: `brief.md`, `review.md`, `30-minutes.md`, `recapture.md`, `callnotes.md`, `notes.md`, tag `project`, `recap.txt`.
   - `a_record_in_a_quiet_place_is_not_advised`: under a folder with a `.git` folder, one with a `.git` file, `memory/`, `Memory/`, brain's data folder (`h.home` data), a link to a record (unix), a link folder into the vault (unix, gets the note case and no advice), a file over 2 MiB, non-UTF-8 bytes, a recap holding `password: hunter2hunter2`, a missing file.
-  - `an_edit_of_a_record_says_nothing`.
+  - `an_edit_of_a_record_says_nothing`, an `Edit` with a null original and an empty patch included.
+  - `a_recap_inside_the_notes_folder_is_never_advised`: `recap.md` at the root, in `_x/`, `.x/`, `_archive/` and `working-memory/`: no output.
+  - Every quiet fixture claims a record, and each test first shows the same text advised in an open folder.
+  - The exact-message test asserts the whole stdout JSON (`hookSpecificOutput` with `hookEventName` and `additionalContext`, nothing else).
+  - Dated names are advised: `acme-2026-12-03-recap.md`, `2026_12_03 recap.md`, `x.md` headed `# Acme 2026-12-03 debrief`; and a file with both `title: A` and `# Call notes`.
   - `a_record_s_name_cannot_forge_a_line` (unix): name `x"\n<recap> recap.md`.
   - Extend `post_write_leaves_the_data_folder_as_it_was` with a record outside; change the tail of `a_file_the_walk_would_skip_is_left_alone` only if it turns red (the file it writes outside claims nothing).
 - [ ] **Step 2:** `cargo nextest run -p brain post_write`; the new advised tests fail with no output.
@@ -112,12 +121,18 @@ Search brain for it first (search_my_brain). Then offer to keep it: if the perso
 
 - [ ] **Step 1:** in the test's copy of the instructions, "Before you answer a question about" becomes "Before you answer or write about", and "a preference)" becomes "a preference, a call, a person)". Add `the_instructions_fit_what_claude_code_keeps`: `INSTRUCTIONS.chars().count() < 2_048`, read from the server's reply.
 - [ ] **Step 2:** `cargo nextest run -p brain instructions`; fails on the text.
-- [ ] **Step 3:** the same two edits in `mcp.rs`. In `plugin/SKILL.md` keep the frontmatter, the heading and the first sentence, and replace the bullets with: "The brain MCP server's instructions say how to search, what to offer to save and how to treat what comes back. Follow them." Add "or before writing about it" to the description.
+- [ ] **Step 3:** the same two edits in `mcp.rs`, and the `search_my_brain` description's "Call it before answering a question about their work." becomes "Call it before answering or writing about their work.", asserted in the tool list test. In `plugin/SKILL.md` keep the frontmatter, the heading and the first sentence, and replace the bullets with: "The brain MCP server's instructions say how to search, what to offer to save and how to treat what comes back. Follow them." Add "or before writing about it" to the description. `connect`'s test asserts the new sentence in the written skill.
 - [ ] **Step 4:** `cargo nextest run -p brain` passes.
 - [ ] **Step 5:** commit `feat: search brain before writing, not only before answering`.
 
 ### Task 3: live check
 
-- [ ] `cargo build --release -p brain`; run both Live check items with `BRAIN_HOME` and the notes folder in a temporary folder, never the real ones. Ledger the counts here and in the PR.
+Nothing here may touch the real Claude Code setup or the real notes:
+
+- [ ] `cargo build --release -p brain`; `BRAIN_HOME` and the notes folder are temporary folders; the binary is copied to `$BRAIN_HOME/data/bin/brain-current`.
+- [ ] `brain connect claude-code` with a stub `claude` first on `PATH`, to write the plugin folder.
+- [ ] Each run: `claude -p --plugin-dir <written folder> --strict-mcp-config --mcp-config <temporary brain> --setting-sources ""`, so no real MCP server and no user CLAUDE.md is in it.
+- [ ] Count over this Mac's still-present Markdown writes outside the vault: no bar, the number is reported, and every advised file is read to say whether it is a record.
+- [ ] Ledger the counts here and in the PR.
 
 ## Ledger
