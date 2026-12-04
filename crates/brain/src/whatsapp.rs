@@ -342,8 +342,10 @@ mod tests {
     use brain_index::files;
     use brain_index::store::MIGRATIONS;
     use brain_platform::fs::{Lock, Privacy, rename_within, write_atomic};
+    use serde_json::json;
 
     use super::*;
+    use crate::calls;
 
     #[test]
     fn dropping_the_client_stops_it_and_waits_for_it() {
@@ -613,6 +615,35 @@ mod tests {
         h.purge(&mut idx).unwrap();
         assert!(!root.join("chat").exists());
         assert!(h.queued().is_empty());
+    }
+
+    /// No later pass is waited for: once the queue lets a file go, no trace names its note.
+    #[test]
+    fn a_purge_takes_the_traces_itself() {
+        let h = home();
+        let mut idx = h.index();
+        h.put("chat/day.md");
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        let under = ["chat".to_string()];
+        let notes = h.store().notes_under(&h.vault_id(), &under).unwrap();
+        let source = format!("note:{}", notes[0]);
+        let records = calls::Records::start().unwrap();
+        let reply = format!("<note id=\"{}\">", notes[0]);
+        records.record(&h.dirs.data, "mcp", "read", json!({}), &reply, false);
+        records.flush();
+        let named = || {
+            let traces = brain_reflex::TRACES;
+            [traces.to_string(), format!("{traces}-wal")]
+                .iter()
+                .filter_map(|file| std::fs::read(h.dirs.data.join(file)).ok())
+                .any(|bytes| bytes.windows(source.len()).any(|w| w == source.as_bytes()))
+        };
+        assert!(named(), "no trace names the note");
+        h.queue("chat");
+
+        h.purge(&mut idx).unwrap();
+
+        assert!(!named());
     }
 
     #[test]
