@@ -104,7 +104,7 @@ impl Mcp {
     }
 
     /// The whole response to one request: `result` or `error`.
-    fn request(&mut self, method: &str, params: Value) -> Value {
+    pub(crate) fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next;
         self.next += 1;
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
@@ -233,6 +233,25 @@ fn the_tool_list_has_share_and_share_off_and_no_other_way_to_grant() {
                 "{t}"
             );
         }
+    }
+}
+
+/// Goes with `READY` in `src/whatsapp.rs`: while a link is refused, nothing an assistant reads
+/// may offer one.
+#[test]
+fn neither_the_tool_nor_the_skill_offers_a_whatsapp_link() {
+    let h = indexed(&[]);
+    let r = Mcp::start(&h).request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "whatsapp").unwrap();
+    let skill = include_str!("../../../../plugin/SKILL.md");
+    for text in [tool["description"].as_str().unwrap(), skill] {
+        let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            said.contains("not ready in this version") && said.contains("do not offer it"),
+            "{said}"
+        );
+        assert!(!said.contains("yes there"), "{said}");
     }
 }
 

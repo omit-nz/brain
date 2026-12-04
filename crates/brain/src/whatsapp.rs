@@ -69,7 +69,15 @@ fn request_link(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<St
     let id = store
         .vault_id(&vault.root)?
         .context("brain has not read your notes folder yet; try again in a moment")?;
-    let account = store.wa_account()?.filter(|a| a.state != WaState::Unlinked);
+    let account = store.wa_account()?;
+    // A new request takes the older one's place, and an unlink must not be lost.
+    ensure!(
+        account
+            .as_ref()
+            .is_none_or(|a| a.request != Some(WaRequest::Unlink)),
+        "brain is still unlinking WhatsApp; ask to link again once it has"
+    );
+    let account = account.filter(|a| a.state != WaState::Unlinked);
     if account.as_ref().is_some_and(|a| a.vault != id) {
         bail!("WhatsApp is linked for another notes folder; unlink it first");
     }
@@ -356,6 +364,24 @@ mod tests {
         h.store().wa_set_state(WaState::Attention).unwrap();
         assert!(h.ask().unwrap().starts_with("waiting for the window"));
         assert_eq!(h.request(), Some(WaRequest::Link));
+    }
+
+    /// A no in the window drops the request there is, so a link must not take an unlink's place.
+    #[test]
+    fn a_link_does_not_replace_a_pending_unlink() {
+        let h = home();
+        if h.windowless() {
+            return;
+        }
+        let _daemon = h.daemon();
+        h.linked(&h.vault_id());
+        h.store().wa_set_state(WaState::Attention).unwrap();
+        h.store()
+            .wa_request(&h.vault_id(), WaRequest::Unlink, Timestamp::UNIX_EPOCH)
+            .unwrap();
+        let said = format!("{:#}", h.ask().unwrap_err());
+        assert!(said.contains("still unlinking"), "{said}");
+        assert_eq!(h.request(), Some(WaRequest::Unlink));
     }
 
     #[test]

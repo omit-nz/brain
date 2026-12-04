@@ -950,7 +950,7 @@ impl Server {
     }
 
     #[tool(
-        description = "This person's WhatsApp chats as a source of notes: link, status, unlink or resume. brain reads them and never sends, replies or marks anything read. Ask them in chat first, one yes or no; for link a window on their screen then asks them, and nothing is linked until they say yes there. Never tell them to run a command."
+        description = "This person's WhatsApp chats as a source of notes: link, status, unlink or resume. Linking is not ready in this version; do not offer it. brain reads them and never sends, replies or marks anything read. Before unlink, ask them in chat first, one yes or no. Never tell them to run a command."
     )]
     async fn whatsapp(&self, Parameters(a): Parameters<WhatsappArgs>) -> Result<String, String> {
         self.blocking("whatsapp", a, |s, a| {
