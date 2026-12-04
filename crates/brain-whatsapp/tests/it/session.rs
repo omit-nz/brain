@@ -1,8 +1,13 @@
 //! The port's storage over brain's store, with a fake Keychain and synthetic addresses.
 
+use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::Duration;
 
 use brain_index::db::{self, Durability};
 use brain_index::files;
@@ -19,10 +24,10 @@ use whatsapp_rust::wacore::store::Device;
 use whatsapp_rust::wacore::store::InMemoryBackend;
 use whatsapp_rust::wacore::store::error::StoreError;
 use whatsapp_rust::wacore::store::traits::{
-    AppStateSyncKey, Backend, DeviceInfo, DeviceListRecord, DeviceStore, LidPnMappingEntry,
-    MsgSecretEntry, PackedPreKeys, PendingInboundKey, PendingInboundLease, PendingInboundMutation,
-    PendingInboundPayload, PendingInboundRevision, PendingInboundRow, ProtocolStore, SignalStore,
-    TcTokenEntry,
+    AppStateSyncKey, AppSyncStore, Backend, DeviceInfo, DeviceListRecord, DeviceStore,
+    LidPnMappingEntry, MsgSecretEntry, PackedPreKeys, PendingInboundKey, PendingInboundLease,
+    PendingInboundMutation, PendingInboundPayload, PendingInboundRevision, PendingInboundRow,
+    ProtocolStore, SignalStore, TcTokenEntry,
 };
 use whatsapp_rust::wacore::time::now_secs;
 use whatsapp_rust::{HookResult, InboundDurabilityHook, Jid, NodeBuilder, Server};
@@ -155,11 +160,76 @@ fn found(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-#[tokio::test]
+/// Every record the process logs.
+struct Captured(Mutex<String>);
+
+impl log::Log for Captured {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        let mut text = self.0.lock().unwrap();
+        writeln!(text, "{} {}", record.target(), record.args()).unwrap();
+    }
+
+    fn flush(&self) {}
+}
+
+static CAPTURED: Captured = Captured(Mutex::new(String::new()));
+
+/// Whether `text` holds `secret`: as itself, in hex, or as a list of numbers, which is how JSON
+/// and `Debug` print bytes.
+fn shows(text: &[u8], secret: &[u8]) -> bool {
+    let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    let list: Vec<String> = secret.iter().map(u8::to_string).collect();
+    let packed: Vec<u8> = text
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    found(text, secret)
+        || found(&text.to_ascii_lowercase(), hex.as_bytes())
+        || found(&packed, list.join(",").as_bytes())
+}
+
+/// The secret halves of a device's keys.
+fn private_keys(device: &Device) -> Vec<Vec<u8>> {
+    let shape = shape(device);
+    [
+        "noise_key",
+        "identity_key",
+        "signed_pre_key",
+        "adv_secret_key",
+    ]
+    .map(|name| {
+        let bytes: Vec<u8> = serde_json::from_value(shape[name].clone()).unwrap();
+        bytes[..32].to_vec()
+    })
+    .to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn key_and_session_bytes_appear_nowhere() {
+    log::set_logger(&CAPTURED).unwrap();
+    log::set_max_level(log::LevelFilter::Trace);
+
+    // The search sees each way bytes get printed.
+    let bytes = [0xab, 0x11];
+    for printed in [
+        "ab11",
+        "AB11",
+        "[171, 17]",
+        "[171,17]",
+        "[\n    171,\n    17,\n]",
+    ] {
+        assert!(shows(printed.as_bytes(), &bytes), "{printed}");
+    }
+
     let data = data();
     let store = open(&data);
-    store.save(&device()).await.unwrap();
+    let first = device();
+    store.save(&first).await.unwrap();
     store
         .put_session(ADDRESS, b"plain ratchet bytes")
         .await
@@ -177,28 +247,47 @@ async fn key_and_session_bytes_appear_nowhere() {
         .await
         .unwrap();
 
-    // Read while the store is open, so the log beside it is read too.
-    let files = all_bytes(data.path());
+    // The port's own run, which logs as it goes.
+    let ports = self::data();
+    let port = the_port_reads_two_messages(&ports).await;
+    let linked = port.load().await.unwrap().unwrap();
+
+    // Read while the stores are open, so the log beside each is read too.
+    let files = [all_bytes(data.path()), all_bytes(ports.path())].concat();
     assert!(found(&files, b"wa_session"), "the store was not read");
-    for secret in [
+    let logged = CAPTURED.0.lock().unwrap().clone();
+    assert!(logged.contains("whatsapp_rust::"), "no log was captured");
+
+    let mut secrets: Vec<Vec<u8>> = [
         &SESSION_KEY[..],
         &NAMES_KEY[..],
         b"plain ratchet bytes",
         b"plain sender key",
         b"plain pending words",
-        b"second",
+        b"plain group blob",
+        b"see you at ten",
         &[0x5a; 32],
         ADDRESS.as_bytes(),
         b"15550001111",
         b"15550000001",
+        b"15550000002",
+        b"15550000003",
         b"100000000000001",
         b"120363000000000001",
         b"120363000000000002",
         b"1555000@",
         b"15550003333",
         b"Synthetic Push Name",
-    ] {
-        assert!(!found(&files, secret), "{secret:?} is in the store's files");
+    ]
+    .map(<[u8]>::to_vec)
+    .to_vec();
+    for device in [first, device_of_the_script(), linked] {
+        secrets.extend(private_keys(&device));
+    }
+    for secret in secrets {
+        let text = String::from_utf8_lossy(&secret);
+        assert!(!shows(&files, &secret), "{text:?} is in the store's files");
+        assert!(!shows(logged.as_bytes(), &secret), "{text:?} is in the log");
     }
 }
 
@@ -581,7 +670,7 @@ async fn protocol(s: &dyn Backend, log: &mut Log) {
     }
 
     s.put_group_metadata(G, b"first").await.unwrap();
-    s.put_group_metadata(G, b"second").await.unwrap();
+    s.put_group_metadata(G, b"plain group blob").await.unwrap();
     s.put_group_metadata(H, b"other").await.unwrap();
     s.delete_group_metadata(H).await.unwrap();
     for group in [G, H] {
@@ -1004,45 +1093,523 @@ async fn a_held_chats_pending_inbound_is_not_stored() {
 fn a_hold_taken_while_a_pending_write_waits_is_honoured() {
     let data = data();
     let store = Arc::new(open(&data));
-    for (chat, from_the_port) in [(ADDRESS, true), ("15550002222@s.whatsapp.net", false)] {
+    for (chat, call) in [
+        (ADDRESS, "replace"),
+        ("15550002222@s.whatsapp.net", "store"),
+        ("15550004444@s.whatsapp.net", "store a batch"),
+    ] {
         let other = raw(&data);
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         other.execute(HOLD, [hash_of(chat)]).unwrap();
         let writer = store.clone();
+        let (calling, called) = std::sync::mpsc::channel();
         let write = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap();
             runtime.block_on(async {
-                if from_the_port {
-                    let key = PendingInboundKey {
-                        chat,
-                        sender: chat,
-                        id: "m1",
-                    };
-                    let payload = PendingInboundPayload::new(bytes("words"), lease());
-                    writer
-                        .replace_pending_inbound_if(
-                            key,
-                            PendingInboundRevision::missing(),
-                            payload,
-                            100,
-                        )
-                        .await
-                        .unwrap();
-                } else {
-                    writer
+                let key = PendingInboundKey {
+                    chat,
+                    sender: chat,
+                    id: "m1",
+                };
+                let row = PendingInboundRow {
+                    chat,
+                    sender: chat,
+                    id: "m1",
+                    message: b"words",
+                };
+                let payload = PendingInboundPayload::new(bytes("words"), lease());
+                let missing = PendingInboundRevision::missing();
+                calling.send(()).unwrap();
+                match call {
+                    "replace" => {
+                        writer
+                            .replace_pending_inbound_if(key, missing, payload, 100)
+                            .await
+                            .unwrap();
+                    }
+                    "store" => writer
                         .store_pending_inbound(chat, chat, "m1", b"words")
                         .await
-                        .unwrap();
+                        .unwrap(),
+                    _ => writer.store_pending_inbound_batch(&[row]).await.unwrap(),
                 }
             });
         });
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        called.recv().unwrap();
+        // The write is on its way: it has this long to reach the store, with the hold not yet
+        // in sight.
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!write.is_finished(), "{call}: it did not wait");
         other.execute_batch("COMMIT").unwrap();
         write.join().unwrap();
-        assert_eq!(rows(&data), [], "{chat}");
+        assert_eq!(rows(&data), [], "{call}");
     }
+}
+
+/// Another writer has the store, so a port write waits for it. The runtime has one thread: it
+/// only gets to say it ticked if neither that write nor the read behind it is sitting on it.
+#[tokio::test]
+async fn a_port_call_that_waits_for_the_store_does_not_stall_the_runtime() {
+    let data = data();
+    let store = Arc::new(open(&data));
+    let other = raw(&data);
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (tick, ticked) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let in_time = ticked.recv_timeout(Duration::from_secs(5)).is_ok();
+        other.execute_batch("COMMIT").unwrap();
+        in_time
+    });
+
+    let writer = store.clone();
+    let write = tokio::spawn(async move { writer.put_session(ADDRESS, b"ratchet bytes").await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The write has the store by now, so this waits behind it.
+    let reader = store.clone();
+    let read = tokio::spawn(async move { reader.get_session(ADDRESS).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = tick.send(());
+
+    assert!(holder.join().unwrap(), "the runtime stood still");
+    write.await.unwrap().unwrap();
+    read.await.unwrap().unwrap();
+}
+
+/// Polls `call` once, which hands its work to a blocking thread, and leaves it unfinished.
+async fn start<F: Future + Unpin>(call: &mut F) {
+    std::future::poll_fn(|cx| {
+        assert!(
+            Pin::new(&mut *call).poll(cx).is_pending(),
+            "nothing to wait"
+        );
+        Poll::Ready(())
+    })
+    .await
+}
+
+/// One blocking thread runs the work in the order it was asked for, so what is asked for behind
+/// unfinished work has not started.
+fn one_blocking_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .build()
+        .unwrap()
+}
+
+/// A pending call the port gives up on still has work to run, so the lease it was given stays
+/// taken until that work ends.
+#[test]
+fn a_dropped_pending_call_keeps_its_lease_until_its_work_ends() {
+    one_blocking_thread().block_on(async {
+        let data = data();
+        let store = open(&data);
+        let owner = Arc::new(());
+        let lease = || PendingInboundLease::new(owner.clone());
+        for call in ["read", "group read", "replace", "delete"] {
+            let other = raw(&data);
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            // A write that waits for the other writer, so what comes after it waits too.
+            let mut write = store.put_session(ADDRESS, b"bytes");
+            start(&mut write).await;
+
+            let key = at(A, "m1");
+            let missing = PendingInboundRevision::missing();
+            let mut waiting: Pin<Box<dyn Future<Output = ()> + '_>> = match call {
+                "read" => Box::pin(async {
+                    let _ = store.read_pending_inbound_bounded(key, 9, lease()).await;
+                }),
+                "group read" => Box::pin(async {
+                    let _ = store
+                        .read_pending_inbound_group_bounded(key, 9, lease())
+                        .await;
+                }),
+                "replace" => Box::pin(async {
+                    let payload = PendingInboundPayload::new(bytes("new"), lease());
+                    let _ = store
+                        .replace_pending_inbound_if(key, missing, payload, 9)
+                        .await;
+                }),
+                _ => Box::pin(async {
+                    let _ = store
+                        .delete_pending_inbound_if(key, missing, 9, lease())
+                        .await;
+                }),
+            };
+            start(&mut waiting).await;
+            drop(waiting);
+            assert!(Arc::strong_count(&owner) > 1, "{call}: let go too soon");
+
+            other.execute_batch("COMMIT").unwrap();
+            write.await.unwrap();
+            tokio::time::timeout(DEADLINE, async {
+                while Arc::strong_count(&owner) > 1 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{call}: never let go"));
+        }
+    });
+}
+
+/// Zeros of the same length: a row that fails to open, so whether it was opened shows.
+fn spoil_every_row(data: &tempfile::TempDir) {
+    raw(data)
+        .execute("UPDATE wa_session SET value = zeroblob(length(value))", [])
+        .unwrap();
+}
+
+fn refused<T: std::fmt::Debug>(result: Result<T, StoreError>) -> bool {
+    matches!(result, Err(StoreError::Validation(_)))
+}
+
+#[tokio::test]
+async fn a_pending_row_over_the_bound_is_refused_before_it_is_opened() {
+    let data = data();
+    let store = open(&data);
+    store
+        .store_pending_inbound(G, A, "m1", &[7; 200])
+        .await
+        .unwrap();
+    let key = at(A, "m1");
+    // A message at the bound is read, however long its sender's name is on top.
+    let found = store
+        .read_pending_inbound_group_bounded(key, 200, lease())
+        .await
+        .unwrap();
+    assert_eq!(found.unwrap().1.bytes(), [7; 200]);
+    spoil_every_row(&data);
+    let missing = PendingInboundRevision::missing();
+    let payload = || PendingInboundPayload::new(bytes("new"), lease());
+
+    assert!(refused(
+        store.read_pending_inbound_bounded(key, 199, lease()).await
+    ));
+    assert!(refused(
+        store
+            .replace_pending_inbound_if(key, missing, payload(), 199)
+            .await
+    ));
+    assert!(refused(
+        store
+            .delete_pending_inbound_if(key, missing, 199, lease())
+            .await
+    ));
+    // At the row's own length it is opened.
+    assert!(needs_link(
+        store.read_pending_inbound_bounded(key, 200, lease()).await
+    ));
+
+    // The group read does not know the sender's spelling yet, so it allows the longest one.
+    assert!(refused(
+        store
+            .read_pending_inbound_group_bounded(key, 9, lease())
+            .await
+    ));
+}
+
+#[tokio::test]
+async fn a_group_with_too_many_senders_is_refused_before_a_row_is_opened() {
+    let data = data();
+    let store = open(&data);
+    let senders: Vec<String> = (0..401)
+        .map(|n| format!("1555000{n:04}@s.whatsapp.net"))
+        .collect();
+    for sender in &senders[..400] {
+        store
+            .store_pending_inbound(G, sender, "m1", b"words")
+            .await
+            .unwrap();
+    }
+    let key = at(&senders[0], "m1");
+    let found = store
+        .read_pending_inbound_group_bounded(key, 9, lease())
+        .await
+        .unwrap();
+    assert_eq!(found.unwrap().0, senders[0]);
+
+    store
+        .store_pending_inbound(G, &senders[400], "m1", b"words")
+        .await
+        .unwrap();
+    spoil_every_row(&data);
+    assert!(refused(
+        store
+            .read_pending_inbound_group_bounded(key, 9, lease())
+            .await
+    ));
+}
+
+type Call<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+fn number(n: u8) -> String {
+    format!("1555000000{n}@s.whatsapp.net")
+}
+
+fn pending_at(id: &str) -> PendingInboundKey<'_> {
+    at(A, id)
+}
+
+const WRITE_BATCHES: [(&str, bool); 12] = [
+    ("put identities", false),
+    ("delete identities", true),
+    ("put sessions", false),
+    ("delete sessions", true),
+    ("store prekeys", false),
+    ("remove prekeys", true),
+    ("put sender keys", false),
+    ("delete sender keys", true),
+    ("put lid mappings", false),
+    ("update device lists", false),
+    ("store pending", false),
+    ("delete pending", true),
+];
+
+/// Writes row `n` of the table `batch` works on.
+fn seed<'a>(s: &'a SessionStore, batch: &'a str, n: u8) -> Call<'a, ()> {
+    Box::pin(async move {
+        let (address, group) = (number(n), format!("g:{n}"));
+        match batch.split_once(' ').unwrap().1 {
+            "identities" => s.put_identity(&address, [n; 32]).await,
+            "sessions" => s.put_session(&address, &[n]).await,
+            "prekeys" => s.store_prekey(n.into(), &[n], false).await,
+            "sender keys" => s.put_sender_key(&group, &[n]).await,
+            "lid mappings" => {
+                let entry = mapping(&format!("l{n}"), &format!("p{n}"), 1);
+                s.put_lid_mapping(&entry).await
+            }
+            "device lists" => {
+                let record = devices(&format!("u{n}"), &[0]);
+                s.update_device_list(record).await
+            }
+            "pending" => {
+                let id = format!("m{n}");
+                s.store_pending_inbound(G, A, &id, &[n]).await
+            }
+            other => panic!("{other}"),
+        }
+        .unwrap();
+    })
+}
+
+/// The batch over rows 1 and 2.
+fn write_batch<'a>(s: &'a SessionStore, batch: &'a str) -> Call<'a, Result<(), StoreError>> {
+    Box::pin(async move {
+        let addresses: [Arc<str>; 2] = [number(1).into(), number(2).into()];
+        let groups: [Arc<str>; 2] = shared(&["g:1", "g:2"]).try_into().unwrap();
+        let values = |names: &[Arc<str>; 2]| names.clone().map(|name| (name, bytes("new")));
+        let row = |id| PendingInboundRow {
+            chat: G,
+            sender: A,
+            id,
+            message: b"new",
+        };
+        match batch {
+            "put identities" => {
+                let rows = addresses.map(|address| (address, [9; 32]));
+                s.put_identities_batch(&rows).await
+            }
+            "delete identities" => s.delete_identities_batch(&addresses).await,
+            "put sessions" => s.put_sessions_batch(&values(&addresses)).await,
+            "delete sessions" => s.delete_sessions_batch(&addresses).await,
+            "store prekeys" => {
+                let keys = [(1, bytes("new")), (2, bytes("new"))];
+                s.store_prekeys_batch(&keys, false).await
+            }
+            "remove prekeys" => s.remove_prekeys_batch(&[1, 2]).await,
+            "put sender keys" => s.put_sender_keys_batch(&values(&groups)).await,
+            "delete sender keys" => s.delete_sender_keys_batch(&groups).await,
+            "put lid mappings" => {
+                let entries = [mapping("l1", "p1", 9), mapping("l2", "p2", 9)];
+                s.put_lid_mappings(&entries).await
+            }
+            "update device lists" => {
+                let records = vec![devices("u1", &[9]), devices("u2", &[9])];
+                s.update_device_lists(records).await
+            }
+            "store pending" => s.store_pending_inbound_batch(&[row("m1"), row("m2")]).await,
+            "delete pending" => {
+                let keys = [pending_at("m1"), pending_at("m2")];
+                s.delete_pending_inbound_batch(&keys).await
+            }
+            other => panic!("{other}"),
+        }
+    })
+}
+
+/// The second row of each batch does not open, so the batch fails there.
+#[tokio::test]
+async fn a_write_batch_that_fails_part_way_leaves_nothing() {
+    for (batch, needs_the_first) in WRITE_BATCHES {
+        let data = data();
+        let store = open(&data);
+        if needs_the_first {
+            seed(&store, batch, 1).await;
+        }
+        let before = rows(&data);
+        seed(&store, batch, 2).await;
+        for (key, _) in rows(&data) {
+            if !before.iter().any(|(old, _)| *old == key) {
+                raw(&data)
+                    .execute(
+                        "UPDATE wa_session SET value = zeroblob(length(value)) WHERE key = ?1",
+                        [&key],
+                    )
+                    .unwrap();
+            }
+        }
+        let spoiled = rows(&data);
+        assert!(needs_link(write_batch(&store, batch).await), "{batch}");
+        assert_eq!(rows(&data), spoiled, "{batch}");
+    }
+}
+
+/// Writes `value` into row `n` of the table the read batch `batch` reads.
+fn seed_value<'a>(s: &'a SessionStore, batch: &'a str, n: u8, value: u8) -> Call<'a, ()> {
+    Box::pin(async move {
+        match batch {
+            "sessions" => s.put_session(&number(n), &[value]).await,
+            "prekeys" => s.store_prekey(n.into(), &[value], false).await,
+            "mutation macs" => s.put_mutation_macs("regular", 1, &[mac(n, value)]).await,
+            "devices" => {
+                let record = devices(&format!("u{n}"), &[value.into()]);
+                s.update_device_list(record).await
+            }
+            "tokens" => {
+                let entry = TcTokenEntry {
+                    token: vec![value],
+                    token_timestamp: 1,
+                    sender_timestamp: None,
+                };
+                s.put_tc_token(&format!("t{n}"), &entry).await
+            }
+            other => panic!("{other}"),
+        }
+        .unwrap();
+    })
+}
+
+/// The batch read of rows 1 and 2.
+fn read_batch<'a>(s: &'a SessionStore, batch: &'a str) -> Call<'a, String> {
+    Box::pin(async move {
+        match batch {
+            "sessions" => {
+                let addresses = [number(1).into(), number(2).into()];
+                format!("{:?}", s.get_sessions_batch(&addresses).await.unwrap())
+            }
+            "prekeys" => format!("{:?}", s.load_prekeys_batch(&[1, 2]).await.unwrap()),
+            "mutation macs" => {
+                let found = s.get_mutation_macs("regular", &[[1; 32], [2; 32]]).await;
+                format!("{:?}", BTreeMap::from_iter(found.unwrap()))
+            }
+            "devices" => {
+                let found = s.get_devices_batch(&["u1", "u2"]).await.unwrap();
+                format!("{:?}", found.iter().map(json).collect::<Vec<_>>())
+            }
+            "tokens" => {
+                let jids = ["t1", "t2"].map(String::from);
+                let found = s.get_tc_tokens(&jids).await.unwrap();
+                format!("{:?}", found.iter().map(json).collect::<Vec<_>>())
+            }
+            other => panic!("{other}"),
+        }
+    })
+}
+
+/// A write asked for after a batch read lands between its rows only if the read takes more than
+/// one transaction.
+#[test]
+fn a_batch_read_is_one_snapshot() {
+    one_blocking_thread().block_on(async {
+        for batch in ["sessions", "prekeys", "mutation macs", "devices", "tokens"] {
+            let data = data();
+            let store = open(&data);
+            seed_value(&store, batch, 1, 1).await;
+            seed_value(&store, batch, 2, 2).await;
+            let before = read_batch(&store, batch).await;
+
+            let (release, gate) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || gate.recv());
+            let mut reading = read_batch(&store, batch);
+            start(&mut reading).await;
+            let mut writing = seed_value(&store, batch, 2, 3);
+            start(&mut writing).await;
+            release.send(()).unwrap();
+
+            assert_eq!(reading.await, before, "{batch}");
+            writing.await;
+            busy.await.unwrap().unwrap();
+            assert_ne!(read_batch(&store, batch).await, before, "{batch}");
+        }
+    });
+}
+
+#[tokio::test]
+async fn a_batch_of_pending_rows_leaves_a_held_chat_out() {
+    let data = data();
+    let store = open(&data);
+    let nothing = rows(&data).len();
+    raw(&data).execute(HOLD, [hash_of(ADDRESS)]).unwrap();
+    let row = |chat| PendingInboundRow {
+        chat,
+        sender: A,
+        id: "m1",
+        message: b"words",
+    };
+    store
+        .store_pending_inbound_batch(&[row(ADDRESS), row(G)])
+        .await
+        .unwrap();
+    assert_eq!(rows(&data).len(), nothing + 1);
+    assert_eq!(
+        store.get_pending_inbound(ADDRESS, A, "m1").await.unwrap(),
+        None
+    );
+}
+
+/// Runs `write` until it starts and ends within one second of the clock, and says which second
+/// its row is dated.
+async fn written_at<F: Future<Output = Result<(), StoreError>>>(write: impl Fn() -> F) -> i64 {
+    loop {
+        let before = now_secs();
+        write().await.unwrap();
+        if now_secs() == before {
+            return before;
+        }
+    }
+}
+
+/// Every sweep deletes what is older than its cutoff, so a row dated at the cutoff stays.
+#[tokio::test]
+async fn a_row_dated_at_the_cutoff_survives_the_sweep() {
+    let data = data();
+    let store = open(&data);
+
+    let token = |token: &[u8], sender_timestamp| TcTokenEntry {
+        token: token.to_vec(),
+        token_timestamp: 200,
+        sender_timestamp,
+    };
+    store.put_tc_token("t", &token(b"x", None)).await.unwrap();
+    assert_eq!(store.delete_expired_tc_tokens(200, 0).await.unwrap(), 0);
+    store
+        .put_tc_token("u", &token(b"", Some(60)))
+        .await
+        .unwrap();
+    assert_eq!(store.delete_expired_tc_tokens(200, 60).await.unwrap(), 0);
+
+    let at = written_at(|| store.save_base_key(A, "m1", b"base")).await;
+    let gone = store.delete_expired_base_keys(at).await.unwrap();
+    assert_eq!(gone, 0, "base key");
+    let at = written_at(|| store.store_sent_message(G, "m1", b"sent")).await;
+    let gone = store.delete_expired_sent_messages(at).await.unwrap();
+    assert_eq!(gone, 0, "sent message");
+    let at = written_at(|| store.store_pending_inbound(G, A, "m1", b"words")).await;
+    let gone = store.delete_expired_pending_inbound(at).await.unwrap();
+    assert_eq!(gone, 0, "pending message");
 }
 
 /// What the store holds pending for each message at the moment the port commits it.
@@ -1066,14 +1633,12 @@ impl InboundDurabilityHook for Pending {
     }
 }
 
-/// The port itself over this store: it builds with the durability hook, reads a message and
-/// acknowledges it, a held chat's included, whose words were never pending.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_port_reads_over_the_store_and_a_held_message_is_never_pending() {
-    let data = data();
-    let store = Arc::new(open(&data));
+/// The port itself over this store: it builds with the durability hook, reads a message from a
+/// chat and from a held one, and acknowledges both.
+async fn the_port_reads_two_messages(data: &tempfile::TempDir) -> Arc<SessionStore> {
+    let store = Arc::new(open(data));
     let held = Jid::new("15550000003", Server::Pn);
-    raw(&data)
+    raw(data)
         .execute(HOLD, [hash_of(&held.to_string())])
         .unwrap();
 
@@ -1116,4 +1681,11 @@ async fn the_port_reads_over_the_store_and_a_held_message_is_never_pending() {
             .await;
     }
     reading.abort();
+    store
+}
+
+/// A held chat's words were never pending.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_port_reads_over_the_store_and_a_held_message_is_never_pending() {
+    the_port_reads_two_messages(&data()).await;
 }

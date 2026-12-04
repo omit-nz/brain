@@ -1,9 +1,10 @@
 //! The port's storage over brain's own store. One layer: a row's key is its table and the keyed
 //! hash of each part of its name, and its value, the name with it, is sealed under the Session
-//! key. Every method of the port's traits is a map onto that layer. The calls are plain blocking
-//! ones, so none of them can be cut half way.
+//! key. Every method of the port's traits is a map onto that layer. Each runs on a blocking
+//! thread, since SQLite waits out other writers, and runs to its end there even when the port
+//! stops waiting for it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -26,8 +27,8 @@ use whatsapp_rust::wacore::store::error::{Result, StoreError};
 use whatsapp_rust::wacore::store::traits::{
     AppStateSyncKey, AppSyncStore, DeviceListRecord, DeviceStore, LidPnMappingEntry,
     MsgSecretEntry, MsgSecretStore, PendingInboundKey, PendingInboundLease, PendingInboundMutation,
-    PendingInboundPayload, PendingInboundRecord, PendingInboundRevision, ProtocolStore,
-    SignalStore, StoredMessageSecret, TcTokenEntry, merge_msg_secret_expiry,
+    PendingInboundPayload, PendingInboundRecord, PendingInboundRevision, PendingInboundRow,
+    ProtocolStore, SignalStore, StoredMessageSecret, TcTokenEntry, merge_msg_secret_expiry,
     merge_msg_secret_message_ts, pending_group_sender,
 };
 use whatsapp_rust::wacore::time::now_secs;
@@ -37,6 +38,14 @@ use crate::chat_hash;
 
 const NONCE: usize = 12;
 const HASH: usize = 32;
+const TAG: usize = 16;
+/// What a sealed pending row holds besides its sender's name and its message: the nonce, the
+/// name's length, the time and the tag.
+const PENDING_OVERHEAD: usize = NONCE + 4 + 8 + TAG;
+/// The trait's bounds on the pending senders of one group message. The port checks them on the
+/// names, which here takes opening the rows, so they are checked before that too.
+const GROUP_SENDERS: usize = 400;
+const SENDER_BYTES: usize = 128;
 
 /// The first byte of a row's key. The numbers are on disk: a new table goes at the end.
 #[derive(Clone, Copy)]
@@ -97,6 +106,11 @@ struct Row {
 }
 
 pub struct SessionStore {
+    rows: Arc<Rows>,
+}
+
+/// What a call takes with it to its blocking thread.
+struct Rows {
     store: Mutex<Store>,
     cipher: Aes256Gcm,
     /// Derived from the Session key, so a name's hash says nothing without it.
@@ -107,7 +121,7 @@ pub struct SessionStore {
 
 /// One transaction, in which rows are sealed and opened.
 struct Tx<'a> {
-    session: &'a SessionStore,
+    session: &'a Rows,
     wa: &'a WaTx<'a>,
 }
 
@@ -161,19 +175,29 @@ impl Tx<'_> {
         Ok(gone)
     }
 
-    /// The bytes of the pending row at `key` and their revision, refused over `max`.
-    fn pending(&self, key: &[u8], max: usize) -> anyhow::Result<Option<Vec<u8>>> {
-        let Some(row) = self.get(key)? else {
+    /// The message in the pending row at `key`, which `sender` names, refused over `max` by the
+    /// row's length, before it is opened.
+    fn pending(&self, key: &[u8], sender: &str, max: usize) -> anyhow::Result<Option<Vec<u8>>> {
+        let Some(sealed) = self.wa.get(key)? else {
             return Ok(None);
         };
+        within(
+            sealed.len().saturating_sub(PENDING_OVERHEAD + sender.len()),
+            max,
+        )?;
+        let row = self.session.open(key, &sealed)?;
         let (_, message) = undated(&row.value)?;
-        within(message.len(), max)?;
         Ok(Some(message.to_vec()))
     }
 
-    fn revision(&self, key: &[u8], max: usize) -> anyhow::Result<PendingInboundRevision> {
+    fn revision(
+        &self,
+        key: &[u8],
+        sender: &str,
+        max: usize,
+    ) -> anyhow::Result<PendingInboundRevision> {
         Ok(self
-            .pending(key, max)?
+            .pending(key, sender, max)?
             .map_or(PendingInboundRevision::missing(), |bytes| {
                 PendingInboundRevision::for_bytes(&bytes)
             }))
@@ -243,14 +267,119 @@ impl SessionStore {
     /// Refuses with `NeedsLink`, before anything is written, a Session key that does not open the
     /// device the store holds.
     pub fn new(store: Store, session: Key, names: Key) -> Result<SessionStore> {
-        let this = SessionStore {
+        let rows = Rows {
             store: Mutex::new(store),
             cipher: Aes256Gcm::new(session.bytes().into()),
             hash_key: hmac(session.bytes(), b"brain whatsapp session row names"),
             names,
         };
-        this.value(&this.key(Table::Device, &[]))?;
-        Ok(this)
+        let device = rows.key(Table::Device, &[]);
+        rows.read(|tx| tx.get(&device))?;
+        Ok(SessionStore {
+            rows: Arc::new(rows),
+        })
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Rows) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let rows = self.rows.clone();
+        tokio::task::spawn_blocking(move || f(&rows))
+            .await
+            .map_err(|e| StoreError::Database(Box::new(e)))?
+    }
+
+    async fn read<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Tx) -> anyhow::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.blocking(|rows| rows.read(f)).await
+    }
+
+    async fn write<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Tx) -> anyhow::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.blocking(|rows| rows.write(f)).await
+    }
+
+    async fn value(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>> {
+        self.read(move |tx| Ok(tx.get(&key)?.map(|row| row.value)))
+            .await
+    }
+
+    /// The values at `keys`, in their order, as one snapshot holds them.
+    async fn values(&self, keys: Vec<Vec<u8>>) -> Result<Vec<Option<Vec<u8>>>> {
+        self.read(move |tx| {
+            keys.iter()
+                .map(|key| Ok(tx.get(key)?.map(|row| row.value)))
+                .collect()
+        })
+        .await
+    }
+
+    async fn json<T: DeserializeOwned + Send + 'static>(&self, key: Vec<u8>) -> Result<Option<T>> {
+        self.read(move |tx| tx.json(&key)).await
+    }
+
+    async fn set_json(&self, key: Vec<u8>, value: &impl Serialize) -> Result<()> {
+        let value = serde_json::to_vec(value).map_err(serialization)?;
+        self.set(key, Vec::new(), value).await
+    }
+
+    async fn sweep(
+        &self,
+        prefix: Vec<u8>,
+        keep: impl Fn(&[u8], &Row) -> anyhow::Result<bool> + Send + 'static,
+    ) -> Result<u32> {
+        self.write(move |tx| tx.sweep(&prefix, keep)).await
+    }
+
+    async fn set(&self, key: Vec<u8>, name: Vec<u8>, value: Vec<u8>) -> Result<()> {
+        self.set_all(vec![(key, name, value)]).await
+    }
+
+    /// Puts each key's name and value, all of them or none.
+    async fn set_all(&self, rows: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>) -> Result<()> {
+        self.write(move |tx| {
+            for (key, name, value) in &rows {
+                tx.put(key, name, value)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn remove(&self, key: Vec<u8>) -> Result<()> {
+        self.remove_all(vec![key]).await
+    }
+
+    /// Deletes the rows at `keys`, all of them or none.
+    async fn remove_all(&self, keys: Vec<Vec<u8>>) -> Result<()> {
+        self.write(move |tx| {
+            for key in &keys {
+                tx.delete(key)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+impl Rows {
+    fn read<T>(&self, f: impl FnOnce(&Tx) -> anyhow::Result<T>) -> Result<T> {
+        let store = self.store.lock().expect("the store's lock");
+        store
+            .wa_read(|wa| f(&Tx { session: self, wa }))
+            .map_err(told)
+    }
+
+    fn write<T>(&self, f: impl FnOnce(&Tx) -> anyhow::Result<T>) -> Result<T> {
+        let store = self.store.lock().expect("the store's lock");
+        store
+            .wa_write(|wa| f(&Tx { session: self, wa }))
+            .map_err(told)
     }
 
     fn key(&self, table: Table, parts: &[&[u8]]) -> Vec<u8> {
@@ -329,119 +458,195 @@ impl SessionStore {
         tx.wa.held(&chat_hash(&self.names, &chat))
     }
 
-    fn read<T>(&self, f: impl FnOnce(&Tx) -> anyhow::Result<T>) -> Result<T> {
-        let store = self.store.lock().expect("the store's lock");
-        store
-            .wa_read(|wa| f(&Tx { session: self, wa }))
-            .map_err(told)
+    fn prekey_key(&self, id: u32) -> Vec<u8> {
+        self.key(Table::PreKey, &[&id.to_be_bytes()])
     }
 
-    fn write<T>(&self, f: impl FnOnce(&Tx) -> anyhow::Result<T>) -> Result<T> {
-        let store = self.store.lock().expect("the store's lock");
-        store
-            .wa_write(|wa| f(&Tx { session: self, wa }))
-            .map_err(told)
+    fn sender_key_key(&self, address: &str) -> Vec<u8> {
+        self.key(Table::SenderKey, &[address.as_bytes()])
     }
 
-    fn value(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.read(|tx| Ok(tx.get(key)?.map(|row| row.value)))
+    fn device_list_key(&self, user: &str) -> Vec<u8> {
+        self.key(Table::DeviceList, &[user.as_bytes()])
     }
 
-    fn json<T: DeserializeOwned>(&self, key: &[u8]) -> Result<Option<T>> {
-        self.read(|tx| tx.json(key))
+    fn tc_token_key(&self, jid: &str) -> Vec<u8> {
+        self.key(Table::TcToken, &[jid.as_bytes()])
     }
 
-    fn set_json(&self, key: &[u8], value: &impl Serialize) -> Result<()> {
-        self.write(|tx| tx.put_json(key, &[], value))
+    fn mac_key(&self, name: &str, index_mac: &[u8]) -> Vec<u8> {
+        self.key(Table::MutationMac, &[name.as_bytes(), index_mac])
     }
 
-    fn sweep(
-        &self,
-        prefix: &[u8],
-        keep: impl Fn(&[u8], &Row) -> anyhow::Result<bool>,
-    ) -> Result<u32> {
-        self.write(|tx| tx.sweep(prefix, keep))
+    fn base_key(&self, address: &str, message_id: &str) -> Vec<u8> {
+        self.key(Table::BaseKey, &[address.as_bytes(), message_id.as_bytes()])
     }
 
-    fn set(&self, key: &[u8], name: &[u8], value: &[u8]) -> Result<()> {
-        self.write(|tx| tx.put(key, name, value))
+    fn sent_key(&self, chat: &str, message_id: &str) -> Vec<u8> {
+        self.key(Table::Sent, &[chat.as_bytes(), message_id.as_bytes()])
     }
 
-    fn remove(&self, key: &[u8]) -> Result<()> {
-        self.write(|tx| tx.delete(key))
+    fn secret_key(&self, chat: &str, sender: &str, msg_id: &str) -> Vec<u8> {
+        self.key(
+            Table::MsgSecret,
+            &[chat.as_bytes(), sender.as_bytes(), msg_id.as_bytes()],
+        )
+    }
+
+    fn put_macs(&self, tx: &Tx, name: &str, macs: &[AppStateMutationMAC]) -> anyhow::Result<()> {
+        for mac in macs {
+            tx.put(&self.mac_key(name, &mac.index_mac), &[], &mac.value_mac)?;
+        }
+        Ok(())
+    }
+
+    fn delete_macs(&self, tx: &Tx, name: &str, index_macs: &[Vec<u8>]) -> anyhow::Result<()> {
+        for index_mac in index_macs {
+            tx.delete(&self.mac_key(name, index_mac))?;
+        }
+        Ok(())
     }
 }
 
 #[async_trait]
 impl SignalStore for SessionStore {
     async fn put_identity(&self, address: &str, key: [u8; 32]) -> Result<()> {
-        let at = self.address_key(Table::Identity, address);
-        self.set(&at, address.as_bytes(), &key)
+        let at = self.rows.address_key(Table::Identity, address);
+        self.set(at, address.into(), key.into()).await
+    }
+
+    async fn put_identities_batch(&self, identities: &[(Arc<str>, [u8; 32])]) -> Result<()> {
+        let rows = identities.iter().map(|(address, key)| {
+            let at = self.rows.address_key(Table::Identity, address);
+            (at, address.as_bytes().to_vec(), key.to_vec())
+        });
+        self.set_all(rows.collect()).await
     }
 
     async fn load_identity(&self, address: &str) -> Result<Option<[u8; 32]>> {
-        let at = self.address_key(Table::Identity, address);
-        self.value(&at)?
+        let at = self.rows.address_key(Table::Identity, address);
+        self.value(at)
+            .await?
             .map(|v| v.try_into().map_err(|_| invalid("an identity is 32 bytes")))
             .transpose()
     }
 
     async fn delete_identity(&self, address: &str) -> Result<()> {
-        self.remove(&self.address_key(Table::Identity, address))
+        let at = self.rows.address_key(Table::Identity, address);
+        self.remove(at).await
+    }
+
+    async fn delete_identities_batch(&self, addresses: &[Arc<str>]) -> Result<()> {
+        let keys = addresses
+            .iter()
+            .map(|address| self.rows.address_key(Table::Identity, address));
+        self.remove_all(keys.collect()).await
     }
 
     async fn get_session(&self, address: &str) -> Result<Option<Bytes>> {
-        let at = self.address_key(Table::Session, address);
-        Ok(self.value(&at)?.map(Bytes::from))
+        let at = self.rows.address_key(Table::Session, address);
+        Ok(self.value(at).await?.map(Bytes::from))
     }
 
     async fn put_session(&self, address: &str, session: &[u8]) -> Result<()> {
-        let at = self.address_key(Table::Session, address);
-        self.set(&at, address.as_bytes(), session)
+        let at = self.rows.address_key(Table::Session, address);
+        self.set(at, address.into(), session.into()).await
+    }
+
+    async fn put_sessions_batch(&self, sessions: &[(Arc<str>, Bytes)]) -> Result<()> {
+        let rows = sessions.iter().map(|(address, session)| {
+            let at = self.rows.address_key(Table::Session, address);
+            (at, address.as_bytes().to_vec(), session.to_vec())
+        });
+        self.set_all(rows.collect()).await
+    }
+
+    async fn get_sessions_batch(&self, addresses: &[Arc<str>]) -> Result<Vec<(Arc<str>, Bytes)>> {
+        let keys = addresses
+            .iter()
+            .map(|address| self.rows.address_key(Table::Session, address));
+        let held = self.values(keys.collect()).await?;
+        Ok(addresses
+            .iter()
+            .zip(held)
+            .filter_map(|(address, value)| Some((address.clone(), value?.into())))
+            .collect())
     }
 
     async fn delete_session(&self, address: &str) -> Result<()> {
-        self.remove(&self.address_key(Table::Session, address))
+        let at = self.rows.address_key(Table::Session, address);
+        self.remove(at).await
+    }
+
+    async fn delete_sessions_batch(&self, addresses: &[Arc<str>]) -> Result<()> {
+        let keys = addresses
+            .iter()
+            .map(|address| self.rows.address_key(Table::Session, address));
+        self.remove_all(keys.collect()).await
     }
 
     async fn has_signal_state_for_user(&self, user: &str) -> Result<bool> {
-        self.read(|tx| {
-            for table in [Table::Session, Table::Identity] {
-                if !tx.scan(&self.key(table, &[user.as_bytes()]))?.is_empty() {
+        let tables = [Table::Session, Table::Identity];
+        let theirs = tables.map(|table| self.rows.key(table, &[user.as_bytes()]));
+        self.read(move |tx| {
+            for prefix in theirs {
+                if !tx.scan(&prefix)?.is_empty() {
                     return Ok(true);
                 }
             }
             Ok(false)
         })
+        .await
     }
 
     async fn get_signal_addresses_for_user(&self, user: &str) -> Result<Vec<Arc<str>>> {
-        let hashed = hmac(&self.hash_key, user.as_bytes());
-        self.read(|tx| {
+        let hashed = hmac(&self.rows.hash_key, user.as_bytes());
+        let tables = [Table::Session, Table::Identity];
+        let theirs = tables.map(|table| self.rows.key(table, &[user.as_bytes()]));
+        self.read(move |tx| {
             let mut found = BTreeSet::new();
-            for table in [Table::Session, Table::Identity] {
-                for (_, row) in tx.scan(&self.key(table, &[user.as_bytes()]))? {
+            for prefix in theirs {
+                for (_, row) in tx.scan(&prefix)? {
                     found.insert(Arc::from(text(&row.name)?));
                 }
             }
             // The user's hash follows the group's in these keys.
-            for (key, row) in tx.scan(&self.key(Table::SenderKeyDevice, &[]))? {
+            for (key, row) in tx.scan(&tx.session.key(Table::SenderKeyDevice, &[]))? {
                 if key[1 + HASH..].starts_with(&hashed) {
                     found.insert(Arc::from(text(&row.name)?));
                 }
             }
             Ok(found.into_iter().collect())
         })
+        .await
     }
 
     async fn store_prekey(&self, id: u32, record: &[u8], _uploaded: bool) -> Result<()> {
-        let id = id.to_be_bytes();
-        self.set(&self.key(Table::PreKey, &[&id]), &id, record)
+        let at = self.rows.prekey_key(id);
+        self.set(at, id.to_be_bytes().into(), record.into()).await
+    }
+
+    async fn store_prekeys_batch(&self, keys: &[(u32, Bytes)], _uploaded: bool) -> Result<()> {
+        let rows = keys.iter().map(|(id, record)| {
+            let name = id.to_be_bytes().to_vec();
+            (self.rows.prekey_key(*id), name, record.to_vec())
+        });
+        self.set_all(rows.collect()).await
     }
 
     async fn load_prekey(&self, id: u32) -> Result<Option<Bytes>> {
-        let at = self.key(Table::PreKey, &[&id.to_be_bytes()]);
-        Ok(self.value(&at)?.map(Bytes::from))
+        let at = self.rows.prekey_key(id);
+        Ok(self.value(at).await?.map(Bytes::from))
+    }
+
+    async fn load_prekeys_batch(&self, ids: &[u32]) -> Result<Vec<(u32, Bytes)>> {
+        let keys = ids.iter().map(|&id| self.rows.prekey_key(id));
+        let held = self.values(keys.collect()).await?;
+        Ok(ids
+            .iter()
+            .zip(held)
+            .filter_map(|(&id, value)| Some((id, value?.into())))
+            .collect())
     }
 
     // Nothing asks which prekeys were uploaded.
@@ -450,52 +655,82 @@ impl SignalStore for SessionStore {
     }
 
     async fn remove_prekey(&self, id: u32) -> Result<()> {
-        self.remove(&self.key(Table::PreKey, &[&id.to_be_bytes()]))
+        let at = self.rows.prekey_key(id);
+        self.remove(at).await
+    }
+
+    async fn remove_prekeys_batch(&self, ids: &[u32]) -> Result<()> {
+        let keys = ids.iter().map(|&id| self.rows.prekey_key(id));
+        self.remove_all(keys.collect()).await
     }
 
     async fn get_max_prekey_id(&self) -> Result<u32> {
-        self.read(|tx| {
+        let all = self.rows.key(Table::PreKey, &[]);
+        self.read(move |tx| {
             let mut max = 0;
-            for (_, row) in tx.scan(&self.key(Table::PreKey, &[]))? {
+            for (_, row) in tx.scan(&all)? {
                 max = max.max(id_of(&row.name)?);
             }
             Ok(max)
         })
+        .await
     }
 
     async fn store_signed_prekey(&self, id: u32, record: &[u8]) -> Result<()> {
         let id = id.to_be_bytes();
-        self.set(&self.key(Table::SignedPreKey, &[&id]), &id, record)
+        let at = self.rows.key(Table::SignedPreKey, &[&id]);
+        self.set(at, id.into(), record.into()).await
     }
 
     async fn load_signed_prekey(&self, id: u32) -> Result<Option<Vec<u8>>> {
-        self.value(&self.key(Table::SignedPreKey, &[&id.to_be_bytes()]))
+        let at = self.rows.key(Table::SignedPreKey, &[&id.to_be_bytes()]);
+        self.value(at).await
     }
 
     async fn load_all_signed_prekeys(&self) -> Result<Vec<(u32, Vec<u8>)>> {
-        self.read(|tx| {
-            tx.scan(&self.key(Table::SignedPreKey, &[]))?
+        let all = self.rows.key(Table::SignedPreKey, &[]);
+        self.read(move |tx| {
+            tx.scan(&all)?
                 .into_iter()
                 .map(|(_, row)| Ok((id_of(&row.name)?, row.value)))
                 .collect()
         })
+        .await
     }
 
     async fn remove_signed_prekey(&self, id: u32) -> Result<()> {
-        self.remove(&self.key(Table::SignedPreKey, &[&id.to_be_bytes()]))
+        let at = self.rows.key(Table::SignedPreKey, &[&id.to_be_bytes()]);
+        self.remove(at).await
     }
 
     async fn put_sender_key(&self, address: &str, record: &[u8]) -> Result<()> {
-        let at = self.key(Table::SenderKey, &[address.as_bytes()]);
-        self.set(&at, &[], record)
+        let at = self.rows.sender_key_key(address);
+        self.set(at, Vec::new(), record.into()).await
+    }
+
+    async fn put_sender_keys_batch(&self, sender_keys: &[(Arc<str>, Bytes)]) -> Result<()> {
+        let rows = sender_keys.iter().map(|(address, record)| {
+            let at = self.rows.sender_key_key(address);
+            (at, Vec::new(), record.to_vec())
+        });
+        self.set_all(rows.collect()).await
     }
 
     async fn get_sender_key(&self, address: &str) -> Result<Option<Vec<u8>>> {
-        self.value(&self.key(Table::SenderKey, &[address.as_bytes()]))
+        let at = self.rows.sender_key_key(address);
+        self.value(at).await
     }
 
     async fn delete_sender_key(&self, address: &str) -> Result<()> {
-        self.remove(&self.key(Table::SenderKey, &[address.as_bytes()]))
+        let at = self.rows.sender_key_key(address);
+        self.remove(at).await
+    }
+
+    async fn delete_sender_keys_batch(&self, addresses: &[Arc<str>]) -> Result<()> {
+        let keys = addresses
+            .iter()
+            .map(|address| self.rows.sender_key_key(address));
+        self.remove_all(keys.collect()).await
     }
 }
 
@@ -503,30 +738,39 @@ impl SignalStore for SessionStore {
 #[async_trait]
 impl AppSyncStore for SessionStore {
     async fn get_sync_key(&self, key_id: &[u8]) -> Result<Option<AppStateSyncKey>> {
-        self.json(&self.key(Table::SyncKey, &[key_id]))
+        let at = self.rows.key(Table::SyncKey, &[key_id]);
+        self.json(at).await
     }
 
     async fn set_sync_key(&self, key_id: &[u8], key: AppStateSyncKey) -> Result<()> {
-        self.write(|tx| {
-            tx.put_json(&self.key(Table::SyncKey, &[key_id]), &[], &key)?;
-            tx.put(&self.key(Table::LatestSyncKey, &[]), &[], key_id)
+        let at = self.rows.key(Table::SyncKey, &[key_id]);
+        let latest = self.rows.key(Table::LatestSyncKey, &[]);
+        let key_id = key_id.to_vec();
+        self.write(move |tx| {
+            tx.put_json(&at, &[], &key)?;
+            tx.put(&latest, &[], &key_id)
         })
+        .await
     }
 
     async fn get_latest_sync_key_id(&self) -> Result<Option<Vec<u8>>> {
-        self.value(&self.key(Table::LatestSyncKey, &[]))
+        let at = self.rows.key(Table::LatestSyncKey, &[]);
+        self.value(at).await
     }
 
     async fn get_version(&self, name: &str) -> Result<Option<HashState>> {
-        self.json(&self.key(Table::Version, &[name.as_bytes()]))
+        let at = self.rows.key(Table::Version, &[name.as_bytes()]);
+        self.json(at).await
     }
 
     async fn set_version(&self, name: &str, state: HashState) -> Result<()> {
-        self.set_json(&self.key(Table::Version, &[name.as_bytes()]), &state)
+        let at = self.rows.key(Table::Version, &[name.as_bytes()]);
+        self.set_json(at, &state).await
     }
 
     async fn delete_version(&self, name: &str) -> Result<()> {
-        self.remove(&self.key(Table::Version, &[name.as_bytes()]))
+        let at = self.rows.key(Table::Version, &[name.as_bytes()]);
+        self.remove(at).await
     }
 
     async fn put_mutation_macs(
@@ -535,20 +779,41 @@ impl AppSyncStore for SessionStore {
         _version: u64,
         mutations: &[AppStateMutationMAC],
     ) -> Result<()> {
-        self.write(|tx| self.put_macs(tx, name, mutations))
+        let (name, mutations) = (name.to_owned(), mutations.to_vec());
+        self.write(move |tx| tx.session.put_macs(tx, &name, &mutations))
+            .await
     }
 
     async fn get_mutation_mac(&self, name: &str, index_mac: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.value(&self.key(Table::MutationMac, &[name.as_bytes(), index_mac]))
+        let at = self.rows.mac_key(name, index_mac);
+        self.value(at).await
+    }
+
+    async fn get_mutation_macs(
+        &self,
+        name: &str,
+        index_macs: &[[u8; 32]],
+    ) -> Result<HashMap<[u8; 32], Vec<u8>>> {
+        let keys = index_macs
+            .iter()
+            .map(|index_mac| self.rows.mac_key(name, index_mac));
+        let held = self.values(keys.collect()).await?;
+        Ok(index_macs
+            .iter()
+            .zip(held)
+            .filter_map(|(&index_mac, value)| Some((index_mac, value?)))
+            .collect())
     }
 
     async fn delete_mutation_macs(&self, name: &str, index_macs: &[Vec<u8>]) -> Result<()> {
-        self.write(|tx| self.delete_macs(tx, name, index_macs))
+        let (name, index_macs) = (name.to_owned(), index_macs.to_vec());
+        self.write(move |tx| tx.session.delete_macs(tx, &name, &index_macs))
+            .await
     }
 
     async fn clear_mutation_macs(&self, name: &str) -> Result<()> {
-        let all = self.key(Table::MutationMac, &[name.as_bytes()]);
-        self.sweep(&all, |_, _| Ok(false))?;
+        let all = self.rows.key(Table::MutationMac, &[name.as_bytes()]);
+        self.sweep(all, |_, _| Ok(false)).await?;
         Ok(())
     }
 
@@ -559,11 +824,15 @@ impl AppSyncStore for SessionStore {
         removed_index_macs: &[Vec<u8>],
         added: &[AppStateMutationMAC],
     ) -> Result<()> {
-        self.write(|tx| {
-            tx.put_json(&self.key(Table::Version, &[name.as_bytes()]), &[], &state)?;
-            self.delete_macs(tx, name, removed_index_macs)?;
-            self.put_macs(tx, name, added)
+        let at = self.rows.key(Table::Version, &[name.as_bytes()]);
+        let name = name.to_owned();
+        let (removed, added) = (removed_index_macs.to_vec(), added.to_vec());
+        self.write(move |tx| {
+            tx.put_json(&at, &[], &state)?;
+            tx.session.delete_macs(tx, &name, &removed)?;
+            tx.session.put_macs(tx, &name, &added)
         })
+        .await
     }
 
     async fn commit_snapshot_with_labels(
@@ -573,47 +842,38 @@ impl AppSyncStore for SessionStore {
         mutation_macs: &[AppStateMutationMAC],
         _label_commit: Option<LabelCommit<'_>>,
     ) -> Result<()> {
-        self.write(|tx| {
-            let all = self.key(Table::MutationMac, &[name.as_bytes()]);
+        let at = self.rows.key(Table::Version, &[name.as_bytes()]);
+        let all = self.rows.key(Table::MutationMac, &[name.as_bytes()]);
+        let (name, macs) = (name.to_owned(), mutation_macs.to_vec());
+        self.write(move |tx| {
             tx.sweep(&all, |_, _| Ok(false))?;
-            self.put_macs(tx, name, mutation_macs)?;
-            tx.put_json(&self.key(Table::Version, &[name.as_bytes()]), &[], &state)
+            tx.session.put_macs(tx, &name, &macs)?;
+            tx.put_json(&at, &[], &state)
         })
-    }
-}
-
-impl SessionStore {
-    fn put_macs(&self, tx: &Tx, name: &str, macs: &[AppStateMutationMAC]) -> anyhow::Result<()> {
-        for mac in macs {
-            let at = self.key(Table::MutationMac, &[name.as_bytes(), &mac.index_mac]);
-            tx.put(&at, &[], &mac.value_mac)?;
-        }
-        Ok(())
-    }
-
-    fn delete_macs(&self, tx: &Tx, name: &str, index_macs: &[Vec<u8>]) -> anyhow::Result<()> {
-        for index_mac in index_macs {
-            tx.delete(&self.key(Table::MutationMac, &[name.as_bytes(), index_mac]))?;
-        }
-        Ok(())
+        .await
     }
 }
 
 #[async_trait]
 impl ProtocolStore for SessionStore {
     async fn get_sender_key_devices(&self, group_jid: &str) -> Result<Vec<(String, bool)>> {
-        self.read(|tx| {
-            tx.scan(&self.key(Table::SenderKeyDevice, &[group_jid.as_bytes()]))?
+        let all = self
+            .rows
+            .key(Table::SenderKeyDevice, &[group_jid.as_bytes()]);
+        self.read(move |tx| {
+            tx.scan(&all)?
                 .into_iter()
                 .map(|(_, row)| Ok((text(&row.name)?.to_owned(), row.value == [1])))
                 .collect()
         })
+        .await
     }
 
     async fn set_sender_key_status(&self, group_jid: &str, entries: &[(&str, bool)]) -> Result<()> {
-        self.write(|tx| {
-            for &(device, has_key) in entries {
-                let at = self.key(
+        let rows: Vec<_> = entries
+            .iter()
+            .map(|&(device, has_key)| {
+                let at = self.rows.key(
                     Table::SenderKeyDevice,
                     &[
                         group_jid.as_bytes(),
@@ -621,72 +881,97 @@ impl ProtocolStore for SessionStore {
                         device.as_bytes(),
                     ],
                 );
+                (at, device.to_owned(), has_key)
+            })
+            .collect();
+        self.write(move |tx| {
+            for (at, device, has_key) in rows {
                 tx.put(&at, device.as_bytes(), &[u8::from(has_key)])?;
             }
             Ok(())
         })
+        .await
     }
 
     async fn clear_sender_key_devices(&self, group_jid: &str) -> Result<()> {
-        let all = self.key(Table::SenderKeyDevice, &[group_jid.as_bytes()]);
-        self.sweep(&all, |_, _| Ok(false))?;
+        let all = self
+            .rows
+            .key(Table::SenderKeyDevice, &[group_jid.as_bytes()]);
+        self.sweep(all, |_, _| Ok(false)).await?;
         Ok(())
     }
 
     async fn delete_sender_key_device_rows(&self, device_jids: &[&str]) -> Result<()> {
         let gone: Vec<_> = device_jids
             .iter()
-            .map(|device| hmac(&self.hash_key, device.as_bytes()))
+            .map(|device| hmac(&self.rows.hash_key, device.as_bytes()))
             .collect();
-        self.sweep(&self.key(Table::SenderKeyDevice, &[]), |key, _| {
+        let all = self.rows.key(Table::SenderKeyDevice, &[]);
+        self.sweep(all, move |key, _| {
             Ok(!gone.iter().any(|device| key.ends_with(device)))
-        })?;
+        })
+        .await?;
         Ok(())
     }
 
     async fn clear_all_sender_key_devices(&self) -> Result<()> {
-        self.sweep(&self.key(Table::SenderKeyDevice, &[]), |_, _| Ok(false))?;
+        let all = self.rows.key(Table::SenderKeyDevice, &[]);
+        self.sweep(all, |_, _| Ok(false)).await?;
         Ok(())
     }
 
     async fn get_lid_mapping(&self, lid: &str) -> Result<Option<LidPnMappingEntry>> {
-        self.json(&self.key(Table::Lid, &[lid.as_bytes()]))
+        let at = self.rows.key(Table::Lid, &[lid.as_bytes()]);
+        self.json(at).await
     }
 
     async fn get_pn_mapping(&self, phone: &str) -> Result<Option<LidPnMappingEntry>> {
-        self.read(|tx| {
-            let Some(lid) = tx.get(&self.key(Table::Pn, &[phone.as_bytes()]))? else {
+        let at = self.rows.key(Table::Pn, &[phone.as_bytes()]);
+        self.read(move |tx| {
+            let Some(lid) = tx.get(&at)? else {
                 return Ok(None);
             };
-            tx.json(&self.key(Table::Lid, &[&lid.value]))
+            tx.json(&tx.session.key(Table::Lid, &[&lid.value]))
         })
+        .await
     }
 
     async fn put_lid_mapping(&self, entry: &LidPnMappingEntry) -> Result<()> {
-        self.write(|tx| {
-            let at = self.key(Table::Lid, &[entry.lid.as_bytes()]);
-            // The number this linked id had before no longer leads to it.
-            if let Some(old) = tx.json::<LidPnMappingEntry>(&at)? {
-                tx.delete(&self.key(Table::Pn, &[old.phone_number.as_bytes()]))?;
+        self.put_lid_mappings(std::slice::from_ref(entry)).await
+    }
+
+    async fn put_lid_mappings(&self, entries: &[LidPnMappingEntry]) -> Result<()> {
+        let entries = entries.to_vec();
+        self.write(move |tx| {
+            for entry in &entries {
+                let at = tx.session.key(Table::Lid, &[entry.lid.as_bytes()]);
+                // The number this linked id had before no longer leads to it.
+                if let Some(old) = tx.json::<LidPnMappingEntry>(&at)? {
+                    tx.delete(&tx.session.key(Table::Pn, &[old.phone_number.as_bytes()]))?;
+                }
+                let phone = tx.session.key(Table::Pn, &[entry.phone_number.as_bytes()]);
+                tx.put(&phone, &[], entry.lid.as_bytes())?;
+                tx.put_json(&at, &[], entry)?;
             }
-            let phone = self.key(Table::Pn, &[entry.phone_number.as_bytes()]);
-            tx.put(&phone, &[], entry.lid.as_bytes())?;
-            tx.put_json(&at, &[], entry)
+            Ok(())
         })
+        .await
     }
 
     async fn get_all_lid_mappings(&self) -> Result<Vec<LidPnMappingEntry>> {
-        self.read(|tx| {
-            tx.scan(&self.key(Table::Lid, &[]))?
+        let all = self.rows.key(Table::Lid, &[]);
+        self.read(move |tx| {
+            tx.scan(&all)?
                 .into_iter()
                 .map(|(_, row)| Ok(serde_json::from_slice(&row.value).map_err(serialization)?))
                 .collect()
         })
+        .await
     }
 
     async fn save_base_key(&self, address: &str, message_id: &str, base_key: &[u8]) -> Result<()> {
-        let at = self.key(Table::BaseKey, &[address.as_bytes(), message_id.as_bytes()]);
-        self.set(&at, &[], &dated(now_secs(), base_key))
+        let at = self.rows.base_key(address, message_id);
+        self.set(at, Vec::new(), dated(now_secs(), base_key)).await
     }
 
     async fn has_same_base_key(
@@ -695,79 +980,122 @@ impl ProtocolStore for SessionStore {
         message_id: &str,
         current_base_key: &[u8],
     ) -> Result<bool> {
-        let at = self.key(Table::BaseKey, &[address.as_bytes(), message_id.as_bytes()]);
-        let Some(saved) = self.value(&at)? else {
+        let at = self.rows.base_key(address, message_id);
+        let Some(saved) = self.value(at).await? else {
             return Ok(false);
         };
         Ok(undated(&saved)?.1 == current_base_key)
     }
 
     async fn delete_base_key(&self, address: &str, message_id: &str) -> Result<()> {
-        self.remove(&self.key(Table::BaseKey, &[address.as_bytes(), message_id.as_bytes()]))
+        let at = self.rows.base_key(address, message_id);
+        self.remove(at).await
     }
 
     async fn delete_expired_base_keys(&self, cutoff_timestamp: i64) -> Result<u32> {
-        self.sweep(&self.key(Table::BaseKey, &[]), |_, row| {
+        let all = self.rows.key(Table::BaseKey, &[]);
+        self.sweep(all, move |_, row| {
             Ok(undated(&row.value)?.0 >= cutoff_timestamp)
         })
+        .await
     }
 
     async fn update_device_list(&self, record: DeviceListRecord) -> Result<()> {
-        self.set_json(
-            &self.key(Table::DeviceList, &[record.user.as_bytes()]),
-            &record,
-        )
+        let at = self.rows.device_list_key(&record.user);
+        self.set_json(at, &record).await
+    }
+
+    async fn update_device_lists(&self, records: Vec<DeviceListRecord>) -> Result<()> {
+        let rows = records.iter().map(|record| {
+            let at = self.rows.device_list_key(&record.user);
+            let value = serde_json::to_vec(record).map_err(serialization)?;
+            Ok((at, Vec::new(), value))
+        });
+        self.set_all(rows.collect::<Result<_>>()?).await
     }
 
     async fn get_devices(&self, user: &str) -> Result<Option<DeviceListRecord>> {
-        self.json(&self.key(Table::DeviceList, &[user.as_bytes()]))
+        let at = self.rows.device_list_key(user);
+        self.json(at).await
+    }
+
+    async fn get_devices_batch(&self, users: &[&str]) -> Result<Vec<DeviceListRecord>> {
+        let keys = users.iter().map(|user| self.rows.device_list_key(user));
+        let held = self.values(keys.collect()).await?;
+        held.into_iter()
+            .flatten()
+            .map(|value| serde_json::from_slice(&value).map_err(serialization))
+            .collect()
     }
 
     async fn delete_devices(&self, user: &str) -> Result<()> {
-        self.remove(&self.key(Table::DeviceList, &[user.as_bytes()]))
+        let at = self.rows.device_list_key(user);
+        self.remove(at).await
     }
 
     async fn get_group_metadata(&self, group_jid: &str) -> Result<Option<Vec<u8>>> {
-        self.value(&self.key(Table::Group, &[group_jid.as_bytes()]))
+        let at = self.rows.key(Table::Group, &[group_jid.as_bytes()]);
+        self.value(at).await
     }
 
     async fn put_group_metadata(&self, group_jid: &str, blob: &[u8]) -> Result<()> {
-        self.set(&self.key(Table::Group, &[group_jid.as_bytes()]), &[], blob)
+        let at = self.rows.key(Table::Group, &[group_jid.as_bytes()]);
+        self.set(at, Vec::new(), blob.into()).await
     }
 
     async fn delete_group_metadata(&self, group_jid: &str) -> Result<()> {
-        self.remove(&self.key(Table::Group, &[group_jid.as_bytes()]))
+        let at = self.rows.key(Table::Group, &[group_jid.as_bytes()]);
+        self.remove(at).await
     }
 
     async fn get_tc_token(&self, jid: &str) -> Result<Option<TcTokenEntry>> {
-        self.json(&self.key(Table::TcToken, &[jid.as_bytes()]))
+        let at = self.rows.tc_token_key(jid);
+        self.json(at).await
+    }
+
+    async fn get_tc_tokens(&self, jids: &[String]) -> Result<Vec<Option<TcTokenEntry>>> {
+        let keys = jids.iter().map(|jid| self.rows.tc_token_key(jid));
+        let held = self.values(keys.collect()).await?;
+        held.into_iter()
+            .map(|value| {
+                value
+                    .map(|v| serde_json::from_slice(&v).map_err(serialization))
+                    .transpose()
+            })
+            .collect()
     }
 
     async fn put_tc_token(&self, jid: &str, entry: &TcTokenEntry) -> Result<()> {
-        let at = self.key(Table::TcToken, &[jid.as_bytes()]);
-        self.write(|tx| tx.put_json(&at, jid.as_bytes(), entry))
+        let at = self.rows.tc_token_key(jid);
+        let value = serde_json::to_vec(entry).map_err(serialization)?;
+        self.set(at, jid.into(), value).await
     }
 
     async fn delete_tc_token(&self, jid: &str) -> Result<()> {
-        self.remove(&self.key(Table::TcToken, &[jid.as_bytes()]))
+        let at = self.rows.tc_token_key(jid);
+        self.remove(at).await
     }
 
     async fn get_all_tc_token_jids(&self) -> Result<Vec<String>> {
-        self.read(|tx| {
-            tx.scan(&self.key(Table::TcToken, &[]))?
+        let all = self.rows.key(Table::TcToken, &[]);
+        self.read(move |tx| {
+            tx.scan(&all)?
                 .into_iter()
                 .map(|(_, row)| Ok(text(&row.name)?.to_owned()))
                 .collect()
         })
+        .await
     }
 
     async fn delete_expired_tc_tokens(&self, token_cutoff: i64, sender_cutoff: i64) -> Result<u32> {
-        self.sweep(&self.key(Table::TcToken, &[]), |_, row| {
+        let all = self.rows.key(Table::TcToken, &[]);
+        self.sweep(all, move |_, row| {
             let entry: TcTokenEntry = serde_json::from_slice(&row.value).map_err(serialization)?;
             let token_lives = !entry.token.is_empty() && entry.token_timestamp >= token_cutoff;
             let sender_lives = entry.sender_timestamp.is_some_and(|at| at >= sender_cutoff);
             Ok(token_lives || sender_lives)
         })
+        .await
     }
 
     async fn touch_tc_token_sender_timestamp(
@@ -775,9 +1103,10 @@ impl ProtocolStore for SessionStore {
         jid: &str,
         sender_timestamp: i64,
     ) -> Result<()> {
-        self.merge_tc_token(jid, sender_timestamp, |entry| {
+        self.merge_tc_token(jid, sender_timestamp, move |entry| {
             entry.sender_timestamp = entry.sender_timestamp.max(Some(sender_timestamp));
         })
+        .await
     }
 
     async fn store_received_tc_token(
@@ -786,12 +1115,14 @@ impl ProtocolStore for SessionStore {
         token: &[u8],
         token_timestamp: i64,
     ) -> Result<()> {
-        self.merge_tc_token(jid, token_timestamp, |entry| {
+        let token = token.to_vec();
+        self.merge_tc_token(jid, token_timestamp, move |entry| {
             if entry.token.is_empty() || token_timestamp >= entry.token_timestamp {
-                entry.token = token.to_vec();
+                entry.token = token;
                 entry.token_timestamp = token_timestamp;
             }
         })
+        .await
     }
 
     async fn store_sent_message(
@@ -800,33 +1131,36 @@ impl ProtocolStore for SessionStore {
         message_id: &str,
         payload: &[u8],
     ) -> Result<()> {
-        let at = self.key(Table::Sent, &[chat_jid.as_bytes(), message_id.as_bytes()]);
-        self.set(&at, &[], &dated(now_secs(), payload))
+        let at = self.rows.sent_key(chat_jid, message_id);
+        self.set(at, Vec::new(), dated(now_secs(), payload)).await
     }
 
     async fn get_sent_message(&self, chat_jid: &str, message_id: &str) -> Result<Option<Vec<u8>>> {
-        let at = self.key(Table::Sent, &[chat_jid.as_bytes(), message_id.as_bytes()]);
-        let Some(held) = self.value(&at)? else {
+        let at = self.rows.sent_key(chat_jid, message_id);
+        let Some(held) = self.value(at).await? else {
             return Ok(None);
         };
         Ok(Some(undated(&held)?.1.to_vec()))
     }
 
     async fn take_sent_message(&self, chat_jid: &str, message_id: &str) -> Result<Option<Vec<u8>>> {
-        let at = self.key(Table::Sent, &[chat_jid.as_bytes(), message_id.as_bytes()]);
-        self.write(|tx| {
+        let at = self.rows.sent_key(chat_jid, message_id);
+        self.write(move |tx| {
             let Some(row) = tx.get(&at)? else {
                 return Ok(None);
             };
             tx.delete(&at)?;
             Ok(Some(undated(&row.value)?.1.to_vec()))
         })
+        .await
     }
 
     async fn delete_expired_sent_messages(&self, cutoff_timestamp: i64) -> Result<u32> {
-        self.sweep(&self.key(Table::Sent, &[]), |_, row| {
+        let all = self.rows.key(Table::Sent, &[]);
+        self.sweep(all, move |_, row| {
             Ok(undated(&row.value)?.0 >= cutoff_timestamp)
         })
+        .await
     }
 
     async fn store_pending_inbound(
@@ -836,13 +1170,35 @@ impl ProtocolStore for SessionStore {
         id: &str,
         message: &[u8],
     ) -> Result<()> {
-        let at = self.pending_key(chat, sender, id);
-        self.write(|tx| {
-            if self.held(tx, chat)? {
-                return tx.delete(&at);
+        let row = PendingInboundRow {
+            chat,
+            sender,
+            id,
+            message,
+        };
+        self.store_pending_inbound_batch(&[row]).await
+    }
+
+    async fn store_pending_inbound_batch(&self, rows: &[PendingInboundRow<'_>]) -> Result<()> {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let at = self.rows.pending_key(row.chat, row.sender, row.id);
+                let (chat, sender) = (row.chat.to_owned(), row.sender.to_owned());
+                (at, chat, sender, row.message.to_vec())
+            })
+            .collect();
+        self.write(move |tx| {
+            for (at, chat, sender, message) in &rows {
+                if tx.session.held(tx, chat)? {
+                    tx.delete(at)?;
+                } else {
+                    tx.put(at, sender.as_bytes(), &dated(now_secs(), message))?;
+                }
             }
-            tx.put(&at, sender.as_bytes(), &dated(now_secs(), message))
+            Ok(())
         })
+        .await
     }
 
     async fn get_pending_inbound(
@@ -851,18 +1207,30 @@ impl ProtocolStore for SessionStore {
         sender: &str,
         id: &str,
     ) -> Result<Option<Vec<u8>>> {
-        let at = self.pending_key(chat, sender, id);
-        self.read(|tx| tx.pending(&at, usize::MAX))
+        let at = self.rows.pending_key(chat, sender, id);
+        let sender = sender.to_owned();
+        self.read(move |tx| tx.pending(&at, &sender, usize::MAX))
+            .await
     }
 
     async fn delete_pending_inbound(&self, chat: &str, sender: &str, id: &str) -> Result<()> {
-        self.remove(&self.pending_key(chat, sender, id))
+        let at = self.rows.pending_key(chat, sender, id);
+        self.remove(at).await
+    }
+
+    async fn delete_pending_inbound_batch(&self, keys: &[PendingInboundKey<'_>]) -> Result<()> {
+        let keys = keys
+            .iter()
+            .map(|key| self.rows.pending_key(key.chat, key.sender, key.id));
+        self.remove_all(keys.collect()).await
     }
 
     async fn delete_expired_pending_inbound(&self, cutoff_timestamp: i64) -> Result<u32> {
-        self.sweep(&self.key(Table::Pending, &[]), |_, row| {
+        let all = self.rows.key(Table::Pending, &[]);
+        self.sweep(all, move |_, row| {
             Ok(undated(&row.value)?.0 >= cutoff_timestamp)
         })
+        .await
     }
 
     async fn read_pending_inbound_bounded(
@@ -871,9 +1239,14 @@ impl ProtocolStore for SessionStore {
         max_bytes: usize,
         lease: PendingInboundLease,
     ) -> Result<Option<PendingInboundRecord>> {
-        let at = self.pending_key(key.chat, key.sender, key.id);
-        let bytes = self.read(|tx| tx.pending(&at, max_bytes))?;
-        Ok(bytes.map(|bytes| PendingInboundRecord::new(bytes, lease)))
+        let at = self.rows.pending_key(key.chat, key.sender, key.id);
+        let sender = key.sender.to_owned();
+        self.read(move |tx| {
+            // The lease goes with the work, so it is held until the read is over.
+            let bytes = tx.pending(&at, &sender, max_bytes)?;
+            Ok(bytes.map(|bytes| PendingInboundRecord::new(bytes, lease)))
+        })
+        .await
     }
 
     async fn read_pending_inbound_group_bounded(
@@ -882,18 +1255,34 @@ impl ProtocolStore for SessionStore {
         max_bytes: usize,
         lease: PendingInboundLease,
     ) -> Result<Option<(String, PendingInboundRecord)>> {
-        let both = self.key(Table::Pending, &[key.chat.as_bytes(), key.id.as_bytes()]);
-        self.read(|tx| {
-            let rows = tx.scan(&both)?;
-            let mut senders = rows.iter().map(|(_, row)| text(&row.name).ok());
-            let Some(sender) = pending_group_sender(&mut senders, key.sender)? else {
+        let both = self
+            .rows
+            .key(Table::Pending, &[key.chat.as_bytes(), key.id.as_bytes()]);
+        let [chat, asked, id] = [key.chat, key.sender, key.id].map(str::to_owned);
+        self.read(move |tx| {
+            let rows = tx.wa.scan(&both)?;
+            if rows.len() > GROUP_SENDERS {
+                return Err(invalid("a group message has too many pending senders").into());
+            }
+            let longest = max_bytes.saturating_add(SENDER_BYTES);
+            for (_, sealed) in &rows {
+                within(sealed.len().saturating_sub(PENDING_OVERHEAD), longest)?;
+            }
+            // Only the names are kept, so no more than one message is open at a time.
+            let names = rows
+                .iter()
+                .map(|(key, sealed)| Ok(tx.session.open(key, sealed)?.name))
+                .collect::<Result<Vec<_>>>()?;
+            let mut senders = names.iter().map(|name| text(name).ok());
+            let Some(sender) = pending_group_sender(&mut senders, &asked)? else {
                 return Ok(None);
             };
-            let at = self.pending_key(key.chat, &sender, key.id);
+            let at = tx.session.pending_key(&chat, &sender, &id);
             Ok(tx
-                .pending(&at, max_bytes)?
+                .pending(&at, &sender, max_bytes)?
                 .map(|bytes| (sender, PendingInboundRecord::new(bytes, lease))))
         })
+        .await
     }
 
     async fn replace_pending_inbound_if(
@@ -904,13 +1293,14 @@ impl ProtocolStore for SessionStore {
         max_bytes: usize,
     ) -> Result<PendingInboundMutation> {
         within(replacement.bytes().len(), max_bytes)?;
-        let at = self.pending_key(key.chat, key.sender, key.id);
-        self.write(|tx| {
-            if self.held(tx, key.chat)? {
+        let at = self.rows.pending_key(key.chat, key.sender, key.id);
+        let (chat, sender) = (key.chat.to_owned(), key.sender.to_owned());
+        self.write(move |tx| {
+            if tx.session.held(tx, &chat)? {
                 tx.delete(&at)?;
                 return Ok(PendingInboundMutation::Applied);
             }
-            let stored = tx.revision(&at, max_bytes)?;
+            let stored = tx.revision(&at, &sender, max_bytes)?;
             if stored == replacement.revision() {
                 return Ok(PendingInboundMutation::Applied);
             }
@@ -918,9 +1308,10 @@ impl ProtocolStore for SessionStore {
                 return Ok(PendingInboundMutation::Conflict);
             }
             let value = dated(now_secs(), replacement.bytes());
-            tx.put(&at, key.sender.as_bytes(), &value)?;
+            tx.put(&at, sender.as_bytes(), &value)?;
             Ok(PendingInboundMutation::Applied)
         })
+        .await
     }
 
     async fn delete_pending_inbound_if(
@@ -928,30 +1319,35 @@ impl ProtocolStore for SessionStore {
         key: PendingInboundKey<'_>,
         expected: PendingInboundRevision,
         max_bytes: usize,
-        _lease: PendingInboundLease,
+        lease: PendingInboundLease,
     ) -> Result<PendingInboundMutation> {
-        let at = self.pending_key(key.chat, key.sender, key.id);
-        self.write(|tx| {
-            if !self.held(tx, key.chat)? && tx.revision(&at, max_bytes)? != expected {
+        let at = self.rows.pending_key(key.chat, key.sender, key.id);
+        let (chat, sender) = (key.chat.to_owned(), key.sender.to_owned());
+        self.write(move |tx| {
+            // Held until the delete is over, whoever is still waiting for it.
+            let _lease = lease;
+            if !tx.session.held(tx, &chat)? && tx.revision(&at, &sender, max_bytes)? != expected {
                 return Ok(PendingInboundMutation::Conflict);
             }
             tx.delete(&at)?;
             Ok(PendingInboundMutation::Applied)
         })
+        .await
     }
 }
 
 impl SessionStore {
     /// Reads, changes and writes the token of `jid` in one transaction, starting from an empty
     /// one dated `at`.
-    fn merge_tc_token(
+    async fn merge_tc_token(
         &self,
         jid: &str,
         at: i64,
-        change: impl FnOnce(&mut TcTokenEntry),
+        change: impl FnOnce(&mut TcTokenEntry) + Send + 'static,
     ) -> Result<()> {
-        let key = self.key(Table::TcToken, &[jid.as_bytes()]);
-        self.write(|tx| {
+        let key = self.rows.tc_token_key(jid);
+        let jid = jid.to_owned();
+        self.write(move |tx| {
             let mut entry = tx.json(&key)?.unwrap_or(TcTokenEntry {
                 token: Vec::new(),
                 token_timestamp: at,
@@ -960,15 +1356,18 @@ impl SessionStore {
             change(&mut entry);
             tx.put_json(&key, jid.as_bytes(), &entry)
         })
+        .await
     }
 }
 
 #[async_trait]
 impl MsgSecretStore for SessionStore {
     async fn put_msg_secrets(&self, entries: Vec<MsgSecretEntry>) -> Result<usize> {
-        self.write(|tx| {
+        self.write(move |tx| {
             for entry in &entries {
-                let at = self.secret_key(&entry.chat, &entry.sender, &entry.msg_id);
+                let at = tx
+                    .session
+                    .secret_key(&entry.chat, &entry.sender, &entry.msg_id);
                 let (mut expires_at, mut message_ts) = (entry.expires_at, entry.message_ts);
                 if let Some(row) = tx.get(&at)? {
                     let (expires, parent, _) = secret_row(&row.value)?;
@@ -980,6 +1379,7 @@ impl MsgSecretStore for SessionStore {
             }
             Ok(entries.len())
         })
+        .await
     }
 
     async fn get_stored_msg_secret(
@@ -988,7 +1388,8 @@ impl MsgSecretStore for SessionStore {
         sender: &str,
         msg_id: &str,
     ) -> Result<Option<StoredMessageSecret>> {
-        let Some(held) = self.value(&self.secret_key(chat, sender, msg_id))? else {
+        let at = self.rows.secret_key(chat, sender, msg_id);
+        let Some(held) = self.value(at).await? else {
             return Ok(None);
         };
         let (_, message_ts, secret) = secret_row(&held)?;
@@ -996,19 +1397,12 @@ impl MsgSecretStore for SessionStore {
     }
 
     async fn delete_expired_msg_secrets(&self, cutoff_timestamp: i64) -> Result<u32> {
-        self.sweep(&self.key(Table::MsgSecret, &[]), |_, row| {
+        let all = self.rows.key(Table::MsgSecret, &[]);
+        self.sweep(all, move |_, row| {
             let (expires_at, ..) = secret_row(&row.value)?;
             Ok(expires_at == 0 || expires_at > cutoff_timestamp)
         })
-    }
-}
-
-impl SessionStore {
-    fn secret_key(&self, chat: &str, sender: &str, msg_id: &str) -> Vec<u8> {
-        self.key(
-            Table::MsgSecret,
-            &[chat.as_bytes(), sender.as_bytes(), msg_id.as_bytes()],
-        )
+        .await
     }
 }
 
@@ -1022,25 +1416,29 @@ fn secret_row(value: &[u8]) -> Result<(i64, i64, &[u8])> {
 #[async_trait]
 impl DeviceStore for SessionStore {
     async fn save(&self, device: &Device) -> Result<()> {
-        self.set_json(&self.key(Table::Device, &[]), device)
+        let at = self.rows.key(Table::Device, &[]);
+        self.set_json(at, device).await
     }
 
     async fn load(&self) -> Result<Option<Device>> {
-        self.json(&self.key(Table::Device, &[]))
+        let at = self.rows.key(Table::Device, &[]);
+        self.json(at).await
     }
 
     async fn exists(&self) -> Result<bool> {
-        Ok(self.value(&self.key(Table::Device, &[]))?.is_some())
+        let at = self.rows.key(Table::Device, &[]);
+        Ok(self.value(at).await?.is_some())
     }
 
     async fn create(&self) -> Result<i32> {
-        let at = self.key(Table::Device, &[]);
-        self.write(|tx| {
+        let at = self.rows.key(Table::Device, &[]);
+        self.write(move |tx| {
             if tx.get(&at)?.is_none() {
                 tx.put_json(&at, &[], &Device::new())?;
             }
             // One account, so one device.
             Ok(1)
         })
+        .await
     }
 }

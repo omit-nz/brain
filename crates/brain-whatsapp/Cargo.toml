@@ -19,12 +19,14 @@ hmac = "0.13"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tokio.workspace = true
 whatsapp-rust = { version = "=0.8.0", default-features = false, features = ["tokio-runtime", "tokio-native", "tokio-transport"] }
 
 # The tests' fake WhatsApp server and the fake sender behind it.
 [dev-dependencies]
 wacore-noise = { version = "=0.8.0", features = ["test-util"] }
 async-channel = "2"
+log = "0.4"
 rand = "0.10"
 rusqlite.workspace = true
 tempfile.workspace = true
