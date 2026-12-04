@@ -174,7 +174,8 @@ code, said, _ = run(one, good, close)
 check("an answer turned into a gap blocks", code == 1 and "case 1: FAIL, blocks" in said, said)
 code, said, _ = run([case(1, ["secret-note.md"], close=True)], {}, close)
 check("a case that allows a close note passes on one", "case 1: pass" in said, said)
-code, said, _ = run(two, {}, {QUESTION: [hit("old.md", near=True), hit("new.md", near=True)]})
+code, said, _ = run([case(1, ["new.md"], ["old.md"], close=True, required_for="0.2.6")], {},
+                    {QUESTION: [hit("old.md", near=True), hit("new.md", near=True)]})
 check("a must-not note above it among the close ones fails", "case 1: FAIL" in said, said)
 
 code, said, _ = run(one + [case(2, [], ["old.md"], status="open_in_0.2.6")], good, good)
