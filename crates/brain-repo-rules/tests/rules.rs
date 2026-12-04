@@ -698,7 +698,18 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
     .iter()
     .map(|page| root().join(page))
     .collect();
-    for (dir, ending) in [("docs", "md"), ("pkg/scripts", ""), ("scripts", "sh")] {
+    let mut docs = vec![root().join("docs")];
+    while let Some(dir) = docs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                docs.push(path);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                pages.push(path);
+            }
+        }
+    }
+    for (dir, ending) in [("pkg/scripts", ""), ("scripts", "sh")] {
         for entry in fs::read_dir(root().join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if ending.is_empty() || path.extension().is_some_and(|e| e == ending) {
@@ -710,6 +721,8 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         let text = fs::read_to_string(&path).unwrap();
         (path, text)
     }));
+    let nested = root().join("docs/omit/specs");
+    assert!(files.iter().any(|(path, _)| path.starts_with(&nested)));
     assert_eq!(holding(&files, bad), Vec::<String>::new());
     let strays = [
         (PathBuf::from("a"), "a \u{2014} b".to_string()),
