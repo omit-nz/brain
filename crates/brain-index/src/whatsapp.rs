@@ -159,10 +159,18 @@ pub struct WaLine<'a> {
     pub sender_name: &'a str,
     pub kind: &'a str,
     pub text: Option<&'a str>,
-    /// The start of what it replies to.
-    pub quote: Option<&'a str>,
+    /// What it replies to.
+    pub quote: Option<WaQuote<'a>>,
     /// A voice note's way to its audio, sealed: the line waits to be transcribed.
     pub media_ref: Option<&'a [u8]>,
+}
+
+/// The start of what a line replies to, with the keyed hashes of the chat it was said in and
+/// of who said it.
+pub struct WaQuote<'a> {
+    pub text: &'a str,
+    pub chat: &'a [u8],
+    pub author: &'a [u8],
 }
 
 /// One transaction over the WhatsApp tables.
@@ -287,16 +295,22 @@ impl WaTx<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Deletes what the store has of the held chat `jid_hash`, and queues its folder and notes
-    /// for the daemon. A number the company's records hold loses its lines in groups too. A day
-    /// they were in may have been edited since brain wrote it, so the daemon judges it by its
-    /// file before anything of it goes.
+    /// Whether the company's records hold the address that hashes to `jid_hash`.
+    fn held_by_company(&self, jid_hash: &[u8]) -> anyhow::Result<bool> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM wa_holds WHERE jid_hash = ?1 AND held_by = 'crm')",
+            )?
+            .query_row([jid_hash], |r| r.get(0))?)
+    }
+
+    /// Deletes what the store has of the held chat `jid_hash`, what quotes it included, and
+    /// queues its folder and notes for the daemon. A number the company's records hold loses its
+    /// lines in groups too, and what quotes them. A day with such words may have been edited
+    /// since brain wrote it, so the daemon judges it by its file before anything of it goes.
     fn forget(&self, jid_hash: &[u8], now: Timestamp) -> anyhow::Result<()> {
-        let crm: bool = self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM wa_holds WHERE jid_hash = ?1 AND held_by = 'crm')",
-            [jid_hash],
-            |r| r.get(0),
-        )?;
+        let crm = self.held_by_company(jid_hash)?;
         self.0.execute(
             "UPDATE wa_days SET held_words = 1 WHERE ?2 AND note_path <> ''
                  AND (chat, day) IN (SELECT chat, day FROM wa_lines WHERE sender = ?1)",
@@ -348,6 +362,22 @@ impl WaTx<'_> {
         }
         self.0
             .execute("DELETE FROM wa_chats WHERE jid_hash = ?1", [jid_hash])?;
+        // What is left that quotes them is in other chats, and so is the day it was written in.
+        let quoting = "quote_chat = ?1 OR (?2 AND quote_author = ?1)";
+        self.0.execute(
+            &format!(
+                "UPDATE wa_days SET held_words = 1 WHERE note_path <> ''
+                     AND (chat, day) IN (SELECT chat, day FROM wa_lines WHERE {quoting})"
+            ),
+            params![jid_hash, crm],
+        )?;
+        self.0.execute(
+            &format!(
+                "UPDATE wa_lines SET quote = NULL, quote_chat = NULL, quote_author = NULL
+                 WHERE {quoting}"
+            ),
+            params![jid_hash, crm],
+        )?;
         self.0.execute(
             "UPDATE wa_holds SET delete_pending = 0 WHERE jid_hash = ?1",
             [jid_hash],
@@ -495,14 +525,15 @@ impl WaTx<'_> {
             .0
             .prepare_cached(
                 "INSERT INTO wa_lines(chat, sender, msg_id, at, day, sender_name, kind, text,
-                     quote, voice, media_ref)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-                     CASE WHEN ?10 IS NULL THEN 'none' ELSE 'pending' END, ?10)
+                     quote, quote_chat, quote_author, voice, media_ref)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                     CASE WHEN ?12 IS NULL THEN 'none' ELSE 'pending' END, ?12)
                  ON CONFLICT(chat, sender, msg_id) DO UPDATE SET
                      sender_name = excluded.sender_name, kind = excluded.kind,
-                     text = excluded.text, quote = excluded.quote, voice = excluded.voice,
-                     media_ref = excluded.media_ref
-                 WHERE wa_lines.kind = ?11 AND excluded.kind <> ?11
+                     text = excluded.text, quote = excluded.quote,
+                     quote_chat = excluded.quote_chat, quote_author = excluded.quote_author,
+                     voice = excluded.voice, media_ref = excluded.media_ref
+                 WHERE wa_lines.kind = ?13 AND excluded.kind <> ?13
                  RETURNING day",
             )?
             .query_row(
@@ -515,7 +546,9 @@ impl WaTx<'_> {
                     line.sender_name,
                     line.kind,
                     line.text,
-                    line.quote,
+                    line.quote.as_ref().map(|q| q.text),
+                    line.quote.as_ref().map(|q| q.chat),
+                    line.quote.as_ref().map(|q| q.author),
                     line.media_ref,
                     UNREADABLE,
                 ],
@@ -523,6 +556,23 @@ impl WaTx<'_> {
             )
             .optional()?;
         Ok(day.map(|day| day.parse()).transpose()?)
+    }
+
+    /// The id of the chat at `jid_hash`, when it has the line `msg_id` of `sender`.
+    pub fn chat_with(
+        &self,
+        jid_hash: &[u8],
+        sender: &[u8],
+        msg_id: &str,
+    ) -> anyhow::Result<Option<i64>> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT l.chat FROM wa_chats c JOIN wa_lines l ON l.chat = c.id
+                 WHERE c.jid_hash = ?1 AND l.sender = ?2 AND l.msg_id = ?3",
+            )?
+            .query_row(params![jid_hash, sender, msg_id], |r| r.get(0))
+            .optional()?)
     }
 
     /// What the person's address book calls the address that hashes to `jid_hash`.
@@ -563,6 +613,8 @@ impl WaTx<'_> {
 
     /// Moves what the store has under the linked id that hashes to `lid` to its number's `pn`.
     /// Where a line or a chat is called `short`, the id's short form, it is called `number`.
+    /// What a hold of either deletes by stays at the address it is under, where `forget` looks
+    /// for it when the yes that is waited for comes.
     pub fn readdress(
         &self,
         lid: &[u8],
@@ -570,52 +622,75 @@ impl WaTx<'_> {
         short: &str,
         number: &str,
     ) -> anyhow::Result<()> {
-        // What the number is called already stays, and a message known under both is one line.
+        // A company's hold deletes by who wrote.
+        if !self.held_by_company(lid)? && !self.held_by_company(pn)? {
+            // A message known under both is one line, the one that could be read.
+            self.0.execute(
+                "DELETE FROM wa_lines WHERE kind = ?3 AND (chat, sender, msg_id) IN (
+                     SELECT chat, ?2, msg_id FROM wa_lines WHERE sender = ?1 AND kind <> ?3)",
+                params![lid, pn, UNREADABLE],
+            )?;
+            self.0.execute(
+                "UPDATE OR IGNORE wa_lines SET sender = ?2,
+                     sender_name = CASE sender_name WHEN ?3 THEN ?4 ELSE sender_name END
+                 WHERE sender = ?1",
+                params![lid, pn, short, number],
+            )?;
+            self.0
+                .execute("DELETE FROM wa_lines WHERE sender = ?1", [lid])?;
+            self.0.execute(
+                "UPDATE wa_lines SET quote_author = ?2 WHERE quote_author = ?1",
+                params![lid, pn],
+            )?;
+        }
+        // Every hold deletes by chat and by saved name.
+        if self.held(lid)? || self.held(pn)? {
+            return Ok(());
+        }
+        // What the number is called already stays.
         self.0.execute(
             "UPDATE OR IGNORE wa_contacts SET jid_hash = ?2 WHERE jid_hash = ?1",
             params![lid, pn],
         )?;
+        self.0
+            .execute("DELETE FROM wa_contacts WHERE jid_hash = ?1", [lid])?;
         self.0.execute(
-            "UPDATE OR IGNORE wa_lines SET sender = ?2,
-                 sender_name = CASE sender_name WHEN ?3 THEN ?4 ELSE sender_name END
-             WHERE sender = ?1",
+            "UPDATE wa_lines SET quote_chat = ?2 WHERE quote_chat = ?1",
+            params![lid, pn],
+        )?;
+        self.0.execute(
+            "UPDATE OR IGNORE wa_chats SET jid_hash = ?2,
+                 name = CASE name WHEN ?3 THEN ?4 ELSE name END
+             WHERE jid_hash = ?1",
             params![lid, pn, short, number],
         )?;
-        for table in ["wa_contacts WHERE jid_hash", "wa_lines WHERE sender"] {
-            self.0
-                .execute(&format!("DELETE FROM {table} = ?1"), [lid])?;
-        }
-        // A hold says what becomes of a held address's chat.
-        if !self.held(lid)? && !self.held(pn)? {
+        // Still there only when the number has a chat already. One brain has made nothing of yet
+        // joins it.
+        let both: Option<(i64, i64)> = self
+            .0
+            .query_row(
+                "SELECT l.id, p.id FROM wa_chats l JOIN wa_chats p ON p.jid_hash = ?2
+                 WHERE l.jid_hash = ?1 AND l.dir IS NULL
+                     AND NOT EXISTS(SELECT 1 FROM wa_days WHERE chat = l.id)
+                     AND NOT EXISTS(SELECT 1 FROM wa_pending WHERE chat = l.id)",
+                params![lid, pn],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((from, to)) = both {
             self.0.execute(
-                "UPDATE OR IGNORE wa_chats SET jid_hash = ?2,
-                     name = CASE name WHEN ?3 THEN ?4 ELSE name END
-                 WHERE jid_hash = ?1",
-                params![lid, pn, short, number],
+                "DELETE FROM wa_lines WHERE kind = ?3 AND (chat, sender, msg_id) IN (
+                     SELECT ?2, sender, msg_id FROM wa_lines WHERE chat = ?1 AND kind <> ?3)",
+                params![from, to, UNREADABLE],
             )?;
-            // Still there only when the number has a chat already. One brain has made nothing
-            // of yet joins it.
-            let both: Option<(i64, i64)> = self
-                .0
-                .query_row(
-                    "SELECT l.id, p.id FROM wa_chats l JOIN wa_chats p ON p.jid_hash = ?2
-                     WHERE l.jid_hash = ?1 AND l.dir IS NULL
-                         AND NOT EXISTS(SELECT 1 FROM wa_days WHERE chat = l.id)
-                         AND NOT EXISTS(SELECT 1 FROM wa_pending WHERE chat = l.id)",
-                    params![lid, pn],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            if let Some((from, to)) = both {
-                self.0.execute(
-                    "UPDATE OR IGNORE wa_lines SET chat = ?2 WHERE chat = ?1",
-                    [from, to],
-                )?;
-                self.0
-                    .execute("DELETE FROM wa_lines WHERE chat = ?1", [from])?;
-                self.0
-                    .execute("DELETE FROM wa_chats WHERE id = ?1", [from])?;
-            }
+            self.0.execute(
+                "UPDATE OR IGNORE wa_lines SET chat = ?2 WHERE chat = ?1",
+                [from, to],
+            )?;
+            self.0
+                .execute("DELETE FROM wa_lines WHERE chat = ?1", [from])?;
+            self.0
+                .execute("DELETE FROM wa_chats WHERE id = ?1", [from])?;
         }
         self.show_contact(pn)
     }
@@ -1154,7 +1229,6 @@ impl Store {
         })
     }
 
-    /// Whether no session is stored, so there is nothing to connect with.
     /// How many messages could not be decrypted and have not come again, in chats nobody holds.
     pub fn wa_unreadable(&self) -> anyhow::Result<u32> {
         Ok(self.conn.query_row(
@@ -1166,6 +1240,7 @@ impl Store {
         )?)
     }
 
+    /// Whether no session is stored, so there is nothing to connect with.
     pub fn wa_session_empty(&self) -> anyhow::Result<bool> {
         Ok(self
             .conn

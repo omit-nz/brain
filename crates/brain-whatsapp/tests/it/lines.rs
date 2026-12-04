@@ -24,7 +24,7 @@ use whatsapp_rust::wacore::types::message::{
 use whatsapp_rust::waproto::protobuf::Message as _;
 use whatsapp_rust::waproto::whatsapp as wa;
 
-use crate::hold::{GROUP, Home, LID, OTHER, OWN, PN, hash, home, mapping};
+use crate::hold::{GROUP, Home, LID, OTHER, OWN, PN, at, hash, home, mapping};
 
 /// Half past eleven at night in UTC, which two hours east is the fifth.
 const AT: &str = "2026-12-04T23:30:00Z";
@@ -521,7 +521,7 @@ async fn a_voice_notes_way_to_its_audio_is_kept_sealed() {
 fn reply(quoted: wa::Message, participant: &str, remote: Option<&str>) -> wa::Message {
     let mut context = wa::ContextInfo::default();
     context.quoted_message = Some(quoted).into();
-    context.participant = Some(participant.into());
+    context.participant = Some(participant.to_owned()).filter(|p| !p.is_empty());
     context.remote_jid = remote.map(str::to_owned);
     let mut text = wa::message::ExtendedTextMessage::default();
     text.text = Some("yes".into());
@@ -588,6 +588,8 @@ async fn a_quote_of_held_words_is_left_off() {
         // Nothing that says where it is from, or who wrote it.
         ("q5", PN, reply(said(), PN, Some("@@"))),
         ("q7", GROUP, reply(said(), "@@", None)),
+        // In a group, a quote that names no author could be anyone's.
+        ("q8", GROUP, reply(said(), "", None)),
     ] {
         keep(&session, info(chat, PN, id, "Pat"), quoted).await;
     }
@@ -608,7 +610,8 @@ async fn a_quote_of_held_words_is_left_off() {
             "q4|none",
             "q5|none",
             "q6|in the group",
-            "q7|none"
+            "q7|none",
+            "q8|none"
         ]
     );
     assert!(!h.on_disk("quokka-held-words"));
@@ -829,9 +832,10 @@ async fn a_resent_voice_reply_replaces_all_of_the_unreadable_line() {
     assert_eq!(
         h.text(
             "SELECT sender_name || '|' || kind || '|' || text || '|' || quote || '|' || voice
-                 || '|' || (media_ref IS NOT NULL) FROM wa_lines"
+                 || '|' || (media_ref IS NOT NULL) || (quote_chat IS NOT NULL)
+                 || (quote_author IS NOT NULL) FROM wa_lines"
         ),
-        ["Pat|voice|[voice, 0:00, not transcribed]|when?|pending|1"]
+        ["Pat|voice|[voice, 0:00, not transcribed]|when?|pending|111"]
     );
 }
 
@@ -934,6 +938,216 @@ async fn no_saved_name_is_kept_of_a_held_person_or_of_oneself() {
 
     assert_eq!(h.count("wa_contacts"), 0);
     assert_eq!(h.held_by(LID), [("person".to_owned(), false)]);
+}
+
+/// The person's yes to every delete that waits.
+fn yes(h: &Home) {
+    let store = h.store();
+    let asked: Vec<Vec<u8>> = store
+        .wa_deletes_asked()
+        .unwrap()
+        .into_iter()
+        .map(|(_, address)| address)
+        .collect();
+    store.wa_answer_delete(&asked, true, at(200)).unwrap();
+}
+
+/// A message that says its sender is `chat` and also `other`.
+async fn show_pair(session: &SessionStore, chat: &str, other: &str) {
+    let mut shown = info(chat, chat, "pair", "");
+    shown.source.sender_alt = Some(jid(other));
+    keep(session, shown, words("later")).await;
+}
+
+/// Whatever address of a person a hold was asked of, what waits for its yes under the other is
+/// gone after it: nothing follows the pair to where the delete does not look.
+#[tokio::test]
+async fn a_saved_name_is_not_moved_onto_a_held_number() {
+    for (held, by, delete, shown) in [
+        // The number held before brain knew the linked id is its.
+        ("+15550001111", HeldBy::Person, Delete::Now, (LID, PN)),
+        // The linked id's chat held, its delete waiting. The number has nothing to wait for.
+        ("#1", HeldBy::Person, Delete::OnAYes, (PN, LID)),
+        // A company's hold takes the person's lines in groups too.
+        ("#1", HeldBy::Crm, Delete::OnAYes, (PN, LID)),
+    ] {
+        let case = format!("{held} {by:?}");
+        let (h, session) = linked().await;
+        contact(&session, LID, "quokka-saved", "").await;
+        keep(&session, info(LID, LID, "m1", ""), words("quokka-words")).await;
+        if by == HeldBy::Crm {
+            keep(&session, info(GROUP, LID, "g1", ""), words("quokka-words")).await;
+        }
+        h.set(held, by, delete);
+
+        show_pair(&session, shown.0, shown.1).await;
+        yes(&h);
+
+        assert_eq!(h.count("wa_contacts"), 0, "{case}");
+        assert_eq!(h.count("wa_lines"), 0, "{case}");
+        for words in ["quokka-saved", "quokka-words"] {
+            assert!(!h.on_disk(words), "{case}: {words}");
+        }
+    }
+}
+
+/// A hold takes what it holds out of the replies that quote it, wherever they are and whichever
+/// of the person's addresses they named.
+#[tokio::test]
+async fn a_hold_takes_the_quotes_of_what_it_holds() {
+    let said = || words("quokka-quoted");
+
+    // A company's person, quoted in a group before the hold. A person's hold of their own is of
+    // the chat, and leaves what was quoted in a group.
+    for (by, left) in [(HeldBy::Crm, "q|none"), (HeldBy::Person, "q|quokka-quoted")] {
+        let (h, session) = linked().await;
+        let quoted = reply(said(), OTHER, None);
+        keep(&session, info(GROUP, PN, "q", ""), quoted).await;
+        h.set("+15550002222", by, Delete::Now);
+        assert_eq!(quotes(&h), [left], "{by:?}");
+        assert_eq!(h.on_disk("quokka-quoted"), by == HeldBy::Person, "{by:?}");
+    }
+
+    // A held chat, quoted in private.
+    let (h, session) = linked().await;
+    keep(&session, info(GROUP, OTHER, "g", ""), words("one")).await;
+    let quoted = reply(said(), OTHER, Some(GROUP));
+    keep(&session, info(PN, PN, "q", ""), quoted).await;
+    h.set("#1", HeldBy::Person, Delete::Now);
+    assert_eq!(quotes(&h), ["q|none"]);
+    assert!(!h.on_disk("quokka-quoted"));
+
+    // The number held while the quote named a linked id brain did not know for its.
+    for (by, chat, quoted) in [
+        (HeldBy::Crm, GROUP, reply(said(), LID, None)),
+        (HeldBy::Person, OTHER, reply(said(), LID, Some(LID))),
+    ] {
+        let (h, session) = linked().await;
+        h.set("+15550001111", by, Delete::Now);
+        keep(&session, info(chat, OTHER, "q", ""), quoted).await;
+        assert_eq!(quotes(&h), ["q|quokka-quoted"], "{by:?}");
+
+        show_pair(&session, LID, PN).await;
+
+        assert_eq!(quotes(&h), ["q|none"], "{by:?}");
+        assert!(!h.on_disk("quokka-quoted"), "{by:?}");
+    }
+}
+
+/// A quote follows its author and its chat to their number, so a hold asked of the number alone
+/// finds it.
+#[tokio::test]
+async fn a_quote_follows_its_person_to_their_number() {
+    for (by, chat, quoted) in [
+        (HeldBy::Crm, GROUP, reply(words("quokka-quoted"), LID, None)),
+        (
+            HeldBy::Person,
+            OTHER,
+            reply(words("quokka-quoted"), LID, Some(LID)),
+        ),
+    ] {
+        let (h, session) = linked().await;
+        keep(&session, info(chat, OTHER, "q", ""), quoted).await;
+        // Learned from a message, so the link keeps no mapping for the hold to spread by.
+        show_pair(&session, LID, PN).await;
+
+        h.set("+15550001111", by, Delete::Now);
+
+        assert_eq!(quotes(&h), ["q|none"], "{by:?}");
+        assert!(!h.on_disk("quokka-quoted"), "{by:?}");
+    }
+}
+
+/// A quote naming a linked id whose number came with the same batch is the number's from the
+/// start.
+#[tokio::test]
+async fn a_quote_naming_a_pair_just_said_is_the_numbers() {
+    for (by, quoted) in [
+        (HeldBy::Crm, reply(words("quokka-quoted"), LID, None)),
+        (
+            HeldBy::Person,
+            reply(words("quokka-quoted"), OTHER, Some(LID)),
+        ),
+    ] {
+        let (h, session) = linked().await;
+        let mut shown = info(LID, LID, "pair", "");
+        shown.source.sender_alt = Some(jid(PN));
+        let batch = [
+            heard(shown, words("hi")),
+            heard(info(GROUP, OTHER, "q", ""), quoted),
+        ];
+        session.keep_messages(&batch, &zone()).await.unwrap();
+
+        h.set("+15550001111", by, Delete::Now);
+
+        assert_eq!(quotes(&h), ["q|none"], "{by:?}");
+        assert!(!h.on_disk("quokka-quoted"), "{by:?}");
+    }
+}
+
+/// While a delete waits, the quotes it will take stay where its yes looks for them.
+#[tokio::test]
+async fn a_quote_waiting_for_its_yes_is_not_moved() {
+    for (by, chat, quoted) in [
+        (HeldBy::Crm, GROUP, reply(words("quokka-quoted"), LID, None)),
+        (
+            HeldBy::Person,
+            OTHER,
+            reply(words("quokka-quoted"), LID, Some(LID)),
+        ),
+    ] {
+        let (h, session) = linked().await;
+        keep(&session, info(LID, LID, "m1", "Lu"), words("one")).await;
+        keep(&session, info(chat, OTHER, "q", ""), quoted).await;
+        h.set("Lu", by, Delete::OnAYes);
+
+        show_pair(&session, PN, LID).await;
+        assert!(quotes(&h).contains(&"q|quokka-quoted".to_owned()), "{by:?}");
+        yes(&h);
+
+        assert_eq!(quotes(&h), ["q|none"], "{by:?}");
+        assert!(!h.on_disk("quokka-quoted"), "{by:?}");
+    }
+}
+
+/// A chat of a linked id that has notes stays beside its number's. A message it has, brought
+/// again, is still that one line.
+#[tokio::test]
+async fn a_replay_lands_on_the_line_a_linked_ids_chat_keeps() {
+    for stored in [true, false] {
+        let (h, session) = linked().await;
+        undecryptable(&session, info(LID, LID, "m0", ""), DecryptFailMode::Show).await;
+        keep(&session, info(LID, LID, "m1", ""), words("one")).await;
+        keep(&session, info(PN, PN, "m2", ""), words("two")).await;
+        h.run("UPDATE wa_chats SET dir = 'notes' WHERE id = 1");
+        if stored {
+            session
+                .put_lid_mapping(&mapping("999000111", "15550001111"))
+                .await
+                .unwrap();
+        }
+        // By number, saying the linked id itself when the link has not stored the pair.
+        let again = |id| {
+            let mut again = info(PN, PN, id, "");
+            again.source.sender_alt = (!stored).then(|| jid(LID));
+            again
+        };
+
+        assert_eq!(keep(&session, again("m1"), words("one")).await, []);
+        let resent = keep(&session, again("m0"), words("zero")).await;
+
+        assert_eq!(resent, [day(1, date(2026, 12, 5))], "stored: {stored}");
+        // Another message, and the person's own under an id of theirs, are not those lines.
+        keep(&session, again("m3"), words("three")).await;
+        let mut own = mine(PN, "m1");
+        own.source.recipient_alt = (!stored).then(|| jid(LID));
+        keep(&session, own, words("mine")).await;
+        assert_eq!(
+            h.text("SELECT chat || msg_id || text FROM wa_lines ORDER BY msg_id, chat"),
+            ["1m0zero", "1m1one", "2m1mine", "2m2two", "2m3three"],
+            "stored: {stored}"
+        );
+    }
 }
 
 /// A message of a history chunk, as `participant` or the chat's other side wrote it.
@@ -1084,7 +1298,16 @@ async fn history_becomes_lines_and_a_replay_changes_nothing() {
     assert_eq!(changed.len(), 5);
 
     let rows = || {
-        h.text("SELECT quote(chat) || quote(msg_id) || quote(sender_name) || quote(at) || quote(text) FROM wa_lines ORDER BY msg_id")
+        [
+            "SELECT quote(chat) || quote(msg_id) || quote(sender_name) || quote(at) || quote(text)
+             FROM wa_lines ORDER BY msg_id",
+            "SELECT quote(id) || quote(jid_hash) || quote(name) || quote(dir) FROM wa_chats
+             ORDER BY id",
+            "SELECT quote(jid_hash) || quote(name) FROM wa_contacts ORDER BY jid_hash",
+            "SELECT quote(lid) || quote(first_seen) || quote(tries) FROM wa_pending_lids
+             ORDER BY lid",
+        ]
+        .map(|sql| h.text(sql))
     };
     let before = rows();
     assert_eq!(session.keep_history(&chunk, &zone()).await.unwrap(), []);

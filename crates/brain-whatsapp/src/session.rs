@@ -241,6 +241,13 @@ impl Tx<'_> {
         Ok(entry.map(|entry| entry.phone_number.to_string()))
     }
 
+    /// The linked id the port has stored for the number `phone`.
+    pub(crate) fn linked_of(&self, phone: &str) -> anyhow::Result<Option<String>> {
+        let at = self.session.key(Table::Pn, &[phone.as_bytes()]);
+        let linked = self.get(&at)?.map(|row| String::from_utf8(row.value));
+        Ok(linked.transpose()?)
+    }
+
     /// `value` sealed under the Session key, to open only where `bound` is given again.
     pub(crate) fn seal(&self, bound: &[u8], value: &[u8]) -> anyhow::Result<Vec<u8>> {
         Ok(self.session.seal(bound, &[], value)?)

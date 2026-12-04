@@ -2843,6 +2843,121 @@ fn a_linked_ids_chat_joins_the_numbers_chat() {
     );
 }
 
+/// A message known under both addresses is one line, and the one that could be read.
+#[test]
+fn a_readable_line_outlives_its_unreadable_twin_when_addresses_join() {
+    let (data, store) = wa_linked_id();
+    execute(
+        data.path(),
+        "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group) VALUES (3, 'v', X'20', 'Ana', 0);
+         UPDATE wa_lines SET text = 'readable';
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text, sender_name) VALUES
+             (3, X'20', 'a', 0, '2026-12-04', 'unreadable', 'lost', ''),
+             (2, X'20', 'g', 0, '2026-12-04', 'unreadable', 'lost', ''),
+             (1, X'10', 'h', 0, '2026-12-04', 'unreadable', 'lost', ''),
+             (3, X'20', 'h', 0, '2026-12-04', 'text', 'readable', ''),
+             (2, X'10', 'i', 0, '2026-12-04', 'unreadable', 'lost', ''),
+             (2, X'20', 'i', 0, '2026-12-04', 'text', 'readable', ''),
+             -- Read under both, the number's stays.
+             (2, X'10', 'j', 0, '2026-12-04', 'text', 'other', ''),
+             (2, X'20', 'j', 0, '2026-12-04', 'text', 'readable', ''),
+             (1, X'10', 'k', 0, '2026-12-04', 'text', 'other', ''),
+             (3, X'20', 'k', 0, '2026-12-04', 'text', 'readable', '');",
+    );
+
+    readdress(&store);
+
+    let conn = Connection::open(data.path().join(files::STORE)).unwrap();
+    let mut st = conn
+        .prepare("SELECT chat || msg_id || text FROM wa_lines ORDER BY msg_id, chat")
+        .unwrap();
+    let lines: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        lines,
+        [
+            "3areadable",
+            "2greadable",
+            "3hreadable",
+            "2ireadable",
+            "2jreadable",
+            "3kreadable"
+        ]
+    );
+}
+
+/// What a company's hold of either address deletes by, who wrote and who was quoted, stays.
+#[test]
+fn a_companys_held_address_keeps_what_it_wrote_where_it_was() {
+    for held in ["X'10'", "X'20'"] {
+        let (data, store) = wa_linked_id();
+        execute(
+            data.path(),
+            &format!(
+                "UPDATE wa_lines SET quote = 'q', quote_chat = X'30', quote_author = X'10';
+                 INSERT INTO wa_holds(jid_hash, held_by) VALUES ({held}, 'crm');"
+            ),
+        );
+
+        readdress(&store);
+
+        let senders: Vec<Vec<u8>> = lines_of(data.path()).into_iter().map(|l| l.1).collect();
+        assert_eq!(senders, [[0x10], [0x10]], "{held}");
+        let authors: i64 = Connection::open(data.path().join(files::STORE))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM wa_lines WHERE quote_author = X'10'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(authors, 2, "{held}");
+    }
+}
+
+/// A reply puts held words in its own chat's day, so that day has them too.
+#[test]
+fn a_day_that_quotes_what_a_hold_takes_has_held_words() {
+    for (by, quoted_in, author, path, held, quote_gone) in [
+        (HeldBy::Person, [0x0a], [0x0c], "b.md", true, true),
+        (HeldBy::Crm, [0x0d], [0x0a], "b.md", true, true),
+        (HeldBy::Person, [0x0d], [0x0a], "b.md", false, false),
+        // A day nothing was written for has no file to judge.
+        (HeldBy::Person, [0x0a], [0x0c], "", false, true),
+    ] {
+        let (data, store) = wa_two_chats();
+        let conn = Connection::open(data.path().join(files::STORE)).unwrap();
+        conn.execute("UPDATE wa_days SET note_path = ?1 WHERE chat = 9", [path])
+            .unwrap();
+        conn.execute(
+            "UPDATE wa_lines SET quote = 'q', quote_chat = ?1, quote_author = ?2 WHERE chat = 9",
+            [quoted_in, author],
+        )
+        .unwrap();
+
+        store
+            .wa_destroy(|tx| tx.hold(&[0x0a], by, Delete::Now, at(1), &|_| [0; 32]))
+            .unwrap();
+
+        let day: (bool, bool) = conn
+            .query_row(
+                "SELECT d.held_words, l.quote IS NULL FROM wa_days d
+                 JOIN wa_lines l ON l.chat = d.chat WHERE d.chat = 9",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            day,
+            (held, quote_gone),
+            "{by:?} {quoted_in:?} {author:?} {path}"
+        );
+    }
+}
+
 /// A chat brain has made something of, or one either address of which is held, stays where it is.
 #[test]
 fn a_linked_ids_chat_with_notes_or_a_hold_is_not_moved() {

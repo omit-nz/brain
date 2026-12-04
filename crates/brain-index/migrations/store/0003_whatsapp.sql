@@ -50,6 +50,10 @@ CREATE TABLE wa_lines (
     kind TEXT NOT NULL,
     text TEXT,
     quote TEXT,
+    -- Whose words the quote is, so that a hold finds them: the hashes of the chat it was said in
+    -- and of who said it.
+    quote_chat BLOB,
+    quote_author BLOB,
     voice TEXT NOT NULL DEFAULT 'none' CHECK (voice IN ('none', 'pending', 'done')),
     media_ref BLOB,
     state TEXT NOT NULL DEFAULT 'live' CHECK (state IN ('live', 'edited', 'deleted')),
@@ -58,6 +62,9 @@ CREATE TABLE wa_lines (
 CREATE INDEX wa_lines_day ON wa_lines(chat, day, at);
 -- A hold and a new name find a sender's lines in every chat.
 CREATE INDEX wa_lines_sender ON wa_lines(sender);
+-- And what quotes them. Every message of a linked id's person says the pair, which asks these.
+CREATE INDEX wa_lines_quote_chat ON wa_lines(quote_chat) WHERE quote_chat IS NOT NULL;
+CREATE INDEX wa_lines_quote_author ON wa_lines(quote_author) WHERE quote_author IS NOT NULL;
 -- A chat's folder is its own, on a disk that ignores case too.
 CREATE UNIQUE INDEX wa_chats_dir ON wa_chats(vault, dir COLLATE NOCASE);
 

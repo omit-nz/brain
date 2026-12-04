@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use brain_index::whatsapp::{UNREADABLE, WaLine};
+use brain_index::whatsapp::{UNREADABLE, WaLine, WaQuote};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -205,6 +205,13 @@ fn content(message: &wa::Message) -> Option<Content<'_>> {
     Some(said("location", text, m.context_info.as_option()))
 }
 
+/// What a line keeps of what it replies to.
+struct Quoted {
+    text: String,
+    chat: [u8; 32],
+    author: [u8; 32],
+}
+
 /// What one transaction knows of who is who.
 struct Who<'a, 'b> {
     tx: &'a Tx<'b>,
@@ -233,6 +240,16 @@ impl Who<'_, '_> {
         }
     }
 
+    /// The linked id of the number `address`, when brain knows it.
+    fn linked(&self, address: &Jid) -> anyhow::Result<Option<Jid>> {
+        let said = self.said.iter().find(|(_, number)| *number == address);
+        let linked = match said {
+            Some((linked, _)) => Some(linked.clone()),
+            None => self.tx.linked_of(&address.user)?,
+        };
+        Ok(linked.map(|linked| Jid::new(linked.as_str(), Server::Lid)))
+    }
+
     fn held(&self, chat: &Jid, sender: &Jid) -> anyhow::Result<bool> {
         hold::is_held_in(self.tx.wa, self.tx.names(), chat, sender)
     }
@@ -241,9 +258,10 @@ impl Who<'_, '_> {
         chat_hash(self.tx.names(), address)
     }
 
-    /// The start of what `reply`, written in `chat`, quotes. Nothing of a held chat or a held
-    /// sender is quoted, wherever the reply is.
-    fn quote(&self, reply: &wa::ContextInfo, chat: &Jid) -> anyhow::Result<Option<String>> {
+    /// The start of what `reply`, written in `chat`, quotes, with the hashes of where it was
+    /// said and by whom. Nothing of a held chat or a held sender is quoted, wherever the reply
+    /// is.
+    fn quote(&self, reply: &wa::ContextInfo, chat: &Jid) -> anyhow::Result<Option<Quoted>> {
         let Some(quoted) = reply.quoted_message.as_option().and_then(content) else {
             return Ok(None);
         };
@@ -255,14 +273,19 @@ impl Who<'_, '_> {
         let Some(from) = read_or(&reply.remote_jid, chat).filter(read) else {
             return Ok(None);
         };
-        let Some(author) = read_or(&reply.participant, &from) else {
+        // A person wrote it: in a group, a quote that names none could be anyone's.
+        let Some(author) = read_or(&reply.participant, &from).filter(direct) else {
             return Ok(None);
         };
-        // A hold is on both addresses of a person, so whichever the reply names is asked.
+        let [from, author] = [self.canonical(&from)?, self.canonical(&author)?];
         if self.held(&from, &author)? {
             return Ok(None);
         }
-        Ok(Some(quoted.text.chars().take(QUOTED).collect()))
+        Ok(Some(Quoted {
+            text: quoted.text.chars().take(QUOTED).collect(),
+            chat: self.hash(&from),
+            author: self.hash(&author),
+        }))
     }
 
     /// Keeps `heard` as a line, unless a hold drops it or it says nothing. The day it changed.
@@ -304,7 +327,15 @@ impl Who<'_, '_> {
                 .unwrap_or_else(|| short(&sender)),
         };
         let fallback = short(&chat);
-        let id = wa.chat(&chat_hash, &fallback, group)?;
+        // A linked id's chat that stayed beside its number's still has what it was brought.
+        let kept = match self.linked(&chat)? {
+            Some(linked) => wa.chat_with(&self.hash(&linked), &sender_hash, heard.id)?,
+            None => None,
+        };
+        let id = match kept {
+            Some(id) => id,
+            None => wa.chat(&chat_hash, &fallback, group)?,
+        };
         // A group is never in the address book.
         let called = wa.contact(&chat_hash)?;
         if let Some(name) = called.as_deref().or(heard.chat_name) {
@@ -339,7 +370,11 @@ impl Who<'_, '_> {
             sender_name: &sender_name,
             kind: said.kind,
             text: Some(&said.text),
-            quote: quote.as_deref(),
+            quote: quote.as_ref().map(|quote| WaQuote {
+                text: &quote.text,
+                chat: &quote.chat,
+                author: &quote.author,
+            }),
             media_ref: media_ref.as_deref(),
         })?;
         Ok(day.map(|day| DayKey { chat: id, day }))
