@@ -9,16 +9,15 @@ use anyhow::Context;
 use brain_note::{Disclosure, Kind, Place};
 use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
-use ll_core::graph::{GraphEdges, personalized_pagerank};
 use ll_core::rerank::rerank;
 use ll_core::scoring::{
-    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, fts_escape_or,
-    try_fts_bm25_query,
+    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, fts_escape_or, try_fts_bm25_query,
 };
 use rusqlite::{OptionalExtension, params};
 
 use crate::Index;
 use crate::embed::RECIPE;
+use crate::links::Links;
 use crate::recent::{self, Named};
 use crate::reindex::sha256;
 use crate::sharing;
@@ -209,8 +208,16 @@ const POOL: usize = 200;
 /// How many of the top the cross-encoder reorders.
 const RERANK_TOP: usize = 30;
 const SEEDS: usize = 5;
-const DAMPING: f32 = 0.85;
 const SNIPPET_CHARS: usize = 200;
+
+/// The `n` notes the rankings put first. Notes they score the same go by path, so a search
+/// lists the same ones every time.
+fn best(fused: HashMap<String, f64>, n: usize) -> Vec<(String, f64)> {
+    let mut best: Vec<(String, f64)> = fused.into_iter().collect();
+    best.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    best.truncate(n);
+    best
+}
 
 fn snippet(body: &str) -> String {
     let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -352,22 +359,18 @@ impl Index {
             );
         }
 
-        let seeds: Vec<String> = finalize_rrf(fused.clone(), SEEDS)
+        let seeds: Vec<String> = best(fused.clone(), SEEDS)
             .into_iter()
             .map(|(p, _)| p)
             .collect();
         if !seeds.is_empty() {
-            let graph = self.graph(items)?;
-            let ranked = personalized_pagerank(&graph, &seeds, DAMPING, ll_core::PAGERANK_ITERS);
-            add_weighted_rrf(
-                &mut fused,
-                weights.ppr,
-                ranked.iter().map(|(p, _)| p.as_str()),
-            );
+            let links = self.links(items)?;
+            let ranked = links.walk(&seeds);
+            add_weighted_rrf(&mut fused, weights.ppr, ranked.into_iter());
         }
 
         let mut hits = Vec::new();
-        for (path, score) in finalize_rrf(fused, POOL) {
+        for (path, score) in best(fused, POOL) {
             hits.extend(self.hit(items, path, score, q)?);
         }
 
@@ -555,29 +558,44 @@ impl Index {
 
     /// Links between notes in `items`, both ways, with targets resolved by lowercased file stem
     /// as wikilinks are. A note outside `items` is not in the graph, so it cannot be reached.
-    fn graph(&self, items: &str) -> anyhow::Result<GraphEdges> {
-        let mut st = self.conn.prepare(&format!("SELECT path FROM {items}"))?;
+    fn links(&self, items: &str) -> anyhow::Result<Links> {
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT path FROM {items} ORDER BY path"))?;
         let paths: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        let in_scope: HashSet<&str> = paths.iter().map(String::as_str).collect();
-        let by_stem: HashMap<String, &str> = paths.iter().map(|p| (stem(p), p.as_str())).collect();
+        let at: HashMap<&str, usize> = paths.iter().map(String::as_str).zip(0..).collect();
+        let by_stem: HashMap<String, usize> = paths.iter().map(|p| stem(p)).zip(0..).collect();
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, l.target FROM links l JOIN {items} n ON n.id = l.source_id"
         ))?;
-        let mut graph = GraphEdges::new();
+        let mut joins = Vec::new();
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (source, target) = row?;
-            let Some(&target) = by_stem.get(&target) else {
+            let (Some(&source), Some(&target)) = (at.get(source.as_str()), by_stem.get(&target))
+            else {
                 continue;
             };
-            if !in_scope.contains(target) || target == source {
-                continue;
+            if target != source {
+                joins.push((source, target));
             }
-            graph
-                .entry(source.clone())
-                .or_default()
-                .push(target.to_string());
-            graph.entry(target.to_string()).or_default().push(source);
         }
-        Ok(graph)
+        drop(at);
+        let mut links = Links::new(paths);
+        for (source, target) in joins {
+            links.join(source, target);
+        }
+        Ok(links)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_the_rankings_score_the_same_go_by_path() {
+        let fused: HashMap<String, f64> = (0..40).map(|i| (format!("n{i:02}.md"), 0.5)).collect();
+        let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
     }
 }
