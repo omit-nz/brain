@@ -534,8 +534,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         },
         Command::Start => start(dirs),
         Command::Stop => {
-            login_item()?;
-            launchctl().stop()?;
+            launchctl()?.stop()?;
             println!("brain's daemon is stopped and will not start at login");
             Ok(())
         }
@@ -626,7 +625,7 @@ pub(crate) fn start_daemon(dirs: &Dirs) {
             eprintln!(
                 "{}",
                 terminal(&format!(
-                    "brain's daemon did not start: {e:#}; run `brain start`"
+                    "brain's daemon did not start (`brain start` tries again): {e:#}"
                 ))
             );
         }
@@ -642,7 +641,7 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         start_daemon(dirs);
         return false;
     }
-    let restarted = launchctl().restart_if_loaded();
+    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
     match &restarted {
         Ok(true) => println!("brain's daemon restarted."),
         Ok(false) => println!(
@@ -1096,19 +1095,13 @@ fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
 }
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
-fn launchctl() -> Launchctl {
-    Launchctl(
-        std::env::var_os("BRAIN_LAUNCHCTL")
+fn launchctl() -> anyhow::Result<Launchctl> {
+    Ok(Launchctl {
+        program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
-    )
-}
-
-/// Where the login item lives and the `BRAIN_HOME` it would name, once it is this brain's to change.
-fn login_item() -> anyhow::Result<(PathBuf, Option<PathBuf>)> {
-    let home = std::env::home_dir().context("no home folder for the launch agent")?;
-    let brain_home = std::env::var_os("BRAIN_HOME").map(PathBuf::from);
-    service::check_owner(&home, brain_home.as_deref())?;
-    Ok((home, brain_home))
+        home: std::env::home_dir().context("no home folder for the launch agent")?,
+        brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
+    })
 }
 
 /// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
@@ -1125,15 +1118,15 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
         exe.display(),
         service::HOW_TO_INSTALL
     );
-    let (home, brain_home) = login_item()?;
     let config = Config::load(dirs)?;
     // The daemon's first step, taken here so a failure is said now; a writer already running
     // has taken it.
     if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
-    let log = home.join("Library/Logs/brain/daemon.log");
-    launchctl().start(&home, &service::plist(&exe, &log, brain_home.as_deref()))?;
+    let agent = launchctl()?;
+    let log = agent.home.join("Library/Logs/brain/daemon.log");
+    agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
     println!(
         "{}",
         terminal(&format!(
@@ -1191,7 +1184,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
                 terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
             );
         }
-        if launchctl().restart_if_loaded()? {
+        if launchctl()?.restart_if_loaded()? {
             println!("restarted the daemon");
         }
     }

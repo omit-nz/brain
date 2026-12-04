@@ -224,6 +224,7 @@ fn a_scratch_brain_leaves_the_persons_login_item_alone() {
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{command}: {said}");
         assert!(said.contains("belongs to another brain"), "{said}");
+        assert!(said.contains("`brain daemon` in a terminal"), "{said}");
         assert_eq!(fs::read_to_string(&agent).unwrap(), before, "{command}");
         assert!(s.stub.calls().is_empty(), "{command}");
     }
@@ -242,6 +243,62 @@ fn a_brain_replaces_and_stops_its_own_login_item() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brains_update_restarts_no_one_elses_daemon() {
+    let s = Setup::new(true);
+    own_agent(&s);
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(!stdout.contains("restarted the daemon"), "{stdout}");
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_persons_own_brain_takes_the_login_item_back() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["start"]).status.success());
+    let out =
+        s.h.brain()
+            .env_remove("BRAIN_HOME")
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .arg("stop")
+            .output()
+            .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_brain_home_spelled_another_way_is_still_its_own() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["start"]).status.success());
+    let out =
+        s.h.brain()
+            .env("BRAIN_HOME", format!("{}/./", s.h.home.path().display()))
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .arg("stop")
+            .output()
+            .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[cfg(target_os = "macos")]
