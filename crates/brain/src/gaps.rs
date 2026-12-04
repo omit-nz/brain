@@ -1,6 +1,7 @@
 //! Gaps: questions no note answered, logged against the nearest area and filled once a note
 //! answers them.
 
+use crate::daemon::test_ms;
 use brain_index::activity::Activity;
 use brain_index::{Hit, Index, Query, Scope, embed, is_gap};
 use brain_platform::clock::Clock;
@@ -17,13 +18,10 @@ pub fn area(hits: &[Hit]) -> Option<String> {
     Some(folder.to_string())
 }
 
-/// A test that needs a long recheck sets this; release builds never read it.
+/// A test that needs a long recheck sets this.
 fn pause() {
-    if cfg!(debug_assertions)
-        && let Ok(ms) = std::env::var("BRAIN_TEST_RECHECK_PAUSE_MS")
-        && let Ok(ms) = ms.parse()
-    {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+    if let Some(pause) = test_ms("BRAIN_TEST_RECHECK_PAUSE_MS") {
+        std::thread::sleep(pause);
     }
 }
 
