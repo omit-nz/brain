@@ -812,6 +812,20 @@ async fn a_pairing_that_failed_to_save_is_written_before_the_restart() {
     assert_eq!(client.stopped().await, Ended::Stopped);
 }
 
+/// A connection that opens and never logs in is not up, however long it lasts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_never_logs_in_is_not_up() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::meeting([Meet::Silent]));
+    client.network.server(0).await.open().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    client.clock.advance(Duration::from_secs(61));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(client.events.try_recv().is_err());
+    assert_eq!(tried(data.path()), 1);
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
 /// brain stopping while a code waits to be scanned says nothing about the link.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_while_linking_leaves_the_link_open() {
