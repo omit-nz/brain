@@ -1163,6 +1163,95 @@ pub(super) mod tests {
         }
     }
 
+    /// A day brain no longer writes keeps its file, and nothing else keeps what brain wrote of
+    /// it once the words are taken back. A company's hold can leave such a day waiting to be
+    /// written for good.
+    #[test]
+    fn a_stopped_days_traces_give_up_withdrawn_words() {
+        for held_words in [false, true] {
+            let h = reviewed();
+            let mut idx = h.index();
+            for id in ["a", "b"] {
+                said_on(&h, "2026-12-04".parse().unwrap(), id);
+            }
+            look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+            let file = "whatsapp/Ana/2026-12-04.md".to_string();
+            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+            let named = traced(&h, std::slice::from_ref(&file));
+            let rel = Path::new(&file);
+            write_atomic(&h.vault.root, rel, b"my own\n", Privacy::Normal).unwrap();
+            if held_words {
+                h.run("UPDATE wa_days SET stopped = 1, held_words = 1");
+            }
+
+            take_back(&h, "a");
+            look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+
+            assert!(!named(), "held words {held_words}");
+            let one = "1 day note of yours may still have words";
+            assert!(told(&h).contains(one), "{}", told(&h));
+            // What is recorded of their file since is not purged at every look.
+            let named = traced(&h, std::slice::from_ref(&file));
+            look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+            assert!(named(), "held words {held_words}");
+            // It is, once more is taken back.
+            take_back(&h, "b");
+            look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+            assert!(!named(), "held words {held_words}");
+        }
+    }
+
+    /// A held chat's days are not written either. Its traces give the words up all the same, and
+    /// the day is purged once more when an unhold has it written.
+    #[test]
+    fn a_held_chats_traces_give_up_withdrawn_words() {
+        let h = reviewed();
+        let mut idx = h.index();
+        said_on(&h, "2026-12-04".parse().unwrap(), "a");
+        look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+        let file = "whatsapp/Ana/2026-12-04.md".to_string();
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        let named = traced(&h, std::slice::from_ref(&file));
+        h.run(
+            "INSERT INTO wa_holds(jid_hash, held_by)
+             SELECT jid_hash, 'person' FROM wa_chats",
+        );
+
+        take_back(&h, "a");
+        look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+
+        assert!(!named());
+        assert_eq!(count(&h, "wa_withdrawn"), 1);
+        h.run("DELETE FROM wa_holds");
+        look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+        assert_eq!(count(&h, "wa_withdrawn"), 0);
+    }
+
+    /// A day that shrank has a part no longer: a note at that path is not the day's.
+    #[test]
+    fn status_does_not_count_a_part_the_day_no_longer_has() {
+        let h = reviewed();
+        let mut idx = h.index();
+        said_on(&h, "2026-12-04".parse().unwrap(), "a");
+        look(&h, &mut idx, SignedDuration::ZERO).unwrap();
+        h.put("whatsapp/Ana/2026-12-04-2.md");
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        h.run(
+            "UPDATE wa_days SET stopped = 1;
+             INSERT INTO wa_withdrawn(chat, day, path)
+                 VALUES (1, '2026-12-04', 'whatsapp/Ana/2026-12-04-2.md')",
+        );
+        let still = "may still have words";
+        assert!(!told(&h).contains(still), "{}", told(&h));
+
+        // The part it has is counted.
+        h.run(
+            "INSERT INTO wa_withdrawn(chat, day, path)
+                 VALUES (1, '2026-12-04', 'whatsapp/Ana/2026-12-04.md')",
+        );
+        assert!(told(&h).contains(still), "{}", told(&h));
+    }
+
     #[test]
     fn a_purge_waits_for_a_notes_folder_that_is_away() {
         let h = home();

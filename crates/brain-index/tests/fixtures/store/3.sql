@@ -253,11 +253,13 @@ CREATE TABLE wa_purge (
 CREATE TABLE wa_kept (note TEXT PRIMARY KEY);
 
 -- Day notes that had words their sender has since edited or deleted, until the index and the
--- traces have nothing of them. One the person has made theirs stays here while it is there.
+-- traces have nothing of them. One brain does not write stays after that.
 CREATE TABLE wa_withdrawn (
     chat INTEGER NOT NULL,
     day TEXT NOT NULL,
     path TEXT NOT NULL,
+    -- The index and the traces were purged while brain did not write the day.
+    purged INTEGER NOT NULL DEFAULT 0 CHECK (purged IN (0, 1)),
     PRIMARY KEY (chat, day, path)
 );
 -- A held chat is something the person told brain.

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use brain_index::whatsapp::{
-    DELETED, REMOVED, UNREADABLE, WaChange, WaLine, WaMissing, WaNamed, WaQuote,
+    DELETED, REMOVED, UNREAD, UNREADABLE, WaChange, WaLine, WaMissing, WaNamed, WaQuote,
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -300,7 +300,7 @@ fn content(message: &wa::Message) -> Option<Content<'_>> {
 /// What a line keeps of what it replies to.
 struct Quoted {
     text: String,
-    chat: [u8; 32],
+    chats: [[u8; 32]; 2],
     author: [u8; 32],
     id: String,
 }
@@ -381,7 +381,7 @@ impl Who<'_, '_> {
         }
         Ok(Some(Quoted {
             text: quoted.text.chars().take(QUOTED).collect(),
-            chat: self.hash(&from),
+            chats: self.hashes(&from)?,
             author: self.hash(&author),
             id: id.to_owned(),
         }))
@@ -409,7 +409,7 @@ impl Who<'_, '_> {
         let held = self.held(&chat, &sender)?;
         let new = match changed.change {
             Change::Edit(said) => Some(said.and_then(content).map_or_else(
-                || ("unread", "[could not read this edit]".to_owned()),
+                || (UNREAD.0, UNREAD.1.to_owned()),
                 |said| (said.kind, said.text),
             )),
             Change::Delete | Change::Remove => None,
@@ -545,7 +545,7 @@ impl Who<'_, '_> {
             text: Some(&said.text),
             quote: quote.as_ref().map(|quote| WaQuote {
                 text: &quote.text,
-                chat: &quote.chat,
+                chats: [&quote.chats[0], &quote.chats[1]],
                 author: &quote.author,
                 id: &quote.id,
             }),
@@ -612,6 +612,17 @@ fn apply(tx: &Tx, brought: &Brought, zone: &TimeZone) -> anyhow::Result<(Vec<Day
     Ok((days.into_iter().collect(), took))
 }
 
+/// The author a delete in a group names, when its key does not say the line is the deleter's
+/// own: whose line an admin's delete takes.
+fn named_author(done: &Done, chat: &Jid) -> Option<Jid> {
+    let key = done.key.filter(|key| {
+        matches!(done.change, Change::Delete)
+            && chat.server == Server::Group
+            && key.from_me != Some(true)
+    })?;
+    address(&key.participant)
+}
+
 /// What the port tells of the message `info`, unless it is a status: a message of its own, an
 /// edit or delete of another, or both.
 fn told<'a>(info: &'a MessageInfo, said: Option<&'a wa::Message>) -> Brought<'a> {
@@ -647,14 +658,11 @@ fn told<'a>(info: &'a MessageInfo, said: Option<&'a wa::Message>) -> Brought<'a>
         }
         return brought;
     };
-    // Only an admin's delete is of another's line: the one it names as the author.
-    let by_admin = done.key.filter(|key| {
-        matches!(done.change, Change::Delete)
-            && info.edit == EditAttribute::AdminRevoke
-            && source.chat.server == Server::Group
-            && key.from_me != Some(true)
-    });
-    let (sender, from_me, change) = match by_admin.and_then(|key| address(&key.participant)) {
+    // Only an admin's delete is of another's line, and live the stanza says which is one.
+    let by_admin = (info.edit == EditAttribute::AdminRevoke)
+        .then(|| named_author(&done, &source.chat))
+        .flatten();
+    let (sender, from_me, change) = match by_admin {
         Some(author) => (author, false, Change::Remove),
         None => (source.sender.clone(), source.is_from_me, done.change),
     };
@@ -805,16 +813,24 @@ fn past(chunk: &Chunk) -> Brought<'_> {
                 None => Some(id),
             };
             if let (Some(done), Some(target)) = (&done, target) {
+                // History has no stanza to say a delete is an admin's. The phone it comes from
+                // took it, so an author it names who is not its sender is believed.
+                let by_admin = named_author(done, &chat)
+                    .filter(|author| author.to_user_jid() != sender.to_user_jid());
+                let (sender, from_me, change) = match by_admin {
+                    Some(author) => (author, false, Change::Remove),
+                    None => (sender.clone(), from_me, done.change),
+                };
                 brought.changed.push(Changed {
                     chat: chat.clone(),
-                    sender: sender.clone(),
+                    sender,
                     from_me,
                     id: target,
                     at: done
                         .at
                         .and_then(|at| Timestamp::from_millisecond(at).ok())
                         .unwrap_or(at),
-                    change: done.change,
+                    change,
                 });
             }
             // As in a live message, only an edited message as it now is has words of its own.

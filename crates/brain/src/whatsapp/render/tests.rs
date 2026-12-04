@@ -81,7 +81,7 @@ fn keep(h: &Home, said: &Said) {
                     .zip(author.as_ref())
                     .map(|((text, _), author)| WaQuote {
                         text,
-                        chat: author,
+                        chats: [author, author],
                         author,
                         id: "quoted",
                     }),

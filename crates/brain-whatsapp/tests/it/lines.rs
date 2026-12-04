@@ -747,6 +747,23 @@ async fn a_delete_of_ones_own_line_is_a_senders() {
     );
 }
 
+/// An admin's delete whose author does not read is its sender's own delete, and reaches nobody
+/// else's line.
+#[tokio::test]
+async fn an_admin_delete_with_an_unreadable_author_takes_nobody_elses_line() {
+    let (h, session) = linked().await;
+    keep(&session, info(GROUP, PN, "g1", "Pat"), words("one")).await;
+    keep(&session, info(GROUP, OTHER, "g1", "Sam"), words("two")).await;
+
+    let admins = changing(GROUP, OTHER, EditAttribute::AdminRevoke);
+    keep(&session, admins, revoke_of("g1", Some("nonsense@@"))).await;
+
+    assert_eq!(
+        h.text("SELECT state || ' ' || kind || ' ' || text FROM wa_lines ORDER BY rowid"),
+        ["live text one", "deleted deleted "]
+    );
+}
+
 #[tokio::test]
 async fn delete_for_me_changes_nothing() {
     let (h, session) = linked().await;
@@ -848,6 +865,105 @@ async fn a_held_chat_takes_no_new_words_and_still_gives_up_old_ones() {
     for words in ["quokka-one", "quokka-two", "quokka-new", "quokka-parked"] {
         assert!(!h.on_disk(words), "{words}");
     }
+}
+
+/// An edit that waits is emptied by a newer one that a hold lets store nothing of, so the
+/// original that comes after an unhold shows neither.
+#[tokio::test]
+async fn a_newer_edit_in_a_held_chat_takes_the_parked_words() {
+    let (h, session) = linked().await;
+    edit(&session, "m1", "quokka-a", 60).await;
+    h.set("+15550001111", HeldBy::Person, Delete::OnAYes);
+
+    edit(&session, "m1", "quokka-b", 120).await;
+
+    assert_eq!(parked(&h), ["m1|"]);
+    for words in ["quokka-a", "quokka-b"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+    h.run("DELETE FROM wa_holds");
+    said(&session, "m1", "quokka-first").await;
+    assert_eq!(states(&h), ["m1|edited|text|"]);
+    assert!(!h.on_disk("quokka-first"));
+}
+
+/// A waiting edit's seven days run from the newest one heard.
+#[tokio::test]
+async fn a_newer_waiting_edit_starts_its_seven_days_again() {
+    let (h, session) = linked().await;
+    let waiting = |h: &Home| h.text("SELECT text || (parked_at > 0) FROM wa_pending");
+    edit(&session, "m1", "second", 60).await;
+    h.run("UPDATE wa_pending SET parked_at = 0");
+
+    edit(&session, "m1", "first", 30).await;
+    assert_eq!(waiting(&h), ["second0"]);
+    edit(&session, "m1", "third", 90).await;
+    assert_eq!(waiting(&h), ["third1"]);
+}
+
+/// History gives an edited message no time of its edit, so two that differ cannot be ordered:
+/// one of them was withdrawn, and neither is kept.
+#[tokio::test]
+async fn two_history_forms_that_differ_keep_neither_text() {
+    let (h, session) = linked().await;
+    let chunk = |text| {
+        let now = saying(PN, "m1", wrapped(words(text), "edited"));
+        synced(vec![conversation(PN, None, vec![now])])
+    };
+    let one = chunk("quokka-one");
+    session.keep_history(&one, &zone()).await.unwrap();
+    assert_eq!(session.keep_history(&one, &zone()).await.unwrap(), []);
+    assert_eq!(states(&h), ["m1|edited|text|quokka-one"]);
+
+    let two = chunk("quokka-two");
+    session.keep_history(&two, &zone()).await.unwrap();
+
+    let neither = ["m1|edited|unread|[could not read this edit]"];
+    assert_eq!(states(&h), neither);
+    for words in ["quokka-one", "quokka-two"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+    // Brought again, neither comes back, and no day is written again for it.
+    for again in [&one, &two] {
+        assert_eq!(session.keep_history(again, &zone()).await.unwrap(), []);
+        assert_eq!(states(&h), neither);
+    }
+    // An edit with a time of its own is later than the message.
+    edit(&session, "m1", "since", 60).await;
+    assert_eq!(states(&h), ["m1|edited|text|since"]);
+}
+
+/// History can have an admin's delete as the protocol says it, with no stanza to say whose line
+/// it takes: the phone it comes from took it, so the author it names is believed.
+#[tokio::test]
+async fn a_history_admin_delete_in_protocol_form_takes_the_authors_line() {
+    let (h, session) = linked().await;
+    keep(
+        &session,
+        info(GROUP, PN, "g1", "Pat"),
+        words("quokka-group"),
+    )
+    .await;
+    keep(&session, info(GROUP, PN, "g2", "Pat"), words("two")).await;
+    let by = |participant, id, message| {
+        let mut past = past(GROUP, id, false, Some(participant), "");
+        past.message.as_option_mut().unwrap().message = Some(message).into();
+        past
+    };
+    // The second names its own sender as the author: that is their own delete.
+    let chunk = synced(vec![conversation(
+        GROUP,
+        None,
+        vec![
+            by(OTHER, "r1", revoke_of("g1", Some(PN))),
+            by(PN, "r2", revoke_of("g2", Some(PN))),
+        ],
+    )]);
+
+    session.keep_history(&chunk, &zone()).await.unwrap();
+
+    assert_eq!(states(&h), ["g1|deleted|removed|", "g2|deleted|deleted|"]);
+    assert!(!h.on_disk("quokka-group"));
 }
 
 async fn renamed(session: &SessionStore, group: &str, subject: &str) {
@@ -1248,6 +1364,75 @@ async fn an_edit_waiting_in_a_chat_that_stayed_finds_its_line() {
         h.text("SELECT chat || state FROM wa_lines WHERE msg_id = 'old'"),
         ["1deleted"]
     );
+}
+
+/// A reply under the number that quotes the message `id` of theirs as `text`.
+fn reply_to(id: &str, text: &str) -> wa::Message {
+    let mut reply = reply(words(text), PN, None);
+    let said = reply.extended_text_message.as_option_mut().unwrap();
+    said.context_info.as_option_mut().unwrap().stanza_id = Some(id.into());
+    reply
+}
+
+/// The linked id's chat stays beside the number's, and what is quoted of it later still leaves
+/// with what was taken back there.
+#[tokio::test]
+async fn a_reply_quoting_a_line_deleted_in_a_stayed_chat_keeps_no_quote() {
+    let (h, session) = linked().await;
+    keep(&session, info(LID, LID, "old", "Pat"), words("old")).await;
+    said(&session, "new", "new").await;
+    h.run("UPDATE wa_chats SET dir = 'Pat' WHERE id = 1");
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+    revoke(&session, "old").await;
+
+    let late = reply_to("old", "quokka-quoted");
+    keep(&session, info(PN, PN, "r1", "Pat"), late).await;
+
+    assert_eq!(h.count("wa_chats"), 2);
+    assert!(!h.on_disk("quokka-quoted"));
+}
+
+/// A quote kept before the pair, of a line edited in the chat that then stays, leaves at the
+/// pair.
+#[tokio::test]
+async fn a_quote_of_a_line_in_a_stayed_chat_leaves_at_the_pair() {
+    let (h, session) = linked().await;
+    keep(&session, info(LID, LID, "old", "Pat"), words("first")).await;
+    let by_id = changing(LID, LID, EditAttribute::MessageEdit);
+    keep(&session, by_id, edit_of("old", "second", 60)).await;
+    let quoting = reply_to("old", "quokka-quoted");
+    keep(&session, info(PN, PN, "r1", "Pat"), quoting).await;
+    h.run("UPDATE wa_chats SET dir = 'Pat' WHERE id = 1");
+    assert!(h.on_disk("quokka-quoted"));
+
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+
+    assert_eq!(h.count("wa_chats"), 2);
+    assert!(!h.on_disk("quokka-quoted"));
+}
+
+/// A quote of a message whose edit still waits under the other address leaves at the pair.
+#[tokio::test]
+async fn a_quote_of_a_line_whose_edit_waits_leaves_at_the_pair() {
+    let (h, session) = linked().await;
+    let by_id = changing(LID, LID, EditAttribute::MessageEdit);
+    keep(&session, by_id, edit_of("m1", "second", 60)).await;
+    let quoting = reply_to("m1", "quokka-quoted");
+    keep(&session, info(PN, PN, "r1", "Pat"), quoting).await;
+    assert!(h.on_disk("quokka-quoted"));
+
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+
+    assert!(!h.on_disk("quokka-quoted"));
 }
 
 #[tokio::test]
