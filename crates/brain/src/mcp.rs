@@ -917,9 +917,9 @@ impl Server {
     async fn share(&self, Parameters(a): Parameters<ShareArgs>) -> Result<String, String> {
         self.blocking("share", a, |s, a| {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
-            let said = share::last_failure(&s.dirs)?.map(|failed| failed + "\n");
+            let said = share::last_failure(&s.dirs)?.map(|failed| cut(&failed, ERROR_BYTES) + "\n");
             share::ask(&s.dirs, &vault, &a.folder, s.clock.now())?;
-            Ok(escape(&said.unwrap_or_default()) + share::ASKED)
+            Ok(said.unwrap_or_default() + share::ASKED)
         })
         .await
     }

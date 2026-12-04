@@ -2,6 +2,8 @@
 
 use std::fs;
 
+#[cfg(unix)]
+use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::fs::Lock;
 use serde_json::{Value, json};
 
@@ -386,7 +388,7 @@ fn the_window_says_how_many_notes_will_be_shared() {
     h.put("work/d.md", "---\nvisibility: private\n---\nquokka\n");
     h.run(&["index"]);
     let d = asking(&h, &window(&h, "exit 1"), &[]);
-    leave(&h, "work", jiff::Timestamp::now());
+    leave(&h, "work", SystemClock.now());
     wait_result(&h, &d, "no");
     let said = &shown(&h)[0];
     assert!(said.starts_with("run|Share these notes?|"), "{said}");
@@ -405,7 +407,7 @@ fn the_window_names_the_whole_notes_folder_and_one_note() {
     h.put("a.md", "quokka\n");
     h.run(&["index"]);
     let d = asking(&h, &window(&h, "exit 0"), &[]);
-    leave(&h, "", jiff::Timestamp::now());
+    leave(&h, "", SystemClock.now());
     wait_result(&h, &d, "yes");
     let said = &shown(&h)[0];
     assert!(said.contains("1 note in your whole notes folder"), "{said}");
@@ -433,6 +435,24 @@ fn a_session_cannot_grant_a_share() {
     assert_eq!(shared_folder(&h), None);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_long_window_failure_does_not_flood_a_session() {
+    let h = two();
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .set_meta("share.result", &format!("failed: {}", "<".repeat(100_000)))
+        .unwrap();
+    let _daemon = writer(&h);
+    let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
+    assert!(!err, "{reply}");
+    assert!(reply.len() < 3_000, "{} bytes", reply.len());
+    assert!(
+        reply.ends_with("nothing is shared until you say yes"),
+        "{reply}"
+    );
+}
+
 #[test]
 fn a_session_can_stop_sharing_at_once() {
     let h = two();
@@ -449,7 +469,7 @@ fn a_yes_after_share_off_is_ignored() {
     let h = two();
     let (gate, stub) = held_window(&h);
     let d = asking(&h, &stub, &[]);
-    leave(&h, "work", jiff::Timestamp::now());
+    leave(&h, "work", SystemClock.now());
     until("the window", || !shown(&h).is_empty(), || d.stderr());
     h.run(&["share", "off"]);
     fs::write(gate, "").unwrap();
@@ -462,7 +482,7 @@ fn a_yes_after_share_off_is_ignored() {
 fn a_killed_daemon_leaves_nothing_shared() {
     let h = two();
     let d = asking(&h, &window(&h, "exec sleep 20"), &[]);
-    leave(&h, "work", jiff::Timestamp::now());
+    leave(&h, "work", SystemClock.now());
     until("the window", || !shown(&h).is_empty(), || d.stderr());
     drop(d);
     assert_eq!(shared_folder(&h), None);
@@ -503,7 +523,7 @@ fn a_window_that_fails_is_said_to_the_person() {
 fn a_malformed_request_opens_no_window() {
     let h = two();
     let d = asking(&h, &window(&h, "exit 0"), &[]);
-    let no_folder = json!({"at": jiff::Timestamp::now()}).to_string();
+    let no_folder = json!({"at": SystemClock.now()}).to_string();
     for (n, raw) in ["{", no_folder.as_str()].into_iter().enumerate() {
         leave_raw(&h, raw);
         until(
@@ -522,7 +542,7 @@ fn a_malformed_request_opens_no_window() {
 fn a_request_naming_a_folder_the_daemon_refuses_opens_no_window() {
     let h = two();
     let d = asking(&h, &window(&h, "exit 0"), &[]);
-    leave(&h, "../..", jiff::Timestamp::now());
+    leave(&h, "../..", SystemClock.now());
     wait_result(&h, &d, "failed: ");
     wait_said(&d, "is not inside your notes folder");
     assert_eq!(shown(&h), Vec::<String>::new());
@@ -534,7 +554,7 @@ fn a_request_naming_a_folder_the_daemon_refuses_opens_no_window() {
 fn a_request_from_the_future_is_dropped() {
     let h = two();
     let d = asking(&h, &window(&h, "exit 0"), &[]);
-    let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    let later = SystemClock.now() + jiff::SignedDuration::from_hours(1);
     leave(&h, "work", later);
     wait_said(&d, "from the future");
     assert!(!requests(&h).join("share.json").exists());
@@ -546,7 +566,7 @@ fn a_request_from_the_future_is_dropped() {
 fn a_stale_request_opens_no_window() {
     let h = two();
     let d = asking(&h, &window(&h, "exit 0"), &[]);
-    let old = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(11);
+    let old = SystemClock.now() - jiff::SignedDuration::from_mins(11);
     leave(&h, "work", old);
     wait_said(&d, "too old");
     assert!(!requests(&h).join("share.json").exists());
@@ -566,9 +586,9 @@ fn a_second_ask_during_the_read_is_not_lost() {
         &window(&h, "exit 1"),
         &[("BRAIN_TEST_SHARE_GATE", gate.to_str().unwrap())],
     );
-    leave(&h, "work", jiff::Timestamp::now());
+    leave(&h, "work", SystemClock.now());
     until("the held read", || waiting.exists(), || d.stderr());
-    leave(&h, "other", jiff::Timestamp::now());
+    leave(&h, "other", SystemClock.now());
     fs::remove_file(&waiting).unwrap();
     until("both windows", || shown(&h).len() == 2, || d.stderr());
     let shown = shown(&h);
@@ -582,9 +602,9 @@ fn one_request_opens_one_window() {
     let h = two();
     let (gate, stub) = held_window(&h);
     let d = asking(&h, &stub, &[]);
-    leave(&h, "work", jiff::Timestamp::now());
+    leave(&h, "work", SystemClock.now());
     until("the window", || !shown(&h).is_empty(), || d.stderr());
-    leave(&h, "other", jiff::Timestamp::now());
+    leave(&h, "other", SystemClock.now());
     // Twenty polls with the first window still open.
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));

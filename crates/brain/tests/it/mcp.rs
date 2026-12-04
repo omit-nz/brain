@@ -1206,6 +1206,8 @@ fn no_tool_can_flood_a_session() {
         ("room_post", json!({"text": huge})),
         ("room_post", json!({"room": huge, "text": "x"})),
         ("room_new", json!({"as": huge})),
+        ("share", json!({"folder": huge})),
+        ("share_off", json!({})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -1252,7 +1254,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 11] {
+fn each_tool(word: &str) -> [(&'static str, Value); 13] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1265,6 +1267,8 @@ fn each_tool(word: &str) -> [(&'static str, Value); 11] {
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
         ("tutorial", json!({})),
+        ("share", json!({"folder": word})),
+        ("share_off", json!({})),
     ]
 }
 
