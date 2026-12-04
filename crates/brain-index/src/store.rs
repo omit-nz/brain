@@ -9,7 +9,7 @@ use anyhow::Context;
 use brain_platform::fs::{FileId, create_dir_private, remove};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Span, Timestamp};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::db::{self, Durability};
@@ -116,6 +116,19 @@ impl Store {
         let conn = db::open_existing(&data.join(files::STORE), MIGRATIONS, Durability::Full)?
             .ok_or(Updating)?;
         Ok(Store { conn })
+    }
+
+    /// The id of the vault row whose path is `root`, and whether brain made the folder.
+    pub fn vault_at(&self, root: &Path) -> anyhow::Result<Option<(Uuid, bool)>> {
+        let row: Option<(String, bool)> = self
+            .conn
+            .query_row(
+                "SELECT id, made FROM vaults WHERE path = ?1",
+                [root.to_string_lossy()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(id, made)| Ok((id.parse()?, made))).transpose()
     }
 
     /// Records that the traces of these notes were purged, so no later pass asks again.

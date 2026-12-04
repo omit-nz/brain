@@ -1159,7 +1159,7 @@ fn history_holds_no_body_text() {
 }
 
 #[test]
-fn a_pass_writes_no_file() {
+fn a_pass_writes_nothing_once_the_mark_is_there() {
     let f = Fixture::new();
     f.put("a.md", "a note with no id\n");
     f.put("b/c.md", "---\ntitle: c\n---\nanother\n");
@@ -1177,10 +1177,33 @@ fn a_pass_writes_no_file() {
         );
         out
     };
+    pass(&f);
     let before = snapshot(&f);
     pass(&f);
     pass(&f);
     assert_eq!(snapshot(&f), before);
+}
+
+/// A renamed vault carries its mark to a path with no record. Until a pass can tell that it is the
+/// same vault, it takes a record of its own and the mark is left as it is.
+#[test]
+fn a_mark_another_record_holds_is_not_taken_twice() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let elsewhere = tempfile::tempdir().unwrap();
+    for file in ["a.md", ".brain"] {
+        fs::copy(f.vault.path().join(file), elsewhere.path().join(file)).unwrap();
+    }
+    let mark = fs::read(elsewhere.path().join(".brain")).unwrap();
+    let done = f
+        .index()
+        .reindex(&Vault::open(elsewhere.path()).unwrap(), crate::now())
+        .unwrap();
+    assert!(done.mark_problem.unwrap().contains("another vault"));
+    assert_eq!(fs::read(elsewhere.path().join(".brain")).unwrap(), mark);
+    let ids: i64 = one(&f.store(), "SELECT count(DISTINCT id) FROM vaults", []);
+    assert_eq!(ids, 2);
 }
 
 #[test]

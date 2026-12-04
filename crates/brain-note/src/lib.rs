@@ -6,6 +6,7 @@ mod frontmatter;
 pub mod gate;
 pub mod guard;
 mod links;
+pub mod mark;
 mod note;
 mod prose;
 pub mod sharing;

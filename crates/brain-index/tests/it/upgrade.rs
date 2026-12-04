@@ -157,7 +157,30 @@ fn an_upgraded_vault_keeps_every_id() {
     assert_eq!(ids["c.md"], THREE);
     assert_ne!(ids["0-copy.md"], ONE);
     assert_eq!(one::<i64>(&f.store(), "SELECT count(*) FROM ids", []), 0);
-    assert_eq!(files_of(&f), before, "no file written");
+    let marked: Vec<_> = files_of(&f)
+        .into_iter()
+        .filter(|(name, ..)| name != ".brain")
+        .collect();
+    assert_eq!(marked, before, "no file written but the mark");
+}
+
+#[test]
+fn an_upgrade_adds_only_the_vault_mark() {
+    let f = Fixture::new();
+    with_six(&f);
+    let before = files_of(&f);
+    upgrade(&f).unwrap();
+    let mut idx = Index::open(f.data.path()).unwrap();
+    f.pass(&mut idx);
+    let after = files_of(&f);
+    let mark: Vec<_> = after.iter().filter(|(n, ..)| n == ".brain").collect();
+    assert_eq!(mark.len(), 1);
+    let rest: Vec<_> = after
+        .iter()
+        .filter(|(n, ..)| n != ".brain")
+        .cloned()
+        .collect();
+    assert_eq!(rest, before);
 }
 
 /// An embedder that must never be asked: the upgrade keeps every vector.
@@ -514,11 +537,76 @@ fn a_store_marker_beside_an_old_index_migrates() {
 fn a_second_computer_migrates() {
     let f = Fixture::new();
     with_six(&f);
-    f.put(".brain", "id: 0193b000-0000-7000-8000-0000000000ff\n");
+    f.put(
+        ".brain",
+        &mark("0193b000-0000-7000-8000-0000000000ff", false),
+    );
     upgrade(&f).unwrap();
     assert!(data_file(&f, files::STORE).exists());
+    assert_eq!(
+        one::<String>(&f.store(), "SELECT id FROM vaults", []),
+        "0193b000-0000-7000-8000-0000000000ff"
+    );
+    assert!(!one::<bool>(&f.store(), "SELECT made FROM vaults", []));
     let ids: std::collections::HashMap<String, String> = record_ids(&f).into_iter().collect();
     assert_eq!(ids["a.md"], ONE);
+}
+
+fn mark(id: &str, made: bool) -> String {
+    format!("id = \"{id}\"\nmade = {made}\n")
+}
+
+#[test]
+fn a_found_mark_is_kept() {
+    let f = Fixture::new();
+    with_six(&f);
+    // The layout rule would call this vault one brain made.
+    f.put("0-inbox/x.md", "x\n");
+    f.put("working-memory/y.md", "y\n");
+    f.put(
+        ".brain",
+        &mark("0193b000-0000-7000-8000-0000000000ff", false),
+    );
+    upgrade(&f).unwrap();
+    assert!(!one::<bool>(&f.store(), "SELECT made FROM vaults", []));
+}
+
+#[test]
+fn an_unreadable_mark_stops_the_migration_and_says_why() {
+    let f = Fixture::new();
+    with_six(&f);
+    f.put(".brain", "id = \"x\"\n");
+    let err = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
+    let said = format!("{err:#}");
+    assert!(
+        said.contains("brain cannot read .brain in") && said.contains("fix it or take it out"),
+        "{said}"
+    );
+    assert!(!data_file(&f, files::STORE).exists());
+    fs::remove_file(f.vault.path().join(".brain")).unwrap();
+    upgrade(&f).unwrap();
+    assert!(data_file(&f, files::STORE).exists());
+}
+
+/// A vault brain made is marked by the first start, before any pass.
+#[test]
+fn ready_marks_a_new_vault_from_its_record() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    let id: String = one(&f.store(), "SELECT id FROM vaults", []);
+    let path = f.vault.path().join(".brain");
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.contains(&id), "{written}");
+    // With the store and the index already there, ready alone writes a mark that was taken out,
+    // and leaves one that names another vault.
+    fs::remove_file(&path).unwrap();
+    ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), written);
+    let another = mark("0193b000-0000-7000-8000-0000000000ff", false);
+    fs::write(&path, &another).unwrap();
+    ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), another);
 }
 
 /// A store a release behind is migrated by the writer's start, so the index opens over it.

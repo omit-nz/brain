@@ -2,6 +2,7 @@ mod dates;
 mod exemptions;
 mod gate;
 mod guard;
+mod mark;
 mod prose;
 mod vault;
 

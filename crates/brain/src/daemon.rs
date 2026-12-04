@@ -327,6 +327,7 @@ fn serve(
     let mut last_update: Option<Instant> = None;
     let mut last_follow: Option<Instant> = None;
     let mut follow_said = None;
+    let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
     let mut next = Instant::now();
@@ -345,6 +346,12 @@ fn serve(
                 Ok(r) => {
                     forget(dirs, &r, clock.now());
                     eprintln!("{}", terminal(&format!("pass {passes}: {}", summary(&r))));
+                    if r.mark_problem != mark_said {
+                        if let Some(problem) = &r.mark_problem {
+                            eprintln!("{}", terminal(problem));
+                        }
+                        mark_said.clone_from(&r.mark_problem);
+                    }
                     next = Instant::now() + if r.removed > 0 { RETRY } else { BACKSTOP };
                     changed |= r.added + r.changed + r.removed > 0;
                 }

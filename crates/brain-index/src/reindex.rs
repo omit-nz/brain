@@ -11,7 +11,8 @@ use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use brain_note::{Disclosure, Entry, Note, Place, Skip, Vault, rel_key};
+use brain_note::mark::{self, Mark};
+use brain_note::{Disclosure, Entry, Layout, Note, Place, Skip, Vault, rel_key};
 use brain_platform::fs::{FileId, file_id};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -22,7 +23,7 @@ use uuid::Uuid;
 
 use crate::embed::{RECIPE, input};
 use crate::identity::{Held, Seen, Step, claim, hashed_path};
-use crate::{Index, store};
+use crate::{Index, store, vaults};
 
 const BATCH: usize = 200;
 
@@ -36,6 +37,8 @@ const LINES: [(&str, &str); 4] = [
 
 #[derive(Debug, Default)]
 pub struct Reindexed {
+    /// What is wrong with the vault's mark, which the pass leaves as it is.
+    pub mark_problem: Option<String>,
     pub added: usize,
     pub changed: usize,
     pub moved: usize,
@@ -142,6 +145,7 @@ impl Index {
         let today = now.to_zoned(TimeZone::system()).date();
         let abort_after = abort_after();
         let (vault_id, source) = self.vault_row(&vault.root)?;
+        let mark_problem = self.mark(&vault.root, &vault_id)?;
         self.belong_to(&vault_id)?;
         // The folder as it was when the pass began: a change of folder between passes owes nothing,
         // since a note that only changed membership because the folder did is never compared.
@@ -181,7 +185,10 @@ impl Index {
                 here_at.insert(&r.path, i);
             }
         }
-        let mut out = Reindexed::default();
+        let mut out = Reindexed {
+            mark_problem,
+            ..Reindexed::default()
+        };
         // Records the walk saw but left as they are (W1 to W3), the ones of those leaving search,
         // and the ones whose confirmed words go.
         let mut untouched: HashSet<usize> = HashSet::new();
@@ -545,7 +552,20 @@ impl Index {
             .optional()?;
         let vault = match held {
             Some(id) => id,
-            None => new_vault(&tx, root)?,
+            None => {
+                let mut mark = mark::read(root).ok().flatten();
+                // A mark another row holds came with a renamed or copied folder.
+                if let Some(m) = &mark
+                    && tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM store.vaults WHERE id = ?1)",
+                        [m.id.to_string()],
+                        |r| r.get(0),
+                    )?
+                {
+                    mark = None;
+                }
+                new_vault(&tx, root, mark)?
+            }
         };
         let source: i64 = tx.query_row(
             "SELECT id FROM store.sources WHERE vault = ?1 AND kind = 'home'",
@@ -554,6 +574,32 @@ impl Index {
         )?;
         tx.commit()?;
         Ok((vault, source))
+    }
+
+    /// Writes the vault's mark when the folder has none, and says what is wrong with one that is
+    /// there: it is never repaired, and never stops a pass.
+    fn mark(&self, root: &Path, vault: &str) -> anyhow::Result<Option<String>> {
+        if !matches!(mark::read(root), Ok(None)) {
+            return Ok(vaults::mark_problem(root, vault));
+        }
+        let made: bool = self.conn.query_row(
+            "SELECT made FROM store.vaults WHERE id = ?1",
+            [vault],
+            |r| r.get(0),
+        )?;
+        let written = mark::write(
+            root,
+            &Mark {
+                id: vault.parse()?,
+                made,
+            },
+        );
+        Ok(written.err().map(|e| {
+            format!(
+                "brain could not write .brain in {}: {e}; it goes on without it",
+                root.display()
+            )
+        }))
     }
 
     /// Makes the index the vault's, dropping every row of another vault in the same transaction
@@ -711,10 +757,19 @@ fn said(n: &Note) -> (Option<String>, Option<String>) {
     )
 }
 
-/// A vault's row and its home source, made by brain when it holds brain's two folders. Its id.
-pub(crate) fn new_vault(tx: &Transaction<'_>, root: &Path) -> anyhow::Result<String> {
-    let id = Uuid::now_v7().to_string();
-    let made = root.join("0-inbox").is_dir() && root.join("working-memory").is_dir();
+/// A vault's row and its home source. Its id and who made it are what `mark` says; without one the
+/// id is new, and brain made the folder when it holds brain's two.
+pub(crate) fn new_vault(
+    tx: &Transaction<'_>,
+    root: &Path,
+    mark: Option<Mark>,
+) -> anyhow::Result<String> {
+    let layout = Layout::default();
+    let Mark { id, made } = mark.unwrap_or_else(|| Mark {
+        id: Uuid::now_v7(),
+        made: root.join(&layout.inbox).is_dir() && root.join(&layout.memory).is_dir(),
+    });
+    let id = id.to_string();
     let root = root.to_string_lossy();
     tx.execute(
         "INSERT INTO store.vaults(id, path, save_folder, made) VALUES (?1, ?2, '0-inbox', ?3)",

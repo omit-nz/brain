@@ -15,6 +15,7 @@ pub mod sessions;
 mod sharing;
 pub mod store;
 pub mod upgrade;
+mod vaults;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -101,6 +102,17 @@ impl Index {
             "brain's index still holds {path}; it is being rebuilt for {} (or run `brain index`)",
             vault.display()
         )
+    }
+
+    /// What is wrong with the mark in `root`, the vault this index holds.
+    pub fn mark_problem(&self, root: &Path) -> anyhow::Result<Option<String>> {
+        let held: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM main.meta WHERE key = 'vault'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(held.and_then(|id| vaults::mark_problem(root, &id)))
     }
 
     pub fn note_count(&self) -> anyhow::Result<usize> {

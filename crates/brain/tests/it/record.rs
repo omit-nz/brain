@@ -309,3 +309,122 @@ fn search_company_with_an_unreadable_store_returns_no_note() {
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stdout).contains("quokka in the open"));
 }
+
+const OTHER: &str = "0193b000-0000-7000-8000-0000000000ee";
+
+/// A vault with a record, marked.
+fn marked() -> Home {
+    let h = Home::new();
+    h.init();
+    h.put("kept.md", "quokka first\n");
+    h.run(&["index"]);
+    h
+}
+
+fn mark_path(h: &Home) -> std::path::PathBuf {
+    h.vault.path().join(".brain")
+}
+
+fn two_ids() -> String {
+    format!("id = \"{OTHER}\"\nid = \"{OTHER}\"\nmade = true\n")
+}
+
+#[test]
+fn a_pass_with_a_bad_mark_still_indexes_and_says_so() {
+    let h = marked();
+    fs::write(mark_path(&h), two_ids()).unwrap();
+    let d = Daemon::start_with(&h, &[]);
+    h.put("kept.md", "wombat after\n");
+    until(
+        "the edit found",
+        || h.run(&["search", "wombat"]).contains("kept.md"),
+        || d.stderr(),
+    );
+    assert_eq!(fs::read_to_string(mark_path(&h)).unwrap(), two_ids());
+    assert_eq!(
+        d.stderr().matches("brain cannot read .brain").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+#[test]
+fn a_pass_writes_the_mark_once_and_never_again() {
+    let h = marked();
+    let first = fs::metadata(mark_path(&h)).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    h.put("kept.md", "wombat after\n");
+    h.run(&["index"]);
+    assert_eq!(
+        fs::metadata(mark_path(&h)).unwrap().modified().unwrap(),
+        first
+    );
+}
+
+#[test]
+fn status_reports_a_mark_it_cannot_read() {
+    let h = marked();
+    fs::write(mark_path(&h), two_ids()).unwrap();
+    let said = h.run(&["status"]);
+    assert!(
+        said.contains("brain cannot read .brain in") && said.contains("two ids"),
+        "{said}"
+    );
+    let json = h.json(&["status", "--json"]);
+    assert!(json["mark"].as_str().unwrap().contains(".brain"));
+}
+
+#[test]
+fn a_mark_naming_another_vault_is_reported_not_overwritten() {
+    let h = marked();
+    let other = format!("id = \"{OTHER}\"\nmade = true\n");
+    fs::write(mark_path(&h), &other).unwrap();
+    h.run(&["index"]);
+    assert_eq!(fs::read_to_string(mark_path(&h)).unwrap(), other);
+    let said = h.run(&["status"]);
+    assert!(said.contains("names another vault"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mark_that_cannot_be_written_does_not_stop_a_pass() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = marked();
+    fs::remove_file(mark_path(&h)).unwrap();
+    let vault = h.vault.path();
+    let mode = fs::metadata(vault).unwrap().permissions().mode();
+    fs::set_permissions(vault, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(vault.join("probe"), "x").is_ok() {
+        println!("skipped: this user writes a folder with no write permission");
+        fs::set_permissions(vault, fs::Permissions::from_mode(mode)).unwrap();
+        return;
+    }
+    let out = h.brain().args(["index"]).output().unwrap();
+    fs::set_permissions(vault, fs::Permissions::from_mode(mode)).unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(!mark_path(&h).exists());
+}
+
+#[test]
+fn the_unreadable_mark_message_is_the_one_a_person_can_act_on() {
+    let h = Home::new();
+    h.init();
+    h.put("kept.md", "quokka\n");
+    h.run(&["index"]);
+    let data = h.home.path().join("data");
+    for name in [files::STORE, files::MADE, files::INDEX] {
+        fs::remove_file(data.join(name)).unwrap();
+    }
+    fs::write(mark_path(&h), "id = \"x\"\nmade = true\n").unwrap();
+    let out = h.brain().args(["index"]).output().unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("brain cannot read .brain in") && said.contains("its id is not a UUID"),
+        "{said}"
+    );
+    fs::remove_file(mark_path(&h)).unwrap();
+    h.run(&["index"]);
+    assert!(data.join(files::STORE).exists());
+}

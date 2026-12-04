@@ -1230,6 +1230,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
     let s = idx.stats()?;
     let lost = idx.lost_told(now)?;
+    let mark = idx.mark_problem(&config.vault)?;
     // A store that cannot be read is named, and the rest is still said.
     let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
@@ -1289,6 +1290,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 Ok(held) => json!(held),
                 Err(e) => json!({ "unreadable": format!("{e:#}") }),
             },
+            "mark": mark,
             "setup_unreadable": aside,
             "vault": config.vault,
             "version": version,
@@ -1308,6 +1310,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         },
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
     ];
+    lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));
     }
