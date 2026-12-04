@@ -10,7 +10,7 @@
 
 **Spec:** `docs/specs/2026-11-30-own-store.md`
 
-**Repo:** `~/dev/brain`. This plan builds on plan 1 (`docs/omit/plans/2026-12-02-own-store-1-record.md`) as its executor `own-store-a7` has built it, read from the local ref `plan/own-store-0-7` at commit `12104de` (unpushed; do not merge or cherry-pick it into this branch). Names this plan takes from there: `brain_index::store::{Store, Updating, MIGRATIONS}`, `brain_index::files::{STORE, INDEX}`, `Index::open`, `Index::building`, the temp view `known` made in `Index::with_store`, `db::attach`, `upgrade::{ready, build_store}`, the pass's `vault_row` (decision P2) and `shared_before` (the purge), `daemon::writer_index`, `brain_platform::fs::{file_id, FileId, write_atomic, Privacy}`, and the store columns `vaults(id, path, fs_identity, save_folder, shared_folder, made)`, `sources`, `notes`, `meta`. Plan 2 is built after plan 1 is merged into the branch it runs on; where the merged names differ from these, the merged ones win and the task says so in its commit.
+**Repo:** `~/dev/brain`. This plan was written against plan 1's unmerged branch and checked on 4 December 2026 against main after plan 1 merged (PR #57), with #59 and #60 on it. Names this plan takes from plan 1, all present on main: `brain_index::store::{Store, Updating, MIGRATIONS, copy_today, restore}`, `brain_index::files::{STORE, INDEX}`, `Index::open`, `Index::building`, the temp view `known` made in `Index::with_store`, `db::attach`, `upgrade::{ready, build_store}`, the pass's `vault_row` (decision P2) and `shared_before` (the purge), `daemon::writer_index`, `brain_platform::fs::{file_id, FileId, write_atomic, Privacy}`, and the store columns `vaults(id, path, fs_identity, save_folder, shared_folder, made)`, `sources`, `notes`, `meta`. Main differs in two places that this plan now follows: a Windows file identity keeps no creation time (NTFS tunnelling), so T9's Windows folder identity keeps none either; and PR #57 left three items owed to plan 2 (Robin's rulings of 3 December), which are tasks 14 to 16 and run after T7 and before T8.
 
 ## Vision
 
@@ -104,6 +104,13 @@ Bends ruled by Robin and recorded in the spec, which this plan holds to:
   - setup no longer refuses. Guard: test: `setup_over_a_moved_folder_is_not_refused_for_the_ledger` (T11).
 - No file in the vault is written, moved or touched except `.brain` (spec done line 1: no id or other metadata into a note brain did not make). Guard: test: `an_upgrade_adds_only_the_vault_mark` (T8), which replaces plan 1's byte and time comparison in `an_upgraded_vault_keeps_every_id` for every file but `.brain`.
 
+- "the daemon makes a copy on each day it runs and keeps the newest seven, numbered, so a clock set wrong never deletes one" (spec:37).
+  Guard: test: `a_clock_set_wrong_deletes_no_copy` (T14).
+- "an unreadable one is first moved aside, never deleted, and `brain status` says so" (spec:277).
+  Guard: test: `an_unreadable_store_is_moved_aside_and_restored` and test: `status_says_a_store_was_set_aside` (T15).
+- "A confirmation dated after the copy it was restored from has no words to compare against and asks to be confirmed again" (spec:277).
+  Guard: test: `a_confirmation_newer_than_the_copy_takes_no_words` (T16).
+
 ### Codebase care
 
 - Layering doc: `ARCHITECTURE.md` (Layers, Processes). `brain-platform` holds every operating-system call (the dialog, a folder's identity and where it is now); `brain-note` holds what a note and a vault folder say (`Sharing`, `Mark`); `brain-index` holds the databases and the SQL; `brain` holds commands, the daemon and the MCP tools.
@@ -190,6 +197,7 @@ rusqlite 0.41.1:
 
 ## File Structure
 
+- Tasks 14 to 16 modify `crates/brain-index/src/store.rs`, `upgrade.rs`, `reindex.rs` and `crates/brain/src/cli.rs`.
 - Create: `crates/brain-platform/src/dialog.rs` - the one place a system window opens.
 - `crates/brain-platform/src/fs.rs` (modify): `DirId`, `dir_id` and `DirId::resolve`, a folder's identity and where it is now.
 - Create: `crates/brain-note/src/sharing.rs` - `Sharing`, `named_private`.
@@ -518,7 +526,7 @@ git commit -m "feat: give each vault an id in one hidden file, never read an unr
     | V8 | otherwise | `New { id: None }` | `no_mark_and_no_overlap_is_new` |
 
   - `Store::rebind(&self, vault: &str, root: &str, identity: Option<&str>, reread: bool) -> anyhow::Result<()>`: one transaction sets `vaults.path`, `vaults.fs_identity` and the `home` source's `path`, and records the old path under `meta` key `vault.<id>.was` (a list, kept for the ledger's rekey, T11); when `reread` it also sets `mtime_ns = -1` on every `here` record of the vault, so the next pass reads each file once and refreshes its file identity; embeds nothing, writes no history row (record paths are relative to the root and do not change).
-  - The identity text is `DirId`'s (built here; T10 adds `resolve`): macOS `m:<fsid word 0>:<fsid word 1>:<inode>:<birth ns>`, Windows `w:<volume serial>:<128-bit file id>:<birth ns>` (read from `FileIdInfo` as `file_id` does, so no new feature; it is only compared, never resolved), Linux `l:<volume>:<inode>:<birth ns>`; the words and ids are hex of their unsigned bit pattern (a negative `i32` word is written as its `u32` and read back with `as i32`), the birth time is decimal. `dir_id` is `None` when the platform gives none, and applies plan 1's `stable_ids` to the file system's name it already reads (`f_fstypename` on macOS), so a network or exFAT folder has no identity and V5 asks instead of guessing. `reread` is true when the folder's identity differs from the recorded one, or either is unknown. That covers another volume and also a same-volume copy, backup or restore, whose files have new file ids (spec:133). T9 reads it with `dir_id(path)` and compares it as text; T10 parses it. T9 owns `brain_platform::fs::{DirId, dir_id}` with `Display` and `FromStr`; the macOS `dir_id` reads the two fsid words as the contract row says and the inode and birth time from the folder's own metadata, the Windows one `FileIdInfo` on a handle to the folder itself, the Linux one `statvfs` and the inode of the folder itself (not its parent, as `file_id` does for a file). The equality check in T10 refuses a reused inode through the birth field; the refresh below is what keeps that field true.
+  - The identity text is `DirId`'s (built here; T10 adds `resolve`): macOS `m:<fsid word 0>:<fsid word 1>:<inode>:<birth ns>`, Windows `w:<volume serial>:<128-bit file id>:0` (no creation time, as plan 1's `FileId` there) (read from `FileIdInfo` as `file_id` does, so no new feature; it is only compared, never resolved), Linux `l:<volume>:<inode>:<birth ns>`; the words and ids are hex of their unsigned bit pattern (a negative `i32` word is written as its `u32` and read back with `as i32`), the birth time is decimal. `dir_id` is `None` when the platform gives none, and applies plan 1's `stable_ids` to the file system's name it already reads (`f_fstypename` on macOS), so a network or exFAT folder has no identity and V5 asks instead of guessing. `reread` is true when the folder's identity differs from the recorded one, or either is unknown. That covers another volume and also a same-volume copy, backup or restore, whose files have new file ids (spec:133). T9 reads it with `dir_id(path)` and compares it as text; T10 parses it. T9 owns `brain_platform::fs::{DirId, dir_id}` with `Display` and `FromStr`; the macOS `dir_id` reads the two fsid words as the contract row says and the inode and birth time from the folder's own metadata, the Windows one `FileIdInfo` on a handle to the folder itself, the Linux one `statvfs` and the inode of the folder itself (not its parent, as `file_id` does for a file). The equality check in T10 refuses a reused inode through the birth field; the refresh below is what keeps that field true.
   - `vault_row` (P2) calls `recognise` for a root with no row of its own: `Rebind` runs `Store::rebind` (which a row found through the mark reaches whether or not the folder still holds a `.brain`: the pass writes the mark back when it is absent); `New` inserts the vault (the mark's id when given, `made` from the mark when there is one, else T8's layout rule) and writes `.brain` when absent or naming another id; `Ask` fails the pass with "brain cannot tell which folder is your vault, <a> or <b>; run `brain init` in the one you mean" (V5) or "<path> looks like your vault moved, holding <n>% of its notes; run `brain init` there to say so" (V7), changing nothing. Every pass sets `fs_identity` to the folder's current `dir_id` when the row's path is the root and the stored text differs or is NULL: a folder whose birth time was lowered (macOS lowers a directory's birth time when its mtime is set earlier, as rsync -a and archive extractors do, probed) or that was replaced at the same path (V1 says `Known` whatever is there) must not keep the first folder's identity, or the daemon stops finding it. One `statfs` and one `stat` a pass.
   - `Index::check` (plan 1, `lib.rs`) takes a root whose `.brain` names the index's vault as that vault, so a reader after `init` and before the first pass does not refuse with "still holds".
   - `brain init` and `brain setup` over a folder call `recognise` before `setup::check_vault` and before they write config, and the "notes you already keep" refusal (`is_found`) is skipped when the answer is `Known` or `Rebind` (a vault brain made has no ids in notes it did not write, so it would otherwise be refused in its new place). On `Rebind` they call `Store::rebind` themselves under `writer.lock` when it is free (a running daemon leaves it to its own pass, which `Index::check` above covers). On `Ask` they ask one plain question on the terminal through setup's `ask` (made `pub(crate)`) ("Is this your notes folder, moved?" / "These two folders hold your notes: is this the one?"), and on yes call `Store::rebind` (V7, V5 with this folder) or set the row; no terminal, or no, leaves everything as it was and says so. On `Rebind` or `Known` they say "kept your record of these notes".
@@ -649,3 +657,49 @@ git commit -m "docs: say a note is shared only inside the folder the person chos
 - [ ] **Step 1:** Build a release binary of this branch (`cargo build --release`) and a synthetic brain-made vault of 200 notes from a fixed seed by a script in the scratchpad, never a real vault; make one more copy laid out as an Obsidian vault (an `.obsidian/` folder with a `app.json`) for Obsidian to open.
 - [ ] **Step 2:** Run the five items under `## Live check` exactly as written, with Robin at the machine for the window items. Outside an omit run T13 runs them; inside one, the run's PR body lists them and T13 is skipped.
 - [ ] **Step 3:** Ledger each as `Live check: <item>: <what was seen>`, with the counts.
+
+### Task 14: Copies are numbered, and the newest seven are kept
+
+**Files:**
+- Modify: `crates/brain-index/src/store.rs` (`copy_today`, `restore`, `day_of`)
+- Test: `crates/brain-index/tests/it/store.rs`
+
+**Interfaces:**
+- A copy is `store-copies/<n>.<date>.db`, `n` one above the highest there. `copy_today(data, today)` makes none when the highest numbered copy is dated `today`, then removes all but the seven highest numbered, and any `.tmp.` leftover. `restore` tries copies from the highest number down. No release has made a date-named copy (0.7.0 is untagged), so nothing reads the old names.
+
+- [ ] **Step 1: Write the failing tests:** `a_clock_set_wrong_deletes_no_copy` (copies on seven days, then one dated 2062, then one dated the first day again: the seven highest numbers remain, whatever their dates), `the_newest_seven_copies_are_kept`, `one_copy_a_day`, `restore_takes_the_highest_numbered_copy_that_reads`. The plan 1 tests that pin ageing out by date are rewritten to these.
+- [ ] **Step 2:** `cargo nextest run -p brain-index` Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4:** `cargo nextest run -p brain-index` Expected: PASS.
+- [ ] **Step 5: Commit.** `feat: number the daily copies and keep the newest seven, so a wrong clock deletes none`
+
+### Task 15: An unreadable store is moved aside and restored
+
+**Files:**
+- Modify: `crates/brain-index/src/upgrade.rs` (`ready`), `crates/brain-index/src/store.rs`, `crates/brain/src/cli.rs` (`status`)
+- Test: `crates/brain-index/tests/it/upgrade.rs`, `crates/brain/tests/it/record.rs`
+
+**Interfaces:**
+- `ready`, before U1: a `store.db` that SQLite says is not a database, is corrupt, or fails `PRAGMA quick_check` is renamed, with its `-wal` and `-shm`, to `store.db.unreadable-<unix seconds>`; U1 then restores as for a lost store. Any other failure to open (busy, permission, a newer brain's schema) is returned and nothing moves.
+- `store::set_aside(data) -> Vec<String>`: the unreadable stores there. `brain status` names each: `brain could not read its record of your notes and set it aside as <name>; it went on from the newest copy that read, or a fresh record`. JSON key `store_unreadable`.
+
+- [ ] **Step 1: Write the failing tests:** `an_unreadable_store_is_moved_aside_and_restored` (garbage over the store after a copy: `ready` succeeds, the aside file holds the garbage bytes, the records are the copy's, no shared folder), `an_unreadable_store_with_no_copy_starts_fresh_and_keeps_the_file`, `a_store_from_a_newer_brain_is_not_moved_aside`, `status_says_a_store_was_set_aside`.
+- [ ] **Step 2:** `cargo nextest run -p brain-index --test it upgrade:: && cargo nextest run -p brain --test it record::` Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4:** `cargo nextest run --workspace` Expected: PASS.
+- [ ] **Step 5: Commit.** `feat: move an unreadable record aside and go on from its newest copy`
+
+### Task 16: After a restore, a confirmation newer than the copy takes no words
+
+**Files:**
+- Modify: `crates/brain-index/src/store.rs` (`restore`), `crates/brain-index/src/upgrade.rs`, `crates/brain-index/src/reindex.rs` (`keep_words`)
+- Test: `crates/brain-index/tests/it/upgrade.rs`
+
+**Interfaces:**
+- `restore(data, today)` records `meta` key `restored.gap` as `<copy day> <today>` in the restored store. `keep_words`, for a day from the copy's day to the restore's day inclusive, keeps no words: it clears `confirmed_hash`, `confirmed_for` and the `confirmed_words` row, so the note asks to be confirmed again (plan 3 shows it, and `brain confirm` sets the words itself). A line the copy already held is never read as new, so it keeps its words. A confirmation dated after the restore takes the words as ever.
+
+- [ ] **Step 1: Write the failing tests:** `a_confirmation_newer_than_the_copy_takes_no_words` (a record and a new note, each given a `confirmed:` line after the copy and then edited: after restore and a pass, no `confirmed_hash` and no `confirmed_words`), `a_confirmation_in_the_copy_keeps_its_words`, `a_confirmation_after_the_restore_takes_its_words`.
+- [ ] **Step 2:** `cargo nextest run -p brain-index --test it upgrade::` Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4:** `cargo nextest run -p brain-index` Expected: PASS.
+- [ ] **Step 5: Commit.** `feat: after a restore, ask again for a confirmation the copy never saw`
