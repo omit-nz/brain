@@ -581,6 +581,7 @@ fn a_framed_question_finds_its_topic() {
     let found = ask(&f, "what was the latest decision we made on hall rental");
     assert!(!is_gap(&found));
     assert_eq!(paths(&found), ["fees.md"]);
+    assert!(found.near.is_empty(), "answered, so nothing is only close");
 }
 
 #[test]

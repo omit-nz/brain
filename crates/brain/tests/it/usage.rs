@@ -261,7 +261,7 @@ fn on(h: &Home, day: &str, args: &[&str]) -> String {
 }
 
 /// One count on each of `days`.
-fn counted(days: &[&str]) -> Home {
+pub(super) fn counted(days: &[&str]) -> Home {
     let h = Home::new();
     h.init();
     for day in days {

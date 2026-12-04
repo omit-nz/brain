@@ -25,6 +25,7 @@ mod service;
 mod sessions;
 mod setup;
 mod share;
+mod tls;
 mod tutorial;
 mod update;
 mod usage;
