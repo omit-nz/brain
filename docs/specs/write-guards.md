@@ -9,8 +9,6 @@ These replace the write checks of the plugin brain succeeds, which refused the s
 - A `Write` or `Edit` Claude Code makes, through a `PostToolUse` hook with the matcher `Write|Edit` that runs `brain hook post-write` after the file is on disk. It checks the file only when it is a `.md` file inside the notes folder that the vault walk would read: not a dot folder or file, an underscore folder, the archive, a link, a file over 2 MiB or bytes that are not UTF-8. Memory copies (`working-memory/`) are left alone too.
 - The `capture` and `correct` tools of `brain mcp`, before they write.
 
-The same hook also reads a newly created `.md` file outside the notes folder, and says when it calls itself a record to keep, with how to keep it. That is not a guard and checks no rule: `docs/omit/specs/2026-12-03-brain-first-design.md`, Part 1.
-
 A note changed any other way (a shell command, an editor, sync, `brain add` or `brain correct` typed by the person) is not checked.
 
 ## The rules
