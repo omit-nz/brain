@@ -93,7 +93,7 @@ fn racing_openers_share_one_migrated_index() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "1");
+    assert_eq!(v, "2");
 }
 
 /// A changed note waits for a vector of its new text; the old text's vector is kept, so changing

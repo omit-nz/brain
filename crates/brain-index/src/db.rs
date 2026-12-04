@@ -11,7 +11,10 @@ use brain_platform::fs::{create_dir_private, ensure_private_file, remove, replac
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// The index's migrations in order; a database's schema version is how many have run.
-pub const INDEX_MIGRATIONS: &[&str] = &[include_str!("../migrations/index2/0001_index.sql")];
+pub const INDEX_MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/index2/0001_index.sql"),
+    include_str!("../migrations/index2/0002_drop_unscoped_view.sql"),
+];
 
 /// How hard a database holds what it is told. `Full` is for what brain cannot read again from
 /// anywhere else: every commit is synced, and before a migration changes its schema a copy of it

@@ -182,6 +182,27 @@ impl Home {
         fs::write(p, text).unwrap();
     }
 
+    fn store_db(&self) -> std::path::PathBuf {
+        self.home
+            .path()
+            .join("data")
+            .join(brain_index::files::STORE)
+    }
+
+    /// Chooses `folder` as the shared one, the empty string being the whole vault, as the
+    /// daemon would after a yes. A vault row exists once a pass has run.
+    fn share(&self, folder: Option<&str>) {
+        let store = rusqlite::Connection::open(self.store_db()).unwrap();
+        let rows = store
+            .execute("UPDATE vaults SET shared_folder = ?1", [folder])
+            .unwrap();
+        assert!(rows > 0, "no vault row to share");
+    }
+
+    fn share_all(&self) {
+        self.share(Some(""));
+    }
+
     fn json(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.run(args)).unwrap()
     }
@@ -454,6 +475,7 @@ fn shared_only_hides_private_and_inbox_notes() {
     h.put("private/p.md", "quokka folder\n");
     h.put("0-inbox/i.md", "quokka inbox\n");
     h.run(&["index"]);
+    h.share_all();
     let all = h.json(&["search", "quokka", "--json"]);
     assert_eq!(all["hits"].as_array().unwrap().len(), 4);
     let shared = h.json(&["search", "quokka", "--json", "--shared-only"]);
@@ -464,6 +486,20 @@ fn shared_only_hides_private_and_inbox_notes() {
         .map(|h| h["path"].as_str().unwrap())
         .collect();
     assert_eq!(paths, vec!["kept.md"]);
+}
+
+#[test]
+fn a_shared_only_search_with_no_folder_says_so() {
+    let h = Home::new();
+    h.init();
+    h.put("kept.md", "quokka\n");
+    h.run(&["index"]);
+    let said = h.run(&["search", "quokka", "--shared-only"]);
+    assert!(said.contains("no folder is shared yet"), "{said}");
+    assert!(!said.contains("kept.md"), "{said}");
+    let json = h.json(&["search", "quokka", "--json", "--shared-only"]);
+    assert_eq!(json["hits"].as_array().unwrap().len(), 0);
+    assert!(h.run(&["gaps"]).contains("no open gaps"));
 }
 
 #[test]
@@ -601,6 +637,7 @@ fn a_kept_note_can_be_shared() {
     h.init();
     h.run(&["add", "the numbat protocol", "--title", "Numbat"]);
     h.run(&["index"]);
+    h.share_all();
     let shared = h.json(&["search", "numbat", "--json", "--shared-only"]);
     assert_eq!(
         shared["hits"].as_array().unwrap().len(),

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use brain_index::activity::Activity;
 use brain_index::store::Updating;
-use brain_index::{Index, Query, Scope, embed, is_gap};
+use brain_index::{Index, NOTHING_SHARED, Query, Scope, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
@@ -791,6 +791,17 @@ fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool) -> anyhow::Result<()
 fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let idx = reader(dirs, &config)?;
+    if s.shared_only && idx.shared_folder()?.is_none() {
+        let said = if s.json {
+            serde_json::to_string_pretty(
+                &json!({"gap": false, "hits": [], "note": NOTHING_SHARED}),
+            )?
+        } else {
+            NOTHING_SHARED.into()
+        };
+        println!("{said}");
+        return Ok(());
+    }
     let provider = embed::load().ok();
     let q = Query {
         text,

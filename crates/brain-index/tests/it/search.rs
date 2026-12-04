@@ -366,6 +366,7 @@ fn shared_only_never_shows_private_or_inbox_notes() {
     }
     let mut idx = f.index();
     f.pass(&mut idx);
+    f.share_all();
     let p = Concepts::new();
     idx.embed_pending(&p, 50, crate::today()).unwrap();
     let mut q = query("meridian");

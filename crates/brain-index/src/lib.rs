@@ -12,6 +12,7 @@ mod recent;
 mod reindex;
 mod search;
 pub mod sessions;
+mod sharing;
 pub mod store;
 pub mod upgrade;
 
@@ -24,6 +25,7 @@ use rusqlite::{Connection, OptionalExtension};
 pub use embed::{Embedded, HashEmbedder};
 pub use reindex::Reindexed;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, is_gap};
+pub use sharing::NOTHING_SHARED;
 
 pub struct Index {
     conn: Connection,
@@ -61,6 +63,7 @@ impl Index {
                     s.changed_file_ns, s.said AS told_said
              FROM main.notes n JOIN store.notes s ON s.id = n.note",
         )?;
+        sharing::attach(&conn)?;
         Ok(Index { conn })
     }
 

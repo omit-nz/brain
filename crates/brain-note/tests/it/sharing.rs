@@ -105,8 +105,5 @@ fn a_note_that_says_nothing_is_silent() {
         parsed("a/private/x.md", "b").disclosure,
         Disclosure::Private
     );
-    assert_eq!(
-        Note::parse(Path::new("x.md"), "b", Place::Inbox).silent,
-        false
-    );
+    assert!(!Note::parse(Path::new("x.md"), "b", Place::Inbox).silent);
 }

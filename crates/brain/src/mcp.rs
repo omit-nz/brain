@@ -14,7 +14,7 @@ use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::store::{Lost, Updating};
-use brain_index::{Due, Hit, Index, Query, Scope, embed, is_gap, sessions};
+use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
@@ -400,7 +400,13 @@ impl State {
         };
         let started = std::time::Instant::now();
         let (vault, _) = self.current()?;
-        let found = self.index_of(&vault)?.search(&q, provider.as_deref())?;
+        let found = {
+            let index = self.index_of(&vault)?;
+            if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
+                return Ok(NOTHING_SHARED.into());
+            }
+            index.search(&q, provider.as_deref())?
+        };
         let ms = started.elapsed().as_millis();
         usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
         let mut out = Vec::new();

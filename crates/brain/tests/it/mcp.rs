@@ -235,6 +235,7 @@ fn search_company_never_returns_a_private_note() {
             "---\nvisibility: private\n---\nquokka declared private\n",
         ),
     ]);
+    h.share_all();
     let mut m = Mcp::start(&h);
     let (text, err) = m.text("search_company", json!({"query": "quokka"}));
     assert!(!err, "{text}");
@@ -242,6 +243,16 @@ fn search_company_never_returns_a_private_note() {
     assert!(text.contains("shared.md"), "{text}");
     assert!(!text.contains("private/p.md"), "{text}");
     assert!(!text.contains("hidden.md"), "{text}");
+}
+
+#[test]
+fn search_company_says_no_folder_is_shared_yet() {
+    let h = indexed(&[("open.md", "quokka in the open\n")]);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("search_company", json!({"query": "quokka"}));
+    assert!(!err, "{text}");
+    assert!(text.contains("no folder is shared yet"), "{text}");
+    assert!(!text.contains("<note"), "{text}");
 }
 
 #[test]
@@ -1488,6 +1499,7 @@ fn a_one_word_search_answers_from_a_past_session() {
             "I will draft it",
         )],
     );
+    h.share_all();
     let mut m = reranking(&h);
     let text = search(&mut m, "search_my_brain", "meeting");
     assert!(text.contains("<session id=\"s1\""), "{text}");
@@ -1497,6 +1509,7 @@ fn a_one_word_search_answers_from_a_past_session() {
 #[test]
 fn a_transcript_never_reaches_search_company() {
     let h = one_session();
+    h.share_all();
     let mut m = reranking(&h);
     assert!(search(&mut m, "search_my_brain", ASKED).contains("<session "));
     let text = search(&mut m, "search_company", ASKED);
@@ -1646,6 +1659,7 @@ fn a_store_that_cannot_be_read_is_said_and_notes_still_answer() {
     let h = indexed(&[("kiln.md", "the kiln log is by the door\n")]);
     let data = h.home.path().join("data");
     fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
+    h.share_all();
     let mut m = reranking(&h);
     let text = search(&mut m, "search_my_brain", "where is the kiln log");
     assert!(text.contains("kiln.md"), "{text}");

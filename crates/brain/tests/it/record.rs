@@ -288,3 +288,24 @@ fn a_setup_over_an_old_index_upgrades_it() {
     );
     assert_eq!(record_ids(&h), [ID], "no id lost to an empty store");
 }
+
+#[test]
+fn search_company_with_an_unreadable_store_returns_no_note() {
+    let h = Home::new();
+    h.init();
+    h.put("kept.md", "quokka in the open\n");
+    h.run(&["index"]);
+    h.share_all();
+    fs::write(h.store_db(), b"0123456789").unwrap();
+    // The server refuses to start over a store it cannot read, so no tool can answer from it.
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "search_company", "arguments": {"query": "quokka"}}});
+    let out = h
+        .brain()
+        .args(["mcp", "--door", "claude-code"])
+        .write_stdin(format!("{call}\n"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("quokka in the open"));
+}
