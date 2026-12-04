@@ -2306,6 +2306,7 @@ fn the_whatsapp_account_reads_back_its_state_and_ban() {
         state: WaState::Linked,
         ban_until: None,
         request: None,
+        asked_at: None,
         number_tail: None,
         reviewed: false,
     };
@@ -2359,7 +2360,8 @@ fn a_whatsapp_request_changes_neither_a_state_nor_a_linked_accounts_vault() {
     store.wa_request("v", WaRequest::Link, at(1)).unwrap();
     let asked = account_of(&store);
     assert_eq!(asked.state, WaState::Unlinked);
-    assert_eq!(asked.request, Some((WaRequest::Link, at(1))));
+    assert_eq!(asked.request, Some(WaRequest::Link));
+    assert_eq!(asked.asked_at, Some(at(1)));
     // Unlinked, so another vault may take the row.
     store.wa_request("w", WaRequest::Link, at(2)).unwrap();
     assert_eq!(account_of(&store).vault, "w");
@@ -2369,7 +2371,8 @@ fn a_whatsapp_request_changes_neither_a_state_nor_a_linked_accounts_vault() {
     let after = account_of(&store);
     assert_eq!(after.vault, "w");
     assert_eq!(after.state, WaState::Linked);
-    assert_eq!(after.request, Some((WaRequest::Unlink, at(3))));
+    assert_eq!(after.request, Some(WaRequest::Unlink));
+    assert_eq!(after.asked_at, Some(at(3)));
 
     store.wa_drop_request(WaRequest::Link).unwrap();
     assert_eq!(account_of(&store).request, after.request);
@@ -2399,11 +2402,7 @@ fn linking_starts_only_while_a_link_request_stands() {
     assert_eq!(linking.state, WaState::Linking);
     assert_eq!(linking.request, None);
     assert!(!linking.reviewed);
-    let asked_at: String = Connection::open(data.path().join(files::STORE))
-        .unwrap()
-        .query_row("SELECT asked_at FROM wa_account", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(asked_at, at(4).to_string());
+    assert_eq!(linking.asked_at, Some(at(4)));
 
     // A session kept from before is the same link, reviewed as it was.
     store.wa_write(|tx| tx.put(&[1], b"kept")).unwrap();
@@ -2551,7 +2550,7 @@ fn forgetting_a_link_keeps_chats_lines_and_holds() {
     assert_eq!(account.number_tail, None);
     assert_eq!(account.ban_until, None);
     // Still asked, and what was rendered may still be rendered.
-    assert_eq!(account.request, Some((WaRequest::Link, at(2))));
+    assert_eq!(account.request, Some(WaRequest::Link));
     assert!(account.reviewed);
     assert_eq!(store.wa_chats().unwrap().len(), 2);
     assert_eq!(of_chat(data.path(), "wa_lines", 7), 1);

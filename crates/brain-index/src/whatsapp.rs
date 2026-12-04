@@ -22,8 +22,10 @@ pub struct WaAccount {
     pub state: WaState,
     /// When WhatsApp's temporary ban of it ends.
     pub ban_until: Option<Timestamp>,
-    /// What was asked of the daemon and not yet done, and when.
-    pub request: Option<(WaRequest, Timestamp)>,
+    /// What was asked of the daemon and not yet done.
+    pub request: Option<WaRequest>,
+    /// When that was asked, or when the link it started began.
+    pub asked_at: Option<Timestamp>,
     /// The last digits of the linked number.
     pub number_tail: Option<String>,
     /// Whether the person has said which chats to keep out, since this link was made.
@@ -222,12 +224,10 @@ impl Store {
                     })?;
                 let request = request
                     .map(|asked| {
-                        let what = WaRequest::ALL
+                        WaRequest::ALL
                             .into_iter()
                             .find(|r| r.name() == asked)
-                            .with_context(|| format!("brain has no WhatsApp request {asked}"))?;
-                        let at = asked_at.context("a WhatsApp request says no time")?;
-                        anyhow::Ok((what, at.parse()?))
+                            .with_context(|| format!("brain has no WhatsApp request {asked}"))
                     })
                     .transpose()?;
                 Ok(WaAccount {
@@ -235,6 +235,7 @@ impl Store {
                     state,
                     ban_until: ban_until.map(|at| at.parse()).transpose()?,
                     request,
+                    asked_at: asked_at.map(|at| at.parse()).transpose()?,
                     number_tail,
                     reviewed,
                 })
