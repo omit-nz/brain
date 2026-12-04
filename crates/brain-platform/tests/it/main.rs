@@ -306,7 +306,8 @@ fn remove_within_stays_inside_its_root_and_follows_no_link() {
     assert_eq!(fs::read(inner.join("mine.md")).unwrap(), b"mine");
 
     write_atomic(&inner, Path::new("chat/a.md"), b"a", Privacy::Normal).unwrap();
-    link_dir(&outside, &inner.join("chat/in"));
+    // mklink reads a forward slash as a switch.
+    link_dir(&outside, &inner.join("chat").join("in"));
     remove_within(&inner, Path::new("chat")).unwrap();
     assert!(!inner.join("chat").exists());
     assert!(
