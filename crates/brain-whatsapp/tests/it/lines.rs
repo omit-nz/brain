@@ -531,6 +531,19 @@ fn reply(quoted: wa::Message, participant: &str, remote: Option<&str>) -> wa::Me
     message
 }
 
+/// A line keeps how far ahead of UTC its zone was, so its note shows the time it was there.
+#[tokio::test]
+async fn a_line_keeps_the_offset_its_day_was_fixed_in() {
+    let (h, session) = linked().await;
+
+    keep(&session, info(PN, PN, "m1", ""), words("one")).await;
+
+    assert_eq!(
+        h.text("SELECT day || ' ' || utc_offset FROM wa_lines"),
+        ["2026-12-05 7200"]
+    );
+}
+
 fn quotes(h: &Home) -> Vec<String> {
     h.text("SELECT msg_id || '|' || coalesce(quote, 'none') FROM wa_lines ORDER BY msg_id")
 }

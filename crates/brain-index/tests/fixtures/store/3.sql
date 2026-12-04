@@ -151,6 +151,7 @@ CREATE TABLE wa_lines (
     msg_id TEXT NOT NULL,
     at INTEGER NOT NULL,
     day TEXT NOT NULL,
+    utc_offset INTEGER NOT NULL DEFAULT 0,
     sender_name TEXT,
     kind TEXT NOT NULL,
     text TEXT,
@@ -204,8 +205,11 @@ CREATE TABLE wa_days (
     -- brain has said it is deleting the file as its own and has not recorded that it did: a file
     -- that is gone then, and is seen nowhere else, was deleted by brain.
     removing INTEGER NOT NULL DEFAULT 0 CHECK (removing IN (0, 1)),
+    resume_asked INTEGER NOT NULL DEFAULT 0 CHECK (resume_asked IN (0, 1)),
     PRIMARY KEY (chat, day, part)
 );
+
+CREATE TABLE wa_stale (chat INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (chat, day));
 
 CREATE TABLE wa_pending_lids (lid TEXT PRIMARY KEY, first_seen TEXT NOT NULL, tries INTEGER NOT NULL);
 

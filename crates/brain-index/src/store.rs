@@ -158,6 +158,7 @@ impl Store {
     pub fn open(data: &Path) -> anyhow::Result<Store> {
         let conn = db::open_existing(&data.join(files::STORE), MIGRATIONS, Durability::Full)?
             .ok_or(Updating)?;
+        whatsapp::watch(&conn)?;
         Ok(Store { conn })
     }
 

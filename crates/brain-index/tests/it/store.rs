@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use brain_index::db::{self, Durability};
 use brain_index::store::{self, MIGRATIONS, Store, Updating};
-use brain_index::whatsapp::{Delete, HeldBy, WaAccount, WaChat, WaRequest, WaState};
+use brain_index::whatsapp::{Delete, HeldBy, WaAccount, WaChat, WaLine, WaRequest, WaState, WaTx};
 use brain_index::{Index, files};
 use brain_note::Vault;
 use brain_platform::fs::FileId;
@@ -3036,7 +3036,9 @@ fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
              VALUES (1, X'0A', 'M', 0, '2026-12-04', 'text', 'quokka-secret-words');
          INSERT INTO wa_pending(chat, sender, msg_id, kind, payload, at)
              VALUES (1, X'0A', 'N', 'edit', 'quokka-secret-edit', 0);
-         INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0C', 'person');",
+         INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0C', 'person');
+         INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             VALUES (1, '2026-12-04', 1, 'a.md', X'00', 'x');",
     );
     store::copy_today(f.data.path(), day(0)).unwrap();
     lose_store(&f);
@@ -3062,4 +3064,141 @@ fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
         chats_of(f.data.path()),
         [(1, vec![0x0a], "Ana".to_string())]
     );
+    // The lines of a written day are gone, so its file is no longer one brain may write over.
+    let hashes: i64 = one(&c, "SELECT sum(length(wrote_hash)) FROM wa_days", []);
+    assert_eq!(hashes, 0);
+}
+
+/// The days waiting to be rendered, as `chat day`.
+fn stale(store: &Store) -> Vec<String> {
+    let days = store.wa_stale("v").unwrap();
+    days.iter()
+        .map(|(chat, day)| format!("{chat} {day}"))
+        .collect()
+}
+
+fn rendered(store: &Store) {
+    for (chat, day) in store.wa_stale("v").unwrap() {
+        store.wa_write(|tx| tx.rendered(chat, day)).unwrap();
+    }
+    assert!(stale(store).is_empty());
+}
+
+fn heard<'a>(chat: i64, msg_id: &'a str, day: &str) -> WaLine<'a> {
+    WaLine {
+        chat,
+        sender: &[0x01],
+        msg_id,
+        at: at(0),
+        day: day.parse().unwrap(),
+        utc_offset: 0,
+        sender_name: "Pat",
+        kind: "text",
+        text: Some("words"),
+        quote: None,
+        media_ref: None,
+    }
+}
+
+/// Whichever write changes what a day note is rendered from, the day is waiting to be rendered.
+#[test]
+fn a_change_to_what_a_day_is_rendered_from_marks_it() {
+    let (data, store) = wa_two_chats();
+    execute(data.path(), "UPDATE wa_account SET reviewed = 1");
+    let after = |change: &dyn Fn(&WaTx) -> anyhow::Result<()>| {
+        rendered(&store);
+        store.wa_write(change).unwrap();
+        stale(&store)
+    };
+    // A new line, newest day first. The next day's header links this one.
+    assert_eq!(
+        after(&|tx| tx.line(&heard(9, "a", "2026-12-05")).map(drop)),
+        ["9 2026-12-05"]
+    );
+    assert_eq!(
+        after(&|tx| tx.line(&heard(9, "b", "2026-12-04")).map(drop)),
+        ["9 2026-12-05", "9 2026-12-04"]
+    );
+    // A line that came again changes nothing.
+    assert!(after(&|tx| tx.line(&heard(9, "b", "2026-12-04")).map(drop)).is_empty());
+    // A sender's new name.
+    let all = ["9 2026-12-05", "7 2026-12-04", "9 2026-12-04"];
+    assert_eq!(after(&|tx| tx.name_contact(&[0x01], "Ada", true)), all);
+    assert!(after(&|tx| tx.name_contact(&[0x01], "Ada", true)).is_empty());
+    // A chat's new name: every day it has lines of.
+    assert_eq!(
+        after(&|tx| tx.name_chat(9, "Book club", "Reading")),
+        ["9 2026-12-05", "9 2026-12-04"]
+    );
+    // A name it has already is no change.
+    assert!(after(&|tx| tx.name_chat(9, "Reading", "Reading")).is_empty());
+    // A line that goes: a company's hold takes its sender's out of a group.
+    execute(
+        data.path(),
+        "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind)
+         VALUES (9, X'40', 'theirs', 0, '2026-12-02', 'text')",
+    );
+    assert_eq!(
+        after(&|tx| tx
+            .hold(&[0x40], HeldBy::Crm, Delete::Now, at(1), &|_| [0; 32])
+            .map(drop)),
+        ["9 2026-12-02"]
+    );
+    // A line moved to another sender.
+    execute(
+        data.path(),
+        "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind)
+         VALUES (7, X'30', 'moved', 0, '2026-12-01', 'text')",
+    );
+    assert_eq!(
+        after(&|tx| tx.readdress(&[0x30], &[0x31], "30", "31")),
+        ["7 2026-12-01"]
+    );
+    // A day brain forgot it had written.
+    assert_eq!(
+        after(&|tx| tx.drop_part(9, "2026-12-04".parse()?, 1)),
+        ["9 2026-12-04"]
+    );
+}
+
+/// A day waits while brain may not render it, and a chat brain deletes waits for nothing.
+#[test]
+fn a_day_that_may_not_be_rendered_is_not_listed() {
+    let (data, store) = wa_two_chats();
+    store
+        .wa_write(|tx| {
+            tx.line(&heard(7, "n", "2026-12-04"))?;
+            tx.line(&heard(9, "n", "2026-12-04")).map(drop)
+        })
+        .unwrap();
+    assert!(stale(&store).is_empty(), "nothing before the review");
+    execute(data.path(), "UPDATE wa_account SET reviewed = 1");
+    let both = ["7 2026-12-04", "9 2026-12-04"];
+    assert_eq!(stale(&store), both);
+    assert!(store.wa_stale("w").unwrap().is_empty(), "another vault");
+
+    execute(
+        data.path(),
+        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person')",
+    );
+    assert_eq!(stale(&store), ["9 2026-12-04"], "a held chat");
+    execute(
+        data.path(),
+        "UPDATE wa_days SET held_words = 1 WHERE chat = 9",
+    );
+    assert!(stale(&store).is_empty(), "a day with held words");
+    execute(
+        data.path(),
+        "DELETE FROM wa_holds; UPDATE wa_days SET held_words = 0",
+    );
+    assert_eq!(stale(&store), both, "kept for later");
+
+    hold_chat(&store, &[0x0A]);
+    hold_chat(&store, &[0x0B]);
+    let left: i64 = one(
+        &Connection::open(data.path().join(files::STORE)).unwrap(),
+        "SELECT count(*) FROM wa_stale",
+        [],
+    );
+    assert_eq!(left, 0, "nothing waits for a chat that is gone");
 }

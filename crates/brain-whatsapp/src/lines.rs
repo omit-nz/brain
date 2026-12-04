@@ -367,6 +367,7 @@ impl Who<'_, '_> {
             msg_id: heard.id,
             at: heard.at,
             day: heard.at.to_zoned(zone.clone()).date(),
+            utc_offset: zone.to_offset(heard.at).seconds(),
             sender_name: &sender_name,
             kind: said.kind,
             text: Some(&said.text),

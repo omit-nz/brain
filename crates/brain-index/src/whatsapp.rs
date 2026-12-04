@@ -156,6 +156,8 @@ pub struct WaLine<'a> {
     pub at: Timestamp,
     /// The day it belongs to, fixed when it arrived.
     pub day: Date,
+    /// Seconds the zone `day` was fixed in was ahead of UTC then.
+    pub utc_offset: i32,
     pub sender_name: &'a str,
     pub kind: &'a str,
     pub text: Option<&'a str>,
@@ -531,9 +533,9 @@ impl WaTx<'_> {
             .0
             .prepare_cached(
                 "INSERT INTO wa_lines(chat, sender, msg_id, at, day, sender_name, kind, text,
-                     quote, quote_chat, quote_author, voice, media_ref)
+                     quote, quote_chat, quote_author, voice, media_ref, utc_offset)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-                     CASE WHEN ?12 IS NULL THEN 'none' ELSE 'pending' END, ?12)
+                     CASE WHEN ?12 IS NULL THEN 'none' ELSE 'pending' END, ?12, ?14)
                  ON CONFLICT(chat, sender, msg_id) DO UPDATE SET
                      sender_name = excluded.sender_name, kind = excluded.kind,
                      text = excluded.text, quote = excluded.quote,
@@ -557,11 +559,29 @@ impl WaTx<'_> {
                     line.quote.as_ref().map(|q| q.author),
                     line.media_ref,
                     UNREADABLE,
+                    line.utc_offset,
                 ],
                 |r| r.get(0),
             )
             .optional()?;
         Ok(day.map(|day| day.parse()).transpose()?)
+    }
+
+    /// Takes the day off the list of those waiting to be rendered.
+    pub fn rendered(&self, chat: i64, day: Date) -> anyhow::Result<()> {
+        self.0
+            .prepare_cached("DELETE FROM wa_stale WHERE chat = ?1 AND day = ?2")?
+            .execute(params![chat, day.to_string()])?;
+        Ok(())
+    }
+
+    /// Forgets that brain wrote the part `part` of a day.
+    pub fn drop_part(&self, chat: i64, day: Date, part: u32) -> anyhow::Result<()> {
+        self.0.execute(
+            "DELETE FROM wa_days WHERE chat = ?1 AND day = ?2 AND part = ?3",
+            params![chat, day.to_string(), part],
+        )?;
+        Ok(())
     }
 
     /// The id of the chat at `jid_hash`, when it has the line `msg_id` of `sender`.
@@ -730,6 +750,39 @@ impl WaTx<'_> {
     }
 }
 
+/// Marks the day of every row a day note is rendered from as it changes, so no write can leave a
+/// note behind. The triggers are the connection's own, since the store carries none: every writer
+/// of those rows comes through `Store`.
+pub(crate) fn watch(conn: &Connection) -> rusqlite::Result<()> {
+    // The next day's header links this one.
+    let line = |row: &str| {
+        format!(
+            "INSERT OR IGNORE INTO wa_stale(chat, day) VALUES ({row}.chat, {row}.day);
+             INSERT OR IGNORE INTO wa_stale(chat, day)
+                 SELECT chat, day FROM wa_lines
+                 WHERE chat = {row}.chat AND day = date({row}.day, '+1 day') LIMIT 1;"
+        )
+    };
+    let (old, new) = (line("OLD"), line("NEW"));
+    conn.execute_batch(&format!(
+        "CREATE TEMP TRIGGER wa_line_new AFTER INSERT ON main.wa_lines BEGIN {new} END;
+         -- A line changes chat only as its chat goes, one with no note.
+         CREATE TEMP TRIGGER wa_line_changed AFTER UPDATE ON main.wa_lines BEGIN {new} END;
+         CREATE TEMP TRIGGER wa_line_gone AFTER DELETE ON main.wa_lines BEGIN {old} END;
+         CREATE TEMP TRIGGER wa_day_gone AFTER DELETE ON main.wa_days BEGIN
+             INSERT OR IGNORE INTO wa_stale(chat, day) VALUES (OLD.chat, OLD.day);
+         END;
+         CREATE TEMP TRIGGER wa_chat_renamed AFTER UPDATE OF name ON main.wa_chats
+         WHEN OLD.name IS NOT NEW.name BEGIN
+             INSERT OR IGNORE INTO wa_stale(chat, day)
+                 SELECT DISTINCT chat, day FROM wa_lines WHERE chat = NEW.id;
+         END;
+         CREATE TEMP TRIGGER wa_chat_gone AFTER DELETE ON main.wa_chats BEGIN
+             DELETE FROM wa_stale WHERE chat = OLD.id;
+         END;"
+    ))
+}
+
 /// What a store brought back from a copy does not keep: the session, which has moved on since,
 /// and what was said. Nothing renders until the person has seen the hold screen again.
 pub(crate) fn restored(conn: &Connection) -> rusqlite::Result<()> {
@@ -737,6 +790,7 @@ pub(crate) fn restored(conn: &Connection) -> rusqlite::Result<()> {
         "DELETE FROM wa_session;
          DELETE FROM wa_lines;
          DELETE FROM wa_pending;
+         UPDATE wa_days SET wrote_hash = X'';
          UPDATE wa_account SET reviewed = 0;",
     )
 }
@@ -811,6 +865,26 @@ impl Store {
         tx.commit()?;
         Ok(done)
     }
+
+    /// The days of the vault `vault` brain may render and has not since they changed, newest
+    /// first.
+    pub fn wa_stale(&self, vault: &str) -> anyhow::Result<Vec<(i64, Date)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT s.chat, s.day FROM wa_stale s JOIN wa_chats c ON c.id = s.chat
+             WHERE c.vault = ?1 AND EXISTS(SELECT 1 FROM wa_account WHERE reviewed)
+                 AND NOT EXISTS(SELECT 1 FROM wa_holds h WHERE h.jid_hash = c.jid_hash)
+                 AND NOT EXISTS(SELECT 1 FROM wa_days d
+                     WHERE d.chat = s.chat AND d.day = s.day AND d.held_words = 1)
+             ORDER BY s.day DESC, s.chat",
+        )?;
+        let rows = st.query_map([vault], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (chat, day) = row?;
+            Ok((chat, day.parse()?))
+        })
+        .collect()
+    }
+
     pub fn wa_account(&self) -> anyhow::Result<Option<WaAccount>> {
         type Row = (
             String,
