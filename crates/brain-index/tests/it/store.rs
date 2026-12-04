@@ -1498,6 +1498,20 @@ fn one_copy_a_day() {
 }
 
 #[test]
+fn a_data_folder_whose_name_looks_half_made_keeps_its_copies() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let data = f.data.path().join("old.tmp.1");
+    fs::create_dir(&data).unwrap();
+    fs::copy(f.store_db(), data.join(files::STORE)).unwrap();
+    for n in 0..2 {
+        store::copy_today(&data, day(n)).unwrap();
+    }
+    assert_eq!(fs::read_dir(data.join(files::COPIES)).unwrap().count(), 2);
+}
+
+#[test]
 fn a_clock_set_wrong_deletes_no_copy() {
     let f = Fixture::new();
     f.put("a.md", "a note\n");

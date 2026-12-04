@@ -341,9 +341,9 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     let dir = data.join(files::COPIES);
     create_dir_private(&dir)?;
     for entry in fs::read_dir(&dir)? {
-        let path = entry?.path();
-        if path.to_string_lossy().contains(".tmp.") {
-            remove(&path)?;
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().contains(".tmp.") {
+            remove(&entry.path())?;
         }
     }
     let newest = copies(&dir)?.into_iter().next();
