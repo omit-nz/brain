@@ -109,7 +109,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let recorded = recorded(dirs, &root)?;
     // A folder on record is brain's already, wherever it is now.
     let ours = match recorded {
-        Recorded::No => configured.as_deref(),
+        Recorded::No | Recorded::Fresh => configured.as_deref(),
         _ => Some(root.as_path()),
     };
     check_vault(&root, true, ours)?;
@@ -160,7 +160,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
 
     create_dir_private(&dirs.data)?;
     let vault = make_vault(&root)?;
-    keep_record(dirs, &vault.root, &recorded)?;
+    let was = keep_record(dirs, &vault.root, &recorded)?;
     // The writer makes the store and the index; a running daemon does, or this setup when none is.
     if let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? {
         crate::daemon::writer_index(dirs, &vault, clock.now())?;
@@ -182,7 +182,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         sent = config.usage.send;
         // A command run while setup was asking may have changed either.
         if vault_given {
-            config.vault = vault.root.clone();
+            config.name_vault(&vault.root, &was);
         }
         if me_given {
             config.me = me.clone();
@@ -533,6 +533,8 @@ pub(crate) enum Recorded {
     Moved(String),
     /// The person said it is the one.
     Said(String),
+    /// The person said it is not the folder brain asked about: it starts a record of its own.
+    Fresh,
 }
 
 /// What brain has on record of the folder `root`, asking the person when only they can say. A
@@ -549,13 +551,17 @@ pub(crate) fn recorded(dirs: &Dirs, root: &Path) -> anyhow::Result<Recorded> {
             return Ok(Recorded::No);
         }
     };
-    let (vault, question) = match store.recognise(&root)? {
+    let (vault, question, moved) = match store.recognise(&root)? {
         Recognised::Known(_) => return Ok(Recorded::Here),
         Recognised::Rebind(vault) => return Ok(Recorded::Moved(vault)),
         Recognised::New { .. } => return Ok(Recorded::No),
         Recognised::Ask(Doubt::Overlap { vault, path }) => (
             vault,
-            format!("{path} is gone. Is this your notes folder, moved? (yes or no)"),
+            format!(
+                "{path} is gone. Is this your notes folder, moved? (yes, or no to start a new \
+                 record)"
+            ),
+            true,
         ),
         Recognised::Ask(Doubt::TwoFolders { recorded }) => (
             mark::read(&root)?
@@ -566,31 +572,50 @@ pub(crate) fn recorded(dirs: &Dirs, root: &Path) -> anyhow::Result<Recorded> {
                 "{recorded} and {} hold your notes: is this the one? (yes or no)",
                 root.display()
             ),
+            false,
         ),
     };
-    let said = ask(&question, "no")?;
-    ensure!(
-        said.is_some_and(|s| s.eq_ignore_ascii_case("yes") || s.eq_ignore_ascii_case("y")),
-        "brain left everything as it was"
-    );
-    Ok(Recorded::Said(vault))
+    let said = ask(&question, "leave it")?.map(|s| s.to_ascii_lowercase());
+    match said.as_deref() {
+        Some("yes" | "y") => Ok(Recorded::Said(vault)),
+        // Only a no in words: Enter, or no more input, answers nothing.
+        Some("no" | "n") if moved => Ok(Recorded::Fresh),
+        _ => anyhow::bail!("brain left everything as it was"),
+    }
 }
 
-/// Points brain's record at the folder the person named. A folder that only moved is left to a
-/// running writer's own pass; their yes is written whoever is running, since no pass can ask.
-pub(crate) fn keep_record(dirs: &Dirs, root: &Path, recorded: &Recorded) -> anyhow::Result<()> {
+/// Points brain's record at the folder the person named, and returns everywhere that record has
+/// been. A folder that only moved is left to a running writer's own pass; their answer is written
+/// whoever is running, since no pass can ask.
+pub(crate) fn keep_record(
+    dirs: &Dirs,
+    root: &Path,
+    recorded: &Recorded,
+) -> anyhow::Result<Vec<String>> {
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
-    match recorded {
-        Recorded::No => return Ok(()),
-        Recorded::Here => {}
-        Recorded::Moved(vault) if writer.is_some() => {
-            Store::open(&dirs.data)?.move_vault(vault, root)?;
+    let vault = match recorded {
+        Recorded::No => return Ok(Vec::new()),
+        Recorded::Fresh => {
+            Store::open(&dirs.data)?.new_record(root)?;
+            return Ok(Vec::new());
         }
-        Recorded::Moved(_) => {}
-        Recorded::Said(vault) => Store::open(&dirs.data)?.move_vault(vault, root)?,
-    }
+        Recorded::Here => None,
+        Recorded::Moved(vault) => {
+            if writer.is_some() {
+                Store::open(&dirs.data)?.move_vault(vault, root)?;
+            }
+            Some(vault)
+        }
+        Recorded::Said(vault) => {
+            Store::open(&dirs.data)?.move_vault(vault, root)?;
+            Some(vault)
+        }
+    };
     println!("kept your record of these notes");
-    Ok(())
+    match vault {
+        Some(vault) => Store::open(&dirs.data)?.vault_paths(vault),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// `root` as a vault, with the folders brain keeps in one, once `check_vault` has passed it.

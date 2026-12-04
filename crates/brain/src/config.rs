@@ -58,6 +58,38 @@ pub struct GuardsConfig {
     pub require_in: Vec<PathBuf>,
 }
 
+impl Config {
+    /// Names `to` as where the notes folder moved: what the guards name in full under the old
+    /// place moves with it.
+    pub fn move_vault(&mut self, to: &Path) {
+        let from = std::mem::replace(&mut self.vault, to.to_path_buf());
+        for entry in self
+            .guards
+            .require_in
+            .iter_mut()
+            .filter(|e| e.is_absolute())
+        {
+            if let Some(rel) = GuardsConfig::folder(&from, entry) {
+                // Joining nothing would leave a separator on the end.
+                *entry = match rel.as_os_str().is_empty() {
+                    true => to.to_path_buf(),
+                    false => to.join(rel),
+                };
+            }
+        }
+    }
+
+    /// Names `root` as the notes folder, `was` being everywhere brain's record of it has been:
+    /// when the folder named now is among them it is the same one, moved.
+    pub fn name_vault(&mut self, root: &Path, was: &[String]) {
+        let now = resolved(&self.vault);
+        match was.iter().any(|p| resolved(Path::new(p)) == now) {
+            true => self.move_vault(root),
+            false => self.vault = root.to_path_buf(),
+        }
+    }
+}
+
 impl GuardsConfig {
     /// The folder inside `vault` that a `require_in` entry names, if it names one there: written
     /// from the vault, from `.` or from the root of the disk.

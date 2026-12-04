@@ -49,11 +49,23 @@ fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     Ok(at)
 }
 
-fn parent_dirs(path: &Path) -> io::Result<&Path> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "no parent"))?;
-    fs::create_dir_all(parent)?;
+/// The folder `path` goes in, made a level at a time below `root`. `root` itself is never made: a
+/// notes folder moved away a moment ago must stay away, not come back empty.
+fn parent_dirs<'a>(root: &Path, path: &'a Path) -> io::Result<&'a Path> {
+    let outside = || io::Error::new(ErrorKind::InvalidInput, "no folder under its root");
+    let parent = path.parent().ok_or_else(outside)?;
+    let mut at = root.to_path_buf();
+    for part in parent
+        .strip_prefix(root)
+        .map_err(|_| outside())?
+        .components()
+    {
+        at.push(part);
+        match fs::create_dir(&at) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
     Ok(parent)
 }
 
@@ -100,7 +112,7 @@ pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> 
         Privacy::Normal => fs::metadata(&path).ok().map(|m| m.permissions()),
         Privacy::Private => None,
     };
-    let parent = parent_dirs(&path)?;
+    let parent = parent_dirs(root, &path)?;
     let mut tmp = temp_in(parent, privacy)?;
     tmp.write_all(bytes)?;
     // Set on the open file, after the write: the create mode is masked by the umask, this is not.
@@ -117,7 +129,7 @@ pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> 
 /// bytes once the second picks another.
 pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
     let path = checked(root, rel)?;
-    let mut tmp = temp_in(parent_dirs(&path)?, privacy)?;
+    let mut tmp = temp_in(parent_dirs(root, &path)?, privacy)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(&path).map_err(|e| e.error)?;
@@ -155,7 +167,7 @@ fn permissions(_: Privacy) -> Option<fs::Permissions> {
 /// tightened to `0600` on Unix.
 pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     let path = checked(root, rel)?;
-    let parent = parent_dirs(&path)?;
+    let parent = parent_dirs(root, &path)?;
     let tmp = temp_in(parent, Privacy::Private)?;
     match tmp.persist_noclobber(&path) {
         Ok(_) => Ok(()),
@@ -205,7 +217,7 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
             format!("{} exists", dst.display()),
         ));
     }
-    parent_dirs(&dst)?;
+    parent_dirs(root, &dst)?;
     fs::rename(src, dst)
 }
 
@@ -325,6 +337,7 @@ fn lock_file(path: &Path) -> io::Result<fs::File> {
         (Some(dir), Some(name)) => (dir, name),
         _ => return Err(io::Error::new(ErrorKind::InvalidInput, "not a file path")),
     };
+    fs::create_dir_all(dir)?;
     ensure_private_file(dir, Path::new(name))?;
     fs::OpenOptions::new().read(true).write(true).open(path)
 }

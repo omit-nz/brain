@@ -242,6 +242,7 @@ fn a_write_to_a_linked_final_component_is_refused() {
 fn paths_that_leave_the_root_are_refused() {
     let root = tempfile::tempdir().unwrap();
     let inner = root.path().join("vault");
+    fs::create_dir(&inner).unwrap();
     write_atomic(&inner, Path::new("a.md"), b"a", Privacy::Normal).unwrap();
     let escapes = [Path::new("../x.md"), Path::new("a/../../x.md"), root.path()];
     for rel in escapes {

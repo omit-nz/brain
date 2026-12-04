@@ -1477,7 +1477,7 @@ fn a_folder_renamed_while_the_daemon_starts_is_followed_and_not_made_again() {
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_GATE", gate.to_str().unwrap())]);
     until("the held start", || waiting.exists(), || d.stderr());
     fs::rename(root.join("old"), root.join("new")).unwrap();
-    fs::remove_file(&gate).unwrap();
+    fs::remove_file(&waiting).unwrap();
     wait_followed(&h, &d, &root.join("new"));
     assert!(!root.join("old").exists(), "{}", d.stderr());
     assert_eq!(ids(&h), before);

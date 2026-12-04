@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, write_atomic};
+use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 
 use crate::connect;
 
@@ -69,6 +69,8 @@ pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
     let path = quotable(exe)?;
     let quoted = serde_json::to_string(path)?;
     let inside_json = &quoted[1..quoted.len() - 1];
+    // A plugin may be written before anything else of brain's is.
+    create_dir_private(&dirs.data)?;
     for (rel, template) in FILES {
         // A `.json` file takes the path as a string inside it; any other as it is.
         let exe = if rel.ends_with(".json") {

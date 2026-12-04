@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -408,40 +409,23 @@ fn serve(
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;
     let mut missing = HashSet::new();
-    while !root.is_dir() {
+    while !there(&root) {
         if Config::load(dirs).is_ok_and(|c| c.vault != root)
             || seek(dirs, &root, &resolved(&root), &mut missing)
         {
             return Ok(None);
         }
+        // A link brain cannot follow is the person's to sort out, and opening it says how.
+        if root.is_dir() {
+            break;
+        }
         std::thread::sleep(RETRY);
     }
-    let vault = Vault::open(&root)?;
-    wait_at_gate("BRAIN_TEST_START_GATE");
-    let mut idx = writer_index(dirs, &vault, clock.now())?;
-    let provider = embed::load()
-        .map_err(|e| {
-            eprintln!(
-                "{}",
-                terminal(&format!(
-                    "embeddings off, search uses words and links: {e:#}"
-                ))
-            )
-        })
-        .ok()
-        .map(Arc::<dyn EmbeddingProvider>::from);
-    let (tx, rx) = mpsc::channel();
-    // The default file-id cache walks the tree following links; the daemon needs no rename
-    // pairing, so it keeps none, and the watcher itself follows no link, as the vault walk does not.
-    let config = notify_debouncer_full::Config::default().with_notify_config(
-        notify::Config::default()
-            .with_event_kinds(EventKindMask::CORE)
-            .with_follow_symlinks(false),
-    );
-    let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
-        config, tx, NoCache,
-    )?;
-    watcher.watch(&vault.root, RecursiveMode::Recursive)?;
+    let (vault, mut idx, provider, rx, mut watcher) = match start(dirs, &root, &**clock) {
+        // Moved while this started: the wait above finds it.
+        Err(_) if !there(&root) => return Ok(None),
+        started => started?,
+    };
     let store = usage::store(dirs);
     let mut passes = 0u64;
     let mut due = true;
@@ -468,7 +452,7 @@ fn serve(
             return Ok(None);
         }
         // Before any pass: a folder that moved is followed, not read as gone.
-        if vault.root.is_dir() {
+        if there(&vault.root) {
             missing.clear();
         } else if seek(dirs, &root, &vault.root, &mut missing) {
             return Ok(None);
@@ -622,6 +606,52 @@ fn serve(
     }
 }
 
+/// Whether a folder is at `path` itself: a link there is not the folder, which may have moved and
+/// left it behind.
+fn there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+type Service = (
+    Vault,
+    Index,
+    Option<Arc<dyn EmbeddingProvider>>,
+    Receiver<DebounceEventResult>,
+    notify_debouncer_full::Debouncer<notify::RecommendedWatcher, NoCache>,
+);
+
+/// What the daemon serves the notes folder at `root` with: the vault, its index, the embedder and
+/// the watcher.
+fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service> {
+    let vault = Vault::open(root)?;
+    wait_at_gate("BRAIN_TEST_START_GATE");
+    let idx = writer_index(dirs, &vault, clock.now())?;
+    let provider = embed::load()
+        .map_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!(
+                    "embeddings off, search uses words and links: {e:#}"
+                ))
+            )
+        })
+        .ok()
+        .map(Arc::<dyn EmbeddingProvider>::from);
+    let (tx, rx) = mpsc::channel();
+    // The default file-id cache walks the tree following links; the daemon needs no rename
+    // pairing, so it keeps none, and the watcher itself follows no link, as the vault walk does not.
+    let config = notify_debouncer_full::Config::default().with_notify_config(
+        notify::Config::default()
+            .with_event_kinds(EventKindMask::CORE)
+            .with_follow_symlinks(false),
+    );
+    let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
+        config, tx, NoCache,
+    )?;
+    watcher.watch(&vault.root, RecursiveMode::Recursive)?;
+    Ok((vault, idx, provider, rx, watcher))
+}
+
 /// Searches the open gaps again beside the daemon's loop, on its own read of the index: each is a
 /// reranked search, and a few hundred in turn would keep every save waiting for minutes.
 fn recheck(
@@ -674,14 +704,17 @@ fn follow(dirs: &Dirs, configured: &Path, known: &Path) -> anyhow::Result<bool> 
     let Some(vault) = store.vault_id(known)? else {
         return Ok(false);
     };
-    let identity = store.vault_identity(&vault)?;
+    let Some(identity) = store.vault_identity(&vault)? else {
+        return Ok(false);
+    };
     let found = identity
-        .and_then(|held| held.parse::<DirId>().ok())
+        .parse::<DirId>()
+        .ok()
         .and_then(|held| held.resolve());
     let Some(found) = followable(&vault, known, found)? else {
         return Ok(false);
     };
-    settle(dirs, &vault, configured, known, &found)?;
+    settle(dirs, &vault, configured, known, &found, &identity)?;
     Ok(true)
 }
 
@@ -716,14 +749,16 @@ fn settle(
     configured: &Path,
     from: &Path,
     to: &Path,
+    identity: &str,
 ) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
-    store.move_vault(vault, to)?;
+    // The identity it was found by, not whatever is at `to` by now.
+    store.rebind(vault, to, Some(identity), false)?;
     let mut followed = false;
     Config::edit(dirs, |c| {
         followed = c.vault == configured;
         if followed {
-            c.vault = to.to_path_buf();
+            c.move_vault(to);
         }
     })
     .context("brain could not write the new folder to its config")?;

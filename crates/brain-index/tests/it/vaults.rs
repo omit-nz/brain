@@ -519,10 +519,21 @@ fn a_vault_moved_onto_a_path_takes_it_from_the_vault_recorded_there() {
     assert_eq!(m.at_path("old").as_deref(), Some(&*unshared));
     assert_eq!(
         m.rows("SELECT id FROM vaults WHERE path <> ''"),
-        [unshared.clone()]
+        std::slice::from_ref(&unshared)
     );
     let old = m.at("old").to_string_lossy().into_owned();
     assert_eq!(m.store().vault_paths(&shared).unwrap(), [old]);
+    // Its notes found elsewhere, it is asked about by the place it was at.
+    fs::create_dir(m.at("elsewhere")).unwrap();
+    fs::write(m.at("elsewhere").join("n0.md"), "note 0\n").unwrap();
+    let asked = m.store().recognise(&m.at("elsewhere")).unwrap();
+    let Recognised::Ask(Doubt::Overlap { vault, path }) = asked else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(
+        (vault, path),
+        (shared, m.at("old").to_string_lossy().into_owned())
+    );
 }
 
 #[test]

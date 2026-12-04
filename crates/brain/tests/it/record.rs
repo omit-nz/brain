@@ -747,3 +747,49 @@ fn init_in_the_new_place_moves_the_guards_with_the_folder() {
     assert!(init_in(&h, &other, "").status.success());
     assert!(config_text(&h).contains(moved.to_str().unwrap()));
 }
+
+#[test]
+fn a_pass_over_a_folder_moved_onto_another_vaults_path_writes_its_own_mark() {
+    let h = Home::new();
+    let root = h.vault.path().canonicalize().unwrap();
+    let (notes, real) = (root.join("notes"), root.join("real"));
+    h.run(&["init", "--me", "robin", "--vault", real.to_str().unwrap()]);
+    h.usage("send = false");
+    h.run(&["index"]);
+    let moved = vault_rows(&h)[0][..36].to_string();
+    h.run(&["init", "--me", "robin", "--vault", notes.to_str().unwrap()]);
+    h.run(&["index"]);
+    fs::remove_dir_all(&notes).unwrap();
+    fs::remove_file(real.join(".brain")).unwrap();
+    fs::rename(&real, &notes).unwrap();
+    h.run(&["index"]);
+    let mark = fs::read_to_string(notes.join(".brain")).unwrap();
+    assert!(mark.contains(&moved), "{moved}: {mark}");
+}
+
+#[test]
+fn a_no_between_two_folders_leaves_everything() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let copy = root.join("copy");
+    fs::create_dir(&copy).unwrap();
+    for entry in fs::read_dir(root.join("old")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+        }
+    }
+    // Neither folder has the identity on record, so only the person can say.
+    let c = Connection::open(h.store_db()).unwrap();
+    c.execute("UPDATE vaults SET fs_identity = NULL", [])
+        .unwrap();
+    drop(c);
+    let before = (config_text(&h), vault_rows(&h), record_ids(&h));
+    let out = init_in(&h, &copy, "no\n");
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("is this the one?"), "{said}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("left everything as it was"), "{err}");
+    assert_eq!((config_text(&h), vault_rows(&h), record_ids(&h)), before);
+}
