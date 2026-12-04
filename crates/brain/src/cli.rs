@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_index::activity::Activity;
-use brain_index::store::Updating;
+use brain_index::store::{Store, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
@@ -34,6 +34,7 @@ use crate::plugin;
 use crate::room;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
+use crate::share;
 use crate::usage;
 
 #[derive(Parser)]
@@ -183,6 +184,12 @@ enum Command {
     Transcripts {
         #[command(subcommand)]
         action: TranscriptsAction,
+    },
+    /// Ask to share one folder of your notes, which a window on your screen asks you to
+    /// confirm, or `off` to share nothing, at once.
+    Share {
+        /// A folder in your notes (`.` for all of them), or `off`.
+        folder: String,
     },
     /// What the index holds.
     Status {
@@ -527,6 +534,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             indexes,
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
+        Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -1209,6 +1217,53 @@ fn lost_rows(lost: &[brain_index::store::Lost]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    let vault = Vault::open(&config.vault);
+    if folder == "off" {
+        // A folder that is not there can still be taken out of sharing.
+        let root = vault.map_or(config.vault, |v| v.root);
+        share::off(dirs, &root, now)?;
+        println!("nothing is shared");
+        return Ok(());
+    }
+    if let Some(failed) = window_failed(dirs)? {
+        println!("{}", terminal(&failed));
+    }
+    match share::ask(dirs, &vault?, folder, now)? {
+        share::Asked::Requested => println!(
+            "brain is asking you in a window on your screen; nothing is shared until you say yes"
+        ),
+        share::Asked::NotMacos => {
+            anyhow::bail!("windows are macOS only at first, so nothing can be shared here yet")
+        }
+        share::Asked::NoDaemon if brain_platform::service::SUPPORTED => {
+            anyhow::bail!("brain is not running; start it with `brain start`, then ask again")
+        }
+        share::Asked::NoDaemon => anyhow::bail!("brain is not running"),
+    }
+    Ok(())
+}
+
+/// What to say of a last window that did not work.
+fn window_failed(dirs: &Dirs) -> anyhow::Result<Option<String>> {
+    let held = Store::open(&dirs.data)?.meta(share::RESULT)?;
+    Ok(held
+        .as_deref()
+        .and_then(|r| r.strip_prefix("failed: "))
+        .map(|why| format!("the last window did not work: {why}")))
+}
+
+/// What status says is shared of the vault at `root`.
+fn shared_line(root: &Path, folder: Option<&str>) -> String {
+    match folder {
+        None => "shared folder: none, nothing is shared".into(),
+        Some("") => "shared folder: the whole notes folder".into(),
+        Some(name) if root.join(name).is_dir() => format!("shared folder: {name}"),
+        Some(name) => format!("shared folder: {name} is not there, so nothing is shared"),
+    }
+}
+
 fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()> {
     let aside = offer::set_aside(&dirs.data);
     let aside_lines: Vec<String> = aside
@@ -1231,6 +1286,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let s = idx.stats()?;
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
+    let folder = idx.shared_folder()?;
     // A store that cannot be read is named, and the rest is still said.
     let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
@@ -1291,6 +1347,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 Err(e) => json!({ "unreadable": format!("{e:#}") }),
             },
             "mark": mark,
+            "shared_folder": folder,
             "setup_unreadable": aside,
             "vault": config.vault,
             "version": version,
@@ -1310,6 +1367,9 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         },
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
     ];
+    lines.push(shared_line(&config.vault, folder.as_deref()));
+    // A store that cannot be read is named further down.
+    lines.extend(window_failed(dirs).ok().flatten());
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));

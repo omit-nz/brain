@@ -566,6 +566,61 @@ fn naming_shared(files: &[(PathBuf, String)]) -> Vec<String> {
         .collect()
 }
 
+/// The files that could grant a share outside the two that may: the store writes it, and only the
+/// daemon asks the store to, after a person's yes.
+fn granting(files: &[(PathBuf, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files {
+        let name = path.to_string_lossy().replace('\\', "/");
+        let store = name.ends_with("brain-index/src/store.rs");
+        let daemon = name.ends_with("brain/src/daemon.rs");
+        let calls = !store && !daemon && text.contains("grant_share(");
+        let writes = !store
+            && (text.contains("shared_folder =")
+                || text.contains("SET shared_folder")
+                || text.split("INSERT INTO").skip(1).any(|rest| {
+                    rest.split(')')
+                        .next()
+                        .unwrap_or_default()
+                        .contains("shared_folder")
+                }));
+        if calls || writes {
+            found.push(name);
+        }
+    }
+    found
+}
+
+#[test]
+fn only_the_daemon_grants_a_share() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 20);
+    assert_eq!(granting(&files), Vec::<String>::new());
+    let planted = [
+        (
+            "crates/brain/src/mcp.rs",
+            "store.grant_share(&id, folder)?;",
+        ),
+        (
+            "crates/brain/src/cli.rs",
+            "UPDATE vaults SET shared_folder = 'x'",
+        ),
+        (
+            "crates/brain/src/setup.rs",
+            "INSERT INTO vaults(id, shared_folder) VALUES (?1, ?2)",
+        ),
+        ("crates/brain/src/daemon.rs", "let shared_folder = 1;"),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(granting(&planted).len(), 4);
+}
+
 #[test]
 fn only_the_scoped_view_names_shared() {
     let mut files = Vec::new();

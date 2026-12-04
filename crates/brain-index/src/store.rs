@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use brain_note::mark;
 use brain_platform::fs::{FileId, create_dir_private, remove};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Span, Timestamp};
@@ -15,6 +16,8 @@ use uuid::Uuid;
 use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
+
+const SHARE_OFF_AT: &str = "share.off_at";
 
 pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/store/0001_store.sql"),
@@ -132,6 +135,100 @@ impl Store {
             )
             .optional()?;
         row.map(|(id, made)| Ok((id.parse()?, made))).transpose()
+    }
+
+    /// The id of the record of the vault at `root`: the one at that path, failing that the one
+    /// its mark names, failing that the one that was at that path before it moved.
+    pub fn vault_id(&self, root: &Path) -> anyhow::Result<Option<String>> {
+        if let Some((id, _)) = self.vault_at(root)? {
+            return Ok(Some(id.to_string()));
+        }
+        if let Ok(Some(mark)) = mark::read(root) {
+            let id = mark.id.to_string();
+            if self.save_folder(&id).is_ok() {
+                return Ok(Some(id));
+            }
+        }
+        let mut st = self.conn.prepare("SELECT id FROM vaults")?;
+        let ids = st.query_map([], |r| r.get::<_, String>(0))?;
+        for id in ids {
+            let id = id?;
+            if self.was(&id)?.iter().any(|p| Path::new(p) == root) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The paths of the vault `id`: where it is, then every place it was at before.
+    pub fn vault_paths(&self, id: &str) -> anyhow::Result<Vec<String>> {
+        let at = self
+            .conn
+            .query_row("SELECT path FROM vaults WHERE id = ?1", [id], |r| r.get(0))?;
+        let mut paths = vec![at];
+        paths.extend(self.was(id)?);
+        Ok(paths)
+    }
+
+    fn was(&self, id: &str) -> anyhow::Result<Vec<String>> {
+        match self.meta(&format!("vault.{id}.was"))? {
+            Some(held) => Ok(serde_json::from_str(&held)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The folder of the vault `id` that what an AI writes is saved in, relative to its root.
+    pub fn save_folder(&self, id: &str) -> anyhow::Result<PathBuf> {
+        let held: String =
+            self.conn
+                .query_row("SELECT save_folder FROM vaults WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })?;
+        Ok(held.into())
+    }
+
+    /// Shares `folder` of the vault `vault`. A person's yes in a window is the one reason to, so
+    /// the daemon is the one caller.
+    pub fn grant_share(&self, vault: &str, folder: &str) -> anyhow::Result<()> {
+        let rows = self.conn.execute(
+            "UPDATE vaults SET shared_folder = ?1 WHERE id = ?2",
+            params![folder, vault],
+        )?;
+        anyhow::ensure!(rows == 1, "brain has no record of this vault");
+        Ok(())
+    }
+
+    /// Shares nothing of the vault `vault`, and keeps when that was asked.
+    pub fn clear_share(&self, vault: &str, at: Timestamp) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE vaults SET shared_folder = NULL WHERE id = ?1",
+            [vault],
+        )?;
+        self.set_meta(SHARE_OFF_AT, &at.to_string())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// When sharing was last turned off.
+    pub fn share_off_at(&self) -> anyhow::Result<Option<Timestamp>> {
+        Ok(self.meta(SHARE_OFF_AT)?.map(|at| at.parse()).transpose()?)
+    }
+
+    pub fn meta(&self, key: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
     }
 
     /// Records that the traces of these notes were purged, so no later pass asks again.

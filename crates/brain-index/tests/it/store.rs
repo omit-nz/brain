@@ -1207,6 +1207,70 @@ fn a_mark_another_record_holds_is_not_taken_twice() {
 }
 
 #[test]
+fn clear_share_records_when() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let other = tempfile::tempdir().unwrap();
+    f.index()
+        .reindex(&Vault::open(other.path()).unwrap(), crate::now())
+        .unwrap();
+    let store = Store::open(f.data.path()).unwrap();
+    let id = store.vault_id(&f.vault().root).unwrap().unwrap();
+    let rows = || {
+        let c = f.store();
+        let mut st = c
+            .prepare("SELECT id, shared_folder FROM vaults ORDER BY id = ?1 DESC")
+            .unwrap();
+        st.query_map([&id], |r| r.get::<_, Option<String>>(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(store.share_off_at().unwrap(), None);
+    store.grant_share(&id, "work").unwrap();
+    assert_eq!(rows(), [Some("work".to_string()), None]);
+    assert!(store.grant_share("no such vault", "work").is_err());
+    let at = crate::now();
+    store.clear_share(&id, at).unwrap();
+    assert_eq!(rows(), [None, None]);
+    assert_eq!(store.share_off_at().unwrap(), Some(at));
+}
+
+#[test]
+fn a_vault_is_found_by_its_path_or_its_mark() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let root = f.vault().root;
+    let store = Store::open(f.data.path()).unwrap();
+    let id: String = one(&f.store(), "SELECT id FROM vaults", []);
+    assert_eq!(store.vault_id(&root).unwrap().as_deref(), Some(&*id));
+    let moved = tempfile::tempdir().unwrap();
+    assert_eq!(store.vault_id(moved.path()).unwrap(), None);
+    fs::copy(root.join(".brain"), moved.path().join(".brain")).unwrap();
+    assert_eq!(store.vault_id(moved.path()).unwrap().as_deref(), Some(&*id));
+    // A mark naming no record is no answer.
+    fs::write(
+        moved.path().join(".brain"),
+        "id = \"0193b000-0000-7000-8000-0000000000ff\"\nmade = false\n",
+    )
+    .unwrap();
+    assert_eq!(store.vault_id(moved.path()).unwrap(), None);
+    // A root the vault was bound to before answers too.
+    assert_eq!(store.vault_paths(&id).unwrap(), [root.to_string_lossy()]);
+    store
+        .set_meta(&format!("vault.{id}.was"), r#"["/old/notes"]"#)
+        .unwrap();
+    let was = std::path::Path::new("/old/notes");
+    assert_eq!(store.vault_id(was).unwrap().as_deref(), Some(&*id));
+    assert_eq!(
+        store.vault_paths(&id).unwrap(),
+        [root.to_string_lossy().into_owned(), "/old/notes".into()]
+    );
+}
+
+#[test]
 fn an_attached_store_from_before_its_migrations_waits_for_the_update() {
     let f = Fixture::new();
     drop(f.index());
