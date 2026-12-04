@@ -771,13 +771,19 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 mod tests {
     use super::*;
     use brain_platform::clock::SystemClock;
+    use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
+
+    /// Writes a file in `root`, making its folders.
+    fn put(root: &Path, rel: &str) {
+        write_atomic(root, Path::new(rel), b"not a mark\n", Privacy::Private).unwrap();
+    }
 
     #[test]
     fn a_resolved_path_equal_to_the_root_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();
         let (root, other) = (dir.path().join("root"), dir.path().join("other"));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
+        create_dir_private(&root).unwrap();
+        create_dir_private(&other).unwrap();
         assert_eq!(followable("id", &root, Some(root.clone())).unwrap(), None);
         let elsewhere = followable("id", &root, Some(other.clone())).unwrap();
         assert_eq!(elsewhere, Some(other));
@@ -789,12 +795,11 @@ mod tests {
         let root = dir.path().join("root");
         for trash in [".Trash", ".Trashes/501"] {
             let found = dir.path().join(trash).join("notes");
-            std::fs::create_dir_all(&found).unwrap();
+            create_dir_private(&found).unwrap();
             assert_eq!(followable("id", &root, Some(found)).unwrap(), None);
         }
         let found = dir.path().join("notes");
-        std::fs::create_dir_all(&found).unwrap();
-        std::fs::write(found.join(".brain"), "not a mark").unwrap();
+        put(&found, ".brain");
         let refused = followable("id", &root, Some(found)).unwrap_err();
         assert!(
             refused.to_string().contains("did not follow it"),
@@ -807,8 +812,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let (old, new, other) = (root.join("old"), root.join("new"), root.join("other"));
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("a.md"), "a note\n").unwrap();
+        put(&old, "a.md");
         let dirs = Dirs::from_home(&root.join("home"));
         Config::update(&dirs, |_| Ok(Config::new(old.clone(), "robin".into()))).unwrap();
         let vault = Vault::open(&old).unwrap();
@@ -822,8 +826,8 @@ mod tests {
             .vault_id(&old)
             .unwrap()
             .unwrap();
-        std::fs::rename(&old, &new).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
+        rename_within(&root, Path::new("old"), Path::new("new")).unwrap();
+        create_dir_private(&other).unwrap();
         Config::edit(&dirs, |c| c.vault = other.clone()).unwrap();
         settle(&dirs, &id, &old, &old, &new).unwrap();
         assert_eq!(Config::load(&dirs).unwrap().vault, other);
