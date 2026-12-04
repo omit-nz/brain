@@ -256,12 +256,67 @@ fn a_scratch_brains_update_restarts_no_one_elses_daemon() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}");
     assert!(!stdout.contains("restarted the daemon"), "{stdout}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("belongs to another brain"), "{said}");
     assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn the_persons_own_brain_takes_the_login_item_back() {
+fn an_update_says_when_it_cannot_read_the_login_item() {
+    let s = Setup::new(true);
+    let (agent, _) = own_agent(&s);
+    fs::remove_file(&agent).unwrap();
+    fs::create_dir(&agent).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("did not restart"), "{said}");
+}
+
+/// A scratch brain run from its own install, beside the person's login item.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_init_names_only_what_it_can_do() {
+    let s = Setup::new(true);
+    own_agent(&s);
+    let exe =
+        s.h.home
+            .path()
+            .join("data/bin/brain-current")
+            .join(brain::update::exe_name());
+    fs::copy(crate::built(), &exe).unwrap();
+    for run in ["first", "second"] {
+        let out = crate::confined(&exe, s.user.path())
+            .args(["init", "--me", "robin", "--vault"])
+            .arg(s.h.vault.path())
+            .env("BRAIN_HOME", s.h.home.path())
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .env_remove("ORT_DYLIB_PATH")
+            .env_remove("LL_MODELS_DIR")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{run}: {said}");
+        assert!(
+            said.contains("`brain daemon` in a terminal"),
+            "{run}: {said}"
+        );
+        assert!(!said.contains("`brain start`"), "{run}: {said}");
+        assert!(s.stub.calls().is_empty(), "{run}: {:?}", s.stub.calls());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_persons_own_brain_may_change_a_scratch_brains_item() {
     let s = Setup::new(true);
     s.h.init();
     assert!(s.brain(&["start"]).status.success());

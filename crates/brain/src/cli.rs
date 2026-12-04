@@ -624,9 +624,7 @@ pub(crate) fn start_daemon(dirs: &Dirs) {
         if let Err(e) = start(dirs) {
             eprintln!(
                 "{}",
-                terminal(&format!(
-                    "brain's daemon did not start (`brain start` tries again): {e:#}"
-                ))
+                terminal(&format!("brain's daemon did not start: {e:#}"))
             );
         }
     } else {
@@ -649,9 +647,7 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         ),
         Err(e) => eprintln!(
             "{}",
-            terminal(&format!(
-                "brain's daemon did not restart: {e:#}; run `brain start`"
-            ))
+            terminal(&format!("brain's daemon did not restart: {e:#}"))
         ),
     }
     restarted.unwrap_or(false)
@@ -1184,8 +1180,14 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
                 terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
             );
         }
-        if launchctl()?.restart_if_loaded()? {
-            println!("restarted the daemon");
+        // The new release is in place either way, so a daemon left as it was is only said.
+        match launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?)) {
+            Ok(true) => println!("restarted the daemon"),
+            Ok(false) => {}
+            Err(e) => eprintln!(
+                "{}",
+                terminal(&format!("brain's daemon did not restart: {e:#}"))
+            ),
         }
     }
     Ok(())

@@ -137,7 +137,7 @@ impl Launchctl {
         self.run(&["bootstrap", &domain, &self.home.join(&rel).to_string_lossy()])
             .map_err(|e| {
                 io::Error::other(format!(
-                    "{e}. The daemon is not running. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
+                    "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
                 ))
             })
     }
@@ -151,12 +151,13 @@ impl Launchctl {
         self.run(&["disable", &service])
     }
 
-    /// Restarts the agent when one of this brain's is loaded; `Ok(false)` when none is, or on a
-    /// system without agents.
+    /// Restarts the agent when one is loaded; `Ok(false)` when none is, or on a system without
+    /// agents.
     pub fn restart_if_loaded(&self) -> io::Result<bool> {
-        if !SUPPORTED || self.check_owner().is_err() {
+        if !SUPPORTED {
             return Ok(false);
         }
+        self.check_owner()?;
         let service = format!("{}/{LABEL}", domain()?);
         if self.run(&["print", &service]).is_err() {
             return Ok(false);
