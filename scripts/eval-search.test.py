@@ -178,6 +178,18 @@ code, said, _ = run([case(1, ["new.md"], ["old.md"], close=True, required_for="0
                     {QUESTION: [hit("old.md", near=True), hit("new.md", near=True)]})
 check("a must-not note above it among the close ones fails", "case 1: FAIL" in said, said)
 
+no_gap = [case(1, [], ["old.md"], must_not_be_gap=True)]
+code, said, _ = run(no_gap, good, good)
+check("a case that must not be a gap passes on any hit", code == 0 and "case 1: pass" in said, said)
+code, said, _ = run(no_gap, good, {})
+check("an empty answer to it blocks", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run(no_gap, good, close)
+check("close notes do not make it an answer", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run(no_gap, good, {QUESTION: [hit("secret-note.md"), hit("old.md")]})
+check("with nothing expected, a must-not note anywhere fails it", "case 1: FAIL" in said, said)
+code, said, _ = run(no_gap, good, {QUESTION: [hit("old.md", overtaken_by="new.md")]})
+check("marked overtaken it still passes", "case 1: pass" in said, said)
+
 code, said, _ = run(one + [case(2, [], ["old.md"], status="open_in_0.2.6")], good, good)
 check("a case with nothing expected is not measured", code == 0 and
       "case 2: not measured (open_in_0.2.6)" in said, said)
