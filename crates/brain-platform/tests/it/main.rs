@@ -668,3 +668,4 @@ fn file_systems_without_stable_ids_fall_back_to_bytes() {
 }
 
 mod dialog;
+mod keychain;

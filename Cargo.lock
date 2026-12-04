@@ -407,8 +407,10 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "directories",
+ "getrandom 0.4.3",
  "jiff",
  "rustix",
+ "security-framework",
  "tempfile",
  "windows-sys 0.61.2",
 ]
