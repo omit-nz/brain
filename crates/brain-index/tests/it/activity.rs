@@ -86,3 +86,32 @@ fn a_day_seen_off_holds_back_itself_and_every_day_before() {
         "the latest off day holds"
     );
 }
+
+#[test]
+fn a_withdrawn_gap_is_neither_open_nor_filled_and_keeps_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Activity::open(&dir.path().join("activity.db")).unwrap();
+    let at: jiff::Timestamp = "2026-12-05T01:00:00Z".parse().unwrap();
+    let day: jiff::civil::Date = "2026-12-05".parse().unwrap();
+    let door = brain_report::Door::Cli;
+    let logged = |a: &Activity, query| {
+        let id = a.log_gap(at, door, query, None).unwrap();
+        a.count(day, brain_report::Event::GapLogged, Some(door))
+            .unwrap();
+        id
+    };
+    let first = logged(&a, "first");
+    a.withdraw_gap(first, day, door).unwrap();
+    assert!(a.open_gaps(10).unwrap().is_empty());
+    assert!(a.day(day).unwrap().is_empty());
+    assert_eq!(a.filled_since(jiff::Timestamp::UNIX_EPOCH).unwrap(), 0);
+    let second = logged(&a, "second");
+    assert_ne!(first, second);
+    // A recheck that read the first before it was taken back fills nothing.
+    assert!(!a.fill_gap(first, at).unwrap());
+    // A filled gap was a miss: it and its count stay.
+    assert!(a.fill_gap(second, at).unwrap());
+    a.withdraw_gap(second, day, door).unwrap();
+    assert_eq!(a.filled_since(jiff::Timestamp::UNIX_EPOCH).unwrap(), 1);
+    assert_eq!(a.day(day).unwrap().len(), 1);
+}

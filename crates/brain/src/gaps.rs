@@ -48,9 +48,11 @@ pub fn recheck(
             today: clock.today(),
         };
         if !is_gap(&index.search_remembering(&q, provider, scores)?) {
-            activity.fill_gap(gap.id, clock.now())?;
-            activity.count(clock.today(), Event::GapFilled, Some(gap.door))?;
-            filled += 1;
+            // A save may have taken the gap back since it was read.
+            if activity.fill_gap(gap.id, clock.now())? {
+                activity.count(clock.today(), Event::GapFilled, Some(gap.door))?;
+                filled += 1;
+            }
         }
     }
     Ok(filled)

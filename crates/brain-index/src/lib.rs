@@ -28,7 +28,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder};
 pub use reindex::Reindexed;
-pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, is_gap};
+pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
 
 pub struct Index {
@@ -65,7 +65,7 @@ impl Index {
              SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
                     s.confirmed,
                     s.confirmed_hash, s.kept, s.status, s.status_at, s.first_seen, s.changed,
-                    s.changed_file_ns, s.said AS told_said
+                    s.changed_file_ns, s.said AS told_said, s.birth_ns
              FROM readable n JOIN store.notes s ON s.id = n.note",
         )?;
         sharing::attach(&conn)?;
@@ -238,7 +238,8 @@ impl Index {
                     "SELECT note, path, title,
                             CASE (SELECT COUNT(*) FROM known o
                                   WHERE o.frontmatter_id = k.frontmatter_id)
-                              WHEN 1 THEN frontmatter_id END
+                              WHEN 1 THEN frontmatter_id END,
+                            kind
                      FROM known k WHERE {by} = ?1"
                 ),
                 [target],
@@ -248,6 +249,7 @@ impl Index {
                         path: r.get(1)?,
                         title: r.get(2)?,
                         frontmatter_id: r.get::<_, Option<String>>(3)?.and_then(|u| u.parse().ok()),
+                        kind: Kind::parse(&r.get::<_, String>(4)?),
                     })
                 },
             )
@@ -417,6 +419,7 @@ pub struct Noted {
     pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
+    pub kind: Kind,
     /// The id its file holds, when no other note holds it too.
     pub frontmatter_id: Option<uuid::Uuid>,
 }

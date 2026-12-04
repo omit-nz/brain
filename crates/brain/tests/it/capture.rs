@@ -55,7 +55,7 @@ fn add_output_is_unchanged() {
 }
 
 #[test]
-fn correct_writes_a_rule_note_that_names_its_target() {
+fn correct_writes_a_note_that_names_its_target() {
     let h = Home::new();
     h.init();
     let target =
@@ -73,8 +73,8 @@ fn correct_writes_a_rule_note_that_names_its_target() {
     assert!(rel.starts_with("0-inbox/"), "{rel}");
     let note = fs::read_to_string(h.vault.path().join(rel)).unwrap();
     for line in [
-        "kind: rule",
-        "title: \"Correction: Bins\"",
+        "kind: knowledge",
+        "title: Bins\n",
         "corrects: 0195f2e0-0000-7000-8000-0000000000c1",
         "owner: robin",
     ] {
@@ -90,6 +90,38 @@ fn correct_writes_a_rule_note_that_names_its_target() {
     );
     let by_path = h.run(&["correct", "3-permanent/bins.md", "and Thursdays"]);
     assert!(by_path.starts_with("0-inbox/"));
+}
+
+#[test]
+fn a_correction_keeps_the_title_and_kind_of_what_it_corrects() {
+    let h = Home::new();
+    h.init();
+    h.put(
+        "a.md",
+        "---\ntitle: Quoting\nkind: rule\n---\nquotes hold 30 days\n",
+    );
+    h.put(
+        "b.md",
+        "---\ntitle: Move\nkind: history\n---\nwe moved in May\n",
+    );
+    // As an earlier brain titled one.
+    h.put(
+        "c.md",
+        "---\ntitle: \"Correction: Bins\"\nkind: rule\n---\nTuesday\n",
+    );
+    h.run(&["index"]);
+    for (target, title, kind) in [
+        ("a.md", "title: Quoting\n", "kind: rule\n"),
+        ("b.md", "title: Move\n", "kind: history\n"),
+        ("c.md", "title: Bins\n", "kind: rule\n"),
+    ] {
+        let rel = h.run(&["correct", target, "not so"]);
+        let note = fs::read_to_string(h.vault.path().join(rel.trim())).unwrap();
+        for line in [title, kind] {
+            assert!(note.contains(line), "{line} missing:\n{note}");
+        }
+        assert!(rel.starts_with("0-inbox/correction-"), "{rel}");
+    }
 }
 
 #[test]
