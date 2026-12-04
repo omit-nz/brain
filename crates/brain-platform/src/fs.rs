@@ -113,11 +113,7 @@ pub fn remove_unchanged(
     remove_within(root, rel)
 }
 
-fn still(
-    root: &Path,
-    rel: &Path,
-    unchanged: impl FnOnce(Option<&[u8]>) -> bool,
-) -> io::Result<()> {
+fn still(root: &Path, rel: &Path, unchanged: impl FnOnce(Option<&[u8]>) -> bool) -> io::Result<()> {
     let now = match fs::read(checked(root, rel)?) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == ErrorKind::NotFound => None,

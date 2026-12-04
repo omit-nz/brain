@@ -329,8 +329,7 @@ impl Who<'_, '_> {
         let wa = self.tx.wa;
         let [chat_hash, sender_hash] = [&chat, &sender].map(|a| self.hash(a));
         let group = chat.server == Server::Group;
-        let pushed =
-            Some(heard.push_name).filter(|name| !name.is_empty() && !reads_as_me(name));
+        let pushed = Some(heard.push_name).filter(|name| !name.is_empty() && !reads_as_me(name));
         let sender_name = match heard.from_me {
             true => "Me".to_owned(),
             false => wa
