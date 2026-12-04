@@ -39,7 +39,7 @@ public final class TrackWriter: @unchecked Sendable {
             first = heardAt
             events(.started(side, offset: max(0, heardAt - zero)))
         }
-        guard let converted = convert(buffer) else { return }
+        guard let converted = convert(voice(buffer)) else { return }
         let pad = padFrames(expected: Double(frames) / Self.rate, arrived: heardAt - first!, rate: Self.rate)
         if pad > 0, let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pad)) {
             silence.frameLength = silence.frameCapacity
@@ -66,6 +66,18 @@ public final class TrackWriter: @unchecked Sendable {
             // A full disk shows as a side that goes silent; the other side is still worth keeping.
             FileHandle.standardError.write(Data("\nbrain meet: could not write the \(side.rawValue) side: \(error.localizedDescription)\n".utf8))
         }
+    }
+
+    /// A microphone under voice processing arrives as many channels with the voice on the first;
+    /// mixing them down loses it. Stereo and mono are left to the converter.
+    private func voice(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+        guard buffer.format.channelCount > 2, let source = buffer.floatChannelData,
+            let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: buffer.format.sampleRate, channels: 1, interleaved: false),
+            let first = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buffer.frameLength)
+        else { return buffer }
+        first.frameLength = buffer.frameLength
+        memcpy(first.floatChannelData![0], source[0], Int(buffer.frameLength) * MemoryLayout<Float>.size)
+        return first
     }
 
     /// The device's format to the track's. The converter is rebuilt when the device changes.

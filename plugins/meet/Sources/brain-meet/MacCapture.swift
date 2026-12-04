@@ -52,9 +52,20 @@ final class MacCapture: Capture, @unchecked Sendable {
     }
 
     private func startMicrophone() throws {
+        try withPlainFallback(startMicrophone(voiceProcessing:))
+    }
+
+    private func startMicrophone(voiceProcessing: Bool) throws {
         guard let track = tracks[.you] else { return }
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        if voiceProcessing {
+            // A call app that has voice processing on leaves a plain tap almost silent, so ours joins it.
+            // Ducking is at its minimum so the call stays audible.
+            try input.setVoiceProcessingEnabled(true)
+            input.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                enableAdvancedDucking: false, duckingLevel: .min)
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw AudioError(what: "finding a microphone", status: kAudioHardwareBadDeviceError)
