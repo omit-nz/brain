@@ -297,6 +297,20 @@ fn the_daemon_rekeys_once_the_import_lock_is_free() {
     );
 }
 
+/// A release before this one recorded no former paths, so the old name is nothing's.
+#[test]
+fn a_folder_renamed_before_the_update_keeps_no_tie() {
+    let (h, _p, root) = followed(&["one"]);
+    as_older(&h);
+    let mut ledger = read(&h, LEDGER);
+    ledger[KEY]["vault"] = json!(root.join("before"));
+    write(&h, LEDGER, &ledger);
+    h.run(&["index"]);
+    assert_eq!(read(&h, LEDGER)[KEY]["vault_id"], Value::Null);
+    let said = pass(&h);
+    assert!(said.contains("kept as it is: "), "{said}");
+}
+
 #[test]
 fn an_import_into_a_vault_with_no_record_yet_leaves_its_copies_keyed() {
     let h = Home::new();

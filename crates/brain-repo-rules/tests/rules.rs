@@ -1303,3 +1303,10 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         assert!(!removes_told(fine), "{fine}");
     }
 }
+
+#[test]
+fn visibility_doc_names_the_shared_folder() {
+    let doc = fs::read_to_string(root().join("docs/visibility.md")).unwrap();
+    assert!(doc.contains("shared folder"), "no shared folder named");
+    assert!(!doc.contains("shared by default"));
+}

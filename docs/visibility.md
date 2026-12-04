@@ -1,22 +1,34 @@
 # What a note discloses
 
-A team brain is shared by default. Every note is shared unless its frontmatter says otherwise or it sits somewhere that is never shared. One function, `brain_note::disclosure`, makes this call, and every doubt withholds: with shared as the default, a path that failed open would publish a note against its author's intent.
+Nothing is shared until the person chooses a folder to share. Inside that shared folder a note is shared unless a folder name, the save folder or its frontmatter says otherwise. `brain_note::disclosure` reads what a note's own lines and place say, `brain_note::sharing` scopes that to the choice, and every doubt withholds: a path that failed open would publish a note against its author's intent.
 
 A note gets one of three disclosures:
 
-- **Shared**: colleagues can find and read it.
-- **Listed**: colleagues can find it and see its title and a short scrubbed summary, but not read it.
+- **Shared**: `search_company` answers from it.
+- **Listed**: its title and a short scrubbed summary may be found, but it may not be read.
 - **Private**: it never leaves the person's machine.
+
+## The shared folder
+
+- `brain share <folder>`, or the `share` tool after the person is asked, leaves a request. The daemon opens a system window saying how many notes would be shared, and only a yes there chooses the folder. The window is macOS only at first.
+- `brain share off` and the `share_off` tool share nothing again at once, with no window, and clear the choice of every notes folder.
+- The chosen folder matches by its exact spelling, so `Work` and `work` are two folders. Renaming it, or moving a note out of it, ends the sharing of what is no longer inside.
+- The choice is kept in brain's record, never in a note. A lost or new record shares nothing.
 
 ## Where the note sits
 
-- A note in the inbox is private. A note is shared only once its person keeps it.
-- A note in the person's private folder is private, whatever its frontmatter says.
-- A kept note anywhere else is decided by its frontmatter.
+These come before the frontmatter:
+
+- A note outside the shared folder is private, and every note is while none is chosen.
+- A note in the save folder, where brain saves what your AI writes, is private.
+- A note with a folder named `private`, `inbox` or `0-inbox` above it, at any depth and in any case, is private.
+- Anything else inside the shared folder is decided by its frontmatter.
+
+Whether a note was kept or skipped from the inbox never decides it.
 
 ## What the frontmatter says
 
-For a kept note, read the `visibility` line:
+For a note the shared folder reaches, read the `visibility` line:
 
 - No frontmatter, or frontmatter with no `visibility` key: shared.
 - `shared` or `public`: shared.
@@ -28,7 +40,7 @@ Before the value is compared, balanced quotes are removed (`"shared"` and `'shar
 
 ## When the frontmatter is in doubt
 
-Each of these makes a kept note private:
+Each of these makes a note private:
 
 - The frontmatter is broken: it opens with `---` and never closes.
 - `visibility` is written twice.

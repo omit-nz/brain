@@ -230,7 +230,7 @@ struct SearchArgs {
     limit: usize,
     #[arg(long)]
     json: bool,
-    /// Only what a colleague could see.
+    /// Only the notes in the folder you chose to share.
     #[arg(long)]
     shared_only: bool,
 }

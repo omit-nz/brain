@@ -969,7 +969,29 @@ fn an_import_reports_only_on_its_own_notes() {
     assert!(!out.contains("[[target]]"), "{out}");
     assert!(out.contains("brought.md -> [[no-such-note]]"), "{out}");
     assert!(
-        out.contains("visibility: 0 shared, 0 listed, 1 private"),
+        out.contains("visibility in the files: 0 say shared, 0 listed, 1 private"),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_report_does_not_say_notes_are_shared() {
+    let h = Home::new();
+    h.init();
+    let from = tempfile::tempdir().unwrap();
+    fs::write(
+        from.path().join("brought.md"),
+        "---\nsource: me\n---\nwords\n",
+    )
+    .unwrap();
+    let out = h.run(&[
+        "import",
+        "learning-loop",
+        "--from",
+        from.path().to_str().unwrap(),
+    ]);
+    assert!(
+        out.contains("visibility in the files: 0 say shared, 0 listed, 1 private"),
         "{out}"
     );
 }
