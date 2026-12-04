@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use brain_index::db::{self, Durability};
 use brain_index::store::{self, MIGRATIONS, Store, Updating};
-use brain_index::whatsapp::{WaAccount, WaChat, WaRequest, WaState};
+use brain_index::whatsapp::{Delete, HeldBy, WaAccount, WaChat, WaRequest, WaState};
 use brain_index::{Index, files};
 use brain_note::Vault;
 use brain_platform::fs::FileId;
@@ -2472,6 +2472,13 @@ fn of_chat(data: &Path, table: &str, id: i64) -> i64 {
         .unwrap()
 }
 
+/// The person holds the chat whose address hashes to `hash`, from their own command.
+fn hold_chat(store: &Store, hash: &[u8]) {
+    store
+        .wa_destroy(|tx| tx.hold(hash, HeldBy::Person, Delete::Now, at(1)))
+        .unwrap();
+}
+
 /// What the store's database and its log hold of `words`.
 fn on_disk(data: &Path, words: &str) -> bool {
     [files::STORE.to_string(), format!("{}-wal", files::STORE)]
@@ -2480,10 +2487,9 @@ fn on_disk(data: &Path, words: &str) -> bool {
         .any(|bytes| bytes.windows(words.len()).any(|w| w == words.as_bytes()))
 }
 
-/// What the person ticks is held by them, everything the store had of it is gone, its words
-/// from the files too, and the account is reviewed. A chat that is gone by then is passed over.
+/// A held chat's everything is gone from the store, its words from the files too.
 #[test]
-fn the_review_holds_what_was_ticked_and_leaves_none_of_its_words() {
+fn a_hold_leaves_none_of_the_chats_words() {
     let (data, store) = wa_two_chats();
     assert_eq!(
         store.wa_chats().unwrap(),
@@ -2502,7 +2508,7 @@ fn the_review_holds_what_was_ticked_and_leaves_none_of_its_words() {
     );
     assert!(on_disk(data.path(), "quokka-secret-words"));
 
-    store.wa_review(&[7, 1234]).unwrap();
+    hold_chat(&store, &[0x0a]);
 
     for table in ["wa_chats", "wa_lines", "wa_pending", "wa_days"] {
         assert_eq!(of_chat(data.path(), table, 7), 0, "{table}");
@@ -2517,7 +2523,6 @@ fn the_review_holds_what_was_ticked_and_leaves_none_of_its_words() {
         rows.collect::<Result<_, _>>().unwrap()
     };
     assert_eq!(holds, [(vec![0x0a], "person".to_string())]);
-    assert!(account_of(&store).reviewed);
     for words in [
         "quokka-secret-words",
         "quokka-secret-edit",
@@ -2528,13 +2533,13 @@ fn the_review_holds_what_was_ticked_and_leaves_none_of_its_words() {
 }
 
 #[test]
-fn the_review_of_an_already_held_chat_keeps_one_hold() {
+fn a_hold_of_an_already_held_chat_keeps_one_hold() {
     let (data, store) = wa_two_chats();
     let conn = Connection::open(data.path().join(files::STORE)).unwrap();
     conn.execute_batch("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person')")
         .unwrap();
 
-    store.wa_review(&[7]).unwrap();
+    hold_chat(&store, &[0x0a]);
 
     let holds: i64 = conn
         .query_row("SELECT count(*) FROM wa_holds", [], |r| r.get(0))

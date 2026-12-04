@@ -13,6 +13,7 @@ use brain_index::store::{MIGRATIONS, Store};
 use brain_index::whatsapp::{WaAccount, WaState};
 use brain_platform::clock::Clock;
 use brain_platform::keychain::{Item, KeyError, Keychain};
+use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, NamesLost};
 use brain_whatsapp::{Deps, Ended, Event, Sender, SessionStore, Stop, Why, chat_hash, run};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -370,6 +371,41 @@ async fn a_missing_or_wrong_key_needs_a_link_and_writes_nothing() {
         assert!(!keys.asked().contains(&"write") && !keys.asked().contains(&"delete"));
         assert_eq!(rows(data.path()), before);
         assert_eq!(stored(data.path()).state, WaState::Linked);
+    }
+}
+
+/// Holds taken under a Names key that is gone, or another, would match nothing, so nothing is
+/// connected and nothing says the link only has to be made again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_names_key_that_is_not_the_holds_connects_nothing() {
+    let data = linked().await;
+    let number = ChatRef::parse("+15550001111").unwrap();
+    let held = Held {
+        by: HeldBy::Person,
+        delete: Delete::Now,
+    };
+    let store = Store::open(data.path()).unwrap();
+    hold::set(
+        store,
+        &Keys::default(),
+        &number,
+        held,
+        Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    let gone = Err(KeyError::Missing);
+    for names in [gone, Ok([0x33; 32])] {
+        let keys = Keys {
+            names,
+            ..Keys::default()
+        };
+        let mut client = start_with(data.path(), Network::default(), keys.clone(), Hands::new());
+
+        let ended = client.ended().await.unwrap_err();
+
+        assert!(ended.is::<NamesLost>(), "{ended:#}");
+        assert_eq!(client.network.count(), 0);
+        assert!(!keys.asked().contains(&"write"));
     }
 }
 

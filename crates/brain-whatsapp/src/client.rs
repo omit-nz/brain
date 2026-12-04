@@ -28,7 +28,7 @@ use whatsapp_rust::{
 };
 
 use crate::backoff::CAP;
-use crate::{NeedsLink, SessionStore, backoff_delay};
+use crate::{NeedsLink, SessionStore, backoff_delay, hold};
 
 /// How often the clock and the running client are looked at.
 const TICK: Duration = Duration::from_millis(100);
@@ -152,9 +152,16 @@ pub enum Why {
     Refused(Option<i32>),
 }
 
-/// The keys, where the Keychain has both.
-fn keys(keychain: &dyn Keychain) -> Result<(Key, Key), KeyError> {
-    Ok((keychain.get(Item::Session)?, keychain.get(Item::Names)?))
+/// The keys; `None` with no Session key, so nothing to connect with.
+fn keys(keychain: &dyn Keychain, store: &Store) -> anyhow::Result<Option<(Key, Key)>> {
+    let session = match keychain.get(Item::Session) {
+        Err(KeyError::Missing) => return Ok(None),
+        key => key?,
+    };
+    match hold::names_key(keychain, store, false) {
+        Err(e) if e.downcast_ref() == Some(&KeyError::Missing) => Ok(None),
+        names => Ok(Some((session, names?))),
+    }
 }
 
 /// Whether the stored device was ever paired to an account.
@@ -165,8 +172,9 @@ async fn paired(session: &SessionStore) -> Result<bool, StoreError> {
 /// Whether a phone has scanned for the stored device. Right only with no client running: one
 /// that has ended has written what it held.
 pub(crate) fn scanned(deps: &Deps) -> anyhow::Result<bool> {
-    let (session_key, names) = keys(&*deps.keychain)?;
-    let session = SessionStore::new(Store::open(&deps.data)?, session_key, names)?;
+    let store = Store::open(&deps.data)?;
+    let (session_key, names) = keys(&*deps.keychain, &store)?.ok_or(KeyError::Missing)?;
+    let session = SessionStore::new(store, session_key, names)?;
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     Ok(runtime.block_on(paired(&session))?)
 }
@@ -186,9 +194,8 @@ pub fn run(deps: Deps, stop: Stop) -> anyhow::Result<Ended> {
     if linked && store.wa_session_empty()? {
         return Ok(Ended::NeedsLink);
     }
-    let (session_key, names) = match keys(&*deps.keychain) {
-        Err(KeyError::Missing) => return Ok(Ended::NeedsLink),
-        keys => keys?,
+    let Some((session_key, names)) = keys(&*deps.keychain, &store)? else {
+        return Ok(Ended::NeedsLink);
     };
     let session = match SessionStore::new(Store::open(&deps.data)?, session_key, names) {
         Err(StoreError::Database(e)) if e.is::<NeedsLink>() => return Ok(Ended::NeedsLink),

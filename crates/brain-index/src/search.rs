@@ -132,8 +132,14 @@ pub fn is_gap(found: &Found) -> bool {
 
 const WEIGHTS: &str = "10.0, 5.0, 1.0";
 
-const MINE: FtsConfig =
-    FtsConfig::new("notes_fts", "notes_content", "notes", "id", "path", WEIGHTS);
+const MINE: FtsConfig = FtsConfig::new(
+    "notes_fts",
+    "notes_content",
+    "readable",
+    "id",
+    "path",
+    WEIGHTS,
+);
 
 const SHARED: FtsConfig = FtsConfig::new(
     "notes_fts",

@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use brain_index::store::{Store, Updating};
-use brain_index::whatsapp::{WaAccount, WaRequest, WaState};
+use brain_index::whatsapp::{HeldBy, WaAccount, WaChat, WaLift, WaRequest, WaState};
 use brain_platform::dialog::{Ask, Window, Windows};
 use brain_platform::fs::{Privacy, remove, write_atomic};
 use brain_platform::keychain::Item;
@@ -20,7 +20,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use whatsapp_rust::wacore::store::error::StoreError;
 
 use crate::client::scanned;
-use crate::{Deps, Ended, Event, NeedsLink, SessionStore, Stop, Why, backoff_delay, run};
+use crate::{Deps, Ended, Event, NeedsLink, SessionStore, Stop, Why, backoff_delay, hold, run};
 
 const TICK: Duration = Duration::from_millis(100);
 /// How often the store is looked at for what was asked.
@@ -29,7 +29,7 @@ const LOOK: Duration = Duration::from_secs(1);
 const STALE: SignedDuration = SignedDuration::from_secs(600);
 /// How long no new chat has to come before the chats are shown: history arrives in pieces.
 const QUIET: SignedDuration = SignedDuration::from_secs(30);
-/// How long the window of chats stays up unanswered.
+/// How long a window of chats or of a hold stays up unanswered.
 const LEFT_OPEN: SignedDuration = SignedDuration::from_secs(900);
 /// The code to scan, drawn. It holds a secret of the link, so it goes with its window.
 const CODE_FILE: &str = "whatsapp-code.svg";
@@ -73,6 +73,27 @@ enum Pane {
         until: Timestamp,
     },
     Notice,
+    /// Whether to delete what brain has of these held chats; closed at `until` as a no.
+    Delete {
+        chats: Vec<Vec<u8>>,
+        until: Timestamp,
+    },
+    /// Whether to end these holds; closed at `until` as a no.
+    Lift {
+        lifts: Vec<WaLift>,
+        until: Timestamp,
+    },
+}
+
+impl Pane {
+    fn until(&self) -> Option<Timestamp> {
+        match self {
+            Pane::Chats { until, .. } | Pane::Delete { until, .. } | Pane::Lift { until, .. } => {
+                Some(*until)
+            }
+            Pane::Question | Pane::Code | Pane::Notice => None,
+        }
+    }
 }
 
 /// The client, on a thread of its own.
@@ -372,11 +393,13 @@ impl Link {
         let Some((pane, mut window)) = self.window.take() else {
             return Ok(());
         };
-        let Some(answer) = window.answer() else {
-            if !matches!(pane, Pane::Chats { until, .. } if self.now() >= until) {
+        let answer = match window.answer() {
+            Some(answer) => answer,
+            None if pane.until().is_some_and(|until| self.now() >= until) => Ok(None),
+            None => {
                 self.window = Some((pane, window));
+                return Ok(());
             }
-            return Ok(());
         };
         match pane {
             Pane::Question => match answer {
@@ -393,7 +416,7 @@ impl Link {
                 Ok(Some(ticked)) => {
                     let held: Vec<i64> =
                         ticked.iter().filter_map(|&n| ids.get(n).copied()).collect();
-                    if let Err(e) = self.store().and_then(|store| store.wa_review(&held)) {
+                    if let Err(e) = self.review_ticks(&held) {
                         let words = "brain could not save what you ticked; ask to link again";
                         if let Err(unsaid) = self.say(words) {
                             self.failed(unsaid);
@@ -410,7 +433,36 @@ impl Link {
                 Ok(_) => Ok(()),
                 Err(e) => self.no_notice(&e),
             },
+            Pane::Delete { .. } | Pane::Lift { .. } => self.hold_answered(pane, answer),
         }
+    }
+
+    /// Acts on the answer about a hold. A window that could not ask is a no: nothing is
+    /// destroyed or read again.
+    fn hold_answered(
+        &self,
+        pane: Pane,
+        answer: io::Result<Option<Vec<usize>>>,
+    ) -> anyhow::Result<()> {
+        let yes = matches!(answer, Ok(Some(_)));
+        let store = self.store()?;
+        match pane {
+            Pane::Delete { chats, .. } => store.wa_answer_delete(&chats, yes, self.now())?,
+            Pane::Lift { lifts, .. } => store.wa_answer_lift(&lifts, yes)?,
+            Pane::Question | Pane::Code | Pane::Chats { .. } | Pane::Notice => {}
+        }
+        match answer {
+            Err(why) => self.say(&format!("brain could not ask you in a window: {why}")),
+            Ok(_) => Ok(()),
+        }
+    }
+
+    /// Holds what was ticked, as a hold of the person's own does.
+    fn review_ticks(&self, ticked: &[i64]) -> anyhow::Result<()> {
+        let store = self.store()?;
+        let session = self.deps.keychain.get(Item::Session)?;
+        let names = hold::names_key(&*self.deps.keychain, &store, false)?;
+        hold::review(&store, &names, &session, ticked, self.now())
     }
 
     /// Ends a request. What came of it is kept first, so whoever sees the request gone
@@ -441,7 +493,7 @@ impl Link {
     /// Makes the keys that are not there, and drops a stored session they do not open.
     fn keys(&self) -> anyhow::Result<()> {
         let session = self.deps.keychain.make(Item::Session)?;
-        let names = self.deps.keychain.make(Item::Names)?;
+        let names = hold::names_key(&*self.deps.keychain, &self.store()?, true)?;
         match SessionStore::new(self.store()?, session, names) {
             Err(StoreError::Database(e)) if e.is::<NeedsLink>() => self.store()?.wa_forget()?,
             opened => drop(opened?),
@@ -468,6 +520,66 @@ impl Link {
 
     /// Does what the store asks for.
     fn look(&mut self) -> anyhow::Result<()> {
+        self.serve_account()?;
+        self.ask_holds()
+    }
+
+    /// Asks, in a window when none is up, what a hold left to the person: whether to delete what
+    /// brain has of a chat, or to read one again. Both are asked with no account too.
+    fn ask_holds(&mut self) -> anyhow::Result<()> {
+        if self.window.is_some() {
+            return Ok(());
+        }
+        let store = self.store()?;
+        // An unlink closes whatever window is up, so nothing is asked until it is done.
+        let account = store.wa_account()?;
+        if account.is_some_and(|a| a.request == Some(WaRequest::Unlink)) {
+            return Ok(());
+        }
+        let until = self.now() + LEFT_OPEN;
+        let chats = store.wa_deletes_asked()?;
+        let (pane, title, text, yes) = if !chats.is_empty() {
+            let (chats, hashes): (Vec<WaChat>, Vec<Vec<u8>>) = chats.into_iter().unzip();
+            let listed: Vec<String> = chats.iter().map(|c| quoted(&c.name, c.group)).collect();
+            let text = format!(
+                "brain records nothing more from {}. Delete the lines and notes it already has of \
+                 them? Copies brain made of its own records may keep them.",
+                listed.join(", ")
+            );
+            let pane = Pane::Delete {
+                chats: hashes,
+                until,
+            };
+            (pane, "Delete what brain has of a chat?", text, "Delete")
+        } else {
+            let lifts = store.wa_lifts(self.now() - STALE)?;
+            if lifts.is_empty() {
+                return Ok(());
+            }
+            let listed: Vec<String> = lifts.iter().map(lifted).collect();
+            let text = format!(
+                "brain keeps {} out. Let it read them again from now on? What it deleted does not \
+                 come back.",
+                listed.join(", ")
+            );
+            let pane = Pane::Lift { lifts, until };
+            (pane, "Let brain read a chat again?", text, "Read again")
+        };
+        let ask = Ask::Confirm {
+            title,
+            text: &text,
+            yes,
+        };
+        match self.windows.open(&ask) {
+            Ok(window) => {
+                self.window = Some((pane, window));
+                Ok(())
+            }
+            Err(e) => self.hold_answered(pane, Err(e)),
+        }
+    }
+
+    fn serve_account(&mut self) -> anyhow::Result<()> {
         // Before the account is read, since this may end the link.
         if self.due()
             && let Some(why) = self.closed.clone()
@@ -656,6 +768,24 @@ impl Link {
             Ok(()) => Ok(()),
             Err(e) => self.say(&format!("brain could not show your chats: {e}")),
         }
+    }
+}
+
+/// A chat's name as a window lists it: whatever it says, it stays inside its quotes.
+fn quoted(name: &str, group: bool) -> String {
+    let group = if group { " (group)" } else { "" };
+    format!("{name:?}{group}")
+}
+
+fn lifted(lift: &WaLift) -> String {
+    let chat = match (&lift.name, &lift.tail) {
+        (Some(name), _) => quoted(name, false),
+        (None, Some(tail)) => format!("the number ending {tail}"),
+        (None, None) => "a chat".to_string(),
+    };
+    match lift.by {
+        HeldBy::Person => chat,
+        HeldBy::Crm => format!("{chat} (kept out for your company's records)"),
     }
 }
 

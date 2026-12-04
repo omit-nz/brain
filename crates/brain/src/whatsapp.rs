@@ -1,24 +1,29 @@
 //! The daemon's hold on the WhatsApp link, which is served on a thread of its own, and what the
-//! doors ask of it. A door grants nothing: it leaves a request in the store, and a link waits
-//! for the person's yes in a window. Dropping the hold stops the service and waits for it, only
+//! doors ask of it. A door grants nothing that widens what brain reads: it leaves a request in the
+//! store, and a window asks for the person's yes. Keeping a chat out only narrows it, so a door
+//! writes that straight to the store. Dropping the hold stops the service and waits for it, only
 //! so long, so there is never a second connection and a stuck client never holds the daemon.
 
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
+use brain_index::Index;
 use brain_index::store::Store;
-use brain_index::whatsapp::{WAIT, WaRequest, WaState};
+use brain_index::whatsapp::{WAIT, WaChat, WaRequest, WaState};
 use brain_note::Vault;
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
-use brain_whatsapp::Stop;
+use brain_platform::fs::{is_folder, remove_within};
+use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, HoldOutcome, Unheld};
+use brain_whatsapp::{Stop, live_keychain};
 use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::daemon::must_be_running;
+use crate::daemon::{self, must_be_running};
 use crate::out::terminal;
 
 /// Whether a link can be asked for. Not until brain stores what a linked device is sent:
@@ -39,12 +44,35 @@ pub enum Action {
     Status,
     Unlink,
     Resume,
+    Hold,
+    Unhold,
 }
 
-/// Does what was asked and says what came of it.
-pub fn act(dirs: &Dirs, action: Action, now: Timestamp) -> anyhow::Result<String> {
+/// The chat a door names, and who is holding it: the company's records name theirs by number.
+pub type Named = (ChatRef, HeldBy);
+
+/// Does what was asked and says what came of it. `delete` is when what brain has of a chat being
+/// held goes: the person's own command at once, an AI tool's after their yes in a window.
+pub fn act(
+    dirs: &Dirs,
+    action: Action,
+    chat: Option<Named>,
+    delete: Delete,
+    now: Timestamp,
+) -> anyhow::Result<String> {
     let config = Config::load(dirs)?;
+    let named = matches!(action, Action::Hold | Action::Unhold);
+    ensure!(named || chat.is_none(), "only hold and unhold take a chat");
+    let which = "say which chat: its name, or its number with + and the country code";
     match action {
+        Action::Hold => {
+            let (chat, by) = chat.context(which)?;
+            keep_out(dirs, &chat, Held { by, delete }, now)
+        }
+        Action::Unhold => {
+            let (chat, by) = chat.context(which)?;
+            read_again(dirs, &chat, by, now)
+        }
         Action::Link => {
             ensure!(READY, NOT_READY);
             request_link(dirs, &Vault::open(&config.vault)?, now)
@@ -56,6 +84,119 @@ pub fn act(dirs: &Dirs, action: Action, now: Timestamp) -> anyhow::Result<String
         // No chat is written to a note yet, so no day of one can be stopped.
         Action::Resume => Ok("no chat day is stopped, so there is nothing to resume".to_string()),
     }
+}
+
+/// Holds `chat` and says what comes of what brain already has of it.
+fn keep_out(dirs: &Dirs, chat: &ChatRef, held: Held, now: Timestamp) -> anyhow::Result<String> {
+    let store = Store::open(&dirs.data)?;
+    let done = hold::set(store, &*live_keychain(), chat, held, now)?;
+    let later = match must_be_running(dirs) {
+        Ok(()) => "",
+        Err(_) => " once brain is running",
+    };
+    Ok(match done {
+        HoldOutcome::Held { waits: true } => format!(
+            "brain records nothing more from that chat. A window on your screen asks{later} \
+             whether to delete what brain already has of it"
+        ),
+        HoldOutcome::Held { waits: false } => format!(
+            "brain keeps that chat out: nothing more is recorded, and what brain had of it is \
+             deleted, its files{later}. Copies brain made of its own records may still hold it"
+        ),
+        HoldOutcome::Candidates(chats) => candidates(&chats),
+        HoldOutcome::Nothing => "brain knows no chat called that, so nothing is held. To keep \
+             out a chat it has not seen, give its number with + and the country code"
+            .to_string(),
+    })
+}
+
+/// Asks the daemon to ask the person whether to read `chat` again.
+fn read_again(dirs: &Dirs, chat: &ChatRef, by: HeldBy, now: Timestamp) -> anyhow::Result<String> {
+    ensure!(
+        dialog::supported(),
+        "windows are macOS only at first, so a held chat cannot be read again here yet"
+    );
+    must_be_running(dirs)?;
+    let store = Store::open(&dirs.data)?;
+    Ok(match hold::unhold(store, &*live_keychain(), chat, by, now)? {
+        Unheld::Asked => "brain is asking on your screen; the chat stays out unless you say yes",
+        Unheld::NotHeld { by_another: false } => "that chat is not held",
+        Unheld::NotHeld { by_another: true } if by == HeldBy::Person => {
+            "that chat is not held by you; it is held for your company's records"
+        }
+        Unheld::NotHeld { by_another: true } => {
+            "that chat is not held for your company's records; you hold it yourself"
+        }
+        Unheld::Candidates(chats) => return Ok(candidates(&chats)),
+        Unheld::Nothing => {
+            "brain has nothing under that name. To read a held chat again, give its number with \
+             + and the country code"
+        }
+    }
+    .to_string())
+}
+
+/// The chats a name could mean. A chat's name is whatever its other side made it, so it is quoted.
+fn candidates(chats: &[WaChat]) -> String {
+    let listed: String = chats
+        .iter()
+        .map(|chat| {
+            let group = if chat.group { " (group)" } else { "" };
+            format!("\n#{} {:?}{group}", chat.id, chat.name)
+        })
+        .collect();
+    format!(
+        "nothing is held yet: more than one chat could be meant, or only part of a name was \
+         given. Say which, by its full name or its # in this list:{listed}"
+    )
+}
+
+/// Deletes what holds queued for the notes folder `vault`: the files, then what brain keeps of
+/// them in the index and its log, in the traces, and their paths in its history. What could not
+/// be deleted stays queued.
+pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> anyhow::Result<()> {
+    let store = Store::open(&dirs.data)?;
+    let Some(id) = store.vault_id(&vault.root)? else {
+        return Ok(());
+    };
+    let queued = store.wa_purges(&id)?;
+    if queued.is_empty() {
+        return Ok(());
+    }
+    // A folder that is away has its files still, wherever it is.
+    ensure!(
+        is_folder(&vault.root),
+        "a held chat's files wait for your notes folder to be back"
+    );
+    let all: Vec<String> = queued.iter().map(|(_, path)| path.clone()).collect();
+    let notes = store.notes_under(&id, &all)?;
+    let (mut done, mut gone) = (Vec::new(), Vec::new());
+    let mut failed = false;
+    for (at, path) in queued {
+        match remove_within(&vault.root, Path::new(&path)) {
+            Ok(()) => {
+                done.push(at);
+                gone.push(path);
+            }
+            Err(_) => failed = true,
+        }
+    }
+    if !done.is_empty() {
+        idx.reindex(vault, now)?;
+        ensure!(
+            daemon::purge(dirs, notes.iter().map(ToString::to_string)),
+            "a held chat is purged from the traces next time"
+        );
+        store.hash_paths_under(&id, &gone)?;
+        idx.forget_deleted()?;
+        store.wa_purged(&done)?;
+    }
+    // No path and no name: this goes to the daemon's log.
+    ensure!(
+        !failed,
+        "brain could not delete some of a held chat's files, perhaps behind a link; it tries again"
+    );
+    Ok(())
 }
 
 /// Asks the daemon to link, for the notes folder `vault`.
@@ -200,7 +341,7 @@ mod tests {
     use brain_index::db::{self, Durability};
     use brain_index::files;
     use brain_index::store::MIGRATIONS;
-    use brain_platform::fs::Lock;
+    use brain_platform::fs::{Lock, Privacy, rename_within, write_atomic};
 
     use super::*;
 
@@ -355,7 +496,7 @@ mod tests {
         );
         assert_eq!(h.request(), Some(WaRequest::Link));
         h.store().wa_drop_request(WaRequest::Link).unwrap();
-        h.store().wa_review(&[]).unwrap();
+        h.store().wa_destroy(|tx| tx.set_reviewed()).unwrap();
         assert_eq!(h.ask().unwrap(), "WhatsApp is already linked");
         assert_eq!(h.request(), None);
         // One that stopped is linked again through the window.
@@ -414,5 +555,115 @@ mod tests {
         h.ask().unwrap();
         let account = h.store().wa_account().unwrap().unwrap();
         assert_eq!(account.vault, h.vault_id());
+    }
+
+    impl Home {
+        fn index(&self) -> Index {
+            let path = self.dirs.data.join(files::INDEX);
+            let kept = db::Durability::Normal;
+            drop(db::open(&path, db::INDEX_MIGRATIONS, kept).unwrap());
+            Index::open(&self.dirs.data).unwrap()
+        }
+
+        fn queue(&self, path: &str) {
+            let store = self.dirs.data.join(files::STORE);
+            db::open(&store, MIGRATIONS, Durability::Full)
+                .unwrap()
+                .execute(
+                    "INSERT INTO wa_purge(vault, path, queued_at) VALUES (?1, ?2, 'x')",
+                    [self.vault_id().as_str(), path],
+                )
+                .unwrap();
+        }
+
+        fn queued(&self) -> Vec<String> {
+            let queued = self.store().wa_purges(&self.vault_id()).unwrap();
+            queued.into_iter().map(|(_, path)| path).collect()
+        }
+
+        fn put(&self, rel: &str) {
+            let rel = Path::new(rel);
+            write_atomic(&self.vault.root, rel, b"words", Privacy::Normal).unwrap();
+        }
+
+        fn purge(&self, idx: &mut Index) -> anyhow::Result<()> {
+            purge(&self.dirs, &self.vault, idx, Timestamp::UNIX_EPOCH)
+        }
+    }
+
+    #[test]
+    fn a_purge_waits_for_a_notes_folder_that_is_away() {
+        let h = home();
+        let mut idx = h.index();
+        h.put("chat/day.md");
+        h.queue("chat");
+        let root = h.vault.root.clone();
+        let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
+        let away = name.with_extension("away");
+        rename_within(parent, name, &away).unwrap();
+        let waited = h.purge(&mut idx);
+        // Read while it is away: nothing may count as deleted.
+        let owed = h.queued();
+        rename_within(parent, &away, name).unwrap();
+
+        let said = format!("{:#}", waited.unwrap_err());
+        assert!(said.contains("to be back"), "{said}");
+        assert_eq!(owed, ["chat"]);
+        assert!(root.join("chat/day.md").exists());
+        h.purge(&mut idx).unwrap();
+        assert!(!root.join("chat").exists());
+        assert!(h.queued().is_empty());
+    }
+
+    #[test]
+    fn nothing_queued_is_nothing_to_wait_for() {
+        let h = home();
+        let mut idx = h.index();
+        // The vault is one the store knows.
+        h.queue("chat");
+        h.purge(&mut idx).unwrap();
+        let root = h.vault.root.clone();
+        let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
+        let away = name.with_extension("away");
+        rename_within(parent, name, &away).unwrap();
+
+        let purged = h.purge(&mut idx);
+
+        rename_within(parent, &away, name).unwrap();
+        purged.unwrap();
+    }
+
+    /// With nothing deleted there is nothing for a pass to find, and a stuck entry is tried at
+    /// every poll.
+    #[test]
+    fn a_purge_that_deleted_nothing_runs_no_pass() {
+        let h = home();
+        let mut idx = h.index();
+        h.put("mine.md");
+        h.queue("");
+
+        h.purge(&mut idx).unwrap_err();
+
+        assert_eq!(idx.stats().unwrap().notes, 0);
+    }
+
+    #[test]
+    fn what_a_purge_cannot_delete_stays_queued_and_the_rest_goes() {
+        let h = home();
+        let mut idx = h.index();
+        h.put("chat/day.md");
+        h.put("mine.md");
+        for path in ["", "../elsewhere/kept.md", "chat"] {
+            h.queue(path);
+        }
+
+        let said = format!("{:#}", h.purge(&mut idx).unwrap_err());
+
+        // The daemon's log gets this, so it names no file.
+        assert!(!said.contains("kept.md"), "{said}");
+        assert!(said.contains("it tries again"), "{said}");
+        assert!(h.vault.root.join("mine.md").exists());
+        assert!(!h.vault.root.join("chat").exists());
+        assert_eq!(h.queued(), ["", "../elsewhere/kept.md"]);
     }
 }

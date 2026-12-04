@@ -260,6 +260,15 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
+/// `remove_any` of `rel` under `root`, refused where `rel` is `root` itself, leaves it, or passes
+/// through a link.
+pub fn remove_within(root: &Path, rel: &Path) -> io::Result<()> {
+    if rel.as_os_str().is_empty() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "no path to remove"));
+    }
+    remove_any(&checked(root, rel)?)
+}
+
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.
 /// Returns the new path relative to `root`.
 pub fn archive(root: &Path, rel: &Path, archive_dir: &Path) -> io::Result<PathBuf> {

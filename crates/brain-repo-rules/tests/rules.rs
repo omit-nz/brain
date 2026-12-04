@@ -1435,6 +1435,33 @@ fn only_the_daemons_handle_runs_the_live_client() {
     assert_eq!(namings(&stray, live).len(), 1);
 }
 
+/// This computer's Keychain is taken from the live file by the daemon's link and by the doors of a
+/// hold, and by nothing else.
+#[test]
+fn only_the_whatsapp_doors_take_this_computers_keychain() {
+    let live = concat!("live_", "keychain");
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = namings(&files, live)
+        .into_iter()
+        .map(|(path, _)| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Path::new("crates/brain/src/whatsapp.rs"),
+            Path::new("crates/brain-whatsapp/src/lib.rs"),
+            Path::new("crates/brain-whatsapp/src/live.rs"),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain/tests/it/stray.rs"),
+        format!("{live}().get(item)"),
+    )];
+    assert_eq!(namings(&stray, live).len(), 1);
+}
+
 /// A window on this computer is a question to the person, so no test may open one: the live
 /// client alone is handed the real ones.
 #[test]

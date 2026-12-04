@@ -1,6 +1,7 @@
 //! brain's own store: vaults, sources, a record per note, what the person told brain about it,
 //! and its history. It is never rebuilt, so it syncs every commit and is copied before a migration.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -359,21 +360,7 @@ impl Store {
             .map(|g| g.lost)
             .collect();
         for lost in &due {
-            let id = lost.id.to_string();
-            tx.execute(
-                "UPDATE notes SET path = ?1, path_hashed = 1 WHERE id = ?2",
-                params![hashed_path(&lost.path), id],
-            )?;
-            let paths: Vec<(i64, Option<String>, Option<String>)> = tx
-                .prepare("SELECT id, old_path, new_path FROM history WHERE note = ?1")?
-                .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<_, _>>()?;
-            for (row, old, new) in paths {
-                tx.execute(
-                    "UPDATE history SET old_path = ?1, new_path = ?2 WHERE id = ?3",
-                    params![old.as_deref().map(hashed), new.as_deref().map(hashed), row],
-                )?;
-            }
+            hash_paths(&tx, &lost.id.to_string(), |_| true)?;
         }
         tx.commit()?;
         if !due.is_empty() {
@@ -381,6 +368,71 @@ impl Store {
         }
         Ok(due.len())
     }
+
+    /// The records of the vault `vault` that are or were at or under one of `under`.
+    pub fn notes_under(&self, vault: &str, under: &[String]) -> anyhow::Result<Vec<Uuid>> {
+        let mut st = self.conn.prepare(
+            "SELECT n.id, p.path FROM notes n JOIN sources s ON s.id = n.source
+             JOIN (SELECT id AS note, path FROM notes
+                   UNION ALL SELECT note, old_path FROM history) p ON p.note = n.id
+             WHERE s.vault = ?1 AND p.path IS NOT NULL",
+        )?;
+        let rows = st.query_map([vault], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut ids = BTreeSet::new();
+        for row in rows {
+            let (id, path) = row?;
+            if is_under(&path, under) {
+                ids.insert(Uuid::parse_str(&id)?);
+            }
+        }
+        Ok(ids.into_iter().collect())
+    }
+
+    /// Replaces every path at or under one of `under`, in the records of the vault `vault` and
+    /// their history, by its hash. For files a hold deleted, which brain names to nobody.
+    pub fn hash_paths_under(&self, vault: &str, under: &[String]) -> anyhow::Result<()> {
+        let ids = self.notes_under(vault, under)?;
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            hash_paths(&tx, &id.to_string(), |path| is_under(path, under))?;
+        }
+        tx.commit()?;
+        db::forget_wal(&self.conn, "main")
+    }
+}
+
+/// Whether `path` is one of `under` or inside one.
+fn is_under(path: &str, under: &[String]) -> bool {
+    under.iter().any(|under| {
+        path.strip_prefix(under.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+/// Hashes the paths `of` picks in the record `id` and its history.
+fn hash_paths(conn: &Connection, id: &str, of: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    let hash = |path: String| if of(&path) { hashed(&path) } else { path };
+    let path: String =
+        conn.query_row("SELECT path FROM notes WHERE id = ?1", [id], |r| r.get(0))?;
+    if of(&path) {
+        conn.execute(
+            "UPDATE notes SET path = ?1, path_hashed = 1 WHERE id = ?2",
+            params![hashed(&path), id],
+        )?;
+    }
+    let history: Vec<(i64, Option<String>, Option<String>)> = conn
+        .prepare("SELECT id, old_path, new_path FROM history WHERE note = ?1")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (row, old, new) in history {
+        conn.execute(
+            "UPDATE history SET old_path = ?1, new_path = ?2 WHERE id = ?3",
+            params![old.map(hash), new.map(hash), row],
+        )?;
+    }
+    Ok(())
 }
 
 /// `path` hashed, unless it is one already: the history of a record that came back and went

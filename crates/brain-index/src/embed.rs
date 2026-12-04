@@ -143,6 +143,17 @@ fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<V
 }
 
 impl Index {
+    /// Deletes every vector whose text no note has any more, and empties the index's log, so what
+    /// was deleted leaves its files.
+    pub fn forget_deleted(&self) -> anyhow::Result<()> {
+        self.conn.execute(
+            "DELETE FROM main.vectors WHERE NOT EXISTS (
+                 SELECT 1 FROM main.notes n WHERE n.text_hash = vectors.text_hash)",
+            [],
+        )?;
+        crate::db::forget_wal(&self.conn, "main")
+    }
+
     /// Embeds every pending note, the newest first (one with no mtime was saved moments ago).
     /// Each vector made is marked used `today`.
     pub fn embed_pending(

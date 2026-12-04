@@ -240,7 +240,7 @@ fn due_as_json_carries_it_once() {
 }
 
 #[test]
-fn the_tool_takes_only_its_four_actions() {
+fn the_tool_takes_only_its_own_actions() {
     let h = home();
     let reply = Mcp::start(&h).call("whatsapp", json!({ "action": "send" }));
     assert!(

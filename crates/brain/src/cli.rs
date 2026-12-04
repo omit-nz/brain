@@ -11,6 +11,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
+use brain_whatsapp::hold::{ChatRef, Delete, HeldBy};
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use jiff::ToSpan;
 use serde_json::json;
@@ -193,10 +194,16 @@ enum Command {
         folder: String,
     },
     /// Your WhatsApp chats as a source of notes. brain reads and never sends. Linking asks you
-    /// in a window on your screen, and is not ready yet.
+    /// in a window on your screen, and is not ready yet. `hold` keeps a chat out and deletes what
+    /// brain has of it; `unhold` asks you in a window.
     Whatsapp {
         #[arg(value_enum)]
         action: whatsapp::Action,
+        /// For hold and unhold: a chat's name, or its number with + and the country code.
+        chat: Option<String>,
+        /// For hold and unhold: a number your company's records keep out.
+        #[arg(long, conflicts_with = "chat")]
+        number: Option<String>,
     },
     /// What the index holds.
     Status {
@@ -542,8 +549,17 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
-        Command::Whatsapp { action } => {
-            let said = whatsapp::act(dirs, action, clock.now())?;
+        Command::Whatsapp {
+            action,
+            chat,
+            number,
+        } => {
+            let chat = match (chat, number) {
+                (Some(chat), _) => Some((ChatRef::parse(&chat)?, HeldBy::Person)),
+                (None, Some(number)) => Some((ChatRef::number(&number)?, HeldBy::Crm)),
+                (None, None) => None,
+            };
+            let said = whatsapp::act(dirs, action, chat, Delete::Now, clock.now())?;
             println!("{}", terminal(&said));
             Ok(())
         }

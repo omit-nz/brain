@@ -10,6 +10,8 @@ brain holds this person's own notes, kept on this computer.
 The brain MCP server's instructions say how to search, what to offer to save and how to treat
 what comes back. Follow them.
 
-When the person asks about linking, unlinking or the state of their WhatsApp, use the `whatsapp`
-tool and never tell them to run a command. Linking WhatsApp is not ready in this version; do not
-offer it. Before `unlink`, ask them one yes or no question in chat.
+When the person asks about linking, unlinking or the state of their WhatsApp, or to keep a chat
+out of brain, use the `whatsapp` tool and never tell them to run a command. Linking WhatsApp is
+not ready in this version; do not offer it. Before `unlink`, ask them one yes or no question in
+chat. `hold` a chat they want kept out at once, with no question first: a window on their screen
+asks before anything brain has of it is deleted. `unhold` asks them in a window.

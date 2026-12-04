@@ -1,0 +1,375 @@
+//! Holds as the person's command and the `whatsapp` tool ask for them, and the daemon's deleting.
+//! The Keychain is a folder of the made-up home, and every window a program that answers.
+
+use std::fs;
+
+use brain_platform::dialog;
+use serde_json::json;
+
+use crate::Home;
+use crate::daemon::{Daemon, until};
+use crate::mcp::{Mcp, indexed};
+
+const FOLDER: &str = "0-inbox/whatsapp/zebra-folder";
+const DAY: &str = "0-inbox/whatsapp/zebra-folder/2026-12-04.md";
+/// A word only the held chat's lines and note have.
+const SECRET: &str = "xylophonequokka";
+
+fn sql(h: &Home, sql: &str) {
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+fn count(db: &std::path::Path, sql: &str) -> i64 {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row(sql, [], |r| r.get(0))
+        .unwrap()
+}
+
+fn stored(h: &Home, table: &str) -> i64 {
+    count(&h.store_db(), &format!("SELECT count(*) FROM {table}"))
+}
+
+/// Notes of one chat, rendered, indexed with their vectors, beside a note of the person's own.
+fn home() -> Home {
+    let h = indexed(&[
+        ("kept.md", "pelican elsewhere\n"),
+        (DAY, &format!("pelican {SECRET} said here\n")),
+    ]);
+    h.brain()
+        .env("BRAIN_TEST_EMBEDDER", "1")
+        .arg("index")
+        .assert()
+        .success();
+    sql(
+        &h,
+        &format!(
+            "INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
+             SELECT 1, id, X'0A', 'Zebra Person', 'zebra-folder', 0 FROM vaults;
+             INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
+             VALUES (1, X'0A', 'm1', 0, '2026-12-04', 'text', '{SECRET}');
+             INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             VALUES (1, '2026-12-04', 1, '{DAY}', X'00', 'x');"
+        ),
+    );
+    h
+}
+
+fn tool(h: &Home, args: serde_json::Value) -> (String, bool) {
+    Mcp::start(h).text("whatsapp", args)
+}
+
+fn hold_by_tool(h: &Home) -> String {
+    let (said, err) = tool(h, json!({"action": "hold", "chat": "Zebra Person"}));
+    assert!(!err, "{said}");
+    said
+}
+
+fn search(h: &Home) -> String {
+    Mcp::start(h)
+        .text("search_my_brain", json!({"query": "pelican"}))
+        .0
+}
+
+fn refused(h: &Home, args: &[&str]) -> String {
+    let out = h.brain().arg("whatsapp").args(args).output().unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+    said
+}
+
+fn data_file(h: &Home, name: &str) -> std::path::PathBuf {
+    h.home.path().join("data").join(name)
+}
+
+/// Whether a database of brain's, or its log, holds `words`. The store's daily copies are not
+/// looked at: they are kept as they were made.
+fn on_disk(h: &Home, words: &str) -> Vec<String> {
+    let files = [
+        brain_index::files::STORE,
+        brain_index::files::INDEX,
+        brain_reflex::TRACES,
+        brain_reflex::VERDICTS,
+    ];
+    files
+        .iter()
+        .flat_map(|file| [file.to_string(), format!("{file}-wal")])
+        .filter(|name| {
+            fs::read(data_file(h, name))
+                .is_ok_and(|b| b.windows(words.len()).any(|w| w == words.as_bytes()))
+        })
+        .collect()
+}
+
+#[test]
+fn hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_paths() {
+    let h = home();
+    let note: String = rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row("SELECT id FROM notes WHERE path = ?1", [DAY], |r| r.get(0))
+        .unwrap();
+    assert!(search(&h).contains(SECRET), "the call to be purged");
+    let source = format!("note:{note}");
+    assert!(!on_disk(&h, &source).is_empty(), "no trace names the note");
+    assert_eq!(count(&h.index_db(), "SELECT count(*) FROM vectors"), 2);
+    // A file the person put there goes with the folder.
+    h.put(&format!("{FOLDER}/mine.txt"), SECRET);
+    h.put(&format!("_archive/{DAY}"), SECRET);
+
+    let daemon = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            // The command asks nothing; were it to, no window of this computer's opens.
+            ("BRAIN_TEST_DIALOG", "false"),
+        ],
+    );
+    let said = h.run(&["whatsapp", "hold", "Zebra Person"]);
+    assert!(said.contains("keeps that chat out"), "{said}");
+    until(
+        "the deleting",
+        || stored(&h, "wa_purge") == 0,
+        || daemon.stderr(),
+    );
+
+    assert!(!h.vault.path().join(FOLDER).exists());
+    assert!(!h.vault.path().join("_archive").join(FOLDER).exists());
+    assert!(h.vault.path().join("kept.md").exists());
+    for table in ["wa_chats", "wa_lines", "wa_days"] {
+        assert_eq!(stored(&h, table), 0, "{table}");
+    }
+    assert_eq!(count(&h.index_db(), "SELECT count(*) FROM notes"), 1);
+    assert_eq!(count(&h.index_db(), "SELECT count(*) FROM vectors"), 1);
+    let named = || {
+        count(
+            &h.store_db(),
+            "SELECT count(*) FROM
+                 (SELECT path AS p FROM notes
+                  UNION ALL SELECT old_path FROM history
+                  UNION ALL SELECT new_path FROM history)
+             WHERE p LIKE '%whatsapp%'",
+        )
+    };
+    assert_eq!(named(), 0);
+    // A later pass, which finds the records gone, writes their paths nowhere again.
+    h.put("later.md", "afterwards\n");
+    let gone = "SELECT count(*) FROM history WHERE what = 'gone'";
+    until(
+        "a later pass",
+        || count(&h.store_db(), gone) == 1,
+        || daemon.stderr(),
+    );
+    assert_eq!(named(), 0);
+    for words in [SECRET, "zebra-folder", "Zebra Person", &source] {
+        assert_eq!(on_disk(&h, words), Vec::<String>::new(), "{words}");
+    }
+    assert!(!daemon.stderr().contains("zebra"), "{}", daemon.stderr());
+}
+
+#[test]
+fn what_the_daemon_cannot_delete_is_said_once() {
+    let h = home();
+    let queue = |path: &str| {
+        sql(
+            &h,
+            &format!(
+                "INSERT INTO wa_purge(vault, path, queued_at)
+                 SELECT id, '{path}', 'x' FROM vaults"
+            ),
+        )
+    };
+    queue("../outside");
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    let said = || daemon.stderr().matches("could not delete").count();
+    until("it being said", || said() > 0, || daemon.stderr());
+
+    // Another poll, seen by what it could delete.
+    queue("nothing-there");
+    until(
+        "another try",
+        || stored(&h, "wa_purge") == 1,
+        || daemon.stderr(),
+    );
+    queue("nothing-there-either");
+    until(
+        "one more",
+        || stored(&h, "wa_purge") == 1,
+        || daemon.stderr(),
+    );
+
+    assert_eq!(said(), 1, "{}", daemon.stderr());
+    // Once it is put right there is nothing to say, not even an empty line.
+    sql(&h, "DELETE FROM wa_purge");
+    // The second is taken by a later poll than the first, which has then said all it will.
+    for clean in ["nothing-at-all", "nothing-at-all-again"] {
+        queue(clean);
+        until(
+            "a clean try",
+            || stored(&h, "wa_purge") == 0,
+            || daemon.stderr(),
+        );
+    }
+    let log = daemon.stderr();
+    assert!(log.lines().all(|line| !line.is_empty()), "{log}");
+}
+
+#[test]
+fn hold_needs_no_permission_question() {
+    let h = home();
+
+    let said = hold_by_tool(&h);
+
+    // Held before the tool answered, with no daemon and no window.
+    let listed = Mcp::start(&h).request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let whatsapp = tools.iter().find(|t| t["name"] == "whatsapp").unwrap();
+    let told = whatsapp["description"].as_str().unwrap();
+    assert!(told.contains("with no question first"), "{told}");
+    let skill = include_str!("../../../../plugin/SKILL.md");
+    assert!(skill.contains("with no question first"), "{skill}");
+    assert_eq!(stored(&h, "wa_holds WHERE held_by = 'person'"), 1);
+    assert!(said.contains("records nothing more"), "{said}");
+    assert!(said.contains("window"), "{said}");
+    assert!(said.contains("once brain is running"), "{said}");
+    assert!(!said.contains("brain whatsapp"), "{said}");
+    // The name asked for is counted, never recorded.
+    let called = on_disk(&h, "whatsapp");
+    assert!(
+        called.iter().any(|f| f.starts_with(brain_reflex::TRACES)),
+        "the call is not traced: {called:?}"
+    );
+    let found = on_disk(&h, "Zebra Person");
+    assert!(
+        !found.iter().any(|f| f.starts_with(brain_reflex::TRACES)),
+        "{found:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn held_chat_leaves_search_before_any_yes_and_stays_out_after_a_no() {
+    let h = home();
+    hold_by_tool(&h);
+    let found = search(&h);
+    assert!(found.contains("elsewhere"), "{found}");
+    assert!(!found.contains(SECRET), "{found}");
+
+    let daemon = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_DIALOG", "false"),
+        ],
+    );
+    until(
+        "the no",
+        || stored(&h, "wa_holds WHERE delete_pending = 1") == 0,
+        || daemon.stderr(),
+    );
+    daemon.wait_for_passes(1);
+
+    assert!(h.vault.path().join(DAY).exists());
+    assert_eq!((stored(&h, "wa_lines"), stored(&h, "wa_holds")), (1, 1));
+    assert_eq!(stored(&h, "wa_purge"), 0);
+    assert!(!search(&h).contains(SECRET));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_yes_in_the_window_has_the_daemon_delete() {
+    let h = home();
+    hold_by_tool(&h);
+
+    let daemon = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_DIALOG", "true"),
+        ],
+    );
+
+    until(
+        "the deleting",
+        || !h.vault.path().join(FOLDER).exists() && stored(&h, "wa_purge") == 0,
+        || daemon.stderr(),
+    );
+    assert_eq!(stored(&h, "wa_lines"), 0);
+}
+
+#[test]
+fn the_command_holds_a_number_for_the_companys_records() {
+    let h = home();
+
+    let said = h.run(&["whatsapp", "hold", "--number", "+1 555 000 1111"]);
+
+    assert!(said.contains("keeps that chat out"), "{said}");
+    assert!(said.contains("once brain is running"), "{said}");
+    assert_eq!(stored(&h, "wa_holds WHERE held_by = 'crm'"), 1);
+    // A number typed for a chat is the person's own hold.
+    h.run(&["whatsapp", "hold", "+15550002222"]);
+    assert_eq!(stored(&h, "wa_holds WHERE held_by = 'person'"), 1);
+    assert!(refused(&h, &["hold", "--number", "15550001111"]).contains("country code"));
+    let out = h
+        .brain()
+        .args(["whatsapp", "hold", "Ada", "--number", "+15550001111"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn a_name_that_is_not_one_chats_holds_nothing_and_says_which_could_be_meant() {
+    let h = home();
+    sql(
+        &h,
+        "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+         SELECT 7, id, X'0B', 'Zebra \"club\"', 1 FROM vaults",
+    );
+
+    let (said, err) = tool(&h, json!({"action": "hold", "chat": "zebra"}));
+    assert!(!err, "{said}");
+    assert!(said.starts_with("nothing is held yet"), "{said}");
+    assert!(said.contains(r#"#1 "Zebra Person""#), "{said}");
+    assert!(said.contains(r#"#7 "Zebra \"club\"" (group)"#), "{said}");
+
+    let said = h.run(&["whatsapp", "hold", "Nobody"]);
+    assert!(said.contains("nothing is held"), "{said}");
+    assert!(said.contains("country code"), "{said}");
+    assert_eq!(stored(&h, "wa_holds"), 0);
+
+    assert!(refused(&h, &["hold"]).contains("say which chat"));
+    assert!(refused(&h, &["unhold"]).contains("say which chat"));
+    assert!(refused(&h, &["status", "Zebra"]).contains("take a chat"));
+    let (said, err) = tool(&h, json!({"action": "unlink", "chat": "Zebra"}));
+    assert!(err && said.contains("take a chat"), "{said}");
+    assert_eq!(stored(&h, "wa_holds"), 0);
+}
+
+#[test]
+fn unhold_asks_a_running_daemon_for_a_window() {
+    let h = home();
+    h.run(&["whatsapp", "hold", "+15550001111"]);
+    let said = refused(&h, &["unhold", "+15550001111"]);
+    assert_eq!(stored(&h, "wa_holds WHERE lift_at IS NOT NULL"), 0);
+    if !dialog::supported() {
+        assert!(said.contains("macOS only"), "{said}");
+        return;
+    }
+    assert!(said.contains("brain is not running"), "{said}");
+    let _daemon =
+        brain_platform::fs::Lock::acquire(&data_file(&h, brain_index::files::DAEMON_LOCK)).unwrap();
+
+    let said = h.run(&["whatsapp", "unhold", "+15550001111"]);
+
+    assert!(said.contains("asking on your screen"), "{said}");
+    assert_eq!(stored(&h, "wa_holds WHERE lift_at IS NOT NULL"), 1);
+    let said = h.run(&["whatsapp", "unhold", "--number", "+15550001111"]);
+    assert!(said.contains("not held"), "{said}");
+    assert!(said.contains("you hold it yourself"), "{said}");
+    let said = h.run(&["whatsapp", "unhold", "+15550003333"]);
+    assert_eq!(said, "that chat is not held\n");
+}

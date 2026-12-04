@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use brain_index::files;
 use brain_index::store::Store;
-use brain_index::whatsapp::{WaRequest, WaState};
+use brain_index::whatsapp::{HeldBy, WaRequest, WaState};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{Ask, Window, Windows};
 use brain_platform::keychain::{Item, KeyError, Keychain};
@@ -18,6 +18,7 @@ use brain_whatsapp::{Deps, Event, SessionStore, Stop, chat_hash, serve};
 use rusqlite::Connection;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use whatsapp_rust::handshake::NoiseCertPolicy;
+use whatsapp_rust::wacore::store::traits::{LidPnMappingEntry, ProtocolStore};
 use whatsapp_rust::{Jid, Server};
 
 use crate::client::{
@@ -1567,6 +1568,279 @@ async fn hold_screen_ticks_delete_lines_before_any_note_exists() {
     assert!(h.store().wa_read(|tx| tx.held(&[1])).unwrap());
     assert!(!h.store().wa_read(|tx| tx.held(&[2])).unwrap());
     assert_eq!(std::fs::read_dir(h.vault.path()).unwrap().count(), 0);
+    serving.end();
+}
+
+/// A tick holds as the person's own command does: both of a person's addresses, and what waits
+/// to be read of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tick_holds_both_addresses_and_takes_what_waits_to_be_read() {
+    let (h, mut serving) = just_linked().await;
+    let names = serving.chain.get(Item::Names).unwrap();
+    let lid = Jid::new("999000111", Server::Lid);
+    let pn = Jid::new("15550001111", Server::Pn);
+    h.chat(1, &chat_hash(&names, &lid), "Dana");
+    let session = serving.chain.session(h.data());
+    session
+        .put_lid_mapping(&LidPnMappingEntry {
+            lid: "999000111".into(),
+            phone_number: "15550001111".into(),
+            created_at: 1,
+            updated_at: 1,
+            learning_source: "usync".into(),
+        })
+        .await
+        .unwrap();
+    let spelled = lid.to_string();
+    session
+        .store_pending_inbound(&spelled, &spelled, "m1", b"waiting words")
+        .await
+        .unwrap();
+    let held = || {
+        h.store()
+            .wa_read(|tx| tx.held(&chat_hash(&names, &pn)))
+            .unwrap()
+    };
+    assert!(!held());
+    shown_chats(&serving, 2, "pick").await;
+    serving.screen.answer(2, Ok(Some(vec![0])));
+
+    until("the review", || h.reviewed()).await;
+
+    assert!(held());
+    let waiting = session
+        .get_pending_inbound(&spelled, &spelled, "m1")
+        .await
+        .unwrap();
+    assert_eq!(waiting, None);
+    serving.end();
+}
+
+// Holds.
+
+/// A chat held from the tool, with its deleting still to be asked.
+fn held_waiting(h: &Home) {
+    h.chat(1, &[1], "Dana \"the\" tester");
+    h.sql("INSERT INTO wa_holds(jid_hash, held_by, delete_pending) VALUES (X'01', 'person', 1)");
+}
+
+fn asked_to_delete(h: &Home) -> i64 {
+    h.count("wa_holds WHERE delete_pending = 1")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_deletes_what_a_hold_left_waiting_with_no_account() {
+    let h = home(None);
+    held_waiting(&h);
+    h.sql("UPDATE wa_chats SET is_group = 1");
+    let mut serving = start(&h, Chain::default(), Network::default());
+
+    let asked = serving.screen.window(0, "confirm").await;
+    assert_eq!(asked.yes, "Delete");
+    assert!(
+        asked.text.contains(r#""Dana \"the\" tester" (group)"#),
+        "{}",
+        asked.text
+    );
+    a_look().await;
+    assert_eq!(h.count("wa_lines"), 1, "nothing goes before the yes");
+    serving.screen.yes(0);
+    until("the deleting", || h.count("wa_lines") == 0).await;
+
+    assert_eq!((h.count("wa_chats"), h.count("wa_holds")), (0, 1));
+    assert_eq!(asked_to_delete(&h), 0);
+    a_look().await;
+    assert_eq!(serving.screen.count(), 1);
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anything_but_a_yes_keeps_the_chat_held_and_what_brain_has() {
+    for broken in [false, true] {
+        let h = home(None);
+        held_waiting(&h);
+        let screen = match broken {
+            true => Screen::broken("confirm"),
+            false => Screen::default(),
+        };
+        let mut serving = start_on(
+            &h,
+            Chain::default(),
+            Network::default(),
+            screen,
+            Hands::new(),
+        );
+        if broken {
+            until("it being said", || h.said().contains("no window here")).await;
+        } else {
+            serving.screen.window(0, "confirm").await;
+            serving.screen.no(0);
+        }
+
+        until("the answer", || asked_to_delete(&h) == 0).await;
+
+        assert_eq!(h.count("wa_lines"), 1, "broken: {broken}");
+        assert_eq!(h.count("wa_holds"), 1, "broken: {broken}");
+        a_look().await;
+        assert!(serving.screen.count() <= 1, "it was asked again");
+        serving.end();
+    }
+}
+
+/// A window left alone for a quarter of an hour is a no, and one closed by a stop is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_window_left_alone_is_a_no_and_a_stop_is_not() {
+    let h = home(None);
+    held_waiting(&h);
+    let mut serving = start(&h, Chain::default(), Network::default());
+    serving.screen.window(0, "confirm").await;
+    let (screen, clock) = (serving.screen.clone(), serving.clock.clone());
+    serving.end();
+    assert_eq!(asked_to_delete(&h), 1);
+
+    let mut serving = start_on(&h, Chain::default(), Network::default(), screen, clock);
+    serving.screen.window(1, "confirm").await;
+    serving.clock.advance(Duration::from_secs(899));
+    a_look().await;
+    assert_eq!(asked_to_delete(&h), 1);
+    serving.clock.advance(Duration::from_secs(1));
+    serving.screen.closed(1).await;
+
+    until("the answer", || asked_to_delete(&h) == 0).await;
+    assert_eq!(h.count("wa_lines"), 1);
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_yes_lifts_a_hold() {
+    let h = home(None);
+    let clock = Hands::new();
+    h.sql("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person'), (X'02', 'crm')");
+    let ask = |hash: u8, by, tail| {
+        let hashes = [vec![hash]];
+        h.store()
+            .wa_write(|tx| tx.ask_lift(&hashes, by, tail, clock.now()))
+            .unwrap();
+    };
+    ask(1, HeldBy::Person, Some("1111"));
+    let mut serving = start_on(
+        &h,
+        Chain::default(),
+        Network::default(),
+        Screen::default(),
+        clock.clone(),
+    );
+
+    let asked = serving.screen.window(0, "confirm").await;
+    assert!(
+        asked.text.contains("the number ending 1111"),
+        "{}",
+        asked.text
+    );
+    assert!(!asked.text.contains("company"), "{}", asked.text);
+    serving.screen.no(0);
+    until("the answer", || {
+        h.count("wa_holds WHERE lift_at IS NOT NULL") == 0
+    })
+    .await;
+    assert_eq!(h.count("wa_holds"), 2);
+
+    h.chat(1, &[2], "Dana");
+    ask(2, HeldBy::Crm, None);
+    let asked = serving.screen.window(1, "confirm").await;
+    assert!(
+        asked
+            .text
+            .contains(r#""Dana" (kept out for your company's records)"#),
+        "{}",
+        asked.text
+    );
+    serving.screen.yes(1);
+
+    until("the lift", || h.count("wa_holds") == 1).await;
+    assert_eq!(h.count("wa_holds WHERE held_by = 'person'"), 1);
+
+    // Left alone for a quarter of an hour.
+    ask(1, HeldBy::Person, None);
+    serving.screen.window(2, "confirm").await;
+    clock.advance(Duration::from_secs(899));
+    a_look().await;
+    assert_eq!(h.count("wa_holds WHERE lift_at IS NOT NULL"), 1);
+    clock.advance(Duration::from_secs(1));
+    serving.screen.closed(2).await;
+    until("the answer", || {
+        h.count("wa_holds WHERE lift_at IS NOT NULL") == 0
+    })
+    .await;
+    assert_eq!(h.count("wa_holds"), 1);
+    serving.end();
+}
+
+/// Nobody is still waiting for a window about an unhold asked for while brain was not running.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unhold_asked_long_ago_is_not_asked() {
+    let h = home(None);
+    let clock = Hands::new();
+    h.sql("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person')");
+    h.store()
+        .wa_write(|tx| tx.ask_lift(&[vec![1]], HeldBy::Person, None, clock.now()))
+        .unwrap();
+    clock.advance(Duration::from_secs(601));
+    let mut serving = start_on(
+        &h,
+        Chain::default(),
+        Network::default(),
+        Screen::default(),
+        clock,
+    );
+
+    until("it being dropped", || {
+        h.count("wa_holds WHERE lift_at IS NOT NULL") == 0
+    })
+    .await;
+    a_look().await;
+
+    assert_eq!(serving.screen.count(), 0);
+    assert_eq!(h.count("wa_holds"), 1);
+    serving.end();
+}
+
+/// An unlink closes whatever window is up, so nothing is asked until it is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_asked_of_a_hold_while_an_unlink_waits() {
+    let h = with_session("linked").await;
+    held_waiting(&h);
+    let chain = Chain::keyed();
+    chain.refuse(Some(KeyError::Locked));
+    let clock = Hands::new();
+    h.ask(WaRequest::Unlink, &clock);
+    let mut serving = start_on(&h, chain, Network::default(), Screen::default(), clock);
+    a_look().await;
+    a_look().await;
+    assert_eq!(serving.screen.count(), 0);
+    assert_eq!(h.request(), Some(WaRequest::Unlink));
+    serving.end();
+}
+
+/// Holds taken under another Names key would match nothing, so no link is made over them.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_link_is_made_once_the_names_key_is_not_the_holds() {
+    let h = home(None);
+    h.sql("INSERT INTO meta(key, value) VALUES ('whatsapp.names', 'another')");
+    let mut serving = start(&h, Chain::default(), Network::default());
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+
+    until("the request going", || h.request().is_none()).await;
+
+    assert!(
+        h.said().contains("which chats you keep out"),
+        "{}",
+        h.said()
+    );
+    assert_eq!(h.state(), WaState::Unlinked);
+    assert_eq!(serving.network.count(), 0);
     serving.end();
 }
 

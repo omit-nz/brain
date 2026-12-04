@@ -21,6 +21,7 @@ use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
+use brain_whatsapp::hold::{ChatRef, Delete, HeldBy};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -604,8 +605,12 @@ struct ShareOffArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct WhatsappArgs {
-    /// link, status, unlink or resume.
+    /// link, status, unlink, resume, hold or unhold.
     action: whatsapp::Action,
+    /// For hold and unhold: the chat's name as they say it, or its number with + and the country
+    /// code.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    chat: Option<String>,
 }
 
 #[derive(Clone)]
@@ -956,11 +961,13 @@ impl Server {
     }
 
     #[tool(
-        description = "This person's WhatsApp chats as a source of notes: link, status, unlink or resume. Linking is not ready in this version; do not offer it. brain reads them and never sends, replies or marks anything read. Before unlink, ask them in chat first, one yes or no. Never tell them to run a command."
+        description = "This person's WhatsApp chats as a source of notes: link, status, unlink, resume, hold or unhold. Linking is not ready in this version; do not offer it. brain reads them and never sends, replies or marks anything read. hold keeps one chat out: when they ask for it, do it at once, with no question first; recording stops there and then, and a window on their screen asks before anything brain has is deleted. unhold asks them in a window. A hold or unhold that lists several chats has done nothing: ask which they mean. Before unlink, ask them in chat first, one yes or no. Never tell them to run a command."
     )]
     async fn whatsapp(&self, Parameters(a): Parameters<WhatsappArgs>) -> Result<String, String> {
         self.blocking("whatsapp", a, |s, a| {
-            whatsapp::act(&s.dirs, a.action, s.clock.now())
+            let chat = a.chat.as_deref().map(ChatRef::parse).transpose()?;
+            let chat = chat.map(|chat| (chat, HeldBy::Person));
+            whatsapp::act(&s.dirs, a.action, chat, Delete::OnAYes, s.clock.now())
         })
         .await
     }

@@ -16,10 +16,10 @@ use brain_index::whatsapp::WaTx;
 use brain_platform::keychain::Key;
 use bytes::Bytes;
 use hmac::{Hmac, Mac};
+use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::Sha256;
-use whatsapp_rust::Jid;
 use whatsapp_rust::wacore::appstate::hash::HashState;
 use whatsapp_rust::wacore::appstate::processor::AppStateMutationMAC;
 use whatsapp_rust::wacore::store::Device;
@@ -34,12 +34,16 @@ use whatsapp_rust::wacore::store::traits::{
 };
 use whatsapp_rust::wacore::time::now_secs;
 use whatsapp_rust::wacore::types::labels::LabelCommit;
+use whatsapp_rust::{Jid, Server};
 
-use crate::chat_hash;
+use crate::{chat_hash, hold};
 
 const NONCE: usize = 12;
 const HASH: usize = 32;
 const TAG: usize = 16;
+/// Where a pending row's key holds its chat and then its sender as holds know them, after its
+/// table and the three hashes it is found by.
+const HELD_AS: usize = 1 + 3 * HASH;
 /// What a sealed pending row holds besides its sender's name and its message: the nonce, the
 /// name's length, the time and the tag.
 const PENDING_OVERHEAD: usize = NONCE + 4 + 8 + TAG;
@@ -71,7 +75,7 @@ enum Table {
     Group,
     TcToken,
     Sent,
-    /// Chat, message id, sender.
+    /// Chat, message id, sender; then chat and sender under the Names key, for a hold to find.
     Pending,
     MsgSecret,
 }
@@ -214,6 +218,101 @@ impl Tx<'_> {
         self.get(key)?;
         self.wa.delete(key)
     }
+}
+
+impl Tx<'_> {
+    /// The account's own addresses, as the stored device names them.
+    fn own(&self) -> anyhow::Result<Vec<[u8; HASH]>> {
+        let device = self.json::<Device>(&self.session.key(Table::Device, &[]))?;
+        Ok(own(&self.session.names, device))
+    }
+
+    /// Whether no pending row of `chat` from `sender` is to be kept. Asked in the transaction
+    /// that writes, so a hold and an arriving message cannot pass each other. Such a write
+    /// removes what is there and tells the port it was done, so the message is acknowledged.
+    fn unkept(&self, chat: &str, sender: &str) -> anyhow::Result<bool> {
+        let [chat, sender] =
+            [jid(chat)?, jid(sender)?].map(|jid| chat_hash(&self.session.names, &jid));
+        unkept(self.wa, &self.own()?, &chat, &sender)
+    }
+}
+
+/// What a hold drops, and once anything is held the account's chat with itself too: the phone
+/// carries history there with its messages inline, whoever wrote them.
+fn unkept(wa: &WaTx, own: &[[u8; HASH]], chat: &[u8], sender: &[u8]) -> anyhow::Result<bool> {
+    Ok(wa.drops(chat, sender)? || (own.iter().any(|own| own == chat) && wa.any_held()?))
+}
+
+fn own(names: &Key, device: Option<Device>) -> Vec<[u8; HASH]> {
+    let addresses = device.map(|device| [device.pn, device.lid]);
+    addresses
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|address| chat_hash(names, &address))
+        .collect()
+}
+
+/// The values of the rows of `table` that open under `session`, outside a link. Rows sealed under
+/// another key say nothing.
+fn opened<T: DeserializeOwned>(wa: &WaTx, session: &Key, table: Table) -> anyhow::Result<Vec<T>> {
+    let cipher = Aes256Gcm::new(session.bytes().into());
+    Ok(wa
+        .scan(&[table as u8])?
+        .into_iter()
+        .filter_map(|(key, sealed)| open_row(&cipher, &key, &sealed))
+        .filter_map(|row| serde_json::from_slice(&row.value).ok())
+        .collect())
+}
+
+/// Which number each linked id the link has learned belongs to.
+pub(crate) fn mappings(wa: &WaTx, session: &Key) -> anyhow::Result<Vec<LidPnMappingEntry>> {
+    opened(wa, session, Table::Lid)
+}
+
+pub(crate) fn own_in(wa: &WaTx, names: &Key, session: &Key) -> anyhow::Result<Vec<[u8; HASH]>> {
+    Ok(own(names, opened(wa, session, Table::Device)?.pop()))
+}
+
+/// Deletes what waits to be read of what is held: pending rows, found by their keys alone, and
+/// the linked ids still to be looked up.
+pub(crate) fn drop_waiting(wa: &WaTx, names: &Key, own: &[[u8; HASH]]) -> anyhow::Result<()> {
+    for (key, _) in wa.scan(&[Table::Pending as u8])? {
+        let Some((chat, sender)) = key.get(HELD_AS..).and_then(|k| k.split_at_checked(HASH)) else {
+            continue;
+        };
+        if unkept(wa, own, chat, sender)? {
+            wa.delete(&key)?;
+        }
+    }
+    for lid in wa.pending_lids()? {
+        let address = Jid::new(lid.as_str(), Server::Lid);
+        if wa.held(&chat_hash(names, &address))? {
+            wa.drop_pending_lid(&lid)?;
+        }
+    }
+    Ok(())
+}
+
+fn open_row(cipher: &Aes256Gcm, key: &[u8], sealed: &[u8]) -> Option<Row> {
+    let (nonce, sealed) = sealed.split_first_chunk::<NONCE>()?;
+    let payload = Payload {
+        msg: sealed,
+        aad: key,
+    };
+    let plain = cipher.decrypt(&(*nonce).into(), payload).ok()?;
+    let (length, rest) = plain.split_first_chunk::<4>()?;
+    let (name, value) = rest.split_at_checked(u32::from_be_bytes(*length) as usize)?;
+    Some(Row {
+        name: name.to_vec(),
+        value: value.to_vec(),
+    })
+}
+
+fn jid(address: &str) -> Result<Jid> {
+    address
+        .parse()
+        .map_err(|_| invalid("a stored message's address is not one"))
 }
 
 fn told(e: anyhow::Error) -> StoreError {
@@ -419,26 +518,7 @@ impl Rows {
     }
 
     fn open(&self, key: &[u8], sealed: &[u8]) -> Result<Row> {
-        let open = || {
-            let (nonce, sealed) = sealed.split_first_chunk::<NONCE>()?;
-            let plain = self
-                .cipher
-                .decrypt(
-                    &(*nonce).into(),
-                    Payload {
-                        msg: sealed,
-                        aad: key,
-                    },
-                )
-                .ok()?;
-            let (length, rest) = plain.split_first_chunk::<4>()?;
-            let (name, value) = rest.split_at_checked(u32::from_be_bytes(*length) as usize)?;
-            Some(Row {
-                name: name.to_vec(),
-                value: value.to_vec(),
-            })
-        };
-        open().ok_or_else(needs_link)
+        open_row(&self.cipher, key, sealed).ok_or_else(needs_link)
     }
 
     /// The row of a Signal session or identity, found again by its user.
@@ -446,22 +526,15 @@ impl Rows {
         self.key(table, &[user_of(address).as_bytes(), address.as_bytes()])
     }
 
-    fn pending_key(&self, chat: &str, sender: &str, id: &str) -> Vec<u8> {
-        self.key(
+    fn pending_key(&self, chat: &str, sender: &str, id: &str) -> Result<Vec<u8>> {
+        let mut key = self.key(
             Table::Pending,
             &[chat.as_bytes(), id.as_bytes(), sender.as_bytes()],
-        )
-    }
-
-    /// Whether the chat a pending row is for is held. Asked in the transaction that writes, so a
-    /// hold and an arriving message cannot pass each other. A held chat gets no pending row:
-    /// each write removes what is there and tells the port it was done, so the message is
-    /// acknowledged.
-    fn held(&self, tx: &Tx, chat: &str) -> anyhow::Result<bool> {
-        let chat: Jid = chat
-            .parse()
-            .map_err(|_| invalid("a pending chat is not an address"))?;
-        tx.wa.held(&chat_hash(&self.names, &chat))
+        );
+        for address in [chat, sender] {
+            key.extend(chat_hash(&self.names, &jid(address)?));
+        }
+        Ok(key)
     }
 
     fn prekey_key(&self, id: u32) -> Vec<u8> {
@@ -949,7 +1022,16 @@ impl ProtocolStore for SessionStore {
     async fn put_lid_mappings(&self, entries: &[LidPnMappingEntry]) -> Result<()> {
         let entries = entries.to_vec();
         self.write(move |tx| {
+            let names = &tx.session.names;
+            let now = Timestamp::from_second(now_secs())?;
+            let mut gained = false;
             for entry in &entries {
+                let [pn, lid] = [
+                    Jid::new(entry.phone_number.as_str(), Server::Pn),
+                    Jid::new(entry.lid.as_str(), Server::Lid),
+                ]
+                .map(|jid| chat_hash(names, &jid));
+                gained |= tx.wa.link_holds(&pn, &lid, now)?;
                 let at = tx.session.key(Table::Lid, &[entry.lid.as_bytes()]);
                 // The number this linked id had before no longer leads to it.
                 if let Some(old) = tx.json::<LidPnMappingEntry>(&at)? {
@@ -958,6 +1040,9 @@ impl ProtocolStore for SessionStore {
                 let phone = tx.session.key(Table::Pn, &[entry.phone_number.as_bytes()]);
                 tx.put(&phone, &[], entry.lid.as_bytes())?;
                 tx.put_json(&at, &[], entry)?;
+            }
+            if gained {
+                drop_waiting(tx.wa, names, &tx.own()?)?;
             }
             Ok(())
         })
@@ -1193,17 +1278,17 @@ impl ProtocolStore for SessionStore {
     }
 
     async fn store_pending_inbound_batch(&self, rows: &[PendingInboundRow<'_>]) -> Result<()> {
-        let rows: Vec<_> = rows
+        let rows = rows
             .iter()
             .map(|row| {
-                let at = self.rows.pending_key(row.chat, row.sender, row.id);
+                let at = self.rows.pending_key(row.chat, row.sender, row.id)?;
                 let (chat, sender) = (row.chat.to_owned(), row.sender.to_owned());
-                (at, chat, sender, row.message.to_vec())
+                Ok((at, chat, sender, row.message.to_vec()))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         self.write(move |tx| {
             for (at, chat, sender, message) in &rows {
-                if tx.session.held(tx, chat)? {
+                if tx.unkept(chat, sender)? {
                     tx.delete(at)?;
                 } else {
                     tx.put(at, sender.as_bytes(), &dated(now_secs(), message))?;
@@ -1220,14 +1305,14 @@ impl ProtocolStore for SessionStore {
         sender: &str,
         id: &str,
     ) -> Result<Option<Vec<u8>>> {
-        let at = self.rows.pending_key(chat, sender, id);
+        let at = self.rows.pending_key(chat, sender, id)?;
         let sender = sender.to_owned();
         self.read(move |tx| tx.pending(&at, &sender, usize::MAX))
             .await
     }
 
     async fn delete_pending_inbound(&self, chat: &str, sender: &str, id: &str) -> Result<()> {
-        let at = self.rows.pending_key(chat, sender, id);
+        let at = self.rows.pending_key(chat, sender, id)?;
         self.remove(at).await
     }
 
@@ -1235,7 +1320,7 @@ impl ProtocolStore for SessionStore {
         let keys = keys
             .iter()
             .map(|key| self.rows.pending_key(key.chat, key.sender, key.id));
-        self.remove_all(keys.collect()).await
+        self.remove_all(keys.collect::<Result<_>>()?).await
     }
 
     async fn delete_expired_pending_inbound(&self, cutoff_timestamp: i64) -> Result<u32> {
@@ -1252,7 +1337,7 @@ impl ProtocolStore for SessionStore {
         max_bytes: usize,
         lease: PendingInboundLease,
     ) -> Result<Option<PendingInboundRecord>> {
-        let at = self.rows.pending_key(key.chat, key.sender, key.id);
+        let at = self.rows.pending_key(key.chat, key.sender, key.id)?;
         let sender = key.sender.to_owned();
         self.read(move |tx| {
             // The lease goes with the work, so it is held until the read is over.
@@ -1290,7 +1375,7 @@ impl ProtocolStore for SessionStore {
             let Some(sender) = pending_group_sender(&mut senders, &asked)? else {
                 return Ok(None);
             };
-            let at = tx.session.pending_key(&chat, &sender, &id);
+            let at = tx.session.pending_key(&chat, &sender, &id)?;
             Ok(tx
                 .pending(&at, &sender, max_bytes)?
                 .map(|bytes| (sender, PendingInboundRecord::new(bytes, lease))))
@@ -1306,10 +1391,10 @@ impl ProtocolStore for SessionStore {
         max_bytes: usize,
     ) -> Result<PendingInboundMutation> {
         within(replacement.bytes().len(), max_bytes)?;
-        let at = self.rows.pending_key(key.chat, key.sender, key.id);
+        let at = self.rows.pending_key(key.chat, key.sender, key.id)?;
         let (chat, sender) = (key.chat.to_owned(), key.sender.to_owned());
         self.write(move |tx| {
-            if tx.session.held(tx, &chat)? {
+            if tx.unkept(&chat, &sender)? {
                 tx.delete(&at)?;
                 return Ok(PendingInboundMutation::Applied);
             }
@@ -1334,12 +1419,12 @@ impl ProtocolStore for SessionStore {
         max_bytes: usize,
         lease: PendingInboundLease,
     ) -> Result<PendingInboundMutation> {
-        let at = self.rows.pending_key(key.chat, key.sender, key.id);
+        let at = self.rows.pending_key(key.chat, key.sender, key.id)?;
         let (chat, sender) = (key.chat.to_owned(), key.sender.to_owned());
         self.write(move |tx| {
             // Held until the delete is over, whoever is still waiting for it.
             let _lease = lease;
-            if !tx.session.held(tx, &chat)? && tx.revision(&at, &sender, max_bytes)? != expected {
+            if !tx.unkept(&chat, &sender)? && tx.revision(&at, &sender, max_bytes)? != expected {
                 return Ok(PendingInboundMutation::Conflict);
             }
             tx.delete(&at)?;
@@ -1354,6 +1439,11 @@ impl MsgSecretStore for SessionStore {
     async fn put_msg_secrets(&self, entries: Vec<MsgSecretEntry>) -> Result<usize> {
         self.write(move |tx| {
             for entry in &entries {
+                let names = &tx.session.names;
+                let (chat, sender) = (jid(&entry.chat)?, jid(&entry.sender)?);
+                if hold::is_held_in(tx.wa, names, &chat, &sender)? {
+                    continue;
+                }
                 let at = tx
                     .session
                     .secret_key(&entry.chat, &entry.sender, &entry.msg_id);

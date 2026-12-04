@@ -135,6 +135,10 @@ CREATE TABLE wa_holds (
     jid_hash BLOB NOT NULL,
     held_by TEXT NOT NULL CHECK (held_by IN ('person', 'crm')),
     delete_pending INTEGER NOT NULL DEFAULT 0 CHECK (delete_pending IN (0, 1)),
+    -- An unhold waiting for its yes: when it was asked, and the last digits of the number it
+    -- named, if it named one.
+    lift_at TEXT,
+    lift_tail TEXT,
     PRIMARY KEY (jid_hash, held_by)
 );
 
@@ -187,8 +191,14 @@ CREATE TABLE wa_backoff (
     last_up_at TEXT
 );
 
--- Files and records whose vectors, index log and traces the daemon still owes a purge.
-CREATE TABLE wa_purge (id INTEGER PRIMARY KEY, note TEXT, path TEXT NOT NULL, queued_at TEXT NOT NULL);
+-- Files and folders a hold took, which the daemon still owes deleting, with what it holds of them
+-- in the index, the log and the traces.
+CREATE TABLE wa_purge (
+    id INTEGER PRIMARY KEY,
+    vault TEXT NOT NULL REFERENCES vaults(id),
+    path TEXT NOT NULL,
+    queued_at TEXT NOT NULL
+);
 -- A held chat is something the person told brain.
-INSERT INTO wa_holds VALUES(X'6a1d0f','person',0);
+INSERT INTO wa_holds VALUES(X'6a1d0f','person',0,NULL,NULL);
 COMMIT;

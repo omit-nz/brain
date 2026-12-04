@@ -6,7 +6,8 @@ use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
+    file_id, remove, remove_within, rename_within, replace_file, replace_unchanged, stable_ids,
+    write_atomic,
 };
 
 #[test]
@@ -276,6 +277,43 @@ fn rename_within_refuses_a_link_on_either_side() {
     assert_eq!(from.kind(), ErrorKind::InvalidInput);
     assert_eq!(fs::read(outside.path().join("x.md")).unwrap(), b"theirs");
     assert!(!root.path().join("x.md").exists());
+}
+
+#[test]
+fn remove_within_stays_inside_its_root_and_follows_no_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = dir.path().join("vault");
+    let outside = dir.path().join("outside");
+    for folder in [&inner, &outside] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(outside.join("x.md"), b"theirs").unwrap();
+    fs::write(inner.join("mine.md"), b"mine").unwrap();
+    link_dir(&outside, &inner.join("linked"));
+    let refused = [
+        Path::new(""),
+        Path::new("."),
+        Path::new("../outside"),
+        Path::new("linked"),
+        Path::new("linked/x.md"),
+        &outside,
+    ];
+    for rel in refused {
+        let e = remove_within(&inner, rel).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{}", rel.display());
+    }
+    assert_eq!(fs::read(outside.join("x.md")).unwrap(), b"theirs");
+    assert_eq!(fs::read(inner.join("mine.md")).unwrap(), b"mine");
+
+    write_atomic(&inner, Path::new("chat/a.md"), b"a", Privacy::Normal).unwrap();
+    link_dir(&outside, &inner.join("chat/in"));
+    remove_within(&inner, Path::new("chat")).unwrap();
+    assert!(!inner.join("chat").exists());
+    assert!(
+        outside.join("x.md").exists(),
+        "a link inside is not followed"
+    );
+    remove_within(&inner, Path::new("never/there.md")).unwrap();
 }
 
 #[test]
