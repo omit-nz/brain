@@ -197,7 +197,8 @@ fn status_says_a_store_was_set_aside() {
         .expect("the unreadable store is kept");
     let said = format!(
         "brain could not read its record of your notes and set it aside as {name}; \
-         it went on from the newest copy that read, or a fresh record"
+         it went on from the newest copy that read, or a fresh record; \
+         delete that file once you do not need it"
     );
     let text = h.run(&["status"]);
     assert!(text.contains(&said), "{text}");
@@ -457,9 +458,13 @@ fn the_unreadable_mark_message_is_the_one_a_person_can_act_on() {
     assert!(data.join(files::STORE).exists());
 }
 
+#[cfg(target_os = "macos")]
 const SILENT: &str = "1 of your notes counted as shared only because they said nothing about it. \
     Nothing is shared now. To share a folder, ask your AI to share it; a window on your screen \
     asks you to say yes.";
+#[cfg(not(target_os = "macos"))]
+const SILENT: &str = "1 of your notes counted as shared only because they said nothing about it. \
+    Nothing is shared now. Sharing a folder is macOS only at first.";
 
 #[test]
 fn status_says_the_upgrade_notice_once() {

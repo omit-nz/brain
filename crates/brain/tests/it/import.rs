@@ -1161,3 +1161,16 @@ fn a_moved_vaults_copies_still_say_their_source_moved_on() {
     assert!(flagged(&i.h, "egret"));
     assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 2);
 }
+
+#[test]
+fn an_unreadable_follow_archive_does_not_fail_a_finished_import() {
+    let i = Import::new();
+    fs::write(
+        i.src.path().join("3-permanent/heron.md"),
+        "the heron plan\n",
+    )
+    .unwrap();
+    fs::write(i.h.home.path().join("data/follow-archive.json"), "not json").unwrap();
+    let said = i.import(&[]);
+    assert!(said.contains("new"), "{said}");
+}

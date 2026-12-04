@@ -239,10 +239,10 @@ impl Moved {
         dir_id(&self.at(name)).unwrap().unwrap().to_string()
     }
 
-    fn rebind(&self, name: &str, identity: &str, reread: bool) {
+    fn follow_to(&self, name: &str, identity: &str) {
         Store::open(self.f.data.path())
             .unwrap()
-            .rebind(&self.id(), &self.at(name), Some(identity), reread)
+            .follow_to(&self.id(), &self.at(name), identity)
             .unwrap();
     }
 }
@@ -313,7 +313,7 @@ fn a_rebound_vault_with_its_mark_removed_is_still_found() {
     let m = Moved::new(3);
     let (before, id) = (m.kept(), m.id());
     m.rename("old", "new");
-    m.rebind("new", &m.identity("new"), false);
+    m.follow_to("new", &m.identity("new"));
     fs::remove_file(m.at("new").join(".brain")).unwrap();
     m.pass("new");
     assert_eq!((m.id(), m.vaults().len()), (id, 1));
@@ -397,7 +397,7 @@ fn a_permission_denied_recorded_folder_asks_rather_than_rebinds() {
     let m = Moved::new(2);
     fs::create_dir(m.at("locked")).unwrap();
     m.rename("old", "locked/old");
-    m.rebind("locked/old", &m.identity("locked/old"), false);
+    m.follow_to("locked/old", &m.identity("locked/old"));
     m.copy("locked/old", "copy");
     let before = m.vaults();
     let shut =

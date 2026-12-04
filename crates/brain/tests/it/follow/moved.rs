@@ -379,3 +379,49 @@ fn an_import_rekeys_what_it_did_not_read() {
         "{ledger}"
     );
 }
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        match entry.file_type().unwrap().is_dir() {
+            true => copy_tree(&entry.path(), &to.join(entry.file_name())),
+            false => drop(fs::copy(entry.path(), to.join(entry.file_name())).unwrap()),
+        }
+    }
+}
+
+/// A copy carries the original's `.brain`, and until its first pass has no record of its own.
+#[test]
+fn a_copied_vault_takes_none_of_the_originals_records() {
+    let (h, p, root) = followed(&["one"]);
+    let (old, twin) = (root.join("old"), root.join("twin"));
+    copy_tree(&old, &twin);
+    let init = |at: &Path| h.run(&["init", "--me", "robin", "--vault", at.to_str().unwrap()]);
+    init(&twin);
+    p.write("one", "one second");
+    pass(&h);
+    init(&old);
+    p.write("one", "one third");
+    let said = pass(&h);
+    assert!(said.contains("1 updated"), "{said}");
+    assert!(copied(&root, "old", "one").unwrap().contains("one third"));
+}
+
+#[test]
+fn status_counts_nothing_it_cannot_tell_the_vault_of() {
+    let (h, p, root) = followed(&["one"]);
+    p.write("one", "one second");
+    assert_eq!(h.json(&["status", "--json"])["behind_source"], 1);
+    let id = vault_id(&h, &root.join("old"));
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, 'not json')",
+            [format!("vault.{id}.was")],
+        )
+        .unwrap();
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["behind_source"], Value::Null, "{status}");
+    assert_eq!(status["memories_archived"], Value::Null, "{status}");
+}

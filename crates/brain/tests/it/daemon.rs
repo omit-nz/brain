@@ -1419,6 +1419,11 @@ fn a_folder_moved_into_the_trash_is_not_followed() {
     fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
     said_waiting(&d);
     assert_eq!(configured(&h), root.join("old"));
+    // Past two retries: a folder that is away is waited for, not passed over and failed.
+    std::thread::sleep(Duration::from_secs(10));
+    assert!(!d.stderr().contains("failed"), "{}", d.stderr());
+    #[cfg(target_os = "macos")]
+    assert!(d.stderr().contains("is in the Trash"), "{}", d.stderr());
     // Back, and gone again: it is said again.
     let good = || {
         d.stderr()

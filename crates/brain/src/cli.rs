@@ -677,14 +677,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    setup::check_reach(&root, named)?;
-    let recorded = setup::recorded(dirs, &root)?;
-    // A folder on record is brain's already, wherever it is now.
-    let ours = match recorded {
-        setup::Recorded::No | setup::Recorded::Fresh => configured.as_deref(),
-        _ => Some(root.as_path()),
-    };
-    setup::check_vault(&root, named, ours)?;
+    let recorded = setup::take_folder(dirs, &root, named, configured.as_deref())?;
     let vault = setup::make_vault(&root)?;
     let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
@@ -1312,23 +1305,29 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let daemon = Lock::is_held(&writer_lock(dirs));
-    // `None` for the count archived when its records cannot say.
-    let (mut behind, mut archived, mut unread) = (0, Some(0), Vec::new());
+    // `None` for a count its records cannot say.
+    let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
     if let Ok(vault) = Vault::open(&config.vault) {
-        // A record that cannot say which vault this is matches by its place alone.
-        let of = VaultId::of(dirs, &vault).unwrap_or_else(|e| {
-            unread.push(format!("brain's record of the vault cannot be read: {e:#}"));
-            VaultId::at(&vault)
-        });
-        match Ledger::load(dirs) {
-            Ok(ledger) => behind = ledger.behind(&vault, &of),
-            Err(e) => unread.push(format!("the import ledger cannot be read: {e:#}")),
-        }
-        match Archive::load(dirs) {
-            Ok(archive) => archived = Some(archive.waiting(&vault, &of)),
+        match VaultId::of(dirs, &vault) {
+            Ok(of) => {
+                match Ledger::load(dirs) {
+                    Ok(ledger) => behind = Some(ledger.behind(&vault, &of)),
+                    Err(e) => {
+                        behind = None;
+                        unread.push(format!("the import ledger cannot be read: {e:#}"));
+                    }
+                }
+                match Archive::load(dirs) {
+                    Ok(archive) => archived = Some(archive.waiting(&vault, &of)),
+                    Err(e) => {
+                        archived = None;
+                        unread.push(format!("the archive records cannot be read: {e:#}"));
+                    }
+                }
+            }
             Err(e) => {
-                archived = None;
-                unread.push(format!("the archive records cannot be read: {e:#}"));
+                (behind, archived) = (None, None);
+                unread.push(format!("brain's record of the vault cannot be read: {e:#}"));
             }
         }
     }
@@ -1401,7 +1400,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     lines.extend(aside_stores.iter().map(|name| {
         format!(
             "brain could not read its record of your notes and set it aside as {name}; \
-             it went on from the newest copy that read, or a fresh record"
+             it went on from the newest copy that read, or a fresh record; \
+             delete that file once you do not need it"
         )
     }));
     // A store that cannot be read is named further down.
@@ -1443,7 +1443,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             lost.len() - 10
         ));
     }
-    match behind {
+    match behind.unwrap_or(0) {
         0 => {}
         1 => lines.push("1 copy is behind its source".into()),
         n => lines.push(format!("{n} copies are behind their source")),
@@ -1565,11 +1565,11 @@ fn import_learning_loop(
     };
     import::settle(&mut ledger, &dst, &written)?;
     ledger.save(dirs)?;
-    let indexed = reindexed?.is_some();
-    if indexed {
-        import::rekey(dirs, &dst)?;
-    }
-    if !indexed {
+    if reindexed?.is_some() {
+        if let Err(e) = import::rekey(dirs, &dst) {
+            import::say_not_rekeyed(&e);
+        }
+    } else {
         println!(
             "brain's daemon will index them; with no daemon running, run `brain index` once the other brain command finishes\n"
         );

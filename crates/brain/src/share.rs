@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
 use anyhow::{Context, bail, ensure};
-use brain_index::files::WRITER_LOCK;
+use brain_index::files::DAEMON_LOCK;
 use brain_index::store::Store;
 use brain_note::sharing::named_private;
 use brain_note::{Vault, under};
@@ -126,7 +126,7 @@ pub fn ask(dirs: &Dirs, vault: &Vault, typed: &str, now: Timestamp) -> anyhow::R
         dialog::supported(),
         "windows are macOS only at first, so nothing can be shared here yet"
     );
-    if !Lock::is_held(&dirs.data.join(WRITER_LOCK)) {
+    if !Lock::is_held(&dirs.data.join(DAEMON_LOCK)) {
         if service::SUPPORTED {
             bail!("brain is not running; start it with `brain start`, then ask again");
         }

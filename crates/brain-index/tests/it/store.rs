@@ -1229,23 +1229,30 @@ fn a_vault_is_found_by_its_path_or_its_mark() {
     let store = Store::open(f.data.path()).unwrap();
     let id: String = one(&f.store(), "SELECT id FROM vaults", []);
     assert_eq!(store.vault_id(&root).unwrap().as_deref(), Some(&*id));
-    let moved = tempfile::tempdir().unwrap();
-    assert_eq!(store.vault_id(moved.path()).unwrap(), None);
-    fs::copy(root.join(".brain"), moved.path().join(".brain")).unwrap();
-    assert_eq!(store.vault_id(moved.path()).unwrap().as_deref(), Some(&*id));
+    let copy = tempfile::tempdir().unwrap();
+    assert_eq!(store.vault_id(copy.path()).unwrap(), None);
+    // A copy carries the mark and is not the vault while the vault is where it was.
+    fs::copy(root.join(".brain"), copy.path().join(".brain")).unwrap();
+    assert_eq!(store.vault_id(copy.path()).unwrap(), None);
+    let away = root.with_extension("away");
+    fs::rename(&root, &away).unwrap();
+    assert_eq!(store.vault_id(copy.path()).unwrap().as_deref(), Some(&*id));
+    fs::rename(&away, &root).unwrap();
     // A mark naming no record is no answer.
     fs::write(
-        moved.path().join(".brain"),
+        copy.path().join(".brain"),
         "id = \"0193b000-0000-7000-8000-0000000000ff\"\nmade = false\n",
     )
     .unwrap();
-    assert_eq!(store.vault_id(moved.path()).unwrap(), None);
+    assert_eq!(store.vault_id(copy.path()).unwrap(), None);
     // A root the vault was bound to before answers too.
     assert_eq!(store.vault_paths(&id).unwrap(), [root.to_string_lossy()]);
     let was = std::path::Path::new("/old/notes");
     let identity = store.vault_identity(&id).unwrap();
     for to in [was, &root] {
-        store.rebind(&id, to, identity.as_deref(), false).unwrap();
+        store
+            .follow_to(&id, to, identity.as_deref().unwrap_or_default())
+            .unwrap();
     }
     assert_eq!(store.vault_id(was).unwrap().as_deref(), Some(&*id));
     assert_eq!(

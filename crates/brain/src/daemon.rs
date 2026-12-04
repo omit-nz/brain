@@ -422,6 +422,8 @@ fn serve(
             Lock::acquire(&path)?
         }
     };
+    // Tells `share` that a daemon is there to open its window. A second daemon waits above.
+    let _daemon = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;
@@ -483,7 +485,8 @@ fn serve(
             return Ok(None);
         }
         // Before any pass: a folder that moved is followed, not read as gone.
-        if !is_folder(&vault.root) {
+        let away = !is_folder(&vault.root);
+        if away {
             if seek(dirs, &root, &vault.root, &mut missing) {
                 return Ok(None);
             }
@@ -507,8 +510,10 @@ fn serve(
                 rewatch = false;
             }
             let started = Instant::now();
-            match idx.reindex(&vault, clock.now()) {
-                Ok(r) => {
+            // A folder that is away is sought above and waited for: there is nothing to pass over.
+            match (!away).then(|| idx.reindex(&vault, clock.now())) {
+                None => next = Instant::now() + RETRY,
+                Some(Ok(r)) => {
                     let took = started.elapsed();
                     let found = r.added + r.changed + r.moved + r.removed > 0;
                     // A routine pass with nothing new is a look and no more, so what failed is
@@ -549,7 +554,7 @@ fn serve(
                     next = Instant::now() + if routine { wait } else { RETRY };
                     changed |= r.added + r.changed + r.removed > 0;
                 }
-                Err(e) => {
+                Some(Err(e)) => {
                     passes += 1;
                     eprintln!("{}", terminal(&format!("pass {passes} failed: {e:#}")));
                     usage::count(&store, clock.today(), Event::ErrorIndex, None);
@@ -790,15 +795,19 @@ fn follow(dirs: &Dirs, configured: &Path, known: &Path) -> anyhow::Result<bool> 
 }
 
 /// `found`, when brain may follow the notes folder of the vault `vault` there from `root`: a
-/// folder, not `root` itself, not in a Trash, and with no `.brain` or this vault's.
+/// folder, not `root` itself, with no `.brain` or this vault's. One in a Trash is refused by name.
 fn followable(vault: &str, root: &Path, found: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
     let trashed = |f: &Path| {
         f.components()
             .any(|c| c.as_os_str() == ".Trash" || c.as_os_str() == ".Trashes")
     };
-    let Some(found) = found.filter(|f| f != root && !trashed(f)) else {
+    let Some(found) = found.filter(|f| f != root) else {
         return Ok(None);
     };
+    anyhow::ensure!(
+        !trashed(&found),
+        "your notes folder is in the Trash, so brain did not follow it; waiting for it to come back"
+    );
     let why = match mark::read(&found) {
         Ok(None) => return Ok(Some(found)),
         Ok(Some(m)) if m.id.to_string() == vault => return Ok(Some(found)),
@@ -824,7 +833,7 @@ fn settle(
 ) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
     // The identity it was found by, not whatever is at `to` by now.
-    store.rebind(vault, to, Some(identity), false)?;
+    store.follow_to(vault, to, identity)?;
     let mut followed = false;
     Config::edit(dirs, |c| {
         followed = c.vault == configured;
@@ -905,7 +914,8 @@ mod tests {
         for trash in [".Trash", ".Trashes/501"] {
             let found = dir.path().join(trash).join("notes");
             create_dir_private(&found).unwrap();
-            assert_eq!(followable("id", &root, Some(found)).unwrap(), None);
+            let refused = followable("id", &root, Some(found)).unwrap_err();
+            assert!(refused.to_string().contains("in the Trash"), "{refused}");
         }
         let found = dir.path().join("notes");
         put(&found, ".brain");

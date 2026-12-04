@@ -105,14 +105,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     };
     let vault_given = given.is_some();
     let root = notes_folder(&home, given, configured.clone())?;
-    check_reach(&root, true)?;
-    let recorded = recorded(dirs, &root)?;
-    // A folder on record is brain's already, wherever it is now.
-    let ours = match recorded {
-        Recorded::No | Recorded::Fresh => configured.as_deref(),
-        _ => Some(root.as_path()),
-    };
-    check_vault(&root, true, ours)?;
+    let recorded = take_folder(dirs, &root, true, configured.as_deref())?;
 
     let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
     let said_no = before.as_ref().is_some_and(|c| c.memory.off);
@@ -475,11 +468,28 @@ pub fn check_reach(root: &Path, named: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refuses a folder brain must not take as its vault, writing nothing. brain reads and searches
-/// every note under its vault, so a folder `check_reach` refuses is refused, and so is one that is
-/// the person's own, unless it is `ours`: the vault already configured, or one on record.
-pub fn check_vault(root: &Path, named: bool, ours: Option<&Path>) -> anyhow::Result<()> {
+/// What brain's record says of `root`, once it is a folder brain may take, writing nothing.
+pub(crate) fn take_folder(
+    dirs: &Dirs,
+    root: &Path,
+    named: bool,
+    configured: Option<&Path>,
+) -> anyhow::Result<Recorded> {
+    // First: recognition can read every note under the folder.
     check_reach(root, named)?;
+    let recorded = recorded(dirs, root)?;
+    // A folder on record is brain's already, wherever it is now.
+    let ours = match recorded {
+        Recorded::No | Recorded::Fresh => configured,
+        _ => Some(root),
+    };
+    check_vault(root, ours)?;
+    Ok(recorded)
+}
+
+/// Refuses a folder that is not there to be made, or that is the person's own, unless it is
+/// `ours`: the vault already configured, or one on record.
+fn check_vault(root: &Path, ours: Option<&Path>) -> anyhow::Result<()> {
     // Making `typo/../notes` makes `typo`, and only then does it open as `notes`: unchecked.
     ensure!(
         root.exists() || !root.components().any(|part| part == Component::ParentDir),
@@ -627,7 +637,7 @@ pub(crate) fn name_vault(
     Ok(())
 }
 
-/// `root` as a vault, with the folders brain keeps in one, once `check_vault` has passed it.
+/// `root` as a vault, with the folders brain keeps in one, once `take_folder` has passed it.
 pub fn make_vault(root: &Path) -> anyhow::Result<Vault> {
     if !root.exists() {
         create_dir_private(root)?;

@@ -116,10 +116,12 @@ impl VaultId {
             }
             of.id = Some(id);
         } else {
+            // A mark some record holds is a copy's, which `vault_here` did not take.
             of.id = mark::read(&vault.root)
                 .ok()
                 .flatten()
-                .map(|m| m.id.to_string());
+                .map(|m| m.id.to_string())
+                .filter(|id| store.as_ref().is_none_or(|s| s.save_folder(id).is_err()));
         }
         Ok(of)
     }
@@ -158,8 +160,7 @@ pub fn rekey(dirs: &Dirs, vault: &Vault) -> anyhow::Result<usize> {
     Ok(in_ledger + in_archive)
 }
 
-/// `rekey` after a pass that may have found nothing else amiss: a record that cannot be read is
-/// said and no more, since entries still match by their place. False while another command holds
+/// `rekey` after a pass that may have found nothing else amiss. False while another command holds
 /// the import lock, for the next pass to try.
 pub fn rekey_if_free(dirs: &Dirs, vault: &Vault) -> bool {
     let done = Lock::try_acquire(&dirs.data.join(LOCK))
@@ -168,11 +169,16 @@ pub fn rekey_if_free(dirs: &Dirs, vault: &Vault) -> bool {
     match done {
         Ok(done) => done.is_some(),
         Err(e) => {
-            let said = format!("the memory records keep their old vault path: {e:#}");
-            eprintln!("{}", terminal(&said));
+            say_not_rekeyed(&e);
             true
         }
     }
+}
+
+/// A rekey that failed is said and no more: entries still match by their place.
+pub fn say_not_rekeyed(e: &anyhow::Error) {
+    let said = format!("the memory records keep their old vault path: {e:#}");
+    eprintln!("{}", terminal(&said));
 }
 
 /// What each import copied, keyed by the source's key (`vault/<path>` or

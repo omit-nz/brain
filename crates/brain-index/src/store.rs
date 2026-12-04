@@ -177,22 +177,16 @@ impl Store {
         vaults::look(&self.conn, "main", root)
     }
 
-    /// Points the vault `vault` at `root`, which has the folder identity `identity`, keeping where
-    /// it was. `reread` makes the next pass read every file once.
-    pub fn rebind(
-        &self,
-        vault: &str,
-        root: &Path,
-        identity: Option<&str>,
-        reread: bool,
-    ) -> anyhow::Result<()> {
+    /// Points the vault `vault` at `root`, the very folder it was at, which has the folder
+    /// identity `identity`, keeping where it was.
+    pub fn follow_to(&self, vault: &str, root: &Path, identity: &str) -> anyhow::Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        vaults::rebind(&tx, "main", vault, root, identity, reread)?;
+        vaults::rebind(&tx, "main", vault, root, Some(identity), false)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// `rebind` to the folder at `root` as it is now, reading its files again unless it is the
+    /// Points the vault `vault` at the folder at `root` as it is now, reading its files again unless it is the
     /// very folder recorded.
     pub fn move_vault(&self, vault: &str, root: &Path) -> anyhow::Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
@@ -233,16 +227,17 @@ impl Store {
     }
 
     /// The vault the folder at `root` is by its identity, its path or its mark: a path a vault
-    /// only left says nothing of a folder that is there now.
+    /// only left says nothing of a folder that is there now, and a copy carries its original's
+    /// mark, so a mark answers only where `recognise` takes the folder for that vault.
     pub fn vault_here(&self, root: &Path) -> anyhow::Result<Option<String>> {
         if let Some(id) = vaults::by_folder(&self.conn, "main", root)? {
             return Ok(Some(id));
         }
-        if let Ok(Some(mark)) = mark::read(root) {
-            let id = mark.id.to_string();
-            if self.save_folder(&id).is_ok() {
-                return Ok(Some(id));
-            }
+        // Without a mark `recognise` may read every note under the folder.
+        if matches!(mark::read(root), Ok(Some(_)))
+            && let Recognised::Rebind(id) = self.recognise(root)?
+        {
+            return Ok(Some(id));
         }
         Ok(None)
     }
