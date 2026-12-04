@@ -88,11 +88,11 @@ To put one machine back on an older release, run `scripts/install.sh <older vers
 
 After `brain import clear-review-dates`, before going back past 0.2.7, run `scripts/clearing-rollback-check.py`: it exits 1 and names the copies an older brain would take for the person's edits, and says what to do. It also refuses when it cannot look at the data folder, the records or the vault, and it needs Python 3.11 or newer.
 
-## Notes for 0.7.0
+## Notes for 0.8.0
 
-Paste this as the first paragraph under "What and why" in the pull request that sets 0.7.0, so `scripts/release-notes.sh` publishes it:
+Paste this as the first paragraph under "What and why" in the pull request that sets 0.8.0, so `scripts/release-notes.sh` publishes it:
 
-brain 0.7.0 keeps its own record of your notes beside its index, so a renamed or moved note keeps its id, its confirmation and its history, and search, `due` and the AI say when brain saw a note change rather than its file's time. The first brain to run after the update moves the old index over, keeping every id and vector. After updating, restart every open AI session: one started before the update reads the old index until it restarts. Going back to an earlier release works, at a cost: it ignores the record and builds its own index, writes ids into notes that have none, and does not see confirmations, kept or skipped made since. On FAT, exFAT and network shares, which keep no stable file id, a note renamed and edited at once is matched by its bytes, so it can come back as a new note.
+brain 0.8.0 keeps its own record of your notes beside its index, so a renamed or moved note keeps its id, its confirmation and its history, and search, `due` and the AI say when brain saw a note change rather than its file's time. The first brain to run after the update moves the old index over, keeping every id and vector. After updating, restart every open AI session: one started before the update reads the old index until it restarts. Going back to an earlier release works, at a cost: it ignores the record and builds its own index, writes ids into notes that have none, and does not see confirmations, kept or skipped made since. On FAT, exFAT and network shares, which keep no stable file id, a note renamed and edited at once is matched by its bytes, so it can come back as a new note.
 
 ## The signing key
 
