@@ -811,6 +811,30 @@ async fn a_line_that_cannot_be_read_is_replaced_by_the_resend_once() {
     assert_eq!(lines(&h), ["Pat|Pat|m1|text|here it is"]);
 }
 
+/// The resend takes the place of everything the unreadable line had.
+#[tokio::test]
+async fn a_resent_voice_reply_replaces_all_of_the_unreadable_line() {
+    let (h, session) = linked().await;
+    undecryptable(&session, info(PN, PN, "m1", ""), DecryptFailMode::Show).await;
+    let mut context = wa::ContextInfo::default();
+    context.quoted_message = Some(words("when?")).into();
+    let mut audio = wa::message::AudioMessage::default();
+    audio.ptt = Some(true);
+    audio.context_info = Some(context).into();
+    let mut message = wa::Message::default();
+    message.audio_message = Some(audio).into();
+
+    keep(&session, info(PN, PN, "m1", "Pat"), message).await;
+
+    assert_eq!(
+        h.text(
+            "SELECT sender_name || '|' || kind || '|' || text || '|' || quote || '|' || voice
+                 || '|' || (media_ref IS NOT NULL) FROM wa_lines"
+        ),
+        ["Pat|voice|[voice, 0:00, not transcribed]|when?|pending|1"]
+    );
+}
+
 /// A reaction, an edit or the phone's own traffic that did not decrypt is no lost message.
 #[tokio::test]
 async fn what_is_no_message_to_read_leaves_no_unreadable_line() {
@@ -968,6 +992,8 @@ fn chunk() -> Vec<u8> {
         vec![past("999000333@lid", "l1", false, None, "by linked id")],
     );
     linked_chat.pn_jid = Some("15550003333@s.whatsapp.net".into());
+    let pushed_by = linked_chat.messages[0].message.as_option_mut().unwrap();
+    pushed_by.push_name = Some("Lu Pushed".into());
     sync.conversations = vec![
         conversation(
             PN,
@@ -1042,7 +1068,7 @@ async fn history_becomes_lines_and_a_replay_changes_nothing() {
         "Club|+15550004444|g1|text|in the group",
         "Club|Own Name|g2|text|named by the message",
         "Club|Bo Pushed|g3|text|participant beside the key",
-        "+15550003333|+15550003333|l1|text|by linked id",
+        "Lu Pushed|Lu Pushed|l1|text|by linked id",
         "Ana Saved|Ana Saved|m1|text|from them",
         "Ana Saved|Me|m2|text|from me",
         "+15550005555|Me|o1|text|from me",
@@ -1079,7 +1105,7 @@ async fn history_of_a_held_chat_leaves_nothing_of_it() {
         [
             "Club|Own Name|g2|text|named by the message",
             "Club|Bo Pushed|g3|text|participant beside the key",
-            "+15550003333|+15550003333|l1|text|by linked id",
+            "Lu Pushed|Lu Pushed|l1|text|by linked id",
             "+15550005555|Me|o1|text|from me",
             "120363000000000009|Me|o2|text|mine",
         ]
