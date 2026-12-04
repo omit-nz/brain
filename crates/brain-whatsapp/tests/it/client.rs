@@ -90,24 +90,32 @@ impl Keychain for Keys {
 
 /// A clock that moves when the test moves it.
 #[derive(Clone)]
-pub(crate) struct Hands(Arc<Mutex<Timestamp>>);
+pub(crate) struct Hands(Arc<Mutex<(Timestamp, SignedDuration)>>);
 
 impl Hands {
     pub(crate) fn new() -> Self {
-        Hands(Arc::new(Mutex::new(
-            Timestamp::from_second(1_800_000_000).unwrap(),
-        )))
+        let at = Timestamp::from_second(1_800_000_000).unwrap();
+        Hands(Arc::new(Mutex::new((at, SignedDuration::ZERO))))
     }
 
     pub(crate) fn advance(&self, by: Duration) {
-        let mut at = self.0.lock().unwrap();
-        *at += SignedDuration::try_from(by).unwrap();
+        let mut face = self.0.lock().unwrap();
+        face.0 += SignedDuration::try_from(by).unwrap();
+    }
+
+    /// Moves the clock just after it is next read, as time passes in the middle of what the
+    /// reader does.
+    pub(crate) fn advance_after_a_read(&self, by: Duration) {
+        self.0.lock().unwrap().1 = SignedDuration::try_from(by).unwrap();
     }
 }
 
 impl Clock for Hands {
     fn now(&self) -> Timestamp {
-        *self.0.lock().unwrap()
+        let mut face = self.0.lock().unwrap();
+        let (at, then) = *face;
+        *face = (at + then, SignedDuration::ZERO);
+        at
     }
 
     fn today(&self) -> Date {

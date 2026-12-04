@@ -642,7 +642,10 @@ impl Link {
         if account.request == Some(WaRequest::Link) {
             self.asked(&account)?;
         }
+        // A closed link dials nothing before it is settled. The wait the settle was put off for
+        // may have ended since it was looked at above.
         if due
+            && self.closed.is_none()
             && self.client.is_none()
             && matches!(account.state, WaState::Linked | WaState::Linking)
         {

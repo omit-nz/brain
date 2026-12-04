@@ -786,6 +786,24 @@ async fn a_code_window_closed_while_locked_does_not_come_back() {
     serving.end();
 }
 
+/// The wait a settle was put off for may end in the middle of a look. A link still to be settled
+/// dials nothing then either, or its client would keep the session of an unlinked account.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_that_ends_during_a_look_dials_no_closed_link() {
+    let h = home(None);
+    let (mut serving, _server) = showing_code(&h).await;
+    serving.chain.refuse(Some(KeyError::Locked));
+    serving.screen.no(1);
+    until("it being said", || !h.said().is_empty()).await;
+    a_look().await;
+    serving.chain.refuse(None);
+    serving.clock.advance_after_a_read(Duration::from_secs(60));
+    until("the link ending", || h.state() == WaState::Unlinked).await;
+    until("the session going", || h.count("wa_session") == 0).await;
+    serving.stays_at(1).await;
+    serving.end();
+}
+
 /// A close still to be settled is of the link before the yes, not of the one it starts.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_drops_an_earlier_close() {
