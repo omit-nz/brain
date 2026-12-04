@@ -1,27 +1,36 @@
 //! The daemon's hold on the WhatsApp client, which runs on a thread of its own. Dropping the
 //! hold stops the client and waits for it, so there is never a second connection.
 
-use std::thread::JoinHandle;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 use brain_index::store::Store;
+use brain_index::whatsapp::WAIT;
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
 use brain_whatsapp::{Ended, Stop, Why, live};
 
 use crate::out::terminal;
 
+/// The longest a drop waits for the client to end: past a store write that waits its whole time
+/// for another writer.
+const PATIENCE: Duration = WAIT.saturating_add(Duration::from_secs(10));
+
 pub struct Client {
     stop: Stop,
-    thread: Option<JoinHandle<()>>,
+    /// Hangs up when the client's thread ends, a panic included.
+    ended: Receiver<()>,
+    patience: Duration,
 }
 
 impl Drop for Client {
+    /// A client can be stuck where no stop reaches it: a Keychain prompt nobody answers, or a
+    /// download that stalls. Past the wait its thread is left behind, so `serve` returns. It has
+    /// been told to stop, so it dials nothing more; it holds no writer lock; and its store writes
+    /// are single transactions, which a process that exits cannot leave half done.
     fn drop(&mut self) {
         self.stop.stop();
-        if let Some(thread) = self.thread.take() {
-            // A client that panicked has already said so.
-            let _ = thread.join();
-        }
+        let _ = self.ended.recv_timeout(self.patience);
     }
 }
 
@@ -42,14 +51,17 @@ pub fn start(dirs: &Dirs, vault: &Vault) -> anyhow::Result<Option<Client>> {
 fn spawn(run: impl FnOnce(Stop) -> anyhow::Result<Ended> + Send + 'static) -> Client {
     let stop = Stop::default();
     let asked = stop.clone();
-    let thread = std::thread::spawn(move || {
+    let (running, ended) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _running = running;
         if let Some(line) = said(run(asked)) {
             eprintln!("{}", terminal(&format!("whatsapp: {line}")));
         }
     });
     Client {
         stop,
-        thread: Some(thread),
+        ended,
+        patience: PATIENCE,
     }
 }
 
@@ -80,7 +92,6 @@ fn said(ended: anyhow::Result<Ended>) -> Option<String> {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
 
     use super::*;
 
@@ -101,6 +112,29 @@ mod tests {
         assert!(!ended.load(Ordering::SeqCst));
         drop(client);
         assert!(ended.load(Ordering::SeqCst));
+    }
+
+    /// A client stuck where no stop reaches it, as at a Keychain prompt nobody
+    /// answers, does not keep `serve` from returning.
+    #[test]
+    fn a_stuck_client_is_waited_for_only_so_long() {
+        let (release, stuck) = mpsc::channel::<()>();
+        let mut client = spawn(move |_| {
+            let _ = stuck.recv();
+            Ok(Ended::Stopped)
+        });
+        // Longer than a store write waits for another writer.
+        assert!(client.patience > Duration::from_secs(30));
+        client.patience = Duration::from_millis(200);
+        let (done, dropped) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(client);
+            done.send(())
+        });
+        dropped
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the drop waited on a stuck client");
+        drop(release);
     }
 
     #[test]

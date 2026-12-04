@@ -179,7 +179,12 @@ fn start(data: &Path, network: Network) -> Running {
     start_with(data, network, Keys::default(), Hands::new())
 }
 
-fn start_with(data: &Path, network: Network, keys: Keys, clock: Hands) -> Running {
+fn start_with(
+    data: &Path,
+    network: Network,
+    keys: impl Keychain + Send + 'static,
+    clock: Hands,
+) -> Running {
     let (sender, events) = unbounded_channel();
     let deps = Deps {
         data: data.to_path_buf(),
@@ -646,6 +651,39 @@ async fn the_count_resets_only_after_a_minute_up() {
     client.waits_out(0.5, 1.0).await;
     client.up(2).await;
     assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+/// A Keychain whose prompt is answered only after brain has asked to stop.
+struct Prompt(Keys, std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+
+impl Keychain for Prompt {
+    fn read(&self, item: Item) -> Result<Vec<u8>, KeyError> {
+        // Hung up once answered, so the second read passes straight on.
+        let _ = self.1.lock().unwrap().recv();
+        self.0.read(item)
+    }
+
+    fn write(&self, item: Item, bytes: &[u8]) -> Result<(), KeyError> {
+        self.0.write(item, bytes)
+    }
+
+    fn delete(&self, item: Item) -> Result<(), KeyError> {
+        self.0.delete(item)
+    }
+}
+
+/// A client the daemon gave up on at a prompt dials nothing when the prompt is
+/// answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_the_keychain_waits_makes_no_connection() {
+    let data = linked().await;
+    let (answer, asked) = std::sync::mpsc::channel();
+    let keys = Prompt(Keys::default(), std::sync::Mutex::new(asked));
+    let mut client = start_with(data.path(), Network::default(), keys, Hands::new());
+    client.stop.stop();
+    drop(answer);
+    assert_eq!(client.ended().await.unwrap(), Ended::Stopped);
+    assert_eq!(client.network.count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

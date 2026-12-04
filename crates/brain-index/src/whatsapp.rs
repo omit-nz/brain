@@ -11,7 +11,7 @@ use crate::store::Store;
 
 /// How long a write waits for other writers, retrying, before it fails: a message not stored is
 /// not acknowledged, so waiting beats failing.
-const WAIT: Duration = Duration::from_secs(30);
+pub const WAIT: Duration = Duration::from_secs(30);
 
 /// The linked account's row.
 #[derive(Debug, PartialEq, Eq)]
