@@ -1,0 +1,1035 @@
+//! Messages becoming lines, over brain's store with a fake Keychain and synthetic addresses.
+
+use std::io::Write;
+use std::sync::Arc;
+
+use aes_gcm::Aes256Gcm;
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use brain_whatsapp::hold::{Delete, HeldBy};
+use brain_whatsapp::{DayKey, SessionStore};
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use jiff::civil::{Date, date};
+use jiff::tz::{Offset, TimeZone};
+use whatsapp_rust::Jid;
+use whatsapp_rust::types::events::{
+    ContactUpdate, DecryptFailMode, Event, InboundMessage, UnavailableType, UndecryptableMessage,
+};
+use whatsapp_rust::wacore::store::Device;
+use whatsapp_rust::wacore::store::traits::{DeviceStore, ProtocolStore};
+use whatsapp_rust::wacore::time::Timestamp;
+use whatsapp_rust::wacore::types::message::{
+    EditAttribute, MessageCategory, MessageInfo, MessageSource,
+};
+use whatsapp_rust::waproto::protobuf::Message as _;
+use whatsapp_rust::waproto::whatsapp as wa;
+
+use crate::hold::{GROUP, Home, LID, OTHER, OWN, PN, hash, home, mapping};
+
+/// Half past eleven at night in UTC, which two hours east is the fifth.
+const AT: &str = "2026-12-04T23:30:00Z";
+const OWN_LID: &str = "999000999@lid";
+
+fn jid(address: &str) -> Jid {
+    address.parse().unwrap()
+}
+
+fn zone() -> TimeZone {
+    TimeZone::fixed(Offset::constant(2))
+}
+
+fn seconds() -> i64 {
+    AT.parse::<jiff::Timestamp>().unwrap().as_second()
+}
+
+/// A linked account whose own number is `OWN`.
+pub(crate) async fn linked() -> (Home, SessionStore) {
+    let h = home();
+    h.run("INSERT INTO wa_account(id, vault, state) VALUES (1, 'v', 'linked')");
+    let session = h.session();
+    let mut device = Device::new();
+    device.pn = Some("15550009999:3@s.whatsapp.net".parse().unwrap());
+    device.lid = Some("999000999:3@lid".parse().unwrap());
+    session.save(&device).await.unwrap();
+    (h, session)
+}
+
+/// What the port knows of a message `sender` wrote in `chat`.
+fn info(chat: &str, sender: &str, id: &str, push_name: &str) -> MessageInfo {
+    let mut info = MessageInfo {
+        source: MessageSource {
+            chat: jid(chat),
+            sender: jid(sender),
+            is_group: chat.ends_with("@g.us"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    info.id = id.into();
+    info.push_name = push_name.into();
+    info.timestamp = Timestamp::from_secs(seconds()).unwrap();
+    info
+}
+
+fn mine(chat: &str, id: &str) -> MessageInfo {
+    let mut info = info(chat, OWN, id, "Own Push");
+    info.source.is_from_me = true;
+    info
+}
+
+fn words(text: &str) -> wa::Message {
+    let mut message = wa::Message::default();
+    message.conversation = Some(text.into());
+    message
+}
+
+fn heard(info: MessageInfo, message: wa::Message) -> InboundMessage {
+    InboundMessage::builder()
+        .message(Arc::new(message))
+        .info(Arc::new(info))
+        .build()
+}
+
+async fn keep(session: &SessionStore, info: MessageInfo, message: wa::Message) -> Vec<DayKey> {
+    session
+        .keep_messages(&[heard(info, message)], &zone())
+        .await
+        .unwrap()
+}
+
+async fn undecryptable(session: &SessionStore, info: MessageInfo, mode: DecryptFailMode) {
+    let event = Event::UndecryptableMessage(
+        UndecryptableMessage::builder()
+            .info(Arc::new(info))
+            .is_unavailable(false)
+            .unavailable_type(UnavailableType::Unknown)
+            .decrypt_fail_mode(mode)
+            .build(),
+    );
+    session.keep_event(&event, &zone()).await.unwrap();
+}
+
+async fn contact(session: &SessionStore, address: &str, full: &str, first: &str) {
+    let mut action = wa::sync_action_value::ContactAction::default();
+    action.full_name = (!full.is_empty()).then(|| full.to_owned());
+    action.first_name = (!first.is_empty()).then(|| first.to_owned());
+    let event = Event::ContactUpdate(
+        ContactUpdate::builder()
+            .jid(jid(address))
+            .timestamp(Timestamp::from_secs(seconds()).unwrap())
+            .action(Box::new(action))
+            .from_full_sync(true)
+            .build(),
+    );
+    session.keep_event(&event, &zone()).await.unwrap();
+}
+
+/// Each line as its chat's name, its sender's name, its id, its kind and its words.
+pub(crate) fn lines(h: &Home) -> Vec<String> {
+    h.text(
+        "SELECT c.name || '|' || l.sender_name || '|' || l.msg_id || '|' || l.kind || '|'
+             || coalesce(l.text, '')
+         FROM wa_lines l JOIN wa_chats c ON c.id = l.chat ORDER BY l.msg_id, c.name",
+    )
+}
+
+fn chat_names(h: &Home) -> Vec<String> {
+    h.text("SELECT name FROM wa_chats ORDER BY name")
+}
+
+fn sender_of(h: &Home, id: &str) -> Vec<u8> {
+    h.conn()
+        .query_row("SELECT sender FROM wa_lines WHERE msg_id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+fn chat_of(h: &Home, id: &str) -> Vec<u8> {
+    h.conn()
+        .query_row(
+            "SELECT c.jid_hash FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
+             WHERE l.msg_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn day(chat: i64, day: Date) -> DayKey {
+    DayKey { chat, day }
+}
+
+#[tokio::test]
+async fn a_message_becomes_a_line_of_its_chat_on_the_day_it_arrived() {
+    let (h, session) = linked().await;
+
+    let changed = keep(
+        &session,
+        info(
+            "15550001111:4@s.whatsapp.net",
+            "15550001111:4@s.whatsapp.net",
+            "m1",
+            "Pat",
+        ),
+        words("see you at eight"),
+    )
+    .await;
+
+    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    assert_eq!(lines(&h), ["Pat|Pat|m1|text|see you at eight"]);
+    assert_eq!(sender_of(&h, "m1"), hash(PN));
+    assert_eq!(chat_of(&h, "m1"), hash(PN));
+    assert_eq!(
+        h.text(
+            "SELECT c.vault || '|' || c.is_group || '|' || l.day || '|' || l.at || '|' || l.voice
+                 || '|' || l.state || '|' || (l.quote IS NULL) || '|' || (c.dir IS NULL)
+             FROM wa_lines l JOIN wa_chats c ON c.id = l.chat"
+        ),
+        [format!("v|0|2026-12-05|{}|none|live|1|1", seconds())]
+    );
+}
+
+#[tokio::test]
+async fn a_group_line_names_its_sender_and_leaves_the_group_its_short_name() {
+    let (h, session) = linked().await;
+
+    keep(&session, info(GROUP, PN, "g1", "Pat"), words("one")).await;
+    keep(&session, info(GROUP, OTHER, "g2", ""), words("two")).await;
+
+    assert_eq!(
+        lines(&h),
+        [
+            "120363000000000001|Pat|g1|text|one",
+            "120363000000000001|+15550002222|g2|text|two",
+        ]
+    );
+    assert_eq!(h.count("wa_chats WHERE is_group = 1"), 1);
+    assert_eq!(chat_of(&h, "g1"), hash(GROUP));
+    assert_eq!(sender_of(&h, "g2"), hash(OTHER));
+}
+
+/// The person's own words are `Me`, and never name the chat. The other side's name does, once
+/// they write.
+#[tokio::test]
+async fn my_own_messages_are_me_and_the_chat_is_named_for_the_other_side() {
+    let (h, session) = linked().await;
+
+    keep(&session, mine(PN, "m1"), words("hello")).await;
+    assert_eq!(lines(&h), ["+15550001111|Me|m1|text|hello"]);
+    assert_eq!(sender_of(&h, "m1"), hash(OWN));
+
+    keep(&session, info(PN, PN, "m2", "Pat"), words("hi")).await;
+    keep(&session, info(PN, PN, "m3", "Patricia"), words("again")).await;
+
+    assert_eq!(chat_names(&h), ["Pat"]);
+}
+
+#[tokio::test]
+async fn only_direct_chats_and_groups_become_lines() {
+    let (h, session) = linked().await;
+    let mut status = info("status@broadcast", PN, "s", "Pat");
+    status.source.is_group = true;
+    let mut stanza = info(PN, PN, "t", "Pat");
+    stanza.is_status_stanza = true;
+    let mut react = wa::message::ReactionMessage::default();
+    react.text = Some("quokka-reaction".into());
+    let mut reaction = wa::Message::default();
+    reaction.reaction_message = Some(react).into();
+
+    for (info, message) in [
+        (status, words("a status")),
+        (
+            info("120363000000000002@newsletter", PN, "n", ""),
+            words("news"),
+        ),
+        (
+            info("1600000000@broadcast", PN, "b", ""),
+            words("to a list"),
+        ),
+        (stanza, words("a status too")),
+        (info(PN, PN, "r", "Pat"), reaction),
+    ] {
+        assert_eq!(keep(&session, info, message).await, []);
+    }
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+}
+
+/// `message` as a client wraps it for another device, a disappearing chat and the like.
+fn wrapped(message: wa::Message, how: &str) -> wa::Message {
+    let mut outer = wa::Message::default();
+    let mut future = wa::message::FutureProofMessage::default();
+    future.message = Some(message.clone()).into();
+    match how {
+        "ephemeral" => outer.ephemeral_message = Some(future).into(),
+        "view once" => outer.view_once_message = Some(future).into(),
+        "view once 2" => outer.view_once_message_v2 = Some(future).into(),
+        "view once 3" => outer.view_once_message_v2_extension = Some(future).into(),
+        "captioned" => outer.document_with_caption_message = Some(future).into(),
+        "sticker" => outer.lottie_sticker_message = Some(future).into(),
+        "edited" => outer.edited_message = Some(future).into(),
+        "sent" => {
+            let mut sent = wa::message::DeviceSentMessage::default();
+            sent.message = Some(message).into();
+            outer.device_sent_message = Some(sent).into();
+        }
+        other => panic!("no wrapper {other}"),
+    }
+    outer
+}
+
+fn protocol(kind: wa::message::protocol_message::Type, text: &str) -> wa::Message {
+    let mut protocol = wa::message::ProtocolMessage::default();
+    protocol.r#type = Some(kind);
+    protocol.edited_message = Some(words(text)).into();
+    let mut message = wa::Message::default();
+    message.protocol_message = Some(protocol).into();
+    message
+}
+
+#[tokio::test]
+async fn edits_revokes_and_deletes_for_me_reach_no_row() {
+    use wa::message::protocol_message::Type;
+    let (h, session) = linked().await;
+    let edit = |attribute| {
+        let mut info = info(PN, PN, "m1", "quokka-name");
+        info.edit = attribute;
+        info
+    };
+    let plain = || info(PN, PN, "m1", "quokka-name");
+    let edited = protocol(Type::MESSAGE_EDIT, "quokka-edit");
+
+    for (info, message) in [
+        (edit(EditAttribute::MessageEdit), words("quokka-edit")),
+        (edit(EditAttribute::SenderRevoke), words("quokka-edit")),
+        (edit(EditAttribute::AdminRevoke), words("quokka-edit")),
+        (plain(), edited.clone()),
+        (plain(), protocol(Type::REVOKE, "quokka-edit")),
+        (plain(), wrapped(edited.clone(), "edited")),
+        (plain(), wrapped(words("quokka-edit"), "edited")),
+        (plain(), wrapped(edited.clone(), "sent")),
+        (plain(), wrapped(edited, "ephemeral")),
+    ] {
+        assert_eq!(keep(&session, info, message).await, []);
+    }
+    // A delete for me is the phone's own record, not a message.
+    let mut for_me = info(OWN, OWN, "d", "");
+    for_me.category = MessageCategory::Peer;
+    keep(&session, for_me, protocol(Type::REVOKE, "quokka-edit")).await;
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+    for words in ["quokka-edit", "quokka-name"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+}
+
+fn media() -> Vec<(wa::Message, &'static str, &'static str)> {
+    let mut all = Vec::new();
+    let mut add = |kind, text, set: &dyn Fn(&mut wa::Message)| {
+        let mut message = wa::Message::default();
+        set(&mut message);
+        all.push((message, kind, text));
+    };
+    let photo = |caption: Option<&str>| {
+        let mut image = wa::message::ImageMessage::default();
+        image.caption = caption.map(str::to_owned);
+        image
+    };
+    add("photo", "[photo]", &|m| {
+        m.image_message = Some(photo(None)).into()
+    });
+    add("photo", "[photo]", &|m| {
+        m.image_message = Some(photo(Some(""))).into();
+    });
+    add("photo", "[photo: our dog]", &|m| {
+        m.image_message = Some(photo(Some("our dog"))).into();
+    });
+    let video = |seconds, caption: Option<&str>| {
+        let mut video = wa::message::VideoMessage::default();
+        video.seconds = Some(seconds);
+        video.caption = caption.map(str::to_owned);
+        video
+    };
+    add("video", "[video, 0:31]", &|m| {
+        m.video_message = Some(video(31, None)).into();
+    });
+    add("video", "[video, 61:05: the launch]", &|m| {
+        m.video_message = Some(video(3665, Some("the launch"))).into();
+    });
+    add("video", "[video, 0:07]", &|m| {
+        m.ptv_message = Some(video(7, None)).into();
+    });
+    let audio = |ptt| {
+        let mut audio = wa::message::AudioMessage::default();
+        audio.seconds = Some(23);
+        audio.ptt = Some(ptt);
+        audio
+    };
+    add("voice", "[voice, 0:23, not transcribed]", &|m| {
+        m.audio_message = Some(audio(true)).into();
+    });
+    add("audio", "[audio, 0:23]", &|m| {
+        m.audio_message = Some(audio(false)).into();
+    });
+    let document = |name: Option<&str>, size: Option<u64>, caption: Option<&str>| {
+        let mut document = wa::message::DocumentMessage::default();
+        document.file_name = name.map(str::to_owned);
+        document.file_length = size;
+        document.caption = caption.map(str::to_owned);
+        document
+    };
+    add("document", "[document: plan.pdf, 240 KB]", &|m| {
+        m.document_message = Some(document(Some("plan.pdf"), Some(245_760), None)).into();
+    });
+    add("document", "[document: a.txt, 1 KB] read this", &|m| {
+        let one = document(Some("a.txt"), Some(300), Some("read this"));
+        m.document_message = Some(one).into();
+    });
+    add("document", "[document: big.zip, 2.5 MB]", &|m| {
+        m.document_message = Some(document(Some("big.zip"), Some(2_621_440), None)).into();
+    });
+    add("document", "[document: edge.bin, 1.0 MB]", &|m| {
+        m.document_message = Some(document(Some("edge.bin"), Some(1_048_576), None)).into();
+    });
+    add("document", "[document: file]", &|m| {
+        m.document_message = Some(document(None, None, None)).into();
+    });
+    add("sticker", "[sticker]", &|m| {
+        m.sticker_message = Some(wa::message::StickerMessage::default()).into();
+    });
+    let location = |name: Option<&str>| {
+        let mut location = wa::message::LocationMessage::default();
+        location.name = name.map(str::to_owned);
+        location
+    };
+    add("location", "[location: Old Town]", &|m| {
+        m.location_message = Some(location(Some("Old Town"))).into();
+    });
+    add("location", "[location]", &|m| {
+        m.location_message = Some(location(None)).into();
+    });
+    add("text", "a link https://example.org", &|m| {
+        let mut text = wa::message::ExtendedTextMessage::default();
+        text.text = Some("a link https://example.org".into());
+        m.extended_text_message = Some(text).into();
+    });
+    all
+}
+
+#[tokio::test]
+async fn media_is_a_reference_and_a_wrapped_message_is_what_it_wraps() {
+    let (h, session) = linked().await;
+    let mut cases = media();
+    for how in [
+        "ephemeral",
+        "view once",
+        "view once 2",
+        "view once 3",
+        "captioned",
+        "sent",
+    ] {
+        cases.push((wrapped(words("inside"), how), "text", "inside"));
+    }
+    let mut sticker = wa::Message::default();
+    sticker.sticker_message = Some(wa::message::StickerMessage::default()).into();
+    cases.push((wrapped(sticker, "sticker"), "sticker", "[sticker]"));
+    cases.push((
+        wrapped(wrapped(words("twice"), "sent"), "ephemeral"),
+        "text",
+        "twice",
+    ));
+
+    for (n, (message, _, _)) in cases.iter().enumerate() {
+        keep(
+            &session,
+            info(PN, PN, &format!("m{n:02}"), "Pat"),
+            message.clone(),
+        )
+        .await;
+    }
+    // Nothing a person said or sent: no line.
+    keep(
+        &session,
+        info(PN, PN, "none", "Pat"),
+        wa::Message::default(),
+    )
+    .await;
+    keep(&session, info(PN, PN, "empty", "Pat"), words("")).await;
+
+    let expected: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .map(|(n, (_, kind, text))| format!("Pat|Pat|m{n:02}|{kind}|{text}"))
+        .collect();
+    assert_eq!(lines(&h), expected);
+    assert_eq!(
+        h.text("SELECT msg_id || '|' || voice FROM wa_lines WHERE voice <> 'none' OR media_ref IS NOT NULL"),
+        ["m06|pending"]
+    );
+}
+
+/// A voice note's way to its audio is sealed under the Session key, bound to its message, and
+/// nothing else of the message goes with it.
+#[tokio::test]
+async fn a_voice_notes_way_to_its_audio_is_kept_sealed() {
+    let (h, session) = linked().await;
+    let mut context = wa::ContextInfo::default();
+    context.quoted_message = Some(words("quokka-quoted")).into();
+    let mut audio = wa::message::AudioMessage::default();
+    audio.ptt = Some(true);
+    audio.seconds = Some(5);
+    audio.media_key = Some(b"quokka-media-key-quokka-media-ke".to_vec());
+    audio.direct_path = Some("/v/quokka-direct-path".into());
+    audio.context_info = Some(context).into();
+    let mut message = wa::Message::default();
+    message.audio_message = Some(audio.clone()).into();
+
+    keep(&session, info(PN, PN, "v1", "Pat"), message).await;
+
+    let sealed: Vec<u8> = h
+        .conn()
+        .query_row("SELECT media_ref FROM wa_lines", [], |r| r.get(0))
+        .unwrap();
+    for secret in ["quokka-media-key", "quokka-direct-path"] {
+        assert!(!h.on_disk(secret), "{secret}");
+    }
+    let (nonce, sealed) = sealed.split_first_chunk::<12>().unwrap();
+    // The Session key of the fake Keychain, `Chain`.
+    let opened = Aes256Gcm::new(&[0x11; 32].into())
+        .decrypt(
+            &(*nonce).into(),
+            Payload {
+                msg: sealed,
+                aad: b"mediav1",
+            },
+        )
+        .unwrap();
+    // Four bytes of the empty name every sealed value carries come first.
+    assert_eq!(opened[..4], [0; 4]);
+    let kept = wa::message::AudioMessage::decode_from_slice(&opened[4..]).unwrap();
+    audio.context_info = None.into();
+    assert_eq!(kept, audio);
+}
+
+/// A reply carrying `quoted` as written by `participant`, in the chat `remote` names when it is
+/// another one.
+fn reply(quoted: wa::Message, participant: &str, remote: Option<&str>) -> wa::Message {
+    let mut context = wa::ContextInfo::default();
+    context.quoted_message = Some(quoted).into();
+    context.participant = Some(participant.into());
+    context.remote_jid = remote.map(str::to_owned);
+    let mut text = wa::message::ExtendedTextMessage::default();
+    text.text = Some("yes".into());
+    text.context_info = Some(context).into();
+    let mut message = wa::Message::default();
+    message.extended_text_message = Some(text).into();
+    message
+}
+
+fn quotes(h: &Home) -> Vec<String> {
+    h.text("SELECT msg_id || '|' || coalesce(quote, 'none') FROM wa_lines ORDER BY msg_id")
+}
+
+#[tokio::test]
+async fn a_reply_carries_the_first_eighty_characters_of_what_it_quotes() {
+    let (h, session) = linked().await;
+    let long = "é".repeat(100);
+    let mut image = wa::message::ImageMessage::default();
+    image.caption = Some("the map".into());
+    let mut photo = wa::Message::default();
+    photo.image_message = Some(image).into();
+
+    for (id, quoted) in [
+        ("r1", words(&long)),
+        ("r2", photo),
+        ("r3", wrapped(words("gone by tomorrow"), "ephemeral")),
+        (
+            "r4",
+            protocol(wa::message::protocol_message::Type::MESSAGE_EDIT, "no"),
+        ),
+    ] {
+        keep(&session, info(PN, PN, id, "Pat"), reply(quoted, PN, None)).await;
+    }
+
+    assert_eq!(
+        quotes(&h),
+        [
+            format!("r1|{}", "é".repeat(80)),
+            "r2|[photo: the map]".into(),
+            "r3|gone by tomorrow".into(),
+            "r4|none".into(),
+        ]
+    );
+}
+
+/// What a held chat or a company's person said is quoted nowhere.
+#[tokio::test]
+async fn a_quote_of_held_words_is_left_off() {
+    let (h, session) = linked().await;
+    h.set("+15550002222", HeldBy::Person, Delete::Now);
+    h.set("+15550003333", HeldBy::Crm, Delete::Now);
+    let company = "15550003333@s.whatsapp.net";
+    let said = || words("quokka-held-words");
+
+    for (id, chat, quoted) in [
+        // A company's person, quoted in a group.
+        ("q1", GROUP, reply(said(), company, None)),
+        // A reply in private to what was said in a held chat.
+        ("q2", PN, reply(said(), OTHER, Some(OTHER))),
+        // A held chat quoted by one who is not named.
+        ("q3", PN, reply(said(), "", Some(OTHER))),
+        // A status: not a chat brain reads.
+        ("q4", PN, reply(said(), PN, Some("status@broadcast"))),
+        // Nothing that says where it is from.
+        ("q5", PN, reply(said(), PN, Some("@@"))),
+    ] {
+        keep(&session, info(chat, PN, id, "Pat"), quoted).await;
+    }
+    // The person's own hold is of the chat: in a group their words stay.
+    keep(
+        &session,
+        info(GROUP, PN, "q6", "Pat"),
+        reply(words("in the group"), OTHER, None),
+    )
+    .await;
+
+    assert_eq!(
+        quotes(&h),
+        [
+            "q1|none",
+            "q2|none",
+            "q3|none",
+            "q4|none",
+            "q5|none",
+            "q6|in the group"
+        ]
+    );
+    assert!(!h.on_disk("quokka-held-words"));
+}
+
+/// A number's hold covers a message that shows the linked id with it for the first time, and
+/// the linked id is held from then on.
+#[tokio::test]
+async fn a_hold_by_number_covers_the_linked_id_a_message_first_shows() {
+    let (h, session) = linked().await;
+    h.set("+15550001111", HeldBy::Person, Delete::Now);
+    h.set("+15550002222", HeldBy::Crm, Delete::Now);
+
+    let mut first = info(LID, LID, "m1", "Pat");
+    first.source.sender_alt = Some(jid(PN));
+    let mut sent = mine("999000222@lid", "m2");
+    sent.source.recipient_alt = Some(jid(OTHER));
+    let mut group = info(GROUP, "999000222@lid", "m3", "Bo");
+    group.source.sender_alt = Some(jid(OTHER));
+    for info in [first, sent, group] {
+        assert_eq!(keep(&session, info, words("quokka-held")).await, []);
+    }
+    // Later with the linked id alone.
+    keep(&session, info(LID, LID, "m4", "Pat"), words("quokka-held")).await;
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+    assert_eq!(h.count("wa_pending_lids"), 0);
+    assert!(!h.on_disk("quokka-held"));
+    assert_eq!(h.held_by(LID), [("person".to_owned(), false)]);
+    assert_eq!(h.held_by("999000222@lid"), [("crm".to_owned(), false)]);
+}
+
+/// What a company's hold deletes as a pair is learned leaves the files too, and what waits to
+/// be read with it.
+#[tokio::test]
+async fn a_pair_learned_from_a_message_takes_what_the_linked_id_had() {
+    let (h, session) = linked().await;
+    keep(
+        &session,
+        info(LID, LID, "m1", "Pat"),
+        words("quokka-early-words"),
+    )
+    .await;
+    session
+        .store_pending_inbound(LID, LID, "p1", b"waiting")
+        .await
+        .unwrap();
+    h.run(&format!(
+        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'{}', 'crm')",
+        hex(&hash(PN))
+    ));
+    // Another has the store open, as the daemon does, so no close empties the log.
+    let daemon = h.store();
+    daemon.wa_chats().unwrap();
+    assert!(h.on_disk("quokka-early-words"));
+
+    let mut with_number = info(LID, LID, "m2", "Pat");
+    with_number.source.sender_alt = Some(jid(PN));
+    keep(&session, with_number, words("later")).await;
+
+    assert_eq!(h.count("wa_lines"), 0);
+    assert!(!h.on_disk("quokka-early-words"));
+    assert!(
+        session
+            .get_pending_inbound(LID, LID, "p1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Until brain knows the number a line shows the linked id's short form, and is kept to be
+/// looked up. Once a message carries the number, what was kept under the id is that number's.
+#[tokio::test]
+async fn a_linked_id_shows_its_short_form_until_its_number_is_learned() {
+    let (h, session) = linked().await;
+    keep(&session, info(LID, LID, "m1", ""), words("one")).await;
+    keep(&session, info(GROUP, LID, "g1", ""), words("two")).await;
+    assert_eq!(
+        lines(&h),
+        [
+            "120363000000000001|999000111|g1|text|two",
+            "999000111|999000111|m1|text|one",
+        ]
+    );
+    assert_eq!(h.text("SELECT lid FROM wa_pending_lids"), ["999000111"]);
+
+    let mut with_number = info(LID, LID, "m2", "");
+    with_number.source.sender_alt = Some(jid(PN));
+    keep(&session, with_number, words("three")).await;
+
+    assert_eq!(
+        lines(&h),
+        [
+            "120363000000000001|+15550001111|g1|text|two",
+            "+15550001111|+15550001111|m1|text|one",
+            "+15550001111|+15550001111|m2|text|three",
+        ]
+    );
+    for id in ["g1", "m1", "m2"] {
+        assert_eq!(sender_of(&h, id), hash(PN), "{id}");
+    }
+    assert_eq!(chat_of(&h, "m1"), hash(PN));
+}
+
+/// The number the link already knows names a linked id's line from the start.
+#[tokio::test]
+async fn a_linked_id_the_link_knows_is_its_number() {
+    let (h, session) = linked().await;
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+
+    keep(&session, info(LID, LID, "m1", ""), words("one")).await;
+
+    assert_eq!(lines(&h), ["+15550001111|+15550001111|m1|text|one"]);
+    assert_eq!(chat_of(&h, "m1"), hash(PN));
+    assert_eq!(h.count("wa_pending_lids"), 0);
+}
+
+/// What the link learns moves what brain kept, whichever of the port's calls learns it.
+#[tokio::test]
+async fn a_mapping_the_port_stores_renames_what_was_kept() {
+    let (h, session) = linked().await;
+    keep(&session, info(LID, LID, "m1", ""), words("one")).await;
+
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+
+    assert_eq!(lines(&h), ["+15550001111|+15550001111|m1|text|one"]);
+}
+
+/// A note to oneself, however the port addresses it, is the one chat of the own number.
+#[tokio::test]
+async fn the_own_chat_is_one_chat_by_either_address() {
+    let (h, session) = linked().await;
+
+    keep(&session, mine(OWN, "m1"), words("buy bread")).await;
+    keep(&session, mine(OWN_LID, "m2"), words("and milk")).await;
+
+    assert_eq!(h.count("wa_chats"), 1);
+    assert_eq!(chat_of(&h, "m2"), hash(OWN));
+    assert_eq!(h.count("wa_pending_lids"), 0);
+}
+
+#[tokio::test]
+async fn a_line_that_cannot_be_read_is_replaced_by_the_resend_once() {
+    let (h, session) = linked().await;
+
+    undecryptable(&session, info(PN, PN, "m1", "Pat"), DecryptFailMode::Show).await;
+    assert_eq!(
+        lines(&h),
+        ["Pat|Pat|m1|unreadable|[could not read this message]"]
+    );
+    undecryptable(&session, info(PN, PN, "m1", "Pat"), DecryptFailMode::Show).await;
+
+    let changed = keep(&session, info(PN, PN, "m1", "Pat"), words("here it is")).await;
+    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    assert_eq!(lines(&h), ["Pat|Pat|m1|text|here it is"]);
+
+    assert_eq!(
+        keep(&session, info(PN, PN, "m1", "Pat"), words("other")).await,
+        []
+    );
+    undecryptable(&session, info(PN, PN, "m1", "Pat"), DecryptFailMode::Show).await;
+    assert_eq!(lines(&h), ["Pat|Pat|m1|text|here it is"]);
+}
+
+/// A reaction, an edit or the phone's own traffic that did not decrypt is no lost message.
+#[tokio::test]
+async fn what_is_no_message_to_read_leaves_no_unreadable_line() {
+    let (h, session) = linked().await;
+    let mut peer = info(OWN, OWN, "p", "");
+    peer.category = MessageCategory::Peer;
+    let mut edit = info(PN, PN, "e", "Pat");
+    edit.edit = EditAttribute::MessageEdit;
+
+    undecryptable(&session, info(PN, PN, "r", "Pat"), DecryptFailMode::Hide).await;
+    undecryptable(&session, peer, DecryptFailMode::Show).await;
+    undecryptable(&session, edit, DecryptFailMode::Show).await;
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+}
+
+/// Messages the port hands on without its hook are kept from their event. The hook's own are not
+/// kept twice.
+#[tokio::test]
+async fn a_message_no_hook_saw_is_kept_from_its_event() {
+    use whatsapp_rust::types::events::{BatchOrigin, MessageBatch};
+    let (h, session) = linked().await;
+    let batch = |id: &str, committed| {
+        let messages = [heard(info(PN, PN, id, "Pat"), words("recovered"))];
+        Event::Messages(
+            MessageBatch::builder()
+                .messages(Arc::from(messages))
+                .origin(BatchOrigin::Live)
+                .hook_committed(committed)
+                .build(),
+        )
+    };
+
+    session
+        .keep_event(&batch("m1", false), &zone())
+        .await
+        .unwrap();
+    session
+        .keep_event(&batch("m2", true), &zone())
+        .await
+        .unwrap();
+
+    assert_eq!(lines(&h), ["Pat|Pat|m1|text|recovered"]);
+}
+
+#[tokio::test]
+async fn a_saved_name_wins_and_renames_what_was_kept() {
+    let (h, session) = linked().await;
+    keep(&session, info(PN, PN, "m1", "Pat"), words("one")).await;
+    keep(&session, info(GROUP, PN, "g1", "Pat"), words("two")).await;
+
+    contact(&session, PN, "Patricia Quill", "Patricia").await;
+    keep(&session, info(PN, PN, "m2", "Pat"), words("three")).await;
+    contact(&session, OTHER, "", "Bo").await;
+    keep(&session, mine(OTHER, "m3"), words("four")).await;
+
+    assert_eq!(
+        lines(&h),
+        [
+            "120363000000000001|Patricia Quill|g1|text|two",
+            "Patricia Quill|Patricia Quill|m1|text|one",
+            "Patricia Quill|Patricia Quill|m2|text|three",
+            "Bo|Me|m3|text|four",
+        ]
+    );
+
+    // A later name replaces it. One with no name changes nothing.
+    contact(&session, PN, "Trish", "").await;
+    contact(&session, PN, "", "").await;
+    assert_eq!(chat_names(&h), ["120363000000000001", "Bo", "Trish"]);
+}
+
+/// The address book entry of a linked id is its number's, and neither a held person's nor the
+/// own is kept.
+#[tokio::test]
+async fn no_saved_name_is_kept_of_a_held_person_or_of_oneself() {
+    let (h, session) = linked().await;
+    h.set("+15550001111", HeldBy::Person, Delete::Now);
+
+    contact(&session, PN, "quokka-held-name", "").await;
+    contact(&session, OWN, "quokka-own-name", "").await;
+    contact(&session, GROUP, "quokka-group-name", "").await;
+
+    let mut action = wa::sync_action_value::ContactAction::default();
+    action.full_name = Some("quokka-held-name".into());
+    action.pn_jid = Some(PN.into());
+    action.lid_jid = Some(LID.into());
+    let by_lid = Event::ContactUpdate(
+        ContactUpdate::builder()
+            .jid(jid(LID))
+            .timestamp(Timestamp::from_secs(seconds()).unwrap())
+            .action(Box::new(action))
+            .from_full_sync(true)
+            .build(),
+    );
+    session.keep_event(&by_lid, &zone()).await.unwrap();
+
+    assert_eq!(h.count("wa_contacts"), 0);
+    assert_eq!(h.held_by(LID), [("person".to_owned(), false)]);
+}
+
+/// A message of a history chunk, as `participant` or the chat's other side wrote it.
+fn past(
+    chat: &str,
+    id: &str,
+    from_me: bool,
+    participant: Option<&str>,
+    text: &str,
+) -> wa::HistorySyncMsg {
+    let mut key = wa::MessageKey::default();
+    key.remote_jid = Some(chat.into());
+    key.from_me = Some(from_me);
+    key.id = Some(id.into());
+    key.participant = participant.map(str::to_owned);
+    let mut info = wa::WebMessageInfo::default();
+    info.key = Some(key).into();
+    info.message = Some(words(text)).into();
+    info.message_timestamp = Some(seconds() as u64);
+    let mut message = wa::HistorySyncMsg::default();
+    message.message = Some(info).into();
+    message
+}
+
+fn conversation(
+    id: &str,
+    name: Option<&str>,
+    messages: Vec<wa::HistorySyncMsg>,
+) -> wa::Conversation {
+    let mut chat = wa::Conversation::default();
+    chat.id = id.into();
+    chat.name = name.map(str::to_owned);
+    chat.messages = messages;
+    chat
+}
+
+pub(crate) fn zipped(sync: &wa::HistorySync) -> Vec<u8> {
+    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
+    zlib.write_all(&sync.encode_to_vec()).unwrap();
+    zlib.finish().unwrap()
+}
+
+fn chunk() -> Vec<u8> {
+    let mut sync = wa::HistorySync::default();
+    sync.sync_type = wa::history_sync::HistorySyncType::RECENT;
+    let mut stub = past(PN, "stub", false, None, "x");
+    stub.message.as_option_mut().unwrap().message = None.into();
+    let mut by_name = past(GROUP, "g2", false, Some(OTHER), "named by the message");
+    by_name.message.as_option_mut().unwrap().push_name = Some("Own Name".into());
+    // As some chunks say it: beside the key, not in it.
+    let mut beside = past(GROUP, "g3", false, None, "participant beside the key");
+    beside.message.as_option_mut().unwrap().participant = Some(OTHER.into());
+    let mut linked_chat = conversation(
+        "999000333@lid",
+        None,
+        vec![past("999000333@lid", "l1", false, None, "by linked id")],
+    );
+    linked_chat.pn_jid = Some("15550003333@s.whatsapp.net".into());
+    sync.conversations = vec![
+        conversation(
+            PN,
+            Some("Ana Saved"),
+            vec![
+                past(PN, "m1", false, None, "from them"),
+                past(PN, "m2", true, None, "from me"),
+                stub,
+            ],
+        ),
+        conversation(
+            GROUP,
+            Some("Club"),
+            vec![
+                past(GROUP, "g1", false, Some("999000444@lid"), "in the group"),
+                by_name,
+                beside,
+            ],
+        ),
+        conversation(
+            "status@broadcast",
+            None,
+            vec![past("status@broadcast", "s", false, Some(PN), "a status")],
+        ),
+        linked_chat,
+    ];
+    let mut pushed = wa::Pushname::default();
+    pushed.id = Some(OTHER.into());
+    pushed.pushname = Some("Bo Pushed".into());
+    sync.pushnames = vec![pushed];
+    let mut pair = wa::PhoneNumberToLIDMapping::default();
+    pair.pn_jid = Some("15550004444@s.whatsapp.net".into());
+    pair.lid_jid = Some("999000444@lid".into());
+    sync.phone_number_to_lid_mappings = vec![pair];
+    zipped(&sync)
+}
+
+#[tokio::test]
+async fn history_becomes_lines_and_a_replay_changes_nothing() {
+    let (h, session) = linked().await;
+    let chunk = chunk();
+
+    let changed = session.keep_history(&chunk, &zone()).await.unwrap();
+
+    let expected = [
+        "Club|+15550004444|g1|text|in the group",
+        "Club|Own Name|g2|text|named by the message",
+        "Club|Bo Pushed|g3|text|participant beside the key",
+        "+15550003333|+15550003333|l1|text|by linked id",
+        "Ana Saved|Ana Saved|m1|text|from them",
+        "Ana Saved|Me|m2|text|from me",
+    ];
+    assert_eq!(lines(&h), expected);
+    assert_eq!(sender_of(&h, "g1"), hash("15550004444@s.whatsapp.net"));
+    assert_eq!(chat_of(&h, "l1"), hash("15550003333@s.whatsapp.net"));
+    assert_eq!(sender_of(&h, "m2"), hash(OWN));
+    assert_eq!(h.text("SELECT DISTINCT day FROM wa_lines"), ["2026-12-05"]);
+    assert_eq!(h.count("wa_chats"), 3);
+    // One key a day of a chat, however many of its lines changed.
+    assert_eq!(changed.len(), 3);
+
+    let rows = || {
+        h.text("SELECT quote(chat) || quote(msg_id) || quote(sender_name) || quote(at) || quote(text) FROM wa_lines ORDER BY msg_id")
+    };
+    let before = rows();
+    assert_eq!(session.keep_history(&chunk, &zone()).await.unwrap(), []);
+    assert_eq!(rows(), before);
+}
+
+#[tokio::test]
+async fn history_of_a_held_chat_leaves_nothing_of_it() {
+    let (h, session) = linked().await;
+    // By number: the chunk says the linked id of the group's first sender is this one's.
+    h.set("+15550004444", HeldBy::Crm, Delete::Now);
+    h.set("+15550001111", HeldBy::Person, Delete::Now);
+
+    session.keep_history(&chunk(), &zone()).await.unwrap();
+
+    assert_eq!(
+        lines(&h),
+        [
+            "Club|Own Name|g2|text|named by the message",
+            "Club|Bo Pushed|g3|text|participant beside the key",
+            "+15550003333|+15550003333|l1|text|by linked id",
+        ]
+    );
+    for words in ["from them", "from me", "in the group", "Ana Saved"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+    assert_eq!(h.count("wa_contacts"), 0);
+}
+
+/// A chunk that cannot be read is an error, so no receipt says it was stored.
+#[tokio::test]
+async fn a_history_chunk_that_does_not_read_is_an_error() {
+    let (_h, session) = linked().await;
+    assert!(session.keep_history(b"not zlib", &zone()).await.is_err());
+}

@@ -15,6 +15,7 @@ use brain_index::store::{MIGRATIONS, Store};
 use brain_platform::keychain::{Item, Key, KeyError, Keychain};
 use brain_whatsapp::{NeedsLink, SessionStore, chat_hash};
 use bytes::Bytes;
+use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use whatsapp_rust::client::Client;
 use whatsapp_rust::types::events::InboundMessage;
@@ -30,6 +31,8 @@ use whatsapp_rust::wacore::store::traits::{
     ProtocolStore, SignalStore, TcTokenEntry,
 };
 use whatsapp_rust::wacore::time::now_secs;
+use whatsapp_rust::wacore::types::message::MessageInfo;
+use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{HookResult, InboundDurabilityHook, Jid, NodeBuilder, Server};
 
 use crate::fake_server::{DEADLINE, FakeServer, OWN_NUMBER, client_of, linked_device_on};
@@ -209,6 +212,27 @@ fn private_keys(device: &Device) -> Vec<Vec<u8>> {
     .to_vec()
 }
 
+const MEDIA_KEY: &[u8] = b"plain media key plain media key ";
+const MEDIA_PATH: &[u8] = b"/v/plain-media-path";
+
+fn voice_note() -> InboundMessage {
+    let mut info = MessageInfo::default();
+    let from: Jid = "15550007777@s.whatsapp.net".parse().unwrap();
+    info.source.chat = from.clone();
+    info.source.sender = from;
+    info.id = "VOICE".into();
+    let mut audio = wa::message::AudioMessage::default();
+    audio.ptt = Some(true);
+    audio.media_key = Some(MEDIA_KEY.to_vec());
+    audio.direct_path = Some(String::from_utf8(MEDIA_PATH.to_vec()).unwrap());
+    let mut message = wa::Message::default();
+    message.audio_message = Some(audio).into();
+    InboundMessage::builder()
+        .message(Arc::new(message))
+        .info(Arc::new(info))
+        .build()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn key_and_session_bytes_appear_nowhere() {
     log::set_logger(&CAPTURED).unwrap();
@@ -247,6 +271,18 @@ async fn key_and_session_bytes_appear_nowhere() {
         .await
         .unwrap();
 
+    // A voice note's line, whose way to its audio is a secret of its sender's.
+    raw(&data)
+        .execute_batch(
+            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('v', '/v', 'inbox', 0);
+             INSERT INTO wa_account(id, vault, state) VALUES (1, 'v', 'linked');",
+        )
+        .unwrap();
+    store
+        .keep_messages(&[voice_note()], &TimeZone::UTC)
+        .await
+        .unwrap();
+
     // The port's own run, which logs as it goes.
     let ports = self::data();
     let port = the_port_reads_two_messages(&ports).await;
@@ -278,6 +314,8 @@ async fn key_and_session_bytes_appear_nowhere() {
         b"1555000@",
         b"15550003333",
         b"Synthetic Push Name",
+        MEDIA_KEY,
+        MEDIA_PATH,
     ]
     .map(<[u8]>::to_vec)
     .to_vec();

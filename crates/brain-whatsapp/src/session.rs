@@ -36,7 +36,7 @@ use whatsapp_rust::wacore::time::now_secs;
 use whatsapp_rust::wacore::types::labels::LabelCommit;
 use whatsapp_rust::{Jid, Server};
 
-use crate::{chat_hash, hold};
+use crate::{chat_hash, hold, lines};
 
 const NONCE: usize = 12;
 const HASH: usize = 32;
@@ -125,9 +125,9 @@ struct Rows {
 }
 
 /// One transaction, in which rows are sealed and opened.
-struct Tx<'a> {
+pub(crate) struct Tx<'a> {
     session: &'a Rows,
-    wa: &'a WaTx<'a>,
+    pub(crate) wa: &'a WaTx<'a>,
 }
 
 impl Tx<'_> {
@@ -221,10 +221,43 @@ impl Tx<'_> {
 }
 
 impl Tx<'_> {
+    pub(crate) fn names(&self) -> &Key {
+        &self.session.names
+    }
+
+    pub(crate) fn device(&self) -> anyhow::Result<Option<Device>> {
+        self.json(&self.session.key(Table::Device, &[]))
+    }
+
     /// The account's own addresses, as the stored device names them.
-    fn own(&self) -> anyhow::Result<Vec<[u8; HASH]>> {
-        let device = self.json::<Device>(&self.session.key(Table::Device, &[]))?;
-        Ok(own(&self.session.names, device))
+    pub(crate) fn own(&self) -> anyhow::Result<Vec<[u8; HASH]>> {
+        Ok(own(&self.session.names, self.device()?))
+    }
+
+    /// The number the port has stored for the linked id `lid`.
+    pub(crate) fn number_of(&self, lid: &str) -> anyhow::Result<Option<String>> {
+        let at = self.session.key(Table::Lid, &[lid.as_bytes()]);
+        let entry = self.json::<LidPnMappingEntry>(&at)?;
+        Ok(entry.map(|entry| entry.phone_number.to_string()))
+    }
+
+    /// `value` sealed under the Session key, to open only where `bound` is given again.
+    pub(crate) fn seal(&self, bound: &[u8], value: &[u8]) -> anyhow::Result<Vec<u8>> {
+        Ok(self.session.seal(bound, &[], value)?)
+    }
+
+    /// The linked id `lid` is the number `phone`'s: a hold on either holds both, and what is
+    /// kept under the id becomes the number's. `true` when one of them gained a hold, which may
+    /// have deleted: then `drop_waiting` is owed, and the log emptied after the commit.
+    pub(crate) fn learned(&self, lid: &str, phone: &str, now: Timestamp) -> anyhow::Result<bool> {
+        let names = &self.session.names;
+        let [number, linked] = [Jid::new(phone, Server::Pn), Jid::new(lid, Server::Lid)];
+        let [pn, lid] = [&number, &linked].map(|jid| chat_hash(names, jid));
+        let name_hash = |name: &str| hold::name_hash(names, name);
+        let gained = self.wa.link_holds(&pn, &lid, now, &name_hash)?;
+        let (short, number) = (lines::short(&linked), lines::short(&number));
+        self.wa.readdress(&lid, &pn, &short, &number)?;
+        Ok(gained)
     }
 
     /// Whether no pending row of `chat` from `sender` is to be kept. Asked in the transaction
@@ -364,11 +397,6 @@ fn id_of(bytes: &[u8]) -> Result<u32> {
 }
 
 impl SessionStore {
-    /// The hash `chat` is held by, under this account's Names key.
-    pub(crate) fn chat_hash(&self, chat: &Jid) -> [u8; 32] {
-        crate::chat_hash(&self.rows.names, chat)
-    }
-
     /// Refuses with `NeedsLink`, before anything is written, a Session key that does not open the
     /// device the store holds.
     pub fn new(store: Store, session: Key, names: Key) -> Result<SessionStore> {
@@ -402,11 +430,20 @@ impl SessionStore {
         self.blocking(|rows| rows.read(f)).await
     }
 
-    async fn write<T: Send + 'static>(
+    pub(crate) async fn write<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Tx) -> anyhow::Result<T> + Send + 'static,
     ) -> Result<T> {
         self.blocking(|rows| rows.write(f)).await
+    }
+
+    /// Takes what a transaction deleted out of the log.
+    pub(crate) async fn empty_log(&self) -> Result<()> {
+        self.blocking(|rows| {
+            let store = rows.store.lock().expect("the store's lock");
+            store.wa_empty_log().map_err(told)
+        })
+        .await
     }
 
     async fn value(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>> {
@@ -1023,17 +1060,10 @@ impl ProtocolStore for SessionStore {
         let entries = entries.to_vec();
         let gained = self
             .write(move |tx| {
-                let names = &tx.session.names;
-                let name_hash = |name: &str| hold::name_hash(names, name);
                 let now = Timestamp::from_second(now_secs())?;
                 let mut gained = false;
                 for entry in &entries {
-                    let [pn, lid] = [
-                        Jid::new(entry.phone_number.as_str(), Server::Pn),
-                        Jid::new(entry.lid.as_str(), Server::Lid),
-                    ]
-                    .map(|jid| chat_hash(names, &jid));
-                    gained |= tx.wa.link_holds(&pn, &lid, now, &name_hash)?;
+                    gained |= tx.learned(&entry.lid, &entry.phone_number, now)?;
                     let at = tx.session.key(Table::Lid, &[entry.lid.as_bytes()]);
                     // The number this linked id had before no longer leads to it.
                     if let Some(old) = tx.json::<LidPnMappingEntry>(&at)? {
@@ -1044,18 +1074,14 @@ impl ProtocolStore for SessionStore {
                     tx.put_json(&at, &[], entry)?;
                 }
                 if gained {
-                    drop_waiting(tx.wa, names, &tx.own()?)?;
+                    drop_waiting(tx.wa, tx.names(), &tx.own()?)?;
                 }
                 Ok(gained)
             })
             .await?;
         // What a company's hold deleted leaves the log too.
         if gained {
-            self.blocking(|rows| {
-                let store = rows.store.lock().expect("the store's lock");
-                store.wa_empty_log().map_err(told)
-            })
-            .await?;
+            self.empty_log().await?;
         }
         Ok(())
     }

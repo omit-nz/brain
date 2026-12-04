@@ -17,10 +17,10 @@ use rusqlite::{
 use uuid::Uuid;
 
 use crate::db::{self, Durability};
-use crate::files;
 use crate::identity::hashed_path;
 use crate::reindex::new_vault;
 use crate::vaults::{self, Recognised};
+use crate::{files, whatsapp};
 
 /// How often sharing has been turned off.
 const SHARE_OFFS: &str = "share.offs";
@@ -597,6 +597,7 @@ pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
         drop(conn);
         let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        whatsapp::restored(&conn)?;
         conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

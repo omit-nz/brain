@@ -8,6 +8,7 @@ use brain_index::store::Store;
 use brain_index::whatsapp::WaState;
 use brain_platform::clock::Clock;
 use brain_platform::keychain::{Item, Key, KeyError, Keychain};
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
@@ -17,7 +18,6 @@ use whatsapp_rust::handshake::NoiseCertPolicy;
 use whatsapp_rust::http::HttpClient;
 use whatsapp_rust::transport::TransportFactory;
 use whatsapp_rust::types::events::{ConnectFailureReason, Event as PortEvent, EventHandler};
-use whatsapp_rust::types::message::MessageSource;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::wacore::store::error::StoreError;
 use whatsapp_rust::wacore::store::traits::DeviceStore;
@@ -28,6 +28,7 @@ use whatsapp_rust::{
 };
 
 use crate::backoff::CAP;
+use crate::lines::Hooks;
 use crate::{NeedsLink, SessionStore, backoff_delay, hold};
 
 /// How often the clock and the running client are looked at.
@@ -64,26 +65,12 @@ pub enum Event {
     SignedOut,
     /// No connection is made before `until`.
     Waiting { until: Timestamp },
-    /// Who sent the message `id` in `chat`, a direct chat or a group.
-    Sender {
-        chat: Jid,
-        id: String,
-        sender: Sender,
-    },
     /// The number of a linked id that stood in for one.
     Resolved { lid: String, phone: String },
-    /// What brain could not name, look up or write down while connected. The connection goes on.
+    /// What brain could not keep, look up or write down while connected. The connection goes on.
     Failed(String),
     /// What the person is to be told of the link, as it is first kept.
     Said(String),
-}
-
-/// Who a message is from, as its line names them.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Sender {
-    Phone(String),
-    /// A linked id whose number is not known yet: its user part, so a line is never blank.
-    Lid(String),
 }
 
 /// Asks a running client to end. Every clone asks the same one.
@@ -338,57 +325,20 @@ impl Client {
         .await?
     }
 
-    /// Passes on what the port has told of: a code to scan, the scan, and who sent each
-    /// message.
-    async fn pass_on(&self, port: &PortClient, events: &mut UnboundedReceiver<Arc<PortEvent>>) {
+    /// Passes on what the port has told of: a code to scan and the scan. What an event says that
+    /// no hook was given is kept.
+    async fn pass_on(&self, events: &mut UnboundedReceiver<Arc<PortEvent>>) {
         while let Ok(event) = events.try_recv() {
             match &*event {
                 PortEvent::PairingQrCode(code) => self.tell(Event::Code(code.code.clone())),
                 PortEvent::PairSuccess(_) => self.tell(Event::Paired),
                 _ => {}
             }
-            for message in event.messages() {
-                let source = &message.info.source;
-                let chat = &source.chat;
-                // Direct chats and groups: no status posts, no newsletters.
-                let person = chat.server.is_pn_family() || chat.server.is_lid_family();
-                if source.is_from_me || !(person || chat.server == Server::Group) {
-                    continue;
-                }
-                match self.sender(port, source).await {
-                    Ok(sender) => self.tell(Event::Sender {
-                        chat: chat.clone(),
-                        id: message.info.id.to_string(),
-                        sender,
-                    }),
-                    Err(e) => self.failed(e),
-                }
+            let zone = TimeZone::system();
+            if let Err(e) = self.session.keep_event(&event, &zone).await {
+                self.failed(e);
             }
         }
-    }
-
-    /// The number the message carries, then the one the port knows. Else the linked id, kept to
-    /// be looked up again.
-    async fn sender(&self, port: &PortClient, source: &MessageSource) -> anyhow::Result<Sender> {
-        let from = &source.sender;
-        let carried = [Some(from), source.sender_alt.as_ref()];
-        if let Some(number) = carried
-            .into_iter()
-            .flatten()
-            .find(|jid| jid.server.is_pn_family())
-        {
-            return Ok(Sender::Phone(number.user.to_string()));
-        }
-        if let Some(entry) = port.get_lid_pn_entry(from).await? {
-            return Ok(Sender::Phone(entry.phone_number.to_string()));
-        }
-        let chat = self.session.chat_hash(&source.chat);
-        let own = self.session.chat_hash(from);
-        let (lid, now) = (from.user.to_string(), self.deps.clock.now());
-        let pending = lid.clone();
-        self.on_store(move |store| store.wa_pend_lid(&pending, &[&chat, &own], now))
-            .await?;
-        Ok(Sender::Lid(lid))
     }
 
     /// Looks every pending linked id up again, in what the port has learned: nothing is asked of
@@ -405,10 +355,8 @@ impl Client {
                 missed.push(lid);
                 continue;
             };
-            let resolved = lid.clone();
-            self.on_store(move |store| store.wa_lid_resolved(&resolved))
-                .await?;
             let phone = entry.phone_number.to_string();
+            self.session.resolved(&lid, &phone).await?;
             self.tell(Event::Resolved { lid, phone });
         }
         if !missed.is_empty() {
@@ -487,8 +435,15 @@ impl Client {
 
     /// One connection, from its dial to its end.
     async fn connect(&self) -> anyhow::Result<Next> {
+        // Without the history one the port sends a chunk's receipt before it reads the chunk.
+        let hooks = Arc::new(Hooks {
+            session: self.session.clone(),
+            events: self.deps.events.clone(),
+        });
         let mut builder = Bot::builder()
             .with_backend_arc(self.session.clone())
+            .with_inbound_durability_hook_arc(hooks.clone())
+            .with_history_sync_capture_hook_arc(hooks)
             .with_transport_factory_arc(self.deps.transport.clone())
             .with_http_client_arc(self.deps.http.clone())
             .with_runtime(TokioRuntime)
@@ -564,7 +519,7 @@ impl Client {
         self.on_store(move |store| store.wa_linked(&tail)).await
     }
 
-    /// Runs beside the port while a connection lasts: says who sent what, keeps the account's
+    /// Runs beside the port while a connection lasts: keeps what only events say, the account's
     /// record and looks linked ids up again. Once `over` is told it reads what was still queued
     /// and returns. What fails is said and ends nothing.
     async fn follow(
@@ -578,7 +533,7 @@ impl Client {
         let mut look_up_at = None;
         loop {
             let last = over.asked();
-            self.pass_on(port, events).await;
+            self.pass_on(events).await;
             if last {
                 return;
             }

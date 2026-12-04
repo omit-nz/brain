@@ -1,7 +1,6 @@
 //! The client task against the fake WhatsApp, with a fake Keychain and a clock
 //! the test moves by hand.
 
-use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -14,9 +13,7 @@ use brain_index::whatsapp::{WaAccount, WaState};
 use brain_platform::clock::Clock;
 use brain_platform::keychain::{Item, KeyError, Keychain};
 use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, NamesLost};
-use brain_whatsapp::{Deps, Ended, Event, Sender, SessionStore, Stop, Why, chat_hash, run};
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
+use brain_whatsapp::{Deps, Ended, Event, SessionStore, Stop, Why, chat_hash, run};
 use hmac::{Hmac, KeyInit, Mac};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -40,6 +37,7 @@ use crate::fake_server::{
     DEADLINE, FakeServer, Meet, Network, NoHttp, OWN_NUMBER, linked_device_on,
 };
 use crate::gate::{first_encrypted, first_message};
+use crate::lines::zipped;
 
 const SESSION_KEY: [u8; 32] = [0x11; 32];
 const NAMES_KEY: [u8; 32] = [0x22; 32];
@@ -1226,17 +1224,20 @@ async fn history(device: &Device, contact: &Jid) -> Node {
     let mut sync = wa::HistorySync::default();
     sync.sync_type = wa::history_sync::HistorySyncType::RECENT;
     sync.conversations = vec![chat];
-    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
-    zlib.write_all(&sync.encode_to_vec()).unwrap();
+    carrying(device, "HISTORY", &sync).await
+}
+
+/// The phone's message that carries `sync` inline.
+async fn carrying(device: &Device, carrier: &str, sync: &wa::HistorySync) -> Node {
     let mut notice = wa::message::HistorySyncNotification::default();
     notice.sync_type = Some(wa::message::HistorySyncType::RECENT);
-    notice.initial_hist_bootstrap_inline_payload = Some(zlib.finish().unwrap());
+    notice.initial_hist_bootstrap_inline_payload = Some(zipped(sync));
     let mut protocol = wa::message::ProtocolMessage::default();
     protocol.r#type = Some(wa::message::protocol_message::Type::HISTORY_SYNC_NOTIFICATION);
     protocol.history_sync_notification = Some(notice).into();
     let mut message = wa::Message::default();
     message.protocol_message = Some(protocol).into();
-    from_the_phone(device, "HISTORY", &message).await
+    from_the_phone(device, carrier, &message).await
 }
 
 /// `contact` installs WhatsApp again, as the server tells it, once the token the
@@ -1480,14 +1481,14 @@ async fn a_contacts_new_identity_is_given_no_privacy_token() {
             .build(),
     );
     server.deliver(first_message(&device, &stranger, "M1", "see you at ten").await);
-    assert_eq!(client.sender().await.0, "M1");
+    named(data.path(), "M1").await;
     server.deliver(history(&device, &stranger).await);
     // The server says so.
     reinstalls(data.path(), &server, &stranger).await;
     // And a message shows it by itself: each one here is from keys not seen yet.
     for id in ["M2", "M3"] {
         server.deliver(first_message(&device, &stranger, id, "new phone").await);
-        assert_eq!(client.sender().await.0, id);
+        named(data.path(), id).await;
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
     client.stopped().await;
@@ -1633,19 +1634,45 @@ async fn looks_again_after(client: &Running, data: &Path, seconds: u64, times: u
     looked_up(data, times).await;
 }
 
-impl Running {
-    /// Who the next resolved message is from.
-    async fn sender(&mut self) -> (String, Sender) {
-        self.event("said who sent a message", |e| match e {
-            Event::Sender { id, sender, .. } => Some((id, sender)),
-            _ => None,
-        })
-        .await
-    }
+/// Who the line of the message `id` says wrote it, once there is one.
+async fn named(data: &Path, id: &str) -> String {
+    let conn = Connection::open(data.join(files::STORE)).unwrap();
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            let name = conn.query_row(
+                "SELECT sender_name FROM wa_lines WHERE msg_id = ?1",
+                [id],
+                |r| r.get(0),
+            );
+            if let Ok(name) = name {
+                return name;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no line of {id}"))
 }
 
-fn phone(number: &str) -> Sender {
-    Sender::Phone(number.to_owned())
+/// What the client sent about the message `id`: an acknowledgement or a receipt.
+fn answers(server: &FakeServer, id: &str) -> Vec<Node> {
+    let about = |node: &Node| {
+        node.as_node_ref()
+            .attrs()
+            .optional_string("id")
+            .is_some_and(|said| said == id)
+    };
+    server.sent().into_iter().filter(about).collect()
+}
+
+async fn answered(server: &FakeServer, id: &str) {
+    tokio::time::timeout(DEADLINE, async {
+        while answers(server, id).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{id} was never answered"));
 }
 
 /// A sender is their number where the message carries it or the port knows it,
@@ -1670,17 +1697,17 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
 
     // By its number: nothing to look up.
     server.deliver(say(&Jid::new("15550000010", Server::Pn), "A").await);
-    assert_eq!(client.sender().await, ("A".into(), phone("15550000010")));
+    assert_eq!(named(data.path(), "A").await, "+15550000010");
     // The message carries the number.
     let mut carried = say(&linked_id("200000000000001"), "B").await;
     carried
         .attrs
         .insert("sender_pn", Jid::new("15550000011", Server::Pn));
     server.deliver(carried);
-    assert_eq!(client.sender().await, ("B".into(), phone("15550000011")));
+    assert_eq!(named(data.path(), "B").await, "+15550000011");
     // The port knows it.
     server.deliver(say(&linked_id("200000000000002"), "C").await);
-    assert_eq!(client.sender().await, ("C".into(), phone("15550000012")));
+    assert_eq!(named(data.path(), "C").await, "+15550000012");
     assert_eq!(pending(data.path()), []);
     // What a message carries comes before what the port knew: it keeps its old
     // number for an id it has already seen.
@@ -1689,13 +1716,10 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
         .attrs
         .insert("sender_pn", Jid::new("15550000014", Server::Pn));
     server.deliver(moved);
-    assert_eq!(client.sender().await, ("C2".into(), phone("15550000014")));
+    assert_eq!(named(data.path(), "C2").await, "+15550000014");
     // Nobody knows it yet: the id stands in, and is looked up again.
     server.deliver(say(&linked_id("200000000000003"), "D").await);
-    assert_eq!(
-        client.sender().await,
-        ("D".into(), Sender::Lid("200000000000003".into()))
-    );
+    assert_eq!(named(data.path(), "D").await, "200000000000003");
     assert_eq!(pending(data.path()), [("200000000000003".into(), 0)]);
     // Each look waits a second longer than the one before.
     client.clock.advance(Duration::from_secs(1));
@@ -1736,7 +1760,8 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
     told.attrs
         .insert("sender_pn", Jid::new("15550000013", Server::Pn));
     server.deliver(told);
-    assert_eq!(client.sender().await, ("E".into(), phone("15550000013")));
+    assert_eq!(named(data.path(), "E").await, "+15550000013");
+    assert_eq!(named(data.path(), "D").await, "+15550000013");
     client.clock.advance(Duration::from_secs(30));
     let renamed = client
         .event("resolved the id", |e| match e {
@@ -1749,9 +1774,10 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
     client.stopped().await;
 }
 
-/// Only what a person was sent names a sender, and a held id is not kept.
+/// A newsletter and a held chat are no lines, and no held id is kept to be looked up. The
+/// person's own words are theirs.
 #[tokio::test(flavor = "multi_thread")]
-async fn own_messages_name_no_sender_and_a_held_id_is_not_kept() {
+async fn a_held_chat_and_a_newsletter_leave_no_line_and_no_id_to_look_up() {
     let data = linked().await;
     let held_chat = linked_id("200000000000004");
     let held_sender = linked_id("200000000000005");
@@ -1787,7 +1813,7 @@ async fn own_messages_name_no_sender_and_a_held_id_is_not_kept() {
             .build(),
     );
     server.deliver(first_message(&device, &held_chat, "F", "hello").await);
-    // In a group, the chat is not held and the sender is.
+    // In a group, the chat is not held and the sender is: the person's hold is of the chat.
     let mut grouped = first_message(&device, &held_sender, "G", "hello").await;
     grouped
         .attrs
@@ -1800,9 +1826,19 @@ async fn own_messages_name_no_sender_and_a_held_id_is_not_kept() {
     in_held.attrs.insert("from", held_group.clone());
     in_held.attrs.insert("participant", other.clone());
     server.deliver(in_held);
-    for expected in ["F", "G", "H"] {
-        assert_eq!(client.sender().await.0, expected);
+    for id in ["OWN", "F", "G", "H"] {
+        answered(&server, id).await;
     }
+    assert_eq!(named(data.path(), "OWN").await, "Me");
+    let kept: Vec<String> = Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .prepare("SELECT msg_id FROM wa_lines ORDER BY msg_id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(kept, ["G", "OWN"]);
     assert_eq!(pending(data.path()), []);
     client.stopped().await;
 }
@@ -1842,18 +1878,26 @@ fn refusing(data: &Path, write: &str) {
         .unwrap();
 }
 
-/// What the server says to end a connection for good still ends it for good when
-/// the store would not keep a linked id just before.
+/// A message brain cannot store is not acknowledged, so the server sends it again. What the
+/// server then says to end a connection for good still ends it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_linked_id_that_cannot_be_kept_loses_nothing_that_follows() {
+async fn a_message_that_cannot_be_stored_is_not_acknowledged() {
     let data = linked().await;
-    refusing(data.path(), "INSERT ON wa_pending_lids");
+    refusing(data.path(), "INSERT ON wa_lines");
     let mut client = start(data.path(), Network::default());
     let server = client.up(0).await;
     let device = sessions(data.path()).load().await.unwrap().unwrap();
-    let unknown = linked_id("200000000000003");
-    server.deliver(first_message(&device, &unknown, "D", "hello").await);
-    assert_eq!(client.failure().await, "refused: INSERT ON wa_pending_lids");
+    let from = Jid::new("15550000010", Server::Pn);
+    server.deliver(first_message(&device, &from, "D", "hello").await);
+    let why = client.failure().await;
+    assert!(why.ends_with("refused: INSERT ON wa_lines"), "{why}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        answers(&server, "D").len(),
+        0,
+        "{:?}",
+        answers(&server, "D")
+    );
     server.deliver(conflict("replaced"));
     assert_eq!(
         client.ended().await.unwrap(),
@@ -1861,6 +1905,147 @@ async fn a_linked_id_that_cannot_be_kept_loses_nothing_that_follows() {
     );
     assert!(server.closed());
     assert_eq!(stored(data.path()).state, WaState::Attention);
+}
+
+/// Half an hour each side of a UTC midnight: wherever this computer is, but at UTC itself, one of
+/// them falls on another day there.
+const NEAR_MIDNIGHT: [i64; 2] = [1_796_427_000, 1_796_430_600];
+
+/// The day of `at` in this computer's time zone.
+fn day_here(at: i64) -> String {
+    let at = Timestamp::from_second(at).unwrap();
+    at.to_zoned(TimeZone::system()).date().to_string()
+}
+
+/// A message's line is on the day it was where this computer is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lines_day_is_the_day_where_this_computer_is() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let from = Jid::new("15550000010", Server::Pn);
+    for (n, at) in NEAR_MIDNIGHT.into_iter().enumerate() {
+        let mut said = first_message(&device, &from, &format!("SAID{n}"), "hello").await;
+        said.attrs.insert("t", at.to_string());
+        server.deliver(said);
+        let mut lost = unreadable(&from, &format!("LOST{n}")).await;
+        lost.attrs.insert("t", at.to_string());
+        server.deliver(lost);
+        server.deliver(history_of(&device, &from, &format!("PAST{n}"), at).await);
+        for id in ["SAID", "LOST", "PAST"] {
+            let id = format!("{id}{n}");
+            named(data.path(), &id).await;
+            let day: String = Connection::open(data.path().join(files::STORE))
+                .unwrap()
+                .query_row("SELECT day FROM wa_lines WHERE msg_id = ?1", [&id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(day, day_here(at), "{id}");
+        }
+    }
+    client.stopped().await;
+}
+
+/// A message is a line by the time the server is told it arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_a_line_when_it_is_acknowledged() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let from = Jid::new("15550000010", Server::Pn);
+    server.deliver(first_message(&device, &from, "D", "hello").await);
+    answered(&server, "D").await;
+    let line: (String, String) = Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .query_row("SELECT msg_id, text FROM wa_lines", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(line, ("D".into(), "hello".into()));
+    client.stopped().await;
+}
+
+/// A chunk of history with the message `id` of `at` in it, as the phone sends it.
+async fn history_of(device: &Device, contact: &Jid, id: &str, at: i64) -> Node {
+    let mut key = wa::MessageKey::default();
+    key.remote_jid = Some(contact.to_string());
+    key.from_me = Some(false);
+    key.id = Some(id.into());
+    let mut said = wa::Message::default();
+    said.conversation = Some("from before".into());
+    let mut info = wa::WebMessageInfo::default();
+    info.key = Some(key).into();
+    info.message = Some(said).into();
+    info.message_timestamp = Some(at as u64);
+    let mut message = wa::HistorySyncMsg::default();
+    message.message = Some(info).into();
+    let mut chat = wa::Conversation::default();
+    chat.id = contact.to_string();
+    chat.messages = vec![message];
+    let mut sync = wa::HistorySync::default();
+    sync.sync_type = wa::history_sync::HistorySyncType::RECENT;
+    sync.conversations = vec![chat];
+    carrying(device, &format!("HISTORY-{id}"), &sync).await
+}
+
+/// The phone is told a chunk arrived only once its messages are lines.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_chunks_receipt_follows_its_lines() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let contact = Jid::new("15550000010", Server::Pn);
+    server.deliver(history_of(&device, &contact, "PAST", now_secs()).await);
+    sends(&server, "receipt", "hist_sync").await;
+    assert_eq!(named(data.path(), "PAST").await, "+15550000010");
+    client.stopped().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_chunk_that_cannot_be_stored_gets_no_receipt() {
+    let data = linked().await;
+    refusing(data.path(), "INSERT ON wa_lines");
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let contact = Jid::new("15550000010", Server::Pn);
+    server.deliver(history_of(&device, &contact, "PAST", now_secs()).await);
+    let why = client.failure().await;
+    assert!(why.ends_with("refused: INSERT ON wa_lines"), "{why}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!server.sent().iter().any(|n| key(n).1 == "hist_sync"));
+    client.stopped().await;
+}
+
+/// A first message encrypted to keys this device does not have, which it cannot read.
+async fn unreadable(from: &Jid, id: &str) -> Node {
+    let other = tempfile::tempdir().unwrap();
+    let path = other.path().join(files::STORE);
+    drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
+    let device = linked_device_on(sessions(other.path()), OWN_NUMBER).await;
+    device.flush().await.unwrap();
+    let device = sessions(other.path()).load().await.unwrap().unwrap();
+    first_message(&device, from, id, "hello").await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_does_not_decrypt_is_a_line() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let from = Jid::new("15550000010", Server::Pn);
+    server.deliver(unreadable(&from, "LOST").await);
+    named(data.path(), "LOST").await;
+    let kind: String = Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .query_row("SELECT kind FROM wa_lines", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kind, "unreadable");
+    client.stopped().await;
 }
 
 impl Running {
@@ -1981,9 +2166,9 @@ async fn a_write_that_waits_holds_up_neither_the_port_nor_a_stop() {
     assert_eq!(client.ended().await.unwrap(), Ended::Stopped);
 }
 
-/// A message still queued when the connection ends is named all the same.
+/// What only an event says is kept though the connection ends before it is read.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_queued_when_the_connection_ends_is_still_named() {
+async fn a_message_queued_when_the_connection_ends_is_still_kept() {
     let data = linked().await;
     Connection::open(data.path().join(files::STORE))
         .unwrap()
@@ -1997,8 +2182,7 @@ async fn a_message_queued_when_the_connection_ends_is_still_named() {
     let server = client.up(0).await;
     looked_up(data.path(), 1).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let device = sessions(data.path()).load().await.unwrap().unwrap();
-    let message = first_message(&device, &Jid::new("15550000010", Server::Pn), "LAST", "bye").await;
+    let message = unreadable(&Jid::new("15550000010", Server::Pn), "LAST").await;
     // The client is kept busy writing a look down while the message arrives.
     let other = Connection::open(data.path().join(files::STORE)).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -2009,7 +2193,7 @@ async fn a_message_queued_when_the_connection_ends_is_still_named() {
     server.deliver(conflict("replaced"));
     tokio::time::sleep(Duration::from_millis(500)).await;
     other.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(client.sender().await.0, "LAST");
+    named(data.path(), "LAST").await;
     assert_eq!(
         client.ended().await.unwrap(),
         Ended::Attention(Why::Replaced)

@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::Context;
 use brain_note::Layout;
 use jiff::Timestamp;
+use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db;
@@ -141,6 +142,27 @@ pub struct WaLift {
     pub gone: bool,
     /// When it was asked.
     pub at: String,
+}
+
+/// The `kind` of a line whose message could not be decrypted: the one a resend replaces.
+pub const UNREADABLE: &str = "unreadable";
+
+/// A message as it is kept.
+pub struct WaLine<'a> {
+    pub chat: i64,
+    /// The keyed hash of who wrote it.
+    pub sender: &'a [u8],
+    pub msg_id: &'a str,
+    pub at: Timestamp,
+    /// The day it belongs to, fixed when it arrived.
+    pub day: Date,
+    pub sender_name: &'a str,
+    pub kind: &'a str,
+    pub text: Option<&'a str>,
+    /// The start of what it replies to.
+    pub quote: Option<&'a str>,
+    /// A voice note's way to its audio, sealed: the line waits to be transcribed.
+    pub media_ref: Option<&'a [u8]>,
 }
 
 /// One transaction over the WhatsApp tables.
@@ -312,6 +334,8 @@ impl WaTx<'_> {
             "DELETE FROM wa_days WHERE chat IN (SELECT id FROM wa_chats WHERE jid_hash = ?1)",
             [jid_hash],
         )?;
+        self.0
+            .execute("DELETE FROM wa_contacts WHERE jid_hash = ?1", [jid_hash])?;
         for table in ["wa_lines", "wa_pending"] {
             self.0.execute(
                 &format!(
@@ -439,6 +463,179 @@ impl WaTx<'_> {
         Ok(())
     }
 
+    /// The id of the chat whose address hashes to `jid_hash`, made under `name` in the linked
+    /// account's vault when brain has none.
+    pub fn chat(&self, jid_hash: &[u8], name: &str, group: bool) -> anyhow::Result<i64> {
+        self.0
+            .prepare_cached(
+                "INSERT INTO wa_chats(vault, jid_hash, name, is_group)
+                 SELECT vault, ?1, ?2, ?3 FROM wa_account WHERE true
+                 ON CONFLICT(jid_hash) DO NOTHING",
+            )?
+            .execute(params![jid_hash, name, group])?;
+        self.0
+            .prepare_cached("SELECT id FROM wa_chats WHERE jid_hash = ?1")?
+            .query_row([jid_hash], |r| r.get(0))
+            .context("no WhatsApp account is linked, so its chat is in no vault")
+    }
+
+    /// Calls the chat `chat` `to`, if it is still called `from`.
+    pub fn name_chat(&self, chat: i64, from: &str, to: &str) -> anyhow::Result<()> {
+        self.0
+            .prepare_cached("UPDATE wa_chats SET name = ?3 WHERE id = ?1 AND name = ?2")?
+            .execute(params![chat, from, to])?;
+        Ok(())
+    }
+
+    /// Keeps `line`. A chat, sender and message id are one line: what arrives again changes
+    /// nothing, unless the line could not be read until now. The line's day when it changed
+    /// something.
+    pub fn line(&self, line: &WaLine) -> anyhow::Result<Option<Date>> {
+        let day: Option<String> = self
+            .0
+            .prepare_cached(
+                "INSERT INTO wa_lines(chat, sender, msg_id, at, day, sender_name, kind, text,
+                     quote, voice, media_ref)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                     CASE WHEN ?10 IS NULL THEN 'none' ELSE 'pending' END, ?10)
+                 ON CONFLICT(chat, sender, msg_id) DO UPDATE SET
+                     sender_name = excluded.sender_name, kind = excluded.kind,
+                     text = excluded.text, quote = excluded.quote, voice = excluded.voice,
+                     media_ref = excluded.media_ref
+                 WHERE wa_lines.kind = ?11 AND excluded.kind <> ?11
+                 RETURNING day",
+            )?
+            .query_row(
+                params![
+                    line.chat,
+                    line.sender,
+                    line.msg_id,
+                    line.at.as_second(),
+                    line.day.to_string(),
+                    line.sender_name,
+                    line.kind,
+                    line.text,
+                    line.quote,
+                    line.media_ref,
+                    UNREADABLE,
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(day.map(|day| day.parse()).transpose()?)
+    }
+
+    /// What the person's address book calls the address that hashes to `jid_hash`.
+    pub fn contact(&self, jid_hash: &[u8]) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .0
+            .prepare_cached("SELECT name FROM wa_contacts WHERE jid_hash = ?1")?
+            .query_row([jid_hash], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Keeps `name` as what the address is called, in place of an older one only with `replace`,
+    /// and calls its lines and its own chat so.
+    pub fn name_contact(&self, jid_hash: &[u8], name: &str, replace: bool) -> anyhow::Result<()> {
+        self.0.execute(
+            "INSERT INTO wa_contacts(jid_hash, name) VALUES (?1, ?2)
+             ON CONFLICT(jid_hash) DO UPDATE SET name = excluded.name WHERE ?3",
+            params![jid_hash, name, replace],
+        )?;
+        self.show_contact(jid_hash)
+    }
+
+    fn show_contact(&self, jid_hash: &[u8]) -> anyhow::Result<()> {
+        let Some(name) = self.contact(jid_hash)? else {
+            return Ok(());
+        };
+        self.0.execute(
+            "UPDATE wa_lines SET sender_name = ?2 WHERE sender = ?1 AND sender_name IS NOT ?2",
+            params![jid_hash, name],
+        )?;
+        self.0.execute(
+            "UPDATE wa_chats SET name = ?2
+             WHERE jid_hash = ?1 AND NOT is_group AND name <> ?2",
+            params![jid_hash, name],
+        )?;
+        Ok(())
+    }
+
+    /// Moves what the store has under the linked id that hashes to `lid` to its number's `pn`.
+    /// Where a line or a chat is called `short`, the id's short form, it is called `number`.
+    pub fn readdress(
+        &self,
+        lid: &[u8],
+        pn: &[u8],
+        short: &str,
+        number: &str,
+    ) -> anyhow::Result<()> {
+        // What the number is called already stays, and a message known under both is one line.
+        self.0.execute(
+            "UPDATE OR IGNORE wa_contacts SET jid_hash = ?2 WHERE jid_hash = ?1",
+            params![lid, pn],
+        )?;
+        self.0.execute(
+            "UPDATE OR IGNORE wa_lines SET sender = ?2,
+                 sender_name = CASE sender_name WHEN ?3 THEN ?4 ELSE sender_name END
+             WHERE sender = ?1",
+            params![lid, pn, short, number],
+        )?;
+        for table in ["wa_contacts WHERE jid_hash", "wa_lines WHERE sender"] {
+            self.0
+                .execute(&format!("DELETE FROM {table} = ?1"), [lid])?;
+        }
+        // A hold says what becomes of a held address's chat.
+        if !self.held(lid)? && !self.held(pn)? {
+            self.0.execute(
+                "UPDATE OR IGNORE wa_chats SET jid_hash = ?2,
+                     name = CASE name WHEN ?3 THEN ?4 ELSE name END
+                 WHERE jid_hash = ?1",
+                params![lid, pn, short, number],
+            )?;
+            // Still there only when the number has a chat already. One brain has made nothing
+            // of yet joins it.
+            let both: Option<(i64, i64)> = self
+                .0
+                .query_row(
+                    "SELECT l.id, p.id FROM wa_chats l JOIN wa_chats p ON p.jid_hash = ?2
+                     WHERE l.jid_hash = ?1 AND l.dir IS NULL
+                         AND NOT EXISTS(SELECT 1 FROM wa_days WHERE chat = l.id)
+                         AND NOT EXISTS(SELECT 1 FROM wa_pending WHERE chat = l.id)",
+                    params![lid, pn],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((from, to)) = both {
+                self.0.execute(
+                    "UPDATE OR IGNORE wa_lines SET chat = ?2 WHERE chat = ?1",
+                    [from, to],
+                )?;
+                self.0
+                    .execute("DELETE FROM wa_lines WHERE chat = ?1", [from])?;
+                self.0
+                    .execute("DELETE FROM wa_chats WHERE id = ?1", [from])?;
+            }
+        }
+        self.show_contact(pn)
+    }
+
+    /// Keeps `lid` to be resolved to its number later, unless any of `hashes`, its chat's and
+    /// its own, is held.
+    pub fn pend_lid(&self, lid: &str, hashes: &[&[u8]], now: Timestamp) -> anyhow::Result<()> {
+        for hash in hashes {
+            if self.held(hash)? {
+                return Ok(());
+            }
+        }
+        self.0.execute(
+            "INSERT INTO wa_pending_lids(lid, first_seen, tries) VALUES (?1, ?2, 0)
+             ON CONFLICT(lid) DO NOTHING",
+            params![lid, now.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn pending_lids(&self) -> anyhow::Result<Vec<String>> {
         let mut st = self.0.prepare("SELECT lid FROM wa_pending_lids")?;
         let rows = st.query_map([], |r| r.get(0))?;
@@ -450,6 +647,17 @@ impl WaTx<'_> {
             .execute("DELETE FROM wa_pending_lids WHERE lid = ?1", [lid])?;
         Ok(())
     }
+}
+
+/// What a store brought back from a copy does not keep: the session, which has moved on since,
+/// and what was said. Nothing renders until the person has seen the hold screen again.
+pub(crate) fn restored(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "DELETE FROM wa_session;
+         DELETE FROM wa_lines;
+         DELETE FROM wa_pending;
+         UPDATE wa_account SET reviewed = 0;",
+    )
 }
 
 /// The folder of the chat `c` in its vault `v`: null for a folder name that is not one plain
@@ -947,30 +1155,23 @@ impl Store {
     }
 
     /// Whether no session is stored, so there is nothing to connect with.
+    /// How many messages could not be decrypted and have not come again, in chats nobody holds.
+    pub fn wa_unreadable(&self) -> anyhow::Result<u32> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
+             WHERE l.kind = ?1 AND NOT EXISTS(
+                 SELECT 1 FROM wa_holds h WHERE h.jid_hash = c.jid_hash)",
+            [UNREADABLE],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn wa_session_empty(&self) -> anyhow::Result<bool> {
         Ok(self
             .conn
             .query_row("SELECT NOT EXISTS(SELECT 1 FROM wa_session)", [], |r| {
                 r.get(0)
             })?)
-    }
-
-    /// Keeps `lid` to be resolved to its number later, unless any of `hashes`, its chat's and
-    /// its own, is held.
-    pub fn wa_pend_lid(&self, lid: &str, hashes: &[&[u8]], now: Timestamp) -> anyhow::Result<()> {
-        self.wa_write(|tx| {
-            for hash in hashes {
-                if tx.held(hash)? {
-                    return Ok(());
-                }
-            }
-            tx.0.execute(
-                "INSERT INTO wa_pending_lids(lid, first_seen, tries) VALUES (?1, ?2, 0)
-                 ON CONFLICT(lid) DO NOTHING",
-                params![lid, now.to_string()],
-            )?;
-            Ok(())
-        })
     }
 
     /// The linked ids still without a number, each with how often it was looked up.
@@ -990,13 +1191,6 @@ impl Store {
                     [lid],
                 )?;
             }
-            Ok(())
-        })
-    }
-
-    pub fn wa_lid_resolved(&self, lid: &str) -> anyhow::Result<()> {
-        self.wa_write(|tx| {
-            tx.0.execute("DELETE FROM wa_pending_lids WHERE lid = ?1", [lid])?;
             Ok(())
         })
     }

@@ -2182,10 +2182,12 @@ fn the_whatsapp_tables_take_a_line_once_and_a_hold_per_holder() {
          INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (1, X'02', 'M', 0, '2026-12-04', 'text');
          INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (1, X'03', 'M', 0, '2026-12-04', 'text');
          INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person');
-         INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'crm');",
+         INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'crm');
+         UPDATE wa_chats SET dir = 'Mum' WHERE id = 1;",
     )
     .unwrap();
     for refused in [
+        "INSERT INTO wa_chats(vault, jid_hash, name, dir, is_group) SELECT id, X'09', 'B', 'MUM', 0 FROM vaults",
         "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (1, X'02', 'M', 0, '2026-12-04', 'text')",
         "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (9, X'02', 'N', 0, '2026-12-04', 'text')",
         "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'other')",
@@ -2453,7 +2455,9 @@ fn wa_two_chats() -> (tempfile::TempDir, Store) {
                  (7, X'01', 'N', 'edit', 'quokka-secret-edit', 0),
                  (9, X'01', 'N', 'edit', 'chapter three', 0);
              INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at) VALUES
-                 (7, '2026-12-04', 1, 'a.md', X'00', 'x'), (9, '2026-12-04', 1, 'b.md', X'00', 'x');",
+                 (7, '2026-12-04', 1, 'a.md', X'00', 'x'), (9, '2026-12-04', 1, 'b.md', X'00', 'x');
+             INSERT INTO wa_contacts(jid_hash, name) VALUES
+                 (X'0A', 'quokka-saved-name'), (X'0B', 'Book keeper');",
         )
         .unwrap();
     (data, store)
@@ -2485,6 +2489,15 @@ fn on_disk(data: &Path, words: &str) -> bool {
         .iter()
         .filter_map(|name| fs::read(data.join(name)).ok())
         .any(|bytes| bytes.windows(words.len()).any(|w| w == words.as_bytes()))
+}
+
+fn contacts(data: &Path) -> Vec<(Vec<u8>, String)> {
+    let conn = Connection::open(data.join(files::STORE)).unwrap();
+    let mut st = conn
+        .prepare("SELECT jid_hash, name FROM wa_contacts ORDER BY jid_hash")
+        .unwrap();
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
 }
 
 /// A held chat's everything is gone from the store, its words from the files too.
@@ -2523,7 +2536,12 @@ fn a_hold_leaves_none_of_the_chats_words() {
         rows.collect::<Result<_, _>>().unwrap()
     };
     assert_eq!(holds, [(vec![0x0a], "person".to_string())]);
+    assert_eq!(
+        contacts(data.path()),
+        [(vec![0x0b], "Book keeper".to_string())]
+    );
     for words in [
+        "quokka-saved-name",
         "quokka-secret-words",
         "quokka-secret-edit",
         "quokka-private",
@@ -2568,7 +2586,7 @@ fn forgetting_a_link_keeps_chats_lines_and_holds() {
     store.wa_write(|tx| tx.put(&[1], b"session")).unwrap();
     store.wa_set_backoff(4).unwrap();
     store.wa_set_ban(Some((101, at(9)))).unwrap();
-    store.wa_pend_lid("1", &[], at(1)).unwrap();
+    pend(&store, "1", &[], at(1));
     store.wa_linked("0001").unwrap();
     store.wa_request("v", WaRequest::Link, at(2)).unwrap();
     Connection::open(data.path().join(files::STORE))
@@ -2647,6 +2665,10 @@ fn the_session_reads_as_empty_until_a_row_is_stored() {
     assert!(!store.wa_session_empty().unwrap());
 }
 
+fn pend(store: &Store, lid: &str, hashes: &[&[u8]], now: jiff::Timestamp) {
+    store.wa_write(|tx| tx.pend_lid(lid, hashes, now)).unwrap();
+}
+
 /// A linked id waiting for its number is kept once, counts its tries, and goes when resolved. A
 /// held chat or sender leaves none.
 #[test]
@@ -2657,18 +2679,261 @@ fn a_linked_id_waits_for_its_number_unless_its_chat_is_held() {
         .execute_batch("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person');")
         .unwrap();
     let now: jiff::Timestamp = "2026-12-05T01:02:03Z".parse().unwrap();
-    store.wa_pend_lid("100", &[&[1], &[2]], now).unwrap();
-    store.wa_pend_lid("101", &[&[2], &[1]], now).unwrap();
+    pend(&store, "100", &[&[1], &[2]], now);
+    pend(&store, "101", &[&[2], &[1]], now);
     assert_eq!(store.wa_pending_lids().unwrap(), []);
 
-    store.wa_pend_lid("102", &[&[2]], now).unwrap();
+    pend(&store, "102", &[&[2]], now);
     store.wa_lids_tried(&["102".to_owned()]).unwrap();
-    store.wa_pend_lid("102", &[&[2]], now).unwrap();
-    store.wa_pend_lid("103", &[&[2]], now).unwrap();
+    pend(&store, "102", &[&[2]], now);
+    pend(&store, "103", &[&[2]], now);
     assert_eq!(
         store.wa_pending_lids().unwrap(),
         [("102".to_owned(), 1), ("103".to_owned(), 0)]
     );
-    store.wa_lid_resolved("102").unwrap();
+    store.wa_write(|tx| tx.drop_pending_lid("102")).unwrap();
     assert_eq!(store.wa_pending_lids().unwrap(), [("103".to_owned(), 0)]);
+}
+
+/// The lines of the store, each as its chat, sender, message id and sender's name.
+fn lines_of(data: &Path) -> Vec<(i64, Vec<u8>, String, String)> {
+    let conn = Connection::open(data.join(files::STORE)).unwrap();
+    let mut st = conn
+        .prepare(
+            "SELECT chat, sender, msg_id, sender_name FROM wa_lines ORDER BY msg_id, chat, sender",
+        )
+        .unwrap();
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+/// The chats of the store, each as its id, address and name.
+fn chats_of(data: &Path) -> Vec<(i64, Vec<u8>, String)> {
+    let conn = Connection::open(data.join(files::STORE)).unwrap();
+    let mut st = conn
+        .prepare("SELECT id, jid_hash, name FROM wa_chats ORDER BY id")
+        .unwrap();
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+fn execute(data: &Path, sql: &str) {
+    Connection::open(data.join(files::STORE))
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+/// A linked id X'10' with its own chat and a line in a group. Its number, X'20', is unseen.
+fn wa_linked_id() -> (tempfile::TempDir, Store) {
+    let (data, store) = wa_linked();
+    execute(
+        data.path(),
+        "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group) VALUES
+             (1, 'v', X'10', '999', 0), (2, 'v', X'30', 'Club', 1);
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, sender_name) VALUES
+             (1, X'10', 'a', 0, '2026-12-04', 'text', '999'),
+             (2, X'10', 'g', 0, '2026-12-04', 'text', 'Pat');",
+    );
+    (data, store)
+}
+
+fn readdress(store: &Store) {
+    store
+        .wa_write(|tx| tx.readdress(&[0x10], &[0x20], "999", "+15550000009"))
+        .unwrap();
+}
+
+/// A linked id's chat and lines become its number's: a name that was only the id becomes the
+/// number, and a name the person set stays.
+#[test]
+fn a_linked_ids_rows_move_to_its_number() {
+    let (data, store) = wa_linked_id();
+
+    readdress(&store);
+
+    assert_eq!(
+        chats_of(data.path()),
+        [
+            (1, vec![0x20], "+15550000009".to_string()),
+            (2, vec![0x30], "Club".to_string())
+        ]
+    );
+    assert_eq!(
+        lines_of(data.path()),
+        [
+            (1, vec![0x20], "a".to_string(), "+15550000009".to_string()),
+            (2, vec![0x20], "g".to_string(), "Pat".to_string())
+        ]
+    );
+}
+
+#[test]
+fn a_saved_name_follows_the_person_to_their_number() {
+    for (saved, expected) in [
+        ("INSERT INTO wa_contacts VALUES (X'10', 'Ana')", "Ana"),
+        // The number's own saved name wins.
+        (
+            "INSERT INTO wa_contacts VALUES (X'10', 'Ana'), (X'20', 'Ana Ng')",
+            "Ana Ng",
+        ),
+    ] {
+        let (data, store) = wa_linked_id();
+        execute(data.path(), saved);
+
+        readdress(&store);
+
+        assert_eq!(chats_of(data.path())[0].2, expected);
+        // A group keeps its own name.
+        assert_eq!(chats_of(data.path())[1].2, "Club");
+        assert!(lines_of(data.path()).iter().all(|l| l.3 == expected));
+        assert_eq!(contacts(data.path()), [(vec![0x20], expected.to_string())]);
+    }
+}
+
+/// The number had a chat already: the linked id's lines join it, a message known under both once.
+#[test]
+fn a_linked_ids_chat_joins_the_numbers_chat() {
+    let (data, store) = wa_linked_id();
+    execute(
+        data.path(),
+        "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group) VALUES (3, 'v', X'20', 'Ana', 0);
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, sender_name) VALUES
+             (3, X'20', 'a', 0, '2026-12-04', 'text', 'Ana'),
+             (3, X'20', 'b', 0, '2026-12-04', 'text', 'Ana'),
+             (1, X'10', 'c', 0, '2026-12-04', 'text', '999');",
+    );
+
+    readdress(&store);
+
+    assert_eq!(
+        chats_of(data.path()),
+        [
+            (2, vec![0x30], "Club".to_string()),
+            (3, vec![0x20], "Ana".to_string())
+        ]
+    );
+    let ids: Vec<(i64, String)> = lines_of(data.path())
+        .into_iter()
+        .map(|l| (l.0, l.2))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            (3, "a".into()),
+            (3, "b".into()),
+            (3, "c".into()),
+            (2, "g".into())
+        ]
+    );
+}
+
+/// A chat brain has made something of, or one either address of which is held, stays where it is.
+#[test]
+fn a_linked_ids_chat_with_notes_or_a_hold_is_not_moved() {
+    let chat = "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                VALUES (3, 'v', X'20', 'Ana', 0);";
+    for made in [
+        format!("{chat} UPDATE wa_chats SET dir = 'x' WHERE id = 1"),
+        format!(
+            "{chat} INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             VALUES (1, '2026-12-04', 1, 'a.md', X'00', 'x')"
+        ),
+        format!(
+            "{chat} INSERT INTO wa_pending(chat, sender, msg_id, kind, at)
+             VALUES (1, X'10', 'p', 'edit', 0)"
+        ),
+        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'10', 'person')".to_string(),
+        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'20', 'person')".to_string(),
+    ] {
+        let (data, store) = wa_linked_id();
+        execute(data.path(), &made);
+
+        readdress(&store);
+
+        assert_eq!(chats_of(data.path())[0].1, [0x10], "{made}");
+        assert_eq!(lines_of(data.path())[0].0, 1, "{made}");
+    }
+}
+
+/// A message of a linked id's person says the pair every time, so one already known writes
+/// nothing.
+#[test]
+fn a_pair_already_known_rewrites_nothing() {
+    let (data, store) = wa_linked_id();
+    execute(data.path(), "INSERT INTO wa_contacts VALUES (X'20', 'Ana')");
+    readdress(&store);
+    execute(
+        data.path(),
+        "CREATE TRIGGER line_written BEFORE UPDATE ON wa_lines
+             BEGIN SELECT RAISE(ABORT, 'a line was written again'); END;
+         CREATE TRIGGER chat_written BEFORE UPDATE ON wa_chats
+             BEGIN SELECT RAISE(ABORT, 'a chat was written again'); END;",
+    );
+
+    readdress(&store);
+}
+
+#[test]
+fn unreadable_lines_are_counted_but_a_held_chats_are_not() {
+    let (data, store) = wa_linked_id();
+    assert_eq!(store.wa_unreadable().unwrap(), 0);
+    execute(data.path(), "UPDATE wa_lines SET kind = 'unreadable'");
+    assert_eq!(store.wa_unreadable().unwrap(), 2);
+
+    execute(
+        data.path(),
+        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'10', 'person')",
+    );
+
+    assert_eq!(store.wa_unreadable().unwrap(), 1);
+}
+
+/// What a copy holds of the session and of what was said is not brought back, and nothing renders
+/// until the person has seen the hold screen again. A held chat stays held.
+#[test]
+fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    execute(
+        f.data.path(),
+        "INSERT INTO wa_account(id, vault, state, reviewed) SELECT 1, id, 'linked', 1 FROM vaults;
+         INSERT INTO wa_session VALUES (X'01', CAST('quokka-session-bytes' AS BLOB));
+         INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+             SELECT 1, id, X'0A', 'Ana', 0 FROM vaults;
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
+             VALUES (1, X'0A', 'M', 0, '2026-12-04', 'text', 'quokka-secret-words');
+         INSERT INTO wa_pending(chat, sender, msg_id, kind, payload, at)
+             VALUES (1, X'0A', 'N', 'edit', 'quokka-secret-edit', 0);
+         INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0C', 'person');",
+    );
+    store::copy_today(f.data.path(), day(0)).unwrap();
+    lose_store(&f);
+
+    store::restore(f.data.path(), day(9)).unwrap();
+
+    let c = f.store();
+    for table in ["wa_session", "wa_lines", "wa_pending"] {
+        let n: i64 = one(&c, &format!("SELECT count(*) FROM {table}"), []);
+        assert_eq!(n, 0, "{table}");
+    }
+    for words in [
+        "quokka-session-bytes",
+        "quokka-secret-words",
+        "quokka-secret-edit",
+    ] {
+        assert!(!on_disk(f.data.path(), words), "{words}");
+    }
+    let store = Store::open(f.data.path()).unwrap();
+    assert!(!account_of(&store).reviewed);
+    assert!(store.wa_read(|tx| tx.held(&[0x0c])).unwrap());
+    assert_eq!(
+        chats_of(f.data.path()),
+        [(1, vec![0x0a], "Ana".to_string())]
+    );
 }

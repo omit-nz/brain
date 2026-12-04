@@ -161,6 +161,14 @@ CREATE TABLE wa_lines (
     PRIMARY KEY (chat, sender, msg_id)
 );
 CREATE INDEX wa_lines_day ON wa_lines(chat, day, at);
+-- A hold and a new name find a sender's lines in every chat.
+CREATE INDEX wa_lines_sender ON wa_lines(sender);
+-- A chat's folder is its own, on a disk that ignores case too.
+CREATE UNIQUE INDEX wa_chats_dir ON wa_chats(vault, dir COLLATE NOCASE);
+
+-- What the person's address book calls an address, which wins over what its sender calls
+-- themselves.
+CREATE TABLE wa_contacts (jid_hash BLOB PRIMARY KEY, name TEXT NOT NULL);
 
 -- An edit that came before its original.
 CREATE TABLE wa_pending (

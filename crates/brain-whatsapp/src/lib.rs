@@ -3,6 +3,7 @@
 mod backoff;
 mod client;
 pub mod hold;
+mod lines;
 mod link;
 mod live;
 mod session;
@@ -11,7 +12,8 @@ use brain_platform::keychain::Key;
 use whatsapp_rust::Jid;
 
 pub use backoff::delay as backoff_delay;
-pub use client::{Deps, Ended, Event, Sender, Stop, Why, run};
+pub use client::{Deps, Ended, Event, Stop, Why, run};
+pub use lines::DayKey;
 pub use link::serve;
 pub use live::{live_keychain, run_live};
 pub use session::{NeedsLink, SessionStore};

@@ -10,21 +10,25 @@ use brain_platform::keychain::{Item, Key, KeyError, Keychain};
 use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, HoldOutcome, NamesLost, Unheld};
 use brain_whatsapp::{SessionStore, chat_hash};
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use whatsapp_rust::Jid;
+use whatsapp_rust::types::events::{ContactUpdate, Event, InboundMessage};
 use whatsapp_rust::wacore::store::Device;
 use whatsapp_rust::wacore::store::traits::{
     DeviceStore, LidPnMappingEntry, MsgSecretEntry, MsgSecretStore, ProtocolStore,
 };
+use whatsapp_rust::wacore::types::message::{MessageInfo, MessageSource};
+use whatsapp_rust::waproto::whatsapp as wa;
 
-const PN: &str = "15550001111@s.whatsapp.net";
-const LID: &str = "999000111@lid";
-const OTHER: &str = "15550002222@s.whatsapp.net";
-const GROUP: &str = "120363000000000001@g.us";
-const OWN: &str = "15550009999@s.whatsapp.net";
+pub(crate) const PN: &str = "15550001111@s.whatsapp.net";
+pub(crate) const LID: &str = "999000111@lid";
+pub(crate) const OTHER: &str = "15550002222@s.whatsapp.net";
+pub(crate) const GROUP: &str = "120363000000000001@g.us";
+pub(crate) const OWN: &str = "15550009999@s.whatsapp.net";
 
 /// The two Keychain items, each there or not.
-struct Chain(Mutex<[Option<[u8; 32]>; 2]>);
+pub(crate) struct Chain(Mutex<[Option<[u8; 32]>; 2]>);
 
 impl Chain {
     fn new() -> Chain {
@@ -53,25 +57,25 @@ impl Keychain for Chain {
     }
 }
 
-fn names() -> Key {
+pub(crate) fn names() -> Key {
     Chain::new().get(Item::Names).unwrap()
 }
 
-fn hash(chat: &str) -> [u8; 32] {
+pub(crate) fn hash(chat: &str) -> [u8; 32] {
     chat_hash(&names(), &chat.parse().unwrap())
 }
 
-fn at(second: i64) -> Timestamp {
+pub(crate) fn at(second: i64) -> Timestamp {
     Timestamp::from_second(second).unwrap()
 }
 
-struct Home {
-    data: tempfile::TempDir,
+pub(crate) struct Home {
+    pub(crate) data: tempfile::TempDir,
     chain: Chain,
 }
 
 /// A store with one vault, as setup leaves it, and no chat.
-fn home() -> Home {
+pub(crate) fn home() -> Home {
     let data = tempfile::tempdir().unwrap();
     let path = data.path().join(files::STORE);
     drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
@@ -84,19 +88,23 @@ fn home() -> Home {
 }
 
 impl Home {
-    fn conn(&self) -> Connection {
+    pub(crate) fn conn(&self) -> Connection {
         Connection::open(self.data.path().join(files::STORE)).unwrap()
     }
 
-    fn run(&self, sql: &str) {
+    pub(crate) fn run(&self, sql: &str) {
         self.conn().execute_batch(sql).unwrap();
     }
 
-    fn store(&self) -> Store {
+    pub(crate) fn store(&self) -> Store {
         Store::open(self.data.path()).unwrap()
     }
 
-    fn session(&self) -> SessionStore {
+    fn account(&self) {
+        self.run("INSERT INTO wa_account(id, vault, state) VALUES (1, 'v', 'linked')");
+    }
+
+    pub(crate) fn session(&self) -> SessionStore {
         let key = |item| self.chain.get(item).unwrap();
         SessionStore::new(self.store(), key(Item::Session), key(Item::Names)).unwrap()
     }
@@ -137,20 +145,20 @@ impl Home {
             .unwrap();
     }
 
-    fn text(&self, sql: &str) -> Vec<String> {
+    pub(crate) fn text(&self, sql: &str) -> Vec<String> {
         let conn = self.conn();
         let mut st = conn.prepare(sql).unwrap();
         let rows = st.query_map([], |r| r.get(0)).unwrap();
         rows.map(Result::unwrap).collect()
     }
 
-    fn count(&self, table: &str) -> i64 {
+    pub(crate) fn count(&self, table: &str) -> i64 {
         self.conn()
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
     }
 
-    fn held_by(&self, address: &str) -> Vec<(String, bool)> {
+    pub(crate) fn held_by(&self, address: &str) -> Vec<(String, bool)> {
         let conn = self.conn();
         let mut st = conn
             .prepare(
@@ -165,14 +173,14 @@ impl Home {
     }
 
     /// Whether the store's database or its log holds `words`.
-    fn on_disk(&self, words: &str) -> bool {
+    pub(crate) fn on_disk(&self, words: &str) -> bool {
         [files::STORE.to_string(), format!("{}-wal", files::STORE)]
             .iter()
             .filter_map(|name| fs::read(self.data.path().join(name)).ok())
             .any(|bytes| bytes.windows(words.len()).any(|w| w == words.as_bytes()))
     }
 
-    fn set(&self, chat: &str, by: HeldBy, delete: Delete) -> HoldOutcome {
+    pub(crate) fn set(&self, chat: &str, by: HeldBy, delete: Delete) -> HoldOutcome {
         let chat = ChatRef::parse(chat).unwrap();
         let held = Held { by, delete };
         hold::set(self.store(), &self.chain, &chat, held, at(100)).unwrap()
@@ -185,7 +193,7 @@ impl Home {
 
     /// Whether a line `sender` writes in `chat` is dropped, as the transaction that would
     /// insert it asks.
-    fn drops(&self, chat: &str, sender: &str) -> bool {
+    pub(crate) fn drops(&self, chat: &str, sender: &str) -> bool {
         let jid = |address: &str| address.parse::<Jid>().unwrap();
         self.store()
             .wa_write(|tx| hold::is_held_in(tx, &names(), &jid(chat), &jid(sender)))
@@ -203,11 +211,11 @@ impl Home {
     }
 }
 
-fn done(waits: bool) -> HoldOutcome {
+pub(crate) fn done(waits: bool) -> HoldOutcome {
     HoldOutcome::Held { waits }
 }
 
-fn mapping(lid: &str, phone: &str) -> LidPnMappingEntry {
+pub(crate) fn mapping(lid: &str, phone: &str) -> LidPnMappingEntry {
     LidPnMappingEntry {
         lid: lid.into(),
         phone_number: phone.into(),
@@ -662,6 +670,7 @@ fn a_persons_hold_of_a_number_leaves_their_group_lines() {
 #[tokio::test]
 async fn held_chat_reaches_no_table() {
     let h = home();
+    h.account();
     let session = h.session();
     h.set("+15550001111", HeldBy::Crm, Delete::Now);
     let before = h.count("wa_session");
@@ -669,6 +678,7 @@ async fn held_chat_reaches_no_table() {
     for (chat, sender) in [(PN, PN), (GROUP, PN)] {
         assert!(h.drops(chat, sender));
         pend(&session, chat, sender, "m1").await;
+        assert_eq!(keep(&session, chat, sender, "quokka-held-words").await, 0);
         session
             .put_msg_secrets(vec![MsgSecretEntry {
                 chat: chat.into(),
@@ -682,7 +692,7 @@ async fn held_chat_reaches_no_table() {
             .unwrap();
     }
     h.store()
-        .wa_pend_lid("999000444", &[&hash(PN)], at(1))
+        .wa_write(|tx| tx.pend_lid("999000444", &[&hash(PN)], at(1)))
         .unwrap();
 
     assert_eq!(h.count("wa_session"), before);
@@ -695,9 +705,11 @@ async fn held_chat_reaches_no_table() {
     ] {
         assert_eq!(h.count(table), 0, "{table}");
     }
+    assert!(!h.on_disk("quokka-held-words"));
     // Others in the same group are still kept.
     pend(&session, GROUP, OTHER, "m1").await;
     assert_eq!(h.pending_rows(), 1);
+    assert_eq!(keep(&session, GROUP, OTHER, "others").await, 1);
 }
 
 /// The phone carries history to its own chat with the messages inline, whoever they are from.
@@ -748,8 +760,11 @@ async fn a_hold_takes_the_waiting_messages_of_the_chat_and_of_a_companys_sender(
 fn a_hold_forgets_the_linked_ids_it_covers_that_wait_for_a_number() {
     let h = home();
     h.chat(1, LID, "Ada", "words");
-    h.store().wa_pend_lid("999000111", &[], at(1)).unwrap();
-    h.store().wa_pend_lid("999000333", &[], at(1)).unwrap();
+    for lid in ["999000111", "999000333"] {
+        h.store()
+            .wa_write(|tx| tx.pend_lid(lid, &[], at(1)))
+            .unwrap();
+    }
 
     h.set("Ada", HeldBy::Person, Delete::Now);
 
@@ -787,6 +802,92 @@ fn hold_and_arriving_message_cannot_race() {
     });
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
     assert!(h.drops(PN, PN));
+}
+
+/// The line of a message that arrives while a hold is being written is not stored: the insert
+/// asks what is held inside its own transaction.
+#[test]
+fn a_message_that_arrives_as_a_hold_commits_is_dropped() {
+    let h = home();
+    h.account();
+    // An earlier hold, so the Names key is on record.
+    h.set("+15550002222", HeldBy::Person, Delete::Now);
+    let session = h.session();
+    let holder = h.conn();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    holder
+        .execute(
+            "INSERT INTO wa_holds(jid_hash, held_by) VALUES (?1, 'person')",
+            [hash(PN)],
+        )
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    std::thread::scope(|scope| {
+        let keeping = scope.spawn(|| runtime.block_on(keep(&session, PN, PN, "quokka-late")));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!keeping.is_finished(), "the insert waits for the hold");
+        holder.execute_batch("COMMIT").unwrap();
+        assert_eq!(keeping.join().unwrap(), 0);
+    });
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+    assert!(!h.on_disk("quokka-late"));
+}
+
+/// A hold takes everything arriving messages made of a person: the chat, its lines, the name
+/// their address book entry gave, and the linked id waiting for a number.
+#[tokio::test]
+async fn a_hold_takes_what_arriving_messages_made() {
+    let h = home();
+    h.account();
+    let session = h.session();
+    keep(&session, PN, PN, "quokka-line").await;
+    keep(&session, LID, LID, "quokka-by-id").await;
+    let mut action = wa::sync_action_value::ContactAction::default();
+    action.full_name = Some("Quokka Saved".into());
+    let named = Event::ContactUpdate(
+        ContactUpdate::builder()
+            .jid(PN.parse().unwrap())
+            .timestamp(whatsapp_rust::wacore::time::Timestamp::from_secs(1).unwrap())
+            .action(Box::new(action))
+            .from_full_sync(true)
+            .build(),
+    );
+    session.keep_event(&named, &TimeZone::UTC).await.unwrap();
+    assert_eq!(h.count("wa_pending_lids"), 1);
+
+    h.set("Quokka Saved", HeldBy::Person, Delete::Now);
+    h.set("999000111", HeldBy::Person, Delete::Now);
+
+    for table in ["wa_chats", "wa_lines", "wa_contacts", "wa_pending_lids"] {
+        assert_eq!(h.count(table), 0, "{table}");
+    }
+    for words in ["quokka-line", "quokka-by-id", "Quokka Saved"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+}
+
+/// Keeps a message saying `text` that `sender` wrote in `chat`, and says how many days changed.
+async fn keep(session: &SessionStore, chat: &str, sender: &str, text: &str) -> usize {
+    let mut info = MessageInfo {
+        source: MessageSource {
+            chat: chat.parse().unwrap(),
+            sender: sender.parse().unwrap(),
+            is_group: chat.ends_with("@g.us"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    info.id = text.into();
+    let mut message = wa::Message::default();
+    message.conversation = Some(text.into());
+    let heard = InboundMessage::builder()
+        .message(std::sync::Arc::new(message))
+        .info(std::sync::Arc::new(info))
+        .build();
+    let kept = session.keep_messages(&[heard], &TimeZone::UTC).await;
+    kept.unwrap().len()
 }
 
 /// A group has no number, so its name is the one way back to it.
