@@ -22,6 +22,8 @@ use crate::identity::hashed_path;
 
 /// How often sharing has been turned off.
 const SHARE_OFFS: &str = "share.offs";
+/// The days a restored store never saw, as `<the copy's day> <the restore's day>`.
+pub(crate) const RESTORED_GAP: &str = "restored.gap";
 /// The notice the upgrade leaves of the notes a release before the shared folder shared only
 /// because they said nothing.
 pub const SILENT_SHARED: &str = "silent_shared";
@@ -475,7 +477,7 @@ pub fn set_aside(data: &Path) -> Vec<String> {
 /// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's
 /// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
 /// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
-pub fn restore(data: &Path) -> anyhow::Result<Restored> {
+pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
     let built = data.join(files::building(files::STORE));
     for copy in copies(&data.join(files::COPIES))? {
         let Some(conn) = whole(&copy.path) else {
@@ -486,6 +488,11 @@ pub fn restore(data: &Path) -> anyhow::Result<Restored> {
         drop(conn);
         let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![RESTORED_GAP, format!("{} {today}", copy.day)],
+        )?;
         db::seal(conn, &built, &data.join(files::STORE))?;
         let migrated = format!("{}.v", files::building(files::STORE));
         for entry in fs::read_dir(data)? {

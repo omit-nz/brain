@@ -971,6 +971,8 @@ fn update(
 /// pass, a note back from gone or an older version put back comes back to the words it confirmed,
 /// never to the words there now. A day still to come, a typo or a clock run ahead, is taken as
 /// `today`, and one already held, from a pass whose own clock ran ahead, holds nothing back.
+/// A day between a restore's copy and the restore keeps no words: the store never saw what was
+/// confirmed then, and the words there now may have been edited since.
 fn keep_words(
     tx: &Transaction<'_>,
     id: &str,
@@ -980,12 +982,30 @@ fn keep_words(
 ) -> anyhow::Result<()> {
     let today = today.to_string();
     let day = day.min(today.as_str());
+    let gap: Option<String> = tx
+        .query_row(
+            "SELECT value FROM store.meta WHERE key = ?1",
+            [store::RESTORED_GAP],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let unseen = gap
+        .as_deref()
+        .and_then(|gap| gap.split_once(' '))
+        .is_some_and(|(copied, restored)| copied <= day && day <= restored);
     let later = tx.execute(
-        "UPDATE store.notes SET confirmed_hash = words_hash, confirmed_for = ?2
+        "UPDATE store.notes
+         SET confirmed_hash = CASE WHEN ?4 THEN NULL ELSE words_hash END,
+             confirmed_for = CASE WHEN ?4 THEN NULL ELSE ?2 END
          WHERE id = ?1 AND (confirmed_for IS NULL OR confirmed_for < ?2 OR confirmed_for > ?3)",
-        params![id, day, today],
+        params![id, day, today, unseen],
     )?;
-    if later == 1 {
+    if later == 0 {
+        return Ok(());
+    }
+    if unseen {
+        tx.execute("DELETE FROM store.confirmed_words WHERE note = ?1", [id])?;
+    } else {
         tx.execute(
             "INSERT OR REPLACE INTO store.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)",
             params![id, n.title, n.body],

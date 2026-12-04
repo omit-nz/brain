@@ -1548,7 +1548,7 @@ fn restore_takes_the_highest_numbered_copy_that_reads() {
     fs::write(dir.join(copy_name(3, 1)), b"0123456789").unwrap();
     lose_store(&f);
     assert!(matches!(
-        store::restore(f.data.path()).unwrap(),
+        store::restore(f.data.path(), day(9)).unwrap(),
         store::Restored::FromCopy(d) if d == day(0)
     ));
     assert_eq!(record_ids(&f), copied);
@@ -1615,7 +1615,7 @@ fn a_damaged_copy_is_passed_over() {
         .unwrap();
     lose_store(&f);
     assert!(matches!(
-        store::restore(f.data.path()).unwrap(),
+        store::restore(f.data.path(), day(9)).unwrap(),
         store::Restored::FromCopy(d) if d == day(0)
     ));
     assert_eq!(record_ids(&f), copied);
@@ -1629,7 +1629,7 @@ fn with_no_copy_brain_says_it_starts_fresh() {
     fs::write(f.data.path().join(files::MADE), "").unwrap();
     lose_store(&f);
     assert!(matches!(
-        store::restore(f.data.path()).unwrap(),
+        store::restore(f.data.path(), day(9)).unwrap(),
         store::Restored::Fresh
     ));
     assert!(!f.store_db().exists());

@@ -52,7 +52,7 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     let had = at(files::MADE).exists()
         || fs::read_dir(at(files::COPIES)).is_ok_and(|mut d| d.next().is_some());
     if !at(files::STORE).is_file() && had && !old {
-        match store::restore(data)? {
+        match store::restore(data, now.to_zoned(TimeZone::system()).date())? {
             store::Restored::FromCopy(day) => {
                 eprintln!("brain restored its record of your notes from its copy of {day}");
             }

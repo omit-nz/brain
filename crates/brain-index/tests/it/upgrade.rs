@@ -839,3 +839,118 @@ fn a_store_that_may_not_be_opened_is_not_moved_aside() {
     assert!(store.is_file());
     assert!(brain_index::store::set_aside(f.data.path()).is_empty());
 }
+
+// After a restore, a confirmation the copy never saw.
+
+fn days_ago(n: i64) -> jiff::civil::Date {
+    crate::today()
+        .checked_sub(jiff::Span::new().days(n))
+        .unwrap()
+}
+
+fn confirmed(day: jiff::civil::Date, body: &str) -> String {
+    format!("---\nconfirmed: {day}\n---\n{body}\n")
+}
+
+fn pass_at(f: &Fixture, now: jiff::Timestamp) {
+    Index::open(f.data.path())
+        .unwrap()
+        .reindex(&f.vault(), now)
+        .unwrap();
+}
+
+/// A store with `before` in it is copied five days ago; `after` is then written and read; the
+/// store is lost and restored today, and the vault read again.
+fn restored_over(before: &[(&str, String)], after: &[&[(&str, String)]]) -> Fixture {
+    let f = Fixture::new();
+    for (rel, text) in before {
+        f.put(rel, text);
+    }
+    upgrade(&f);
+    pass_at(&f, crate::now());
+    brain_index::store::copy_today(f.data.path(), days_ago(5)).unwrap();
+    for notes in after {
+        for (rel, text) in *notes {
+            f.put(rel, text);
+        }
+        pass_at(&f, crate::now());
+    }
+    lose_logs(&f);
+    fs::remove_file(data_file(&f, files::STORE)).unwrap();
+    upgrade(&f);
+    pass_at(&f, crate::now());
+    f
+}
+
+/// The body the confirmation of the note at `rel` is of, when brain holds one.
+fn words_of(f: &Fixture, rel: &str) -> Option<String> {
+    let c = f.store();
+    let (hashed, body): (bool, Option<String>) = c
+        .query_row(
+            "SELECT n.confirmed_hash IS NOT NULL, w.body FROM notes n
+             LEFT JOIN confirmed_words w ON w.note = n.id WHERE n.path = ?1",
+            [rel],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        hashed,
+        body.is_some(),
+        "{rel}: a hash and its words go together"
+    );
+    body.map(|b| b.trim().to_string())
+}
+
+#[test]
+fn a_confirmation_newer_than_the_copy_takes_no_words() {
+    let held = [
+        ("old.md", confirmed(days_ago(30), "old words")),
+        ("plain.md", "plain words\n".to_string()),
+    ];
+    let given = [
+        ("old.md", confirmed(days_ago(1), "old words")),
+        ("plain.md", confirmed(days_ago(2), "plain words")),
+        // The copy's day and the restore's day are both in doubt.
+        ("new.md", confirmed(days_ago(5), "new words")),
+        ("today.md", confirmed(days_ago(0), "today words")),
+    ];
+    let edited = [
+        ("old.md", confirmed(days_ago(1), "old words, edited")),
+        ("plain.md", confirmed(days_ago(2), "plain words, edited")),
+        ("new.md", confirmed(days_ago(5), "new words, edited")),
+        ("today.md", confirmed(days_ago(0), "today words, edited")),
+    ];
+    let f = restored_over(&held, &[&given, &edited]);
+    for rel in ["old.md", "plain.md", "new.md", "today.md"] {
+        assert_eq!(words_of(&f, rel), None, "{rel}");
+    }
+}
+
+#[test]
+fn a_confirmation_in_the_copy_keeps_its_words() {
+    let held = [("a.md", confirmed(days_ago(30), "the words confirmed"))];
+    let edited = [("a.md", confirmed(days_ago(30), "words written since"))];
+    let f = restored_over(&held, &[&edited]);
+    assert_eq!(words_of(&f, "a.md").as_deref(), Some("the words confirmed"));
+}
+
+#[test]
+fn a_confirmation_from_before_the_copy_takes_its_words() {
+    let after = [("a.md", confirmed(days_ago(6), "the words"))];
+    let f = restored_over(&[], &[&after]);
+    assert_eq!(words_of(&f, "a.md").as_deref(), Some("the words"));
+}
+
+#[test]
+fn a_confirmation_after_the_restore_takes_its_words() {
+    let held = [("a.md", "plain\n".to_string())];
+    let f = restored_over(&held, &[]);
+    let tomorrow = crate::now() + jiff::SignedDuration::from_hours(24);
+    f.put("a.md", &confirmed(days_ago(-1), "confirmed again"));
+    pass_at(&f, tomorrow);
+    assert_eq!(words_of(&f, "a.md").as_deref(), Some("confirmed again"));
+    // A line from the doubtful days, put back over a later confirmation, changes nothing.
+    f.put("a.md", &confirmed(days_ago(2), "other words"));
+    pass_at(&f, tomorrow);
+    assert_eq!(words_of(&f, "a.md").as_deref(), Some("confirmed again"));
+}
