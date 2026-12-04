@@ -140,31 +140,53 @@ fn stands(score: f64, holds_topic: bool) -> bool {
     score >= RERANK_FLOOR || holds_topic
 }
 
-/// Whether a reranked search for `query` would take a note of `title` and `body` as a hit. Needs
-/// ONNX Runtime; a model that scores nothing answers nothing.
+/// Whether a reranked search for `query` would take a note of `title` and `body` as a hit: judged
+/// on the query and, when it asks for the latest, on the topic cut out of it. Needs ONNX Runtime;
+/// a model that scores nothing answers nothing.
 pub fn answers(query: &str, title: &str, body: &str) -> anyhow::Result<bool> {
     let doc = [(String::new(), passage(title, body))];
-    let Some(judged) = rerank(query, &doc, 1).into_iter().next() else {
-        return Ok(false);
-    };
-    let holds = match every_word(query).filter(|_| is_topic(query)) {
-        // The words are matched as the index matches them, over this note alone.
-        Some(every) => {
-            let alone = crate::db::scratch()?;
-            alone.execute_batch(
-                "CREATE VIRTUAL TABLE note USING fts5(
-                     title, body, tokenize = 'porter unicode61 remove_diacritics 1')",
-            )?;
-            alone.execute("INSERT INTO note VALUES (?1, ?2)", [title, body])?;
-            alone.query_row(
-                "SELECT count(*) > 0 FROM note WHERE note MATCH ?1",
-                [every],
-                |r| r.get(0),
-            )?
+    // Decided on what the person typed, as a search decides it.
+    let short = is_topic(query);
+    let topic = recent::latest(query).flatten();
+    for text in std::iter::once(query).chain(topic.as_deref()) {
+        let Some(judged) = rerank(text, &doc, 1).into_iter().next() else {
+            continue;
+        };
+        let holds = match every_word(text).filter(|_| short) {
+            Some(every) => holds_alone(&every, title, body)?,
+            None => false,
+        };
+        if stands(judged.score, holds) {
+            return Ok(true);
         }
-        None => false,
-    };
-    Ok(stands(judged.score, holds))
+    }
+    Ok(false)
+}
+
+/// The index's tokenizer, as `migrations/index2` made its table.
+const TOKENIZE: &str = "porter unicode61 remove_diacritics 1";
+
+/// Whether the FTS expression `every` matches this note, as the index would match it.
+fn holds_alone(every: &str, title: &str, body: &str) -> anyhow::Result<bool> {
+    let alone = crate::db::open_memory()?;
+    alone.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE note USING fts5(title, body, tokenize = '{TOKENIZE}')"
+    ))?;
+    alone.execute("INSERT INTO note VALUES (?1, ?2)", [title, body])?;
+    Ok(alone.query_row(
+        "SELECT count(*) > 0 FROM note WHERE note MATCH ?1",
+        [every],
+        |r| r.get(0),
+    )?)
+}
+
+#[cfg(test)]
+mod tokenizer {
+    #[test]
+    fn a_saved_note_is_matched_as_the_index_matches() {
+        let index = include_str!("../migrations/index2/0001_index.sql");
+        assert!(index.contains(&format!("tokenize = '{}'", super::TOKENIZE)));
+    }
 }
 
 /// The hashes of a question and of a note's text as the cross-encoder is given them.

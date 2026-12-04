@@ -120,8 +120,7 @@ pub fn withdraw(
     now: Timestamp,
     door: Door,
     logged: &mut Vec<Logged>,
-    title: &str,
-    body: &str,
+    (title, body): &(String, String),
 ) {
     logged.retain(|gap| now.duration_since(gap.at) <= BEFORE_A_SAVE);
     if embed::runtime().is_err() {
@@ -395,5 +394,36 @@ mod tests {
         for (ms, event) in cases {
             assert_eq!(latency(ms), event, "{ms} ms");
         }
+    }
+}
+
+#[cfg(test)]
+mod withdrawal {
+    use super::*;
+
+    #[test]
+    fn a_gap_older_than_an_hour_is_no_longer_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let held = |at: &str| Logged {
+            id: 1,
+            day: "2026-12-05".parse().unwrap(),
+            at: at.parse().unwrap(),
+            query: "a question".into(),
+        };
+        let mut logged = vec![held("2026-12-05T01:59:59Z"), held("2026-12-05T02:00:00Z")];
+        let note = (
+            "Unrelated".to_string(),
+            "Nothing to do with it.".to_string(),
+        );
+        withdraw(
+            &dir.path().join("activity.db"),
+            now,
+            Door::Cli,
+            &mut logged,
+            &note,
+        );
+        let kept: Vec<_> = logged.iter().map(|g| g.at.to_string()).collect();
+        assert_eq!(kept, ["2026-12-05T02:00:00Z"]);
     }
 }

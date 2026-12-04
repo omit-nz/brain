@@ -302,6 +302,15 @@ impl State {
         self.gaps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Takes back the gaps the note just written answers. The list is judged unlocked, so a
+    /// search made meanwhile does not wait.
+    fn withdraw(&self, written: &capture::Written) {
+        let mut held = std::mem::take(&mut *self.gaps());
+        let now = self.clock.now();
+        usage::withdraw(&self.activity, now, self.door, &mut held, &written.indexed);
+        self.gaps().append(&mut held);
+    }
+
     /// The vault and the owner's name, as configured now.
     fn current(&self) -> anyhow::Result<(Vault, String)> {
         let config = Config::load(&self.dirs)?;
@@ -413,7 +422,10 @@ impl State {
         };
         let ms = started.elapsed().as_millis();
         let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
-        self.gaps().extend(gap);
+        // A save lands in the inbox, which a shared-only search may never read.
+        if let (Scope::Mine, Some(gap)) = (scope, gap) {
+            self.gaps().push(gap);
+        }
         let mut out = Vec::new();
         if !daemon::running(&self.dirs) {
             out.push(format!("{NO_DAEMON}{}.", service::HOW_TO_START));
@@ -711,8 +723,7 @@ impl Server {
                 corrects: None,
             };
             let w = capture::write(&vault, &me, s.clock.today(), config.review_days(), &c)?;
-            let now = s.clock.now();
-            usage::withdraw(&s.activity, now, s.door, &mut s.gaps(), &w.title, &text);
+            s.withdraw(&w);
             usage::count(
                 &s.activity,
                 s.clock.today(),
@@ -744,14 +755,7 @@ impl Server {
                 &a.target,
                 &correction,
             )?;
-            usage::withdraw(
-                &s.activity,
-                s.clock.now(),
-                s.door,
-                &mut s.gaps(),
-                &w.title,
-                &correction,
-            );
+            s.withdraw(&w);
             usage::count(
                 &s.activity,
                 s.clock.today(),

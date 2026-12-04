@@ -435,6 +435,8 @@ fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
         // Three words or fewer: a note holding them all answers, whatever it scores.
         "4471",
         "kiln firing temperature in degrees",
+        // Asking for the latest: its topic is judged too.
+        "latest decision on the van",
     ] {
         let (said, _) = m.text("search_my_brain", json!({"query": query}));
         assert!(said.contains("logged as a gap"), "{said}");
@@ -443,6 +445,11 @@ fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
         "capture",
         json!({"title": "Bayview Motors care plan price",
                "text": "The care plan for Bayview Motors is 120 dollars a month."}),
+    );
+    assert!(!err, "{said}");
+    let (said, err) = m.text(
+        "capture",
+        json!({"text": "The van goes to the garage on Friday for a new clutch."}),
     );
     assert!(!err, "{said}");
     let (said, err) = m.text(
@@ -461,9 +468,32 @@ fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
     assert!(!gaps.contains("Bayview"), "{gaps}");
     assert!(!gaps.contains("4471"), "{gaps}");
     assert!(!gaps.contains("kiln"), "{gaps}");
+    assert!(!gaps.contains("van"), "{gaps}");
     assert!(gaps.contains("zeppelin"), "{gaps}");
     let usage = h.run(&["usage"]);
     assert!(usage.contains("gap_logged  claude_code  1"), "{usage}");
+}
+
+#[test]
+fn a_save_never_takes_back_a_shared_search_gap() {
+    let h = indexed(&[(
+        "team/hours.md",
+        "---\ntitle: Hours\n---\nWe open at nine.\n",
+    )]);
+    h.share(Some("team"));
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
+    let query = "kiln firing temperature in degrees";
+    let (said, _) = m.text("search_company", json!({"query": query}));
+    assert!(said.contains("logged as a gap"), "{said}");
+    let (said, err) = m.text(
+        "capture",
+        json!({"text": "The kiln firing temperature is 1240 degrees."}),
+    );
+    assert!(!err, "{said}");
+    drop(m);
+    assert!(h.run(&["gaps", "--json"]).contains(query));
 }
 
 #[test]

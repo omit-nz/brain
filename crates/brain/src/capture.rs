@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use brain_index::{Index, Noted};
-use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Place, Split, Vault, owner, rel_key};
+use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
 use jiff::ToSpan;
@@ -47,6 +47,8 @@ pub struct Written {
     pub rel: String,
     pub id: uuid::Uuid,
     pub title: String,
+    /// The title and body as the index will read them.
+    pub indexed: (String, String),
 }
 
 /// Writes `c` as a new inbox note owned by `me`. Its name is the slug of its title (or text),
@@ -107,7 +109,9 @@ pub fn write(
         let rel = inbox.join(name);
         match create_new(&vault.root, &rel, note.as_bytes(), Privacy::Normal) {
             Ok(()) => {
+                let title = Note::parse(&rel, &note, Place::Inbox).title;
                 return Ok(Written {
+                    indexed: (title, body.clone()),
                     rel: rel_key(&rel),
                     id,
                     title: c.title.unwrap_or_default().to_string(),
