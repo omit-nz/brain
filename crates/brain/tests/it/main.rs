@@ -136,6 +136,11 @@ impl Home {
     /// Configured, and setup run: nothing is offered.
     fn init(&self) {
         self.init_without_setup();
+        self.set_up();
+    }
+
+    /// Records setup as run in a config `brain init` made.
+    fn set_up(&self) {
         let path = self.home.path().join("config/config.toml");
         let config = fs::read_to_string(&path).unwrap();
         // Before `[usage]`, which `usage` replaces with all that follows it.
@@ -150,13 +155,12 @@ impl Home {
 
     /// Configured by `brain init`, with setup never run.
     fn init_without_setup(&self) {
-        self.run(&[
-            "init",
-            "--me",
-            "robin",
-            "--vault",
-            self.vault.path().to_str().unwrap(),
-        ]);
+        self.init_at(self.vault.path());
+    }
+
+    /// `brain init` over `vault`, sending nothing.
+    fn init_at(&self, vault: &std::path::Path) {
+        self.run(&["init", "--me", "robin", "--vault", vault.to_str().unwrap()]);
         // No test reaches the real endpoint: only the usage tests turn sending on, at their own
         // listener.
         self.usage("send = false");

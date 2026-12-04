@@ -27,6 +27,10 @@ pub(crate) const RESTORED_GAP: &str = "restored.gap";
 /// The notice the upgrade leaves of the notes a release before the shared folder shared only
 /// because they said nothing.
 pub const SILENT_SHARED: &str = "silent_shared";
+/// The notice that the daemon followed the notes folder to a new place.
+pub const MOVED: &str = "moved";
+/// Every notice there is, in the order a door says them.
+pub const NOTICES: [&str; 2] = [SILENT_SHARED, MOVED];
 
 /// A place a notice is said, once at each.
 #[derive(Debug, Clone, Copy)]
@@ -192,6 +196,27 @@ impl Store {
     pub fn move_vault(&self, vault: &str, root: &Path) -> anyhow::Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         vaults::move_to(&tx, "main", vault, root)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The folder identity every pass keeps for the vault `vault`, when the system gives one.
+    pub fn vault_identity(&self, vault: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT fs_identity FROM vaults WHERE id = ?1",
+            [vault],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Leaves the notice `kind` to be said once at each door, whatever was said of it before.
+    pub fn notify(&self, kind: &str, text: &str) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM meta WHERE key IN (?1, ?2)",
+            [said_key(kind, Door::Status), said_key(kind, Door::Session)],
+        )?;
+        self.set_meta(&notice_key(kind), text)?;
         tx.commit()?;
         Ok(())
     }

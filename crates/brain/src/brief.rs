@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
-use brain_index::store::{Door, SILENT_SHARED, Updating};
+use brain_index::store::{Door, Updating};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use serde::{Deserialize, Serialize};
@@ -105,13 +105,14 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             Err(e) if e.is::<Updating>() => return Ok((None, Vec::new())),
             index => index?,
         };
-        let notice = index.notice(SILENT_SHARED, Door::Session)?;
-        if notice.is_some()
-            && let Err(e) = index.said(SILENT_SHARED, Door::Session)
-        {
-            eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
+        let unsaid = index.notices(Door::Session)?;
+        for (kind, _) in &unsaid {
+            if let Err(e) = index.said(kind, Door::Session) {
+                eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
+            }
         }
-        Ok((notice, Vec::new()))
+        let texts: Vec<String> = unsaid.into_iter().map(|(_, text)| text).collect();
+        Ok(((!texts.is_empty()).then(|| texts.join("\n\n")), Vec::new()))
     })?;
     if due.all == 0 && indexes.is_empty() {
         return Ok(notice);

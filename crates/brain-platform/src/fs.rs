@@ -430,6 +430,42 @@ impl std::str::FromStr for DirId {
     }
 }
 
+impl DirId {
+    /// Where the folder is now, when the system can find it again: macOS, on the volume it was
+    /// on. `None` off macOS, and for a folder that is deleted or left its volume. What is found
+    /// has to be this very folder: an inode taken over by another has another birth time.
+    pub fn resolve(&self) -> Option<PathBuf> {
+        let found = find(self)?;
+        (dir_id(&found).ok().flatten() == Some(*self)).then_some(found)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn find(id: &DirId) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    unsafe extern "C" {
+        fn fsgetpath(buf: *mut u8, len: usize, fsid: *const [i32; 2], obj_id: u64) -> isize;
+    }
+    let DirId::Mac { fsid, inode, .. } = *id else {
+        return None;
+    };
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: the buffer is as long as it is said to be, `fsid` has the two words of `fsid_t`,
+    // and the call writes only into the buffer.
+    let wrote = unsafe { fsgetpath(buf.as_mut_ptr(), buf.len(), &fsid, inode) };
+    if wrote <= 0 {
+        return None;
+    }
+    buf.truncate(buf.iter().position(|b| *b == 0)?);
+    Some(OsString::from_vec(buf).into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn find(_: &DirId) -> Option<PathBuf> {
+    None
+}
+
 /// The identity of the folder at `path`, never following a link there. `None` when it is no
 /// folder or the platform cannot give one that lasts, as for `file_id`.
 pub fn dir_id(path: &Path) -> io::Result<Option<DirId>> {
