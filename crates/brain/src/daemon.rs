@@ -349,7 +349,8 @@ fn serve(
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
-    let mut last_tidy: Option<Instant> = None;
+    // When a pass last did what follows it, and what was owed a purge then.
+    let mut tidied = (Instant::now(), Vec::new());
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
@@ -365,10 +366,10 @@ fn serve(
                 Ok(r) => {
                     let took = started.elapsed();
                     let found = r.added + r.changed + r.moved + r.removed > 0;
-                    // A routine pass that finds nothing is a look and no more: it says nothing,
-                    // and what a pass tries again waits as long as `BACKSTOP`.
-                    if found || !routine || last_tidy.is_none_or(|t| t.elapsed() >= BACKSTOP) {
-                        last_tidy = Some(Instant::now());
+                    // A routine pass with nothing new is a look and no more, so what failed is
+                    // tried again no sooner than every `BACKSTOP`.
+                    if found || !routine || r.gone != tidied.1 || tidied.0.elapsed() >= BACKSTOP {
+                        tidied = (Instant::now(), r.gone.clone());
                         forget(dirs, &r, clock.now());
                         embedding = provider.is_some();
                     }
@@ -385,6 +386,8 @@ fn serve(
                     routine = r.removed == 0;
                     let wait = backstop(took, std::mem::replace(&mut took_before, took));
                     let wait = test_ms("BRAIN_TEST_BACKSTOP_MS").unwrap_or(wait);
+                    // And a pass comes when that falls due, however dear passes are.
+                    let wait = wait.min(BACKSTOP.saturating_sub(tidied.0.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
                     changed |= r.added + r.changed + r.removed > 0;
                 }

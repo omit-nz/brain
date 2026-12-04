@@ -486,11 +486,42 @@ fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
     let h = Home::new();
     h.init();
     std::fs::write(h.home.path().join("data/follow-archive.json"), "not json").unwrap();
-    let d = Daemon::start_with(&h, &[("BRAIN_TEST_BACKSTOP_MS", "500")]);
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+            ("BRAIN_TEST_EMBEDDER", "fails"),
+        ],
+    );
     d.wait_for_passes(1);
     std::thread::sleep(Duration::from_secs(3));
     let said = d.stderr().matches("no trace was purged").count();
-    assert!(said <= 2, "{}", d.stderr());
+    assert!((1..=2).contains(&said), "{}", d.stderr());
+    let stopped = d.stderr().matches("embedding stopped").count();
+    assert_eq!(stopped, 1, "{}", d.stderr());
+}
+
+/// A note that stops being readable counts as nothing found, and is owed a purge all the same.
+#[test]
+fn a_routine_pass_purges_what_it_newly_owes_without_waiting() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    std::fs::write(h.home.path().join("data/follow-archive.json"), "not json").unwrap();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+        ],
+    );
+    d.wait_for_passes(1);
+    let asked = || d.stderr().matches("no trace was purged").count();
+    std::thread::sleep(Duration::from_secs(2));
+    let before = asked();
+    std::fs::write(h.vault.path().join("a.md"), [0xff, 0xfe, 0x00]).unwrap();
+    until("the owed purge", || asked() > before, || d.stderr());
 }
 
 /// The daemon embeds a batch a turn and keeps turning while notes are pending, without waiting
