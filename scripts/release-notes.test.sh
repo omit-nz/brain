@@ -196,6 +196,8 @@ pr 20 "fix: picked with its number" $'## What and why\nFirst said.'
 commit "feat: picked without it (#21)"
 pr 21 "feat: picked without it" $'## What and why\nSecond said.'
 picked_without=$(git rev-parse HEAD)
+git commit -q --allow-empty -m "feat: picked without it (#21)" -m "Held by a second commit too."
+pr 21 "feat: picked without it" $'## What and why\nSecond said.'
 commit "fix: only alike, and more (#22)"
 pr 22 "fix: only alike, and more" $'## What and why\nNot for these notes.'
 commit "fix: typo (#30)"
@@ -209,6 +211,10 @@ pr 41 'Revert "fix: keep it (#40)"' $'## What and why\nTaken back.'
 commit "fix: another number (#50)"
 pr 51 "fix: another number" $'## What and why\nNot for these notes.'
 git update-ref refs/remotes/origin/main HEAD
+commit "fix: only tagged (#60)"
+pr 60 "fix: only tagged" $'## What and why\nTagged.'
+git tag v0.1.2-side
+git reset -q --hard HEAD~1
 # Only here, so gh has never heard of it.
 commit "feat: picked without it (#21)"
 : >"$FIXTURES/fail-$(git rev-parse HEAD)"
@@ -222,6 +228,7 @@ commit "fix: typo (#30)"
 git commit -q --allow-empty -m "fix: typo" -m "A second copy, of which of the two is not said."
 commit "fix: keep it"
 commit "fix: another number"
+commit "fix: only tagged"
 git tag v0.1.3
 git checkout -q main
 
@@ -248,13 +255,29 @@ The first typo.
 
 Kept.
 
-### Another number'
+### Another number
+
+### Only tagged (#60)
+
+Tagged.'
 
 : >"$FIXTURES/fail-$picked_without"
 expect 1 "a gh failure on the commit copied writes nothing" write v0.1.2 v0.1.3
 says "HTTP 502"
 is "and prints no notes for the copies" ""
 rm "$FIXTURES/fail-$picked_without"
+
+# The same subject again, pushed straight to main, is not a copy of what is already under it.
+git checkout -q -b bumped
+commit "fix: bump (#61)"
+pr 61 "fix: bump" $'## What and why\nBumped once.'
+git tag v0.1.4
+commit "fix: bump"
+git tag v0.1.5
+git update-ref refs/remotes/origin/bumped HEAD
+git checkout -q main
+expect 0 "writes the notes of a repeated subject" write v0.1.4 v0.1.5
+is "a commit takes no pull request from its own history" '### Bump'
 
 # gh failing part way through is a failure, not a section written from the subject.
 : >"$FIXTURES/fail-$(git rev-parse HEAD)"
