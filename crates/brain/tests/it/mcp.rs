@@ -395,14 +395,14 @@ fn the_later_of_two_corrections_on_one_day_overtakes() {
 }
 
 #[test]
-fn correcting_a_correction_does_not_stack_its_title() {
+fn correcting_a_correction_keeps_the_first_title() {
     let h = indexed(&[("plan.md", "---\ntitle: Plan\n---\nthe plan\n")]);
     let mut m = Mcp::start(&h);
     corrected(&mut m, "plan.md", "the plan is Tuesday");
     h.run(&["index"]);
     corrected(&mut m, "0-inbox/correction-plan.md", "the plan is Friday");
     let note = fs::read_to_string(h.vault.path().join("0-inbox/correction-plan-1.md")).unwrap();
-    assert!(note.contains("title: \"Correction: Plan\""), "{note}");
+    assert!(note.contains("title: Plan\n"), "{note}");
 }
 
 #[test]
@@ -420,6 +420,50 @@ fn ids_that_say_no_time_leave_one_days_notes_ordered_by_path() {
 }
 
 #[test]
+fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
+    let h = indexed(&[(
+        "services.md",
+        "---\ntitle: Services we sell\n---\nWe sell website builds and monthly care plans.\n",
+    )]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
+    for query in [
+        "Bayview Motors care plan monthly price",
+        "which day does the zeppelin dock",
+    ] {
+        let (said, _) = m.text("search_my_brain", json!({"query": query}));
+        assert!(said.contains("logged as a gap"), "{said}");
+    }
+    let (said, err) = m.text(
+        "capture",
+        json!({"title": "Bayview Motors care plan price",
+               "text": "The care plan for Bayview Motors is 120 dollars a month."}),
+    );
+    assert!(!err, "{said}");
+    drop(m);
+    let gaps: Value = serde_json::from_str(&h.run(&["gaps", "--json"])).unwrap();
+    let gaps = gaps.to_string();
+    assert!(!gaps.contains("Bayview"), "{gaps}");
+    assert!(gaps.contains("zeppelin"), "{gaps}");
+    let usage = h.run(&["usage"]);
+    assert!(usage.contains("gap_logged  claude_code  1"), "{usage}");
+}
+
+#[test]
+fn a_note_written_later_that_day_outranks_a_correction() {
+    let h = indexed(&[("plan.md", "---\ntitle: Plan\n---\nthe plan\n")]);
+    corrected(&mut Mcp::start(&h), "plan.md", "the plan is Tuesday");
+    let today = SystemClock.today();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    h.put(
+        "later.md",
+        &format!("---\ndate: {today}\nsupersedes: plan.md\n---\nthe plan is Friday\n"),
+    );
+    assert_eq!(overtaker(&h, "plan.md"), "later.md");
+}
+
+#[test]
 fn correct_names_its_target() {
     let h = indexed(&[(
         "bins.md",
@@ -431,7 +475,7 @@ fn correct_names_its_target() {
         json!({"target": "bins.md", "correction": "Tuesdays now"}),
     );
     assert!(!err, "{text}");
-    assert!(text.contains("title=\"Correction: Bins\""), "{text}");
+    assert!(text.contains("title=\"Bins\""), "{text}");
     let (missing, err) = m.text("correct", json!({"target": "nope.md", "correction": "x"}));
     assert!(err);
     assert!(missing.contains("no note is nope.md"), "{missing}");

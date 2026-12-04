@@ -72,6 +72,24 @@ pub(crate) struct Named {
     pub supersedes: Option<String>,
     /// Whether the search's view holds it.
     pub seen: bool,
+    /// When its file was made, or last written where the system does not say.
+    pub file_ns: i64,
+}
+
+impl Named {
+    /// When the note was written: what a v7 id says, as brain gives what it writes, since a copy
+    /// or a move leaves that alone; else its file's time.
+    fn written_ms(&self) -> i64 {
+        self.id
+            .as_deref()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .filter(|id| id.get_version_num() == 7)
+            .and_then(|id| id.get_timestamp())
+            .map_or(self.file_ns / 1_000_000, |t| {
+                let (secs, nanos) = t.to_unix();
+                secs as i64 * 1_000 + i64::from(nanos) / 1_000_000
+            })
+    }
 }
 
 /// The note a name answers to: one that two notes answer to names neither.
@@ -140,15 +158,8 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         if mutual || !(notes[over].seen && notes[target].seen) {
             continue;
         }
-        // A v7 id, as brain gives what it writes, says which of one day's notes came later. A
-        // note without one ranks below those, then by path.
-        let rank = |i: usize| {
-            let timed = notes[i]
-                .id
-                .as_deref()
-                .filter(|id| id.as_bytes().get(14) == Some(&b'7'));
-            (notes[i].said, timed, &notes[i].path)
-        };
+        // Of one day's notes the later written wins, then by path.
+        let rank = |i: usize| (notes[i].said, notes[i].written_ms(), &notes[i].path);
         let held = marks.entry(target).or_insert(over);
         if rank(over) > rank(*held) {
             *held = over;

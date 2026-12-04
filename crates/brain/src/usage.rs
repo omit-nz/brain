@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use brain_index::activity::{self, Activity};
-use brain_index::{Found, Index, is_gap};
+use brain_index::{Found, Index, embed, is_gap};
 use brain_note::Place;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
@@ -59,10 +59,25 @@ pub fn latency(ms: u128) -> Event {
     }
 }
 
+/// A gap this process logged, kept so a save that answers it can take it back.
+pub struct Logged {
+    pub id: i64,
+    pub day: Date,
+    pub query: String,
+}
+
 /// What every door records after a search: the question and its speed, and either the gap (its
 /// question kept in the gap log, never in a count) or, when a kept note answered, the answer.
-pub fn searched(store: &Path, clock: &dyn Clock, door: Door, query: &str, found: &Found, ms: u128) {
+pub fn searched(
+    store: &Path,
+    clock: &dyn Clock,
+    door: Door,
+    query: &str,
+    found: &Found,
+    ms: u128,
+) -> Option<Logged> {
     let today = clock.today();
+    let mut logged = None;
     record(store, |a| {
         a.count(today, Event::Question, Some(door))?;
         a.count(today, latency(ms), Some(door))?;
@@ -73,7 +88,12 @@ pub fn searched(store: &Path, clock: &dyn Clock, door: Door, query: &str, found:
                 &found.hits
             };
             let area = gaps::area(shown);
-            a.log_gap(clock.now(), door, query, area.as_deref())?;
+            let id = a.log_gap(clock.now(), door, query, area.as_deref())?;
+            logged = Some(Logged {
+                id,
+                day: today,
+                query: query.to_string(),
+            });
             a.count(today, Event::GapLogged, Some(door))
         } else if found
             .hits
@@ -84,6 +104,22 @@ pub fn searched(store: &Path, clock: &dyn Clock, door: Door, query: &str, found:
         } else {
             Ok(())
         }
+    });
+    logged
+}
+
+/// Takes back each of `logged` that the note just saved answers: the search before a save finds
+/// nothing because the thing is new, which is no miss.
+pub fn withdraw(store: &Path, door: Door, logged: &mut Vec<Logged>, title: &str, body: &str) {
+    if embed::runtime().is_err() {
+        return;
+    }
+    logged.retain(|gap| {
+        let answered = brain_index::answers(&gap.query, title, body);
+        if answered {
+            record(store, |a| a.withdraw_gap(gap.id, gap.day, door));
+        }
+        !answered
     });
 }
 

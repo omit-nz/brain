@@ -130,6 +130,15 @@ pub fn is_gap(found: &Found) -> bool {
     }
 }
 
+/// Whether the cross-encoder says a note of `title` and `body` answers `query`, by the floor a
+/// search holds its hits to. Needs ONNX Runtime; a model that scores nothing answers nothing.
+pub fn answers(query: &str, title: &str, body: &str) -> bool {
+    let doc = [(String::new(), format!("{title}\n{body}"))];
+    rerank(query, &doc, 1)
+        .first()
+        .is_some_and(|r| r.score >= RERANK_FLOOR)
+}
+
 /// The hashes of a question and of a note's text as the cross-encoder is given them.
 type Pair = ([u8; 32], [u8; 32]);
 
@@ -493,7 +502,7 @@ impl Index {
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL
+                    v.id IS NOT NULL, COALESCE(n.birth_ns, n.mtime_ns)
              FROM known n LEFT JOIN {view} v ON v.id = n.id"
         ))?;
         let notes = st.query_map([], |r| {
@@ -504,6 +513,7 @@ impl Index {
                 corrects: r.get(3)?,
                 supersedes: r.get(4)?,
                 seen: r.get(5)?,
+                file_ns: r.get(6)?,
             })
         })?;
         Ok(notes.collect::<Result<_, _>>()?)

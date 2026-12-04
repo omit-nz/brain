@@ -294,9 +294,14 @@ struct State {
     door: Door,
     clock: Box<dyn Clock>,
     records: calls::Records,
+    gaps: Mutex<Vec<usage::Logged>>,
 }
 
 impl State {
+    fn gaps(&self) -> MutexGuard<'_, Vec<usage::Logged>> {
+        self.gaps.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The vault and the owner's name, as configured now.
     fn current(&self) -> anyhow::Result<(Vault, String)> {
         let config = Config::load(&self.dirs)?;
@@ -407,7 +412,8 @@ impl State {
             index.search(&q, provider.as_deref())?
         };
         let ms = started.elapsed().as_millis();
-        usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
+        let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
+        self.gaps().extend(gap);
         let mut out = Vec::new();
         if !daemon::running(&self.dirs) {
             out.push(format!("{NO_DAEMON}{}.", service::HOW_TO_START));
@@ -705,6 +711,7 @@ impl Server {
                 corrects: None,
             };
             let w = capture::write(&vault, &me, s.clock.today(), config.review_days(), &c)?;
+            usage::withdraw(&s.activity, s.door, &mut s.gaps(), &w.title, &text);
             usage::count(
                 &s.activity,
                 s.clock.today(),
@@ -736,6 +743,7 @@ impl Server {
                 &a.target,
                 &correction,
             )?;
+            usage::withdraw(&s.activity, s.door, &mut s.gaps(), &w.title, &correction);
             usage::count(
                 &s.activity,
                 s.clock.today(),
@@ -744,7 +752,7 @@ impl Server {
             );
             Ok(format!(
                 "Saved the correction to the inbox: {}, correcting {}{told}",
-                fence_ref(w.id, &w.rel, &w.title, Some(Kind::Rule)),
+                fence_ref(w.id, &w.rel, &w.title, Some(wrong.kind)),
                 fence_ref(wrong.note, &wrong.path, &wrong.title, None)
             ))
         })
@@ -1054,6 +1062,7 @@ pub fn run(
         door,
         clock,
         records: calls::Records::start()?,
+        gaps: Mutex::default(),
     };
     let server = Server {
         state: Arc::new(state),

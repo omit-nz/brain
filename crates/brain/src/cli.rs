@@ -101,7 +101,7 @@ enum Command {
         #[arg(long, value_enum)]
         kind: Option<KindArg>,
     },
-    /// Write a rule note that corrects another note, which is left as it is.
+    /// Write a note that corrects another note, which is left as it is.
     Correct {
         /// The note's id or its path in the vault.
         target: String,

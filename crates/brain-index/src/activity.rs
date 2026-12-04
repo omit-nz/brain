@@ -192,11 +192,26 @@ impl Activity {
         door: Door,
         query: &str,
         area: Option<&str>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<i64> {
         self.conn.execute(
             "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)",
             params![at.to_string(), door.as_str(), query, area],
         )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Takes back a gap still open, and its count on `day`: it was no miss.
+    pub fn withdraw_gap(&self, id: i64, day: Date, door: Door) -> anyhow::Result<()> {
+        let gone = self
+            .conn
+            .execute("DELETE FROM gaps WHERE id = ?1 AND filled_at IS NULL", [id])?;
+        if gone > 0 {
+            self.conn.execute(
+                "UPDATE counts SET n = n - 1
+                 WHERE day = ?1 AND kind = ?2 AND door = ?3 AND n > 0",
+                params![day.to_string(), Event::GapLogged.as_str(), door.as_str()],
+            )?;
+        }
         Ok(())
     }
 

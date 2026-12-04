@@ -1,5 +1,5 @@
-//! New notes: a capture lands in the inbox and a correction is a rule note that names the note it
-//! corrects. The CLI and the MCP server both write through here.
+//! New notes: a capture lands in the inbox and a correction is a note that names the note it
+//! corrects, under that note's title and kind. The CLI and the MCP server both write through here.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -92,7 +92,12 @@ pub fn write(
         note.len() as u64 <= MAX_NOTE_BYTES,
         "a capture is at most 2 MiB"
     );
-    let base = slug(c.title.unwrap_or(c.text));
+    // A correction shares its target's title, so its file says which of the two it is.
+    let named = c.title.unwrap_or(c.text);
+    let base = match c.corrects {
+        Some(_) => slug(&format!("correction {named}")),
+        None => slug(named),
+    };
     let inbox = &vault.layout.inbox;
     for n in 0.. {
         let name = match n {
@@ -115,7 +120,7 @@ pub fn write(
     unreachable!("a name is always free")
 }
 
-/// Writes a rule note correcting the indexed note `target` (an id or a vault path) with `text`;
+/// Writes a note correcting the indexed note `target` (an id or a vault path) with `text`;
 /// the target itself is never edited.
 pub fn correct(
     vault: &Vault,
@@ -136,10 +141,8 @@ pub fn correct(
     let corrects = noted
         .frontmatter_id
         .map_or_else(|| noted.path.clone(), |u| u.to_string());
-    let title = format!(
-        "Correction: {}",
-        noted.title.trim_start_matches("Correction: ")
-    );
+    // Earlier releases began a correction's title with this.
+    let title = noted.title.trim_start_matches("Correction: ");
     let written = write(
         vault,
         me,
@@ -147,8 +150,8 @@ pub fn correct(
         days,
         &Capture {
             text: &format!("{}\n\nCorrects [[{stem}]].", text.trim_end()),
-            title: Some(&title),
-            kind: Some(Kind::Rule),
+            title: Some(title),
+            kind: Some(noted.kind),
             corrects: Some(&corrects),
         },
     )?;
