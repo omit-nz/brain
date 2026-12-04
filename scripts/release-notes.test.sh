@@ -211,10 +211,12 @@ pr 41 'Revert "fix: keep it (#40)"' $'## What and why\nTaken back.'
 commit "fix: another number (#50)"
 pr 51 "fix: another number" $'## What and why\nNot for these notes.'
 git update-ref refs/remotes/origin/main HEAD
-commit "fix: only tagged (#60)"
-pr 60 "fix: only tagged" $'## What and why\nTagged.'
+git checkout -q -b tagged v0.1.2
+commit "fix: only [tagged] (#60)"
+pr 60 "fix: only [tagged]" $'## What and why\nTagged.'
 git tag v0.1.2-side
-git reset -q --hard HEAD~1
+git checkout -q squashed
+git branch -q -D tagged
 # Only here, so gh has never heard of it.
 commit "feat: picked without it (#21)"
 : >"$FIXTURES/fail-$(git rev-parse HEAD)"
@@ -228,7 +230,7 @@ commit "fix: typo (#30)"
 git commit -q --allow-empty -m "fix: typo" -m "A second copy, of which of the two is not said."
 commit "fix: keep it"
 commit "fix: another number"
-commit "fix: only tagged"
+commit "fix: only [tagged]"
 git tag v0.1.3
 git checkout -q main
 
@@ -257,7 +259,7 @@ Kept.
 
 ### Another number
 
-### Only tagged (#60)
+### Only [tagged] (#60)
 
 Tagged.'
 
