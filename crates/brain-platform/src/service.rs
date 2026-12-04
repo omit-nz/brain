@@ -105,7 +105,9 @@ impl Launchctl {
         let path = self.home.join(agent());
         let found = match std::fs::read_to_string(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            read => read?,
+            read => {
+                read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
+            }
         };
         let mine = xml(&brain_home.to_string_lossy());
         let theirs = found
@@ -162,7 +164,8 @@ impl Launchctl {
         if self.run(&["print", &service]).is_err() {
             return Ok(false);
         }
-        self.run(&["kickstart", "-k", &service])?;
+        self.run(&["kickstart", "-k", &service])
+            .map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))?;
         Ok(true)
     }
 

@@ -274,6 +274,24 @@ fn an_update_says_when_it_cannot_read_the_login_item() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     assert!(said.contains("did not restart"), "{said}");
+    assert!(said.contains(&agent.display().to_string()), "{said}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_restart_says_what_tries_again() {
+    let s = Setup::new(true);
+    fs::write(
+        s.stub.path(),
+        "#!/bin/sh\n[ \"$1\" != kickstart ] || exit 5\n",
+    )
+    .unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("`brain start` tries again"), "{said}");
 }
 
 /// A scratch brain run from its own install, beside the person's login item.
