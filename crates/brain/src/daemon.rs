@@ -349,8 +349,10 @@ fn serve(
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
-    // When a pass last did what follows it, and what was owed a purge then.
-    let mut tidied = (Instant::now(), Vec::new());
+    // When a pass last did what follows it, and what the last pass found owed a purge.
+    let mut tidied = Instant::now();
+    let mut owed = Vec::new();
+    let retries_every = test_ms("BRAIN_TEST_RETRIES_EVERY_MS").unwrap_or(BACKSTOP);
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
@@ -368,8 +370,10 @@ fn serve(
                     let found = r.added + r.changed + r.moved + r.removed > 0;
                     // A routine pass with nothing new is a look and no more, so what failed is
                     // tried again no sooner than every `BACKSTOP`.
-                    if found || !routine || r.gone != tidied.1 || tidied.0.elapsed() >= BACKSTOP {
-                        tidied = (Instant::now(), r.gone.clone());
+                    let newly_owed = r.gone.iter().any(|id| !owed.contains(id));
+                    owed.clone_from(&r.gone);
+                    if found || !routine || newly_owed || tidied.elapsed() >= retries_every {
+                        tidied = Instant::now();
                         forget(dirs, &r, clock.now());
                         embedding = provider.is_some();
                     }
@@ -387,7 +391,7 @@ fn serve(
                     let wait = backstop(took, std::mem::replace(&mut took_before, took));
                     let wait = test_ms("BRAIN_TEST_BACKSTOP_MS").unwrap_or(wait);
                     // And a pass comes when that falls due, however dear passes are.
-                    let wait = wait.min(BACKSTOP.saturating_sub(tidied.0.elapsed()));
+                    let wait = wait.min(retries_every.saturating_sub(tidied.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
                     changed |= r.added + r.changed + r.removed > 0;
                 }

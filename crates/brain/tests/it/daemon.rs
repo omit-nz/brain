@@ -499,7 +499,8 @@ fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
     let said = d.stderr().matches("no trace was purged").count();
     assert!((1..=2).contains(&said), "{}", d.stderr());
     let stopped = d.stderr().matches("embedding stopped").count();
-    assert_eq!(stopped, 1, "{}", d.stderr());
+    // A save reported late wakes one pass more, as `settled` says.
+    assert!((1..=2).contains(&stopped), "{}", d.stderr());
 }
 
 /// A note that stops being readable counts as nothing found, and is owed a purge all the same.
@@ -522,6 +523,48 @@ fn a_routine_pass_purges_what_it_newly_owes_without_waiting() {
     let before = asked();
     std::fs::write(h.vault.path().join("a.md"), [0xff, 0xfe, 0x00]).unwrap();
     until("the owed purge", || asked() > before, || d.stderr());
+}
+
+#[test]
+fn a_purge_that_was_done_asks_for_nothing_again() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    h.put("b.md", &note_with_id(2, "a note about herons"));
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+            ("BRAIN_TEST_EMBEDDER", "fails"),
+        ],
+    );
+    d.wait_for_passes(1);
+    let stopped = || d.stderr().matches("embedding stopped").count();
+    std::thread::sleep(Duration::from_secs(2));
+    let before = stopped();
+    std::fs::write(h.vault.path().join("a.md"), [0xff, 0xfe, 0x00]).unwrap();
+    until("the owed purge", || stopped() > before, || d.stderr());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(stopped(), before + 1, "{}", d.stderr());
+}
+
+/// However long passes make the routine wait, one comes when the retries fall due.
+#[test]
+fn a_pass_comes_when_the_retries_fall_due() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+            ("BRAIN_TEST_RETRIES_EVERY_MS", "2000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
 }
 
 /// The daemon embeds a batch a turn and keeps turning while notes are pending, without waiting
