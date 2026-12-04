@@ -140,8 +140,16 @@ pub fn resume(
         return Ok(());
     }
     let save = store.save_folder(&noted.vault)?;
-    // Before anything of theirs moves: nothing is archived that could not be written again.
-    keep_out_of_git(&vault.root, &save.join("whatsapp").join(".gitignore"))?;
+    // Before anything of theirs moves: nothing is archived that could not be written again, or
+    // that git would then take.
+    keep_out_of_git(&vault.root, &save.join("whatsapp"))?;
+    for part in &parts {
+        let chats = Path::new(&part.path)
+            .ancestors()
+            .nth(2)
+            .context("a day's note is in no chat's folder")?;
+        keep_out_of_git(&vault.root, &vault.layout.archive.join(chats))?;
+    }
     for part in &parts {
         let rel = Path::new(&part.path);
         match fs::symlink_metadata(vault.root.join(rel)) {
@@ -268,7 +276,7 @@ fn write(
         tx.stop_day(chat, day)?;
         return tx.rendered(chat, day);
     }
-    keep_out_of_git(root, &chats.join(".gitignore"))?;
+    keep_out_of_git(root, &chats)?;
     for (file, there) in files.iter().zip(there) {
         match file.new {
             Some(text) => {
@@ -317,11 +325,13 @@ fn standing(root: &Path, file: &File) -> io::Result<Option<Option<Vec<u8>>>> {
     Ok(ours.then_some(Some(bytes)))
 }
 
-/// Makes the ignore file `rel` of the chats' folder end with the rule that keeps all of the
-/// folder out of git, the file itself included. A later rule wins, in it and over one above.
-fn keep_out_of_git(root: &Path, rel: &Path) -> anyhow::Result<()> {
-    let failed = "no chat note is written: whatsapp/.gitignore could not be made to keep them \
-                  out of git";
+/// Makes the ignore file of `folder`, which holds chats' notes, end with the rule that keeps all
+/// of the folder out of git, the file itself included. A later rule wins, in it and over one
+/// above.
+fn keep_out_of_git(root: &Path, folder: &Path) -> anyhow::Result<()> {
+    let failed = "no chat note is written or moved: a whatsapp/.gitignore could not be made to \
+                  keep them out of git";
+    let rel = &folder.join(".gitignore");
     let path = root.join(rel);
     let kept = match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -1614,6 +1624,35 @@ mod tests {
         assert!(waiting(&h).is_empty());
     }
 
+    /// The archive of a save folder that is a repository is no way out to its remote.
+    #[test]
+    fn git_add_all_takes_nothing_after_a_resume() {
+        let (h, ana) = stopped();
+        let root = &h.vault.root;
+        git(root, &["init", "-q"]);
+
+        again(&h, ana).unwrap();
+
+        assert!(there(&h, ARCHIVED));
+        git(root, &["add", "-A"]);
+        // The `.brain` file is the notes folder's own.
+        assert_eq!(git(root, &["ls-files"]), ".brain\n");
+    }
+
+    /// With no rule keeping the archive out of git, nothing is moved there.
+    #[test]
+    fn nothing_is_archived_when_the_archive_cannot_be_kept_out_of_git() {
+        let (h, ana) = stopped();
+        let ignore = h.vault.root.join("_archive/0-inbox/whatsapp/.gitignore");
+        create_dir_private(&ignore).unwrap();
+
+        let error = again(&h, ana).unwrap_err();
+
+        assert!(format!("{error:#}").contains(".gitignore"), "{error:#}");
+        assert_eq!(read(&h, ANA), "words");
+        assert!(!there(&h, ARCHIVED));
+    }
+
     /// With the file gone there is nothing to archive, and a moved copy of a day without held
     /// words stays the person's to search.
     #[test]
@@ -1630,7 +1669,7 @@ mod tests {
             again(&h, ana).unwrap();
 
             assert!(read(&h, ANA).ends_with("two\n"), "moved: {moved}");
-            assert!(!there(&h, "_archive"), "moved: {moved}");
+            assert!(!there(&h, ARCHIVED), "moved: {moved}");
             assert!(kept_out(&h).is_empty(), "moved: {moved}");
         }
     }
