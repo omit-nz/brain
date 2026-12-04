@@ -1650,3 +1650,43 @@ fn a_folder_renamed_while_the_daemon_starts_is_followed_and_not_made_again() {
     assert!(!root.join("old").exists(), "{}", d.stderr());
     assert_eq!(ids(&h), before);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_started_over_the_link_its_folder_left_follows_it() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let before = ids(&h);
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+    let d = Daemon::start(&h);
+    wait_followed(&h, &d, &root.join("cloud/notes"));
+    assert_eq!(ids(&h), before);
+}
+
+#[test]
+fn a_daemon_started_over_a_link_it_cannot_follow_says_so_and_exits() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::remove_dir_all(root.join("old")).unwrap();
+    fs::create_dir(root.join("elsewhere")).unwrap();
+    link_dir(&root.join("elsewhere"), &root.join("old"));
+    let mut d = Daemon::start(&h);
+    let deadline = Instant::now() + LIMIT;
+    let status = loop {
+        if let Some(status) = d.child.try_wait().unwrap() {
+            break status;
+        }
+        let said = d.stderr();
+        let tail: String = said.chars().take(2000).collect();
+        assert!(Instant::now() < deadline, "still running:\n{tail}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!status.success());
+    until(
+        "the refusal",
+        || d.stderr().contains("is a link"),
+        || d.stderr(),
+    );
+}

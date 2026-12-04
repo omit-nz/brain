@@ -793,3 +793,58 @@ fn a_no_between_two_folders_leaves_everything() {
     assert!(err.contains("left everything as it was"), "{err}");
     assert_eq!((config_text(&h), vault_rows(&h), record_ids(&h)), before);
 }
+
+/// Adds a guard over `folder` to the config.
+fn guard(h: &Home, folder: &std::path::Path) {
+    let guards = format!(
+        "\n[guards]\nrequire = [\"owner\"]\nrequire_in = ['{}']\n",
+        folder.display()
+    );
+    let config = h.home.path().join("config/config.toml");
+    fs::write(&config, config_text(h) + &guards).unwrap();
+}
+
+#[test]
+fn another_vault_at_a_path_this_one_used_keeps_its_guards() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let (p1, p2, p3) = (root.join("old"), root.join("p2"), root.join("p3"));
+    fs::rename(&p1, &p2).unwrap();
+    assert!(init_in(&h, &p2, "").status.success());
+    assert!(init_in(&h, &p1, "").status.success());
+    let theirs = p1.join("clients");
+    guard(&h, &theirs);
+    fs::rename(&p2, &p3).unwrap();
+    assert!(init_in(&h, &p3, "").status.success());
+    let text = config_text(&h);
+    assert!(text.contains(theirs.to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn init_after_the_record_moved_alone_moves_the_guards() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let (old, new) = (root.join("old"), root.join("new"));
+    guard(&h, &old.join("work"));
+    let id = vault_rows(&h)[0][..36].to_string();
+    fs::rename(&old, &new).unwrap();
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .move_vault(&id, &new)
+        .unwrap();
+    assert!(init_in(&h, &new, "").status.success());
+    let text = config_text(&h);
+    assert!(text.contains(new.join("work").to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn the_moved_question_says_only_where_brain_last_had_the_notes() {
+    let h = Home::new();
+    let (old, copy) = mostly_copied(&h);
+    let out = init_in(&h, &copy, "");
+    let said =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let asked = format!("brain last had your notes at {}.", old.display());
+    assert!(said.contains(&asked), "{said}");
+    assert!(!said.contains("is gone"), "{said}");
+}

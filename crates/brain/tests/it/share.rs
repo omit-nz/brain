@@ -751,3 +751,21 @@ fn the_window_counts_notes_saved_just_before_the_ask() {
     let said = &shown(&h)[0];
     assert!(said.contains("6 notes in \"work\""), "{said}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_request_over_a_link_left_where_the_folder_was_opens_no_window() {
+    let h = two();
+    let root = h.vault.path().canonicalize().unwrap();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    d.wait_for_passes(1);
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::create_dir(elsewhere.path().join("work")).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &root).unwrap();
+    let request = json!({"vault": root, "folder": "work", "at": SystemClock.now(), "offs": 0});
+    leave_raw(&h, &request.to_string());
+    wait_result(&h, &d, "failed");
+    assert!(result(&h).contains("is not there"), "{}", result(&h));
+    assert_eq!(shown(&h), Vec::<String>::new());
+}

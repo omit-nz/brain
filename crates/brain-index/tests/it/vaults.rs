@@ -556,3 +556,43 @@ fn a_move_to_a_folder_that_is_gone_changes_nothing() {
     assert!(m.store().move_vault(&m.id(), &m.at("nowhere")).is_err());
     assert_eq!(m.vaults(), before);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pass_through_a_link_left_at_the_root_is_refused() {
+    let m = Moved::new(1);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    let before = m.vaults();
+    fs::remove_dir_all(m.at("old")).unwrap();
+    fs::create_dir(m.at("elsewhere")).unwrap();
+    fs::write(m.at("elsewhere").join("salary.md"), "salary\n").unwrap();
+    std::os::unix::fs::symlink(m.at("elsewhere"), m.at("old")).unwrap();
+    let refused = m.f.index().reindex(&vault, crate::now()).unwrap_err();
+    assert!(refused.to_string().contains("is not there"), "{refused}");
+    assert!(!m.at("elsewhere").join(".brain").exists());
+    assert_eq!(m.vaults(), before);
+}
+
+#[test]
+fn a_displaced_vault_is_asked_about_by_the_last_place_it_was() {
+    let m = Moved::new(1);
+    let first = m.id();
+    m.rename("old", "two");
+    m.store().move_vault(&first, &m.at("two")).unwrap();
+    m.rename("two", "old");
+    m.store().move_vault(&first, &m.at("old")).unwrap();
+    m.second("real");
+    fs::remove_dir_all(m.at("old")).unwrap();
+    m.rename("real", "old");
+    m.pass("old");
+    fs::create_dir(m.at("elsewhere")).unwrap();
+    fs::write(m.at("elsewhere").join("n0.md"), "note 0\n").unwrap();
+    let asked = m.store().recognise(&m.at("elsewhere")).unwrap();
+    let Recognised::Ask(Doubt::Overlap { vault, path }) = asked else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(
+        (vault, path),
+        (first, m.at("old").to_string_lossy().into_owned())
+    );
+}
