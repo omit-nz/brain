@@ -52,12 +52,24 @@ async fn the_harness_completes_the_ports_own_handshake() {
     reading.abort();
 }
 
-/// A first message from `from`'s phone to `device`, encrypted for real.
+/// A first message from `from`'s phone to `device`, saying `text`.
 pub async fn first_message(
     device: &Device,
     from: &Jid,
     id: &str,
     text: &str,
+) -> whatsapp_rust::wacore_binary::Node {
+    let mut message = wa::Message::default();
+    message.conversation = Some(text.to_owned());
+    first_encrypted(device, from, id, &message).await
+}
+
+/// A first message from `from`'s phone to `device`, encrypted for real.
+pub async fn first_encrypted(
+    device: &Device,
+    from: &Jid,
+    id: &str,
+    message: &wa::Message,
 ) -> whatsapp_rust::wacore_binary::Node {
     let own = device.pn.clone().unwrap();
     let address = own.to_protocol_address();
@@ -85,9 +97,7 @@ pub async fn first_message(
     )
     .await
     .unwrap();
-    let mut message = wa::Message::default();
-    message.conversation = Some(text.to_owned());
-    let mut plaintext = waproto::codec::message_to_vec(&message);
+    let mut plaintext = waproto::codec::message_to_vec(message);
     plaintext.push(1);
     let encrypted = message_encrypt(
         &plaintext,

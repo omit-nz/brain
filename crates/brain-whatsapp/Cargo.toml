@@ -27,6 +27,7 @@ whatsapp-rust = { version = "=0.8.0", default-features = false, features = ["tok
 [dev-dependencies]
 wacore-noise = { version = "=0.8.0", features = ["test-util"] }
 async-channel = "2"
+flate2.workspace = true
 log = "0.4"
 rand = "0.10"
 rusqlite.workspace = true

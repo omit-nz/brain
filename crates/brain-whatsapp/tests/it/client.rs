@@ -1,6 +1,7 @@
 //! The client task against the fake WhatsApp, with a fake Keychain and a clock
 //! the test moves by hand.
 
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -13,6 +14,8 @@ use brain_index::whatsapp::{WaAccount, WaState};
 use brain_platform::clock::Clock;
 use brain_platform::keychain::{Item, KeyError, Keychain};
 use brain_whatsapp::{Deps, Ended, Event, Sender, SessionStore, Stop, Why, chat_hash, run};
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use hmac::{Hmac, KeyInit, Mac};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -24,6 +27,7 @@ use whatsapp_rust::handshake::NoiseCertPolicy;
 use whatsapp_rust::store::commands::DeviceCommand;
 use whatsapp_rust::store::persistence_manager::PersistenceManager;
 use whatsapp_rust::wacore::libsignal::protocol::KeyPair;
+use whatsapp_rust::wacore::store::Device;
 use whatsapp_rust::wacore::store::traits::{DeviceStore, LidPnMappingEntry, ProtocolStore};
 use whatsapp_rust::wacore::time::now_secs;
 use whatsapp_rust::wacore_binary::Node;
@@ -34,7 +38,7 @@ use whatsapp_rust::{Jid, NodeBuilder, Server};
 use crate::fake_server::{
     DEADLINE, FakeServer, Meet, Network, NoHttp, OWN_NUMBER, linked_device_on,
 };
-use crate::gate::first_message;
+use crate::gate::{first_encrypted, first_message};
 
 const SESSION_KEY: [u8; 32] = [0x11; 32];
 const NAMES_KEY: [u8; 32] = [0x22; 32];
@@ -773,9 +777,14 @@ async fn pairing_survives_the_515_restart() {
     assert!(no_wait, "it waited before the restart");
     let second = client.network.server(1).await;
     assert_eq!(login(&second).username, Some(15550000001));
+    // What a device sends right after it is paired has time to leave.
+    sends(&second, "iq", "set passive").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(client.stopped().await, Ended::Stopped);
     // The linking window says when it is linked.
     assert_eq!(stored(data.path()).state, WaState::Linking);
+    assert_inside_the_list(&first);
+    assert_inside_the_list(&second);
 }
 
 /// The port ends its run without writing what a failed save left. A disk that
@@ -869,12 +878,19 @@ async fn a_full_session(data: &Path, server: &FakeServer) {
     let device = sessions(data).load().await.unwrap().unwrap();
     let stranger = Jid::new("15550000002", Server::Pn);
     let phone = Jid::new(OWN_NUMBER, Server::Pn);
-    server.deliver(
-        NodeBuilder::new("ib")
-            .children([NodeBuilder::new("offline").attr("count", "0").build()])
-            .build(),
-    );
+    let ib = |child: Node| server.deliver(NodeBuilder::new("ib").children([child]).build());
+    // The backlog a reconnect brings is announced, asked for in batches, and ends.
+    ib(NodeBuilder::new("offline_preview")
+        .attr("count", "1")
+        .build());
+    ib(NodeBuilder::new("offline").attr("count", "0").build());
+    // Something of the account's changed while this device was away.
+    ib(NodeBuilder::new("dirty")
+        .attr("type", "account_sync")
+        .attr("timestamp", "1800000000")
+        .build());
     server.deliver(first_message(&device, &stranger, "M1", "see you at ten").await);
+    server.deliver(history(&device, &stranger).await);
     let mut own = first_message(&device, &phone, "M2", "note to self").await;
     own.attrs.insert("category", "peer");
     server.deliver(own);
@@ -956,6 +972,38 @@ async fn a_full_session(data: &Path, server: &FakeServer) {
     );
 }
 
+/// A message the person's phone sends this device alone.
+async fn from_the_phone(device: &Device, id: &str, message: &wa::Message) -> Node {
+    let phone = Jid::new(OWN_NUMBER, Server::Pn);
+    let mut node = first_encrypted(device, &phone, id, message).await;
+    node.attrs.insert("category", "peer");
+    node
+}
+
+/// The history the phone offers: a chat with `contact`, with the trusted contact
+/// token they gave this account and when it last gave them one.
+async fn history(device: &Device, contact: &Jid) -> Node {
+    let mut chat = wa::Conversation::default();
+    chat.id = contact.to_string();
+    chat.tc_token = Some(b"theirs".to_vec().into());
+    chat.tc_token_timestamp = Some(now_secs() as u64);
+    chat.tc_token_sender_timestamp = Some(now_secs() as u64);
+    let mut sync = wa::HistorySync::default();
+    sync.sync_type = wa::history_sync::HistorySyncType::RECENT;
+    sync.conversations = vec![chat];
+    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
+    zlib.write_all(&sync.encode_to_vec()).unwrap();
+    let mut notice = wa::message::HistorySyncNotification::default();
+    notice.sync_type = Some(wa::message::HistorySyncType::RECENT);
+    notice.initial_hist_bootstrap_inline_payload = Some(zlib.finish().unwrap().into());
+    let mut protocol = wa::message::ProtocolMessage::default();
+    protocol.r#type = Some(wa::message::protocol_message::Type::HISTORY_SYNC_NOTIFICATION);
+    protocol.history_sync_notification = Some(notice).into();
+    let mut message = wa::Message::default();
+    message.protocol_message = Some(protocol).into();
+    from_the_phone(device, "HISTORY", &message).await
+}
+
 /// Who a stanza goes to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum To {
@@ -1005,6 +1053,13 @@ fn key(node: &Node) -> (String, String, String, To) {
 const ALLOWED: &[(&str, &str, &str, &[To])] = &[
     // The web client's session mark, sent on login.
     ("ib", "unified_session", "", &[To::Server]),
+    // The backlog a reconnect brings is sent only as it is asked for.
+    ("ib", "offline_batch", "", &[To::Server]),
+    // Telling WhatsApp that what it marked as changed has been seen, or it
+    // says so on every login.
+    ("iq", "set urn:xmpp:whatsapp:dirty", "", &[To::Server]),
+    // The phone is told a chunk of history arrived, and does not send it again.
+    ("receipt", "hist_sync", "", &[To::Own]),
     // The active mark. The offline backlog follows it, and the port has no way
     // to leave it out.
     ("iq", "set passive", "", &[To::Server]),
@@ -1049,6 +1104,12 @@ fn allowed(node: &Node) -> bool {
         .any(|a| a.0 == tag && a.1 == kind && a.2 == category && a.3.contains(&to))
 }
 
+/// Nothing this connection sent is off the list.
+fn assert_inside_the_list(server: &FakeServer) {
+    let outside: Vec<_> = server.sent().into_iter().filter(|n| !allowed(n)).collect();
+    assert!(outside.is_empty(), "outside the list: {outside:#?}");
+}
+
 /// Waits for a stanza of this tag and kind.
 async fn sends(server: &FakeServer, tag: &str, kind: &str) {
     server
@@ -1085,6 +1146,7 @@ fn the_allowlist_tells_a_read_receipt_a_presence_and_a_user_message_apart() {
         receipt("read-self", &own),
         receipt("played", &stranger),
         receipt("peer_msg", &stranger),
+        receipt("hist_sync", &stranger),
         NodeBuilder::new("receipt")
             .attr("to", stranger.clone())
             .build(),
@@ -1110,6 +1172,9 @@ async fn outbound_stanzas_stay_inside_the_allowlist() {
     let server = client.up(0).await;
     a_full_session(data.path(), &server).await;
     for (tag, kind) in [
+        ("ib", "offline_batch"),
+        ("iq", "set urn:xmpp:whatsapp:dirty"),
+        ("receipt", "hist_sync"),
         ("iq", "set passive"),
         ("iq", "result"),
         ("receipt", "peer_msg"),
@@ -1127,8 +1192,7 @@ async fn outbound_stanzas_stay_inside_the_allowlist() {
     // What follows the last of them has time to leave.
     tokio::time::sleep(Duration::from_secs(1)).await;
     client.stopped().await;
-    let outside: Vec<_> = server.sent().into_iter().filter(|n| !allowed(n)).collect();
-    assert!(outside.is_empty(), "outside the list: {outside:#?}");
+    assert_inside_the_list(&server);
 }
 
 /// The phone sends the history it chooses, brain asks it for nothing, and the
