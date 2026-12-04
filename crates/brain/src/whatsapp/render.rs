@@ -142,15 +142,6 @@ pub fn resume(
     let save = store.save_folder(&noted.vault)?;
     // Before anything of theirs moves: nothing is archived that could not be written again.
     keep_out_of_git(&vault.root, &save.join("whatsapp").join(".gitignore"))?;
-    if held {
-        // So that a file the person moved is known to be elsewhere.
-        idx.reindex(vault, now)?;
-        store.wa_write(|tx| {
-            parts
-                .iter()
-                .try_for_each(|p| tx.keep_moved(&noted.vault, &p.path))
-        })?;
-    }
     for part in &parts {
         let rel = Path::new(&part.path);
         match fs::symlink_metadata(vault.root.join(rel)) {
@@ -161,9 +152,15 @@ pub fn resume(
             }
         }
     }
+    // So that the index has nothing of what was archived, and knows where a moved file went.
     idx.reindex(vault, now)?;
     store.wa_write(|tx| {
+        // Asked here, so a hold that landed since keeps its moved copies out too.
+        let held = tx.day_parts(chat, day)?.iter().any(|p| p.held_words);
         for part in &parts {
+            if held {
+                tx.keep_moved(&noted.vault, &part.path)?;
+            }
             tx.unkeep(&noted.vault, &part.path)?;
         }
         tx.drop_day(chat, day)?;
@@ -1617,16 +1614,25 @@ mod tests {
         assert!(waiting(&h).is_empty());
     }
 
-    /// With the file gone there is nothing to archive.
+    /// With the file gone there is nothing to archive, and a moved copy of a day without held
+    /// words stays the person's to search.
     #[test]
-    fn resume_writes_a_deleted_day_again() {
-        let (h, ana) = stopped();
-        remove(&h.vault.root.join(ANA)).unwrap();
+    fn resume_writes_a_deleted_or_moved_day_again() {
+        for moved in [false, true] {
+            let (h, ana) = stopped();
+            let root = &h.vault.root;
+            h.index().reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+            match moved {
+                true => rename_within(root, Path::new(ANA), Path::new("kept.md")).unwrap(),
+                false => remove(&root.join(ANA)).unwrap(),
+            }
 
-        again(&h, ana).unwrap();
+            again(&h, ana).unwrap();
 
-        assert!(read(&h, ANA).ends_with("two\n"));
-        assert!(!there(&h, "_archive"));
+            assert!(read(&h, ANA).ends_with("two\n"), "moved: {moved}");
+            assert!(!there(&h, "_archive"), "moved: {moved}");
+            assert!(kept_out(&h).is_empty(), "moved: {moved}");
+        }
     }
 
     /// Nothing is moved unless the day can then be written.
