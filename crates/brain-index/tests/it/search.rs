@@ -463,6 +463,7 @@ fn a_hit_carries_its_body_and_place() {
 fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     let found = |words, reranked| Found {
         hits: Vec::new(),
+        near: Vec::new(),
         words,
         reranked,
     };
@@ -472,6 +473,54 @@ fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     );
     assert!(is_gap(&found(false, false)));
     assert!(!is_gap(&found(true, false)));
+}
+
+/// Invented notes for a keyword search no note answers: one on the subject, one on something else.
+fn orchard() -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put(
+        "pruning.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    );
+    f.put(
+        "meeting.md",
+        "The plumber wants a booking form by Thursday.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    (f, idx)
+}
+
+const BARELY: &str = "orchard pruning frost spray diary harvest";
+
+/// A search the floor leaves empty is still a gap, and says which notes came closest, apart from
+/// the hits, so nothing reads them as an answer.
+#[test]
+fn a_gap_names_the_closest_notes_apart_from_the_hits() {
+    let (_f, idx) = orchard();
+    let found = judged(&idx, BARELY);
+    assert_eq!(paths(&found.hits), Vec::<&str>::new());
+    assert!(is_gap(&found));
+    assert_eq!(paths(&found.near), vec!["pruning.md"]);
+}
+
+#[test]
+fn an_answered_search_names_no_closest_notes() {
+    let (_f, idx) = orchard();
+    let found = judged(&idx, "when are the apple trees pruned");
+    assert_eq!(paths(&found.hits), vec!["pruning.md"]);
+    assert_eq!(paths(&found.near), Vec::<&str>::new());
+}
+
+/// A close note another note has replaced is shown under its replacement, as a hit would be.
+#[test]
+fn a_close_note_lists_what_overtakes_it_above_it() {
+    let (f, mut idx) = orchard();
+    f.put("fix.md", "---\ncorrects: pruning.md\n---\nAugust now.\n");
+    f.pass(&mut idx);
+    let found = judged(&idx, BARELY);
+    assert_eq!(paths(&found.near), vec!["fix.md", "pruning.md"]);
+    assert_eq!(found.near[1].overtaken_by.as_deref(), Some("fix.md"));
 }
 
 #[test]

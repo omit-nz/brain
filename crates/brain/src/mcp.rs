@@ -407,9 +407,10 @@ impl State {
         if !Lock::is_held(&self.lock) {
             out.push(format!("{NO_DAEMON}{}.", service::HOW_TO_START));
         }
+        let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
         if is_gap(&found) {
             out.push(GAP.to_string());
-            if !found.hits.is_empty() {
+            if !shown.is_empty() {
                 out.push("Closest notes, which may not answer it:".into());
             }
         } else {
@@ -426,10 +427,10 @@ impl State {
         let ledger = self.ledger();
         let mut bytes: usize = out.iter().chain(&past).map(|line| line.len() + 1).sum();
         let mut left_out = 0;
-        for (i, hit) in found.hits.iter().enumerate() {
+        for (i, hit) in shown.iter().enumerate() {
             let newer = ledger.as_ref().and_then(|l| l.moved_on(&vault, &hit.path));
             // What is left, shared among the hits still to come: a short note leaves more for them.
-            let share = REPLY_BYTES.saturating_sub(bytes + MORE_BYTES) / (found.hits.len() - i);
+            let share = REPLY_BYTES.saturating_sub(bytes + MORE_BYTES) / (shown.len() - i);
             match fence(hit, newer.is_some(), share.saturating_sub(1)) {
                 Some(note) => {
                     bytes += note.len() + 1;

@@ -67,6 +67,9 @@ pub struct Hit {
 #[derive(Debug, Clone)]
 pub struct Found {
     pub hits: Vec<Hit>,
+    /// When the judging left no hit, the closest of what it dropped: not answers, so a gap stays
+    /// a gap, but the reader can judge them.
+    pub near: Vec<Hit>,
     /// Whether any note matched a word of the question, the loose OR fallback included.
     pub words: bool,
     /// Whether the cross-encoder judged the hits, so only those at or above `RERANK_FLOOR` remain,
@@ -80,6 +83,14 @@ pub struct Found {
 /// answer from a near topic (the groups overlapped), while a cut at 0 here kept 3 of 4 answerable
 /// questions and dropped 8 of 9 the vault cannot answer.
 pub const RERANK_FLOOR: f64 = 0.0;
+
+/// With no hit, the lowest score still named as close, and how many. Sessions search by lists of
+/// keywords, which the cross-encoder scores low though the note is on the subject: on 26 such
+/// searches of Robin's that found nothing (2026-12-04) the best note scored -6.4 or more, and on 11
+/// about subjects the vault does not hold, -9.3 or less. It says what is on the subject, never what
+/// answers: a note near an absent fact scores as high as an answer.
+const NEAR_FLOOR: f64 = -7.0;
+const NEAR: usize = 3;
 
 /// A search of this many words or fewer is read as a topic, not a question. The cross-encoder
 /// judges whether a passage answers a question, and scores most notes about a bare topic below the
@@ -181,6 +192,7 @@ impl Index {
         if text.is_empty() {
             return Ok(Found {
                 hits: Vec::new(),
+                near: Vec::new(),
                 words: false,
                 reranked: false,
             });
@@ -208,8 +220,13 @@ impl Index {
             }
             recent::newest_first(&mut found.hits);
         }
-        self.mark_overtaken(&mut found.hits, q)?;
-        found.hits.truncate(q.limit);
+        if !found.hits.is_empty() {
+            found.near.clear();
+        }
+        for hits in [&mut found.hits, &mut found.near] {
+            self.mark_overtaken(hits, q)?;
+            hits.truncate(q.limit);
+        }
         Ok(found)
     }
 
@@ -226,6 +243,7 @@ impl Index {
     ) -> anyhow::Result<(Found, Vec<String>)> {
         let mut found = Found {
             hits: Vec::new(),
+            near: Vec::new(),
             words: false,
             reranked: false,
         };
@@ -311,16 +329,19 @@ impl Index {
             if pool.is_empty() || !order.is_empty() {
                 judged = pool.iter().map(|h| h.path.clone()).collect();
                 let mut head: Vec<Option<Hit>> = pool.into_iter().map(Some).collect();
-                hits = order
-                    .iter()
-                    .filter(|r| r.score >= RERANK_FLOOR || holding.contains(&r.path))
-                    .filter_map(|r| {
-                        head[r.index].take().map(|mut h| {
-                            h.score = r.score;
-                            h
-                        })
+                let scored = order.iter().filter_map(|r| {
+                    head[r.index].take().map(|mut h| {
+                        h.score = r.score;
+                        h
                     })
-                    .collect();
+                });
+                let (answers, dropped): (Vec<Hit>, Vec<Hit>) =
+                    scored.partition(|h| h.score >= RERANK_FLOOR || holding.contains(&h.path));
+                if answers.is_empty() {
+                    let close = dropped.into_iter().filter(|h| h.score >= NEAR_FLOOR);
+                    found.near = close.take(NEAR).collect();
+                }
+                hits = answers;
                 found.reranked = true;
             }
         }
