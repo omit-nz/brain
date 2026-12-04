@@ -19,6 +19,7 @@ mod mcp;
 mod meetings;
 mod offer;
 mod post_write;
+mod record;
 mod room;
 mod service;
 mod sessions;
@@ -165,6 +166,14 @@ impl Home {
         let config = fs::read_to_string(&path).unwrap();
         let rest = config.split("[usage]").next().unwrap().trim_end();
         fs::write(&path, format!("{rest}\n\n[usage]\n{table}\n")).unwrap();
+    }
+
+    /// The index brain answers from, in the home's data folder.
+    fn index_db(&self) -> std::path::PathBuf {
+        self.home
+            .path()
+            .join("data")
+            .join(brain_index::files::INDEX)
     }
 
     fn put(&self, rel: &str, text: &str) {
@@ -510,7 +519,11 @@ fn status_counts_skips_by_reason() {
     assert_eq!(s["notes"], 1);
     assert_eq!(s["pending"], 1);
     assert_eq!(s["skipped"]["not utf-8"], 1);
-    assert_eq!(s["unidentified"], 1);
+    assert_eq!(
+        s["unidentified"],
+        serde_json::Value::Null,
+        "every note has a record id"
+    );
 }
 
 fn id_in(text: &str) -> String {

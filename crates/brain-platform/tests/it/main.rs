@@ -5,8 +5,8 @@ use std::path::Path;
 use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
-    Lock, Privacy, archive, create_dir_private, create_new, ensure_private_file, rename_within,
-    replace_unchanged, write_atomic,
+    Lock, Privacy, archive, create_dir_private, create_new, ensure_private_file, file_id, remove,
+    rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
 };
 
 #[test]
@@ -570,4 +570,99 @@ fn a_path_with_xml_characters_is_escaped() {
     assert!(p.contains("<string>/Users/a&amp;b/&lt;x&gt;/&quot;q&quot;/brain</string>"));
     assert!(p.contains("<string>/h&amp;&lt;</string>"));
     assert!(!p.contains("a&b"));
+}
+
+#[test]
+fn replace_file_puts_a_file_over_one_that_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("built"), dir.path().join("live"));
+    fs::write(&from, b"new").unwrap();
+    fs::write(&to, b"old").unwrap();
+    replace_file(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"new");
+    assert!(!from.exists());
+}
+
+#[test]
+fn remove_takes_a_file_away_and_a_missing_one_is_already_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x");
+    fs::write(&path, b"x").unwrap();
+    remove(&path).unwrap();
+    assert!(!path.exists());
+    remove(&path).unwrap();
+}
+
+/// A folder on the runner's main disk (APFS, ext4 or NTFS), which keeps file ids and birth times.
+fn main_disk() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
+#[test]
+fn a_file_keeps_its_id_through_a_rename() {
+    let dir = main_disk();
+    let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+    fs::write(&a, b"a note").unwrap();
+    let before = file_id(&a).unwrap().expect("the main disk keeps file ids");
+    fs::rename(&a, &b).unwrap();
+    assert_eq!(file_id(&b).unwrap(), Some(before));
+}
+
+/// NTFS gives a file renamed to a name freed in the last 15 seconds that name's old creation time
+/// (tunneling), so two files swapped through a third name must keep their own ids.
+#[test]
+fn two_files_swapped_keep_their_ids() {
+    let dir = main_disk();
+    let [a, b, t] = ["a.md", "b.md", "t.md"].map(|n| dir.path().join(n));
+    fs::write(&a, b"a").unwrap();
+    // Created on different clock ticks, so the two creation times differ.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    fs::write(&b, b"b").unwrap();
+    let (ia, ib) = (file_id(&a).unwrap(), file_id(&b).unwrap());
+    fs::rename(&a, &t).unwrap();
+    fs::rename(&b, &a).unwrap();
+    fs::rename(&t, &b).unwrap();
+    assert_eq!((file_id(&b).unwrap(), file_id(&a).unwrap()), (ia, ib));
+}
+
+#[test]
+fn a_replaced_file_has_another_id() {
+    let dir = main_disk();
+    let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+    fs::write(&a, b"first").unwrap();
+    let before = file_id(&a).unwrap().unwrap();
+    fs::write(&b, b"second").unwrap();
+    fs::rename(&b, &a).unwrap();
+    assert_ne!(file_id(&a).unwrap().unwrap().file, before.file);
+}
+
+#[test]
+fn a_link_is_not_followed() {
+    let dir = main_disk();
+    let (target, link) = (dir.path().join("t.md"), dir.path().join("l.md"));
+    fs::write(&target, b"t").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
+        println!("skipped: this runner may not make a symbolic link: {e}");
+        return;
+    }
+    let (t, l) = (
+        file_id(&target).unwrap().unwrap(),
+        file_id(&link).unwrap().unwrap(),
+    );
+    assert_ne!(l.file, t.file);
+}
+
+#[test]
+fn file_systems_without_stable_ids_fall_back_to_bytes() {
+    for name in [
+        "msdos", "exfat", "FAT32", "FAT", "smbfs", "cifs", "nfs", "webdav", "ExFAT", "SMBFS",
+    ] {
+        assert!(!stable_ids(name), "{name}");
+    }
+    for name in ["apfs", "ext4", "NTFS", "ReFS"] {
+        assert!(stable_ids(name), "{name}");
+    }
 }

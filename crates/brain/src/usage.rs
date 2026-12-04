@@ -13,7 +13,7 @@ use brain_note::Place;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new};
-use brain_report::{Count, Door, Event, Report, sign};
+use brain_report::{Count, Door, Event, Refused, Report, SIGNATURE_HEADER, sign};
 use ed25519_dalek::SigningKey;
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -248,7 +248,7 @@ fn report(
 fn post(client: &reqwest::blocking::Client, endpoint: &str, row: &activity::Send) -> String {
     let sent = client
         .post(endpoint)
-        .header("brain-signature", &row.signature)
+        .header(SIGNATURE_HEADER, &row.signature)
         .header("content-type", "application/json")
         .body(row.body.clone())
         .send();
@@ -257,9 +257,11 @@ fn post(client: &reqwest::blocking::Client, endpoint: &str, row: &activity::Send
             let status = r.status();
             if status.is_success() {
                 "sent".into()
-            } else if matches!(status.as_u16(), 400 | 401 | 413 | 422) {
-                // Only the endpoint's own refusals settle a day; a 403 or 404 from a proxy or a
-                // wrong path says nothing about the report.
+            } else if status.as_u16() == 400
+                || Refused::ALL.iter().any(|r| r.status() == status.as_u16())
+            {
+                // Only a bad request and the endpoint's own refusals settle a day; a 403 or 404
+                // from a proxy or a wrong path says nothing about the report.
                 format!("refused: {}", status.as_u16())
             } else {
                 format!("failed: {}", status.as_u16())

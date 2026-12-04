@@ -1,5 +1,7 @@
 //! `brain daemon` as a child process: what it indexes, what it ignores, and how the other writers
-//! defer to it. Each test waits on `brain status` or the daemon's `pass N:` lines, up to `LIMIT`.
+//! defer to it. Each test waits on `brain status` or the daemon's `pass N:` lines, and gives up
+//! once `LIMIT` passes without what it waits for, or without progress towards it where it
+//! watches any.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -74,7 +76,7 @@ impl Daemon {
         passes
     }
 
-    fn wait_for_passes(&self, n: usize) {
+    pub(crate) fn wait_for_passes(&self, n: usize) {
         until(
             &format!("pass {n}"),
             || self.passes() >= n,
@@ -95,19 +97,43 @@ impl Drop for Daemon {
 }
 
 pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> String) {
-    let deadline = Instant::now() + LIMIT;
+    until_stalled(what, done, || "not watched", log);
+}
+
+/// `until`, for work that takes as long as the machine makes it: `LIMIT` runs from the last time
+/// `progress` changed. Each change is printed, so a run nextest kills still shows how far it got.
+fn until_stalled<P: PartialEq + std::fmt::Debug>(
+    what: &str,
+    done: impl Fn() -> bool,
+    progress: impl Fn() -> P,
+    log: impl Fn() -> String,
+) {
+    let mut seen = progress();
+    let mut deadline = Instant::now() + LIMIT;
     while !done() {
+        let now = progress();
+        if now != seen {
+            eprintln!("{what}: progress {now:?}");
+            seen = now;
+            deadline = Instant::now() + LIMIT;
+        }
         assert!(
             Instant::now() < deadline,
-            "no {what} within {LIMIT:?}:\n{}",
+            "no {what} within {LIMIT:?}, last progress {seen:?}:\n{}",
             log()
         );
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-fn notes(h: &Home) -> u64 {
-    h.json(&["status", "--json"])["notes"].as_u64().unwrap()
+pub(crate) fn count(status: &Value, key: &str) -> u64 {
+    status[key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{key} missing: {status}"))
+}
+
+pub(crate) fn notes(h: &Home) -> u64 {
+    count(&h.json(&["status", "--json"]), "notes")
 }
 
 fn wait_for_notes(h: &Home, d: &Daemon, n: u64) {
@@ -412,7 +438,7 @@ fn the_daemon_embeds_every_pending_note_a_batch_at_a_time() {
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
     until(
         "100 embedded",
-        || h.json(&["status", "--json"])["embedded"] == 100,
+        || count(&h.json(&["status", "--json"]), "embedded") == 100,
         || d.stderr(),
     );
     assert_eq!(d.passes(), 1, "{}", d.stderr());
@@ -700,6 +726,7 @@ fn the_daemon_fills_a_gap_a_note_answers() {
 /// for the embedding queue.
 #[test]
 fn a_gap_recheck_waits_for_the_pending_embeddings() {
+    // Many batches, so a recheck that did not wait is seen while notes still lack vectors.
     const NOTES: usize = 2000;
     let h = Home::new();
     h.init();
@@ -711,12 +738,18 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
         .log_gap(SystemClock.now(), Door::Cli, "zeppelin hangar", None)
         .unwrap();
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
-    until(
+    until_stalled(
         "a recheck",
         || d.stderr().contains("recheck"),
+        || {
+            let status = h.json(&["status", "--json"]);
+            let read = |key| count(&status, key);
+            format!("{} notes, {} embedded", read("notes"), read("embedded"))
+        },
         || d.stderr(),
     );
-    assert_eq!(h.json(&["status", "--json"])["embedded"], NOTES);
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(count(&status, "embedded"), NOTES as u64);
 }
 
 /// A recheck's counts go to the day the person is living, as every other count does: a day that
@@ -864,6 +897,66 @@ fn a_removed_note_leaves_the_traces_while_the_daemon_runs() {
     assert_eq!(held(), 1);
     fs::remove_file(h.vault.path().join("due.md")).unwrap();
     until("the note purged", || held() == 0, || d.stderr());
+}
+
+/// The traces of a note the session brief showed, counted by note.
+fn traced(h: &Home) -> i64 {
+    let db = h.home.path().join("data").join(brain_reflex::TRACES);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM span_sources WHERE source LIKE 'note:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn session_start(h: &Home) {
+    h.brain()
+        .args(["hook", "session-start"])
+        .write_stdin("{}")
+        .assert()
+        .success();
+}
+
+/// A purge is done once: a note made private loses its traces, and made shared again, the traces
+/// it makes then stay through the passes after; so do a note's that went and came back.
+#[test]
+fn a_purge_is_done_once_and_later_traces_stay() {
+    for (leave, back) in [("private", "shared"), ("gone", "back")] {
+        let h = Home::new();
+        h.init();
+        let due =
+            "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: robin\nreview: 2020-01-01\n";
+        let shared = format!("{due}---\nbody\n");
+        h.put("due.md", &shared);
+        let d = Daemon::start(&h);
+        wait_for_notes(&h, &d, 1);
+        session_start(&h);
+        assert_eq!(traced(&h), 1, "{leave}");
+        if leave == "private" {
+            h.put("due.md", &format!("{due}visibility: private\n---\nbody\n"));
+        } else {
+            fs::remove_file(h.vault.path().join("due.md")).unwrap();
+        }
+        until("the note purged", || traced(&h) == 0, || d.stderr());
+        h.put("due.md", &shared);
+        until(
+            &format!("the note {back}"),
+            || found(&h, "body") == ["due.md"],
+            || d.stderr(),
+        );
+        session_start(&h);
+        assert_eq!(traced(&h), 1, "{back}");
+        // Two more passes, each a chance to purge it again.
+        let passes = d.passes();
+        h.put("other.md", "another note\n");
+        d.wait_for_passes(passes + 1);
+        h.put("other.md", "another note, edited\n");
+        d.wait_for_passes(passes + 2);
+        assert_eq!(traced(&h), 1, "{back}: its traces stay");
+    }
 }
 
 #[test]

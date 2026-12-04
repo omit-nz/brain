@@ -1,14 +1,19 @@
-//! The index: one SQLite file of notes, their text and links, rebuilt from the vault alone. Beside
-//! it, two stores keep what the index cannot rebuild: the activity store (counts and gaps) and
-//! what was said in past sessions.
+//! The index: one SQLite file of notes, their text and links, rebuilt from the vault and the store.
+//! The store holds each note's record: who it is, what the person told brain about it, and its
+//! history. Beside them, two more stores keep what the index cannot rebuild: the activity store
+//! (counts and gaps) and what was said in past sessions.
 
 pub mod activity;
 pub mod db;
 pub mod embed;
+pub mod files;
+pub mod identity;
 mod recent;
 mod reindex;
 mod search;
 pub mod sessions;
+pub mod store;
+pub mod upgrade;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -25,29 +30,74 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn open(path: &Path) -> anyhow::Result<Index> {
-        Ok(Index {
-            conn: db::open(path, db::INDEX_MIGRATIONS)?,
-        })
+    /// The index and the store in the data folder `data`. Neither is made here: until both exist
+    /// the answer is `Updating`.
+    pub fn open(data: &Path) -> anyhow::Result<Index> {
+        let conn = db::open_existing(
+            &data.join(files::INDEX),
+            db::INDEX_MIGRATIONS,
+            db::Durability::Normal,
+        )?
+        .ok_or(store::Updating)?;
+        Index::with_store(conn, data)
     }
 
-    /// Refuses to answer for `vault` from another vault's notes. An index that names no vault yet,
-    /// as one from an older release does, answers until its next reindex.
+    /// A new index beside the store, built under a temporary name that the upgrade renames into
+    /// place once a pass has filled it; a leftover from a cut run is started again.
+    pub fn building(data: &Path) -> anyhow::Result<Index> {
+        let built = data.join(files::building(files::INDEX));
+        db::clear(&built)?;
+        let conn = db::open(&built, db::INDEX_MIGRATIONS, db::Durability::Normal)?;
+        Index::with_store(conn, data)
+    }
+
+    fn with_store(conn: Connection, data: &Path) -> anyhow::Result<Index> {
+        db::attach(&conn, &data.join(files::STORE), "store", store::MIGRATIONS)?;
+        conn.execute_batch(
+            "CREATE TEMP VIEW known AS
+             SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
+                    s.confirmed,
+                    s.confirmed_hash, s.kept, s.status, s.status_at, s.first_seen, s.changed,
+                    s.changed_file_ns, s.said AS told_said
+             FROM main.notes n JOIN store.notes s ON s.id = n.note",
+        )?;
+        Ok(Index { conn })
+    }
+
+    /// Refuses to answer for `vault` from another vault's notes. An index that names no vault yet
+    /// answers until its first pass.
     pub fn check(&self, vault: &Path) -> anyhow::Result<()> {
         let held: Option<String> = self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = 'vault'", [], |r| {
+            .query_row("SELECT value FROM main.meta WHERE key = 'vault'", [], |r| {
                 r.get(0)
             })
             .optional()?;
         let vault = vault.canonicalize().unwrap_or_else(|_| vault.to_path_buf());
-        match held {
-            Some(held) if Path::new(&held) != vault => anyhow::bail!(
-                "brain's index still holds {held}; it is being rebuilt for {} (or run `brain index`)",
-                vault.display()
-            ),
-            _ => Ok(()),
-        }
+        let this: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM store.vaults WHERE path = ?1",
+                [vault.to_string_lossy()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(held) = held.filter(|held| Some(held) != this.as_ref()) else {
+            return Ok(());
+        };
+        let path: String = self
+            .conn
+            .query_row(
+                "SELECT path FROM store.vaults WHERE id = ?1",
+                [&held],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "another vault's notes".into());
+        anyhow::bail!(
+            "brain's index still holds {path}; it is being rebuilt for {} (or run `brain index`)",
+            vault.display()
+        )
     }
 
     pub fn note_count(&self) -> anyhow::Result<usize> {
@@ -58,17 +108,15 @@ impl Index {
     }
 
     pub fn stats(&self) -> anyhow::Result<Stats> {
-        let (notes, embedded, failed, pending, unidentified): (i64, i64, i64, i64, i64) =
-            self.conn.query_row(
-                "SELECT count(*),
-                        count(*) FILTER (WHERE embedded = 1),
-                        count(*) FILTER (WHERE embedded = -1),
-                        count(*) FILTER (WHERE embedded = 0),
-                        count(*) FILTER (WHERE note_uuid IS NULL)
-                 FROM notes",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )?;
+        let (notes, embedded, failed, pending): (i64, i64, i64, i64) = self.conn.query_row(
+            "SELECT count(*),
+                    count(*) FILTER (WHERE embedded = 1),
+                    count(*) FILTER (WHERE embedded = -1),
+                    count(*) FILTER (WHERE embedded = 0)
+             FROM known",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
         let mut skipped = BTreeMap::new();
         let mut withheld = Vec::new();
         let mut st = self
@@ -94,7 +142,6 @@ impl Index {
             embedded: embedded as usize,
             failed: failed as usize,
             pending: pending as usize,
-            unidentified: unidentified as usize,
             skipped,
             withheld,
             behind_rules: rules.is_some_and(|rules| rules != brain_note::RULES.to_string()),
@@ -106,7 +153,7 @@ impl Index {
         Ok(self
             .conn
             .query_row(
-                "SELECT path FROM notes WHERE note_uuid = ?1",
+                "SELECT path FROM known WHERE note = ?1",
                 [id.to_string()],
                 |r| r.get(0),
             )
@@ -117,36 +164,47 @@ impl Index {
     /// never another file in the vault.
     pub fn lookup(&self, target: &str) -> anyhow::Result<Option<Noted>> {
         let by = if uuid::Uuid::parse_str(target).is_ok() {
-            "note_uuid"
+            "note"
         } else {
             "path"
         };
         Ok(self
             .conn
             .query_row(
-                &format!("SELECT note_uuid, path, title FROM notes WHERE {by} = ?1"),
+                &format!("SELECT note, path, title, frontmatter_id FROM known WHERE {by} = ?1"),
                 [target],
                 |r| {
                     Ok(Noted {
-                        note_uuid: r.get::<_, Option<String>>(0)?.and_then(|u| u.parse().ok()),
+                        note: record_id(r, 0)?,
                         path: r.get(1)?,
                         title: r.get(2)?,
+                        frontmatter_id: r.get::<_, Option<String>>(3)?.and_then(|u| u.parse().ok()),
                     })
                 },
             )
             .optional()?)
     }
 
+    /// The gone notes that held what the person told brain, until their seven days have passed,
+    /// so what was told is never lost unsaid.
+    pub fn lost_told(&self, now: jiff::Timestamp) -> anyhow::Result<Vec<store::Lost>> {
+        Ok(store::gone(&self.conn, "store.notes")?
+            .into_iter()
+            .filter(|g| g.named(now))
+            .map(|g| g.lost)
+            .collect())
+    }
+
     /// `owner`'s kept notes whose review falls on or before `by`, oldest review first.
     pub fn due(&self, owner: &str, by: jiff::civil::Date) -> anyhow::Result<Vec<Due>> {
         let mut st = self.conn.prepare(
-            "SELECT note_uuid, path, title, review, kind FROM notes
-             WHERE place = 'kept' AND owner = ?1 AND review <= ?2
-             ORDER BY review, path",
+            "SELECT note, path, title, told_review, kind FROM known
+             WHERE place = 'kept' AND told_owner = ?1 AND told_review <= ?2
+             ORDER BY told_review, path",
         )?;
         let rows = st.query_map([owner, &by.to_string()], |r| {
             Ok((
-                r.get::<_, Option<String>>(0)?,
+                record_id(r, 0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
@@ -155,9 +213,9 @@ impl Index {
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (uuid, path, title, review, kind) = row?;
+            let (note, path, title, review, kind) = row?;
             out.push(Due {
-                note_uuid: uuid.and_then(|u| u.parse().ok()),
+                note,
                 path,
                 title,
                 review: review.parse()?,
@@ -183,7 +241,7 @@ impl Index {
         let named = self.named("notes", today)?;
         let overtaken = recent::overtakers(&named);
         let mut out = self.shown(
-            "n.review IS NULL AND (n.owner IS NULL OR n.owner = ?1)",
+            "n.told_review IS NULL AND (n.told_owner IS NULL OR n.told_owner = ?1)",
             [owner],
             today,
             usize::MAX,
@@ -201,13 +259,13 @@ impl Index {
         limit: usize,
     ) -> anyhow::Result<Vec<Shown>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.note_uuid, n.path, n.title, n.kind, n.said, c.body
-             FROM notes n JOIN notes_content c ON c.id = n.id
+            "SELECT n.note, n.path, n.title, n.kind, n.told_said, c.body
+             FROM known n JOIN notes_content c ON c.id = n.id
              WHERE n.place = 'kept' AND n.path NOT LIKE 'rooms/%' AND {only}"
         ))?;
         let rows = st.query_map(params, |r| {
             Ok(Shown {
-                note_uuid: r.get::<_, Option<String>>(0)?.and_then(|u| u.parse().ok()),
+                note: record_id(r, 0)?,
                 path: r.get(1)?,
                 title: r.get(2)?,
                 kind: Kind::parse(&r.get::<_, String>(3)?),
@@ -231,12 +289,12 @@ impl Index {
         today: jiff::civil::Date,
     ) -> anyhow::Result<Vec<Written>> {
         let mut st = self.conn.prepare(
-            "SELECT note_uuid, path, title, said FROM notes
-             WHERE place = 'kept' AND owner = ?1 AND said IS NOT NULL",
+            "SELECT note, path, title, told_said FROM known
+             WHERE place = 'kept' AND told_owner = ?1 AND told_said IS NOT NULL",
         )?;
         let rows = st.query_map([owner], |r| {
             Ok((
-                r.get::<_, Option<String>>(0)?,
+                record_id(r, 0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
@@ -244,12 +302,12 @@ impl Index {
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (uuid, path, title, said) = row?;
+            let (note, path, title, said) = row?;
             let Some(said) = recent::said(Some(&said), today).filter(|d| *d >= since) else {
                 continue;
             };
             out.push(Written {
-                note_uuid: uuid.and_then(|u| u.parse().ok()),
+                note,
                 path,
                 title,
                 said,
@@ -267,7 +325,7 @@ impl Index {
 /// read again.
 #[derive(Debug, Clone)]
 pub struct Shown {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
     pub kind: Kind,
@@ -278,7 +336,7 @@ pub struct Shown {
 /// A kept note and the day it was written.
 #[derive(Debug, Clone)]
 pub struct Written {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
     pub said: jiff::civil::Date,
@@ -287,19 +345,28 @@ pub struct Written {
 /// An indexed note, named.
 #[derive(Debug, Clone)]
 pub struct Noted {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
+    /// The id the note's file holds, which may be another record's when the file is a copy.
+    pub frontmatter_id: Option<uuid::Uuid>,
 }
 
 /// A kept note whose review has come.
 #[derive(Debug, Clone)]
 pub struct Due {
-    pub note_uuid: Option<uuid::Uuid>,
+    pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
     pub review: jiff::civil::Date,
     pub kind: Kind,
+}
+
+/// The record id in column `i`, which the index holds as text.
+pub(crate) fn record_id(r: &rusqlite::Row, i: usize) -> rusqlite::Result<uuid::Uuid> {
+    r.get::<_, String>(i)?.parse().map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+    })
 }
 
 /// What the index holds, for `brain status`.
@@ -309,7 +376,6 @@ pub struct Stats {
     pub embedded: usize,
     pub failed: usize,
     pub pending: usize,
-    pub unidentified: usize,
     /// Skipped files and failed embeddings, counted by reason.
     pub skipped: BTreeMap<String, usize>,
     /// Memory copies not searched because they look like they hold a credential.

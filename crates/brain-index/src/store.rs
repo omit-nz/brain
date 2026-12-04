@@ -1,0 +1,303 @@
+//! brain's own store: vaults, sources, a record per note, what the person told brain about it,
+//! and its history. It is never rebuilt, so it syncs every commit and is copied before a migration.
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use brain_platform::fs::{FileId, create_dir_private, remove};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Span, Timestamp};
+use rusqlite::{Connection, params};
+use uuid::Uuid;
+
+use crate::db::{self, Durability};
+use crate::files;
+use crate::identity::hashed_path;
+
+pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/store/0001_store.sql")];
+
+/// The store does not exist yet: brain is still making it.
+#[derive(Debug)]
+pub struct Updating;
+
+impl fmt::Display for Updating {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("brain is updating its record of your notes")
+    }
+}
+
+impl std::error::Error for Updating {}
+
+/// How long a gone note that held what the person told brain is named before its paths are
+/// hashed.
+pub const NAMED_FOR: SignedDuration = SignedDuration::from_hours(24 * 7);
+
+/// A gone note that held what the person told brain, named until `NAMED_FOR` has passed.
+#[derive(Debug)]
+pub struct Lost {
+    pub id: Uuid,
+    pub path: String,
+    /// What they told brain of it: "confirmed", "given a review date", "owned" or "used to
+    /// correct another note".
+    pub what: Vec<&'static str>,
+    pub gone_at: Timestamp,
+}
+
+/// A gone record whose path is still kept.
+pub(crate) struct Gone {
+    pub lost: Lost,
+    /// Whether the traces of it were purged.
+    pub purged: bool,
+}
+
+impl Gone {
+    pub(crate) fn named(&self, now: Timestamp) -> bool {
+        !self.lost.what.is_empty() && now < self.lost.gone_at + NAMED_FOR
+    }
+}
+
+/// The gone records of `notes` (the store's table as `conn` names it) whose paths are kept.
+pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT n.id, n.path, n.gone_at, n.purge_owed_at IS NULL, n.confirmed IS NOT NULL,
+                n.review IS NOT NULL, n.owner IS NOT NULL,
+                EXISTS (SELECT 1 FROM supersessions s
+                        WHERE s.from_note = n.id AND s.state = 'accepted'
+                          AND s.kind IN ('corrects', 'supersedes'))
+         FROM {notes} n
+         WHERE n.here = 0 AND n.path_hashed = 0 AND n.gone_at IS NOT NULL
+         ORDER BY n.path"
+    ))?;
+    let rows = st.query_map([], |r| {
+        let told: [bool; 4] = [r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?];
+        let words = [
+            "confirmed",
+            "given a review date",
+            "owned",
+            "used to correct another note",
+        ];
+        Ok((
+            crate::record_id(r, 0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, bool>(3)?,
+            told.iter()
+                .zip(words)
+                .filter(|(t, _)| **t)
+                .map(|(_, w)| w)
+                .collect(),
+        ))
+    })?;
+    rows.map(|row| {
+        let (id, path, gone_at, purged, what) = row?;
+        Ok(Gone {
+            lost: Lost {
+                id,
+                path,
+                what,
+                gone_at: gone_at.parse()?,
+            },
+            purged,
+        })
+    })
+    .collect()
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens the store in `data`. Only the upgrade and setup make one, so a missing store is
+    /// `Updating`, and nothing is made.
+    pub fn open(data: &Path) -> anyhow::Result<Store> {
+        let conn = db::open_existing(&data.join(files::STORE), MIGRATIONS, Durability::Full)?
+            .ok_or(Updating)?;
+        Ok(Store { conn })
+    }
+
+    /// Records that the traces of these notes were purged, so no later pass asks again.
+    pub fn mark_purged(&self, ids: &[Uuid]) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            tx.execute(
+                "UPDATE notes SET purge_owed_at = NULL WHERE id = ?1",
+                [id.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The gone records whose seven days of being named have passed, whose paths are due to be
+    /// hashed once their traces are purged.
+    pub fn due_for_hashing(&self, now: Timestamp) -> anyhow::Result<Vec<Uuid>> {
+        Ok(gone(&self.conn, "notes")?
+            .into_iter()
+            .filter(|g| now >= g.lost.gone_at + NAMED_FOR)
+            .map(|g| g.lost.id)
+            .collect())
+    }
+
+    /// Replaces the paths of each of `ids` that is gone, purged and no longer named, in its record
+    /// and its history, by their hashes, so it can still return by its bytes. How many.
+    pub fn hash_gone_paths(&self, ids: &[Uuid], now: Timestamp) -> anyhow::Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let due: Vec<Lost> = gone(&tx, "notes")?
+            .into_iter()
+            .filter(|g| g.purged && !g.named(now) && ids.contains(&g.lost.id))
+            .map(|g| g.lost)
+            .collect();
+        for lost in &due {
+            let id = lost.id.to_string();
+            tx.execute(
+                "UPDATE notes SET path = ?1, path_hashed = 1 WHERE id = ?2",
+                params![hashed_path(&lost.path), id],
+            )?;
+            let paths: Vec<(i64, Option<String>, Option<String>)> = tx
+                .prepare("SELECT id, old_path, new_path FROM history WHERE note = ?1")?
+                .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            for (row, old, new) in paths {
+                tx.execute(
+                    "UPDATE history SET old_path = ?1, new_path = ?2 WHERE id = ?3",
+                    params![old.as_deref().map(hashed), new.as_deref().map(hashed), row],
+                )?;
+            }
+        }
+        tx.commit()?;
+        if !due.is_empty() {
+            db::forget_wal(&self.conn, "main")?;
+        }
+        Ok(due.len())
+    }
+}
+
+/// `path` hashed, unless it is one already: the history of a record that came back and went
+/// again holds the hashes of its earlier paths.
+fn hashed(path: &str) -> String {
+    if path.starts_with("sha256:") {
+        path.to_owned()
+    } else {
+        hashed_path(path)
+    }
+}
+
+/// Makes today's copy of the store in `store-copies/` unless it is there, and removes the copies
+/// more than seven days older or newer, and any a cut run left half made. `true` when it made one.
+/// A clock once set far ahead would otherwise keep its copies for good, and one that now runs a
+/// few days behind keeps every real copy.
+pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
+    let dir = data.join(files::COPIES);
+    create_dir_private(&dir)?;
+    let week = Span::new().days(7);
+    let (oldest, newest) = (today.checked_sub(week)?, today.checked_add(week)?);
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        let stale = match day_of(&path) {
+            Some(day) => day < oldest || day > newest,
+            None => path.to_string_lossy().contains(".tmp."),
+        };
+        if stale {
+            remove(&path)?;
+        }
+    }
+    let to = dir.join(format!("{today}.db"));
+    if to.exists() {
+        return Ok(false);
+    }
+    db::vacuum_into(&Store::open(data)?.conn, &to)
+        .context("copying brain's record of your notes")?;
+    Ok(true)
+}
+
+/// The day a copy was made, from its name.
+fn day_of(path: &Path) -> Option<Date> {
+    path.file_name()?
+        .to_str()?
+        .strip_suffix(".db")?
+        .parse()
+        .ok()
+}
+
+/// Where a lost store came back from.
+#[derive(Debug)]
+pub enum Restored {
+    FromCopy(Date),
+    /// No copy could be read.
+    Fresh,
+}
+
+/// Puts the newest copy that reads whole in place of a lost store, migrated to this release's
+/// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
+/// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
+pub fn restore(data: &Path) -> anyhow::Result<Restored> {
+    let mut copies: Vec<(Date, PathBuf)> = match fs::read_dir(data.join(files::COPIES)) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter_map(|path| Some((day_of(&path)?, path)))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    copies.sort_by_key(|c| std::cmp::Reverse(c.0));
+    let built = data.join(files::building(files::STORE));
+    for (day, copy) in copies {
+        let Some(conn) = whole(&copy) else {
+            continue;
+        };
+        db::clear(&built)?;
+        db::vacuum_into(&conn, &built)?;
+        drop(conn);
+        let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
+        conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        db::seal(conn, &built, &data.join(files::STORE))?;
+        let migrated = format!("{}.v", files::building(files::STORE));
+        for entry in fs::read_dir(data)? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(&migrated) {
+                remove(&entry.path())?;
+            }
+        }
+        return Ok(Restored::FromCopy(day));
+    }
+    Ok(Restored::Fresh)
+}
+
+/// A copy opened to read, when SQLite finds it whole.
+fn whole(path: &Path) -> Option<Connection> {
+    let conn = db::open_read_only(path).ok()??;
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .ok()?;
+    (check == "ok").then_some(conn)
+}
+
+/// A file identity as the store's `volume`, `file_id` and `birth_ns` columns hold it: all three or
+/// none. SQLite holds no unsigned or 128-bit integer, so the volume is its bits as an `i64`, the
+/// file id 16 big-endian bytes, and a birth time beyond an `i64` of nanoseconds stores nothing.
+pub fn file_columns(file: Option<FileId>) -> (Option<i64>, Option<Vec<u8>>, Option<i64>) {
+    let Some((f, birth)) = file.and_then(|f| Some((f, i64::try_from(f.birth_ns).ok()?))) else {
+        return (None, None, None);
+    };
+    (
+        Some(f.volume as i64),
+        Some(f.file.to_be_bytes().to_vec()),
+        Some(birth),
+    )
+}
+
+/// The file identity `file_columns` stored, or none.
+pub fn file_from_columns(
+    volume: Option<i64>,
+    file: Option<Vec<u8>>,
+    birth_ns: Option<i64>,
+) -> Option<FileId> {
+    Some(FileId {
+        volume: volume? as u64,
+        file: u128::from_be_bytes(file?.try_into().ok()?),
+        birth_ns: birth_ns?.into(),
+    })
+}

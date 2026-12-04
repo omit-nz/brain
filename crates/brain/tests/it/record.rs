@@ -1,0 +1,290 @@
+//! brain's own record of the notes: made, or upgraded from an older release, by a writer.
+
+use std::fs;
+use std::path::Path;
+
+use brain_index::files;
+use rusqlite::Connection;
+use serde_json::json;
+
+use crate::Home;
+use crate::daemon::{Daemon, until};
+use crate::mcp::Mcp;
+
+const ID: &str = "0195f2e0-0000-7000-8000-0000000000c1";
+
+/// A home as a release before the store left it: notes, and an `index.db` that holds their ids.
+fn old_home() -> Home {
+    let h = Home::new();
+    h.init();
+    h.put("plan.md", &format!("---\nid: {ID}\n---\nthe quince plan\n"));
+    let data = h.home.path().join("data");
+    for name in [files::STORE, files::MADE, files::INDEX] {
+        fs::remove_file(data.join(name)).unwrap();
+    }
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../brain-index/tests/fixtures/index-0.6.0");
+    let c = Connection::open(data.join(files::OLD_INDEX)).unwrap();
+    for sql in ["0001_notes.sql", "0002_dates.sql"] {
+        c.execute_batch(&fs::read_to_string(fixtures.join(sql)).unwrap())
+            .unwrap();
+    }
+    c.execute(
+        "INSERT INTO notes(note_uuid, path, hash, size, mtime_ns, title, tags, kind, place,
+                           disclosure)
+         VALUES (?1, 'plan.md', x'00', 0, 0, 'plan', '', 'knowledge', 'kept', 'shared')",
+        [ID],
+    )
+    .unwrap();
+    h
+}
+
+/// Whether the store or the new index exists in the home's data folder.
+fn made_any(h: &Home) -> bool {
+    let data = h.home.path().join("data");
+    data.join(files::STORE).exists() || data.join(files::INDEX).exists()
+}
+
+#[test]
+fn a_reader_before_the_migration_creates_no_store() {
+    let h = old_home();
+    let search = h.run(&["search", "x"]);
+    assert!(
+        search.contains("brain needs to update its record"),
+        "{search}"
+    );
+    for args in [&["status"][..], &["due"]] {
+        h.brain().args(args).output().unwrap();
+    }
+    let mut m = Mcp::start(&h);
+    let (text, _) = m.text("search_my_brain", json!({"query": "x"}));
+    assert!(text.contains("brain needs to update its record"), "{text}");
+    drop(m);
+    assert!(!made_any(&h), "a reader made a data file");
+}
+
+#[test]
+fn search_before_the_upgrade_says_brain_is_updating() {
+    let h = old_home();
+    let mut m = Mcp::start(&h);
+    let (text, error) = m.text("search_my_brain", json!({"query": "quince"}));
+    assert!(
+        text.contains("brain needs to update its record of your notes"),
+        "{text}"
+    );
+    assert!(!error, "the answer is not an error");
+}
+
+#[test]
+fn with_no_writer_running_brain_says_how_to_update() {
+    let h = Home::new();
+    h.init();
+    let data = h.home.path().join("data");
+    for name in [files::STORE, files::MADE, files::INDEX] {
+        fs::remove_file(data.join(name)).unwrap();
+    }
+    let out = h.run(&["search", "x"]);
+    assert!(out.contains("run `brain index`"), "{out}");
+    // `brain start` is offered only where it runs.
+    assert_eq!(
+        out.contains("brain start"),
+        brain_platform::service::SUPPORTED,
+        "{out}"
+    );
+    // A writer at work is waited for, not started again.
+    let _writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
+    let out = h.run(&["search", "x"]);
+    assert!(
+        out.contains("brain is updating its record of your notes; ask again in a moment"),
+        "{out}"
+    );
+}
+
+#[test]
+fn search_finds_a_note_after_it_is_renamed_with_no_daemon() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "the quince orchard plan\n");
+    h.run(&["index"]);
+    let before = h.json(&["search", "quince", "--json"]);
+    fs::rename(h.vault.path().join("a.md"), h.vault.path().join("b.md")).unwrap();
+    h.run(&["index"]);
+    let after = h.json(&["search", "quince", "--json"]);
+    let hits = after["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{after}");
+    assert_eq!(hits[0]["path"], "b.md");
+    assert_eq!(hits[0]["id"], before["hits"][0]["id"]);
+}
+
+#[test]
+fn a_running_daemon_keeps_a_copy_of_the_store() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    d.wait_for_passes(1);
+    let copies = h.home.path().join("data").join(files::COPIES);
+    until(
+        "a copy of the store",
+        || fs::read_dir(&copies).is_ok_and(|mut d| d.next().is_some()),
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn a_restored_store_is_said() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    let data = h.home.path().join("data");
+    let store = data.join(files::STORE);
+    fs::create_dir(data.join(files::COPIES)).unwrap();
+    let copy = data.join(files::COPIES).join("2026-11-30.db");
+    Connection::open(&store)
+        .unwrap()
+        .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+        .unwrap();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", store.display()));
+    }
+    let out = h.brain().args(["index"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("brain restored its record of your notes from its copy of 2026-11-30"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_lost_store_with_no_copy_is_said() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    let store = h.home.path().join("data").join(files::STORE);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", store.display()));
+    }
+    let out = h.brain().args(["index"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("brain could not read its record of your notes and started a fresh one"),
+        "{said}"
+    );
+    assert!(store.is_file());
+}
+
+fn record_ids(h: &Home) -> Vec<String> {
+    let c = Connection::open(h.home.path().join("data").join(files::STORE)).unwrap();
+    let mut st = c.prepare("SELECT id FROM notes").unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn the_daemon_upgrades_before_its_first_pass() {
+    let h = old_home();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    d.wait_for_passes(1);
+    let data = h.home.path().join("data");
+    until(
+        "the old index removed",
+        || !data.join(files::OLD_INDEX).exists(),
+        || d.stderr(),
+    );
+    assert!(data.join(files::STORE).is_file());
+    assert!(
+        d.stderr().contains("brain upgraded its record"),
+        "{}",
+        d.stderr()
+    );
+    assert_eq!(record_ids(&h), [ID]);
+}
+
+/// Each command that takes `writer.lock` upgrades an old home before it writes the index.
+#[test]
+fn every_writer_upgrades_an_old_home() {
+    let source = tempfile::tempdir().unwrap();
+    fs::write(source.path().join("a.md"), "egret nests\n").unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("-proj/memory/one.md");
+    fs::create_dir_all(memory.parent().unwrap()).unwrap();
+    fs::write(
+        &memory,
+        "---\nname: one\ndescription: egret\ntype: project\n---\n",
+    )
+    .unwrap();
+    type Args<'a> = &'a dyn Fn(&Home) -> Vec<String>;
+    let writers: [Args; 5] = [
+        &|_| vec!["index".into()],
+        &|h| {
+            let vault = h.vault.path().to_string_lossy().into_owned();
+            vec![
+                "init".into(),
+                "--me".into(),
+                "robin".into(),
+                "--vault".into(),
+                vault,
+            ]
+        },
+        &|_| {
+            let projects = projects.path().to_string_lossy().into_owned();
+            vec!["memory".into(), "follow".into(), projects]
+        },
+        &|_| {
+            let from = source.path().to_string_lossy().into_owned();
+            ["import", "learning-loop", "--from", &from, "--no-ll-config"]
+                .map(String::from)
+                .to_vec()
+        },
+        &|_| {
+            [
+                "import",
+                "clear-review-dates",
+                "--imported-on",
+                "2026-01-01",
+                "--apply",
+            ]
+            .map(String::from)
+            .to_vec()
+        },
+    ];
+    for args in writers {
+        let h = old_home();
+        let args = args(&h);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        h.run(&args);
+        assert!(record_ids(&h).contains(&ID.to_string()), "{args:?}");
+        assert!(
+            !h.home.path().join("data").join(files::OLD_INDEX).exists(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn a_setup_over_an_old_index_upgrades_it() {
+    let h = old_home();
+    let out = h
+        .command()
+        .env("GIT_CONFIG_GLOBAL", {
+            let path = h.user.path().join(".gitconfig");
+            fs::write(&path, "[user]\nname = Test Person\n").unwrap();
+            path
+        })
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["setup", "--auto"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(record_ids(&h), [ID], "no id lost to an empty store");
+}

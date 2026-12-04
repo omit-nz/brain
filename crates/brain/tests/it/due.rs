@@ -341,3 +341,83 @@ fn the_command_lists_the_oldest_and_counts_the_rest() {
     // The hint printed for a window looking back is one the command takes.
     h.run(&["due", "--within", "-1", "--all"]);
 }
+
+/// What was told to brain about a note is never lost unsaid: a gone note that held a confirmation
+/// is named for seven days, and then only a hash of its path is kept.
+#[test]
+fn a_lost_confirmation_is_named_for_seven_days() {
+    let h = Home::new();
+    h.init();
+    h.put(
+        "gate.md",
+        "---\nowner: robin\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code is behind the mailbox\n",
+    );
+    h.run(&["index"]);
+    std::fs::remove_file(h.vault.path().join("gate.md")).unwrap();
+    h.run(&["index"]);
+    h.run(&["index"]);
+    let said = format!(
+        "brain lost track of gate.md, which you had confirmed, given a review date and owned; it \
+         went {}.",
+        days_ago(0)
+    );
+    let mcp = due(&h);
+    assert!(
+        mcp.contains(" path=\"gate.md\" title=\"\" />, which you had confirmed, given a review date and owned; it went ")
+            && mcp.contains(&format!("it went {}.", days_ago(0))),
+        "{mcp}"
+    );
+    assert!(h.run(&["due"]).contains(&said), "{}", h.run(&["due"]));
+    assert!(h.run(&["status"]).contains(&said), "{}", h.run(&["status"]));
+    let json = h.json(&["due", "--json"]);
+    assert_eq!(json["lost"][0]["path"], "gate.md");
+    assert_eq!(
+        json["lost"][0]["what"],
+        json!(["confirmed", "given a review date", "owned"])
+    );
+    assert_eq!(h.json(&["status", "--json"])["lost"][0]["path"], "gate.md");
+    let store =
+        rusqlite::Connection::open(h.home.path().join("data").join(brain_index::files::STORE))
+            .unwrap();
+    let eight = SystemClock.now() - jiff::SignedDuration::from_hours(24 * 8);
+    store
+        .execute("UPDATE notes SET gone_at = ?1", [eight.to_string()])
+        .unwrap();
+    h.run(&["index"]);
+    for text in [due(&h), h.run(&["due"]), h.run(&["status"])] {
+        assert!(!text.contains("lost track"), "{text}");
+    }
+    let path: String = store
+        .query_row("SELECT path FROM notes", [], |r| r.get(0))
+        .unwrap();
+    assert!(path.starts_with("sha256:"), "{path}");
+}
+
+#[test]
+fn status_names_ten_lost_notes_and_counts_the_rest() {
+    let h = Home::new();
+    h.init();
+    for n in 0..11 {
+        h.put(
+            &format!("key-{n:02}.md"),
+            &format!("---\nowner: robin\n---\nkey {n}\n"),
+        );
+    }
+    h.run(&["index"]);
+    for n in 0..11 {
+        std::fs::remove_file(h.vault.path().join(format!("key-{n:02}.md"))).unwrap();
+    }
+    h.run(&["index"]);
+    h.run(&["index"]);
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("lost track of key-09.md, which you had owned"),
+        "{status}"
+    );
+    assert!(!status.contains("key-10.md"), "{status}");
+    assert!(
+        status.contains("and 1 more (`brain due` names them all)"),
+        "{status}"
+    );
+    assert!(h.run(&["due"]).contains("lost track of key-10.md"));
+}

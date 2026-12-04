@@ -150,9 +150,7 @@ impl Sessions {
     /// The store at `path`. Opened by another `version` of brain, whose rule may know more keys,
     /// it first drops what now looks like holding one.
     pub fn open(path: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
-        let conn = db::open(path, MIGRATIONS)?;
-        conn.pragma_update(None, "secure_delete", "ON")
-            .with_context(|| format!("opening {}", path.display()))?;
+        let conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
         let mut sessions = Sessions { conn, now };
         if meta(&sessions.conn, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
@@ -485,7 +483,7 @@ impl Sessions {
     /// Takes over from the store at `old` what is never to be read: its tombstones and the
     /// folders left out.
     pub fn take_over(&mut self, old: &Path) -> anyhow::Result<()> {
-        let from = db::open(old, MIGRATIONS)?;
+        let from = db::open(old, MIGRATIONS, db::Durability::Normal)?;
         let tombstones = {
             let mut st = from.prepare("SELECT kind, value, last, folder, made FROM tombstones")?;
             let rows = st.query_map([], |r| {

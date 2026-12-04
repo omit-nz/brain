@@ -79,7 +79,7 @@ pub fn step(
                      Ask them. If it is the one they just corrected, leave it. Yes: call confirm \
                      with its id or path. No: ask what is true now and call correct. Not sure: \
                      leave it. Then call tutorial with step 4.",
-                    attrs(note.note_uuid, &note.path, &note.title, Some(note.kind)),
+                    attrs(note.note, &note.path, &note.title, Some(note.kind)),
                     cut(&note.body, SHOWN)
                 )
             }
@@ -96,7 +96,7 @@ pub fn step(
 }
 
 fn named(note: &Shown) -> String {
-    fence_ref(note.note_uuid, &note.path, &note.title, Some(note.kind))
+    fence_ref(note.note, &note.path, &note.title, Some(note.kind))
 }
 
 /// Whether the daemon has something to fill an empty index with: a note the index will take, or,

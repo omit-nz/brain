@@ -772,7 +772,7 @@ fn a_vault_note_where_a_memory_note_goes_is_a_conflict() {
 #[test]
 fn an_index_failure_after_the_copies_still_ledgers_them() {
     let i = Import::new();
-    let db = i.h.home.path().join("data/index.db");
+    let db = i.h.index_db();
     let _ = fs::remove_file(&db);
     fs::create_dir_all(&db).unwrap();
     i.import_fails(&[]);

@@ -5,15 +5,14 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use brain_index::Index;
-use brain_note::{Entry, Note, Vault};
+use brain_note::{Entry, Layout, Note, Vault};
 use brain_platform::account;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
-use crate::config::Config;
+use crate::config::{Config, REVIEW_RANGE, review_range};
 use crate::daemon::writer_lock;
 use crate::import::{self, Ledger};
 use crate::offer;
@@ -55,8 +54,12 @@ pub struct SetupArgs {
     /// How many days of sessions to keep (7 to 365).
     #[arg(long)]
     session_days: Option<u16>,
-    /// How many days until a note is checked again (7 to 365).
-    #[arg(long, value_parser = clap::value_parser!(u16).range(7..=365))]
+    #[arg(
+        long,
+        help = format!("How many days until a note is checked again ({})", review_range()),
+        value_parser = clap::value_parser!(u16)
+            .range(i64::from(*REVIEW_RANGE.start())..=i64::from(*REVIEW_RANGE.end()))
+    )]
     review_days: Option<u16>,
 }
 
@@ -65,7 +68,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     // An unreadable config stops here, before anything is asked or written.
     let before = Config::find(dirs)?;
     let home = std::env::home_dir().context("this computer names no home folder")?;
-    let projects = home.join(".claude").join("projects");
+    let projects = sessions::projects()?;
 
     let held = before.as_ref().map(|c| c.me.clone());
     let mut found = None;
@@ -139,7 +142,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         agents: args.agent_sessions,
     };
     // A store that cannot be read is named in the report, and nothing is asked or written of it.
-    let past = past_choices(dirs, clock, &home, guided, past);
+    let past = past_choices(dirs, clock, &home, &projects, guided, past);
     // Asked last, so answers written for the questions before it still reach them.
     let review_days = match args.review_days {
         None if guided => ask_days(before.as_ref())?,
@@ -148,7 +151,10 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
 
     create_dir_private(&dirs.data)?;
     let vault = make_vault(&root)?;
-    Index::open(&dirs.data.join("index.db"))?;
+    // The writer makes the store and the index; a running daemon does, or this setup when none is.
+    if let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? {
+        crate::daemon::writer_index(dirs, &vault, clock.now())?;
+    }
     {
         let held = Lock::acquire(&dirs.data.join(offer::LOCK))?;
         if let Err(e) = offer::tidy(&dirs.data, clock, &held) {
@@ -157,7 +163,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     }
     // Before the config, as the folder and the index are: whoever finds it finds this settled.
     let past_line = past
-        .and_then(|past| sessions::choose(dirs, clock.now(), &past))
+        .and_then(|past| sessions::choose(dirs, clock.now(), &projects, &past))
         .unwrap_or_else(|e| sessions::unreadable(&e));
     let found = memory_folder.clone();
     let mut sent = true;
@@ -253,6 +259,7 @@ fn past_choices(
     dirs: &Dirs,
     clock: &dyn Clock,
     home: &Path,
+    projects: &Path,
     guided: bool,
     given: Choices,
 ) -> anyhow::Result<Choices> {
@@ -295,7 +302,7 @@ fn past_choices(
             .collect();
     }
     if past.agents.is_none() {
-        let files = cli::plural(sessions::agent_files()?, "agent file");
+        let files = cli::plural(sessions::agent_files(projects), "agent file");
         past.agents = ask_switch(
             &format!("Also read what agents said? {files}"),
             before.is_some_and(|s| s.agents),
@@ -310,14 +317,14 @@ fn ask_days(before: Option<&Config>) -> anyhow::Result<Option<u16>> {
     let kept = before.map_or(crate::config::REVIEW_DAYS, Config::review_days);
     loop {
         let answer = ask(
-            "Days until a note is checked again (7 to 365)",
+            &format!("Days until a note is checked again ({})", review_range()),
             &kept.to_string(),
         )?;
         match answer.as_deref() {
             None | Some("") => return Ok(None),
             Some(typed) => match typed.parse() {
-                Ok(days @ 7..=365) => return Ok(Some(days)),
-                _ => println!("type a number from 7 to 365"),
+                Ok(days) if REVIEW_RANGE.contains(&days) => return Ok(Some(days)),
+                _ => println!("type a number from {}", review_range()),
             },
         }
     }
@@ -415,11 +422,12 @@ fn notes_folder(
 
 /// `~/brain`, or `~/brain-notes`, whichever is first free to be brain's.
 fn default_folder(home: &Path) -> anyhow::Result<PathBuf> {
+    let layout = Layout::default();
     let free = |root: &Path| match std::fs::read_dir(root) {
         _ if is_link(root) => false,
         Ok(mut entries) => {
             entries.all(|e| e.is_ok_and(|e| e.file_name() == ".DS_Store"))
-                || ["0-inbox", "working-memory"]
+                || [&layout.inbox, &layout.memory]
                     .iter()
                     .all(|folder| root.join(folder).is_dir())
         }
@@ -441,7 +449,7 @@ pub fn followable(projects: &Path) -> Option<PathBuf> {
     projects.canonicalize().ok().filter(|p| p.is_dir())
 }
 
-/// Refuses a folder brain must not take as its vault, writing nothing. brain writes an id into
+/// Refuses a folder brain must not take as its vault, writing nothing. brain reads and searches
 /// every note under its vault, so a folder holding far more than notes is refused (a git
 /// repository only when the folder was not `named`, since a notes folder synced with git is a
 /// vault once its owner names it), and so is one that is the person's own, unless it is the vault
@@ -458,7 +466,7 @@ pub fn check_vault(root: &Path, named: bool, configured: Option<&Path>) -> anyho
     };
     if let Some(what) = what {
         bail!(
-            "{} is {what}; brain writes an id into every note in its vault, so name your notes \
+            "{} is {what}; brain would read and search every note in it, so name your notes \
              folder with --vault",
             root.display()
         );

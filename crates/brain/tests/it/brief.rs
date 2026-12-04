@@ -191,6 +191,29 @@ fn a_long_index_is_cut_at_a_line_and_says_how_many_are_left() {
     assert!(said.contains("the second index is still shown"), "{said}");
 }
 
+/// Before a writer has made brain's record, a session still gets its indexes and nothing due, and
+/// the hook makes no record.
+#[test]
+fn a_session_before_brains_record_still_gets_its_indexes() {
+    let claude = Claude::new();
+    let global = claude.memory("-global", "- [prices](prices.md): the day rate\n");
+    let h = brain(&[&global]);
+    h.put("due.md", &note(1, "review: 2020-01-01"));
+    let data = h.home.path().join("data");
+    for name in [
+        brain_index::files::STORE,
+        brain_index::files::MADE,
+        brain_index::files::INDEX,
+    ] {
+        fs::remove_file(data.join(name)).unwrap();
+    }
+    let said = started(&h, &claude, Path::new("/nowhere")).expect("a brief");
+    assert!(said.contains("the day rate"), "{said}");
+    assert!(!said.contains("Notes due for review"), "{said}");
+    assert!(!data.join(brain_index::files::STORE).exists());
+    assert!(!data.join(brain_index::files::INDEX).exists());
+}
+
 #[test]
 fn nothing_due_and_no_index_says_nothing() {
     let h = brain(&[]);
@@ -319,7 +342,7 @@ fn a_recorded_session_start_replays_after_the_notes_are_gone() {
     let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
     fs::remove_file(h.vault.path().join("due.md")).unwrap();
     fs::remove_file(global.join("MEMORY.md")).unwrap();
-    fs::remove_file(h.home.path().join("data/index.db")).unwrap();
+    fs::remove_file(h.index_db()).unwrap();
 
     let env = Env {
         data: h.home.path().join("data"),
@@ -390,6 +413,8 @@ fn briefed() -> Home {
 fn brain_index_purges_a_removed_note() {
     let h = briefed();
     fs::remove_file(h.vault.path().join("due.md")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(holding(&h, 1), 0);
 }
