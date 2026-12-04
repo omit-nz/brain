@@ -8,6 +8,7 @@ pub mod db;
 pub mod embed;
 pub mod files;
 pub mod identity;
+mod links;
 mod recent;
 mod reindex;
 mod search;
