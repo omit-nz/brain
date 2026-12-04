@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use brain_index::store::Store;
-use brain_index::whatsapp::WaLine;
+use brain_index::whatsapp::{DELETED, WaChange, WaLine, WaNamed};
 use brain_platform::fs::Lock;
 use brain_platform::keychain::Item;
 use jiff::Timestamp;
@@ -13,6 +13,7 @@ use serde_json::json;
 
 use crate::daemon::{Daemon, until};
 use crate::mcp::{Mcp, indexed};
+use crate::whatsapp_hold::on_disk;
 use crate::{Home, confined};
 
 const DAY: &str = "2026-12-04";
@@ -460,4 +461,91 @@ fn a_linked_ignore_file_is_no_rule() {
         || daemon.stderr(),
     );
     assert!(!note(&h, "0-inbox").exists());
+}
+
+/// What its sender deletes for everyone leaves the store, the day's note, the index, its vectors
+/// and the traces, whose copy of the note as it was is dropped.
+#[test]
+fn delete_for_everyone_clears_store_note_index_vectors_and_traces() {
+    const SECRET: &str = "xylophonequokka";
+    let h = linked();
+    let daemon = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_EMBEDDER", "1"),
+        ],
+    );
+    say(&h, "07:00", &format!("pelican {SECRET}"));
+    say(&h, "07:01", "pelican stays");
+    let note = note(&h, "0-inbox");
+    let counted = |of: &str| {
+        rusqlite::Connection::open(h.index_db())
+            .unwrap()
+            .query_row(&format!("SELECT count(*) FROM {of}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    until(
+        "the note and its vectors",
+        || reads(&note, "stays") && counted("notes") == 2 && counted("vectors") == 2,
+        || daemon.stderr(),
+    );
+    // A search leaves a trace that names what it found.
+    assert!(search(&h, "pelican").contains(SECRET));
+    let id: String = rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row(
+            "SELECT id FROM notes WHERE path LIKE '%whatsapp/Ana/%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let source = format!("note:{id}");
+    let traced = || {
+        on_disk(&h, &source)
+            .iter()
+            .any(|file| file.starts_with(brain_reflex::TRACES))
+    };
+    assert!(traced(), "{:?}", on_disk(&h, &source));
+    assert!(!on_disk(&h, SECRET).is_empty());
+
+    let store = Store::open(&h.home.path().join("data")).unwrap();
+    let one = [1; 32];
+    let of = WaNamed {
+        chats: [&one, &one],
+        senders: [&one, &one],
+        msg_id: "07:00",
+    };
+    store
+        .wa_write(|tx| {
+            tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
+                .map(drop)
+        })
+        .unwrap();
+    store.wa_empty_log().unwrap();
+
+    until(
+        "the words to leave",
+        || on_disk(&h, SECRET).is_empty() && !traced(),
+        || format!("{:?}\n{}", on_disk(&h, SECRET), daemon.stderr()),
+    );
+    until(
+        "nothing more owed",
+        || count(&h, "wa_withdrawn") == 0,
+        || daemon.stderr(),
+    );
+    assert!(reads(&note, "07:00 Ana: [deleted by sender]"));
+    assert!(!reads(&note, SECRET));
+    until(
+        "the new note's vectors",
+        || counted("vectors") == 2,
+        || daemon.stderr(),
+    );
+    let found = search(&h, "pelican");
+    assert!(
+        found.contains("stays") && !found.contains(SECRET),
+        "{found}"
+    );
 }

@@ -334,8 +334,9 @@ pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> any
     Ok(())
 }
 
-/// What the daemon does for the chats of `vault` at each look: deletes what holds queued, writes
-/// again the days asked for, then the days whose rows changed.
+/// What the daemon does for the chats of `vault` at each look: drops the edits that waited too
+/// long, deletes what holds queued, writes again the days asked for, then the days whose rows
+/// changed, and then takes what their senders took back out of what else has it.
 pub fn tend(
     dirs: &Dirs,
     vault: &Vault,
@@ -343,10 +344,43 @@ pub fn tend(
     renderer: &mut Renderer,
     now: Timestamp,
 ) -> anyhow::Result<()> {
+    let expired = Store::open(&dirs.data).and_then(|store| store.wa_expire_pending(now));
     let purged = purge(dirs, vault, idx, now);
     let resumed = resume_asked(dirs, vault, idx, now);
     let written = renderer.turn(dirs, vault, now);
-    purged.and(resumed).and(written)
+    let forgotten = forget_withdrawn(dirs, vault, idx, now);
+    expired.and(purged).and(resumed).and(written).and(forgotten)
+}
+
+/// Takes out of the index and the traces what is left there of words that were edited or
+/// deleted, once the day's note is written without them.
+fn forget_withdrawn(
+    dirs: &Dirs,
+    vault: &Vault,
+    idx: &mut Index,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let store = Store::open(&dirs.data)?;
+    // A folder that is away has its files still.
+    if !is_folder(&vault.root) {
+        return Ok(());
+    }
+    let Some(id) = store.vault_here(&vault.root)? else {
+        return Ok(());
+    };
+    let days = store.wa_withdrawn(&id)?;
+    if days.is_empty() {
+        return Ok(());
+    }
+    idx.reindex(vault, now)?;
+    let paths: Vec<String> = days.iter().map(|(.., path)| path.clone()).collect();
+    let notes = store.notes_under(&id, &paths)?;
+    ensure!(
+        daemon::purge(dirs, notes.iter().map(ToString::to_string)),
+        "words taken back are purged from the traces next time"
+    );
+    idx.forget_deleted()?;
+    store.wa_forgot_withdrawn(&days)
 }
 
 /// Writes again the days asked for.
@@ -449,14 +483,28 @@ pub fn status(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<String>> {
         n => Some(format!("{n} messages could not be read")),
     });
     // A count and no path: an AI tool reads this too, and the files are held out of its answers.
-    let kept = match store.wa_days_kept()? {
+    lines.extend(match store.wa_days_kept()? {
         0 => None,
-        1 => Some(("1 day note you changed still has".to_string(), "it")),
-        n => Some((format!("{n} day notes you changed still have"), "them")),
-    };
-    lines.extend(kept.map(|(kept, which)| {
-        format!("{kept} words of someone who is kept out; brain leaves {which} out of its answers")
-    }));
+        1 => Some(
+            "brain leaves 1 day note of yours out of its answers: words in it came under a hold"
+                .to_string(),
+        ),
+        n => Some(format!(
+            "brain leaves {n} day notes of yours out of its answers: words in them came under a \
+             hold"
+        )),
+    });
+    lines.extend(match store.wa_days_still_saying(&account.vault)? {
+        0 => None,
+        1 => Some(
+            "1 day note of yours may still have words their sender has since edited or deleted"
+                .to_string(),
+        ),
+        n => Some(format!(
+            "{n} day notes of yours may still have words their senders have since edited or \
+             deleted"
+        )),
+    });
     // Said once each.
     lines.extend(store.wa_tell_stopped(&account.vault)?.iter().map(|d| {
         let (name, day) = (quoted(&d.name, d.group), d.day);
@@ -535,6 +583,7 @@ pub(super) mod tests {
     use brain_index::db::{self, Durability};
     use brain_index::files;
     use brain_index::store::MIGRATIONS;
+    use brain_index::whatsapp::{DELETED, WaChange, WaLine, WaNamed};
     use brain_platform::fs::{
         Lock, Privacy, create_dir_private, remove, rename_within, write_atomic,
     };
@@ -886,6 +935,119 @@ pub(super) mod tests {
         assert_eq!(asked(), 1);
     }
 
+    /// A day brain no longer writes keeps the words a sender takes back: the file is the
+    /// person's. `status` says so, by a count, until the day is written again.
+    #[test]
+    fn a_withdrawn_line_in_a_stopped_day_is_said_in_status() {
+        for moved in [false, true] {
+            let h = home();
+            h.linked(&h.vault_id());
+            h.run("UPDATE wa_account SET reviewed = 1; UPDATE vaults SET save_folder = ''");
+            let day: Date = "2026-12-04".parse().unwrap();
+            h.store()
+                .wa_write(|tx| {
+                    let chat = tx.chat(&[1; 32], "Ana", false)?;
+                    tx.line(&WaLine {
+                        chat,
+                        sender: &[1; 32],
+                        msg_id: "M",
+                        at: Timestamp::UNIX_EPOCH,
+                        day,
+                        utc_offset: 0,
+                        sender_name: "Ana",
+                        kind: "text",
+                        text: Some("quokka words"),
+                        quote: None,
+                        media_ref: None,
+                    })
+                    .map(drop)
+                })
+                .unwrap();
+            let mut idx = h.index();
+            let tend = |idx: &mut Index| {
+                let mut renderer = Renderer::default();
+                let epoch = Timestamp::UNIX_EPOCH;
+                tend(&h.dirs, &h.vault, idx, &mut renderer, epoch).unwrap();
+            };
+            tend(&mut idx);
+            let written = h.vault.root.join("whatsapp/Ana/2026-12-04.md");
+            let theirs = match moved {
+                false => written.clone(),
+                true => h.vault.root.join("mine.md"),
+            };
+            let mut text = std::fs::read_to_string(&written).unwrap();
+            text.push_str("and my own\n");
+            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+            if moved {
+                rename_within(
+                    &h.vault.root,
+                    Path::new("whatsapp/Ana/2026-12-04.md"),
+                    Path::new("mine.md"),
+                )
+                .unwrap();
+            } else {
+                std::fs::write(&written, &text).unwrap();
+            }
+            let said = || status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
+            let still = "1 day note of yours may still have words their sender has since \
+                         edited or deleted";
+            assert!(!said().contains(still), "{}", said());
+
+            let one = [1; 32];
+            let of = WaNamed {
+                chats: [&one, &one],
+                senders: [&one, &one],
+                msg_id: "M",
+            };
+            h.store()
+                .wa_write(|tx| {
+                    tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
+                        .map(drop)
+                })
+                .unwrap();
+            tend(&mut idx);
+            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+
+            let told = said();
+            let line = told.lines().find(|line| line.contains(still));
+            assert_eq!(line, Some(still), "moved {moved}: {told}");
+            assert!(said().contains(still), "not once only: {}", said());
+            let left = std::fs::read_to_string(&theirs).unwrap();
+            assert!(left.contains("quokka words"), "{left}");
+            // A held chat's days are not counted.
+            h.run(
+                "INSERT INTO wa_holds(jid_hash, held_by)
+                 SELECT jid_hash, 'person' FROM wa_chats",
+            );
+            assert!(!said().contains(still), "{}", said());
+            h.run("DELETE FROM wa_holds");
+
+            h.store().wa_ask_resume(1, day).unwrap();
+            tend(&mut idx);
+
+            let again = std::fs::read_to_string(&written).unwrap();
+            assert!(again.ends_with("Ana: [deleted by sender]\n"), "{again}");
+            assert!(!again.contains("quokka words"), "{again}");
+            assert!(!said().contains(still), "{}", said());
+            let marks: i64 = h
+                .sql()
+                .query_row("SELECT count(*) FROM wa_withdrawn", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(marks, 0, "moved {moved}");
+            // What the person had there is theirs still, in the archive when it stood where the
+            // new file goes.
+            let kept = match moved {
+                false => h.vault.root.join("_archive/whatsapp/Ana/2026-12-04.md"),
+                true => theirs,
+            };
+            assert!(
+                std::fs::read_to_string(kept)
+                    .unwrap()
+                    .contains("quokka words")
+            );
+        }
+    }
+
     #[test]
     fn a_purge_waits_for_a_notes_folder_that_is_away() {
         let h = home();
@@ -1043,8 +1205,9 @@ pub(super) mod tests {
             })
             .unwrap();
 
-        let one = "1 day note you changed still has words of someone who is kept out; brain \
-                   leaves it out of its answers";
+        // A day only moved was not changed, and after an unhold nobody is kept out.
+        let one = "brain leaves 1 day note of yours out of its answers: words in it came under \
+                   a hold";
         assert!(status().contains(one), "{}", status());
         // Out of every answer before the daemon has looked at them.
         assert!(!seen(&idx, &edited) && !seen(&idx, &stopped) && !seen(&idx, &untouched));
@@ -1080,8 +1243,8 @@ pub(super) mod tests {
         assert!(h.vault.root.join(&others_only).exists());
         let counted = |n: u8| {
             format!(
-                "{n} day notes you changed still have words of someone who is kept out; brain \
-                 leaves them out of its answers"
+                "brain leaves {n} day notes of yours out of its answers: words in them came \
+                 under a hold"
             )
         };
         elsewhere(&h, "e1", "w.md", &stopped);
@@ -1182,7 +1345,7 @@ pub(super) mod tests {
             assert_eq!(kept, 2, "{case}");
             let said = status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
             // The moved day of the held group, and the other group's, which is not as written.
-            assert!(said.contains("2 day notes you changed"), "{case}: {said}");
+            assert!(said.contains("2 day notes of yours"), "{case}: {said}");
         }
     }
 

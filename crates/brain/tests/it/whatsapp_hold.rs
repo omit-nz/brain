@@ -92,7 +92,7 @@ fn data_file(h: &Home, name: &str) -> std::path::PathBuf {
 
 /// Whether a database of brain's, or its log, holds `words`. The store's daily copies are not
 /// looked at: they are kept as they were made.
-fn on_disk(h: &Home, words: &str) -> Vec<String> {
+pub(crate) fn on_disk(h: &Home, words: &str) -> Vec<String> {
     let files = [
         brain_index::files::STORE,
         brain_index::files::INDEX,
