@@ -395,6 +395,31 @@ fn the_later_of_two_corrections_on_one_day_overtakes() {
 }
 
 #[test]
+fn correcting_a_correction_does_not_stack_its_title() {
+    let h = indexed(&[("plan.md", "---\ntitle: Plan\n---\nthe plan\n")]);
+    let mut m = Mcp::start(&h);
+    corrected(&mut m, "plan.md", "the plan is Tuesday");
+    h.run(&["index"]);
+    corrected(&mut m, "0-inbox/correction-plan.md", "the plan is Friday");
+    let note = fs::read_to_string(h.vault.path().join("0-inbox/correction-plan-1.md")).unwrap();
+    assert!(note.contains("title: \"Correction: Plan\""), "{note}");
+}
+
+#[test]
+fn ids_that_say_no_time_leave_one_days_notes_ordered_by_path() {
+    let by =
+        |id: &str| format!("---\nid: {id}\ndate: 2026-01-05\nsupersedes: plan.md\n---\nthe plan\n");
+    let first = by("ffffffff-0000-4000-8000-000000000001");
+    let second = by("11111111-0000-4000-8000-000000000002");
+    let h = indexed(&[
+        ("plan.md", "---\ndate: 2026-01-01\n---\nthe plan\n"),
+        ("a.md", &first),
+        ("b.md", &second),
+    ]);
+    assert_eq!(overtaker(&h, "plan.md"), "b.md");
+}
+
+#[test]
 fn correct_names_its_target() {
     let h = indexed(&[(
         "bins.md",

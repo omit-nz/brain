@@ -527,10 +527,10 @@ struct CaptureArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct CorrectArgs {
-    /// The wrong note's id or its path in the vault.
+    /// The id, or the path in the vault, of the wrong or replaced note.
     #[serde(serialize_with = "calls::counted")]
     target: String,
-    /// What is true instead.
+    /// What is true now, with whatever of that note still holds.
     #[serde(serialize_with = "calls::counted")]
     correction: String,
 }
@@ -686,7 +686,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Save something the conversation settled into the person's inbox. Only when they agree. When it replaces a note search showed, call correct on that note instead."
+        description = "Save something the conversation settled into the person's inbox. Only when they agree. When it replaces a note search showed, offer correct on that note instead."
     )]
     async fn capture(&self, Parameters(a): Parameters<CaptureArgs>) -> Result<String, String> {
         self.blocking("capture", a, |s, a| {
@@ -720,7 +720,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record that a note is wrong or has been replaced by a newer decision, as a correction that names it. The note itself is left as it is."
+        description = "Record that a note is wrong or has been replaced by a newer decision, as a correction that names it. Only when they agree. The whole note is then taken as replaced, so the correction says what of it still holds. The note itself is left as it is."
     )]
     async fn correct(&self, Parameters(a): Parameters<CorrectArgs>) -> Result<String, String> {
         self.blocking("correct", a, |s, a| {

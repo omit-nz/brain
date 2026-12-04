@@ -140,7 +140,8 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         if mutual || !(notes[over].seen && notes[target].seen) {
             continue;
         }
-        // A v7 id, as a capture's is, orders two written on one day; a path says nothing.
+        // A v7 id, as brain gives what it writes, says which of one day's notes came later. A
+        // note without one ranks below those, then by path.
         let rank = |i: usize| {
             let timed = notes[i]
                 .id
