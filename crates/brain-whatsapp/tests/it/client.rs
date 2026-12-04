@@ -233,8 +233,8 @@ impl Running {
     }
 
     /// Waits for the next wait, which is between `least` and `most` seconds,
-    /// makes sure no connection is made during it, and passes it.
-    async fn waits_out(&mut self, least: f64, most: f64) {
+    /// makes sure no connection is made during it, passes it, and returns it.
+    async fn waits_out(&mut self, least: f64, most: f64) -> f64 {
         let before = self.network.count();
         let wait = self.waiting().await;
         assert!(
@@ -250,6 +250,7 @@ impl Running {
         );
         self.clock.advance(Duration::from_millis(100));
         self.network.server(before).await;
+        wait.as_secs_f64()
     }
 
     async fn ended(&mut self) -> anyhow::Result<Ended> {
@@ -281,6 +282,9 @@ async fn a_linked_account_connects_once_and_stops_when_asked() {
     let data = linked().await;
     let mut client = start(data.path(), Network::default());
     let server = client.up(0).await;
+    // A connection logs in once, however long it stays.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(client.events.try_recv().is_err());
     assert_eq!(client.stopped().await, Ended::Stopped);
     assert!(server.closed());
     assert_eq!(client.network.count(), 1);
@@ -422,20 +426,30 @@ async fn a_lost_connection_reconnects_after_a_wait() {
     assert_eq!(stored(data.path()).state, WaState::Linked);
 }
 
-/// Row: a connection that cannot be made is tried again, each time later.
+/// Row: a connection that cannot be made is tried again, each time later and
+/// not on the beat, until a logout ends it for good.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_connection_that_cannot_be_made_waits_longer_each_time() {
+async fn reconnect_backs_off_with_jitter_and_stops_on_logout() {
     let data = linked().await;
     let mut client = start(
         data.path(),
-        Network::meeting([Meet::Refuse, Meet::Refuse, Meet::Refuse]),
+        Network::meeting([
+            Meet::Refuse,
+            Meet::Refuse,
+            Meet::Refuse,
+            Meet::Say(Box::new(failure(401))),
+        ]),
     );
     client.network.server(0).await;
-    client.waits_out(0.5, 1.0).await;
-    client.waits_out(1.0, 2.0).await;
-    client.waits_out(2.0, 4.0).await;
-    client.up(3).await;
-    assert_eq!(client.stopped().await, Ended::Stopped);
+    let mut jittered = false;
+    for least in [0.5, 1.0, 2.0] {
+        jittered |= client.waits_out(least, least * 2.0).await > least;
+    }
+    // A wait of exactly the half, three times, is one chance in 2^96.
+    assert!(jittered, "no random part was added");
+    assert_eq!(client.ended().await.unwrap(), Ended::LoggedOut);
+    assert_eq!(client.network.count(), 4);
+    assert_eq!(stored(data.path()).state, WaState::Unlinked);
 }
 
 /// Rows: a server's own trouble, and a rate limit, are tried again after a wait.
@@ -576,6 +590,11 @@ async fn the_count_resets_only_after_a_minute_up() {
     })
     .await
     .expect("a minute up did not reset the count");
+    // Once for a connection, not for as long as it stays up.
+    Store::open(data.path()).unwrap().wa_set_backoff(3).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(tried(data.path()), 3);
+    Store::open(data.path()).unwrap().wa_set_backoff(0).unwrap();
     client.network.server(1).await.drop_link();
     client.waits_out(0.5, 1.0).await;
     client.up(2).await;
@@ -1251,6 +1270,25 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
     client.clock.advance(Duration::from_secs(4));
     looked_up(data.path(), 101).await;
     looks_again_after(&client, data.path(), 30, 102).await;
+    // An id looked up less sets the pace for all.
+    let store = Connection::open(data.path().join(files::STORE)).unwrap();
+    store
+        .execute(
+            "INSERT INTO wa_pending_lids(lid, first_seen, tries)
+             VALUES ('200000000000009', '2027-01-01T00:00:00Z', 0)",
+            [],
+        )
+        .unwrap();
+    client.clock.advance(Duration::from_secs(30));
+    looked_up(data.path(), 103).await;
+    looks_again_after(&client, data.path(), 1, 104).await;
+    looks_again_after(&client, data.path(), 2, 105).await;
+    store
+        .execute(
+            "DELETE FROM wa_pending_lids WHERE lid = '200000000000009'",
+            [],
+        )
+        .unwrap();
 
     // A later message tells the port the number, and the id is renamed.
     let mut told = say(&linked_id("200000000000003"), "E").await;
@@ -1276,7 +1314,8 @@ async fn own_messages_name_no_sender_and_a_held_id_is_not_kept() {
     let data = linked().await;
     let held_chat = linked_id("200000000000004");
     let held_sender = linked_id("200000000000005");
-    for held in [&held_chat, &held_sender] {
+    let held_group = Jid::new("120363000000000003", Server::Group);
+    for held in [&held_chat, &held_sender, &held_group] {
         let names = Keys::default().get(Item::Names).unwrap();
         Connection::open(data.path().join(files::STORE))
             .unwrap()
@@ -1314,9 +1353,39 @@ async fn own_messages_name_no_sender_and_a_held_id_is_not_kept() {
         .insert("from", Jid::new("120363000000000001", Server::Group));
     grouped.attrs.insert("participant", held_sender.clone());
     server.deliver(grouped);
-    for expected in ["F", "G"] {
+    // The group is held and the sender is not.
+    let other = linked_id("200000000000006");
+    let mut in_held = first_message(&device, &other, "H", "hello").await;
+    in_held.attrs.insert("from", held_group.clone());
+    in_held.attrs.insert("participant", other.clone());
+    server.deliver(in_held);
+    for expected in ["F", "G", "H"] {
         assert_eq!(client.sender().await.0, expected);
     }
     assert_eq!(pending(data.path()), []);
+    client.stopped().await;
+}
+
+/// With nothing to look up, a connection that is up takes no write lock, which
+/// the daemon would have to wait for.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_connection_takes_no_write_lock() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    sends(&server, "iq", "set passive").await;
+    // What the login stores has been stored.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let other = Connection::open(data.path().join(files::STORE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for _ in 0..3 {
+        client.clock.advance(Duration::from_secs(1));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    server.drop_link();
+    tokio::time::timeout(Duration::from_secs(5), client.waiting())
+        .await
+        .expect("the client waits for the write lock");
+    other.execute_batch("ROLLBACK").unwrap();
     client.stopped().await;
 }

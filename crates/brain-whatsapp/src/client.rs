@@ -50,8 +50,6 @@ pub struct Deps {
 
 /// What the client tells as it runs. With no one listening it is dropped.
 pub enum Event {
-    /// An event of the port, as it came.
-    Port(Arc<PortEvent>),
     /// A connection logged in.
     Up,
     /// No connection is made before `until`.
@@ -259,8 +257,8 @@ impl Client {
         let _ = self.deps.events.send(event);
     }
 
-    /// Passes on what the port has told, naming who sent each message and keeping the code and
-    /// length of a temporary ban.
+    /// Reads what the port has told: who sent each message, and the code and length of a
+    /// temporary ban.
     async fn pass_on(
         &self,
         port: &PortClient,
@@ -271,7 +269,6 @@ impl Client {
             if let PortEvent::TemporaryBan(told) = &*event {
                 *ban = Some((told.code.code(), told.expire));
             }
-            self.tell(Event::Port(event.clone()));
             for message in event.messages() {
                 let source = &message.info.source;
                 let chat = &source.chat;
@@ -356,7 +353,7 @@ impl Client {
             }
             // A temporary ban is waited out whole, whatever the count says.
             let banned = self.store.wa_account()?.and_then(|a| a.ban_until);
-            if let Some(until) = backoff.max(banned.filter(|until| *until > now)) {
+            if let Some(until) = backoff.max(banned) {
                 self.wait(until).await;
             }
             if self.stop.asked() {
@@ -430,17 +427,16 @@ impl Client {
         let mut stayed = false;
         let mut ban = None;
         let mut look_up_at = None;
-        let next = loop {
+        let ended = loop {
             tokio::select! {
                 ended = &mut run => {
                     // Flushes what the connection left, and ends its tasks.
                     let _ = client.shutdown().await;
-                    self.pass_on(&client, &mut events, &mut ban).await?;
-                    break next(&ended, ban, self.deps.clock.now());
+                    break Some(ended);
                 }
                 _ = self.stop.stopped() => {
                     let _ = tokio::join!(client.shutdown(), &mut run);
-                    break Next::Stopped;
+                    break None;
                 }
                 _ = tick.tick() => {
                     self.pass_on(&client, &mut events, &mut ban).await?;
@@ -462,7 +458,11 @@ impl Client {
                 }
             }
         };
+        // What the port told while it ended, a ban included.
         self.pass_on(&client, &mut events, &mut ban).await?;
-        Ok(next)
+        Ok(match ended {
+            Some(ended) => next(&ended, ban, self.deps.clock.now()),
+            None => Next::Stopped,
+        })
     }
 }
