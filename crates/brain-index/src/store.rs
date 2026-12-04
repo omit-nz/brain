@@ -19,6 +19,30 @@ use crate::identity::hashed_path;
 
 /// How often sharing has been turned off.
 const SHARE_OFFS: &str = "share.offs";
+/// The notice the upgrade leaves of the notes a release before the shared folder shared only
+/// because they said nothing.
+pub const SILENT_SHARED: &str = "silent_shared";
+
+/// A place a notice is said, once at each.
+#[derive(Debug, Clone, Copy)]
+pub enum Door {
+    Status,
+    Session,
+}
+
+/// The `meta` key holding the text of the notice `kind`.
+pub(crate) fn notice_key(kind: &str) -> String {
+    format!("notice.{kind}")
+}
+
+/// The `meta` key that says `door` has said the notice `kind`.
+pub(crate) fn said_key(kind: &str, door: Door) -> String {
+    let door = match door {
+        Door::Status => "status",
+        Door::Session => "session",
+    };
+    format!("{}.said.{door}", notice_key(kind))
+}
 
 pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/store/0001_store.sql"),

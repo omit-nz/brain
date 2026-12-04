@@ -14,7 +14,7 @@ use crate::mcp::Mcp;
 const ID: &str = "0195f2e0-0000-7000-8000-0000000000c1";
 
 /// A home as a release before the store left it: notes, and an `index.db` that holds their ids.
-fn old_home() -> Home {
+pub(crate) fn old_home() -> Home {
     let h = Home::new();
     h.init();
     h.put("plan.md", &format!("---\nid: {ID}\n---\nthe quince plan\n"));
@@ -427,4 +427,26 @@ fn the_unreadable_mark_message_is_the_one_a_person_can_act_on() {
     fs::remove_file(mark_path(&h)).unwrap();
     h.run(&["index"]);
     assert!(data.join(files::STORE).exists());
+}
+
+const SILENT: &str = "1 of your notes counted as shared only because they said nothing about it. \
+    Nothing is shared now. To share a folder, ask your AI to share it; a window on your screen \
+    asks you to say yes.";
+
+#[test]
+fn status_says_the_upgrade_notice_once() {
+    let h = old_home();
+    h.run(&["index"]);
+    let first = h.run(&["status"]);
+    assert!(first.contains(SILENT), "{first}");
+    let second = h.run(&["status"]);
+    assert!(!second.contains("counted as shared"), "{second}");
+}
+
+#[test]
+fn status_as_json_says_the_upgrade_notice_once() {
+    let h = old_home();
+    h.run(&["index"]);
+    assert_eq!(h.json(&["status", "--json"])["notices"], json!([SILENT]));
+    assert_eq!(h.json(&["status", "--json"])["notices"], json!([]));
 }

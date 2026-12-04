@@ -638,3 +638,71 @@ fn an_empty_store_file_is_restored_from_its_copy() {
     upgrade(&f);
     assert_eq!(record_ids(&f), ids);
 }
+
+fn silent_notice(f: &Fixture) -> Option<String> {
+    brain_index::store::Store::open(f.data.path())
+        .unwrap()
+        .meta("notice.silent_shared")
+        .unwrap()
+}
+
+#[test]
+fn the_upgrade_counts_only_notes_shared_by_silence() {
+    let f = Fixture::new();
+    old_brain(
+        &f,
+        &[
+            ("bare.md", "no frontmatter\n"),
+            (
+                "tagged.md",
+                "---\ntags: [x]\n---\nsays nothing of who may read it\n",
+            ),
+            ("a/private/x.md", "a folder 0.6.0 shared\n"),
+            ("said.md", "---\nvisibility: shared\n---\nshared\n"),
+            ("kept.md", "---\nvisibility: private\n---\nprivate\n"),
+            ("0-inbox/in.md", "inbox\n"),
+            ("private/p.md", "private folder\n"),
+        ],
+    );
+    upgrade(&f);
+    let said = silent_notice(&f).unwrap();
+    assert!(
+        said.starts_with("3 of your notes counted as shared only"),
+        "{said}"
+    );
+    assert!(said.contains("Nothing is shared now."), "{said}");
+}
+
+#[test]
+fn a_new_vault_has_no_upgrade_notice() {
+    let f = Fixture::new();
+    f.put("a.md", "says nothing\n");
+    upgrade(&f);
+    assert_eq!(silent_notice(&f), None);
+}
+
+#[test]
+fn a_vault_with_nothing_silent_has_no_notice() {
+    let f = Fixture::new();
+    old_brain(
+        &f,
+        &[("said.md", "---\nvisibility: private\n---\nprivate\n")],
+    );
+    upgrade(&f);
+    assert_eq!(silent_notice(&f), None);
+}
+
+#[test]
+fn a_notice_said_at_one_door_is_still_unsaid_at_the_other() {
+    use brain_index::store::{Door, SILENT_SHARED};
+    let f = Fixture::new();
+    old_brain(&f, &[("bare.md", "no frontmatter\n")]);
+    upgrade(&f);
+    let idx = Index::open(f.data.path()).unwrap();
+    assert!(idx.notice(SILENT_SHARED, Door::Status).unwrap().is_some());
+    idx.said(SILENT_SHARED, Door::Status).unwrap();
+    assert_eq!(idx.notice(SILENT_SHARED, Door::Status).unwrap(), None);
+    assert!(idx.notice(SILENT_SHARED, Door::Session).unwrap().is_some());
+    idx.said(SILENT_SHARED, Door::Session).unwrap();
+    assert_eq!(idx.notice(SILENT_SHARED, Door::Session).unwrap(), None);
+}

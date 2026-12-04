@@ -19,6 +19,7 @@ mod vaults;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
@@ -66,6 +67,32 @@ impl Index {
         )?;
         sharing::attach(&conn)?;
         Ok(Index { conn })
+    }
+
+    /// The notice `kind`, unless `door` has said it.
+    pub fn notice(&self, kind: &str, door: store::Door) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM store.meta WHERE key = ?1
+                 AND NOT EXISTS (SELECT 1 FROM store.meta WHERE key = ?2)",
+                [store::notice_key(kind), store::said_key(kind, door)],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Records that `door` has said the notice `kind`. A store another writer holds is given up
+    /// on at once, since a session start has five seconds in all; the notice is then said again.
+    pub fn said(&self, kind: &str, door: store::Door) -> anyhow::Result<()> {
+        self.conn.busy_timeout(Duration::from_millis(100))?;
+        let wrote = self.conn.execute(
+            "INSERT INTO store.meta(key, value) VALUES (?1, 'yes') ON CONFLICT DO NOTHING",
+            [store::said_key(kind, door)],
+        );
+        self.conn.busy_timeout(Duration::from_millis(db::BUSY_MS))?;
+        wrote?;
+        Ok(())
     }
 
     /// Refuses to answer for `vault` from another vault's notes. An index that names no vault yet
