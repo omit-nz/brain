@@ -1751,7 +1751,16 @@ async fn a_write_that_fails_while_up_is_said_and_ends_nothing() {
     for write in &writes[..2] {
         assert_eq!(client.failure().await, format!("refused: {write}"));
     }
-    client.clock.advance(Duration::from_secs(60));
+    // A look that failed is not tried again for half a minute.
+    client.clock.advance(Duration::from_secs(29));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !std::iter::from_fn(|| client.events.try_recv().ok())
+            .any(|e| matches!(e, Event::Failed(_)))
+    );
+    client.clock.advance(Duration::from_secs(1));
+    assert_eq!(client.failure().await, format!("refused: {}", writes[1]));
+    client.clock.advance(Duration::from_secs(30));
     // The count and the look are both due again.
     let said = [client.failure().await, client.failure().await];
     assert!(
@@ -1815,4 +1824,39 @@ async fn a_write_that_waits_holds_up_neither_the_port_nor_a_stop() {
     .expect("the stop was not seen while a write waited");
     other.execute_batch("ROLLBACK").unwrap();
     assert_eq!(client.ended().await.unwrap(), Ended::Stopped);
+}
+
+/// A message still queued when the connection ends is named all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_queued_when_the_connection_ends_is_still_named() {
+    let data = linked().await;
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute(
+            "INSERT INTO wa_pending_lids(lid, first_seen, tries)
+             VALUES ('200000000000009', '2027-01-01T00:00:00Z', 0)",
+            [],
+        )
+        .unwrap();
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    looked_up(data.path(), 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let message = first_message(&device, &Jid::new("15550000010", Server::Pn), "LAST", "bye").await;
+    // The client is kept busy writing a look down while the message arrives.
+    let other = Connection::open(data.path().join(files::STORE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    client.clock.advance(Duration::from_secs(5));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    server.deliver(message);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    server.deliver(conflict("replaced"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(client.sender().await.0, "LAST");
+    assert_eq!(
+        client.ended().await.unwrap(),
+        Ended::Attention(Why::Replaced)
+    );
 }
