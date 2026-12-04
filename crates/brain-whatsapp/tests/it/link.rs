@@ -725,20 +725,131 @@ async fn a_request_to_link_too_old_or_from_the_future_opens_no_window() {
     }
 }
 
-/// A link that stopped half way, long enough ago that nobody is at the screen
-/// waiting for it, is not taken up again.
+/// A link nobody scanned, long enough ago that nobody is at the screen
+/// waiting for it: no code is drawn, and it ends.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_link_left_half_way_long_ago_is_not_resumed() {
+async fn a_link_never_paired_and_left_long_ago_draws_no_code() {
     let h = home(Some("linking"));
     let clock = Hands::new();
     let at = clock.now() - jiff::SignedDuration::from_secs(601);
     h.sql(&format!("UPDATE wa_account SET asked_at = '{at}'"));
-    let screen = Screen::default();
-    let mut serving = start_on(&h, Chain::keyed(), Network::default(), screen, clock);
-    until("the link ending", || h.state() == WaState::Unlinked).await;
+    let network = Network::meeting([Meet::Silent]);
+    let mut serving = start_on(&h, Chain::keyed(), network, Screen::default(), clock);
+    let server = serving.network.server(0).await;
+    server.open().await;
+    server.deliver(codes(&["ref-one"]));
+    until("the connection closing", || server.closed()).await;
+    until("the session going", || h.count("wa_session") == 0).await;
+    assert_eq!(h.state(), WaState::Unlinked);
     assert!(h.said().contains("did not finish"), "{}", h.said());
-    serving.stays_at(0).await;
+    assert_eq!(serving.screen.count(), 0);
+    assert!(!h.code_file().exists());
+    serving.stays_at(1).await;
     serving.end();
+}
+
+/// A code somebody may be looking at is redrawn however long ago the link was
+/// asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_window_already_up_is_not_closed_for_age() {
+    let h = home(None);
+    let mut serving = start(&h, Chain::default(), Network::meeting([Meet::Silent]));
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+    let server = serving.network.server(0).await;
+    server.open().await;
+    server.deliver(codes(&["ref-one"]));
+    serving.screen.window(1, "image").await;
+    let first = std::fs::read_to_string(h.code_file()).unwrap();
+    serving.clock.advance(Duration::from_secs(601));
+    server.deliver(codes(&["ref-two"]));
+    until("the second code", || {
+        std::fs::read_to_string(h.code_file()).is_ok_and(|drawn| drawn != first)
+    })
+    .await;
+    assert_eq!(h.state(), WaState::Linking);
+    serving.end();
+}
+
+/// A yes to link again and then no network, for longer than a request lives:
+/// the session that is kept is not deleted for being old, nor while the
+/// Keychain is locked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relink_left_half_way_keeps_the_session() {
+    let h = with_session("attention").await;
+    let network = Network::meeting([Meet::Refuse]);
+    let mut serving = start(&h, Chain::keyed(), network.clone());
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+    network.server(0).await;
+    serving.end();
+    let before = rows(h.data());
+
+    serving.clock.advance(Duration::from_secs(601));
+    let chain = serving.chain.clone();
+    chain.refuse(Some(KeyError::Locked));
+    let clock = serving.clock.clone();
+    let mut again = start_on(&h, chain, network, Screen::default(), clock);
+    until("it being said", || !h.said().is_empty()).await;
+    assert_eq!(h.said(), "brain needs Keychain access");
+    a_look().await;
+    assert_eq!(h.state(), WaState::Linking);
+    assert_eq!(rows(h.data()), before);
+
+    again.chain.refuse(None);
+    again.clock.advance(Duration::from_secs(60));
+    a_look().await;
+    // The client waits before it dials again.
+    again.clock.advance(Duration::from_secs(60));
+    again.up(1).await;
+    assert_eq!(h.state(), WaState::Linked);
+    assert_eq!(again.chain.changed(), []);
+    assert_eq!(again.screen.count(), 0);
+    again.end();
+}
+
+/// A phone that scanned, and a daemon that stopped before the login: the
+/// phone lists the device, so brain logs in with it whenever it can.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_link_paired_and_left_half_way_logs_in_later() {
+    let h = home(None);
+    let network = Network::meeting([Meet::Silent, Meet::Refuse]);
+    let mut serving = start(&h, Chain::default(), network.clone());
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+    let server = network.server(0).await;
+    server.open().await;
+    server.deliver(codes(&["ref-one"]));
+    serving.screen.window(1, "image").await;
+    server.deliver(pair_success(serving.chain.session(h.data())).await);
+    server
+        .wait_for("its own signature", |node| {
+            node.as_node_ref()
+                .get_optional_child("pair-device-sign")
+                .is_some()
+        })
+        .await;
+    server.deliver(stream_error("515"));
+    network.server(1).await;
+    serving.end();
+
+    serving.clock.advance(Duration::from_secs(601));
+    let chain = serving.chain.clone();
+    let clock = serving.clock.clone();
+    let mut again = start_on(&h, chain, network, Screen::default(), clock);
+    a_look().await;
+    again.clock.advance(Duration::from_secs(60));
+    again.up(2).await;
+    assert_eq!(h.state(), WaState::Linked);
+    assert_eq!(
+        again.chain.changed(),
+        [("write", Item::Session), ("write", Item::Names)]
+    );
+    assert_eq!(again.screen.count(), 0);
+    again.end();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1431,6 +1542,159 @@ async fn what_keeps_failing_waits_longer_each_time() {
     })
     .await
     .expect("never logged in");
+    serving.end();
+}
+
+/// An unlink waits out only its own failures.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlink_does_not_wait_out_an_earlier_failure() {
+    let h = with_session("linked").await;
+    let chain = Chain::keyed();
+    chain.refuse(Some(KeyError::Locked));
+    let mut serving = start(&h, chain, Network::default());
+    until("it being said", || !h.said().is_empty()).await;
+    serving.chain.refuse(None);
+    h.ask(WaRequest::Unlink, &serving.clock);
+    until("the request going", || h.request().is_none()).await;
+    assert_eq!(h.count("wa_session"), 0);
+    serving.end();
+}
+
+/// Only a yes, or an unlink, is worth trying again for at once: a link merely
+/// asked is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_asked_does_not_hurry_what_failed() {
+    let h = with_session("linked").await;
+    let chain = Chain::keyed();
+    chain.refuse(Some(KeyError::Locked));
+    let mut serving = start(&h, chain, Network::default());
+    until("it being said", || !h.said().is_empty()).await;
+    h.ask(WaRequest::Link, &serving.clock);
+    until("the request going", || h.request().is_none()).await;
+    a_look().await;
+    assert_eq!(serving.chain.refused(), 1, "asked again at once");
+    serving.end();
+}
+
+/// Three refusals of the Keychain, each wait but the last passed: the next
+/// failure would wait over two minutes.
+async fn fails_thrice(serving: &Serving) {
+    for (n, wait) in [(1, 33), (2, 65), (3, 0)] {
+        until("a refusal", || serving.chain.refused() == n).await;
+        a_look().await;
+        serving.clock.advance(Duration::from_secs(wait));
+    }
+}
+
+/// Makes the client fail before it dials.
+const NO_COUNT: &str = "CREATE TRIGGER no_count BEFORE INSERT ON wa_backoff
+     BEGIN SELECT RAISE(ABORT, 'no count'); END";
+
+/// Once the failure the trigger makes is said, takes the trigger away: the
+/// next try is no further off than after a first failure.
+async fn tried_again_soon(h: &Home, serving: &Serving, connection: usize) {
+    until("the failure", || h.said().contains("no count")).await;
+    h.sql("DROP TRIGGER no_count");
+    a_look().await;
+    serving.clock.advance(Duration::from_secs(33));
+    a_look().await;
+    // A client that has connected before waits a moment of its own.
+    serving.clock.advance(Duration::from_secs(5));
+    serving.network.server(connection).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_starts_the_waits_over() {
+    let h = with_session("unlinked").await;
+    let chain = Chain::keyed();
+    chain.refuse(Some(KeyError::Locked));
+    let mut serving = start(&h, chain, Network::meeting([Meet::Silent]));
+    fails_thrice(&serving).await;
+    serving.chain.refuse(None);
+    h.sql(NO_COUNT);
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+    tried_again_soon(&h, &serving, 0).await;
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_logs_in_starts_the_waits_over() {
+    let h = with_session("linked").await;
+    let chain = Chain::keyed();
+    chain.refuse(Some(KeyError::Locked));
+    let mut serving = start(&h, chain, Network::default());
+    fails_thrice(&serving).await;
+    serving.chain.refuse(None);
+    serving.clock.advance(Duration::from_secs(129));
+    let server = serving.up(0).await;
+    h.sql(NO_COUNT);
+    server.drop_link();
+    // The wait before the next connection, which the client then fails at.
+    a_look().await;
+    serving.clock.advance(Duration::from_secs(5));
+    tried_again_soon(&h, &serving, 1).await;
+    serving.end();
+}
+
+/// The code holds a secret of the link, so one that cannot be removed is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_file_that_cannot_be_removed_is_reported() {
+    let h = home(None);
+    std::fs::create_dir(h.code_file()).unwrap();
+    let mut serving = start(&h, Chain::default(), Network::default());
+    let why = serving.failure().await;
+    assert!(why.contains("could not remove the code to scan"), "{why}");
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ticks_that_cannot_be_saved_are_said_and_asked_again() {
+    let (h, mut serving) = just_linked().await;
+    h.chat(1, &[1], "Dana");
+    shown_chats(&serving, 2, "pick").await;
+    h.sql(
+        "CREATE TRIGGER no_review BEFORE UPDATE OF reviewed ON wa_account
+         BEGIN SELECT RAISE(ABORT, 'no review'); END",
+    );
+    serving.screen.answer(2, Ok(Some(vec![0])));
+    let why = serving.failure().await;
+    assert!(why.contains("no review"), "{why}");
+    assert_eq!(
+        h.said(),
+        "brain could not save what you ticked; ask to link again"
+    );
+    assert!(!h.reviewed());
+    assert_eq!(h.count("wa_lines"), 1);
+    assert_eq!(serving.screen.count(), 3, "a notice followed");
+
+    h.sql("DROP TRIGGER no_review");
+    h.ask(WaRequest::Link, &serving.clock);
+    let chats = serving.screen.window(3, "pick").await;
+    assert_eq!(chats.items, ["Dana"]);
+    serving.screen.answer(3, Ok(Some(vec![0])));
+    until("the review", || h.reviewed()).await;
+    assert_eq!(h.count("wa_lines"), 0);
+    until("the failure being past", || h.said().is_empty()).await;
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_that_fails_once_open_is_said() {
+    let (h, mut serving) = just_linked().await;
+    h.chat(1, &[1], "Dana");
+    shown_chats(&serving, 2, "pick").await;
+    serving.screen.yes(2);
+    serving.screen.window(3, "offer").await;
+    serving
+        .screen
+        .answer(3, Err(io::Error::other("it went away")));
+    until("it being said", || !h.said().is_empty()).await;
+    assert_eq!(
+        h.said(),
+        "brain could not show the message to copy: it went away"
+    );
     serving.end();
 }
 

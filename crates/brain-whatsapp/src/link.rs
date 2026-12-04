@@ -94,6 +94,8 @@ struct Link {
     /// How many times something failed, and when it is next tried.
     failures: u32,
     retry: Option<Timestamp>,
+    /// When the unlink last seen was asked.
+    unlinking: Option<Timestamp>,
     /// The failure last told, so one that stays is told once.
     told: String,
 }
@@ -116,6 +118,7 @@ pub fn serve(
         offered: false,
         failures: 0,
         retry: None,
+        unlinking: None,
         told: String::new(),
     };
     // A daemon that died left its code behind.
@@ -202,7 +205,10 @@ impl Link {
     /// Closes the window that is up, and with it the code's file.
     fn close(&mut self) {
         self.window = None;
-        let _ = remove(&self.deps.data.join(CODE_FILE));
+        if let Err(e) = remove(&self.deps.data.join(CODE_FILE)) {
+            let e = anyhow::Error::new(e).context("brain could not remove the code to scan");
+            self.failed(e);
+        }
     }
 
     fn close_code(&mut self) {
@@ -240,7 +246,14 @@ impl Link {
     }
 
     /// Draws the code into the file its window shows, and opens the window for the first one.
+    /// Only a device never paired asks for a code, so a link ended here loses no session.
     fn draw(&mut self, code: &str) -> anyhow::Result<()> {
+        let shown = matches!(self.window, Some((Pane::Code, _)));
+        // A code nobody is waiting for is not drawn.
+        let asked_at = self.store()?.wa_account()?.and_then(|a| a.asked_at);
+        if !shown && self.now().duration_since(asked_at.unwrap_or_default()) > STALE {
+            return self.abandon(UNFINISHED);
+        }
         let drawn = QrCode::new(code)?
             .render::<svg::Color>()
             .min_dimensions(380, 380)
@@ -252,7 +265,7 @@ impl Link {
             drawn.as_bytes(),
             Privacy::Private,
         )?;
-        if !matches!(self.window, Some((Pane::Code, _))) {
+        if !shown {
             let image = data.join(CODE_FILE);
             let ask = Ask::Image {
                 title: "Scan with your phone",
@@ -265,6 +278,7 @@ impl Link {
     }
 
     fn up(&mut self) -> anyhow::Result<()> {
+        self.failures = 0;
         self.say("")?;
         if !self.offered {
             self.offered = true;
@@ -337,13 +351,20 @@ impl Link {
                 Ok(Some(ticked)) => {
                     let held: Vec<i64> =
                         ticked.iter().filter_map(|&n| ids.get(n).copied()).collect();
-                    self.store()?.wa_review(&held)?;
+                    if let Err(e) = self.store().and_then(|store| store.wa_review(&held)) {
+                        self.say("brain could not save what you ticked; ask to link again")?;
+                        return Err(e);
+                    }
+                    self.say("")?;
                     self.offer_notice()
                 }
                 Ok(None) => Ok(()),
                 Err(e) => self.say(&format!("brain could not show your chats: {e}")),
             },
-            Pane::Notice => Ok(()),
+            Pane::Notice => match answer {
+                Ok(_) => Ok(()),
+                Err(e) => self.no_notice(&e),
+            },
         }
     }
 
@@ -367,6 +388,7 @@ impl Link {
         // The store starts nothing unless a link is still asked for.
         self.store()?.wa_start_linking(self.now())?;
         self.offered = false;
+        self.failures = 0;
         self.retry = None;
         self.say("")
     }
@@ -391,8 +413,12 @@ impl Link {
         };
         match self.show(Pane::Notice, &ask) {
             Ok(()) => Ok(()),
-            Err(e) => self.say(&format!("brain could not show the message to copy: {e}")),
+            Err(e) => self.no_notice(&e),
         }
+    }
+
+    fn no_notice(&self, why: &io::Error) -> anyhow::Result<()> {
+        self.say(&format!("brain could not show the message to copy: {why}"))
     }
 
     /// Does what the store asks for.
@@ -409,6 +435,11 @@ impl Link {
             let why = "a request to link was too old to act on; ask again";
             self.finish(WaRequest::Link, why)?;
             account.request = None;
+        }
+        // A newly asked unlink waits out no earlier failure.
+        if account.request == Some(WaRequest::Unlink) && self.unlinking != account.asked_at {
+            self.unlinking = account.asked_at;
+            self.retry = None;
         }
         let due = self.retry.is_none_or(|at| now >= at);
         if account.request == Some(WaRequest::Unlink) {
@@ -434,13 +465,7 @@ impl Link {
             && self.client.is_none()
             && matches!(account.state, WaState::Linked | WaState::Linking)
         {
-            // A code nobody is waiting for is not drawn.
-            if account.state == WaState::Linking && age > STALE {
-                store.wa_set_state(WaState::Unlinked)?;
-                self.say(UNFINISHED)?;
-            } else {
-                self.start();
-            }
+            self.start();
         }
         self.show_chats(&account)
     }

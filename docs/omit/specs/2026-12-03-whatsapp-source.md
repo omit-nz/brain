@@ -171,6 +171,7 @@ All with recorded or synthetic protocol fixtures and fakes at the boundary (the 
 - **Chat notes never reach a git remote.** A save folder can be a git repository with a remote. Before a day note is written, brain makes sure `whatsapp/.gitignore` ends with a rule that ignores everything in that folder, itself included, so nobody has to edit a file. If that rule cannot be written, no note is written. A test makes a repository, adds everything and finds nothing from the folder. A person who forces a file into git has done it themselves.
 - **A hold takes the chat out of search at once.** From the moment a chat is held, nothing of it is found or recalled, whether or not the deletion has had its yes. A no keeps the files on disk and still out of search. Why: holding a chat in one step, stored words included, is what a client can be promised.
 - **The link offers a notice to send.** The window that closes the link shows a short text the person can copy to a chat: that brain keeps these messages, that the person's AI assistant may read them, and that the other side can ask for them to be left out. brain never sends it.
+- **The code image is the one file holding a secret of the link.** It is private, removed with its window and at daemon start.
 
 ## Settled in review
 
