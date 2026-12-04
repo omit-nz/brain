@@ -254,17 +254,23 @@ impl Tx<'_> {
     }
 
     /// The linked id `lid` is the number `phone`'s: a hold on either holds both, and what is
-    /// kept under the id becomes the number's. `true` when one of them gained a hold, which may
-    /// have deleted: then `drop_waiting` is owed, and the log emptied after the commit.
-    pub(crate) fn learned(&self, lid: &str, phone: &str, now: Timestamp) -> anyhow::Result<bool> {
+    /// kept under the id becomes the number's. The first is `true` when one of them gained a
+    /// hold, which may have deleted: then `drop_waiting` is owed. The second is `true` when
+    /// words may have been taken out of the store: the log is then emptied after the commit.
+    pub(crate) fn learned(
+        &self,
+        lid: &str,
+        phone: &str,
+        now: Timestamp,
+    ) -> anyhow::Result<(bool, bool)> {
         let names = &self.session.names;
         let [number, linked] = [Jid::new(phone, Server::Pn), Jid::new(lid, Server::Lid)];
         let [pn, lid] = [&number, &linked].map(|jid| chat_hash(names, jid));
         let name_hash = |name: &str| hold::name_hash(names, name);
         let gained = self.wa.link_holds(&pn, &lid, now, &name_hash)?;
         let (short, number) = (lines::short(&linked), lines::short(&number));
-        self.wa.readdress(&lid, &pn, &short, &number)?;
-        Ok(gained)
+        let moved = self.wa.readdress(&lid, &pn, &short, &number)?;
+        Ok((gained, gained || moved))
     }
 
     /// Whether no pending row of `chat` from `sender` is to be kept. Asked in the transaction
@@ -1065,12 +1071,14 @@ impl ProtocolStore for SessionStore {
 
     async fn put_lid_mappings(&self, entries: &[LidPnMappingEntry]) -> Result<()> {
         let entries = entries.to_vec();
-        let gained = self
+        let took = self
             .write(move |tx| {
                 let now = Timestamp::from_second(now_secs())?;
-                let mut gained = false;
+                let [mut gained, mut took] = [false; 2];
                 for entry in &entries {
-                    gained |= tx.learned(&entry.lid, &entry.phone_number, now)?;
+                    let (held, words) = tx.learned(&entry.lid, &entry.phone_number, now)?;
+                    gained |= held;
+                    took |= words;
                     let at = tx.session.key(Table::Lid, &[entry.lid.as_bytes()]);
                     // The number this linked id had before no longer leads to it.
                     if let Some(old) = tx.json::<LidPnMappingEntry>(&at)? {
@@ -1083,11 +1091,11 @@ impl ProtocolStore for SessionStore {
                 if gained {
                     drop_waiting(tx.wa, tx.names(), &tx.own()?)?;
                 }
-                Ok(gained)
+                Ok(took)
             })
             .await?;
-        // What a company's hold deleted leaves the log too.
-        if gained {
+        // What a company's hold deleted leaves the log too, and what an edit or a delete took.
+        if took {
             self.empty_log().await?;
         }
         Ok(())

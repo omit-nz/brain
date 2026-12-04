@@ -2451,9 +2451,9 @@ fn wa_two_chats() -> (tempfile::TempDir, Store) {
              INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text) VALUES
                  (7, X'01', 'M', 0, '2026-12-04', 'text', 'quokka-secret-words'),
                  (9, X'01', 'M', 0, '2026-12-04', 'text', 'chapter two');
-             INSERT INTO wa_pending(chat, sender, msg_id, kind, payload, at) VALUES
-                 (7, X'01', 'N', 'edit', 'quokka-secret-edit', 0),
-                 (9, X'01', 'N', 'edit', 'chapter three', 0);
+             INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at) VALUES
+                 (7, X'01', 'N', 'text', 'quokka-secret-edit', 0, 0),
+                 (9, X'01', 'N', 'text', 'chapter three', 0, 0);
              INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at) VALUES
                  (7, '2026-12-04', 1, 'a.md', X'00', 'x'), (9, '2026-12-04', 1, 'b.md', X'00', 'x');
              INSERT INTO wa_contacts(jid_hash, name) VALUES
@@ -2958,6 +2958,56 @@ fn a_day_that_quotes_what_a_hold_takes_has_held_words() {
     }
 }
 
+/// A message known under both of a person's addresses keeps what was done to it under either,
+/// and of two waiting edits the newer, in a chat of their own and in a group.
+#[test]
+fn a_pair_keeps_what_was_done_to_a_message_under_either_address() {
+    let (data, store) = wa_linked_id();
+    execute(
+        data.path(),
+        "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group) VALUES (3, 'v', X'20', 'Ana', 0);
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, sender_name, text, state,
+             edited_at) VALUES
+             (1, X'10', 'e', 0, '2026-12-04', 'text', 'Ana', 'edited', 'edited', 5),
+             (3, X'20', 'e', 0, '2026-12-04', 'text', 'Ana', 'as first said', 'live', NULL),
+             (1, X'10', 'd', 0, '2026-12-04', 'text', 'Ana', 'to be deleted', 'live', NULL),
+             (3, X'20', 'd', 0, '2026-12-04', 'deleted', 'Ana', NULL, 'deleted', NULL),
+             (1, X'10', 'u', 0, '2026-12-04', 'unreadable', 'Ana', 'not read', 'live', NULL),
+             (3, X'20', 'u', 0, '2026-12-04', 'text', 'Ana', 'read', 'live', NULL);
+         INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at) VALUES
+             (1, X'10', 'p', 'text', 'older', 1, 0), (3, X'20', 'p', 'text', 'newer', 2, 0),
+             (1, X'10', 'q', 'text', 'newer', 2, 0), (3, X'20', 'q', 'text', 'older', 1, 0),
+             (2, X'10', 'r', 'text', 'newer', 2, 0), (2, X'20', 'r', 'text', 'older', 1, 0);
+         INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             VALUES (3, '2026-12-04', 1, 'a.md', X'00', 'x');",
+    );
+
+    readdress(&store);
+
+    let conn = Connection::open(data.path().join(files::STORE)).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        let mut st = conn.prepare(sql).unwrap();
+        let rows = st.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(
+        rows(
+            "SELECT msg_id || ' ' || chat || ' ' || state || ' ' || coalesce(text, '-')
+             FROM wa_lines WHERE msg_id IN ('d', 'e', 'u') ORDER BY msg_id"
+        ),
+        ["d 3 deleted ", "e 3 edited edited", "u 3 live read"]
+    );
+    assert_eq!(
+        rows("SELECT msg_id || ' ' || chat || ' ' || text FROM wa_pending ORDER BY msg_id"),
+        ["p 3 newer", "q 3 newer", "r 2 newer"]
+    );
+    // The note had the words of what the pair took away.
+    assert_eq!(
+        rows("SELECT chat || ' ' || day || ' ' || path FROM wa_withdrawn"),
+        ["3 2026-12-04 a.md"]
+    );
+}
+
 /// A chat brain has made something of, or one either address of which is held, stays where it is.
 #[test]
 fn a_linked_ids_chat_with_notes_or_a_hold_is_not_moved() {
@@ -2968,10 +3018,6 @@ fn a_linked_ids_chat_with_notes_or_a_hold_is_not_moved() {
         format!(
             "{chat} INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
              VALUES (1, '2026-12-04', 1, 'a.md', X'00', 'x')"
-        ),
-        format!(
-            "{chat} INSERT INTO wa_pending(chat, sender, msg_id, kind, at)
-             VALUES (1, X'10', 'p', 'edit', 0)"
         ),
         "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'10', 'person')".to_string(),
         "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'20', 'person')".to_string(),
@@ -3034,8 +3080,8 @@ fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
              SELECT 1, id, X'0A', 'Ana', 0 FROM vaults;
          INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
              VALUES (1, X'0A', 'M', 0, '2026-12-04', 'text', 'quokka-secret-words');
-         INSERT INTO wa_pending(chat, sender, msg_id, kind, payload, at)
-             VALUES (1, X'0A', 'N', 'edit', 'quokka-secret-edit', 0);
+         INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at)
+             VALUES (1, X'0A', 'N', 'text', 'quokka-secret-edit', 0, 0);
          INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0C', 'person');
          INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, claim_hash, rendered_at)
              VALUES (1, '2026-12-04', 1, 'a.md', X'00', X'01', 'x');",
@@ -3194,7 +3240,7 @@ fn a_change_to_what_a_day_is_rendered_from_marks_it() {
          VALUES (7, X'30', 'moved', 0, '2026-12-01', 'text')",
     );
     assert_eq!(
-        after(&|tx| tx.readdress(&[0x30], &[0x31], "30", "31")),
+        after(&|tx| tx.readdress(&[0x30], &[0x31], "30", "31").map(drop)),
         ["7 2026-12-01"]
     );
     // A day brain forgot it had written.

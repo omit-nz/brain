@@ -1919,6 +1919,43 @@ async fn a_message_that_cannot_be_stored_is_not_acknowledged() {
     assert_eq!(stored(data.path()).state, WaState::Attention);
 }
 
+/// A delete for everyone that cannot be stored is not acknowledged: the words it takes would
+/// stay otherwise, and the server would never send it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_for_everyone_that_cannot_be_stored_is_not_acknowledged() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let from = Jid::new("15550000010", Server::Pn);
+    server.deliver(first_message(&device, &from, "D", "hello").await);
+    answered(&server, "D").await;
+    refusing(data.path(), "UPDATE ON wa_lines");
+    let mut key = wa::MessageKey::default();
+    key.id = Some("D".into());
+    key.from_me = Some(true);
+    let mut protocol = wa::message::ProtocolMessage::default();
+    protocol.r#type = Some(wa::message::protocol_message::Type::REVOKE);
+    protocol.key = Some(key).into();
+    let mut revoke = wa::Message::default();
+    revoke.protocol_message = Some(protocol).into();
+    let mut stanza = first_encrypted(&device, &from, "R", &revoke).await;
+    stanza.attrs.insert("edit", "7".to_string());
+
+    server.deliver(stanza);
+
+    let why = client.failure().await;
+    assert!(why.ends_with("refused: UPDATE ON wa_lines"), "{why}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        answers(&server, "R").len(),
+        0,
+        "{:?}",
+        answers(&server, "R")
+    );
+    client.stopped().await;
+}
+
 /// Half an hour each side of a UTC midnight: wherever this computer is, but at UTC itself, one of
 /// them falls on another day there.
 const NEAR_MIDNIGHT: [i64; 2] = [1_796_427_000, 1_796_430_600];

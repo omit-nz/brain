@@ -53,12 +53,17 @@ CREATE TABLE wa_lines (
     text TEXT,
     quote TEXT,
     -- Whose words the quote is, so that a hold finds them: the hashes of the chat it was said in
-    -- and of who said it.
+    -- and of who said it. And which message, so that an edit or a delete of it finds them.
     quote_chat BLOB,
     quote_author BLOB,
+    quote_id TEXT,
     voice TEXT NOT NULL DEFAULT 'none' CHECK (voice IN ('none', 'pending', 'done')),
     media_ref BLOB,
+    -- A deleted line with no `text` was deleted before it arrived: it shows nowhere, and is there
+    -- so that it never does.
     state TEXT NOT NULL DEFAULT 'live' CHECK (state IN ('live', 'edited', 'deleted')),
+    -- When the edit the line shows was made, in milliseconds, so that no older one replaces it.
+    edited_at INTEGER,
     PRIMARY KEY (chat, sender, msg_id)
 );
 CREATE INDEX wa_lines_day ON wa_lines(chat, day, at);
@@ -67,6 +72,9 @@ CREATE INDEX wa_lines_sender ON wa_lines(sender);
 -- And what quotes them. Every message of a linked id's person says the pair, which asks these.
 CREATE INDEX wa_lines_quote_chat ON wa_lines(quote_chat) WHERE quote_chat IS NOT NULL;
 CREATE INDEX wa_lines_quote_author ON wa_lines(quote_author) WHERE quote_author IS NOT NULL;
+CREATE INDEX wa_lines_quote_id ON wa_lines(quote_id) WHERE quote_id IS NOT NULL;
+-- An edit or a delete names its message by id before brain knows its chat has it.
+CREATE INDEX wa_lines_msg_id ON wa_lines(msg_id);
 -- A chat's folder is its own, on a disk that ignores case too.
 CREATE UNIQUE INDEX wa_chats_dir ON wa_chats(vault, dir COLLATE NOCASE);
 
@@ -74,15 +82,17 @@ CREATE UNIQUE INDEX wa_chats_dir ON wa_chats(vault, dir COLLATE NOCASE);
 -- themselves.
 CREATE TABLE wa_contacts (jid_hash BLOB PRIMARY KEY, name TEXT NOT NULL);
 
--- An edit that came before its original.
+-- An edit that came before its original. A delete that did is a line of its own.
 CREATE TABLE wa_pending (
     chat INTEGER NOT NULL REFERENCES wa_chats(id),
     sender BLOB NOT NULL,
     msg_id TEXT NOT NULL,
     kind TEXT NOT NULL,
-    payload TEXT,
-    at INTEGER NOT NULL,
-    PRIMARY KEY (chat, sender, msg_id, kind)
+    text TEXT NOT NULL,
+    -- When the edit was made, in milliseconds, and when brain set it aside, in seconds.
+    edited_at INTEGER NOT NULL,
+    parked_at INTEGER NOT NULL,
+    PRIMARY KEY (chat, sender, msg_id)
 );
 
 -- What the renderer last wrote for a day; a day too long for one file has more parts.
@@ -139,3 +149,12 @@ CREATE TABLE wa_purge (
 -- Records of day notes with held words whose day brain forgot with its group. They stay out of
 -- every answer wherever their files go.
 CREATE TABLE wa_kept (note TEXT PRIMARY KEY);
+
+-- Day notes that had words their sender has since edited or deleted, until the index and the
+-- traces have nothing of them. One the person has made theirs stays here while it is there.
+CREATE TABLE wa_withdrawn (
+    chat INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (chat, day, path)
+);

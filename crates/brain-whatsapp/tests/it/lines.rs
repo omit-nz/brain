@@ -9,11 +9,13 @@ use brain_whatsapp::hold::{Delete, HeldBy};
 use brain_whatsapp::{DayKey, SessionStore};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use jiff::SignedDuration;
 use jiff::civil::{Date, date};
 use jiff::tz::{Offset, TimeZone};
 use whatsapp_rust::Jid;
 use whatsapp_rust::types::events::{
-    ContactUpdate, DecryptFailMode, Event, InboundMessage, UnavailableType, UndecryptableMessage,
+    ContactUpdate, DecryptFailMode, DeleteMessageForMeUpdate, Event, InboundMessage,
+    UnavailableType, UndecryptableMessage,
 };
 use whatsapp_rust::wacore::store::Device;
 use whatsapp_rust::wacore::store::traits::{DeviceStore, ProtocolStore};
@@ -318,25 +320,28 @@ fn protocol(kind: wa::message::protocol_message::Type, text: &str) -> wa::Messag
 }
 
 #[tokio::test]
-async fn edits_revokes_and_deletes_for_me_reach_no_row() {
+async fn an_edit_or_delete_that_names_no_message_reaches_no_row() {
     use wa::message::protocol_message::Type;
     let (h, session) = linked().await;
-    let edit = |attribute| {
+    let attributed = |attribute| {
         let mut info = info(PN, PN, "m1", "quokka-name");
         info.edit = attribute;
         info
     };
     let plain = || info(PN, PN, "m1", "quokka-name");
+    // None of these says which message it is about.
     let edited = protocol(Type::MESSAGE_EDIT, "quokka-edit");
 
     for (info, message) in [
-        (edit(EditAttribute::MessageEdit), words("quokka-edit")),
-        (edit(EditAttribute::SenderRevoke), words("quokka-edit")),
-        (edit(EditAttribute::AdminRevoke), words("quokka-edit")),
+        (attributed(EditAttribute::MessageEdit), words("quokka-edit")),
+        (
+            attributed(EditAttribute::SenderRevoke),
+            words("quokka-edit"),
+        ),
+        (attributed(EditAttribute::AdminRevoke), words("quokka-edit")),
         (plain(), edited.clone()),
         (plain(), protocol(Type::REVOKE, "quokka-edit")),
         (plain(), wrapped(edited.clone(), "edited")),
-        (plain(), wrapped(words("quokka-edit"), "edited")),
         (plain(), wrapped(edited.clone(), "sent")),
         (plain(), wrapped(edited, "ephemeral")),
     ] {
@@ -351,6 +356,703 @@ async fn edits_revokes_and_deletes_for_me_reach_no_row() {
     for words in ["quokka-edit", "quokka-name"] {
         assert!(!h.on_disk(words), "{words}");
     }
+}
+
+/// The id a message of a change goes by: not the id of the line it changes.
+const CHANGE: &str = "change";
+
+/// A protocol message about the line `target`, as the sender's client makes it.
+fn changes(
+    kind: wa::message::protocol_message::Type,
+    target: &str,
+) -> wa::message::ProtocolMessage {
+    let mut key = wa::MessageKey::default();
+    key.id = Some(target.into());
+    key.from_me = Some(true);
+    let mut protocol = wa::message::ProtocolMessage::default();
+    protocol.r#type = Some(kind);
+    protocol.key = Some(key).into();
+    protocol
+}
+
+fn carrying(protocol: wa::message::ProtocolMessage) -> wa::Message {
+    let mut message = wa::Message::default();
+    message.protocol_message = Some(protocol).into();
+    message
+}
+
+/// The edit of `target` to say `text`, made `later` seconds after `AT`.
+fn edit_of(target: &str, text: &str, later: i64) -> wa::Message {
+    let mut protocol = changes(wa::message::protocol_message::Type::MESSAGE_EDIT, target);
+    protocol.edited_message = Some(words(text)).into();
+    protocol.timestamp_ms = Some((seconds() + later) * 1000);
+    carrying(protocol)
+}
+
+/// What the port knows of a stanza that changes a line, as `attribute` says it does.
+fn changing(chat: &str, sender: &str, attribute: EditAttribute) -> MessageInfo {
+    let mut info = info(chat, sender, CHANGE, "Pat");
+    info.edit = attribute;
+    info
+}
+
+/// Each line as its id, its state, its kind and its words.
+fn states(h: &Home) -> Vec<String> {
+    h.text(
+        "SELECT msg_id || '|' || state || '|' || kind || '|' || coalesce(text, '-')
+         FROM wa_lines ORDER BY msg_id, rowid",
+    )
+}
+
+#[tokio::test]
+async fn edit_replaces_the_line_and_marks_it() {
+    let (h, session) = linked().await;
+    keep(&session, info(PN, PN, "m1", "Pat"), words("quokka-first")).await;
+    let edit = changing(PN, PN, EditAttribute::MessageEdit);
+
+    let changed = keep(&session, edit, edit_of("m1", "second", 60)).await;
+
+    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    assert_eq!(states(&h), ["m1|edited|text|second"]);
+    assert!(!h.on_disk("quokka-first"));
+}
+
+/// The delete of `target` for everyone, as its sender's client makes it, or with `author` as a
+/// group's admin does of another's.
+fn revoke_of(target: &str, author: Option<&str>) -> wa::Message {
+    let mut protocol = changes(wa::message::protocol_message::Type::REVOKE, target);
+    let key = protocol.key.as_option_mut().unwrap();
+    key.from_me = Some(author.is_none());
+    key.participant = author.map(str::to_owned);
+    carrying(protocol)
+}
+
+/// Its sender deletes `target` in the direct chat with `PN`.
+async fn revoke(session: &SessionStore, target: &str) -> Vec<DayKey> {
+    let info = changing(PN, PN, EditAttribute::SenderRevoke);
+    keep(session, info, revoke_of(target, None)).await
+}
+
+/// Its sender edits `target` in the direct chat with `PN`.
+async fn edit(session: &SessionStore, target: &str, text: &str, later: i64) -> Vec<DayKey> {
+    let info = changing(PN, PN, EditAttribute::MessageEdit);
+    keep(session, info, edit_of(target, text, later)).await
+}
+
+/// The message `id` of `PN` in their chat with the person.
+async fn said(session: &SessionStore, id: &str, text: &str) -> Vec<DayKey> {
+    keep(session, info(PN, PN, id, "Pat"), words(text)).await
+}
+
+fn parked(h: &Home) -> Vec<String> {
+    h.text("SELECT msg_id || '|' || text FROM wa_pending ORDER BY msg_id")
+}
+
+#[tokio::test]
+async fn delete_for_everyone_takes_the_words_out_of_the_line() {
+    let (h, session) = linked().await;
+    let mut audio = wa::message::AudioMessage::default();
+    audio.ptt = Some(true);
+    let mut voice = wa::Message::default();
+    voice.audio_message = Some(audio).into();
+    said(&session, "m1", "quokka-words").await;
+    keep(&session, info(PN, PN, "v1", "Pat"), voice).await;
+
+    assert_eq!(revoke(&session, "m1").await, [day(1, date(2026, 12, 5))]);
+    revoke(&session, "v1").await;
+
+    assert_eq!(states(&h), ["m1|deleted|deleted|", "v1|deleted|deleted|"]);
+    assert_eq!(
+        h.text(
+            "SELECT voice || (media_ref IS NULL) || (edited_at IS NULL) FROM wa_lines
+             WHERE msg_id = 'v1'"
+        ),
+        ["none11"]
+    );
+    assert!(!h.on_disk("quokka-words"));
+}
+
+/// Nothing replaces a delete: no edit, no resend, no later delete by another hand.
+#[tokio::test]
+async fn nothing_brings_a_deleted_line_back() {
+    let (h, session) = linked().await;
+    said(&session, "m1", "quokka-words").await;
+    revoke(&session, "m1").await;
+
+    assert_eq!(edit(&session, "m1", "quokka-edit", 60).await, []);
+    assert_eq!(said(&session, "m1", "quokka-words").await, []);
+    assert_eq!(revoke(&session, "m1").await, []);
+
+    assert_eq!(states(&h), ["m1|deleted|deleted|"]);
+    assert_eq!(parked(&h), Vec::<String>::new());
+    for words in ["quokka-words", "quokka-edit"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+}
+
+#[tokio::test]
+async fn an_older_edit_replaces_no_newer_one_and_the_same_one_changes_nothing() {
+    let (h, session) = linked().await;
+    said(&session, "m1", "first").await;
+    edit(&session, "m1", "third", 120).await;
+
+    assert_eq!(edit(&session, "m1", "quokka-second", 60).await, []);
+    assert_eq!(edit(&session, "m1", "third", 120).await, []);
+
+    assert_eq!(states(&h), ["m1|edited|text|third"]);
+    assert!(!h.on_disk("quokka-second"));
+}
+
+#[tokio::test]
+async fn edit_or_delete_before_the_original_is_parked_or_tombstoned() {
+    let (h, session) = linked().await;
+    // The edits come in the wrong order.
+    assert_eq!(edit(&session, "m1", "third", 120).await, []);
+    assert_eq!(edit(&session, "m1", "quokka-second", 60).await, []);
+    assert_eq!(parked(&h), ["m1|third"]);
+    // A delete takes what was set aside, and no edit is set aside after it.
+    edit(&session, "m2", "quokka-parked", 60).await;
+    assert_eq!(revoke(&session, "m2").await, []);
+    edit(&session, "m2", "quokka-late", 90).await;
+    assert_eq!(parked(&h), ["m1|third"]);
+    assert_eq!(states(&h), ["m2|deleted|deleted|-"]);
+    for words in ["quokka-second", "quokka-parked", "quokka-late"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+
+    // The originals come, and one comes again.
+    assert_eq!(
+        said(&session, "m1", "quokka-first").await,
+        [day(1, date(2026, 12, 5))]
+    );
+    assert_eq!(said(&session, "m2", "quokka-deleted").await, []);
+    assert_eq!(said(&session, "m1", "quokka-first").await, []);
+
+    assert_eq!(states(&h), ["m1|edited|text|third", "m2|deleted|deleted|-"]);
+    assert_eq!(parked(&h), Vec::<String>::new());
+    for words in ["quokka-first", "quokka-deleted"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+}
+
+#[tokio::test]
+async fn an_edit_that_comes_before_a_voice_note_leaves_no_way_to_its_audio() {
+    let (h, session) = linked().await;
+    let mut audio = wa::message::AudioMessage::default();
+    audio.ptt = Some(true);
+    let mut voice = wa::Message::default();
+    voice.audio_message = Some(audio).into();
+    edit(&session, "v1", "written", 60).await;
+
+    keep(&session, info(PN, PN, "v1", "Pat"), voice).await;
+
+    assert_eq!(
+        h.text("SELECT voice || (media_ref IS NULL) || text FROM wa_lines"),
+        ["none1written"]
+    );
+}
+
+/// The delete of a line that has not arrived is made on the day it was made.
+#[tokio::test]
+async fn a_tombstone_has_the_day_and_zone_of_the_delete() {
+    let (h, session) = linked().await;
+
+    revoke(&session, "m1").await;
+
+    assert_eq!(
+        h.text(
+            "SELECT day || ' ' || utc_offset || ' ' || at || ' ' || (sender_name IS NULL)
+             FROM wa_lines"
+        ),
+        [format!("2026-12-05 7200 {} 1", seconds())]
+    );
+    assert_eq!(chat_names(&h), ["+15550001111"]);
+}
+
+/// A delete or an edit applies to the sender's own message, whoever names its id. An admin's
+/// delete in a group is the one thing done to another's.
+#[tokio::test]
+async fn another_persons_stanza_naming_the_id_changes_nothing() {
+    let (h, session) = linked().await;
+    let theirs = |attribute| changing(GROUP, OTHER, attribute);
+    keep(&session, info(GROUP, PN, "g1", "Pat"), words("one")).await;
+    keep(&session, info(GROUP, PN, "g2", "Pat"), words("two")).await;
+    said(&session, "m1", "direct").await;
+    keep(&session, mine(PN, "own"), words("mine")).await;
+    let before = states(&h);
+    // As the other member: their own delete and edit, a delete that claims to be an admin's in
+    // the message and not in the stanza, and one that is an admin's by its stanza only.
+    let attempts = [
+        (theirs(EditAttribute::SenderRevoke), revoke_of("g1", None)),
+        (
+            theirs(EditAttribute::MessageEdit),
+            edit_of("g1", "forged", 60),
+        ),
+        (
+            theirs(EditAttribute::SenderRevoke),
+            revoke_of("g1", Some(PN)),
+        ),
+        (theirs(EditAttribute::AdminRevoke), revoke_of("g1", None)),
+        // In a direct chat there is no admin: the other side takes none of the person's.
+        (
+            changing(PN, PN, EditAttribute::AdminRevoke),
+            revoke_of("own", Some(OWN)),
+        ),
+        // Nor does a chat's stanza reach a line of another chat.
+        (
+            changing(GROUP, PN, EditAttribute::SenderRevoke),
+            revoke_of("m1", None),
+        ),
+    ];
+
+    for (n, (info, message)) in attempts.into_iter().enumerate() {
+        assert_eq!(keep(&session, info, message).await, [], "{n}");
+    }
+
+    let after: Vec<String> = states(&h)
+        .into_iter()
+        .filter(|line| !line.ends_with('-'))
+        .collect();
+    assert_eq!(after, before);
+
+    keep(
+        &session,
+        theirs(EditAttribute::AdminRevoke),
+        revoke_of("g1", Some(PN)),
+    )
+    .await;
+
+    assert_eq!(
+        h.text("SELECT state || kind FROM wa_lines WHERE msg_id = 'g1' AND text = ''"),
+        ["deletedremoved"]
+    );
+}
+
+/// An admin takes the person's own message, named by either of their addresses.
+#[tokio::test]
+async fn an_admin_takes_the_persons_own_message() {
+    let (h, session) = linked().await;
+    keep(&session, mine(GROUP, "g1"), words("mine")).await;
+
+    keep(
+        &session,
+        changing(GROUP, OTHER, EditAttribute::AdminRevoke),
+        revoke_of("g1", Some(OWN_LID)),
+    )
+    .await;
+
+    assert_eq!(states(&h), ["g1|deleted|removed|"]);
+}
+
+#[tokio::test]
+async fn delete_for_me_changes_nothing() {
+    let (h, session) = linked().await;
+    said(&session, "m1", "kept").await;
+    let mut action = wa::sync_action_value::DeleteMessageForMeAction::default();
+    action.delete_media = Some(true);
+    let for_me = Event::DeleteMessageForMeUpdate(
+        DeleteMessageForMeUpdate::builder()
+            .chat_jid(jid(PN))
+            .message_id("m1".to_owned())
+            .from_me(false)
+            .timestamp(Timestamp::from_secs(seconds()).unwrap())
+            .action(Box::new(action))
+            .from_full_sync(false)
+            .build(),
+    );
+
+    assert_eq!(session.keep_event(&for_me, &zone()).await.unwrap(), []);
+
+    assert_eq!(states(&h), ["m1|live|text|kept"]);
+}
+
+/// An edit the port could not open, and one whose new content brain does not read, still take
+/// the words the line had.
+#[tokio::test]
+async fn an_edit_that_cannot_be_read_still_takes_the_earlier_words() {
+    let (h, session) = linked().await;
+    said(&session, "m1", "quokka-one").await;
+    said(&session, "m2", "quokka-two").await;
+    let mut target = wa::MessageKey::default();
+    target.id = Some("m1".into());
+    let mut secret = wa::message::SecretEncryptedMessage::default();
+    secret.secret_enc_type =
+        Some(wa::message::secret_encrypted_message::SecretEncType::MESSAGE_EDIT);
+    secret.target_message_key = Some(target).into();
+    let mut sealed = wa::Message::default();
+    sealed.secret_encrypted_message = Some(secret).into();
+    let mut unknown = changes(wa::message::protocol_message::Type::MESSAGE_EDIT, "m2");
+    unknown.edited_message = Some(wa::Message::default()).into();
+
+    let stanza = || changing(PN, PN, EditAttribute::MessageEdit);
+    keep(&session, stanza(), sealed).await;
+    keep(&session, stanza(), carrying(unknown)).await;
+
+    assert_eq!(
+        states(&h),
+        [
+            "m1|edited|unread|[could not read this edit]",
+            "m2|edited|unread|[could not read this edit]",
+        ]
+    );
+    for words in ["quokka-one", "quokka-two"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+    // The original sent again does not bring them back, as it would a message not read.
+    said(&session, "m1", "quokka-one").await;
+    assert!(!h.on_disk("quokka-one"));
+}
+
+#[tokio::test]
+async fn an_edit_replaces_a_line_that_could_not_be_read() {
+    let (h, session) = linked().await;
+    undecryptable(&session, info(PN, PN, "m1", ""), DecryptFailMode::Show).await;
+
+    edit(&session, "m1", "second", 60).await;
+    said(&session, "m1", "quokka-first").await;
+
+    assert_eq!(states(&h), ["m1|edited|text|second"]);
+    assert!(!h.on_disk("quokka-first"));
+}
+
+/// A held chat keeps what it had until the person says yes, so a delete there still takes its
+/// words, and an edit takes the old ones and stores no new ones.
+#[tokio::test]
+async fn a_held_chat_takes_no_new_words_and_still_gives_up_old_ones() {
+    let (h, session) = linked().await;
+    said(&session, "m1", "quokka-one").await;
+    said(&session, "m2", "quokka-two").await;
+    h.set("+15550001111", HeldBy::Person, Delete::OnAYes);
+
+    edit(&session, "m1", "quokka-new", 60).await;
+    revoke(&session, "m2").await;
+    edit(&session, "m3", "quokka-parked", 60).await;
+    revoke(&session, "m4").await;
+
+    assert_eq!(states(&h), ["m1|edited|text|", "m2|deleted|deleted|"]);
+    assert_eq!(parked(&h), Vec::<String>::new());
+    for words in ["quokka-one", "quokka-two", "quokka-new", "quokka-parked"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+}
+
+/// A message of a history chunk that is a notice where a deleted one was.
+fn notice(
+    chat: &str,
+    id: &str,
+    from_me: bool,
+    participant: Option<&str>,
+    stub: wa::web_message_info::StubType,
+) -> wa::HistorySyncMsg {
+    let mut message = past(chat, id, from_me, participant, "");
+    let info = message.message.as_option_mut().unwrap();
+    info.message = None.into();
+    info.message_stub_type = Some(stub);
+    message
+}
+
+/// A message of a history chunk that says `message`.
+fn saying(chat: &str, id: &str, message: wa::Message) -> wa::HistorySyncMsg {
+    let mut past = past(chat, id, false, None, "");
+    past.message.as_option_mut().unwrap().message = Some(message).into();
+    past
+}
+
+fn synced(conversations: Vec<wa::Conversation>) -> Vec<u8> {
+    let mut sync = wa::HistorySync::default();
+    sync.sync_type = wa::history_sync::HistorySyncType::RECENT;
+    sync.conversations = conversations;
+    zipped(&sync)
+}
+
+#[tokio::test]
+async fn history_says_edits_and_deletes_in_its_own_shapes() {
+    use wa::web_message_info::StubType;
+    let (h, session) = linked().await;
+    said(&session, "m1", "quokka-one").await;
+    said(&session, "m2", "quokka-two").await;
+    keep(
+        &session,
+        info(GROUP, PN, "g1", "Pat"),
+        words("quokka-group"),
+    )
+    .await;
+    let chunk = synced(vec![
+        conversation(
+            PN,
+            None,
+            vec![
+                notice(PN, "m1", false, None, StubType::REVOKE),
+                // An edit as a message of its own, under its own id.
+                saying(PN, "e2", edit_of("m2", "edited two", 60)),
+                // An edited message as it now is, plain and as the protocol says it.
+                saying(PN, "m3", wrapped(words("edited three"), "edited")),
+                saying(
+                    PN,
+                    "m4",
+                    wrapped(edit_of("m4", "edited four", 60), "edited"),
+                ),
+                notice(PN, "m5", false, None, StubType::REVOKE),
+            ],
+        ),
+        conversation(
+            GROUP,
+            None,
+            vec![notice(GROUP, "g1", false, Some(PN), StubType::ADMIN_REVOKE)],
+        ),
+    ]);
+
+    session.keep_history(&chunk, &zone()).await.unwrap();
+
+    assert_eq!(
+        states(&h),
+        [
+            "g1|deleted|removed|",
+            "m1|deleted|deleted|",
+            "m2|edited|text|edited two",
+            "m3|edited|text|edited three",
+            "m5|deleted|deleted|-",
+        ]
+    );
+    // The protocol's form of `m4` came with no line of it: it waits for one.
+    assert_eq!(parked(&h), ["m4|edited four"]);
+    for words in ["quokka-one", "quokka-two", "quokka-group"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+}
+
+/// A chunk with what the messages first said, brought again after they were edited and deleted,
+/// undoes neither.
+#[tokio::test]
+async fn a_replayed_history_sync_undoes_no_edit_and_no_delete() {
+    let (h, session) = linked().await;
+    let first = synced(vec![conversation(
+        PN,
+        None,
+        vec![
+            past(PN, "m1", false, None, "quokka-one"),
+            past(PN, "m2", false, None, "quokka-two"),
+            saying(PN, "m3", wrapped(words("as history had it"), "edited")),
+        ],
+    )]);
+    session.keep_history(&first, &zone()).await.unwrap();
+    edit(&session, "m1", "second", 60).await;
+    revoke(&session, "m2").await;
+    edit(&session, "m3", "edited since", 60).await;
+    let after = states(&h);
+
+    session.keep_history(&first, &zone()).await.unwrap();
+
+    assert_eq!(states(&h), after);
+    assert_eq!(
+        after,
+        [
+            "m1|edited|text|second",
+            "m2|deleted|deleted|",
+            "m3|edited|text|edited since",
+        ]
+    );
+    for words in ["quokka-one", "quokka-two", "as history had it"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+}
+
+/// Words quoted from a message leave with it, whenever the reply comes.
+#[tokio::test]
+async fn a_quote_leaves_with_what_it_quotes() {
+    let (h, session) = linked().await;
+    let quoting = |target: &str, quoted: &str| {
+        let mut reply = reply(words(quoted), PN, None);
+        let text = reply.extended_text_message.as_option_mut().unwrap();
+        text.context_info.as_option_mut().unwrap().stanza_id = Some(target.into());
+        reply
+    };
+    let send =
+        async |id: &str, reply: wa::Message| keep(&session, info(PN, PN, id, "Pat"), reply).await;
+    for id in ["m1", "m2", "m5"] {
+        said(&session, id, "x").await;
+    }
+    send("r1", quoting("m1", "quokka-edited")).await;
+    send("r2", quoting("m2", "quokka-deleted")).await;
+    send("r5", quoting("m5", "stays")).await;
+    // Another's edit of the id takes nothing.
+    keep(
+        &session,
+        changing(PN, OTHER, EditAttribute::MessageEdit),
+        edit_of("m5", "forged", 60),
+    )
+    .await;
+    // Quoted before it arrived, then taken back before it arrived.
+    send("r3", quoting("m3", "quokka-unseen")).await;
+
+    edit(&session, "m1", "second", 60).await;
+    revoke(&session, "m2").await;
+    revoke(&session, "m3").await;
+    edit(&session, "m4", "second", 60).await;
+    // Replies that come after.
+    for (id, target) in [("s1", "m1"), ("s2", "m2"), ("s4", "m4")] {
+        send(id, quoting(target, "quokka-after")).await;
+    }
+
+    assert_eq!(
+        h.text(
+            "SELECT msg_id || coalesce(' ' || quote, '') FROM wa_lines WHERE text = 'yes'
+                ORDER BY msg_id"
+        ),
+        ["r1", "r2", "r3", "r5 stays", "s1", "s2", "s4"]
+    );
+    for words in [
+        "quokka-edited",
+        "quokka-deleted",
+        "quokka-unseen",
+        "quokka-after",
+    ] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+}
+
+/// An edit or a delete under a linked id nobody has paired finds its line once the pair is
+/// learned.
+#[tokio::test]
+async fn what_waits_under_a_linked_id_finds_its_line_once_the_pair_is_learned() {
+    let (h, session) = linked().await;
+    let by_id = |attribute| changing(LID, LID, attribute);
+    // Waiting, then paired, then the originals.
+    keep(
+        &session,
+        by_id(EditAttribute::MessageEdit),
+        edit_of("m1", "edited one", 60),
+    )
+    .await;
+    keep(
+        &session,
+        by_id(EditAttribute::SenderRevoke),
+        revoke_of("m2", None),
+    )
+    .await;
+    // The originals under the number first, then what waits meets them at the pair.
+    said(&session, "m3", "quokka-three").await;
+    said(&session, "m4", "quokka-four").await;
+    keep(
+        &session,
+        by_id(EditAttribute::MessageEdit),
+        edit_of("m3", "edited three", 60),
+    )
+    .await;
+    keep(
+        &session,
+        by_id(EditAttribute::SenderRevoke),
+        revoke_of("m4", None),
+    )
+    .await;
+    assert_eq!(parked(&h), ["m1|edited one", "m3|edited three"]);
+
+    let mut paired = info(PN, PN, "p", "Pat");
+    paired.source.sender_alt = Some(jid(LID));
+    keep(&session, paired, words("paired")).await;
+    said(&session, "m1", "quokka-one").await;
+    said(&session, "m2", "quokka-two").await;
+
+    assert_eq!(
+        states(&h),
+        [
+            "m1|edited|text|edited one",
+            "m2|deleted|deleted|-",
+            "m3|edited|text|edited three",
+            "m4|deleted|deleted|",
+            "p|live|text|paired",
+        ]
+    );
+    assert_eq!(parked(&h), Vec::<String>::new());
+    assert_eq!(h.count("wa_chats"), 1);
+    for words in ["quokka-one", "quokka-two", "quokka-three", "quokka-four"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+}
+
+/// A linked id's chat that stayed beside its number's, with a note of its own, still has what
+/// waits there for the line.
+#[tokio::test]
+async fn an_edit_waiting_in_a_chat_that_stayed_finds_its_line() {
+    let (h, session) = linked().await;
+    keep(&session, info(LID, LID, "old", "Pat"), words("old")).await;
+    keep(
+        &session,
+        changing(LID, LID, EditAttribute::MessageEdit),
+        edit_of("m1", "edited one", 60),
+    )
+    .await;
+    said(&session, "new", "new").await;
+    h.run("UPDATE wa_chats SET dir = 'Pat' WHERE id = 1");
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+
+    said(&session, "m1", "quokka-one").await;
+
+    assert_eq!(
+        h.text("SELECT chat || text FROM wa_lines WHERE msg_id = 'm1'"),
+        ["1edited one"]
+    );
+    assert!(!h.on_disk("quokka-one"));
+}
+
+#[tokio::test]
+async fn parked_edits_expire_after_seven_days_and_go_with_a_hold() {
+    let (h, session) = linked().await;
+    let week = SignedDuration::from_hours(7 * 24);
+    edit(&session, "m1", "quokka-old", 60).await;
+    let set_aside: i64 = h
+        .conn()
+        .query_row("SELECT parked_at FROM wa_pending", [], |r| r.get(0))
+        .unwrap();
+    let seven_days_on = jiff::Timestamp::from_second(set_aside).unwrap() + week;
+
+    h.store().wa_expire_pending(seven_days_on).unwrap();
+    assert_eq!(parked(&h), ["m1|quokka-old"]);
+    h.store()
+        .wa_expire_pending(seven_days_on + SignedDuration::from_secs(1))
+        .unwrap();
+    assert_eq!(parked(&h), Vec::<String>::new());
+    assert!(!h.on_disk("quokka-old"));
+
+    // A chat the person holds, and a sender the company holds in a group of others.
+    edit(&session, "m2", "quokka-chat", 60).await;
+    keep(
+        &session,
+        changing(GROUP, OTHER, EditAttribute::MessageEdit),
+        edit_of("g1", "quokka-sender", 60),
+    )
+    .await;
+    keep(
+        &session,
+        changing(
+            GROUP,
+            "15550003333@s.whatsapp.net",
+            EditAttribute::MessageEdit,
+        ),
+        edit_of("g2", "stays", 60),
+    )
+    .await;
+
+    h.set("+15550001111", HeldBy::Person, Delete::Now);
+    h.set("+15550002222", HeldBy::Crm, Delete::Now);
+
+    assert_eq!(parked(&h), ["g2|stays"]);
+    for words in ["quokka-chat", "quokka-sender"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+    // And nothing is set aside for them after.
+    edit(&session, "m3", "quokka-later", 60).await;
+    keep(
+        &session,
+        changing(GROUP, OTHER, EditAttribute::MessageEdit),
+        edit_of("g3", "quokka-later", 60),
+    )
+    .await;
+    assert_eq!(parked(&h), ["g2|stays"]);
+    assert!(!h.on_disk("quokka-later"));
 }
 
 fn media() -> Vec<(wa::Message, &'static str, &'static str)> {
@@ -546,6 +1248,7 @@ async fn a_voice_notes_way_to_its_audio_is_kept_sealed() {
 fn reply(quoted: wa::Message, participant: &str, remote: Option<&str>) -> wa::Message {
     let mut context = wa::ContextInfo::default();
     context.quoted_message = Some(quoted).into();
+    context.stanza_id = Some("quoted".into());
     context.participant = Some(participant.to_owned()).filter(|p| !p.is_empty());
     context.remote_jid = remote.map(str::to_owned);
     let mut text = wa::message::ExtendedTextMessage::default();
@@ -859,6 +1562,7 @@ async fn a_resent_voice_reply_replaces_all_of_the_unreadable_line() {
     undecryptable(&session, info(PN, PN, "m1", ""), DecryptFailMode::Show).await;
     let mut context = wa::ContextInfo::default();
     context.quoted_message = Some(words("when?")).into();
+    context.stanza_id = Some("quoted".into());
     let mut audio = wa::message::AudioMessage::default();
     audio.ptt = Some(true);
     audio.context_info = Some(context).into();

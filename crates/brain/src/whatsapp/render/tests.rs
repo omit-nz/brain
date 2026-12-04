@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use brain_index::whatsapp::{Delete, HeldBy, WaLine, WaQuote};
+use brain_index::whatsapp::{DELETED, Delete, HeldBy, REMOVED, WaChange, WaLine, WaNamed, WaQuote};
 use brain_note::{Split, Value};
 use brain_platform::fs::{
     Privacy, create_dir_private, remove, remove_any, rename_within, write_atomic,
@@ -83,12 +83,59 @@ fn keep(h: &Home, said: &Said) {
                         text,
                         chat: author,
                         author,
+                        id: "quoted",
                     }),
                 media_ref: None,
             })
             .map(drop)
         })
         .unwrap();
+}
+
+/// Does `to` to the line `line` kept at `time` in the chat `chat(h, 1, ..)` made.
+fn change(h: &Home, time: &str, to: WaChange) {
+    let id = format!("{DAY}T{time}:00Z1");
+    let one = address(1);
+    let of = WaNamed {
+        chats: [&one, &one],
+        senders: [&one, &one],
+        msg_id: &id,
+    };
+    h.store()
+        .wa_write(|tx| tx.change(&of, to, 1).map(drop))
+        .unwrap();
+}
+
+/// A mark brain adds is not another's words, so nothing escapes it.
+#[test]
+fn a_changed_line_says_what_was_done_to_it() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    for (time, text) in [("07:00", "one"), ("07:01", "two"), ("07:02", "three")] {
+        line(&h, ana, time, text);
+    }
+    line(&h, ana, "07:03", "long");
+    let edit = |text| WaChange::Edit { kind: "text", text };
+    change(&h, "07:00", edit("one [new]"));
+    change(&h, "07:01", WaChange::Delete { kind: DELETED });
+    change(&h, "07:02", WaChange::Delete { kind: REMOVED });
+    let long = "a".repeat(TEXT_CHARS + 1);
+    change(&h, "07:03", edit(&long));
+
+    write(&h, ana);
+
+    let note = read(&h, ANA);
+    let lines = note.split_once("2026-12-04\n\n").unwrap().1;
+    assert_eq!(
+        lines,
+        format!(
+            "09:00 Ana: one \\[new] (edited)\n\
+             09:01 Ana: [deleted by sender]\n\
+             09:02 Ana: [deleted]\n\
+             09:03 Ana: {} [cut] (edited)\n",
+            "a".repeat(TEXT_CHARS)
+        )
+    );
 }
 
 /// A line of Ana's own chat on the day, at `time` in UTC.
@@ -404,6 +451,8 @@ fn no_part_of_a_day_is_a_header_alone() {
         utc_offset: 0,
         text,
         quote: None,
+        kind: "text".to_string(),
+        edited: false,
     };
     let long = "\u{1d6fc}".repeat(TEXT_CHARS);
     let mut lines = vec![said("Ana".to_string(), long)];

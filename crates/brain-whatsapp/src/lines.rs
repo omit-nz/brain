@@ -9,7 +9,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use brain_index::whatsapp::{UNREADABLE, WaLine, WaQuote};
+use brain_index::whatsapp::{
+    DELETED, REMOVED, UNREADABLE, WaChange, WaLine, WaMissing, WaNamed, WaQuote,
+};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -21,6 +23,7 @@ use whatsapp_rust::wacore::time::now_secs;
 use whatsapp_rust::wacore::types::message::{EditAttribute, MessageCategory, MessageInfo};
 use whatsapp_rust::waproto::protobuf::Message as _;
 use whatsapp_rust::waproto::whatsapp as wa;
+use whatsapp_rust::waproto::whatsapp::web_message_info::StubType;
 use whatsapp_rust::{HistorySyncCaptureHook, HookResult, InboundDurabilityHook, Jid, Server};
 
 use crate::session::{self, Tx};
@@ -50,6 +53,29 @@ struct Heard<'a> {
     said: Option<&'a wa::Message>,
 }
 
+/// What is done to a line already said.
+#[derive(Clone, Copy)]
+enum Change<'a> {
+    /// What it says now: `None` when that could not be read.
+    Edit(Option<&'a wa::Message>),
+    /// By whoever wrote it.
+    Delete,
+    /// By an admin of the group.
+    Remove,
+}
+
+/// A change to a line, as brain heard it.
+struct Changed<'a> {
+    chat: Jid,
+    /// Who wrote the line it names.
+    sender: Jid,
+    from_me: bool,
+    id: &'a str,
+    /// When it was made.
+    at: Timestamp,
+    change: Change<'a>,
+}
+
 /// What the address book, or the phone's history in its stead, calls an address.
 struct Named<'a> {
     address: Jid,
@@ -65,6 +91,7 @@ struct Brought<'a> {
     pairs: Vec<(Jid, Jid)>,
     names: Vec<Named<'a>>,
     heard: Vec<Heard<'a>>,
+    changed: Vec<Changed<'a>>,
 }
 
 /// What a message puts on a line.
@@ -94,8 +121,7 @@ pub(crate) fn short(address: &Jid) -> String {
     }
 }
 
-/// The message inside what a client wraps one in. An edit is not unwrapped: its words are no new
-/// line.
+/// The message inside what a client wraps one in. An edit is not unwrapped: `done` reads those.
 fn inner(mut message: &wa::Message) -> &wa::Message {
     loop {
         let wrapped = [
@@ -114,6 +140,60 @@ fn inner(mut message: &wa::Message) -> &wa::Message {
             None => return message,
         }
     }
+}
+
+/// What a message does to a line already said.
+struct Done<'a> {
+    /// The line it names: `None` when that is the message's own.
+    key: Option<&'a wa::MessageKey>,
+    change: Change<'a>,
+    /// When it says it was done, in milliseconds.
+    at: Option<i64>,
+}
+
+/// What `message` does to a line already said, if it is an edit or a delete.
+fn done(message: &wa::Message) -> Option<Done<'_>> {
+    use wa::message::protocol_message::Type;
+    use wa::message::secret_encrypted_message::SecretEncType;
+    let mut message = inner(message);
+    let mut wrapped = false;
+    while let Some(within) = message
+        .edited_message
+        .as_option()
+        .and_then(|wrapper| wrapper.message.as_option())
+    {
+        (message, wrapped) = (inner(within), true);
+    }
+    if let Some(protocol) = message.protocol_message.as_option() {
+        let new = protocol.edited_message.as_option();
+        let change = match protocol.r#type {
+            Some(Type::REVOKE) => Change::Delete,
+            Some(Type::MESSAGE_EDIT) => Change::Edit(new),
+            _ => Change::Edit(Some(new?)),
+        };
+        return Some(Done {
+            key: Some(protocol.key.as_option()?),
+            change,
+            at: protocol.timestamp_ms,
+        });
+    }
+    // An edit the port could not open: what the line said before goes all the same.
+    if let Some(secret) = message.secret_encrypted_message.as_option() {
+        if secret.secret_enc_type != Some(SecretEncType::MESSAGE_EDIT) {
+            return None;
+        }
+        return Some(Done {
+            key: Some(secret.target_message_key.as_option()?),
+            change: Change::Edit(None),
+            at: None,
+        });
+    }
+    // As history has an edited message: as it now is, under its own id.
+    wrapped.then_some(Done {
+        key: None,
+        change: Change::Edit(Some(message)),
+        at: None,
+    })
 }
 
 /// `[kind, rest]`, or `[kind]` with no rest.
@@ -221,6 +301,7 @@ struct Quoted {
     text: String,
     chat: [u8; 32],
     author: [u8; 32],
+    id: String,
 }
 
 /// What one transaction knows of who is who.
@@ -276,6 +357,11 @@ impl Who<'_, '_> {
         let Some(quoted) = reply.quoted_message.as_option().and_then(content) else {
             return Ok(None);
         };
+        // One that does not say which message it quotes could not be emptied when that is edited
+        // or deleted.
+        let Some(id) = given(&reply.stanza_id) else {
+            return Ok(None);
+        };
         // An address that does not read cannot be checked, so nothing is quoted.
         let read_or = |said: &Option<String>, or: &Jid| match said {
             Some(said) => said.parse::<Jid>().ok(),
@@ -296,7 +382,81 @@ impl Who<'_, '_> {
             text: quoted.text.chars().take(QUOTED).collect(),
             chat: self.hash(&from),
             author: self.hash(&author),
+            id: id.to_owned(),
         }))
+    }
+
+    /// Both addresses `address` is known by, as the keyed hashes lines are kept under.
+    fn hashes(&self, address: &Jid) -> anyhow::Result<[[u8; 32]; 2]> {
+        let hash = self.hash(address);
+        let linked = self.linked(address)?;
+        Ok([hash, linked.map_or(hash, |linked| self.hash(&linked))])
+    }
+
+    /// Does what `changed` says to the line it names, or sets that aside for the line when it
+    /// has not arrived. A hold leaves nothing to be set aside, and no new words: only what was
+    /// said before goes.
+    fn change(&self, changed: &Changed, zone: &TimeZone) -> anyhow::Result<Vec<DayKey>> {
+        if !read(&changed.chat) {
+            return Ok(Vec::new());
+        }
+        let chat = self.canonical(&changed.chat)?;
+        let sender = match &self.own {
+            Some(own) if changed.from_me => own.clone(),
+            _ => self.canonical(&changed.sender)?,
+        };
+        let held = self.held(&chat, &sender)?;
+        let new = match changed.change {
+            Change::Edit(said) => Some(said.and_then(content).map_or_else(
+                || ("unread", "[could not read this edit]".to_owned()),
+                |said| (said.kind, said.text),
+            )),
+            Change::Delete | Change::Remove => None,
+        };
+        let to = match &new {
+            Some((kind, text)) => WaChange::Edit {
+                kind,
+                text: if held { "" } else { text },
+            },
+            None => WaChange::Delete {
+                kind: match changed.change {
+                    Change::Remove => REMOVED,
+                    _ => DELETED,
+                },
+            },
+        };
+        let wa = self.tx.wa;
+        let [chats, senders] = [self.hashes(&chat)?, self.hashes(&sender)?];
+        let of = WaNamed {
+            chats: [&chats[0], &chats[1]],
+            senders: [&senders[0], &senders[1]],
+            msg_id: changed.id,
+        };
+        let at = changed.at.as_millisecond();
+        let days = wa.change(&of, to, at)?;
+        if !held && !wa.has_line(&of)? {
+            let [chat_hash, sender_hash] = [&chat, &sender].map(|a| self.hash(a));
+            let id = wa.chat(&chat_hash, &short(&chat), chat.server == Server::Group)?;
+            let now = Timestamp::from_second(now_secs())?;
+            for linked in [&chat, &sender] {
+                if linked.server.is_lid_family() {
+                    wa.pend_lid(&linked.user, &[&chat_hash, &sender_hash], now)?;
+                }
+            }
+            let missing = WaMissing {
+                chat: id,
+                sender: &sender_hash,
+                at: changed.at,
+                day: changed.at.to_zoned(zone.clone()).date(),
+                utc_offset: zone.to_offset(changed.at).seconds(),
+                now,
+            };
+            wa.set_aside(&missing, changed.id, to, at)?;
+        }
+        Ok(days
+            .into_iter()
+            .map(|(chat, day)| DayKey { chat, day })
+            .collect())
     }
 
     /// Keeps `heard` as a line, unless a hold drops it or it says nothing. The day it changed.
@@ -386,6 +546,7 @@ impl Who<'_, '_> {
                 text: &quote.text,
                 chat: &quote.chat,
                 author: &quote.author,
+                id: &quote.id,
             }),
             media_ref: media_ref.as_deref(),
         })?;
@@ -394,8 +555,10 @@ impl Who<'_, '_> {
 }
 
 /// Keeps what was brought, in the transaction `tx`: what the pairs say first, so that holds and
-/// earlier lines follow a person to their number, then the names, then the messages. Returns the
-/// days that changed, and whether a pair put a hold on an address, which may have deleted.
+/// earlier lines follow a person to their number, then the names, then the edits and deletes,
+/// then the messages, which take what was set aside for them. Returns the days that changed, and
+/// whether words may have been taken out of the store: by an edit, a delete, or a hold a pair
+/// put on an address.
 fn apply(tx: &Tx, brought: &Brought, zone: &TimeZone) -> anyhow::Result<(Vec<DayKey>, bool)> {
     let device = tx.device()?;
     let mut who = Who {
@@ -421,9 +584,11 @@ fn apply(tx: &Tx, brought: &Brought, zone: &TimeZone) -> anyhow::Result<(Vec<Day
         }
     }
     let now = Timestamp::from_second(now_secs())?;
-    let mut gained = false;
+    let [mut gained, mut took] = [false, !brought.changed.is_empty()];
     for (linked, number) in &who.said {
-        gained |= tx.learned(linked, &number.user, now)?;
+        let (held, words) = tx.learned(linked, &number.user, now)?;
+        gained |= held;
+        took |= words;
     }
     if gained {
         session::drop_waiting(tx.wa, tx.names(), &tx.own()?)?;
@@ -436,18 +601,21 @@ fn apply(tx: &Tx, brought: &Brought, zone: &TimeZone) -> anyhow::Result<(Vec<Day
             tx.wa.name_contact(&hash, named.name, named.replace)?;
         }
     }
-    let mut changed = BTreeSet::new();
-    for heard in &brought.heard {
-        changed.extend(who.line(heard, zone)?);
+    let mut days = BTreeSet::new();
+    for changed in &brought.changed {
+        days.extend(who.change(changed, zone)?);
     }
-    Ok((changed.into_iter().collect(), gained))
+    for heard in &brought.heard {
+        days.extend(who.line(heard, zone)?);
+    }
+    Ok((days.into_iter().collect(), took))
 }
 
-/// What the port tells of the message `info`, unless it is no message of its own: a status, or an
-/// edit or delete of another.
+/// What the port tells of the message `info`, unless it is a status: a message of its own, an
+/// edit or delete of another, or both.
 fn told<'a>(info: &'a MessageInfo, said: Option<&'a wa::Message>) -> Brought<'a> {
     let mut brought = Brought::default();
-    if info.is_status_stanza || info.edit != EditAttribute::Empty {
+    if info.is_status_stanza {
         return brought;
     }
     let source = &info.source;
@@ -460,16 +628,55 @@ fn told<'a>(info: &'a MessageInfo, said: Option<&'a wa::Message>) -> Brought<'a>
         .filter_map(|(address, other)| Some((address.clone(), other.clone()?)))
         .collect();
     let theirs = direct(&source.chat) && !source.is_from_me;
-    brought.heard.push(Heard {
+    let at = Timestamp::from_second(info.timestamp.as_secs()).unwrap_or_default();
+    let heard = |said| Heard {
         chat: source.chat.clone(),
         sender: source.sender.clone(),
         from_me: source.is_from_me,
         id: &info.id,
-        at: Timestamp::from_second(info.timestamp.as_secs()).unwrap_or_default(),
+        at,
         push_name: &info.push_name,
         chat_name: Some(info.push_name.as_str()).filter(|name| theirs && !name.is_empty()),
         said,
+    };
+    let Some(done) = said.and_then(done) else {
+        // A stanza that edits or deletes and carries nothing brain reads as that says no line.
+        if info.edit == EditAttribute::Empty {
+            brought.heard.push(heard(said));
+        }
+        return brought;
+    };
+    // Only an admin's delete is of another's line: the one it names as the author.
+    let by_admin = done.key.filter(|key| {
+        matches!(done.change, Change::Delete)
+            && info.edit == EditAttribute::AdminRevoke
+            && source.chat.server == Server::Group
+            && key.from_me != Some(true)
     });
+    let (sender, from_me, change) = match by_admin.and_then(|key| address(&key.participant)) {
+        Some(author) => (author, false, Change::Remove),
+        None => (source.sender.clone(), source.is_from_me, done.change),
+    };
+    let id = match done.key {
+        Some(key) => given(&key.id),
+        None => Some(info.id.as_str()),
+    };
+    if let Some(id) = id {
+        brought.changed.push(Changed {
+            chat: source.chat.clone(),
+            sender,
+            from_me,
+            id,
+            at: done
+                .at
+                .and_then(|at| Timestamp::from_millisecond(at).ok())
+                .unwrap_or(at),
+            change,
+        });
+    }
+    if let (None, Change::Edit(now)) = (done.key, done.change) {
+        brought.heard.push(heard(now));
+    }
     brought
 }
 
@@ -478,6 +685,7 @@ impl<'a> Brought<'a> {
         self.pairs.extend(more.pairs);
         self.names.extend(more.names);
         self.heard.extend(more.heard);
+        self.changed.extend(more.changed);
     }
 }
 
@@ -547,10 +755,8 @@ fn past(chunk: &Chunk) -> Brought<'_> {
             let Some(info) = message.message.as_option() else {
                 continue;
             };
-            // A notice of the chat's own, such as who joined, has no message.
-            let (Some(key), Some(said), Some(at)) = (
+            let (Some(key), Some(at)) = (
                 info.key.as_option(),
-                info.message.as_option(),
                 info.message_timestamp
                     .and_then(|at| Timestamp::from_second(at.try_into().ok()?).ok()),
             ) else {
@@ -576,30 +782,75 @@ fn past(chunk: &Chunk) -> Brought<'_> {
                 true => subject,
                 false => Some(push_name).filter(|name| !from_me && !name.is_empty()),
             };
-            brought.heard.push(Heard {
-                chat: chat.clone(),
-                sender,
-                from_me,
-                id,
-                at,
-                push_name,
-                chat_name,
-                said: Some(said),
-            });
+            // A deleted message is a notice where it was: no words, its own key.
+            let notice = match info.message_stub_type {
+                Some(StubType::REVOKE) => Some(Done {
+                    key: None,
+                    change: Change::Delete,
+                    at: None,
+                }),
+                Some(StubType::ADMIN_REVOKE) => Some(Done {
+                    key: None,
+                    change: Change::Remove,
+                    at: None,
+                }),
+                _ => None,
+            };
+            // Other notices of the chat's own, such as who joined, have no message.
+            let said = info.message.as_option();
+            let done = notice.or_else(|| said.and_then(done));
+            let target = match done.as_ref().and_then(|done| done.key) {
+                Some(key) => given(&key.id),
+                None => Some(id),
+            };
+            if let (Some(done), Some(target)) = (&done, target) {
+                brought.changed.push(Changed {
+                    chat: chat.clone(),
+                    sender: sender.clone(),
+                    from_me,
+                    id: target,
+                    at: done
+                        .at
+                        .and_then(|at| Timestamp::from_millisecond(at).ok())
+                        .unwrap_or(at),
+                    change: done.change,
+                });
+            }
+            let said = match done {
+                None => said,
+                Some(Done {
+                    key: None,
+                    change: Change::Edit(now),
+                    ..
+                }) => now,
+                Some(_) => None,
+            };
+            if let Some(said) = said {
+                brought.heard.push(Heard {
+                    chat: chat.clone(),
+                    sender,
+                    from_me,
+                    id,
+                    at,
+                    push_name,
+                    chat_name,
+                    said: Some(said),
+                });
+            }
         }
     }
     brought
 }
 
 impl SessionStore {
-    /// Runs `work`, which keeps what was brought, in one transaction. What a hold learned on the
-    /// way deleted leaves the log too.
+    /// Runs `work`, which keeps what was brought, in one transaction. What it took out of the
+    /// store leaves the log too.
     async fn bring(
         &self,
         work: impl FnOnce(&Tx) -> anyhow::Result<(Vec<DayKey>, bool)> + Send + 'static,
     ) -> anyhow::Result<Vec<DayKey>> {
-        let (changed, gained) = self.write(work).await?;
-        if gained {
+        let (changed, took) = self.write(work).await?;
+        if took {
             self.empty_log().await?;
         }
         Ok(changed)

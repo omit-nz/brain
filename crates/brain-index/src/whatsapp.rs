@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use brain_note::Layout;
-use jiff::Timestamp;
 use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::store::{PATHS, Store, found};
@@ -16,6 +16,9 @@ use crate::{Index, db};
 /// How long a write waits for other writers, retrying, before it fails: a message not stored is
 /// not acknowledged, so waiting beats failing.
 pub const WAIT: Duration = Duration::from_secs(30);
+
+/// How long an edit waits for the message it changes.
+const PARKED_FOR: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 /// The linked account's row.
 #[derive(Debug, PartialEq, Eq)]
@@ -162,6 +165,8 @@ pub struct WaShown {
     pub utc_offset: i32,
     pub text: String,
     pub quote: Option<String>,
+    pub kind: String,
+    pub edited: bool,
 }
 
 /// What a day's record says brain has left at its path, and is about to.
@@ -242,11 +247,43 @@ pub struct WaLine<'a> {
 }
 
 /// The start of what a line replies to, with the keyed hashes of the chat it was said in and
-/// of who said it.
+/// of who said it, and the id of the message that was.
 pub struct WaQuote<'a> {
     pub text: &'a str,
     pub chat: &'a [u8],
     pub author: &'a [u8],
+    pub id: &'a str,
+}
+
+/// The `kind` of a line its sender deleted, and of one a group's admin did.
+pub const DELETED: &str = "deleted";
+pub const REMOVED: &str = "removed";
+
+/// What is done to a line after it was said.
+#[derive(Clone, Copy)]
+pub enum WaChange<'a> {
+    /// What it says now.
+    Edit { kind: &'a str, text: &'a str },
+    /// `DELETED` or `REMOVED`.
+    Delete { kind: &'a str },
+}
+
+/// The line a change names: under either address of its chat, written under either of its
+/// sender.
+pub struct WaNamed<'a> {
+    pub chats: [&'a [u8]; 2],
+    pub senders: [&'a [u8]; 2],
+    pub msg_id: &'a str,
+}
+
+/// When and where a change was made, for a line brain does not have.
+pub struct WaMissing<'a> {
+    pub chat: i64,
+    pub sender: &'a [u8],
+    pub at: Timestamp,
+    pub day: Date,
+    pub utc_offset: i32,
+    pub now: Timestamp,
 }
 
 /// One transaction over the WhatsApp tables.
@@ -426,10 +463,16 @@ impl WaTx<'_> {
             ),
             params![jid_hash, now.to_string(), archived()],
         )?;
-        self.0.execute(
-            "DELETE FROM wa_days WHERE chat IN (SELECT id FROM wa_chats WHERE jid_hash = ?1)",
-            [jid_hash],
-        )?;
+        // The queue above takes the chat's notes out of the index and the traces whole.
+        for table in ["wa_days", "wa_withdrawn"] {
+            self.0.execute(
+                &format!(
+                    "DELETE FROM {table}
+                     WHERE chat IN (SELECT id FROM wa_chats WHERE jid_hash = ?1)"
+                ),
+                [jid_hash],
+            )?;
+        }
         self.0
             .execute("DELETE FROM wa_contacts WHERE jid_hash = ?1", [jid_hash])?;
         for table in ["wa_lines", "wa_pending"] {
@@ -454,10 +497,7 @@ impl WaTx<'_> {
             params![jid_hash, crm],
         )?;
         self.0.execute(
-            &format!(
-                "UPDATE wa_lines SET quote = NULL, quote_chat = NULL, quote_author = NULL
-                 WHERE {quoting}"
-            ),
+            &format!("UPDATE wa_lines SET {UNQUOTED} WHERE {quoting}"),
             params![jid_hash, crm],
         )?;
         self.0.execute(
@@ -600,22 +640,51 @@ impl WaTx<'_> {
     }
 
     /// Keeps `line`. A chat, sender and message id are one line: what arrives again changes
-    /// nothing, unless the line could not be read until now. The line's day when it changed
-    /// something.
+    /// nothing, unless the line could not be read until now. A line edited before it arrived says
+    /// what the edit says, and one deleted before it arrived stays deleted. The line's day when
+    /// it changed something.
     pub fn line(&self, line: &WaLine) -> anyhow::Result<Option<Date>> {
+        // What it said before the edit is not stored at all.
+        let parked: Option<(String, String, i64)> = self
+            .0
+            .prepare_cached(
+                "DELETE FROM wa_pending WHERE chat = ?1 AND sender = ?2 AND msg_id = ?3
+                 RETURNING kind, text, edited_at",
+            )?
+            .query_row(params![line.chat, line.sender, line.msg_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        let (kind, text, state, edited_at, media_ref) = match &parked {
+            Some((kind, text, at)) => (
+                kind.as_str(),
+                Some(text.as_str()),
+                "edited",
+                Some(*at),
+                None,
+            ),
+            None => (line.kind, line.text, "live", None, line.media_ref),
+        };
+        let quote = match &line.quote {
+            Some(quote) if !self.taken_back(quote)? => Some(quote),
+            _ => None,
+        };
         let day: Option<String> = self
             .0
             .prepare_cached(
                 "INSERT INTO wa_lines(chat, sender, msg_id, at, day, sender_name, kind, text,
-                     quote, quote_chat, quote_author, voice, media_ref, utc_offset)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-                     CASE WHEN ?12 IS NULL THEN 'none' ELSE 'pending' END, ?12, ?14)
+                     quote, quote_chat, quote_author, quote_id, voice, media_ref, utc_offset,
+                     state, edited_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                     CASE WHEN ?13 IS NULL THEN 'none' ELSE 'pending' END, ?13, ?15, ?16, ?17)
                  ON CONFLICT(chat, sender, msg_id) DO UPDATE SET
                      sender_name = excluded.sender_name, kind = excluded.kind,
                      text = excluded.text, quote = excluded.quote,
                      quote_chat = excluded.quote_chat, quote_author = excluded.quote_author,
-                     voice = excluded.voice, media_ref = excluded.media_ref
-                 WHERE wa_lines.kind = ?13 AND excluded.kind <> ?13
+                     quote_id = excluded.quote_id, voice = excluded.voice,
+                     media_ref = excluded.media_ref, state = excluded.state,
+                     edited_at = excluded.edited_at
+                 WHERE wa_lines.kind = ?14 AND excluded.kind <> ?14
                  RETURNING day",
             )?
             .query_row(
@@ -626,19 +695,177 @@ impl WaTx<'_> {
                     line.at.as_second(),
                     line.day.to_string(),
                     line.sender_name,
-                    line.kind,
-                    line.text,
-                    line.quote.as_ref().map(|q| q.text),
-                    line.quote.as_ref().map(|q| q.chat),
-                    line.quote.as_ref().map(|q| q.author),
-                    line.media_ref,
+                    kind,
+                    text,
+                    quote.map(|q| q.text),
+                    quote.map(|q| q.chat),
+                    quote.map(|q| q.author),
+                    quote.map(|q| q.id),
+                    media_ref,
                     UNREADABLE,
                     line.utc_offset,
+                    state,
+                    edited_at,
                 ],
                 |r| r.get(0),
             )
             .optional()?;
         Ok(day.map(|day| day.parse()).transpose()?)
+    }
+
+    /// Whether the message `quote` quotes has been edited or deleted since it was said: what a
+    /// reply carries of it may be what its sender took back.
+    fn taken_back(&self, quote: &WaQuote) -> anyhow::Result<bool> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT EXISTS(
+                     SELECT 1 FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
+                     WHERE l.msg_id = ?1 AND l.sender = ?2 AND c.jid_hash = ?3
+                         AND l.state <> 'live'
+                     UNION ALL
+                     SELECT 1 FROM wa_pending p JOIN wa_chats c ON c.id = p.chat
+                     WHERE p.msg_id = ?1 AND p.sender = ?2 AND c.jid_hash = ?3)",
+            )?
+            .query_row(params![quote.id, quote.author, quote.chat], |r| r.get(0))?)
+    }
+
+    /// Does `to`, made `at` that many milliseconds after the epoch, to the line `of` names,
+    /// wherever the store has it. What the line said before leaves it and every quote of it, and
+    /// a delete takes what was set aside for it. An edit replaces no newer one, and nothing
+    /// replaces a delete. The days that changed.
+    pub fn change(&self, of: &WaNamed, to: WaChange, at: i64) -> anyhow::Result<Vec<(i64, Date)>> {
+        let [chat, other_chat] = of.chats;
+        let [sender, other_sender] = of.senders;
+        let named = params![of.msg_id, sender, other_sender, chat, other_chat];
+        let mut days = match to {
+            WaChange::Edit { kind, text } => self.days(
+                &format!(
+                    "UPDATE wa_lines SET state = 'edited', kind = ?6, text = ?7, edited_at = ?8,
+                         voice = 'none', media_ref = NULL
+                     WHERE {NAMED} AND state <> 'deleted' AND coalesce(edited_at < ?8, 1)
+                     RETURNING chat, day"
+                ),
+                params![
+                    of.msg_id,
+                    sender,
+                    other_sender,
+                    chat,
+                    other_chat,
+                    kind,
+                    text,
+                    at
+                ],
+            )?,
+            WaChange::Delete { kind } => {
+                self.0
+                    .prepare_cached(&format!("DELETE FROM wa_pending WHERE {NAMED}"))?
+                    .execute(named)?;
+                self.days(
+                    &format!(
+                        "UPDATE wa_lines SET state = 'deleted', kind = ?6,
+                             text = CASE WHEN text IS NOT NULL THEN '' END, {UNQUOTED},
+                             voice = 'none', media_ref = NULL, edited_at = NULL
+                         WHERE {NAMED} AND state <> 'deleted' RETURNING chat, day"
+                    ),
+                    params![of.msg_id, sender, other_sender, chat, other_chat, kind],
+                )?
+            }
+        };
+        days.extend(self.days(
+            &format!(
+                "UPDATE wa_lines SET {UNQUOTED}
+                 WHERE quote_id = ?1 AND quote_author IN (?2, ?3) AND quote_chat IN (?4, ?5)
+                 RETURNING chat, day"
+            ),
+            named,
+        )?);
+        self.withdrawn(&days)?;
+        Ok(days)
+    }
+
+    /// The days `sql`, a write that returns the chat and the day of each row, changed.
+    fn days(&self, sql: &str, params: impl rusqlite::Params) -> anyhow::Result<Vec<(i64, Date)>> {
+        let mut st = self.0.prepare_cached(sql)?;
+        let rows = st.query_map(params, |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (chat, day) = row?;
+            Ok((chat, day.parse()?))
+        })
+        .collect()
+    }
+
+    /// Records that the notes of `days` have words that were taken back.
+    fn withdrawn(&self, days: &[(i64, Date)]) -> anyhow::Result<()> {
+        let mut st = self.0.prepare_cached(
+            "INSERT INTO wa_withdrawn(chat, day, path)
+             SELECT chat, day, note_path FROM wa_days
+             WHERE chat = ?1 AND day = ?2 AND note_path <> ''
+             ON CONFLICT DO NOTHING",
+        )?;
+        for (chat, day) in days {
+            st.execute(params![chat, day.to_string()])?;
+        }
+        Ok(())
+    }
+
+    /// Whether the store has the line `of` names.
+    pub fn has_line(&self, of: &WaNamed) -> anyhow::Result<bool> {
+        let [chat, other_chat] = of.chats;
+        let [sender, other_sender] = of.senders;
+        Ok(self
+            .0
+            .prepare_cached(&format!(
+                "SELECT EXISTS(SELECT 1 FROM wa_lines WHERE {NAMED})"
+            ))?
+            .query_row(
+                params![of.msg_id, sender, other_sender, chat, other_chat],
+                |r| r.get(0),
+            )?)
+    }
+
+    /// Keeps `to` for the line `msg_id`, which has not arrived: an edit until it does, a delete
+    /// for good, as a line that shows nowhere.
+    pub fn set_aside(
+        &self,
+        missing: &WaMissing,
+        msg_id: &str,
+        to: WaChange,
+        at: i64,
+    ) -> anyhow::Result<()> {
+        match to {
+            WaChange::Edit { kind, text } => self.0.execute(
+                "INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(chat, sender, msg_id) DO UPDATE SET kind = excluded.kind,
+                     text = excluded.text, edited_at = excluded.edited_at,
+                     parked_at = excluded.parked_at
+                 WHERE excluded.edited_at > wa_pending.edited_at",
+                params![
+                    missing.chat,
+                    missing.sender,
+                    msg_id,
+                    kind,
+                    text,
+                    at,
+                    missing.now.as_second()
+                ],
+            )?,
+            WaChange::Delete { kind } => self.0.execute(
+                "INSERT INTO wa_lines(chat, sender, msg_id, at, day, utc_offset, kind, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'deleted') ON CONFLICT DO NOTHING",
+                params![
+                    missing.chat,
+                    missing.sender,
+                    msg_id,
+                    missing.at.as_second(),
+                    missing.day.to_string(),
+                    missing.utc_offset,
+                    kind
+                ],
+            )?,
+        };
+        Ok(())
     }
 
     /// Whether the person has said which chats to keep out, so notes may be written.
@@ -691,7 +918,7 @@ impl WaTx<'_> {
     pub fn shown_lines(&self, chat: i64, day: Date) -> anyhow::Result<Vec<WaShown>> {
         let mut st = self.0.prepare_cached(
             "SELECT c.jid_hash, l.sender, coalesce(l.sender_name, ''), l.at, l.utc_offset, l.text,
-                 l.quote, l.quote_chat, l.quote_author
+                 l.quote, l.quote_chat, l.quote_author, l.kind, l.state = 'edited'
              FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
              WHERE l.chat = ?1 AND l.day = ?2 AND l.text IS NOT NULL ORDER BY l.at, l.rowid",
         )?;
@@ -716,6 +943,8 @@ impl WaTx<'_> {
                 utc_offset: r.get(4)?,
                 text: r.get(5)?,
                 quote,
+                kind: r.get(9)?,
+                edited: r.get(10)?,
             });
         }
         Ok(shown)
@@ -880,7 +1109,8 @@ impl WaTx<'_> {
         Ok(())
     }
 
-    /// The id of the chat at `jid_hash`, when it has the line `msg_id` of `sender`.
+    /// The id of the chat at `jid_hash`, when it has the line `msg_id` of `sender`, or an edit
+    /// waiting for it.
     pub fn chat_with(
         &self,
         jid_hash: &[u8],
@@ -891,7 +1121,10 @@ impl WaTx<'_> {
             .0
             .prepare_cached(
                 "SELECT l.chat FROM wa_chats c JOIN wa_lines l ON l.chat = c.id
-                 WHERE c.jid_hash = ?1 AND l.sender = ?2 AND l.msg_id = ?3",
+                 WHERE c.jid_hash = ?1 AND l.sender = ?2 AND l.msg_id = ?3
+                 UNION ALL
+                 SELECT p.chat FROM wa_chats c JOIN wa_pending p ON p.chat = c.id
+                 WHERE c.jid_hash = ?1 AND p.sender = ?2 AND p.msg_id = ?3",
             )?
             .query_row(params![jid_hash, sender, msg_id], |r| r.get(0))
             .optional()?)
@@ -936,21 +1169,34 @@ impl WaTx<'_> {
     /// Moves what the store has under the linked id that hashes to `lid` to its number's `pn`.
     /// Where a line or a chat is called `short`, the id's short form, it is called `number`.
     /// What a hold of either deletes by stays at the address it is under, where `forget` looks
-    /// for it when the yes that is waited for comes.
+    /// for it when the yes that is waited for comes. `true` when anything was kept under the id:
+    /// words may then have been taken out of the store.
     pub fn readdress(
         &self,
         lid: &[u8],
         pn: &[u8],
         short: &str,
         number: &str,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
+        // Every pair a message says asks this, and most find nothing left under the id.
+        let kept: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM wa_chats WHERE jid_hash = ?1)
+                 OR EXISTS(SELECT 1 FROM wa_lines WHERE sender = ?1)
+                 OR EXISTS(SELECT 1 FROM wa_lines WHERE quote_author = ?1)
+                 OR EXISTS(SELECT 1 FROM wa_lines WHERE quote_chat = ?1)
+                 OR EXISTS(SELECT 1 FROM wa_pending WHERE sender = ?1)",
+            [lid],
+            |r| r.get(0),
+        )?;
+        if kept {
+            self.catch_up(lid, pn)?;
+        }
         // A company's hold deletes by who wrote.
         if !self.held_by_company(lid)? && !self.held_by_company(pn)? {
-            // A message known under both is one line, the one that could be read.
-            self.0.execute(
-                "DELETE FROM wa_lines WHERE kind = ?3 AND (chat, sender, msg_id) IN (
-                     SELECT chat, ?2, msg_id FROM wa_lines WHERE sender = ?1 AND kind <> ?3)",
-                params![lid, pn, UNREADABLE],
+            // A message known under both is one line.
+            self.outranked(
+                "l.sender = ?1 AND p.sender = ?2 AND l.chat = p.chat",
+                [lid, pn],
             )?;
             self.0.execute(
                 "UPDATE OR IGNORE wa_lines SET sender = ?2,
@@ -958,14 +1204,149 @@ impl WaTx<'_> {
                  WHERE sender = ?1",
                 params![lid, pn, short, number],
             )?;
-            self.0
-                .execute("DELETE FROM wa_lines WHERE sender = ?1", [lid])?;
+            let twins = self.days(
+                "DELETE FROM wa_lines WHERE sender = ?1 RETURNING chat, day",
+                [lid],
+            )?;
+            self.withdrawn(&twins)?;
             self.0.execute(
                 "UPDATE wa_lines SET quote_author = ?2 WHERE quote_author = ?1",
                 params![lid, pn],
             )?;
+            self.newer_edit(
+                "l.sender = ?1 AND p.sender = ?2 AND l.chat = p.chat",
+                [lid, pn],
+            )?;
+            self.0.execute(
+                "UPDATE OR IGNORE wa_pending SET sender = ?2 WHERE sender = ?1",
+                [lid, pn],
+            )?;
+            self.0
+                .execute("DELETE FROM wa_pending WHERE sender = ?1", [lid])?;
         }
-        // Every hold deletes by chat and by saved name.
+        self.readdress_chat(lid, pn, short, number)?;
+        if kept {
+            // What a reply under one address quoted, edited or deleted under the other.
+            let quoting = self.days(
+                &format!(
+                    "UPDATE wa_lines SET {UNQUOTED}
+                     WHERE (quote_author = ?1 OR quote_chat = ?1) AND quote_id IS NOT NULL
+                         AND EXISTS(SELECT 1 FROM wa_lines t
+                             JOIN wa_chats c ON c.id = t.chat
+                             WHERE t.msg_id = wa_lines.quote_id
+                                 AND t.sender = wa_lines.quote_author
+                                 AND c.jid_hash = wa_lines.quote_chat AND t.state <> 'live')
+                     RETURNING chat, day"
+                ),
+                [pn],
+            )?;
+            self.withdrawn(&quoting)?;
+        }
+        Ok(kept)
+    }
+
+    /// Does to every line of the person at `lid` and `pn` what was done under one of the two
+    /// before brain knew they are one: an edit that waits, and a delete.
+    fn catch_up(&self, lid: &[u8], pn: &[u8]) -> anyhow::Result<()> {
+        let mut st = self.0.prepare_cached(
+            "SELECT c.jid_hash, p.sender, p.msg_id, p.kind, p.text, p.edited_at
+             FROM wa_pending p JOIN wa_chats c ON c.id = p.chat
+             WHERE p.sender IN (?1, ?2) OR c.jid_hash IN (?1, ?2)
+             UNION ALL
+             SELECT c.jid_hash, l.sender, l.msg_id, l.kind, NULL, 0
+             FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
+             WHERE l.state = 'deleted' AND (l.sender IN (?1, ?2) OR c.jid_hash IN (?1, ?2))",
+        )?;
+        type Done = (Vec<u8>, Vec<u8>, String, String, Option<String>, i64);
+        let done: Vec<Done> = st
+            .query_map([lid, pn], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (chat, sender, msg_id, kind, text, at) in done {
+            let either = |hash| match hash == lid || hash == pn {
+                true => [lid, pn],
+                false => [hash, hash],
+            };
+            let of = WaNamed {
+                chats: either(chat.as_slice()),
+                senders: either(sender.as_slice()),
+                msg_id: &msg_id,
+            };
+            match &text {
+                None => {
+                    self.change(&of, WaChange::Delete { kind: &kind }, at)?;
+                }
+                Some(text) if self.has_line(&of)? => {
+                    self.change(&of, WaChange::Edit { kind: &kind, text }, at)?;
+                    let [chat, other_chat] = of.chats;
+                    let [sender, other_sender] = of.senders;
+                    self.0.execute(
+                        &format!("DELETE FROM wa_pending WHERE {NAMED}"),
+                        params![msg_id, sender, other_sender, chat, other_chat],
+                    )?;
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Of two rows `l` and `p` that `twins` says are one message, deletes the one with less done
+    /// to it: a delete over an edit, over words, over a message that could not be read.
+    fn outranked(&self, twins: &str, params: [impl rusqlite::ToSql; 2]) -> anyhow::Result<()> {
+        let rank = |row: &str| {
+            format!(
+                "(CASE {row}.state WHEN 'deleted' THEN 3 WHEN 'edited' THEN 2
+                      ELSE {row}.kind <> '{UNREADABLE}' END,
+                  coalesce({row}.edited_at, 0), {row}.text IS NOT NULL)"
+            )
+        };
+        let [lower, higher] = [rank("p"), rank("l")];
+        let gone = self.days(
+            &format!(
+                "DELETE FROM wa_lines WHERE rowid IN (
+                     SELECT p.rowid FROM wa_lines p JOIN wa_lines l
+                         ON l.msg_id = p.msg_id AND {twins}
+                     WHERE {lower} < {higher})
+                 RETURNING chat, day"
+            ),
+            rusqlite::params_from_iter(params),
+        )?;
+        self.withdrawn(&gone)
+    }
+
+    /// Of two waiting edits `l` and `p` that `twins` says are of one message, drops `p` when `l`
+    /// is the newer.
+    fn newer_edit(&self, twins: &str, params: [impl rusqlite::ToSql; 2]) -> anyhow::Result<()> {
+        self.0.execute(
+            &format!(
+                "DELETE FROM wa_pending WHERE rowid IN (
+                     SELECT p.rowid FROM wa_pending p JOIN wa_pending l
+                         ON l.msg_id = p.msg_id AND {twins}
+                     WHERE p.edited_at < l.edited_at)"
+            ),
+            rusqlite::params_from_iter(params),
+        )?;
+        Ok(())
+    }
+
+    /// `readdress`, for what is the chat's own. Every hold deletes by chat and by saved name, so
+    /// a held one stays where it is.
+    fn readdress_chat(
+        &self,
+        lid: &[u8],
+        pn: &[u8],
+        short: &str,
+        number: &str,
+    ) -> anyhow::Result<()> {
         if self.held(lid)? || self.held(pn)? {
             return Ok(());
         }
@@ -993,17 +1374,15 @@ impl WaTx<'_> {
             .query_row(
                 "SELECT l.id, p.id FROM wa_chats l JOIN wa_chats p ON p.jid_hash = ?2
                  WHERE l.jid_hash = ?1 AND l.dir IS NULL
-                     AND NOT EXISTS(SELECT 1 FROM wa_days WHERE chat = l.id)
-                     AND NOT EXISTS(SELECT 1 FROM wa_pending WHERE chat = l.id)",
+                     AND NOT EXISTS(SELECT 1 FROM wa_days WHERE chat = l.id)",
                 params![lid, pn],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
         if let Some((from, to)) = both {
-            self.0.execute(
-                "DELETE FROM wa_lines WHERE kind = ?3 AND (chat, sender, msg_id) IN (
-                     SELECT ?2, sender, msg_id FROM wa_lines WHERE chat = ?1 AND kind <> ?3)",
-                params![from, to, UNREADABLE],
+            self.outranked(
+                "l.chat = ?1 AND p.chat = ?2 AND l.sender = p.sender",
+                [from, to],
             )?;
             self.0.execute(
                 "UPDATE OR IGNORE wa_lines SET chat = ?2 WHERE chat = ?1",
@@ -1011,6 +1390,16 @@ impl WaTx<'_> {
             )?;
             self.0
                 .execute("DELETE FROM wa_lines WHERE chat = ?1", [from])?;
+            self.newer_edit(
+                "l.chat = ?1 AND p.chat = ?2 AND l.sender = p.sender",
+                [from, to],
+            )?;
+            self.0.execute(
+                "UPDATE OR IGNORE wa_pending SET chat = ?2 WHERE chat = ?1",
+                [from, to],
+            )?;
+            self.0
+                .execute("DELETE FROM wa_pending WHERE chat = ?1", [from])?;
             self.0
                 .execute("DELETE FROM wa_chats WHERE id = ?1", [from])?;
         }
@@ -1104,6 +1493,14 @@ pub(crate) fn restored(conn: &Connection) -> rusqlite::Result<()> {
          UPDATE wa_account SET reviewed = 0;",
     )
 }
+
+/// SQL for: the row is of the line a `WaNamed` names, with its id as ?1, its senders as ?2 and
+/// ?3 and its chats as ?4 and ?5.
+const NAMED: &str = "msg_id = ?1 AND sender IN (?2, ?3) \
+    AND chat IN (SELECT id FROM wa_chats WHERE jid_hash IN (?4, ?5))";
+
+/// SQL for: a line keeps nothing of what it quoted.
+const UNQUOTED: &str = "quote = NULL, quote_chat = NULL, quote_author = NULL, quote_id = NULL";
 
 /// The folder of the chat `c` in its vault `v`: null for a folder name that is not one plain
 /// name, which would reach further than the chat.
@@ -1621,6 +2018,72 @@ impl Store {
             [],
             |r| r.get(0),
         )?)
+    }
+
+    /// The day notes of the vault `vault` that had words since taken back and have been written
+    /// again, each by its chat, its day and its path: the index and the traces may still have
+    /// those words. A day brain no longer writes is not among them: its file is the person's.
+    pub fn wa_withdrawn(&self, vault: &str) -> anyhow::Result<Vec<(i64, String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT w.chat, w.day, w.path FROM wa_withdrawn w JOIN wa_chats c ON c.id = w.chat
+             WHERE c.vault = ?1
+                 AND NOT EXISTS(SELECT 1 FROM wa_stale s WHERE s.chat = w.chat AND s.day = w.day)
+                 AND NOT EXISTS(SELECT 1 FROM wa_days d
+                     WHERE d.chat = w.chat AND d.day = w.day AND d.stopped = 1)",
+        )?;
+        let rows = st.query_map([vault], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The index and the traces have nothing more of what `days` of `wa_withdrawn` had.
+    pub fn wa_forgot_withdrawn(&self, days: &[(i64, String, String)]) -> anyhow::Result<()> {
+        self.wa_destroy(|tx| {
+            for (chat, day, path) in days {
+                tx.0.execute(
+                    "DELETE FROM wa_withdrawn WHERE chat = ?1 AND day = ?2 AND path = ?3",
+                    params![chat, day, path],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// How many days of the vault `vault`, in chats nobody holds, have a note brain no longer
+    /// writes that may still have words their sender has since edited or deleted.
+    pub fn wa_days_still_saying(&self, vault: &str) -> anyhow::Result<u32> {
+        let seen = found("n");
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT count(*) FROM (
+                     SELECT DISTINCT w.chat, w.day FROM wa_withdrawn w
+                     JOIN wa_chats c ON c.id = w.chat
+                     JOIN wa_days d ON d.chat = w.chat AND d.day = w.day AND d.note_path = w.path
+                     JOIN {PATHS} p ON p.path = w.path AND p.vault = c.vault
+                     JOIN notes n ON n.id = p.note
+                     WHERE c.vault = ?1 AND d.stopped = 1 AND {seen} AND NOT EXISTS(
+                         SELECT 1 FROM wa_holds h WHERE h.jid_hash = c.jid_hash))"
+            ),
+            [vault],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Drops the edits set aside more than `PARKED_FOR` before `now`, whose message never came.
+    pub fn wa_expire_pending(&self, now: Timestamp) -> anyhow::Result<()> {
+        let before = (now - PARKED_FOR).as_second();
+        // Asked first, so that a look with nothing to drop writes nothing.
+        let any: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM wa_pending WHERE parked_at < ?1)",
+            [before],
+            |r| r.get(0),
+        )?;
+        if any {
+            self.wa_destroy(|tx| {
+                tx.0.execute("DELETE FROM wa_pending WHERE parked_at < ?1", [before])?;
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     /// The files and folders of the vault `vault` that a hold queued for deleting, each with the

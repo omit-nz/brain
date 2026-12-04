@@ -122,8 +122,8 @@ impl Home {
         .unwrap();
         self.line(id, address, "m1", "2026-12-04", words);
         conn.execute(
-            "INSERT INTO wa_pending(chat, sender, msg_id, kind, payload, at)
-             VALUES (?1, ?2, 'm2', 'edit', ?3, 0)",
+            "INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at)
+             VALUES (?1, ?2, 'm2', 'text', ?3, 0, 0)",
             rusqlite::params![id, hash(address), words],
         )
         .unwrap();
@@ -677,8 +677,8 @@ fn a_companys_number_hold_takes_the_senders_group_lines() {
     );
     h.conn()
         .execute(
-            "INSERT INTO wa_pending(chat, sender, msg_id, kind, payload, at)
-             VALUES (1, ?1, 'm5', 'edit', 'quokka-group-edit', 0)",
+            "INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at)
+             VALUES (1, ?1, 'm5', 'text', 'quokka-group-edit', 0, 0)",
             [hash(PN)],
         )
         .unwrap();

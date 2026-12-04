@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, ensure};
 use brain_index::Index;
 use brain_index::store::Store;
-use brain_index::whatsapp::{WaLeft, WaNoted, WaPart, WaShown, WaTx};
+use brain_index::whatsapp::{DELETED, REMOVED, WaLeft, WaNoted, WaPart, WaShown, WaTx};
 use brain_note::{Vault, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive, is_folder, remove_unchanged, replace_unchanged};
@@ -533,6 +533,18 @@ fn entry(line: &WaShown) -> anyhow::Result<String> {
     }
     if text.len() < line.text.len() {
         entry.push_str(" [cut]");
+    }
+    let mark = match line.kind.as_str() {
+        DELETED => Some("[deleted by sender]"),
+        REMOVED => Some("[deleted]"),
+        _ => line.edited.then_some("(edited)"),
+    };
+    if let Some(mark) = mark {
+        // A deleted line has no words, so its name's space is the one before the mark.
+        if !entry.ends_with(' ') {
+            entry.push(' ');
+        }
+        entry.push_str(mark);
     }
     entry.push('\n');
     Ok(entry)
