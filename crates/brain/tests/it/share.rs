@@ -51,7 +51,7 @@ fn another_writer_is_not_read_as_the_daemon() {
     assert_eq!(h.json(&["status", "--json"])["daemon"], false);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn a_daemon_waiting_for_a_writer_is_running() {
     let h = two();
@@ -62,8 +62,12 @@ fn a_daemon_waiting_for_a_writer_is_running() {
         || d.stderr().contains("waiting for another brain writer"),
         || d.stderr(),
     );
-    h.run(&["share", "work"]);
-    assert!(request(&h).is_some());
+    assert_eq!(h.json(&["status", "--json"])["daemon"], true);
+    #[cfg(target_os = "macos")]
+    {
+        h.run(&["share", "work"]);
+        assert!(request(&h).is_some());
+    }
 }
 
 /// Holds the daemon's lock, as a running daemon does.

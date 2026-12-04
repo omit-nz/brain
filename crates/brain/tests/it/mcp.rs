@@ -797,8 +797,12 @@ fn a_search_without_the_daemon_says_the_index_may_be_behind() {
     let notice = NO_DAEMON;
     let h = indexed(&[("a.md", "mailbox\n")]);
     let mut m = Mcp::start(&h);
+    // Another writer at work is no daemon.
+    let writer =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
     let (text, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
     assert!(text.starts_with(notice), "{text}");
+    drop(writer);
     let daemon = super::daemon::Daemon::start_with(&h, &[]);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while h.json(&["status", "--json"])["daemon"] != true {

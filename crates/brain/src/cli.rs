@@ -1292,6 +1292,17 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
+    let aside_store_lines: Vec<String> = aside_stores
+        .iter()
+        .map(|name| {
+            format!(
+                "brain could not read its record of your notes and set it aside as {name}; \
+                 it went on from the newest copy that read, or a fresh record; once you do not need \
+                 it, delete the files in {} whose names start with {name}",
+                dirs.data.display()
+            )
+        })
+        .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
         for (kind, _) in &unsaid {
@@ -1348,6 +1359,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 config.vault.display(),
                 if daemon { "running" } else { "not running" }
             )];
+            lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
         }
@@ -1397,14 +1409,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
-    lines.extend(aside_stores.iter().map(|name| {
-        format!(
-            "brain could not read its record of your notes and set it aside as {name}; \
-             it went on from the newest copy that read, or a fresh record; once you do not need \
-             it, delete the files in {} whose names start with {name}",
-            dirs.data.display()
-        )
-    }));
+    lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
     lines.extend(mark);

@@ -205,6 +205,14 @@ fn status_says_a_store_was_set_aside() {
     assert!(text.contains(&said), "{text}");
     let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
     assert_eq!(json["store_unreadable"], json!([name]));
+    // The index still holds the old notes folder when the config names another.
+    let config = h.home.path().join("config/config.toml");
+    let other = tempfile::tempdir().unwrap();
+    let mut table: toml::Table = fs::read_to_string(&config).unwrap().parse().unwrap();
+    table.insert("vault".into(), other.path().to_str().unwrap().into());
+    fs::write(&config, table.to_string()).unwrap();
+    let text = h.run(&["status"]);
+    assert!(text.contains(&said), "{text}");
 }
 
 fn record_ids(h: &Home) -> Vec<String> {

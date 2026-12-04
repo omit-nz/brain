@@ -19,7 +19,6 @@ use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::Lock;
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
 use jiff::ToSpan;
@@ -37,7 +36,7 @@ use serde_json::json;
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
-use crate::daemon::writer_lock;
+use crate::daemon;
 use crate::import::{self, Ledger, VaultId};
 use crate::offer;
 use crate::open::{self, Open};
@@ -291,7 +290,6 @@ struct State {
     /// Who posts and reads rooms when a call names no one, over the config's name.
     name: Option<String>,
     data: PathBuf,
-    lock: PathBuf,
     activity: PathBuf,
     door: Door,
     clock: Box<dyn Clock>,
@@ -411,7 +409,7 @@ impl State {
         let ms = started.elapsed().as_millis();
         usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
         let mut out = Vec::new();
-        if !Lock::is_held(&self.lock) {
+        if !daemon::running(&self.dirs) {
             out.push(format!("{NO_DAEMON}{}.", service::HOW_TO_START));
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
@@ -1052,7 +1050,6 @@ pub fn run(
         },
         name,
         data: dirs.data.clone(),
-        lock: writer_lock(dirs),
         activity: dirs.data.join("activity.db"),
         door,
         clock,
