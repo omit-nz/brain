@@ -769,15 +769,18 @@ async fn a_code_window_closed_while_locked_does_not_come_back() {
     serving.screen.no(1);
     until("it being said", || !h.said().is_empty()).await;
     a_look().await;
+    a_look().await;
+    assert_eq!(serving.chain.refused(), 1, "asked again at once");
     serving.chain.refuse(None);
     serving.clock.advance(Duration::from_secs(60));
     until("the link ending", || h.state() == WaState::Unlinked).await;
     until("the session going", || h.count("wa_session") == 0).await;
+    serving.stays_at(1).await;
+    // Settled once: nothing goes back for a key that is deleted by now.
     assert_eq!(
         h.said(),
         "linking did not finish: the code window was closed"
     );
-    serving.stays_at(1).await;
     assert_eq!(serving.screen.count(), 2);
     serving.end();
 }
