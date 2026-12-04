@@ -1906,6 +1906,33 @@ async fn a_window_about_deleted_chats_says_how_many() {
     }
 }
 
+/// One yes lifts everything the window is about, so numbers that end alike are each listed.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_numbers_that_end_alike_are_both_listed() {
+    let h = home(None);
+    h.sql("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person'), (X'02', 'person')");
+    let clock = Hands::new();
+    for hash in [1, 2] {
+        let at = clock.now() - Duration::from_secs(u64::from(hash));
+        h.store()
+            .wa_write(|tx| tx.ask_lift(&[vec![hash]], HeldBy::Person, Some("1111"), at))
+            .unwrap();
+    }
+    let mut serving = start_on(
+        &h,
+        Chain::default(),
+        Network::default(),
+        Screen::default(),
+        clock,
+    );
+
+    let asked = serving.screen.window(0, "confirm").await;
+
+    let words = "brain keeps the number ending 1111, the number ending 1111 out.";
+    assert!(asked.text.starts_with(words), "{}", asked.text);
+    serving.end();
+}
+
 /// Nobody is still waiting for a window about an unhold asked for while brain was not running.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unhold_asked_long_ago_is_not_asked() {

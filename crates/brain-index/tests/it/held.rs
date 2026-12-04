@@ -146,7 +146,7 @@ fn what_is_queued_for_deleting_is_out_for_its_own_vault_only() {
         ["kept.md", "other/a.md"]
     );
     let owed = Store::open(f.data.path()).unwrap().wa_purges("w").unwrap();
-    let owed: Vec<_> = owed.into_iter().map(|(_, path)| path).collect();
+    let owed: Vec<_> = owed.into_iter().map(|(_, path, _)| path).collect();
     assert_eq!(owed, ["other"]);
 }
 

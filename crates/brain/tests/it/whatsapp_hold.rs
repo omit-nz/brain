@@ -170,6 +170,45 @@ fn hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_p
     assert!(!daemon.stderr().contains("zebra"), "{}", daemon.stderr());
 }
 
+/// A day the daemon could not delete is compared again before it does.
+#[cfg(unix)]
+#[test]
+fn a_day_is_compared_as_it_is_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use sha2::{Digest, Sha256};
+
+    let h = home();
+    let wrote: String = Sha256::digest(fs::read(h.vault.path().join(DAY)).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    sql(
+        &h,
+        &format!("UPDATE wa_days SET wrote_hash = X'{wrote}', held_words = 1"),
+    );
+    let folder = h.vault.path().join(FOLDER);
+    let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    // Nothing in it can be deleted, and a file in it can still be written.
+    mode(0o555);
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    let said = || daemon.stderr().contains("could not delete");
+    until("it being said", said, || daemon.stderr());
+
+    fs::write(h.vault.path().join(DAY), "what I added\n").unwrap();
+    mode(0o755);
+
+    until(
+        "the day being judged",
+        || stored(&h, "wa_days WHERE stopped = 1") == 1,
+        || daemon.stderr(),
+    );
+    assert_eq!(
+        fs::read_to_string(h.vault.path().join(DAY)).unwrap(),
+        "what I added\n"
+    );
+}
+
 #[test]
 fn what_the_daemon_cannot_delete_is_said_once() {
     let h = home();

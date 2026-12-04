@@ -797,15 +797,16 @@ fn lifted(lifts: &[WaLift]) -> String {
             .filter_map(|lift| lift.name.as_deref())
             .map(|name| quoted(name, false))
             .collect();
-        let numbers: BTreeSet<&str> = of_one
+        // One ask of a number covers both its addresses. Numbers that end alike are asked apart.
+        let numbers: BTreeSet<(&str, &str)> = of_one
             .iter()
             .filter(|lift| lift.name.is_none())
-            .filter_map(|lift| lift.tail.as_deref())
+            .filter_map(|lift| Some((lift.tail.as_deref()?, lift.at.as_str())))
             .collect();
         chats.extend(
             numbers
                 .iter()
-                .map(|tail| format!("the number ending {tail}")),
+                .map(|(tail, _)| format!("the number ending {tail}")),
         );
         let deleted = of_one
             .iter()

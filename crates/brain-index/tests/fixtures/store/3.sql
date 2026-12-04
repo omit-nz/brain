@@ -203,8 +203,15 @@ CREATE TABLE wa_purge (
     id INTEGER PRIMARY KEY,
     vault TEXT NOT NULL REFERENCES vaults(id),
     path TEXT NOT NULL,
-    queued_at TEXT NOT NULL
+    queued_at TEXT NOT NULL,
+    -- The file is deleted already and only what brain holds of it is owed: nothing that stands at
+    -- the path since is deleted.
+    removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1))
 );
+
+-- Records of day notes with held words whose day brain forgot with its group. They stay out of
+-- every answer wherever their files go.
+CREATE TABLE wa_kept (note TEXT PRIMARY KEY);
 -- A held chat is something the person told brain.
 INSERT INTO wa_holds VALUES(X'6a1d0f','person',0,NULL,NULL,NULL);
 COMMIT;

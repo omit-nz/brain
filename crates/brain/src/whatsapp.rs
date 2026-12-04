@@ -163,8 +163,8 @@ fn candidates(chats: &[WaChat]) -> String {
 
 /// Deletes what holds queued for the notes folder `vault`: the files, then what brain keeps of
 /// them in the index and its log, in the traces, and their paths in its history. A day note with
-/// held words is queued first if it is still as brain wrote it. What could not be deleted stays
-/// queued.
+/// held words goes first, if it is still as brain wrote it. What could not be deleted is tried
+/// again.
 pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
     // Not a folder a vault only left: that one is the person's own again.
@@ -181,20 +181,34 @@ pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> any
         "a held chat's files wait for your notes folder to be back"
     );
     let mut failed = false;
-    for (day, path, wrote) in days {
+    for day in days {
+        let path = Path::new(&day.path);
         match std::fs::read(vault.root.join(path)) {
-            Ok(file) => store.wa_day_judged(day, Sha256::digest(file)[..] == wrote[..], now)?,
-            // Moved or deleted by the person, which makes it theirs.
-            Err(e) if e.kind() == ErrorKind::NotFound => store.wa_day_judged(day, false, now)?,
+            // Compared as it is deleted: what was written to it since is not brain's to delete.
+            Ok(file) if Sha256::digest(&file)[..] == day.wrote_hash[..] => {
+                match remove_within(&vault.root, path) {
+                    Ok(()) => store.wa_day_removed(day.id, now)?,
+                    Err(_) => failed = true,
+                }
+            }
+            Ok(_) => store.wa_day_stop(day.id)?,
+            // A file that is not there settles nothing, since the folder may be an empty stand-in
+            // for the person's. Seen elsewhere, it was moved, which makes it theirs.
+            Err(e) if e.kind() == ErrorKind::NotFound && day.moved => store.wa_day_stop(day.id)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(_) => failed = true,
         }
     }
     let queued = store.wa_purges(&id)?;
-    let all: Vec<String> = queued.iter().map(|(_, path)| path.clone()).collect();
+    let all: Vec<String> = queued.iter().map(|(_, path, _)| path.clone()).collect();
     let notes = store.notes_under(&id, &all)?;
     let (mut done, mut gone) = (Vec::new(), Vec::new());
-    for (at, path) in queued {
-        match remove_within(&vault.root, Path::new(&path)) {
+    for (at, path, removed) in queued {
+        let gone_now = match removed {
+            true => Ok(()),
+            false => remove_within(&vault.root, Path::new(&path)),
+        };
+        match gone_now {
             Ok(()) => {
                 done.push(at);
                 gone.push(path);
@@ -300,7 +314,7 @@ pub fn status(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<String>> {
     let mut lines = vec![format!("WhatsApp: {stands}")];
     lines.extend(store.wa_said()?);
     // A count and no path: an AI tool reads this too, and the files are held out of its answers.
-    let kept = match store.wa_days_kept(&account.vault)? {
+    let kept = match store.wa_days_kept()? {
         0 => None,
         1 => Some(("1 day note you changed still has".to_string(), "it")),
         n => Some((format!("{n} day notes you changed still have"), "them")),
@@ -371,7 +385,7 @@ mod tests {
     use brain_index::db::{self, Durability};
     use brain_index::files;
     use brain_index::store::MIGRATIONS;
-    use brain_platform::fs::{Lock, Privacy, rename_within, write_atomic};
+    use brain_platform::fs::{Lock, Privacy, remove, rename_within, write_atomic};
     use serde_json::json;
 
     use super::*;
@@ -613,7 +627,7 @@ mod tests {
 
         fn queued(&self) -> Vec<String> {
             let queued = self.store().wa_purges(&self.vault_id()).unwrap();
-            queued.into_iter().map(|(_, path)| path).collect()
+            queued.into_iter().map(|(_, path, _)| path).collect()
         }
 
         fn put(&self, rel: &str) {
@@ -715,7 +729,17 @@ mod tests {
         let edited = group_day(&h, 2, "what brain wrote", false);
         let stopped = group_day(&h, 3, "words", true);
         let moved = group_day(&h, 4, "words", false);
-        std::fs::remove_file(h.vault.root.join(&moved)).unwrap();
+        let deleted = group_day(&h, 9, "words", false);
+        h.put("plain.md");
+        // Where a day of another notes folder says its file is.
+        h.put("a.md");
+        h.sql()
+            .execute(
+                "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, stopped, rendered_at)
+                 VALUES (1, '2026-11-30', 1, 'plain.md', X'00', 1, 'x')",
+                [],
+            )
+            .unwrap();
         // Brain's own, with nobody's held words in it.
         let others_only = group_day(&h, 8, "words", false);
         h.sql()
@@ -744,8 +768,12 @@ mod tests {
             )
             .unwrap();
         idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        let mine = Path::new("mine.md");
+        rename_within(&h.vault.root, Path::new(&moved), mine).unwrap();
+        remove(&h.vault.root.join(&deleted)).unwrap();
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
         let seen = |idx: &Index, path: &str| idx.lookup(path).unwrap().is_some();
-        assert!(seen(&idx, &edited));
+        assert!(seen(&idx, &edited) && seen(&idx, "mine.md"));
         h.linked(&h.vault_id());
         let status = || status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
         assert!(!status().contains("day note"), "{}", status());
@@ -767,6 +795,7 @@ mod tests {
         assert!(status().contains(one), "{}", status());
         // Out of every answer before the daemon has looked at them.
         assert!(!seen(&idx, &edited) && !seen(&idx, &stopped) && !seen(&idx, &untouched));
+        assert!(!seen(&idx, "mine.md"));
         h.purge(&mut idx).unwrap();
 
         assert!(!h.vault.root.join(&untouched).exists());
@@ -777,7 +806,10 @@ mod tests {
         }
         let days: Vec<(String, bool, bool)> = h
             .sql()
-            .prepare("SELECT day, stopped, held_words FROM wa_days ORDER BY day")
+            .prepare(
+                "SELECT day, stopped, held_words FROM wa_days
+                 WHERE day LIKE '2026-12-%' ORDER BY day",
+            )
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap()
@@ -790,11 +822,146 @@ mod tests {
         let mut expected = vec![kept("2"), kept("3"), kept("4"), no_file];
         expected.extend(others);
         expected.push(day("8", false, false));
+        expected.push(day("9", false, true));
         assert_eq!(days, expected);
         assert!(h.vault.root.join(&others_only).exists());
-        let three = "3 day notes you changed still have words of someone who is kept out; brain \
-                     leaves them out of its answers";
-        assert!(status().contains(three), "{}", status());
+        let counted = |n: u8| {
+            format!(
+                "{n} day notes you changed still have words of someone who is kept out; brain \
+                 leaves them out of its answers"
+            )
+        };
+        assert!(status().contains(&counted(3)), "{}", status());
+        // One the person has deleted since has no words left to speak of, from the first pass
+        // that misses it.
+        remove(&h.vault.root.join(&stopped)).unwrap();
+        for pass in ["missed", "gone"] {
+            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+            assert!(status().contains(&counted(2)), "{pass}: {}", status());
+        }
+    }
+
+    fn hold(h: &Home, hash: u8, by: HeldBy) {
+        h.store()
+            .wa_destroy(|tx| {
+                let epoch = Timestamp::UNIX_EPOCH;
+                tx.hold(&[hash], by, Delete::Now, epoch, &|_| [0; 32])
+            })
+            .unwrap();
+    }
+
+    /// A later hold of the group forgets its days, and the file the person moved out of its
+    /// folder is still there with the words.
+    #[test]
+    fn holding_the_group_does_not_bring_a_kept_day_back() {
+        for (indexed, judged) in [(true, false), (true, true), (false, false)] {
+            let case = format!("indexed {indexed}, judged {judged}");
+            let h = home();
+            let mut idx = h.index();
+            let day = group_day(&h, 1, "what brain wrote", false);
+            // A day of the group with nobody's held words, and a marked day of another group.
+            group_day(&h, 8, "words", false);
+            h.sql()
+                .execute_batch(
+                    "UPDATE wa_lines SET sender = X'0B' WHERE day = '2026-12-08';
+                     INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                         SELECT 2, id, X'0D', 'Other', 1 FROM vaults;",
+                )
+                .unwrap();
+            h.put("other.md");
+            h.sql()
+                .execute(
+                    "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at,
+                         held_words)
+                     VALUES (2, '2026-12-01', 1, 'other.md', X'00', 'x', 1)",
+                    [],
+                )
+                .unwrap();
+            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+            h.linked(&h.vault_id());
+            hold(&h, 0x0A, HeldBy::Crm);
+            rename_within(&h.vault.root, Path::new(&day), Path::new("mine.md")).unwrap();
+            if indexed {
+                idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+            }
+            if judged {
+                h.purge(&mut idx).unwrap();
+            }
+
+            hold(&h, 0x0C, HeldBy::Person);
+            h.purge(&mut idx).unwrap();
+            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+
+            assert!(h.vault.root.join("mine.md").exists(), "{case}");
+            assert!(idx.lookup("mine.md").unwrap().is_none(), "{case}");
+            let kept: i64 = h
+                .sql()
+                .query_row("SELECT count(*) FROM wa_kept", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(kept, 1, "{case}");
+            let said = status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
+            // The moved day of the held group, and the other group's, which is not as written.
+            assert!(said.contains("2 day notes you changed"), "{case}: {said}");
+        }
+    }
+
+    /// A day that is not at its path and not seen anywhere else is not settled: the person
+    /// deleted it, or the folder there is an empty stand-in for theirs.
+    #[test]
+    fn a_day_whose_file_is_not_there_is_not_marked() {
+        let h = home();
+        let mut idx = h.index();
+        let path = group_day(&h, 1, "words", false);
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        h.sql()
+            .execute("UPDATE wa_days SET held_words = 1", [])
+            .unwrap();
+        let days = |sql: &str| -> i64 {
+            let sql = format!("SELECT count(*) FROM wa_days {sql}");
+            h.sql().query_row(&sql, [], |r| r.get(0)).unwrap()
+        };
+        // Seen elsewhere once, and then nowhere.
+        let mine = Path::new("mine.md");
+        rename_within(&h.vault.root, Path::new(&path), mine).unwrap();
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        remove(&h.vault.root.join(mine)).unwrap();
+        for pass in ["missed", "gone"] {
+            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+
+            h.purge(&mut idx).unwrap();
+
+            assert_eq!(days("WHERE stopped = 0 AND held_words = 1"), 1, "{pass}");
+        }
+
+        h.put(&path);
+        h.purge(&mut idx).unwrap();
+
+        assert!(!h.vault.root.join(&path).exists());
+        assert_eq!(days(""), 0);
+    }
+
+    /// Once brain has deleted a day, what stands at its path later is not what was queued.
+    #[test]
+    fn a_new_file_at_a_deleted_days_path_stays() {
+        let h = home();
+        let mut idx = h.index();
+        let path = group_day(&h, 1, "words", false);
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        h.sql()
+            .execute("UPDATE wa_days SET held_words = 1", [])
+            .unwrap();
+        // Traces that cannot be opened leave the rest of the deleting owed.
+        let traces = Path::new(brain_reflex::TRACES);
+        write_atomic(&h.dirs.data, traces, b"no database", Privacy::Private).unwrap();
+        h.purge(&mut idx).unwrap_err();
+        assert!(!h.vault.root.join(&path).exists());
+
+        h.put(&path);
+        remove(&h.dirs.data.join(traces)).unwrap();
+        h.purge(&mut idx).unwrap();
+
+        assert!(h.vault.root.join(&path).exists());
+        assert_eq!(h.queued(), Vec::<String>::new());
     }
 
     #[test]

@@ -371,12 +371,11 @@ impl Store {
 
     /// The records of the vault `vault` that are or were at or under one of `under`.
     pub fn notes_under(&self, vault: &str, under: &[String]) -> anyhow::Result<Vec<Uuid>> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT n.id, p.path FROM notes n JOIN sources s ON s.id = n.source
-             JOIN (SELECT id AS note, path FROM notes
-                   UNION ALL SELECT note, old_path FROM history) p ON p.note = n.id
-             WHERE s.vault = ?1 AND p.path IS NOT NULL",
-        )?;
+             JOIN {PATHS} p ON p.note = n.id
+             WHERE s.vault = ?1 AND p.path IS NOT NULL"
+        ))?;
         let rows = st.query_map([vault], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
@@ -402,6 +401,10 @@ impl Store {
         db::forget_wal(&self.conn, "main")
     }
 }
+
+/// Every path each record is at or was moved from.
+pub(crate) const PATHS: &str = "(SELECT id AS note, path FROM notes \
+    UNION ALL SELECT note, old_path FROM history)";
 
 /// Whether `path` is one of `under` or inside one.
 fn is_under(path: &str, under: &[String]) -> bool {
