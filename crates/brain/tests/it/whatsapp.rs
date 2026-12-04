@@ -160,7 +160,8 @@ fn status_says_where_the_link_stands() {
         ),
         (
             "state = 'linking'",
-            "WhatsApp: linking; scan the code in the window on your screen",
+            // True too with no window up, as for a kept session that cannot log in yet.
+            "WhatsApp: linking; if a window shows a code, scan it",
         ),
         ("state = 'unlinked'", "WhatsApp: not linked"),
         (

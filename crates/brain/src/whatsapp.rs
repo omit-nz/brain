@@ -131,9 +131,7 @@ pub fn status(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<String>> {
         (Some(WaRequest::Link), _) => {
             "waiting for your answer in the window on your screen".to_string()
         }
-        (None, WaState::Linking) => {
-            "linking; scan the code in the window on your screen".to_string()
-        }
+        (None, WaState::Linking) => "linking; if a window shows a code, scan it".to_string(),
         (None, WaState::Attention) => "stopped".to_string(),
         (None, WaState::Unlinked) => "not linked".to_string(),
     };
