@@ -14,7 +14,7 @@ use brain_index::store::Store;
 use brain_index::whatsapp::{WaLeft, WaNoted, WaPart, WaShown, WaTx};
 use brain_note::{Split, Value, Vault, rel_key};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, archive, is_folder, remove_within, replace_unchanged};
+use brain_platform::fs::{Privacy, archive, is_folder, remove_unchanged, replace_unchanged};
 use jiff::civil::Date;
 use jiff::tz::{Offset, TimeZone};
 use jiff::{SignedDuration, Timestamp};
@@ -349,7 +349,7 @@ fn write(
                 tx.wrote_part(chat, day, file.part, &rel_key(&file.rel), &hash(bytes), now)?;
             }
             None => {
-                remove_within(root, &file.rel)?;
+                remove_unchanged(root, &file.rel, |on_disk| on_disk == there.as_deref())?;
                 tx.drop_part(chat, day, file.part)?;
             }
         }
@@ -1137,6 +1137,26 @@ mod tests {
             "UPDATE wa_days SET note_path = '{ANA}',
                  wrote_hash = (SELECT wrote_hash FROM wa_days WHERE part = 1) WHERE part = 2"
         ));
+        h.store()
+            .wa_write(|tx| tx.name_chat(ana, "Ana", "Ana B"))
+            .unwrap();
+
+        write_on(&h, ana, DAY).unwrap_err();
+
+        assert!(read(&h, ANA).contains("# Ana B, 2026-12-04\n"));
+    }
+
+    /// A part left over is removed only while it holds what was looked at, with the same stand-in.
+    #[test]
+    fn a_part_left_over_that_changed_since_it_was_looked_at_is_not_removed() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:00", "one");
+        write(&h, ana);
+        h.run(
+            "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             SELECT chat, day, 2, note_path, wrote_hash, rendered_at FROM wa_days",
+        );
         h.store()
             .wa_write(|tx| tx.name_chat(ana, "Ana", "Ana B"))
             .unwrap();

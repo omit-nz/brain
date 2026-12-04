@@ -98,6 +98,26 @@ pub fn replace_unchanged(
     bytes: &[u8],
     privacy: Privacy,
 ) -> io::Result<()> {
+    still(root, rel, unchanged)?;
+    write_atomic(root, rel, bytes, privacy)
+}
+
+/// `remove_within` of a file, but only when `unchanged` accepts it as it is now, as
+/// `replace_unchanged` writes.
+pub fn remove_unchanged(
+    root: &Path,
+    rel: &Path,
+    unchanged: impl FnOnce(Option<&[u8]>) -> bool,
+) -> io::Result<()> {
+    still(root, rel, unchanged)?;
+    remove_within(root, rel)
+}
+
+fn still(
+    root: &Path,
+    rel: &Path,
+    unchanged: impl FnOnce(Option<&[u8]>) -> bool,
+) -> io::Result<()> {
     let now = match fs::read(checked(root, rel)?) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -109,7 +129,7 @@ pub fn replace_unchanged(
             rel.display()
         )));
     }
-    write_atomic(root, rel, bytes, privacy)
+    Ok(())
 }
 
 pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
