@@ -67,7 +67,12 @@ pub fn searched(store: &Path, clock: &dyn Clock, door: Door, query: &str, found:
         a.count(today, Event::Question, Some(door))?;
         a.count(today, latency(ms), Some(door))?;
         if is_gap(found) {
-            let area = gaps::area(&found.hits);
+            let shown = if found.hits.is_empty() {
+                &found.near
+            } else {
+                &found.hits
+            };
+            let area = gaps::area(shown);
             a.log_gap(clock.now(), door, query, area.as_deref())?;
             a.count(today, Event::GapLogged, Some(door))
         } else if found

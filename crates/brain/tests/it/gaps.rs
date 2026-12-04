@@ -120,6 +120,63 @@ fn a_search_with_nothing_above_the_floor_logs_a_gap() {
     assert_eq!(gaps[0]["door"], "cli");
 }
 
+/// A gap still names the notes on its subject, apart from the hits, at the terminal and in JSON.
+#[test]
+fn a_gap_names_the_closest_notes() {
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let h = Home::new();
+    h.init();
+    h.put(
+        "garden/pruning.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    );
+    h.run(&["index"]);
+    let run = |args: &[&str]| {
+        let out = h.brain().env("ORT_DYLIB_PATH", &ort).args(args).output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    let words = "orchard pruning frost spray diary harvest";
+    let out = run(&["search", words]);
+    assert!(
+        out.starts_with(
+            "no note answers this; logged as a gap\nclosest notes, which may not answer it:\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("pruning.md"), "{out}");
+    let out = run(&["search", "--json", words]);
+    let found: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(found["gap"], true, "{found}");
+    assert_eq!(found["hits"], serde_json::json!([]), "{found}");
+    assert_eq!(found["near"][0]["path"], "garden/pruning.md", "{found}");
+    assert_eq!(open_gaps(&h)[0]["area"], "garden");
+}
+
+/// Without a reranker a gap can still list hits by meaning, under the same line.
+#[test]
+fn an_unreranked_gap_says_its_notes_may_not_answer() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "the acme account renews in march\n");
+    let run = |args: &[&str]| {
+        let out = h
+            .brain()
+            .env("BRAIN_TEST_EMBEDDER", "1")
+            .args(args)
+            .output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    run(&["index"]);
+    let out = run(&["search", "what", "is", "the", "wifi", "password"]);
+    assert!(
+        out.starts_with(
+            "no note answers this; logged as a gap\nclosest notes, which may not answer it:\n"
+        ),
+        "{out}"
+    );
+}
+
 #[test]
 fn a_search_that_matches_a_word_logs_no_gap() {
     let h = Home::new();
