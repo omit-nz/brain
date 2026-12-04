@@ -172,6 +172,13 @@ fn note_with_id(n: usize, body: &str) -> String {
     format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\n---\n{body}\n")
 }
 
+/// Turns the note into bytes that are not text, in one step, so no pass sees it half written.
+fn make_unreadable(h: &Home, rel: &str) {
+    let bad = h.home.path().join("unreadable");
+    std::fs::write(&bad, [0xff, 0xfe, 0x00]).unwrap();
+    std::fs::rename(bad, h.vault.path().join(rel)).unwrap();
+}
+
 /// Paths of a search's hits, sorted.
 fn found(h: &Home, query: &str) -> Vec<String> {
     let hits: Value = h.json(&["search", "--json", "--limit", "1000", query]);
@@ -521,8 +528,11 @@ fn a_routine_pass_purges_what_it_newly_owes_without_waiting() {
     let asked = || d.stderr().matches("no trace was purged").count();
     std::thread::sleep(Duration::from_secs(2));
     let before = asked();
-    std::fs::write(h.vault.path().join("a.md"), [0xff, 0xfe, 0x00]).unwrap();
+    make_unreadable(&h, "a.md");
     until("the owed purge", || asked() > before, || d.stderr());
+    // It fails, so it is still owed, and is not asked again on every pass.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(asked(), before + 1, "{}", d.stderr());
 }
 
 #[test]
@@ -543,7 +553,7 @@ fn a_purge_that_was_done_asks_for_nothing_again() {
     let stopped = || d.stderr().matches("embedding stopped").count();
     std::thread::sleep(Duration::from_secs(2));
     let before = stopped();
-    std::fs::write(h.vault.path().join("a.md"), [0xff, 0xfe, 0x00]).unwrap();
+    make_unreadable(&h, "a.md");
     until("the owed purge", || stopped() > before, || d.stderr());
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(stopped(), before + 1, "{}", d.stderr());
