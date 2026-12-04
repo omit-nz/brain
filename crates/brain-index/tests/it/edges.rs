@@ -93,7 +93,7 @@ fn racing_openers_share_one_migrated_index() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "1");
+    assert_eq!(v, "2");
 }
 
 /// A changed note waits for a vector of its new text; the old text's vector is kept, so changing
@@ -377,6 +377,18 @@ fn an_indexed_copy_is_withheld_once_the_reading_rules_change() {
     let r = f.pass(&mut idx);
     assert_eq!(idx.note_count().unwrap(), 0);
     assert_eq!(r.gone.len(), 1, "its traces go with it");
+}
+
+/// A withheld copy owes its purge once: after it is done, later passes ask for nothing.
+#[test]
+fn a_withheld_copy_is_owed_its_purge_once() {
+    let (f, mut idx, _) = indexed_then_keyed();
+    let gone = f.pass(&mut idx).gone;
+    brain_index::store::Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&gone)
+        .unwrap();
+    assert_eq!(f.pass(&mut idx).gone, Vec::<uuid::Uuid>::new());
 }
 
 #[cfg(unix)]

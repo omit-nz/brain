@@ -537,6 +537,120 @@ fn holding(files: &[(PathBuf, String)], bad: impl Fn(char) -> bool) -> Vec<Strin
         .collect()
 }
 
+/// Every `.sql` file under `dir`, as (path, text).
+fn sql_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            sql_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "sql") {
+            let text = fs::read_to_string(&path).unwrap();
+            out.push((path, text));
+        }
+    }
+}
+
+/// Files that name who is shared outside the one module that decides it.
+fn naming_shared(files: &[(PathBuf, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, text)| {
+            let allowed = path.ends_with("crates/brain-index/src/sharing.rs")
+                || path.ends_with("migrations/index2/0001_index.sql");
+            !allowed
+                && ["disclosure = 'shared'", "effective_disclosure"]
+                    .iter()
+                    .any(|n| text.contains(n))
+        })
+        .map(|(path, _)| path.display().to_string())
+        .collect()
+}
+
+/// The files that could grant a share outside the two that may: the store writes it, and only the
+/// daemon asks the store to, after a person's yes.
+fn granting(files: &[(PathBuf, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files {
+        let name = path.to_string_lossy().replace('\\', "/");
+        let store = name.ends_with("brain-index/src/store.rs");
+        let daemon = name.ends_with("brain/src/daemon.rs");
+        let calls = !store && !daemon && text.contains("grant_share(");
+        let writes = !store
+            && (text.contains("shared_folder =")
+                || text.contains("SET shared_folder")
+                || text.split("INSERT INTO").skip(1).any(|rest| {
+                    rest.split(')')
+                        .next()
+                        .unwrap_or_default()
+                        .contains("shared_folder")
+                }));
+        if calls || writes {
+            found.push(name);
+        }
+    }
+    found
+}
+
+#[test]
+fn only_the_daemon_grants_a_share() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 20);
+    assert_eq!(granting(&files), Vec::<String>::new());
+    let planted = [
+        (
+            "crates/brain/src/mcp.rs",
+            "store.grant_share(&id, folder)?;",
+        ),
+        (
+            "crates/brain/src/cli.rs",
+            "UPDATE vaults SET shared_folder = 'x'",
+        ),
+        (
+            "crates/brain/src/setup.rs",
+            "INSERT INTO vaults(id, shared_folder) VALUES (?1, ?2)",
+        ),
+        ("crates/brain/src/daemon.rs", "let shared_folder = 1;"),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(granting(&planted).len(), 4);
+}
+
+#[test]
+fn only_the_scoped_view_names_shared() {
+    let mut files = Vec::new();
+    let crates = fs::read_dir(root().join("crates")).unwrap();
+    for entry in crates {
+        let path = entry.unwrap().path();
+        let src = path.join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+        let migrations = path.join("migrations");
+        if migrations.is_dir() {
+            sql_files(&migrations, &mut files);
+        }
+    }
+    assert!(files.len() > 20);
+    assert_eq!(naming_shared(&files), Vec::<String>::new());
+    let planted = [
+        (
+            PathBuf::from("crates/brain-index/src/search.rs"),
+            "WHERE n.disclosure = 'shared'".to_string(),
+        ),
+        (
+            PathBuf::from("crates/brain-index/migrations/index2/0003_x.sql"),
+            "SELECT effective_disclosure(a, b, c, d)".to_string(),
+        ),
+    ];
+    assert_eq!(naming_shared(&planted).len(), 2);
+}
+
 /// Every test starts brain through one helper, which gives it a home folder and a launchd of its
 /// own: no test can change anything of whoever runs it.
 #[test]
@@ -1021,7 +1135,7 @@ fn the_help_command_text_names_at_most_one_command() {
 
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
-    11,
+    12,
     "0fd5c27308e2680db1ed68523962877043b3bf70215647c396b903766cc76ec8",
 );
 
@@ -1188,4 +1302,11 @@ fn a_migration_that_loses_what_was_told_is_caught() {
     ] {
         assert!(!removes_told(fine), "{fine}");
     }
+}
+
+#[test]
+fn visibility_doc_names_the_shared_folder() {
+    let doc = fs::read_to_string(root().join("docs/visibility.md")).unwrap();
+    assert!(doc.contains("shared folder"), "no shared folder named");
+    assert!(!doc.contains("shared by default"));
 }

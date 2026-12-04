@@ -5,8 +5,10 @@ mod identity;
 mod latest;
 mod search;
 mod sessions;
+mod sharing;
 mod store;
 mod upgrade;
+mod vaults;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,6 +84,20 @@ impl Fixture {
 
     fn store(&self) -> Connection {
         Connection::open(self.store_db()).unwrap()
+    }
+
+    /// Chooses `folder` as the shared one, the empty string being the whole vault; `None` is no
+    /// folder. A vault row exists once a pass has run.
+    fn share(&self, folder: Option<&str>) {
+        let rows = self
+            .store()
+            .execute("UPDATE vaults SET shared_folder = ?1", [folder])
+            .unwrap();
+        assert!(rows > 0, "no vault row to share");
+    }
+
+    fn share_all(&self) {
+        self.share(Some(""));
     }
 
     /// The id of the record at `path` that is here.
@@ -546,7 +562,7 @@ fn a_newer_schema_is_refused() {
         .unwrap();
     let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
     assert!(
-        err.contains("schema version 99") && err.contains("brain's 1"),
+        err.contains("schema version 99") && err.contains("brain's 2"),
         "{err}"
     );
 }

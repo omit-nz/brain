@@ -279,16 +279,20 @@ fn a_short_shared_only_search_never_keeps_a_private_note() {
         "private.md",
         "---\nvisibility: private\n---\n# Meeting notes with the plumber\n\nThey asked for a meeting next Thursday.\n",
     );
+    f.put(
+        "open.md",
+        "# Meeting notes with the sparky\n\nThey asked for a meeting next Friday.\n",
+    );
     let mut idx = f.index();
     f.pass(&mut idx);
-    assert_eq!(paths(&judged(&idx, "meeting").hits), vec!["private.md"]);
+    f.share_all();
+    let mut mine = paths(&judged(&idx, "meeting").hits).join(" ");
+    assert!(mine.contains("private.md"), "{mine}");
     let mut q = query("meeting");
     q.rerank = true;
     q.scope = Scope::SharedOnly;
-    assert_eq!(
-        paths(&idx.search(&q, None).unwrap().hits),
-        Vec::<&str>::new()
-    );
+    mine = paths(&idx.search(&q, None).unwrap().hits).join(" ");
+    assert_eq!(mine, "open.md");
 }
 
 /// A word such as "the" or "our" says nothing about the topic, so a note need not hold it.
@@ -366,6 +370,7 @@ fn shared_only_never_shows_private_or_inbox_notes() {
     }
     let mut idx = f.index();
     f.pass(&mut idx);
+    f.share_all();
     let p = Concepts::new();
     idx.embed_pending(&p, 50, crate::today()).unwrap();
     let mut q = query("meridian");
@@ -550,6 +555,7 @@ fn a_shared_search_names_no_private_note_as_close() {
         "---\nvisibility: private\ncorrects: pruning.md\n---\nAugust now.\n",
     );
     f.pass(&mut idx);
+    f.share_all();
     let mut q = query(BARELY);
     q.rerank = true;
     q.scope = Scope::SharedOnly;

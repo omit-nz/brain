@@ -1,6 +1,6 @@
 //! Hybrid search: BM25 over the text, vectors when a model is loaded, and the link graph, fused
 //! by weighted reciprocal rank; the cross-encoder reranks the top when asked. A shared-only search
-//! reads every lane through `notes_shared`, so a private note never takes a place in the results.
+//! reads every lane through `shared_notes`, so a private note never takes a place in the results.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -20,6 +20,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::Index;
 use crate::embed::RECIPE;
 use crate::recent::{self, Named};
+use crate::sharing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -137,7 +138,7 @@ const MINE: FtsConfig =
 const SHARED: FtsConfig = FtsConfig::new(
     "notes_fts",
     "notes_content",
-    "notes_shared",
+    "shared_notes",
     "id",
     "path",
     WEIGHTS,
@@ -372,10 +373,13 @@ impl Index {
         q: &Query<'_>,
     ) -> anyhow::Result<Option<Hit>> {
         let mut st = self.conn.prepare_cached(&format!(
-            "SELECT n.note, n.title, n.kind, n.disclosure, c.body, n.place, k.first_seen,
+            "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
                     k.changed, k.told_said
              FROM {items} n JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
-             WHERE n.path = ?1"
+             {}
+             WHERE n.path = ?1",
+            sharing::EFFECTIVE,
+            sharing::join_vault()
         ))?;
         let row = st
             .query_row([&path], |r| {

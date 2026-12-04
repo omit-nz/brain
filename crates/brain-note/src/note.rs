@@ -4,9 +4,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::dates::candidates;
-use crate::disclosure::{Disclosure, Place, disclosure};
+use crate::disclosure::{Disclosure, Place, disclosure, silent};
 use crate::frontmatter::{Split, Value, text_of};
 use crate::links::wikilinks;
+use crate::sharing::named_private;
 use crate::vault::Layout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,8 @@ pub struct Note {
     /// The title the note gives itself, in frontmatter or a first heading; never its file name.
     pub own_title: Option<String>,
     pub disclosure: Disclosure,
+    /// Shared by a release before the shared folder only because its frontmatter says nothing.
+    pub silent: bool,
     pub body: String,
     pub links: Vec<String>,
     /// When the note says it was written, the candidates in the order they are tried.
@@ -160,6 +163,10 @@ impl Note {
             Some(Value::List(v)) => Some(v.join("\n")),
             other => text_of(other),
         };
+        let said = match place {
+            Place::Kept if named_private(rel) => Place::Private,
+            place => place,
+        };
         Note {
             id: get("id").and_then(|s| Uuid::parse_str(&s).ok()),
             key: rel_key(rel),
@@ -179,7 +186,8 @@ impl Note {
                 .clone()
                 .filter(|s| matches!(s.as_str(), "open" | "done")),
             lines: split.fm.is_ok().then_some(lines),
-            disclosure: disclosure(&split, place),
+            disclosure: disclosure(&split, said),
+            silent: silent(&split, place),
             body: split.body.to_string(),
             links: wikilinks(split.body),
             hash: Sha256::digest(raw.as_bytes()).into(),

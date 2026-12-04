@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_index::activity::Activity;
-use brain_index::store::Updating;
-use brain_index::{Index, Query, Scope, embed, is_gap};
+use brain_index::store::{self, Updating};
+use brain_index::{Index, NOTHING_SHARED, Query, Scope, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
@@ -23,7 +23,7 @@ use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
 use crate::gaps;
-use crate::import::{self, Archive, Blocklist, Ledger, Left, Written};
+use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
 use crate::meetings;
@@ -34,6 +34,7 @@ use crate::plugin;
 use crate::room;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
+use crate::share;
 use crate::usage;
 
 #[derive(Parser)]
@@ -184,6 +185,12 @@ enum Command {
         #[command(subcommand)]
         action: TranscriptsAction,
     },
+    /// Ask to share one folder of your notes, which a window on your screen asks you to
+    /// confirm, or `off` to share nothing, at once.
+    Share {
+        /// A folder in your notes (`.` for all of them), or `off`.
+        folder: String,
+    },
     /// What the index holds.
     Status {
         #[arg(long)]
@@ -223,7 +230,7 @@ struct SearchArgs {
     limit: usize,
     #[arg(long)]
     json: bool,
-    /// Only what a colleague could see.
+    /// Only the notes in the folder you chose to share.
     #[arg(long)]
     shared_only: bool,
 }
@@ -527,6 +534,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             indexes,
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
+        Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -604,6 +612,9 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
         }
         Ok(())
     })?;
+    if writer.is_some() {
+        import::rekey(dirs, &vault)?;
+    }
     let mut lines = vec![done.summary()];
     lines.extend(done.archived.iter().map(|p| format!("archived: {p}")));
     lines.extend(done.restored.iter().map(|p| format!("restored: {p}")));
@@ -662,15 +673,16 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    setup::check_vault(&root, named, configured.as_deref())?;
+    let recorded = setup::take_folder(dirs, &root, named, configured.as_deref())?;
     let vault = setup::make_vault(&root)?;
+    let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
     // quietly switching usage sending back on.
     let mut first = false;
     Config::update(dirs, |before| {
         first = before.is_none();
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
-        config.vault = vault.root.clone();
+        setup::name_vault(dirs, &mut config, &vault.root, kept)?;
         config.me = me.clone();
         Ok(config)
     })?;
@@ -707,6 +719,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     let mut idx = daemon::writer_index(dirs, &vault, clock.now())?;
     let r = idx.reindex(&vault, clock.now())?;
     daemon::forget(dirs, &r, clock.now());
+    import::rekey_if_free(dirs, &vault);
     println!("{}", daemon::summary(&r));
     let provider = match embed::load() {
         Ok(provider) => {
@@ -787,6 +800,17 @@ fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool) -> anyhow::Result<()
 fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let idx = reader(dirs, &config)?;
+    if s.shared_only && idx.shared_folder()?.is_none() {
+        let said = if s.json {
+            serde_json::to_string_pretty(
+                &json!({"gap": false, "hits": [], "note": NOTHING_SHARED}),
+            )?
+        } else {
+            NOTHING_SHARED.into()
+        };
+        println!("{said}");
+        return Ok(());
+    }
     let provider = embed::load().ok();
     let q = Query {
         text,
@@ -810,9 +834,14 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
     // An unreadable ledger flags nothing: the notes are still worth showing.
     let vault = Vault::open(&config.vault).ok();
     let ledger = Ledger::load(dirs).ok();
+    let of = vault.as_ref().and_then(|v| VaultId::of(dirs, v).ok());
     let newer: Vec<_> = hits
         .iter()
-        .map(|h| ledger.as_ref()?.moved_on(vault.as_ref()?, &h.path))
+        .map(|h| {
+            ledger
+                .as_ref()?
+                .moved_on(vault.as_ref()?, of.as_ref()?, &h.path)
+        })
         .collect();
     if s.json {
         let rows: Vec<_> = hits
@@ -1207,6 +1236,39 @@ fn lost_rows(lost: &[brain_index::store::Lost]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    if folder == "off" {
+        share::off(dirs)?;
+        println!("{}", share::OFF);
+        return Ok(());
+    }
+    if let Some(failed) = share::last_failure(dirs)? {
+        println!("{}", terminal(&failed));
+    }
+    share::ask(dirs, &Vault::open(&config.vault)?, folder, now)?;
+    println!("{}", share::ASKED);
+    Ok(())
+}
+
+/// What status says is shared of the vault at `root`.
+fn shared_line(root: &Path, folder: Option<&str>) -> String {
+    match folder {
+        None => "shared folder: none, nothing is shared".into(),
+        Some("") => "shared folder: the whole notes folder".into(),
+        // The grant is exact, and a disk that folds case answers for a folder renamed in case
+        // alone: it is there only when the disk still spells it so.
+        Some(name)
+            if Vault::open(root)
+                .and_then(|v| share::resolve(&v, &v.layout.inbox, name))
+                .is_ok_and(|spelled| spelled == name) =>
+        {
+            format!("shared folder: {name}")
+        }
+        Some(name) => format!("shared folder: {name} is not there, so nothing is shared"),
+    }
+}
+
 fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()> {
     let aside = offer::set_aside(&dirs.data);
     let aside_lines: Vec<String> = aside
@@ -1228,23 +1290,58 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
     let s = idx.stats()?;
     let lost = idx.lost_told(now)?;
+    let mark = idx.mark_problem(&config.vault)?;
+    let folder = idx.shared_folder()?;
+    let unsaid = idx.notices(store::Door::Status)?;
+    let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
+    let aside_stores = store::set_aside(&dirs.data);
+    let aside_store_lines: Vec<String> = aside_stores
+        .iter()
+        .map(|name| {
+            format!(
+                "brain could not read its record of your notes and set it aside as {name}; \
+                 it went on from the newest copy that read, or a fresh record; once you do not need \
+                 it, delete the files in {} whose names start with {name}",
+                dirs.data.display()
+            )
+        })
+        .collect();
+    // Marked once it is printed; if that cannot be written it is only said again.
+    let said = || {
+        for (kind, _) in &unsaid {
+            if let Err(e) = idx.said(kind, store::Door::Status) {
+                eprintln!("{}", terminal(&format!("{e:#}")));
+            }
+        }
+    };
     // A store that cannot be read is named, and the rest is still said.
     let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
-    let daemon = Lock::is_held(&writer_lock(dirs));
-    // `None` for the count archived when its records cannot say.
-    let (mut behind, mut archived, mut unread) = (0, Some(0), Vec::new());
+    let daemon = daemon::running(dirs);
+    // `None` for a count its records cannot say.
+    let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
     if let Ok(vault) = Vault::open(&config.vault) {
-        match Ledger::load(dirs) {
-            Ok(ledger) => behind = ledger.behind(&vault),
-            Err(e) => unread.push(format!("the import ledger cannot be read: {e:#}")),
-        }
-        match Archive::load(dirs) {
-            Ok(archive) => archived = Some(archive.waiting(&vault)),
+        match VaultId::of(dirs, &vault) {
+            Ok(of) => {
+                match Ledger::load(dirs) {
+                    Ok(ledger) => behind = Some(ledger.behind(&vault, &of)),
+                    Err(e) => {
+                        behind = None;
+                        unread.push(format!("the import ledger cannot be read: {e:#}"));
+                    }
+                }
+                match Archive::load(dirs) {
+                    Ok(archive) => archived = Some(archive.waiting(&vault, &of)),
+                    Err(e) => {
+                        archived = None;
+                        unread.push(format!("the archive records cannot be read: {e:#}"));
+                    }
+                }
+            }
             Err(e) => {
-                archived = None;
-                unread.push(format!("the archive records cannot be read: {e:#}"));
+                (behind, archived) = (None, None);
+                unread.push(format!("brain's record of the vault cannot be read: {e:#}"));
             }
         }
     }
@@ -1254,6 +1351,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "daemon": daemon,
                 "index": why,
                 "setup_unreadable": aside,
+                "store_unreadable": aside_stores,
                 "vault": config.vault,
                 "version": version,
             });
@@ -1264,6 +1362,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 config.vault.display(),
                 if daemon { "running" } else { "not running" }
             )];
+            lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
         }
@@ -1287,11 +1386,16 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 Ok(held) => json!(held),
                 Err(e) => json!({ "unreadable": format!("{e:#}") }),
             },
+            "mark": mark,
+            "shared_folder": folder,
+            "notices": notices,
             "setup_unreadable": aside,
+            "store_unreadable": aside_stores,
             "vault": config.vault,
             "version": version,
         });
         println!("{}", serde_json::to_string_pretty(&v)?);
+        said();
         return Ok(());
     }
     let mut lines = vec![
@@ -1306,6 +1410,12 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         },
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
     ];
+    lines.push(shared_line(&config.vault, folder.as_deref()));
+    lines.extend(notices.iter().map(|n| n.to_string()));
+    lines.extend(aside_store_lines);
+    // A store that cannot be read is named further down.
+    lines.extend(share::last_failure(dirs).ok().flatten());
+    lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));
     }
@@ -1342,7 +1452,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             lost.len() - 10
         ));
     }
-    match behind {
+    match behind.unwrap_or(0) {
         0 => {}
         1 => lines.push("1 copy is behind its source".into()),
         n => lines.push(format!("{n} copies are behind their source")),
@@ -1367,6 +1477,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         lines.push("the index is empty; run `brain index`".into());
     }
     println!("{}", terminal(&lines.join("\n")));
+    said();
     Ok(())
 }
 
@@ -1408,15 +1519,16 @@ fn import_learning_loop(
     } else {
         Lock::try_acquire(&writer_lock(dirs))?
     };
+    let of = VaultId::of(dirs, &dst)?;
     let (plan, written) = if a.dry_run {
         (
-            import::plan(&src, a.memory.as_deref(), &dst, &ledger)?,
+            import::plan(&src, a.memory.as_deref(), &dst, &of, &ledger)?,
             Vec::new(),
         )
     } else {
         // The ledger already holds every copy written before a failure; keeping it lets the next
         // run see those copies as its own instead of as conflicts.
-        match import::apply(&src, a.memory.as_deref(), &dst, &mut ledger, &w) {
+        match import::apply(&src, a.memory.as_deref(), &dst, &of, &mut ledger, &w) {
             Ok(applied) => applied,
             Err(e) => {
                 ledger.save(dirs)?;
@@ -1462,7 +1574,11 @@ fn import_learning_loop(
     };
     import::settle(&mut ledger, &dst, &written)?;
     ledger.save(dirs)?;
-    if reindexed?.is_none() {
+    if reindexed?.is_some() {
+        if let Err(e) = import::rekey(dirs, &dst) {
+            import::say_not_rekeyed(&e);
+        }
+    } else {
         println!(
             "brain's daemon will index them; with no daemon running, run `brain index` once the other brain command finishes\n"
         );
@@ -1522,8 +1638,10 @@ fn clear_review_dates(
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let mut ledger = Ledger::load(dirs)?;
     let mut archive = Archive::load(dirs)?;
+    let of = VaultId::of(dirs, &vault)?;
     let plan = import::plan_clearing(
         &vault,
+        &of,
         &ledger,
         &archive,
         &a.imported_on,
@@ -1540,6 +1658,7 @@ fn clear_review_dates(
         );
         let out = import::write_over(
             &vault,
+            &of,
             &plan.changes,
             &mut ledger,
             &mut archive,
@@ -1551,7 +1670,8 @@ fn clear_review_dates(
         if writer.is_some() {
             indexed = daemon::writer_index(dirs, &vault, SystemClock.now())
                 .and_then(|mut ix| ix.reindex(&vault, SystemClock.now()))
-                .map(|r| daemon::forget(dirs, &r, SystemClock.now()));
+                .map(|r| daemon::forget(dirs, &r, SystemClock.now()))
+                .and_then(|()| import::rekey(dirs, &vault).map(drop));
         }
     }
     let undone = left.len();

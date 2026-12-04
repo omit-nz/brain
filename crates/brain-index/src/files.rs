@@ -12,6 +12,8 @@ pub const COPIES: &str = "store-copies";
 pub const MADE: &str = "store.made";
 /// Held by the one process that writes the store and the index.
 pub const WRITER_LOCK: &str = "writer.lock";
+/// Held by the daemon alone, for as long as it serves.
+pub const DAEMON_LOCK: &str = "daemon.lock";
 
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {

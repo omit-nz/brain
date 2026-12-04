@@ -6,17 +6,58 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_platform::fs::{FileId, create_dir_private, remove};
+use brain_note::mark;
+use brain_platform::fs::{FileId, create_dir_private, remove, rename_within};
 use jiff::civil::Date;
-use jiff::{SignedDuration, Span, Timestamp};
-use rusqlite::{Connection, params};
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use uuid::Uuid;
 
 use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
+use crate::reindex::new_vault;
+use crate::vaults::{self, Recognised};
 
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/store/0001_store.sql")];
+/// How often sharing has been turned off.
+const SHARE_OFFS: &str = "share.offs";
+/// The days a restored store never saw, as `<the copy's day> <the restore's day>`.
+pub(crate) const RESTORED_GAP: &str = "restored.gap";
+/// The notice the upgrade leaves of the notes a release before the shared folder shared only
+/// because they said nothing.
+pub const SILENT_SHARED: &str = "silent_shared";
+/// The notice that the daemon followed the notes folder to a new place.
+pub const MOVED: &str = "moved";
+/// Every notice there is, in the order a door says them.
+pub const NOTICES: [&str; 2] = [SILENT_SHARED, MOVED];
+
+/// A place a notice is said, once at each.
+#[derive(Debug, Clone, Copy)]
+pub enum Door {
+    Status,
+    Session,
+}
+
+/// The `meta` key holding the text of the notice `kind`.
+pub(crate) fn notice_key(kind: &str) -> String {
+    format!("notice.{kind}")
+}
+
+/// The `meta` key that says `door` has said the notice `kind`.
+pub(crate) fn said_key(kind: &str, door: Door) -> String {
+    let door = match door {
+        Door::Status => "status",
+        Door::Session => "session",
+    };
+    format!("{}.said.{door}", notice_key(kind))
+}
+
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/store/0001_store.sql"),
+    include_str!("../migrations/store/0002_shown.sql"),
+];
 
 /// The store does not exist yet: brain is still making it.
 #[derive(Debug)]
@@ -118,6 +159,172 @@ impl Store {
         Ok(Store { conn })
     }
 
+    /// The id of the vault row whose path is `root`, and whether brain made the folder.
+    pub fn vault_at(&self, root: &Path) -> anyhow::Result<Option<(Uuid, bool)>> {
+        let row: Option<(String, bool)> = self
+            .conn
+            .query_row(
+                "SELECT id, made FROM vaults WHERE path = ?1",
+                [root.to_string_lossy()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(id, made)| Ok((id.parse()?, made))).transpose()
+    }
+
+    /// Which of the vaults on record the folder at `root` is.
+    pub fn recognise(&self, root: &Path) -> anyhow::Result<Recognised> {
+        vaults::look(&self.conn, "main", root)
+    }
+
+    /// Points the vault `vault` at `root`, the very folder it was at, which has the folder
+    /// identity `identity`, keeping where it was.
+    pub fn follow_to(&self, vault: &str, root: &Path, identity: &str) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        vaults::rebind(&tx, "main", vault, root, Some(identity), false)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Points the vault `vault` at the folder at `root` as it is now, reading its files again unless it is the
+    /// very folder recorded.
+    pub fn move_vault(&self, vault: &str, root: &Path) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        vaults::move_to(&tx, "main", vault, root)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The folder identity every pass keeps for the vault `vault`, when the system gives one.
+    pub fn vault_identity(&self, vault: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT fs_identity FROM vaults WHERE id = ?1",
+            [vault],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Leaves the notice `kind` to be said once at each door, whatever was said of it before.
+    pub fn notify(&self, kind: &str, text: &str) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM meta WHERE key IN (?1, ?2)",
+            [said_key(kind, Door::Status), said_key(kind, Door::Session)],
+        )?;
+        self.set_meta(&notice_key(kind), text)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The id of the record of the vault at `root`: the one that records that very folder or is
+    /// at that path, failing that the one its mark names, failing that the one that left the path
+    /// last.
+    pub fn vault_id(&self, root: &Path) -> anyhow::Result<Option<String>> {
+        match self.vault_here(root)? {
+            Some(id) => Ok(Some(id)),
+            None => self.meta(&vaults::left_key(&root.to_string_lossy())),
+        }
+    }
+
+    /// The vault the folder at `root` is by its identity, its path or its mark: a path a vault
+    /// only left says nothing of a folder that is there now, and a copy carries its original's
+    /// mark, so a mark answers only where `recognise` takes the folder for that vault.
+    pub fn vault_here(&self, root: &Path) -> anyhow::Result<Option<String>> {
+        if let Some(id) = vaults::by_folder(&self.conn, "main", root)? {
+            return Ok(Some(id));
+        }
+        // Without a mark `recognise` may read every note under the folder.
+        if matches!(mark::read(root), Ok(Some(_)))
+            && let Recognised::Rebind(id) = self.recognise(root)?
+        {
+            return Ok(Some(id));
+        }
+        Ok(None)
+    }
+
+    /// The paths of the vault `id`: where it is, then every place it was at before.
+    pub fn vault_paths(&self, id: &str) -> anyhow::Result<Vec<String>> {
+        let at = self
+            .conn
+            .query_row("SELECT path FROM vaults WHERE id = ?1", [id], |r| r.get(0))?;
+        let mut paths = vaults::was(&self.conn, "main", id)?;
+        paths.retain(|p| *p != at);
+        paths.insert(0, at);
+        // A vault whose path another took is at none.
+        paths.retain(|p: &String| !p.is_empty());
+        Ok(paths)
+    }
+
+    /// Starts a record for the folder at `root`, which the person said is none brain holds.
+    pub fn new_record(&self, root: &Path) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        new_vault(&tx, "main", root, None)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The folder of the vault `id` that what an AI writes is saved in, relative to its root.
+    pub fn save_folder(&self, id: &str) -> anyhow::Result<PathBuf> {
+        let held: String =
+            self.conn
+                .query_row("SELECT save_folder FROM vaults WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })?;
+        Ok(held.into())
+    }
+
+    /// Shares `folder` of the vault `vault`, asked for when sharing had been turned off `offs`
+    /// times: nothing, and `false`, when it has been turned off since. A person's yes in a window
+    /// is the one reason to, so the daemon is the one caller.
+    pub fn grant_share(&self, vault: &str, folder: &str, offs: u64) -> anyhow::Result<bool> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if self.share_offs()? != offs {
+            return Ok(false);
+        }
+        let rows = tx.execute(
+            "UPDATE vaults SET shared_folder = ?1 WHERE id = ?2",
+            params![folder, vault],
+        )?;
+        anyhow::ensure!(rows == 1, "brain has no record of this vault");
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Shares nothing of any vault, and counts that it was asked: a count, so no clock decides
+    /// whether a yes was asked for before it.
+    pub fn clear_share(&self) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        self.set_meta(SHARE_OFFS, &(self.share_offs()? + 1).to_string())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// How often sharing has been turned off.
+    pub fn share_offs(&self) -> anyhow::Result<u64> {
+        Ok(self
+            .meta(SHARE_OFFS)?
+            .map(|n| n.parse())
+            .transpose()?
+            .unwrap_or(0))
+    }
+
+    pub fn meta(&self, key: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
     /// Records that the traces of these notes were purged, so no later pass asks again.
     pub fn mark_purged(&self, ids: &[Uuid]) -> anyhow::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
@@ -185,41 +392,63 @@ fn hashed(path: &str) -> String {
     }
 }
 
-/// Makes today's copy of the store in `store-copies/` unless it is there, and removes the copies
-/// more than seven days older or newer, and any a cut run left half made. `true` when it made one.
-/// A clock once set far ahead would otherwise keep its copies for good, and one that now runs a
-/// few days behind keeps every real copy.
+/// How many daily copies are kept.
+const KEPT: usize = 7;
+
+/// Makes a copy of the store in `store-copies/`, numbered one above the highest there, unless that
+/// one is dated `today`; then removes all but the `KEPT` highest numbered, and any a cut run left
+/// half made. `true` when it made one. The number orders them, so a clock set wrong deletes none.
 pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     let dir = data.join(files::COPIES);
     create_dir_private(&dir)?;
-    let week = Span::new().days(7);
-    let (oldest, newest) = (today.checked_sub(week)?, today.checked_add(week)?);
     for entry in fs::read_dir(&dir)? {
-        let path = entry?.path();
-        let stale = match day_of(&path) {
-            Some(day) => day < oldest || day > newest,
-            None => path.to_string_lossy().contains(".tmp."),
-        };
-        if stale {
-            remove(&path)?;
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().contains(".tmp.") {
+            remove(&entry.path())?;
         }
     }
-    let to = dir.join(format!("{today}.db"));
-    if to.exists() {
-        return Ok(false);
+    let newest = copies(&dir)?.into_iter().next();
+    let made = !newest.as_ref().is_some_and(|c| c.day == today);
+    if made {
+        let number = newest.map_or(1, |c| c.number + 1);
+        let to = dir.join(format!("{number}.{today}.db"));
+        db::vacuum_into(&Store::open(data)?.conn, &to)
+            .context("copying brain's record of your notes")?;
     }
-    db::vacuum_into(&Store::open(data)?.conn, &to)
-        .context("copying brain's record of your notes")?;
-    Ok(true)
+    for old in copies(&dir)?.into_iter().skip(KEPT) {
+        remove(&old.path)?;
+    }
+    Ok(made)
 }
 
-/// The day a copy was made, from its name.
-fn day_of(path: &Path) -> Option<Date> {
-    path.file_name()?
-        .to_str()?
-        .strip_suffix(".db")?
-        .parse()
-        .ok()
+/// A copy of the store, named `<number>.<day>.db`.
+struct Daily {
+    number: u64,
+    day: Date,
+    path: PathBuf,
+}
+
+/// The copies in `dir`, the highest number first; none when there is no such folder.
+fn copies(dir: &Path) -> anyhow::Result<Vec<Daily>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut found: Vec<Daily> = entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let (number, day) = path
+                .file_name()?
+                .to_str()?
+                .strip_suffix(".db")?
+                .split_once('.')?;
+            let (number, day) = (number.parse().ok()?, day.parse().ok()?);
+            Some(Daily { number, day, path })
+        })
+        .collect();
+    found.sort_by_key(|c| std::cmp::Reverse(c.number));
+    Ok(found)
 }
 
 /// Where a lost store came back from.
@@ -230,22 +459,77 @@ pub enum Restored {
     Fresh,
 }
 
-/// Puts the newest copy that reads whole in place of a lost store, migrated to this release's
+/// What the name of an unreadable store set aside starts with.
+fn aside_prefix() -> String {
+    format!("{}.unreadable-", files::STORE)
+}
+
+/// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so
+/// a copy can take its place and nothing of it is lost.
+pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Result<()> {
+    let store = data.join(files::STORE);
+    if !unreadable(&store) {
+        return Ok(());
+    }
+    // The logs go first: a log left beside a missing store is deleted when another takes its place.
+    const ENDS: [&str; 3] = ["-wal", "-shm", ""];
+    let mut second = now.as_second();
+    let name = loop {
+        let name = format!("{}{second}", aside_prefix());
+        let taken = ENDS
+            .iter()
+            .any(|end| fs::symlink_metadata(data.join(format!("{name}{end}"))).is_ok());
+        if !taken {
+            break name;
+        }
+        second += 1;
+    };
+    for end in ENDS {
+        let from = format!("{}{end}", files::STORE);
+        let to = format!("{name}{end}");
+        match rename_within(data, Path::new(&from), Path::new(&to)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            moved => moved.with_context(|| format!("setting {from} aside"))?,
+        }
+    }
+    Ok(())
+}
+
+/// Whether SQLite says the file at `path` is not a database it can read whole. Any other failure
+/// says nothing of what it holds, and is left to the open that follows.
+fn unreadable(path: &Path) -> bool {
+    match db::quick_check(path) {
+        Ok(said) => said != "ok",
+        Err(e) => matches!(
+            e.sqlite_error_code(),
+            Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+        ),
+    }
+}
+
+/// The unreadable stores set aside in `data`, by name.
+pub fn set_aside(data: &Path) -> Vec<String> {
+    let prefix = aside_prefix();
+    let mut names: Vec<String> = fs::read_dir(data)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| {
+            name.strip_prefix(&prefix)
+                .is_some_and(|second| second.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's
 /// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
 /// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
-pub fn restore(data: &Path) -> anyhow::Result<Restored> {
-    let mut copies: Vec<(Date, PathBuf)> = match fs::read_dir(data.join(files::COPIES)) {
-        Ok(entries) => entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter_map(|path| Some((day_of(&path)?, path)))
-            .collect(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
-    copies.sort_by_key(|c| std::cmp::Reverse(c.0));
+pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
     let built = data.join(files::building(files::STORE));
-    for (day, copy) in copies {
-        let Some(conn) = whole(&copy) else {
+    for copy in copies(&data.join(files::COPIES))? {
+        let Some(conn) = whole(&copy.path) else {
             continue;
         };
         db::clear(&built)?;
@@ -253,6 +537,11 @@ pub fn restore(data: &Path) -> anyhow::Result<Restored> {
         drop(conn);
         let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![RESTORED_GAP, format!("{} {today}", copy.day)],
+        )?;
         db::seal(conn, &built, &data.join(files::STORE))?;
         let migrated = format!("{}.v", files::building(files::STORE));
         for entry in fs::read_dir(data)? {
@@ -261,7 +550,7 @@ pub fn restore(data: &Path) -> anyhow::Result<Restored> {
                 remove(&entry.path())?;
             }
         }
-        return Ok(Restored::FromCopy(day));
+        return Ok(Restored::FromCopy(copy.day));
     }
     Ok(Restored::Fresh)
 }
