@@ -313,3 +313,24 @@ pub(crate) fn unreadable(root: &Path, why: &mark::MarkError) -> String {
         root.display()
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_be_read_keeps_its_identity() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE vaults(id TEXT, fs_identity TEXT);
+             INSERT INTO vaults VALUES ('v', 'held');",
+        )
+        .unwrap();
+        let gone = tempfile::tempdir().unwrap().path().join("gone");
+        refresh(&conn, "main", "v", &gone).unwrap();
+        let held: Option<String> = conn
+            .query_row("SELECT fs_identity FROM vaults", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(held.as_deref(), Some("held"));
+    }
+}

@@ -29,6 +29,7 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, NoCache};
 
 use crate::config::Config;
+use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::out::terminal;
 use crate::sessions;
@@ -416,6 +417,7 @@ fn serve(
         std::thread::sleep(RETRY);
     }
     let vault = Vault::open(&root)?;
+    wait_at_gate("BRAIN_TEST_START_GATE");
     let mut idx = writer_index(dirs, &vault, clock.now())?;
     let provider = embed::load()
         .map_err(|e| {
@@ -775,6 +777,7 @@ mod tests {
 
     /// Writes a file in `root`, making its folders.
     fn put(root: &Path, rel: &str) {
+        create_dir_private(root).unwrap();
         write_atomic(root, Path::new(rel), b"not a mark\n", Privacy::Private).unwrap();
     }
 
@@ -807,11 +810,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_config_changed_under_the_daemon_is_not_overwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let (old, new, other) = (root.join("old"), root.join("new"), root.join("other"));
+    /// brain set up over `old` in `root`, with one pass done: the dirs, the vault's id and the
+    /// folder identity on record.
+    fn recorded(root: &Path) -> (Dirs, String, String) {
+        let old = root.join("old");
         put(&old, "a.md");
         let dirs = Dirs::from_home(&root.join("home"));
         Config::update(&dirs, |_| Ok(Config::new(old.clone(), "robin".into()))).unwrap();
@@ -821,15 +823,52 @@ mod tests {
             .unwrap()
             .reindex(&vault, now)
             .unwrap();
-        let id = Store::open(&dirs.data)
-            .unwrap()
-            .vault_id(&old)
-            .unwrap()
-            .unwrap();
+        let store = Store::open(&dirs.data).unwrap();
+        let id = store.vault_id(&old).unwrap().unwrap();
+        let identity = store.vault_identity(&id).unwrap().unwrap();
+        (dirs, id, identity)
+    }
+
+    #[test]
+    fn a_follow_keeps_the_identity_it_found_when_the_folder_moved_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (old, new) = (root.join("old"), root.join("new"));
+        let (dirs, id, identity) = recorded(&root);
+        // Resolved to `new`, and gone from there before the record was written.
+        rename_within(&root, Path::new("old"), Path::new("third")).unwrap();
+        settle(&dirs, &id, &old, &old, &new, &identity).unwrap();
+        let store = Store::open(&dirs.data).unwrap();
+        assert_eq!(store.vault_identity(&id).unwrap(), Some(identity));
+    }
+
+    #[test]
+    fn a_follow_moves_the_guards_with_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (old, new) = (root.join("old"), root.join("new"));
+        let (dirs, id, identity) = recorded(&root);
+        let kept = root.join("elsewhere");
+        Config::edit(&dirs, |c| {
+            c.guards.require_in = vec![old.join("work"), old.clone(), "plain".into(), kept.clone()];
+        })
+        .unwrap();
+        rename_within(&root, Path::new("old"), Path::new("new")).unwrap();
+        settle(&dirs, &id, &old, &old, &new, &identity).unwrap();
+        let held = Config::load(&dirs).unwrap().guards.require_in;
+        assert_eq!(held, [new.join("work"), new.clone(), "plain".into(), kept]);
+    }
+
+    #[test]
+    fn a_config_changed_under_the_daemon_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (old, new, other) = (root.join("old"), root.join("new"), root.join("other"));
+        let (dirs, id, identity) = recorded(&root);
         rename_within(&root, Path::new("old"), Path::new("new")).unwrap();
         create_dir_private(&other).unwrap();
         Config::edit(&dirs, |c| c.vault = other.clone()).unwrap();
-        settle(&dirs, &id, &old, &old, &new).unwrap();
+        settle(&dirs, &id, &old, &old, &new, &identity).unwrap();
         assert_eq!(Config::load(&dirs).unwrap().vault, other);
         let store = Store::open(&dirs.data).unwrap();
         assert_eq!(store.vault_paths(&id).unwrap()[0], new.to_string_lossy());
