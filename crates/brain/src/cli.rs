@@ -1259,7 +1259,15 @@ fn shared_line(root: &Path, folder: Option<&str>) -> String {
     match folder {
         None => "shared folder: none, nothing is shared".into(),
         Some("") => "shared folder: the whole notes folder".into(),
-        Some(name) if root.join(name).is_dir() => format!("shared folder: {name}"),
+        // The grant is exact, and a disk that folds case answers for a folder renamed in case
+        // alone: it is there only when the disk still spells it so.
+        Some(name)
+            if Vault::open(root)
+                .and_then(|v| share::resolve(&v, &v.layout.inbox, name))
+                .is_ok_and(|spelled| spelled == name) =>
+        {
+            format!("shared folder: {name}")
+        }
         Some(name) => format!("shared folder: {name} is not there, so nothing is shared"),
     }
 }

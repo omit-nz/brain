@@ -228,6 +228,20 @@ fn a_shared_folder_that_goes_missing_shares_nothing_and_status_says_so() {
 }
 
 #[test]
+fn status_says_a_shared_folder_renamed_in_case_alone_is_not_there() {
+    let h = two();
+    h.share(Some("work"));
+    fs::rename(h.vault.path().join("work"), h.vault.path().join("Work")).unwrap();
+    h.run(&["index"]);
+    assert!(!company(&h).contains("a.md"));
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("shared folder: work is not there, so nothing is shared"),
+        "{status}"
+    );
+}
+
+#[test]
 fn status_and_the_next_ask_say_a_window_that_did_not_work() {
     let h = two();
     brain_index::store::Store::open(&h.home.path().join("data"))
