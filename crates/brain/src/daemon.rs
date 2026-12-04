@@ -4,18 +4,21 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use brain::update;
 use brain_index::activity::Activity;
 use brain_index::store::Store;
 use brain_index::{Index, Reindexed, embed};
 use brain_note::Vault;
 use brain_platform::clock::Clock;
+use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use brain_platform::process;
@@ -29,6 +32,7 @@ use crate::config::Config;
 use crate::import::{self, Archive, Followed, Written};
 use crate::out::terminal;
 use crate::sessions;
+use crate::share;
 use crate::{gaps, plugin, usage};
 
 /// A full pass this long after the last, for whatever the watcher missed.
@@ -41,6 +45,7 @@ const RECHECK_EVERY: Duration = Duration::from_secs(3600);
 const SEND_EVERY: Duration = Duration::from_secs(3600);
 const FOLLOW_EVERY: Duration = Duration::from_secs(60);
 const SESSIONS_EVERY: Duration = Duration::from_secs(60);
+const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 /// Between two batches of a backlog, so a long first read leaves the computer some of itself.
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
@@ -61,25 +66,123 @@ pub fn summary(r: &Reindexed) -> String {
     )
 }
 
-/// How often a followed memory folder is looked at; a debug build lets a test hurry it.
-fn follow_every() -> Duration {
-    let hurried = cfg!(debug_assertions)
-        .then(|| std::env::var("BRAIN_TEST_FOLLOW_EVERY_MS").ok())
+/// `usual`, or the milliseconds `var` names in a debug build, so a test can hurry the daemon.
+fn hurried(var: &str, usual: Duration) -> Duration {
+    let set = cfg!(debug_assertions)
+        .then(|| std::env::var(var).ok())
         .flatten();
-    hurried
-        .and_then(|ms| ms.parse().ok())
-        .map_or(FOLLOW_EVERY, Duration::from_millis)
+    set.and_then(|ms| ms.parse().ok())
+        .map_or(usual, Duration::from_millis)
 }
 
-/// How often past sessions are looked at once none is waiting; a debug build lets a test hurry
-/// it.
+/// How often a followed memory folder is looked at.
+fn follow_every() -> Duration {
+    hurried("BRAIN_TEST_FOLLOW_EVERY_MS", FOLLOW_EVERY)
+}
+
+/// How often past sessions are looked at once none is waiting.
 fn sessions_every() -> Duration {
-    let hurried = cfg!(debug_assertions)
-        .then(|| std::env::var("BRAIN_TEST_SESSIONS_EVERY_MS").ok())
-        .flatten();
-    hurried
-        .and_then(|ms| ms.parse().ok())
-        .map_or(SESSIONS_EVERY, Duration::from_millis)
+    hurried("BRAIN_TEST_SESSIONS_EVERY_MS", SESSIONS_EVERY)
+}
+
+/// How often a share request, or the answer of its window, is looked for.
+fn requests_every() -> Duration {
+    hurried("BRAIN_TEST_REQUEST_EVERY_MS", REQUESTS_EVERY)
+}
+
+/// The window open about a share request.
+struct Asking {
+    vault: String,
+    folder: String,
+    /// When it was asked for.
+    at: jiff::Timestamp,
+    answer: Receiver<io::Result<Answer>>,
+}
+
+/// One look at the share requests, which never waits: the open window's answer, or else the next
+/// request's window. What came of either is kept for the person to be told.
+fn share_turn(
+    dirs: &Dirs,
+    vault: &Vault,
+    idx: &Index,
+    now: jiff::Timestamp,
+    open: &mut Option<Asking>,
+) {
+    let outcome = match open.take() {
+        Some(asking) => match asking.answer.try_recv() {
+            Err(TryRecvError::Empty) => {
+                *open = Some(asking);
+                return;
+            }
+            got => got
+                .context("the window's thread stopped")
+                .and_then(|answer| answered(dirs, &asking, answer?)),
+        },
+        None => match open_window(dirs, vault, idx, now) {
+            Ok(window) => {
+                *open = window;
+                return;
+            }
+            Err(e) => Err(e),
+        },
+    };
+    let outcome = outcome.map_or_else(
+        |e| {
+            eprintln!("{}", terminal(&format!("share: {e:#}")));
+            format!("failed: {e:#}")
+        },
+        str::to_string,
+    );
+    let kept = Store::open(&dirs.data)
+        .and_then(|s| s.set_meta(share::RESULT, &format!("{outcome} ({now})")));
+    if let Err(e) = kept {
+        eprintln!("{}", terminal(&format!("share: {e:#}")));
+    }
+}
+
+/// The window for the waiting request, on a thread of its own. The folder is resolved again here,
+/// since anything may have written the request or moved the folder.
+fn open_window(
+    dirs: &Dirs,
+    vault: &Vault,
+    idx: &Index,
+    now: jiff::Timestamp,
+) -> anyhow::Result<Option<Asking>> {
+    let Some(request) = share::take(dirs, now)? else {
+        return Ok(None);
+    };
+    let store = Store::open(&dirs.data)?;
+    let id = store
+        .vault_id(&vault.root)?
+        .context("brain has no record of this vault")?;
+    let folder = share::resolve(vault, &store.save_folder(&id)?, &request.folder)?;
+    let (title, text, yes) = share::window(idx.shared_count(&folder)?, &folder);
+    let (tx, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (text, yes) = (&text, yes);
+        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
+    });
+    Ok(Some(Asking {
+        vault: id,
+        folder,
+        at: request.at,
+        answer,
+    }))
+}
+
+/// Acts on a window's answer: the one place a folder becomes shared.
+fn answered(dirs: &Dirs, asking: &Asking, answer: Answer) -> anyhow::Result<&'static str> {
+    if answer == Answer::No
+        || !Store::open(&dirs.data)?.grant_share(&asking.vault, &asking.folder, asking.at)?
+    {
+        return Ok("no");
+    }
+    let said = format!(
+        "share: sharing {:?}, as the window was answered",
+        asking.folder
+    );
+    eprintln!("{}", terminal(&said));
+    Ok("yes")
 }
 
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
@@ -331,6 +434,8 @@ fn serve(
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
     let mut next = Instant::now();
+    let mut last_request: Option<Instant> = None;
+    let mut asking = None;
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
@@ -416,6 +521,10 @@ fn serve(
             }
             follow_said = said;
         }
+        if last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every()) {
+            last_request = Some(Instant::now());
+            share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
+        }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
         }
@@ -451,8 +560,10 @@ fn serve(
             Duration::ZERO
         } else {
             let followed = last_follow.map(|t| follow_every().saturating_sub(t.elapsed()));
+            let asked = last_request.map(|t| requests_every().saturating_sub(t.elapsed()));
             next.saturating_duration_since(Instant::now())
                 .min(followed.unwrap_or_default())
+                .min(asked.unwrap_or_default())
                 .min(next_sessions.saturating_duration_since(Instant::now()))
         };
         let mut events = Vec::new();

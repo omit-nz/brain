@@ -1,36 +1,41 @@
 //! `brain share`: the folder a person asks to share. A request grants nothing: the daemon asks
 //! them in a window, and only their yes does.
 
-use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::{fs, io};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use brain_index::files::WRITER_LOCK;
 use brain_index::store::Store;
 use brain_note::sharing::named_private;
 use brain_note::{Vault, under};
-use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Lock, Privacy, file_id, is_link, remove, write_atomic};
-use jiff::Timestamp;
+use brain_platform::fs::{Lock, Privacy, file_id, is_link, remove, rename_within, write_atomic};
+use brain_platform::{dialog, service};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+
+use crate::import::wait_at_gate;
 
 pub const REQUESTS: &str = "requests";
 pub const REQUEST: &str = "share.json";
+/// A request the daemon is reading.
+const TAKING: &str = "share.taking";
+/// How old a request can be and still open a window.
+const STALE: SignedDuration = SignedDuration::from_mins(10);
 /// The store's key for what the last window did.
 pub const RESULT: &str = "share.result";
+/// What a person is told once their request is left.
+pub const ASKED: &str =
+    "brain is asking you in a window on your screen; nothing is shared until you say yes";
+/// What they are told once sharing is off.
+pub const OFF: &str = "nothing is shared";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     /// The folder, relative to the vault root, as `resolve` spells it.
     pub folder: String,
     pub at: Timestamp,
-}
-
-pub enum Asked {
-    Requested,
-    NoDaemon,
-    NotMacos,
 }
 
 /// The folder `typed` names, relative to the vault root, spelled as the disk spells it and
@@ -95,27 +100,88 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
 }
 
 /// Leaves a request for the daemon to ask the person about, replacing any older one.
-pub fn ask(dirs: &Dirs, vault: &Vault, typed: &str, now: Timestamp) -> anyhow::Result<Asked> {
+pub fn ask(dirs: &Dirs, vault: &Vault, typed: &str, now: Timestamp) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
     let save = match store.vault_id(&vault.root)? {
         Some(id) => store.save_folder(&id)?,
         None => vault.layout.inbox.clone(),
     };
     let folder = resolve(vault, &save, typed)?;
-    if !dialog::supported() {
-        return Ok(Asked::NotMacos);
-    }
+    ensure!(
+        dialog::supported(),
+        "windows are macOS only at first, so nothing can be shared here yet"
+    );
     if !Lock::is_held(&dirs.data.join(WRITER_LOCK)) {
-        return Ok(Asked::NoDaemon);
+        if service::SUPPORTED {
+            bail!("brain is not running; start it with `brain start`, then ask again");
+        }
+        bail!("brain is not running");
     }
     let request = serde_json::to_vec(&Request { folder, at: now })?;
     let rel = Path::new(REQUESTS).join(REQUEST);
     write_atomic(&dirs.data, &rel, &request, Privacy::Private)?;
-    Ok(Asked::Requested)
+    Ok(())
+}
+
+/// The waiting request, moved aside before it is read, so one left meanwhile is a new file, and
+/// gone once read. An error is a request that opens no window.
+pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
+    let folder = dirs.data.join(REQUESTS);
+    match rename_within(&folder, Path::new(REQUEST), Path::new(TAKING)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        moved => moved?,
+    }
+    wait_at_gate("BRAIN_TEST_SHARE_GATE");
+    let taken = folder.join(TAKING);
+    let read = fs::read(&taken);
+    remove(&taken)?;
+    let request: Request =
+        serde_json::from_slice(&read?).context("a share request could not be read")?;
+    ensure!(
+        request.at <= now,
+        "a share request from the future ({}) was dropped",
+        request.at
+    );
+    ensure!(
+        now.duration_since(request.at) <= STALE,
+        "a share request from {} was too old to ask about",
+        request.at
+    );
+    Ok(Some(request))
+}
+
+/// The title, text and button of the window asking to share `count` notes in `folder`.
+pub fn window(count: usize, folder: &str) -> (&'static str, String, &'static str) {
+    let notes = match count {
+        1 => "1 note".to_string(),
+        n => format!("{n} notes"),
+    };
+    // Quoted and escaped: a folder's name is not the window's words.
+    let place = match folder {
+        "" => "your whole notes folder".to_string(),
+        name => format!("{name:?}"),
+    };
+    let text = format!(
+        "Share {notes} in {place}?\n\nYour AI's company search (search_company) will answer from \
+         them, and from notes you add there later. Notes marked private, private folders and the \
+         inbox stay private."
+    );
+    ("Share these notes?", text, "Share")
+}
+
+/// What to say of a last window that did not work.
+pub fn last_failure(dirs: &Dirs) -> anyhow::Result<Option<String>> {
+    let held = Store::open(&dirs.data)?.meta(RESULT)?;
+    Ok(held
+        .as_deref()
+        .and_then(|r| r.strip_prefix("failed: "))
+        .map(|why| format!("the last window did not work: {why}")))
 }
 
 /// Stops sharing at once, with no window and no daemon, and drops a request still waiting.
-pub fn off(dirs: &Dirs, root: &Path, now: Timestamp) -> anyhow::Result<()> {
+pub fn off(dirs: &Dirs, vault: &Path, now: Timestamp) -> anyhow::Result<()> {
+    // A folder that is not there can still be taken out of sharing.
+    let root = &Vault::open(vault).map_or_else(|_| vault.to_path_buf(), |v| v.root);
     let store = Store::open(&dirs.data)?;
     let id = store.vault_id(root)?.with_context(|| {
         format!(

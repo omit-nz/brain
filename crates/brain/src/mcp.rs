@@ -1,6 +1,6 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Twelve tools: search my brain, search
-//! the company, capture, correct, due, confirm, room_post, room_new, room_read and room_list for the person's
-//! sessions to talk through a room, and setup. With no config it writes nothing and its tools say
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Fourteen tools: search my brain, search
+//! the company, capture, correct, due, confirm, share and share_off, room_post, room_new, room_read
+//! and room_list for the person's sessions to talk through a room, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
@@ -44,6 +44,7 @@ use crate::open::{self, Open};
 use crate::out::terminal;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
+use crate::share;
 use crate::tutorial;
 use crate::usage;
 
@@ -586,6 +587,15 @@ struct RoomListArgs {}
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct SetupArgs {}
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct ShareArgs {
+    /// A folder in their notes, or `.` for all of them.
+    folder: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct ShareOffArgs {}
+
 #[derive(Clone)]
 struct Server {
     state: Arc<State>,
@@ -897,6 +907,30 @@ impl Server {
                 offer::reach(&s.dirs.data, &*s.clock, step)?;
             }
             Ok(said.text)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Ask to share one folder of this person's notes, which search_company then answers from. Ask them in chat first; a window on their screen then asks them to say yes, and nothing is shared until they do."
+    )]
+    async fn share(&self, Parameters(a): Parameters<ShareArgs>) -> Result<String, String> {
+        self.blocking("share", a, |s, a| {
+            let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
+            let said = share::last_failure(&s.dirs)?.map(|failed| failed + "\n");
+            share::ask(&s.dirs, &vault, &a.folder, s.clock.now())?;
+            Ok(escape(&said.unwrap_or_default()) + share::ASKED)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Stop sharing this person's notes. Ask them in chat first; nothing is shared afterwards, at once."
+    )]
+    async fn share_off(&self, Parameters(a): Parameters<ShareOffArgs>) -> Result<String, String> {
+        self.blocking("share_off", a, |s, _| {
+            share::off(&s.dirs, &Config::load(&s.dirs)?.vault, s.clock.now())?;
+            Ok(share::OFF.to_string())
         })
         .await
     }

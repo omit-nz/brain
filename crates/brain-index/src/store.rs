@@ -10,7 +10,7 @@ use brain_note::mark;
 use brain_platform::fs::{FileId, create_dir_private, remove};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Span, Timestamp};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::db::{self, Durability};
@@ -187,15 +187,21 @@ impl Store {
         Ok(held.into())
     }
 
-    /// Shares `folder` of the vault `vault`. A person's yes in a window is the one reason to, so
-    /// the daemon is the one caller.
-    pub fn grant_share(&self, vault: &str, folder: &str) -> anyhow::Result<()> {
-        let rows = self.conn.execute(
+    /// Shares `folder` of the vault `vault`, asked for at `asked`: nothing, and `false`, when
+    /// sharing was turned off since. A person's yes in a window is the one reason to, so the
+    /// daemon is the one caller.
+    pub fn grant_share(&self, vault: &str, folder: &str, asked: Timestamp) -> anyhow::Result<bool> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if self.share_off_at()?.is_some_and(|off| off >= asked) {
+            return Ok(false);
+        }
+        let rows = tx.execute(
             "UPDATE vaults SET shared_folder = ?1 WHERE id = ?2",
             params![folder, vault],
         )?;
         anyhow::ensure!(rows == 1, "brain has no record of this vault");
-        Ok(())
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Shares nothing of the vault `vault`, and keeps when that was asked.

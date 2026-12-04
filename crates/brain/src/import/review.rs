@@ -178,10 +178,10 @@ fn abort_at(hook: &str, reached: usize) {
     }
 }
 
-/// A test that acts while a run is part-way makes the file this names: the run renames it to
+/// A test that acts while a run is part-way makes the file `var` names: the run renames it to
 /// `<name>.waiting` to say it is there, and waits until that is gone.
-fn wait_at_gate() {
-    let gate = std::env::var_os("BRAIN_TEST_CLEAR_GATE").filter(|_| cfg!(debug_assertions));
+pub fn wait_at_gate(var: &str) {
+    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
     let Some(gate) = gate.map(PathBuf::from) else {
         return;
     };
@@ -295,7 +295,7 @@ fn write(
             break;
         }
         abort_at("BRAIN_TEST_ABORT_AFTER_CLEARED", 0);
-        wait_at_gate();
+        wait_at_gate("BRAIN_TEST_CLEAR_GATE");
         for c in batch {
             let at = std::fs::metadata(vault.root.join(&c.rel)).and_then(|m| m.modified());
             let done = replace_unchanged(

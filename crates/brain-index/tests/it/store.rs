@@ -1228,13 +1228,20 @@ fn clear_share_records_when() {
             .collect::<Vec<_>>()
     };
     assert_eq!(store.share_off_at().unwrap(), None);
-    store.grant_share(&id, "work").unwrap();
-    assert_eq!(rows(), [Some("work".to_string()), None]);
-    assert!(store.grant_share("no such vault", "work").is_err());
     let at = crate::now();
+    assert!(store.grant_share(&id, "work", at).unwrap());
+    assert_eq!(rows(), [Some("work".to_string()), None]);
+    assert!(store.grant_share("no such vault", "work", at).is_err());
     store.clear_share(&id, at).unwrap();
     assert_eq!(rows(), [None, None]);
     assert_eq!(store.share_off_at().unwrap(), Some(at));
+    let second = jiff::SignedDuration::from_secs(1);
+    for asked in [at - second, at] {
+        assert!(!store.grant_share(&id, "work", asked).unwrap(), "{asked}");
+        assert_eq!(rows(), [None, None]);
+    }
+    assert!(store.grant_share(&id, "work", at + second).unwrap());
+    assert_eq!(rows(), [Some("work".to_string()), None]);
 }
 
 #[test]

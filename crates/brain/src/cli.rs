@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_index::activity::Activity;
-use brain_index::store::{Store, Updating};
+use brain_index::store::Updating;
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
@@ -1219,39 +1219,17 @@ fn lost_rows(lost: &[brain_index::store::Lost]) -> Vec<serde_json::Value> {
 
 fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
-    let vault = Vault::open(&config.vault);
     if folder == "off" {
-        // A folder that is not there can still be taken out of sharing.
-        let root = vault.map_or(config.vault, |v| v.root);
-        share::off(dirs, &root, now)?;
-        println!("nothing is shared");
+        share::off(dirs, &config.vault, now)?;
+        println!("{}", share::OFF);
         return Ok(());
     }
-    if let Some(failed) = window_failed(dirs)? {
+    if let Some(failed) = share::last_failure(dirs)? {
         println!("{}", terminal(&failed));
     }
-    match share::ask(dirs, &vault?, folder, now)? {
-        share::Asked::Requested => println!(
-            "brain is asking you in a window on your screen; nothing is shared until you say yes"
-        ),
-        share::Asked::NotMacos => {
-            anyhow::bail!("windows are macOS only at first, so nothing can be shared here yet")
-        }
-        share::Asked::NoDaemon if brain_platform::service::SUPPORTED => {
-            anyhow::bail!("brain is not running; start it with `brain start`, then ask again")
-        }
-        share::Asked::NoDaemon => anyhow::bail!("brain is not running"),
-    }
+    share::ask(dirs, &Vault::open(&config.vault)?, folder, now)?;
+    println!("{}", share::ASKED);
     Ok(())
-}
-
-/// What to say of a last window that did not work.
-fn window_failed(dirs: &Dirs) -> anyhow::Result<Option<String>> {
-    let held = Store::open(&dirs.data)?.meta(share::RESULT)?;
-    Ok(held
-        .as_deref()
-        .and_then(|r| r.strip_prefix("failed: "))
-        .map(|why| format!("the last window did not work: {why}")))
 }
 
 /// What status says is shared of the vault at `root`.
@@ -1377,7 +1355,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     // A store that cannot be read is named further down.
-    lines.extend(window_failed(dirs).ok().flatten());
+    lines.extend(share::last_failure(dirs).ok().flatten());
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));

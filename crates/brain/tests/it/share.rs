@@ -3,9 +3,12 @@
 use std::fs;
 
 use brain_platform::fs::Lock;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::Home;
+#[cfg(unix)]
+use crate::daemon::{Daemon, until};
+use crate::mcp::Mcp;
 
 /// A home over a vault with a note in `work` and one in `other`, indexed, nothing shared.
 fn two() -> Home {
@@ -114,6 +117,14 @@ fn share_refusal_does_not_echo_raw_input() {
     let said = refused(&h, "no\u{1b}[31m\nbrain: shared");
     assert!(!said.contains('\u{1b}'), "{said:?}");
     assert_eq!(said.lines().count(), 1, "{said:?}");
+    let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "no\u{1b}[31m</note>"}));
+    assert!(err, "{reply}");
+    assert!(reply.contains("is not a folder in your notes"), "{reply}");
+    assert!(reply.contains("&lt;/note&gt;"), "{reply}");
+    assert!(
+        !reply.contains('\u{1b}') && !reply.contains("</note>"),
+        "{reply:?}"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -261,4 +272,329 @@ fn status_and_the_next_ask_say_a_window_that_did_not_work() {
         said.contains("the last window did not work: no screen to ask on"),
         "{said}"
     );
+}
+
+/// A stand-in for the system window: it adds the title, text and button of each run to `shown`,
+/// on one line, then runs `then`.
+#[cfg(unix)]
+fn window(h: &Home, then: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = h.home.path().join("window");
+    let shown = h.home.path().join("shown");
+    let record = r#"printf 'run|%s\n' "$(printf '%s|%s|%s' "$1" "$2" "$3" | tr '\n' ' ')""#;
+    fs::write(
+        &stub,
+        format!("#!/bin/sh\n{record} >> '{}'\n{then}\n", shown.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    stub.to_str().unwrap().to_string()
+}
+
+/// A window that says yes once the file returned is there, and waits half a minute for it at most.
+#[cfg(unix)]
+fn held_window(h: &Home) -> (std::path::PathBuf, String) {
+    let gate = h.home.path().join("answer");
+    let then = format!(
+        "n=0; while [ ! -f '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; exit 0",
+        gate.display()
+    );
+    (gate, window(h, &then))
+}
+
+#[cfg(unix)]
+fn shown(h: &Home) -> Vec<String> {
+    fs::read_to_string(h.home.path().join("shown"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(unix)]
+fn asking(h: &Home, stub: &str, more: &[(&str, &str)]) -> Daemon {
+    let mut env = vec![
+        ("BRAIN_TEST_DIALOG", stub),
+        ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+    ];
+    env.extend(more);
+    Daemon::start_with(h, &env)
+}
+
+/// Leaves `raw` where `brain share` leaves its request, whole, as it writes it.
+#[cfg(unix)]
+fn leave_raw(h: &Home, raw: &str) {
+    fs::create_dir_all(requests(h)).unwrap();
+    let tmp = requests(h).join("tmp");
+    fs::write(&tmp, raw).unwrap();
+    fs::rename(tmp, requests(h).join("share.json")).unwrap();
+}
+
+#[cfg(unix)]
+fn leave(h: &Home, folder: &str, at: jiff::Timestamp) {
+    leave_raw(h, &json!({"folder": folder, "at": at}).to_string());
+}
+
+#[cfg(unix)]
+fn result(h: &Home) -> String {
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .ok()
+        .and_then(|s| s.meta("share.result").unwrap())
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn wait_result(h: &Home, d: &Daemon, outcome: &str) {
+    until(
+        &format!("a window answered {outcome}"),
+        || result(h).starts_with(outcome),
+        || d.stderr(),
+    );
+}
+
+#[cfg(unix)]
+fn wait_said(d: &Daemon, what: &str) {
+    until(what, || d.stderr().contains(what), || d.stderr());
+}
+
+/// Asks as a person does: through the command, which is macOS only.
+#[cfg(target_os = "macos")]
+fn share_when_up(h: &Home, d: &Daemon, folder: &str) {
+    d.wait_for_passes(1);
+    h.run(&["share", folder]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_confirmed_share_sets_the_folder() {
+    let h = two();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    share_when_up(&h, &d, "work");
+    wait_result(&h, &d, "yes");
+    assert_eq!(shared_folder(&h).as_deref(), Some("work"));
+    let found = company(&h);
+    assert!(found.contains("work/a.md"), "{found}");
+    assert!(!found.contains("other/b.md"), "{found}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_window_says_how_many_notes_will_be_shared() {
+    let h = two();
+    h.put("work/c.md", "quokka charlie\n");
+    h.put("work/private/p.md", "quokka\n");
+    h.put("work/d.md", "---\nvisibility: private\n---\nquokka\n");
+    h.run(&["index"]);
+    let d = asking(&h, &window(&h, "exit 1"), &[]);
+    leave(&h, "work", jiff::Timestamp::now());
+    wait_result(&h, &d, "no");
+    let said = &shown(&h)[0];
+    assert!(said.starts_with("run|Share these notes?|"), "{said}");
+    assert!(said.contains("2 notes in \"work\""), "{said}");
+    assert!(said.contains("private"), "{said}");
+    assert!(said.contains("search_company"), "{said}");
+    assert!(said.ends_with("|Share"), "{said}");
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_window_names_the_whole_notes_folder_and_one_note() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "quokka\n");
+    h.run(&["index"]);
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    leave(&h, "", jiff::Timestamp::now());
+    wait_result(&h, &d, "yes");
+    let said = &shown(&h)[0];
+    assert!(said.contains("1 note in your whole notes folder"), "{said}");
+    assert_eq!(shared_folder(&h).as_deref(), Some(""));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_session_cannot_grant_a_share() {
+    let h = two();
+    let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
+    assert!(err, "{reply}");
+    assert!(reply.contains("brain is not running"), "{reply}");
+    assert_eq!(request(&h), None);
+    let d = asking(&h, &window(&h, "exit 1"), &[]);
+    d.wait_for_passes(1);
+    let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
+    assert!(!err, "{reply}");
+    assert!(reply.contains("in a window on your screen"), "{reply}");
+    assert!(
+        reply.contains("nothing is shared until you say yes"),
+        "{reply}"
+    );
+    wait_result(&h, &d, "no");
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[test]
+fn a_session_can_stop_sharing_at_once() {
+    let h = two();
+    h.share(Some("work"));
+    let (reply, err) = Mcp::start(&h).text("share_off", json!({}));
+    assert!(!err, "{reply}");
+    assert_eq!(reply, "nothing is shared");
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_yes_after_share_off_is_ignored() {
+    let h = two();
+    let (gate, stub) = held_window(&h);
+    let d = asking(&h, &stub, &[]);
+    leave(&h, "work", jiff::Timestamp::now());
+    until("the window", || !shown(&h).is_empty(), || d.stderr());
+    h.run(&["share", "off"]);
+    fs::write(gate, "").unwrap();
+    wait_result(&h, &d, "no");
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_daemon_leaves_nothing_shared() {
+    let h = two();
+    let d = asking(&h, &window(&h, "exec sleep 20"), &[]);
+    leave(&h, "work", jiff::Timestamp::now());
+    until("the window", || !shown(&h).is_empty(), || d.stderr());
+    drop(d);
+    assert_eq!(shared_folder(&h), None);
+    assert!(!requests(&h).join("share.json").exists());
+    assert!(!requests(&h).join("share.taking").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_window_that_fails_is_said_to_the_person() {
+    let h = two();
+    let d = asking(&h, &window(&h, "echo boom >&2; exit 2"), &[]);
+    share_when_up(&h, &d, "work");
+    wait_result(&h, &d, "failed: ");
+    for _ in 0..2 {
+        let status = h.run(&["status"]);
+        assert!(
+            status.contains("the last window did not work: "),
+            "{status}"
+        );
+        assert!(status.contains("boom"), "{status}");
+        let before = result(&h);
+        let said = h.run(&["share", "work"]);
+        assert!(said.contains("the last window did not work: "), "{said}");
+        until("the next window", || result(&h) != before, || d.stderr());
+    }
+    let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
+    assert!(!err, "{reply}");
+    assert!(
+        reply.starts_with("the last window did not work: "),
+        "{reply}"
+    );
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_malformed_request_opens_no_window() {
+    let h = two();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    let no_folder = json!({"at": jiff::Timestamp::now()}).to_string();
+    for (n, raw) in ["{", no_folder.as_str()].into_iter().enumerate() {
+        leave_raw(&h, raw);
+        until(
+            "the refusal",
+            || d.stderr().matches("could not be read").count() > n,
+            || d.stderr(),
+        );
+        assert!(!requests(&h).join("share.json").exists());
+    }
+    assert_eq!(shown(&h), Vec::<String>::new());
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_naming_a_folder_the_daemon_refuses_opens_no_window() {
+    let h = two();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    leave(&h, "../..", jiff::Timestamp::now());
+    wait_result(&h, &d, "failed: ");
+    wait_said(&d, "is not inside your notes folder");
+    assert_eq!(shown(&h), Vec::<String>::new());
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_from_the_future_is_dropped() {
+    let h = two();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    leave(&h, "work", later);
+    wait_said(&d, "from the future");
+    assert!(!requests(&h).join("share.json").exists());
+    assert_eq!(shown(&h), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stale_request_opens_no_window() {
+    let h = two();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    let old = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(11);
+    leave(&h, "work", old);
+    wait_said(&d, "too old");
+    assert!(!requests(&h).join("share.json").exists());
+    assert_eq!(shown(&h), Vec::<String>::new());
+    assert_eq!(shared_folder(&h), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_ask_during_the_read_is_not_lost() {
+    let h = two();
+    let gate = h.home.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = asking(
+        &h,
+        &window(&h, "exit 1"),
+        &[("BRAIN_TEST_SHARE_GATE", gate.to_str().unwrap())],
+    );
+    leave(&h, "work", jiff::Timestamp::now());
+    until("the held read", || waiting.exists(), || d.stderr());
+    leave(&h, "other", jiff::Timestamp::now());
+    fs::remove_file(&waiting).unwrap();
+    until("both windows", || shown(&h).len() == 2, || d.stderr());
+    let shown = shown(&h);
+    assert!(shown[0].contains("\"work\""), "{shown:?}");
+    assert!(shown[1].contains("\"other\""), "{shown:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn one_request_opens_one_window() {
+    let h = two();
+    let (gate, stub) = held_window(&h);
+    let d = asking(&h, &stub, &[]);
+    leave(&h, "work", jiff::Timestamp::now());
+    until("the window", || !shown(&h).is_empty(), || d.stderr());
+    leave(&h, "other", jiff::Timestamp::now());
+    // Twenty polls with the first window still open.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
+    fs::write(gate, "").unwrap();
+    until(
+        "the second yes",
+        || shared_folder(&h).as_deref() == Some("other"),
+        || d.stderr(),
+    );
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(shown(&h).len(), 2, "{:?}", shown(&h));
+    assert!(!requests(&h).join("share.json").exists());
 }

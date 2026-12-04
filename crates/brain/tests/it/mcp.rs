@@ -169,7 +169,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twelve_tools() {
+fn the_server_lists_the_fourteen_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -190,6 +190,8 @@ fn the_server_lists_the_twelve_tools() {
             "search_company",
             "search_my_brain",
             "setup",
+            "share",
+            "share_off",
             "tutorial"
         ]
     );
@@ -201,6 +203,28 @@ fn the_server_lists_the_twelve_tools() {
         m.init["result"]["serverInfo"]["version"],
         env!("CARGO_PKG_VERSION")
     );
+}
+
+#[test]
+fn the_tool_list_has_share_and_share_off_and_no_other_way_to_grant() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let r = m.request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    for name in ["share", "share_off"] {
+        let tool = tools.iter().find(|t| t["name"] == name).expect(name);
+        let said = tool["description"].as_str().unwrap();
+        assert!(said.contains("Ask them in chat first"), "{said}");
+    }
+    for t in tools {
+        let fields = t["inputSchema"]["properties"].as_object();
+        for field in fields.into_iter().flatten().map(|(name, _)| name) {
+            assert!(
+                !field.contains("shared_folder") && !field.contains("grant"),
+                "{t}"
+            );
+        }
+    }
 }
 
 #[test]
