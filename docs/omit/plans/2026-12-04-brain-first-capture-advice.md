@@ -136,3 +136,10 @@ Nothing here may touch the real Claude Code setup or the real notes:
 - [ ] Ledger the counts here and in the PR.
 
 ## Ledger
+
+Live check, 4 December, built binary, scratch brain and notes, no user settings (`--setting-sources ""`, strict MCP config), Sonnet:
+
+- Asked for a call recap file (5 runs with the hook, 5 without): with it, the advice reached the session 5 of 5 and an offer to save followed 5 of 5; the search had already run before the write. Without it: searched 5 of 5, offered 5 of 5.
+- A build task that leaves a `decisions.md` beside it (5 and 5): with it, advice 5 of 5, offer 5 of 5; without it, searched 4 of 5, offered 5 of 5.
+- So these rehearsals show the advice arrives and is read, and show no difference it makes: the instructions alone already get the offer in a short session. The miss it answers happened in a long, busy session, which this does not reproduce. The bar "search then offer after the advice" is not met as written: the search comes first.
+- Count: of 8,936 Markdown paths sessions on this Mac wrote, 3,907 still exist outside the vault; the hook speaks of 1, a decisions record. None ran over the 250 ms budget.
