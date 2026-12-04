@@ -277,6 +277,14 @@ pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> any
             Ok(_) => store.wa_day_stop(day.id)?,
             // Seen elsewhere, it was moved, which makes it theirs.
             Err(e) if e.kind() == ErrorKind::NotFound && day.moved => store.wa_day_stop(day.id)?,
+            // With no folder of chats either, it may be an empty stand-in for the person's, and
+            // what brain had said it would do settles nothing. brain makes that folder first.
+            Err(e)
+                if e.kind() == ErrorKind::NotFound
+                    && !path
+                        .ancestors()
+                        .nth(2)
+                        .is_some_and(|chats| is_folder(&vault.root.join(chats))) => {}
             // brain was deleting it, and did.
             Err(e) if e.kind() == ErrorKind::NotFound && (day.removing || day.left.removes()) => {
                 store.wa_day_removed(day.id, now)?;

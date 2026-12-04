@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use brain_index::whatsapp::{Delete, HeldBy, WaLine, WaQuote};
 use brain_note::{Split, Value};
-use brain_platform::fs::{Privacy, create_dir_private, remove, rename_within, write_atomic};
+use brain_platform::fs::{
+    Privacy, create_dir_private, remove, remove_any, rename_within, write_atomic,
+};
 use jiff::tz::{Offset, TimeZone};
 use sha2::{Digest, Sha256};
 
@@ -936,6 +938,46 @@ fn git(root: &Path, args: &[&str]) -> String {
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// A purge while the notes folder is an empty stand-in for the person's.
+fn purge_a_stand_in(h: &Home) {
+    let root = h.vault.root.clone();
+    let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
+    let away = name.with_extension("away");
+    rename_within(parent, name, &away).unwrap();
+    create_dir_private(&root).unwrap();
+    purge(h);
+    remove_any(&root).unwrap();
+    rename_within(parent, &away, name).unwrap();
+}
+
+/// A first write cut before its record leaves a file only that record knows of, so finding none
+/// in an empty stand-in does not mean it was never written.
+#[test]
+fn a_stand_in_folder_does_not_forget_a_cut_write() {
+    let (h, club) = group();
+    cut(&h, club);
+    hold(&h, 2, HeldBy::Crm, Delete::Now);
+
+    purge_a_stand_in(&h);
+    purge(&h);
+
+    assert!(!there(&h, ANA));
+}
+
+/// The same of a day brain had said it was deleting, and had not yet.
+#[test]
+fn a_stand_in_folder_does_not_settle_a_day_being_removed() {
+    let (h, club) = group();
+    write(&h, club);
+    hold(&h, 2, HeldBy::Crm, Delete::Now);
+    h.run("UPDATE wa_days SET removing = 1");
+
+    purge_a_stand_in(&h);
+    purge(&h);
+
+    assert!(!there(&h, ANA));
 }
 
 /// A save folder can be a repository with a remote, here with the chat folder allowing all
