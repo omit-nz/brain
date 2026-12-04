@@ -195,12 +195,15 @@ enum Command {
     },
     /// Your WhatsApp chats as a source of notes. brain reads and never sends. Linking asks you
     /// in a window on your screen, and is not ready yet. `hold` keeps a chat out and deletes what
-    /// brain has of it; `unhold` asks you in a window.
+    /// brain has of it; `unhold` asks you in a window. `resume` writes a chat's note again for a
+    /// day brain stopped writing.
     Whatsapp {
         #[arg(value_enum)]
         action: whatsapp::Action,
-        /// For hold and unhold: a chat's name, or its number with + and the country code.
+        /// For hold, unhold and resume: a chat's name, or its number with + and the country code.
         chat: Option<String>,
+        /// For resume: the day of the note, as yyyy-mm-dd.
+        day: Option<jiff::civil::Date>,
         /// For hold and unhold: a number your company's records keep out.
         #[arg(long, conflicts_with = "chat")]
         number: Option<String>,
@@ -552,6 +555,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Whatsapp {
             action,
             chat,
+            day,
             number,
         } => {
             let chat = match (chat, number) {
@@ -559,7 +563,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 (None, Some(number)) => Some((ChatRef::number(&number)?, HeldBy::Crm)),
                 (None, None) => None,
             };
-            let said = whatsapp::act(dirs, action, chat, Delete::Now, clock.now())?;
+            let said = whatsapp::act(dirs, action, chat, day, Delete::Now, clock.now())?;
             println!("{}", terminal(&said));
             Ok(())
         }

@@ -12,14 +12,15 @@ use std::time::Duration;
 use anyhow::{Context, bail, ensure};
 use brain_index::Index;
 use brain_index::store::Store;
-use brain_index::whatsapp::{WAIT, WaChat, WaRequest, WaState};
+use brain_index::whatsapp::{WAIT, WaChat, WaRequest, WaState, WaStopped};
 use brain_note::Vault;
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{is_folder, remove_within};
-use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, HoldOutcome, Unheld};
+use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, HoldOutcome, Meant, Unheld};
 use brain_whatsapp::{Stop, live_keychain, quoted};
 use jiff::Timestamp;
+use jiff::civil::Date;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,6 +28,10 @@ use sha2::{Digest, Sha256};
 use crate::config::Config;
 use crate::daemon::{self, must_be_running};
 use crate::out::terminal;
+
+mod render;
+
+pub use render::{Renderer, is_chat_note};
 
 /// Whether a link can be asked for. Not until brain applies edits and deletes to what it stores
 /// and writes its notes: WhatsApp is told a message arrived, and does not send it again.
@@ -53,18 +58,26 @@ pub enum Action {
 /// The chat a door names, and who is holding it: the company's records name theirs by number.
 pub type Named = (ChatRef, HeldBy);
 
-/// Does what was asked and says what came of it. `delete` is when what brain has of a chat being
+/// Does what was asked and says what came of it. `day` is the day to resume. `delete` is when what brain has of a chat being
 /// held goes: the person's own command at once, an AI tool's after their yes in a window.
 pub fn act(
     dirs: &Dirs,
     action: Action,
     chat: Option<Named>,
+    day: Option<Date>,
     delete: Delete,
     now: Timestamp,
 ) -> anyhow::Result<String> {
     let config = Config::load(dirs)?;
-    let named = matches!(action, Action::Hold | Action::Unhold);
-    ensure!(named || chat.is_none(), "only hold and unhold take a chat");
+    let named = matches!(action, Action::Hold | Action::Unhold | Action::Resume);
+    ensure!(
+        named || chat.is_none(),
+        "only hold, unhold and resume take a chat"
+    );
+    ensure!(
+        matches!(action, Action::Resume) || day.is_none(),
+        "only resume takes a day"
+    );
     let which = "say which chat: its name, or its number with + and the country code";
     match action {
         Action::Hold => {
@@ -83,8 +96,7 @@ pub fn act(
             Ok(status(dirs, now)?.unwrap_or_else(|| "WhatsApp: not linked".to_string()))
         }
         Action::Unlink => unlink(dirs, now),
-        // No chat is written to a note yet, so no day of one can be stopped.
-        Action::Resume => Ok("no chat day is stopped, so there is nothing to resume".to_string()),
+        Action::Resume => resume(dirs, chat.map(|(chat, _)| chat), day),
     }
 }
 
@@ -149,15 +161,81 @@ fn read_again(dirs: &Dirs, chat: &ChatRef, by: HeldBy, now: Timestamp) -> anyhow
     )
 }
 
-/// The chats a name could mean.
-fn candidates(chats: &[WaChat]) -> String {
-    let listed: String = chats
+/// Asks the daemon to write again a day brain had stopped writing. Nothing of the person's is
+/// lost by it, so no window asks.
+fn resume(dirs: &Dirs, chat: Option<ChatRef>, day: Option<Date>) -> anyhow::Result<String> {
+    let nothing = || "no chat day is stopped, so there is nothing to resume".to_string();
+    let store = Store::open(&dirs.data)?;
+    let Some(account) = store.wa_account()? else {
+        return Ok(nothing());
+    };
+    let days = store.wa_resumable(&account.vault)?;
+    if days.is_empty() {
+        return Ok(nothing());
+    }
+    let listed = |days: &[WaStopped]| -> String {
+        days.iter()
+            .map(|d| format!("\n{} {}", quoted(&d.name, d.group), d.day))
+            .collect()
+    };
+    let (Some(chat), Some(day)) = (chat, day) else {
+        return Ok(format!(
+            "say which chat and which day to write again, of these:{}",
+            listed(&days)
+        ));
+    };
+    let chats = match hold::meant(&store, &*live_keychain(), &chat)? {
+        Meant::Chats(chats) => chats,
+        Meant::Candidates(chats) => {
+            return Ok(format!(
+                "more than one chat could be meant. Say which, by its full name or its # in this \
+                 list:{}",
+                numbered(&chats)
+            ));
+        }
+    };
+    let Some(wanted) = days
+        .iter()
+        .find(|d| d.day == day && chats.contains(&d.chat))
+    else {
+        return Ok(format!(
+            "that chat's note for that day is not one brain stopped writing. These are:{}",
+            listed(&days)
+        ));
+    };
+    let writable = store.wa_read(|tx| {
+        Ok(!tx.shown_lines(wanted.chat, day)?.is_empty()
+            || tx.day_parts(wanted.chat, day)?.iter().any(|p| p.held_words))
+    })?;
+    if !writable {
+        return Ok(
+            "brain no longer has the lines of that day, so it cannot write it again; the note \
+             stays as it is"
+                .to_string(),
+        );
+    }
+    must_be_running(dirs)?;
+    store.wa_ask_resume(wanted.chat, day)?;
+    Ok(
+        "brain is writing that day again; what stands in its place is moved to the archive first"
+            .to_string(),
+    )
+}
+
+/// The chats of `chats`, each with the `#` that names it.
+fn numbered(chats: &[WaChat]) -> String {
+    chats
         .iter()
         .map(|chat| format!("\n#{} {}", chat.id, quoted(&chat.name, chat.group)))
-        .collect();
+        .collect()
+}
+
+/// The chats a name could mean.
+fn candidates(chats: &[WaChat]) -> String {
     format!(
         "nothing is held yet: more than one chat could be meant, or only part of a name was \
-         given. Say which, by its full name or its # in this list:{listed}"
+         given. Say which, by its full name or its # in this list:{}",
+        numbered(chats)
     )
 }
 
@@ -241,6 +319,36 @@ pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> any
         !failed,
         "brain could not delete some of a held chat's files, perhaps behind a link; it tries again"
     );
+    Ok(())
+}
+
+/// What the daemon does for the chats of `vault` at each look: deletes what holds queued, writes
+/// again the days asked for, then the days whose rows changed.
+pub fn tend(
+    dirs: &Dirs,
+    vault: &Vault,
+    idx: &mut Index,
+    renderer: &mut Renderer,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let purged = purge(dirs, vault, idx, now);
+    let resumed = resume_asked(dirs, vault, idx, now);
+    let written = renderer.turn(dirs, vault, now);
+    purged.and(resumed).and(written)
+}
+
+/// Writes again the days asked for.
+fn resume_asked(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> anyhow::Result<()> {
+    let store = Store::open(&dirs.data)?;
+    if !is_folder(&vault.root) {
+        return Ok(());
+    }
+    let Some(id) = store.vault_here(&vault.root)? else {
+        return Ok(());
+    };
+    for (chat, day) in store.wa_resumes(&id)? {
+        render::resume(&store, vault, idx, chat, day, now).map_err(render::unnamed)?;
+    }
     Ok(())
 }
 
@@ -337,6 +445,15 @@ pub fn status(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<String>> {
     lines.extend(kept.map(|(kept, which)| {
         format!("{kept} words of someone who is kept out; brain leaves {which} out of its answers")
     }));
+    // Said once each.
+    lines.extend(store.wa_tell_stopped(&account.vault)?.iter().map(|d| {
+        format!(
+            "brain no longer writes the note of {} for {}: it is gone, or is not what brain \
+             wrote. Ask to resume that day to have it written again",
+            quoted(&d.name, d.group),
+            d.day
+        )
+    }));
     lines.extend(
         account
             .ban_until
@@ -393,7 +510,7 @@ fn spawn(run: impl FnOnce(Stop) -> anyhow::Result<()> + Send + 'static) -> Clien
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -449,9 +566,9 @@ mod tests {
     }
 
     /// A data folder whose store records the notes folder beside it.
-    struct Home {
-        dirs: Dirs,
-        vault: Vault,
+    pub(super) struct Home {
+        pub(super) dirs: Dirs,
+        pub(super) vault: Vault,
         _root: tempfile::TempDir,
         _notes: tempfile::TempDir,
     }
@@ -478,7 +595,7 @@ mod tests {
         home
     }
 
-    fn home() -> Home {
+    pub(super) fn home() -> Home {
         home_with(true)
     }
 
@@ -487,16 +604,16 @@ mod tests {
             Lock::acquire(&self.dirs.data.join(files::DAEMON_LOCK)).unwrap()
         }
 
-        fn store(&self) -> Store {
+        pub(super) fn store(&self) -> Store {
             Store::open(&self.dirs.data).unwrap()
         }
 
-        fn vault_id(&self) -> String {
+        pub(super) fn vault_id(&self) -> String {
             self.store().vault_id(&self.vault.root).unwrap().unwrap()
         }
 
         /// An account of `vault` that is linked, with nothing asked of it.
-        fn linked(&self, vault: &str) {
+        pub(super) fn linked(&self, vault: &str) {
             let store = self.store();
             store
                 .wa_request(vault, WaRequest::Link, Timestamp::UNIX_EPOCH)
@@ -619,19 +736,23 @@ mod tests {
     }
 
     impl Home {
-        fn index(&self) -> Index {
+        pub(super) fn index(&self) -> Index {
             let path = self.dirs.data.join(files::INDEX);
             let kept = db::Durability::Normal;
             drop(db::open(&path, db::INDEX_MIGRATIONS, kept).unwrap());
             Index::open(&self.dirs.data).unwrap()
         }
 
-        fn sql(&self) -> rusqlite::Connection {
+        pub(super) fn sql(&self) -> rusqlite::Connection {
             let store = self.dirs.data.join(files::STORE);
             db::open(&store, MIGRATIONS, Durability::Full).unwrap()
         }
 
-        fn queue(&self, path: &str) {
+        pub(super) fn run(&self, sql: &str) {
+            self.sql().execute_batch(sql).unwrap();
+        }
+
+        pub(super) fn queue(&self, path: &str) {
             self.sql()
                 .execute(
                     "INSERT INTO wa_purge(vault, path, queued_at) VALUES (?1, ?2, 'x')",
@@ -645,7 +766,7 @@ mod tests {
             queued.into_iter().map(|(_, path, _)| path).collect()
         }
 
-        fn put(&self, rel: &str) {
+        pub(super) fn put(&self, rel: &str) {
             let rel = Path::new(rel);
             write_atomic(&self.vault.root, rel, b"words", Privacy::Normal).unwrap();
         }
@@ -653,6 +774,36 @@ mod tests {
         fn purge(&self, idx: &mut Index) -> anyhow::Result<()> {
             purge(&self.dirs, &self.vault, idx, Timestamp::UNIX_EPOCH)
         }
+    }
+
+    #[test]
+    fn status_says_each_stopped_day_once_and_none_of_a_held_chat() {
+        let h = home();
+        h.linked(&h.vault_id());
+        h.run(
+            "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                 SELECT 1, id, X'01', 'Ana', 0 FROM vaults;
+             INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                 SELECT 2, id, X'02', 'Zebra', 0 FROM vaults;
+             INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'02', 'person');
+             INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, stopped, rendered_at)
+                 VALUES (1, '2026-12-04', 1, 'a.md', X'00', 1, 'x'),
+                     (1, '2026-12-04', 2, 'b.md', X'00', 1, 'x'),
+                     (1, '2026-12-05', 1, 'c.md', X'00', 0, 'x'),
+                     (2, '2026-12-04', 1, 'd.md', X'00', 1, 'x');",
+        );
+        let said = || status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
+
+        let first = said();
+
+        let told = "brain no longer writes the note of \"Ana\" for 2026-12-04: it is gone, or is \
+                    not what brain wrote. Ask to resume that day to have it written again";
+        assert_eq!(first.matches(told).count(), 1, "{first}");
+        assert_eq!(first.matches("no longer writes").count(), 1, "{first}");
+        assert!(!said().contains("no longer writes"));
+        // A hold lifted, its day is told of then.
+        h.run("DELETE FROM wa_holds");
+        assert!(said().contains("the note of \"Zebra\" for 2026-12-04"));
     }
 
     #[test]

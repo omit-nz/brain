@@ -10,6 +10,7 @@ use brain_platform::fs::{archive, rename_within};
 use clap::ValueEnum;
 
 use crate::out::terminal;
+use crate::whatsapp::is_chat_note;
 
 /// learning-loop's folders a kept note moves to.
 #[derive(Clone, Copy, ValueEnum)]
@@ -53,6 +54,10 @@ fn items(vault: &Vault) -> Vec<Item> {
         })
         .filter_map(|rel| {
             let raw = vault.read(&rel).ok()?;
+            // What others said is nothing to keep or skip.
+            if is_chat_note(&raw) {
+                return None;
+            }
             let split = Split::parse(&raw);
             let note = Note::parse(&rel, &raw, Place::Inbox);
             let fm = split.fm.as_ref().ok().and_then(Option::as_ref);

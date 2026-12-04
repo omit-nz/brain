@@ -551,3 +551,83 @@ fn unhold_asks_a_running_daemon_for_a_window() {
          with + and the country code\n"
     );
 }
+
+/// A voice note's line holds the way to its audio, and the store's hashes stand for people: none
+/// of those, nor a key of the link, is in anything the daemon writes into the notes folder.
+#[test]
+fn key_and_session_bytes_appear_nowhere_in_the_vault() {
+    let h = indexed(&[("a.md", "pelican\n")]);
+    sql(
+        &h,
+        "INSERT INTO wa_account(id, vault, state, reviewed) SELECT 1, id, 'linked', 1 FROM vaults",
+    );
+    let store = Store::open(&h.home.path().join("data")).unwrap();
+    let session = SessionStore::new(
+        Store::open(&h.home.path().join("data")).unwrap(),
+        Keys.get(Item::Session).unwrap(),
+        Keys.get(Item::Names).unwrap(),
+    )
+    .unwrap();
+    let mut device = Device::new();
+    device.pn = Some("15550000001:3@s.whatsapp.net".parse().unwrap());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(session.save(&device)).unwrap();
+    let shape = serde_json::to_value(&device).unwrap();
+    let (chat, sender, media) = ([0xc4_u8; 32], [0xd5_u8; 32], b"quokka-media-way");
+    let mut secrets = vec![
+        SESSION_KEY.to_vec(),
+        NAMES_KEY.to_vec(),
+        chat.to_vec(),
+        sender.to_vec(),
+        media.to_vec(),
+    ];
+    for name in ["noise_key", "identity_key", "signed_pre_key"] {
+        let bytes: Vec<u8> = serde_json::from_value(shape[name].clone()).unwrap();
+        secrets.push(bytes[..32].to_vec());
+    }
+    store
+        .wa_write(|tx| {
+            let id = tx.chat(&chat, "Ana", false)?;
+            tx.line(&brain_index::whatsapp::WaLine {
+                chat: id,
+                sender: &sender,
+                msg_id: "quokka-message-id",
+                at: jiff::Timestamp::UNIX_EPOCH,
+                day: "2026-12-04".parse()?,
+                utc_offset: 0,
+                sender_name: "Ana",
+                kind: "voice",
+                text: Some("[voice, 0:03]"),
+                quote: None,
+                media_ref: Some(media),
+            })
+            .map(drop)
+        })
+        .unwrap();
+    secrets.push(b"quokka-message-id".to_vec());
+
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    let note = h.vault.path().join("0-inbox/whatsapp/Ana/2026-12-04.md");
+    until("the note", || note.exists(), || daemon.stderr());
+    drop(daemon);
+
+    let mut written = Vec::new();
+    let mut folders = vec![h.vault.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                written.extend(path.to_string_lossy().bytes());
+                written.extend(fs::read(path).unwrap());
+            }
+        }
+    }
+    assert!(shows(&written, b"[voice, 0:03]"), "the vault was not read");
+    for secret in &secrets {
+        assert!(!shows(&written, secret), "a secret is in the notes folder");
+    }
+}

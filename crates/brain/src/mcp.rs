@@ -607,10 +607,12 @@ struct ShareOffArgs {}
 struct WhatsappArgs {
     /// link, status, unlink, resume, hold or unhold.
     action: whatsapp::Action,
-    /// For hold and unhold: the chat's name as they say it, or its number with + and the country
-    /// code.
+    /// For hold, unhold and resume: the chat's name as they say it, or its number with + and the
+    /// country code.
     #[serde(serialize_with = "calls::counted_if_given")]
     chat: Option<String>,
+    /// For resume: the day of the note, as yyyy-mm-dd.
+    day: Option<String>,
 }
 
 #[derive(Clone)]
@@ -961,13 +963,19 @@ impl Server {
     }
 
     #[tool(
-        description = "This person's WhatsApp chats as a source of notes: link, status, unlink, resume, hold or unhold. Linking is not ready in this version; do not offer it. brain reads them and never sends, replies or marks anything read. hold keeps one chat out: when they ask for it, do it at once, with no question first; recording stops there and then, and a window on their screen asks before anything brain has is deleted. unhold asks them in a window. A hold or unhold that lists several chats has done nothing: ask which they mean. Before unlink, ask them in chat first, one yes or no. Never tell them to run a command."
+        description = "This person's WhatsApp chats as a source of notes: link, status, unlink, resume, hold or unhold. Linking is not ready in this version; do not offer it. brain reads them and never sends, replies or marks anything read. hold keeps one chat out: when they ask for it, do it at once, with no question first; recording stops there and then, and a window on their screen asks before anything brain has is deleted. unhold asks them in a window. resume writes again, for a chat and a day, a note brain stopped writing because it was changed, moved or deleted: ask them first, and what stands in its place is archived. A hold or unhold that lists several chats has done nothing: ask which they mean. Before unlink, ask them in chat first, one yes or no. Never tell them to run a command."
     )]
     async fn whatsapp(&self, Parameters(a): Parameters<WhatsappArgs>) -> Result<String, String> {
         self.blocking("whatsapp", a, |s, a| {
             let chat = a.chat.as_deref().map(ChatRef::parse).transpose()?;
             let chat = chat.map(|chat| (chat, HeldBy::Person));
-            whatsapp::act(&s.dirs, a.action, chat, Delete::OnAYes, s.clock.now())
+            let day = a
+                .day
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .context("a day is written as yyyy-mm-dd")?;
+            whatsapp::act(&s.dirs, a.action, chat, day, Delete::OnAYes, s.clock.now())
         })
         .await
     }

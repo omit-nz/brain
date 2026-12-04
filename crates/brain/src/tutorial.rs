@@ -15,6 +15,7 @@ use crate::daemon::writer_lock;
 use crate::import;
 use crate::offer;
 use crate::sessions::{self, Recorded};
+use crate::whatsapp::is_chat_note;
 use brain::fence::{attrs, cut, fence_ref};
 
 const LAST: u8 = 4;
@@ -152,14 +153,12 @@ fn stands(
     };
     let inbox = vault
         .walk()
-        .filter(|e| {
-            matches!(
-                e,
-                Entry::Note {
-                    place: Place::Inbox,
-                    ..
-                }
-            )
+        .filter(|e| match e {
+            Entry::Note {
+                rel,
+                place: Place::Inbox,
+            } => !vault.read(rel).is_ok_and(|raw| is_chat_note(&raw)),
+            _ => false,
         })
         .count();
     let due = index

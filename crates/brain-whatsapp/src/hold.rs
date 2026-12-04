@@ -266,6 +266,30 @@ enum Found {
     Nothing,
 }
 
+/// The chats a door means, when it asks about them and holds nothing.
+#[derive(Debug)]
+pub enum Meant {
+    Chats(Vec<i64>),
+    /// More than one it could be.
+    Candidates(Vec<WaChat>),
+}
+
+/// The chats `chat` means, read as a hold reads it.
+pub fn meant(store: &Store, keychain: &dyn Keychain, chat: &ChatRef) -> anyhow::Result<Meant> {
+    let names = names_key(keychain, store, false)?;
+    store.wa_read(|wa| {
+        Ok(match find(wa, &names, chat)? {
+            Found::These(addresses) => {
+                let mut chats = wa.chats()?;
+                chats.retain(|(_, address)| addresses.contains(address));
+                Meant::Chats(chats.into_iter().map(|(chat, _)| chat.id).collect())
+            }
+            Found::Candidates(chats) => Meant::Candidates(chats),
+            Found::Nothing => Meant::Chats(Vec::new()),
+        })
+    })
+}
+
 /// The hashes of the addresses `chat` names. A name takes one chat, spelled whole.
 fn find(wa: &WaTx, names: &Key, chat: &ChatRef) -> anyhow::Result<Found> {
     let name = match chat {

@@ -483,7 +483,8 @@ fn serve(
     let mut last_follow: Option<Instant> = None;
     let mut follow_said = None;
     let mut mark_said = None;
-    let mut purge_said = None;
+    let mut tend_said = None;
+    let mut renderer = whatsapp::Renderer::default();
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
     let mut next = Instant::now();
@@ -641,13 +642,13 @@ fn serve(
         }
         if polled {
             last_request = Some(Instant::now());
-            let said = whatsapp::purge(dirs, &vault, &mut idx, clock.now())
+            let said = whatsapp::tend(dirs, &vault, &mut idx, &mut renderer, clock.now())
                 .err()
                 .map(|e| format!("whatsapp: {e:#}"));
-            if said.is_some() && said != purge_said {
+            if said.is_some() && said != tend_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
-            purge_said = said;
+            tend_said = said;
             // A request left since the look above waits for the next poll, and its pass.
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);

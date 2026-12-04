@@ -144,6 +144,45 @@ pub struct WaLift {
     pub at: String,
 }
 
+/// What a chat's day notes are written under.
+pub struct WaNoted {
+    pub vault: String,
+    pub jid_hash: Vec<u8>,
+    pub name: String,
+    pub group: bool,
+    /// Its folder, once one was chosen.
+    pub dir: Option<String>,
+}
+
+/// A line as its day note shows it.
+pub struct WaShown {
+    pub sender_name: String,
+    /// Seconds since the epoch.
+    pub at: i64,
+    pub utc_offset: i32,
+    pub text: String,
+    pub quote: Option<String>,
+}
+
+/// A file brain wrote of a day.
+pub struct WaPart {
+    pub part: u32,
+    pub path: String,
+    pub wrote_hash: Vec<u8>,
+    /// Whether the person has made it theirs.
+    pub stopped: bool,
+    /// Whether words of someone kept out may be in it.
+    pub held_words: bool,
+}
+
+/// A day brain no longer writes, or may not until it is settled whose words are in it.
+pub struct WaStopped {
+    pub chat: i64,
+    pub name: String,
+    pub group: bool,
+    pub day: Date,
+}
+
 /// The `kind` of a line whose message could not be decrypted: the one a resend replaces.
 pub const UNREADABLE: &str = "unreadable";
 
@@ -565,6 +604,186 @@ impl WaTx<'_> {
             )
             .optional()?;
         Ok(day.map(|day| day.parse()).transpose()?)
+    }
+
+    /// Whether the person has said which chats to keep out, so notes may be written.
+    pub fn reviewed(&self) -> anyhow::Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM wa_account WHERE reviewed)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn noted(&self, chat: i64) -> anyhow::Result<Option<WaNoted>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT vault, jid_hash, name, is_group, dir FROM wa_chats WHERE id = ?1",
+                [chat],
+                |r| {
+                    Ok(WaNoted {
+                        vault: r.get(0)?,
+                        jid_hash: r.get(1)?,
+                        name: r.get(2)?,
+                        group: r.get(3)?,
+                        dir: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// The chat folders of the vault `vault`.
+    pub fn dirs(&self, vault: &str) -> anyhow::Result<Vec<String>> {
+        let mut st = self
+            .0
+            .prepare("SELECT dir FROM wa_chats WHERE vault = ?1 AND dir IS NOT NULL")?;
+        let rows = st.query_map([vault], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_dir(&self, chat: i64, dir: &str) -> anyhow::Result<()> {
+        self.0.execute(
+            "UPDATE wa_chats SET dir = ?2 WHERE id = ?1",
+            params![chat, dir],
+        )?;
+        Ok(())
+    }
+
+    /// The lines of a day as its note may show them, in the order they were said: none a hold
+    /// keeps out or without text, and no quote of what a hold keeps out.
+    pub fn shown_lines(&self, chat: i64, day: Date) -> anyhow::Result<Vec<WaShown>> {
+        let mut st = self.0.prepare_cached(
+            "SELECT c.jid_hash, l.sender, coalesce(l.sender_name, ''), l.at, l.utc_offset, l.text,
+                 l.quote, l.quote_chat, l.quote_author
+             FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
+             WHERE l.chat = ?1 AND l.day = ?2 AND l.text IS NOT NULL ORDER BY l.at, l.rowid",
+        )?;
+        let mut rows = st.query(params![chat, day.to_string()])?;
+        let mut shown = Vec::new();
+        while let Some(r) = rows.next()? {
+            let (at, sender): (Vec<u8>, Vec<u8>) = (r.get(0)?, r.get(1)?);
+            if self.drops(&at, &sender)? {
+                continue;
+            }
+            let quoted: (Option<String>, Option<Vec<u8>>, Option<Vec<u8>>) =
+                (r.get(6)?, r.get(7)?, r.get(8)?);
+            let quote = match quoted {
+                (Some(text), Some(chat), Some(author)) if !self.drops(&chat, &author)? => {
+                    Some(text)
+                }
+                _ => None,
+            };
+            shown.push(WaShown {
+                sender_name: r.get(2)?,
+                at: r.get(3)?,
+                utc_offset: r.get(4)?,
+                text: r.get(5)?,
+                quote,
+            });
+        }
+        Ok(shown)
+    }
+
+    /// What brain wrote of a day, by part.
+    pub fn day_parts(&self, chat: i64, day: Date) -> anyhow::Result<Vec<WaPart>> {
+        let mut st = self.0.prepare_cached(
+            "SELECT part, note_path, wrote_hash, stopped, held_words FROM wa_days
+             WHERE chat = ?1 AND day = ?2 ORDER BY part",
+        )?;
+        let rows = st.query_map(params![chat, day.to_string()], |r| {
+            Ok(WaPart {
+                part: r.get(0)?,
+                path: r.get(1)?,
+                wrote_hash: r.get(2)?,
+                stopped: r.get(3)?,
+                held_words: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records that brain wrote the bytes that hash to `hash` as the part `part` of a day, at
+    /// `path` in its vault.
+    pub fn wrote_part(
+        &self,
+        chat: i64,
+        day: Date,
+        part: u32,
+        path: &str,
+        hash: &[u8],
+        now: Timestamp,
+    ) -> anyhow::Result<()> {
+        self.0.execute(
+            "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(chat, day, part) DO UPDATE SET note_path = excluded.note_path,
+                 wrote_hash = excluded.wrote_hash, rendered_at = excluded.rendered_at,
+                 removing = 0",
+            params![chat, day.to_string(), part, path, hash, now.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The day is the person's now: brain writes it no more.
+    pub fn stop_day(&self, chat: i64, day: Date) -> anyhow::Result<()> {
+        self.0.execute(
+            "UPDATE wa_days SET stopped = 1 WHERE chat = ?1 AND day = ?2",
+            params![chat, day.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets that the day was asked to be written again.
+    pub fn drop_resume(&self, chat: i64, day: Date) -> anyhow::Result<()> {
+        self.0.execute(
+            "UPDATE wa_days SET resume_asked = 0 WHERE chat = ?1 AND day = ?2",
+            params![chat, day.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets everything brain wrote of the day, so that it is written as a new one.
+    pub fn drop_day(&self, chat: i64, day: Date) -> anyhow::Result<()> {
+        self.0.execute(
+            "DELETE FROM wa_days WHERE chat = ?1 AND day = ?2",
+            params![chat, day.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps out for good the records that were at `path` in the vault `vault` and are elsewhere
+    /// now: a note with held words that was moved.
+    pub fn keep_moved(&self, vault: &str, path: &str) -> anyhow::Result<()> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO wa_kept(note)
+             SELECT n.id FROM history h JOIN notes n ON n.id = h.note
+                 JOIN sources s ON s.id = n.source
+             WHERE h.old_path = ?2 AND s.vault = ?1 AND n.path <> ?2",
+            [vault, path],
+        )?;
+        Ok(())
+    }
+
+    /// Lets in again the record at `path` in the vault `vault`, for a note written anew there.
+    pub fn unkeep(&self, vault: &str, path: &str) -> anyhow::Result<()> {
+        self.0.execute(
+            "DELETE FROM wa_kept WHERE note IN (
+                 SELECT n.id FROM notes n JOIN sources s ON s.id = n.source
+                 WHERE s.vault = ?1 AND n.path = ?2)",
+            [vault, path],
+        )?;
+        Ok(())
+    }
+
+    /// The paths of the vault `vault` that a hold queued for deleting.
+    pub fn queued(&self, vault: &str) -> anyhow::Result<Vec<String>> {
+        let mut st = self
+            .0
+            .prepare("SELECT path FROM wa_purge WHERE vault = ?1")?;
+        let rows = st.query_map([vault], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Takes the day off the list of those waiting to be rendered.
@@ -1199,6 +1418,66 @@ impl Store {
             tx.0.execute("UPDATE wa_days SET stopped = 1 WHERE rowid = ?1", [day])?;
             Ok(())
         })
+    }
+
+    /// The days of the vault `vault`, in chats nobody holds, of which `which` is true.
+    fn wa_days_that(&self, vault: &str, which: &str) -> anyhow::Result<Vec<WaStopped>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT DISTINCT c.id, c.name, c.is_group, d.day
+             FROM wa_days d JOIN wa_chats c ON c.id = d.chat
+             WHERE c.vault = ?1 AND ({which}) AND NOT EXISTS(
+                 SELECT 1 FROM wa_holds h WHERE h.jid_hash = c.jid_hash)
+             ORDER BY c.name, c.id, d.day"
+        ))?;
+        let rows = st.query_map([vault], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
+        })?;
+        rows.map(|row| {
+            let (chat, name, group, day) = row?;
+            Ok(WaStopped {
+                chat,
+                name,
+                group,
+                day: day.parse()?,
+            })
+        })
+        .collect()
+    }
+
+    /// The days that can be asked to be written again: stopped, or with held words.
+    pub fn wa_resumable(&self, vault: &str) -> anyhow::Result<Vec<WaStopped>> {
+        self.wa_days_that(vault, "d.stopped = 1 OR d.held_words = 1")
+    }
+
+    /// The stopped days not told of yet, which are told of by this.
+    pub fn wa_tell_stopped(&self, vault: &str) -> anyhow::Result<Vec<WaStopped>> {
+        self.wa_write(|tx| {
+            let days = self.wa_days_that(vault, "d.stopped = 1 AND d.stop_told = 0")?;
+            for day in &days {
+                tx.0.execute(
+                    "UPDATE wa_days SET stop_told = 1 WHERE chat = ?1 AND day = ?2",
+                    params![day.chat, day.day.to_string()],
+                )?;
+            }
+            Ok(days)
+        })
+    }
+
+    /// Asks the daemon to write a day again.
+    pub fn wa_ask_resume(&self, chat: i64, day: Date) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            tx.0.execute(
+                "UPDATE wa_days SET resume_asked = 1 WHERE chat = ?1 AND day = ?2",
+                params![chat, day.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The days of the vault `vault` asked to be written again.
+    pub fn wa_resumes(&self, vault: &str) -> anyhow::Result<Vec<(i64, Date)>> {
+        let days = self.wa_days_that(vault, "d.resume_asked = 1")?;
+        Ok(days.into_iter().map(|d| (d.chat, d.day)).collect())
     }
 
     /// How many notes there are that brain keeps out and does not own, with held words in them.

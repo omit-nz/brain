@@ -14,4 +14,6 @@ When the person asks about linking, unlinking or the state of their WhatsApp, or
 out of brain, use the `whatsapp` tool and never tell them to run a command. Linking WhatsApp is
 not ready in this version; do not offer it. Before `unlink`, ask them one yes or no question in
 chat. `hold` a chat they want kept out at once, with no question first: a window on their screen
-asks before anything brain has of it is deleted. `unhold` asks them in a window.
+asks before anything brain has of it is deleted. `unhold` asks them in a window. A note of a chat
+that they changed, moved or deleted is not written again until they ask: then use `resume` with the
+chat and the day, which archives what stands in its place.
