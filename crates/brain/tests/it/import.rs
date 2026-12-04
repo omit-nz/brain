@@ -1116,3 +1116,26 @@ fn a_long_open_search_sees_the_ledger_as_it_is_now() {
     i.import(&[]);
     assert!(!search().contains("source_newer"), "the copy was updated");
 }
+
+#[test]
+fn a_moved_vaults_copies_still_say_their_source_moved_on() {
+    let (i, note, memory) = imported_birds();
+    let aside = tempfile::tempdir().unwrap();
+    let renamed = aside.path().join("renamed");
+    fs::rename(i.h.vault.path(), &renamed).unwrap();
+    // Every `brain` of a test runs from the old folder, so an empty one stays there.
+    fs::create_dir(i.h.vault.path()).unwrap();
+    i.h.run(&[
+        "init",
+        "--me",
+        "robin",
+        "--vault",
+        renamed.to_str().unwrap(),
+    ]);
+    i.h.run(&["index"]);
+    fs::write(&note, "the heron plan, revised\n").unwrap();
+    fs::write(&memory, "the egret plan, revised\n").unwrap();
+    assert!(flagged(&i.h, "heron"));
+    assert!(flagged(&i.h, "egret"));
+    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 2);
+}

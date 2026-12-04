@@ -226,6 +226,15 @@ impl Store {
     /// at that path, failing that the one its mark names, failing that the one that left the path
     /// last.
     pub fn vault_id(&self, root: &Path) -> anyhow::Result<Option<String>> {
+        match self.vault_here(root)? {
+            Some(id) => Ok(Some(id)),
+            None => self.meta(&vaults::left_key(&root.to_string_lossy())),
+        }
+    }
+
+    /// The vault the folder at `root` is by its identity, its path or its mark: a path a vault
+    /// only left says nothing of a folder that is there now.
+    pub fn vault_here(&self, root: &Path) -> anyhow::Result<Option<String>> {
         if let Some(id) = vaults::by_folder(&self.conn, "main", root)? {
             return Ok(Some(id));
         }
@@ -235,7 +244,7 @@ impl Store {
                 return Ok(Some(id));
             }
         }
-        self.meta(&vaults::left_key(&root.to_string_lossy()))
+        Ok(None)
     }
 
     /// The paths of the vault `id`: where it is, then every place it was at before.

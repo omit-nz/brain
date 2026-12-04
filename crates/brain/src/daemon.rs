@@ -475,6 +475,7 @@ fn serve(
     let mut tidied = Instant::now();
     let mut owed = Vec::new();
     let retries_every = test_ms("BRAIN_TEST_RETRIES_EVERY_MS").unwrap_or(BACKSTOP);
+    let mut rekeyed = false;
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
@@ -534,6 +535,11 @@ fn serve(
                             eprintln!("{}", terminal(problem));
                         }
                         mark_said.clone_from(&r.mark_problem);
+                    }
+                    // Once, after a pass has found the vault's record; again while another
+                    // command holds the ledger.
+                    if !rekeyed {
+                        rekeyed = import::rekey_if_free(dirs, &vault);
                     }
                     routine = r.removed == 0;
                     let wait = backstop(took, std::mem::replace(&mut took_before, took));

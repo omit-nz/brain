@@ -23,7 +23,7 @@ use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
 use crate::gaps;
-use crate::import::{self, Archive, Blocklist, Ledger, Left, Written};
+use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
 use crate::meetings;
@@ -612,6 +612,9 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
         }
         Ok(())
     })?;
+    if writer.is_some() {
+        import::rekey(dirs, &vault)?;
+    }
     let mut lines = vec![done.summary()];
     lines.extend(done.archived.iter().map(|p| format!("archived: {p}")));
     lines.extend(done.restored.iter().map(|p| format!("restored: {p}")));
@@ -727,6 +730,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     let mut idx = daemon::writer_index(dirs, &vault, clock.now())?;
     let r = idx.reindex(&vault, clock.now())?;
     daemon::forget(dirs, &r, clock.now());
+    import::rekey_if_free(dirs, &vault);
     println!("{}", daemon::summary(&r));
     let provider = match embed::load() {
         Ok(provider) => {
@@ -841,9 +845,14 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
     // An unreadable ledger flags nothing: the notes are still worth showing.
     let vault = Vault::open(&config.vault).ok();
     let ledger = Ledger::load(dirs).ok();
+    let of = vault.as_ref().and_then(|v| VaultId::of(dirs, v).ok());
     let newer: Vec<_> = hits
         .iter()
-        .map(|h| ledger.as_ref()?.moved_on(vault.as_ref()?, &h.path))
+        .map(|h| {
+            ledger
+                .as_ref()?
+                .moved_on(vault.as_ref()?, of.as_ref()?, &h.path)
+        })
         .collect();
     if s.json {
         let rows: Vec<_> = hits
@@ -1306,12 +1315,17 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     // `None` for the count archived when its records cannot say.
     let (mut behind, mut archived, mut unread) = (0, Some(0), Vec::new());
     if let Ok(vault) = Vault::open(&config.vault) {
+        // A record that cannot say which vault this is matches by its place alone.
+        let of = VaultId::of(dirs, &vault).unwrap_or_else(|e| {
+            unread.push(format!("brain's record of the vault cannot be read: {e:#}"));
+            VaultId::at(&vault)
+        });
         match Ledger::load(dirs) {
-            Ok(ledger) => behind = ledger.behind(&vault),
+            Ok(ledger) => behind = ledger.behind(&vault, &of),
             Err(e) => unread.push(format!("the import ledger cannot be read: {e:#}")),
         }
         match Archive::load(dirs) {
-            Ok(archive) => archived = Some(archive.waiting(&vault)),
+            Ok(archive) => archived = Some(archive.waiting(&vault, &of)),
             Err(e) => {
                 archived = None;
                 unread.push(format!("the archive records cannot be read: {e:#}"));
@@ -1496,15 +1510,16 @@ fn import_learning_loop(
     } else {
         Lock::try_acquire(&writer_lock(dirs))?
     };
+    let of = VaultId::of(dirs, &dst)?;
     let (plan, written) = if a.dry_run {
         (
-            import::plan(&src, a.memory.as_deref(), &dst, &ledger)?,
+            import::plan(&src, a.memory.as_deref(), &dst, &of, &ledger)?,
             Vec::new(),
         )
     } else {
         // The ledger already holds every copy written before a failure; keeping it lets the next
         // run see those copies as its own instead of as conflicts.
-        match import::apply(&src, a.memory.as_deref(), &dst, &mut ledger, &w) {
+        match import::apply(&src, a.memory.as_deref(), &dst, &of, &mut ledger, &w) {
             Ok(applied) => applied,
             Err(e) => {
                 ledger.save(dirs)?;
@@ -1550,7 +1565,11 @@ fn import_learning_loop(
     };
     import::settle(&mut ledger, &dst, &written)?;
     ledger.save(dirs)?;
-    if reindexed?.is_none() {
+    let indexed = reindexed?.is_some();
+    if indexed {
+        import::rekey(dirs, &dst)?;
+    }
+    if !indexed {
         println!(
             "brain's daemon will index them; with no daemon running, run `brain index` once the other brain command finishes\n"
         );
@@ -1610,8 +1629,10 @@ fn clear_review_dates(
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let mut ledger = Ledger::load(dirs)?;
     let mut archive = Archive::load(dirs)?;
+    let of = VaultId::of(dirs, &vault)?;
     let plan = import::plan_clearing(
         &vault,
+        &of,
         &ledger,
         &archive,
         &a.imported_on,
@@ -1628,6 +1649,7 @@ fn clear_review_dates(
         );
         let out = import::write_over(
             &vault,
+            &of,
             &plan.changes,
             &mut ledger,
             &mut archive,
@@ -1639,7 +1661,8 @@ fn clear_review_dates(
         if writer.is_some() {
             indexed = daemon::writer_index(dirs, &vault, SystemClock.now())
                 .and_then(|mut ix| ix.reindex(&vault, SystemClock.now()))
-                .map(|r| daemon::forget(dirs, &r, SystemClock.now()));
+                .map(|r| daemon::forget(dirs, &r, SystemClock.now()))
+                .and_then(|()| import::rekey(dirs, &vault).map(drop));
         }
     }
     let undone = left.len();

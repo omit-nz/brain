@@ -38,7 +38,7 @@ use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
 use crate::daemon::writer_lock;
-use crate::import::{self, Ledger};
+use crate::import::{self, Ledger, VaultId};
 use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
@@ -432,10 +432,16 @@ impl State {
             _ => Vec::new(),
         };
         let ledger = self.ledger();
+        // Only a ledger there is asks which vault this is.
+        let of = ledger
+            .as_ref()
+            .and_then(|_| VaultId::of(&self.dirs, &vault).ok());
         let mut bytes: usize = out.iter().chain(&past).map(|line| line.len() + 1).sum();
         let mut left_out = 0;
         for (i, hit) in shown.iter().enumerate() {
-            let newer = ledger.as_ref().and_then(|l| l.moved_on(&vault, &hit.path));
+            let newer = ledger
+                .as_ref()
+                .and_then(|l| l.moved_on(&vault, of.as_ref()?, &hit.path));
             // What is left, shared among the hits still to come: a short note leaves more for them.
             let share = REPLY_BYTES.saturating_sub(bytes + MORE_BYTES) / (shown.len() - i);
             match fence(hit, newer.is_some(), share.saturating_sub(1)) {

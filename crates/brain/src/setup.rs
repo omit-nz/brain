@@ -16,7 +16,7 @@ use brain_platform::fs::{Lock, create_dir_private, is_link};
 use crate::cli::{self, Switch};
 use crate::config::{Config, REVIEW_RANGE, review_range};
 use crate::daemon::writer_lock;
-use crate::import::{self, Ledger};
+use crate::import;
 use crate::offer;
 use crate::out::terminal;
 use crate::plugin;
@@ -104,7 +104,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         None => None,
     };
     let vault_given = given.is_some();
-    let root = notes_folder(dirs, &home, given, configured.clone())?;
+    let root = notes_folder(&home, given, configured.clone())?;
     check_reach(&root, true)?;
     let recorded = recorded(dirs, &root)?;
     // A folder on record is brain's already, wherever it is now.
@@ -400,7 +400,6 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
 
 /// The folder setup works over: the one given, else the one set up before, else brain's own.
 fn notes_folder(
-    dirs: &Dirs,
     home: &Path,
     given: Option<PathBuf>,
     configured: Option<PathBuf>,
@@ -411,21 +410,15 @@ fn notes_folder(
         (None, None) => return default_folder(home),
     };
     ensure!(root.is_absolute(), "give the notes folder as a full path");
-    if let Some(old) = configured {
-        if resolved(&root) == resolved(&old) {
-            // Never made again, named or not: it may be on a disk that is not connected.
-            ensure!(
-                old.is_dir(),
-                "the vault folder {} is not there; connect it or name another with --vault",
-                old.display()
-            );
-        } else if Ledger::load(dirs)?.holds_memory(&old) {
-            bail!(
-                "brain keeps copies of your auto-memory in {}, and they stop following if the \
-                 folder changes; keep it, or run brain init if you mean to switch",
-                old.display()
-            );
-        }
+    if let Some(old) = configured
+        && resolved(&root) == resolved(&old)
+    {
+        // Never made again, named or not: it may be on a disk that is not connected.
+        ensure!(
+            old.is_dir(),
+            "the vault folder {} is not there; connect it or name another with --vault",
+            old.display()
+        );
     }
     Ok(root)
 }
