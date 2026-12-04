@@ -17,7 +17,7 @@ use whatsapp_rust::{Jid, NodeBuilder, Server};
 
 use crate::fake_server::{DEADLINE, FakeServer, client, linked_device};
 
-fn read(client: &Arc<Client>) -> tokio::task::JoinHandle<()> {
+pub fn read(client: &Arc<Client>) -> tokio::task::JoinHandle<()> {
     let client = client.clone();
     tokio::spawn(async move {
         client
@@ -52,7 +52,7 @@ async fn the_harness_completes_the_ports_own_handshake() {
 }
 
 /// A first message from a stranger's phone to `to`, encrypted for real.
-async fn first_message(
+pub async fn first_message(
     to: &Arc<Client>,
     from: &Jid,
     text: &str,

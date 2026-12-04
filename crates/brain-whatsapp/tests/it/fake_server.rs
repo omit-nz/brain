@@ -22,11 +22,12 @@ use whatsapp_rust::transport::{Transport, TransportError, TransportEvent, Transp
 use whatsapp_rust::wacore::handshake::{NoiseCipher, NoiseHandshake};
 use whatsapp_rust::wacore::libsignal::protocol::KeyPair;
 use whatsapp_rust::wacore::store::InMemoryBackend;
+use whatsapp_rust::wacore::store::traits::Backend;
 use whatsapp_rust::wacore_binary::consts::{NOISE_PATTERN_XX, WA_CONN_HEADER};
 use whatsapp_rust::wacore_binary::{Node, OwnedNodeRef, marshal};
 use whatsapp_rust::waproto;
 use whatsapp_rust::waproto::whatsapp as wa;
-use whatsapp_rust::{Jid, NodeBuilder, Server};
+use whatsapp_rust::{InboundDurabilityHook, Jid, NodeBuilder, Server};
 
 pub const OWN_NUMBER: &str = "15550000001";
 pub const DEADLINE: Duration = Duration::from_secs(30);
@@ -272,11 +273,12 @@ impl HttpClient for NoHttp {
 
 /// A device that is already linked, with its keys in memory.
 pub async fn linked_device(number: &str) -> Arc<PersistenceManager> {
-    let manager = Arc::new(
-        PersistenceManager::new(Arc::new(InMemoryBackend::new()))
-            .await
-            .unwrap(),
-    );
+    linked_device_on(Arc::new(InMemoryBackend::new()), number).await
+}
+
+/// A device that is already linked, with its keys in `backend`.
+pub async fn linked_device_on(backend: Arc<dyn Backend>, number: &str) -> Arc<PersistenceManager> {
+    let manager = Arc::new(PersistenceManager::new(backend).await.unwrap());
     let mut account = wa::ADVSignedDeviceIdentity::default();
     account.details = Some(vec![0; 32]);
     account.account_signature_key = Some(vec![0; 32]);
@@ -297,15 +299,24 @@ pub async fn linked_device(number: &str) -> Arc<PersistenceManager> {
 
 /// A client of the port that can only reach `server`.
 pub async fn client(server: &FakeServer) -> Arc<Client> {
-    ClientBuilder::new()
+    client_of(server, linked_device(OWN_NUMBER).await, None).await
+}
+
+/// `client`, for `device`, committing each message to `hook` before it is acknowledged.
+pub async fn client_of(
+    server: &FakeServer,
+    device: Arc<PersistenceManager>,
+    hook: Option<Arc<dyn InboundDurabilityHook>>,
+) -> Arc<Client> {
+    let mut builder = ClientBuilder::new()
         .with_runtime(TokioRuntime)
-        .with_persistence_manager(linked_device(OWN_NUMBER).await)
+        .with_persistence_manager(device)
         .with_transport_factory(server.clone())
         .with_http_client(NoHttp)
         .with_version_override((2, 3000, 0))
-        .with_noise_cert_policy(NoiseCertPolicy::DangerSkipCertChainVerify)
-        .build()
-        .await
-        .unwrap()
-        .into_client()
+        .with_noise_cert_policy(NoiseCertPolicy::DangerSkipCertChainVerify);
+    if let Some(hook) = hook {
+        builder = builder.with_inbound_durability_hook_arc(hook);
+    }
+    builder.build().await.unwrap().into_client()
 }
