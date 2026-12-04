@@ -130,13 +130,41 @@ pub fn is_gap(found: &Found) -> bool {
     }
 }
 
-/// Whether the cross-encoder says a note of `title` and `body` answers `query`, by the floor a
-/// search holds its hits to. Needs ONNX Runtime; a model that scores nothing answers nothing.
-pub fn answers(query: &str, title: &str, body: &str) -> bool {
-    let doc = [(String::new(), format!("{title}\n{body}"))];
-    rerank(query, &doc, 1)
-        .first()
-        .is_some_and(|r| r.score >= RERANK_FLOOR)
+/// What the cross-encoder is given of a note.
+fn passage(title: &str, body: &str) -> String {
+    format!("{title}\n{body}")
+}
+
+/// Whether a judged note is a hit: it scored at the floor, or a topic's every word is in it.
+fn stands(score: f64, holds_topic: bool) -> bool {
+    score >= RERANK_FLOOR || holds_topic
+}
+
+/// Whether a reranked search for `query` would take a note of `title` and `body` as a hit. Needs
+/// ONNX Runtime; a model that scores nothing answers nothing.
+pub fn answers(query: &str, title: &str, body: &str) -> anyhow::Result<bool> {
+    let doc = [(String::new(), passage(title, body))];
+    let Some(judged) = rerank(query, &doc, 1).into_iter().next() else {
+        return Ok(false);
+    };
+    let holds = match every_word(query).filter(|_| is_topic(query)) {
+        // The words are matched as the index matches them, over this note alone.
+        Some(every) => {
+            let alone = crate::db::scratch()?;
+            alone.execute_batch(
+                "CREATE VIRTUAL TABLE note USING fts5(
+                     title, body, tokenize = 'porter unicode61 remove_diacritics 1')",
+            )?;
+            alone.execute("INSERT INTO note VALUES (?1, ?2)", [title, body])?;
+            alone.query_row(
+                "SELECT count(*) > 0 FROM note WHERE note MATCH ?1",
+                [every],
+                |r| r.get(0),
+            )?
+        }
+        None => false,
+    };
+    Ok(stands(judged.score, holds))
 }
 
 /// The hashes of a question and of a note's text as the cross-encoder is given them.
@@ -393,7 +421,7 @@ impl Index {
             }
             let docs: Vec<(String, String)> = pool
                 .iter()
-                .map(|h| (h.path.clone(), format!("{}\n{}", h.title, h.body)))
+                .map(|h| (h.path.clone(), passage(&h.title, &h.body)))
                 .collect();
             let order = scores.ranked(text, &docs);
             let holding = if short {
@@ -413,7 +441,7 @@ impl Index {
                     })
                 });
                 let (answers, dropped): (Vec<Hit>, Vec<Hit>) =
-                    scored.partition(|h| h.score >= RERANK_FLOOR || holding.contains(&h.path));
+                    scored.partition(|h| stands(h.score, holding.contains(&h.path)));
                 let close = dropped.into_iter().filter(|h| h.score >= NEAR_FLOOR);
                 found.near = close.take(NEAR).collect();
                 hits = answers;
@@ -502,7 +530,7 @@ impl Index {
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL, COALESCE(n.birth_ns, n.mtime_ns)
+                    v.id IS NOT NULL, COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns)
              FROM known n LEFT JOIN {view} v ON v.id = n.id"
         ))?;
         let notes = st.query_map([], |r| {

@@ -30,6 +30,11 @@ pub enum Durability {
 /// from an earlier run, and one written since is this run's own.
 static STARTED: LazyLock<SystemTime> = LazyLock::new(|| SystemClock.now().into());
 
+/// A database in memory, for a question that needs SQLite's own matching and keeps nothing.
+pub(crate) fn scratch() -> rusqlite::Result<Connection> {
+    Connection::open_in_memory()
+}
+
 /// Opens the database at `path`, making it owner-only whether it is new or not, and brings its
 /// schema up to date with `migrations`. SQLite creates the WAL and shared-memory files with the
 /// database file's mode, so they stay private too. Processes opening the same database at once

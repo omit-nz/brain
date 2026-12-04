@@ -15,8 +15,8 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new};
 use brain_report::{Count, Door, Event, Refused, Report, SIGNATURE_HEADER, sign};
 use ed25519_dalek::SigningKey;
-use jiff::ToSpan;
 use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp, ToSpan};
 
 use crate::config::Config;
 use crate::gaps;
@@ -63,6 +63,7 @@ pub fn latency(ms: u128) -> Event {
 pub struct Logged {
     pub id: i64,
     pub day: Date,
+    pub at: Timestamp,
     pub query: String,
 }
 
@@ -92,6 +93,7 @@ pub fn searched(
             logged = Some(Logged {
                 id,
                 day: today,
+                at: clock.now(),
                 query: query.to_string(),
             });
             a.count(today, Event::GapLogged, Some(door))
@@ -108,18 +110,33 @@ pub fn searched(
     logged
 }
 
-/// Takes back each of `logged` that the note just saved answers: the search before a save finds
-/// nothing because the thing is new, which is no miss.
-pub fn withdraw(store: &Path, door: Door, logged: &mut Vec<Logged>, title: &str, body: &str) {
+/// How long after a search a save still takes its gap back: a longer wait was a real miss.
+const BEFORE_A_SAVE: SignedDuration = SignedDuration::from_hours(1);
+
+/// Takes back each recent one of `logged` that the note just saved answers: the search before a
+/// save finds nothing because the thing is new, which is no miss.
+pub fn withdraw(
+    store: &Path,
+    now: Timestamp,
+    door: Door,
+    logged: &mut Vec<Logged>,
+    title: &str,
+    body: &str,
+) {
+    logged.retain(|gap| now.duration_since(gap.at) <= BEFORE_A_SAVE);
     if embed::runtime().is_err() {
         return;
     }
-    logged.retain(|gap| {
-        let answered = brain_index::answers(&gap.query, title, body);
-        if answered {
+    logged.retain(|gap| match brain_index::answers(&gap.query, title, body) {
+        Ok(true) => {
             record(store, |a| a.withdraw_gap(gap.id, gap.day, door));
+            false
         }
-        !answered
+        Ok(false) => true,
+        Err(e) => {
+            eprintln!("{}", terminal(&format!("brain: a gap was kept: {e:#}")));
+            true
+        }
     });
 }
 

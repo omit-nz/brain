@@ -77,18 +77,21 @@ pub(crate) struct Named {
 }
 
 impl Named {
-    /// When the note was written: what a v7 id says, as brain gives what it writes, since a copy
-    /// or a move leaves that alone; else its file's time.
-    fn written_ms(&self) -> i64 {
-        self.id
+    /// When the note was written, then its v7 id for two of one millisecond. brain's id says when
+    /// it was minted, which a copy or a move leaves alone (an import mints one as it copies); a
+    /// note without one has its file's time.
+    fn written(&self) -> (i64, Option<uuid::Uuid>) {
+        let minted = self
+            .id
             .as_deref()
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
             .filter(|id| id.get_version_num() == 7)
-            .and_then(|id| id.get_timestamp())
-            .map_or(self.file_ns / 1_000_000, |t| {
-                let (secs, nanos) = t.to_unix();
-                secs as i64 * 1_000 + i64::from(nanos) / 1_000_000
-            })
+            .and_then(|id| {
+                let (secs, nanos) = id.get_timestamp()?.to_unix();
+                let ms = secs as i64 * 1_000 + i64::from(nanos) / 1_000_000;
+                Some((ms, Some(id)))
+            });
+        minted.unwrap_or((self.file_ns / 1_000_000, None))
     }
 }
 
@@ -159,7 +162,7 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
             continue;
         }
         // Of one day's notes the later written wins, then by path.
-        let rank = |i: usize| (notes[i].said, notes[i].written_ms(), &notes[i].path);
+        let rank = |i: usize| (notes[i].said, notes[i].written(), &notes[i].path);
         let held = marks.entry(target).or_insert(over);
         if rank(over) > rank(*held) {
             *held = over;

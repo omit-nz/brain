@@ -406,17 +406,18 @@ fn correcting_a_correction_keeps_the_first_title() {
 }
 
 #[test]
-fn ids_that_say_no_time_leave_one_days_notes_ordered_by_path() {
+fn ids_that_say_no_time_leave_one_days_notes_ordered_by_file_time() {
     let by =
         |id: &str| format!("---\nid: {id}\ndate: 2026-01-05\nsupersedes: plan.md\n---\nthe plan\n");
     let first = by("ffffffff-0000-4000-8000-000000000001");
     let second = by("11111111-0000-4000-8000-000000000002");
     let h = indexed(&[
         ("plan.md", "---\ndate: 2026-01-01\n---\nthe plan\n"),
-        ("a.md", &first),
         ("b.md", &second),
     ]);
-    assert_eq!(overtaker(&h, "plan.md"), "b.md");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    h.put("a.md", &first);
+    assert_eq!(overtaker(&h, "plan.md"), "a.md");
 }
 
 #[test]
@@ -431,6 +432,9 @@ fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
     for query in [
         "Bayview Motors care plan monthly price",
         "which day does the zeppelin dock",
+        // Three words or fewer: a note holding them all answers, whatever it scores.
+        "4471",
+        "kiln firing temperature in degrees",
     ] {
         let (said, _) = m.text("search_my_brain", json!({"query": query}));
         assert!(said.contains("logged as a gap"), "{said}");
@@ -441,10 +445,22 @@ fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
                "text": "The care plan for Bayview Motors is 120 dollars a month."}),
     );
     assert!(!err, "{said}");
+    let (said, err) = m.text(
+        "capture",
+        json!({"text": "Plumber booked for the tap. Ref 4471, ask at the yard office."}),
+    );
+    assert!(!err, "{said}");
+    corrected(
+        &mut m,
+        "services.md",
+        "The kiln firing temperature is 1240 degrees.",
+    );
     drop(m);
     let gaps: Value = serde_json::from_str(&h.run(&["gaps", "--json"])).unwrap();
     let gaps = gaps.to_string();
     assert!(!gaps.contains("Bayview"), "{gaps}");
+    assert!(!gaps.contains("4471"), "{gaps}");
+    assert!(!gaps.contains("kiln"), "{gaps}");
     assert!(gaps.contains("zeppelin"), "{gaps}");
     let usage = h.run(&["usage"]);
     assert!(usage.contains("gap_logged  claude_code  1"), "{usage}");
@@ -460,6 +476,25 @@ fn a_note_written_later_that_day_outranks_a_correction() {
         "later.md",
         &format!("---\ndate: {today}\nsupersedes: plan.md\n---\nthe plan is Friday\n"),
     );
+    assert_eq!(overtaker(&h, "plan.md"), "later.md");
+}
+
+#[test]
+fn a_file_time_of_no_birth_falls_back_to_its_last_write() {
+    let h = indexed(&[("plan.md", "---\ntitle: Plan\n---\nthe plan\n")]);
+    corrected(&mut Mcp::start(&h), "plan.md", "the plan is Tuesday");
+    let today = SystemClock.today();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    h.put(
+        "later.md",
+        &format!("---\ndate: {today}\nsupersedes: plan.md\n---\nthe plan is Friday\n"),
+    );
+    h.run(&["index"]);
+    // As Windows stores every file.
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute("UPDATE notes SET birth_ns = 0", [])
+        .unwrap();
     assert_eq!(overtaker(&h, "plan.md"), "later.md");
 }
 

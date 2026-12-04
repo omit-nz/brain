@@ -711,7 +711,8 @@ impl Server {
                 corrects: None,
             };
             let w = capture::write(&vault, &me, s.clock.today(), config.review_days(), &c)?;
-            usage::withdraw(&s.activity, s.door, &mut s.gaps(), &w.title, &text);
+            let now = s.clock.now();
+            usage::withdraw(&s.activity, now, s.door, &mut s.gaps(), &w.title, &text);
             usage::count(
                 &s.activity,
                 s.clock.today(),
@@ -743,7 +744,14 @@ impl Server {
                 &a.target,
                 &correction,
             )?;
-            usage::withdraw(&s.activity, s.door, &mut s.gaps(), &w.title, &correction);
+            usage::withdraw(
+                &s.activity,
+                s.clock.now(),
+                s.door,
+                &mut s.gaps(),
+                &w.title,
+                &correction,
+            );
             usage::count(
                 &s.activity,
                 s.clock.today(),
