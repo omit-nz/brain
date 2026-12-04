@@ -1029,6 +1029,11 @@ async fn a_hold_takes_the_quotes_of_what_it_holds() {
 
         show_pair(&session, LID, PN).await;
 
+        // A person's hold reaches the other address by a pair someone else said, so it asks.
+        if by == HeldBy::Person {
+            assert_eq!(quotes(&h), ["q|quokka-quoted"]);
+            yes(&h);
+        }
         assert_eq!(quotes(&h), ["q|none"], "{by:?}");
         assert!(!h.on_disk("quokka-quoted"), "{by:?}");
     }

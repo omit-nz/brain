@@ -371,6 +371,56 @@ fn a_folder_a_line_an_edit_or_a_day_each_wait_for_a_yes() {
     }
 }
 
+/// What a hold would take from other chats waits for the same yes as the address's own chat,
+/// which these have none of.
+#[test]
+fn an_agents_hold_waits_before_taking_what_other_chats_keep_of_someone() {
+    let quote = "UPDATE wa_lines SET quote = 'quokka quoted', quote_chat = ?1";
+    let author = "UPDATE wa_lines SET quote = 'quokka quoted', quote_author = ?1";
+    let sender = "UPDATE wa_lines SET sender = ?1";
+    let pending = "UPDATE wa_pending SET sender = ?1";
+    // The person's own hold keeps their words in groups, so there is nothing to ask.
+    for (case, by, sql, waits) in [
+        ("their chat quoted", HeldBy::Person, quote, true),
+        ("their words quoted", HeldBy::Crm, author, true),
+        ("their line in a group", HeldBy::Crm, sender, true),
+        ("their edit waiting in a group", HeldBy::Crm, pending, true),
+        ("their words quoted", HeldBy::Person, author, false),
+        ("their line in a group", HeldBy::Person, sender, false),
+        (
+            "their edit waiting in a group",
+            HeldBy::Person,
+            pending,
+            false,
+        ),
+    ] {
+        let case = format!("{case} {by:?}");
+        let h = home();
+        h.chat(1, GROUP, "Book club", "quokka words");
+        h.conn().execute(sql, [hash(OTHER)]).unwrap();
+        let kept = |h: &Home| {
+            h.text(
+                "SELECT coalesce(quote, '') || hex(sender) FROM wa_lines
+                 UNION ALL SELECT hex(sender) FROM wa_pending",
+            )
+        };
+        let before = kept(&h);
+
+        let outcome = h.set("+15550002222", by, Delete::OnAYes);
+
+        assert_eq!(outcome, done(waits), "{case}");
+        assert_eq!(kept(&h), before, "{case}: nothing goes before a yes");
+        if waits {
+            let store = h.store();
+            let asked = store.wa_deletes_asked().unwrap();
+            let asked: Vec<_> = asked.into_iter().map(|(_, address)| address).collect();
+            assert_eq!(asked, [hash(OTHER).to_vec()], "{case}");
+            store.wa_answer_delete(&asked, true, at(200)).unwrap();
+            assert_ne!(kept(&h), before, "{case}: the yes takes it");
+        }
+    }
+}
+
 #[test]
 fn a_yes_given_after_the_hold_was_lifted_deletes_nothing() {
     let h = home();

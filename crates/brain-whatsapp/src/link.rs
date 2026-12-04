@@ -550,8 +550,14 @@ impl Link {
         let until = self.now() + LEFT_OPEN;
         let chats = store.wa_deletes_asked()?;
         let (pane, title, text, yes) = if !chats.is_empty() {
-            let (chats, hashes): (Vec<WaChat>, Vec<Vec<u8>>) = chats.into_iter().unzip();
-            let listed: Vec<String> = chats.iter().map(|c| quoted(&c.name, c.group)).collect();
+            let (chats, hashes): (Vec<Option<WaChat>>, Vec<Vec<u8>>) = chats.into_iter().unzip();
+            let listed: Vec<String> = chats
+                .iter()
+                .map(|chat| match chat {
+                    Some(c) => quoted(&c.name, c.group),
+                    None => "someone it has no chat with, whose words are in other chats".into(),
+                })
+                .collect();
             let text = format!(
                 "brain records nothing more from {}. Delete the lines and notes it already has of \
                  them? Copies brain made of its own records may keep them.",

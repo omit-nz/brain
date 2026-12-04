@@ -273,15 +273,21 @@ impl WaTx<'_> {
         Ok(waits)
     }
 
-    /// Whether the store has a folder, a line, an edit or a note of the chat `jid_hash`.
+    /// Whether `forget` would take anything but a name for the hold of `jid_hash`: of its own
+    /// chat, or of what other chats keep of it.
     fn has_of(&self, jid_hash: &[u8]) -> anyhow::Result<bool> {
+        let crm = self.held_by_company(jid_hash)?;
         Ok(self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM wa_chats c WHERE c.jid_hash = ?1 AND (
-                 c.dir IS NOT NULL
-                 OR EXISTS(SELECT 1 FROM wa_lines WHERE chat = c.id)
-                 OR EXISTS(SELECT 1 FROM wa_pending WHERE chat = c.id)
-                 OR EXISTS(SELECT 1 FROM wa_days WHERE chat = c.id)))",
-            [jid_hash],
+                     c.dir IS NOT NULL
+                     OR EXISTS(SELECT 1 FROM wa_lines WHERE chat = c.id)
+                     OR EXISTS(SELECT 1 FROM wa_pending WHERE chat = c.id)
+                     OR EXISTS(SELECT 1 FROM wa_days WHERE chat = c.id)))
+                 OR EXISTS(SELECT 1 FROM wa_lines WHERE quote_chat = ?1)
+                 OR (?2 AND (EXISTS(SELECT 1 FROM wa_lines WHERE sender = ?1)
+                     OR EXISTS(SELECT 1 FROM wa_lines WHERE quote_author = ?1)
+                     OR EXISTS(SELECT 1 FROM wa_pending WHERE sender = ?1)))",
+            params![jid_hash, crm],
             |r| r.get(0),
         )?)
     }
@@ -946,18 +952,29 @@ impl Store {
         db::forget_wal(&self.conn, "main")
     }
 
-    /// The chats whose deleting waits for a yes in a window.
-    pub fn wa_deletes_asked(&self) -> anyhow::Result<Vec<(WaChat, Vec<u8>)>> {
-        let mut chats = self.wa_read(|tx| tx.chats())?;
-        let mut st = self
-            .conn
-            .prepare("SELECT jid_hash FROM wa_holds WHERE delete_pending = 1")?;
-        let asked: Vec<Vec<u8>> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        chats.retain(|(_, hash)| asked.contains(hash));
-        Ok(chats)
+    /// The addresses whose deleting waits for a yes in a window, each with its chat when brain
+    /// has one.
+    pub fn wa_deletes_asked(&self) -> anyhow::Result<Vec<(Option<WaChat>, Vec<u8>)>> {
+        let mut st = self.conn.prepare(
+            "SELECT DISTINCT c.id, c.name, c.is_group, h.jid_hash
+             FROM wa_holds h LEFT JOIN wa_chats c ON c.jid_hash = h.jid_hash
+             WHERE h.delete_pending = 1 ORDER BY c.name, c.id, h.jid_hash",
+        )?;
+        let rows = st.query_map([], |r| {
+            let chat = match r.get(0)? {
+                Some(id) => Some(WaChat {
+                    id,
+                    name: r.get(1)?,
+                    group: r.get(2)?,
+                }),
+                None => None,
+            };
+            Ok((chat, r.get(3)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The person's answer about the chats of `wa_deletes_asked`. A no keeps what brain has of
+    /// The person's answer about the addresses of `wa_deletes_asked`. A no keeps what brain has of
     /// them, and they stay held.
     pub fn wa_answer_delete(
         &self,

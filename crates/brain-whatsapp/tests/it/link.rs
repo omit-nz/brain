@@ -1696,6 +1696,30 @@ async fn a_yes_deletes_what_a_hold_left_waiting_with_no_account() {
     serving.end();
 }
 
+/// Someone brain has no chat with, but quotes of, is asked about too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_waiting_for_someone_with_no_chat_is_asked_about() {
+    let h = home(None);
+    h.chat(1, &[1], "Dana");
+    h.sql("INSERT INTO wa_holds(jid_hash, held_by, delete_pending) VALUES (X'02', 'person', 1)");
+    h.sql("UPDATE wa_lines SET quote = 'quoted', quote_chat = X'02'");
+    let mut serving = start(&h, Chain::default(), Network::default());
+
+    let asked = serving.screen.window(0, "confirm").await;
+
+    assert!(
+        asked.text.contains("someone it has no chat with"),
+        "{}",
+        asked.text
+    );
+    assert!(!asked.text.contains("Dana"), "{}", asked.text);
+    serving.screen.yes(0);
+    until("the deleting", || asked_to_delete(&h) == 0).await;
+    assert_eq!(h.count("wa_lines WHERE quote IS NOT NULL"), 0);
+    assert_eq!(h.count("wa_lines"), 1);
+    serving.end();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn anything_but_a_yes_keeps_the_chat_held_and_what_brain_has() {
     for broken in [false, true] {
