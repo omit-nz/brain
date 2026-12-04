@@ -26,8 +26,8 @@ fn pause() {
 }
 
 /// Searches the newest open gaps again and fills each one a note now answers. Returns how many
-/// were filled. `scores` is what earlier rechecks were told by the cross-encoder, and is left
-/// holding what this one asked for.
+/// were filled. `scores` is what earlier rechecks were told by the cross-encoder; what the last one
+/// did not ask for is forgotten first, so a recheck that fails does not hold up the forgetting.
 pub fn recheck(
     index: &Index,
     activity: &Activity,
@@ -35,6 +35,7 @@ pub fn recheck(
     clock: &dyn Clock,
     scores: &mut Scores,
 ) -> anyhow::Result<usize> {
+    scores.keep_asked();
     let mut filled = 0;
     for gap in activity.open_gaps(RECHECK)? {
         pause();
@@ -52,6 +53,5 @@ pub fn recheck(
             filled += 1;
         }
     }
-    scores.keep_asked();
     Ok(filled)
 }

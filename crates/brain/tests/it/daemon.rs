@@ -888,17 +888,18 @@ fn the_daemon_fills_a_gap_a_note_answers() {
     assert_eq!(open[0]["query"], "zeppelins", "{open}");
 }
 
-/// The daemon remembers what the cross-encoder scored from one recheck to the next: only a pair
-/// of question and note text the last recheck did not ask for goes to the model.
-#[test]
-fn a_recheck_scores_only_what_the_last_one_did_not() {
+const TOAST: &str = "French toast: bread soaked in eggs and milk, a breakfast in France.";
+const PACKING: &str = "Packing for France: passport, plug adapter and a phrasebook.";
+const PARIS: &str = "Paris is the capital and largest city of France.";
+
+/// A daemon with one open gap that rechecks after every change, with the cross-encoder.
+fn reranking_rechecks(h: &Home) -> Daemon {
     let ort = std::env::var("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    let h = Home::new();
     h.init();
     h.run(&["search", "what is the capital of France"]);
     let d = Daemon::start_with(
-        &h,
+        h,
         &[
             ("ORT_DYLIB_PATH", &ort),
             ("BRAIN_TEST_EMBEDDER", "1"),
@@ -906,41 +907,77 @@ fn a_recheck_scores_only_what_the_last_one_did_not() {
         ],
     );
     d.wait_for_passes(1);
+    d
+}
+
+/// Saves the note in one step, so no pass reads half of it, and returns what the recheck that
+/// follows says.
+fn recheck_after_saving(h: &Home, d: &Daemon, rel: &str, text: String) -> String {
     let rechecks = || {
         let log = d.stderr();
         let lines = log.lines().filter(|l| l.starts_with("recheck"));
         lines.map(str::to_string).collect::<Vec<_>>()
     };
-    let mut seen = 0;
-    // Saved in one step, so no pass reads half a note and rechecks it.
-    let mut save = |rel: &str, text: String| {
-        let draft = h.home.path().join("draft");
-        fs::write(&draft, text).unwrap();
-        fs::rename(draft, h.vault.path().join(rel)).unwrap();
-        seen += 1;
-        until(
-            &format!("recheck {seen}"),
-            || rechecks().len() >= seen,
-            || d.stderr(),
-        );
-        rechecks()[seen - 1].clone()
-    };
-    let toast = "French toast: bread soaked in eggs and milk, a breakfast in France.";
-    let packing = "Packing for France: passport, plug adapter and a phrasebook.";
+    let before = rechecks().len();
+    let draft = h.home.path().join("draft");
+    fs::write(&draft, text).unwrap();
+    fs::rename(draft, h.vault.path().join(rel)).unwrap();
+    until(
+        "the next recheck",
+        || rechecks().len() > before,
+        || d.stderr(),
+    );
+    rechecks()[before].clone()
+}
 
-    let said = save("a.md", note_with_id(1, toast));
+/// The daemon remembers what the cross-encoder scored from one recheck to the next: only a pair
+/// of question and note text the last recheck did not ask for goes to the model.
+#[test]
+fn a_recheck_scores_only_what_the_last_one_did_not() {
+    let h = Home::new();
+    let d = reranking_rechecks(&h);
+    let save = |rel, text| recheck_after_saving(&h, &d, rel, text);
+
+    let said = save("a.md", note_with_id(1, TOAST));
     assert_eq!(said, "recheck: 0 gaps filled, 1 pairs scored");
     // The note changed and its words did not.
-    let marked = note_with_id(1, toast).replacen("---\n", "---\ncolour: red\n", 1);
+    let marked = note_with_id(1, TOAST).replacen("---\n", "---\ncolour: red\n", 1);
     let said = save("a.md", marked);
     assert_eq!(said, "recheck: 0 gaps filled, 0 pairs scored");
-    let said = save("a.md", note_with_id(1, packing));
+    let said = save("a.md", note_with_id(1, PACKING));
     assert_eq!(said, "recheck: 0 gaps filled, 1 pairs scored");
     // The recheck before did not ask for these words, so they were forgotten.
-    let said = save("a.md", note_with_id(1, toast));
+    let said = save("a.md", note_with_id(1, TOAST));
     assert_eq!(said, "recheck: 0 gaps filled, 1 pairs scored");
-    let answer = "Paris is the capital and largest city of France.";
-    let said = save("b.md", note_with_id(2, answer));
+    let said = save("b.md", note_with_id(2, PARIS));
+    assert_eq!(said, "recheck: 1 gaps filled, 1 pairs scored");
+}
+
+/// A recheck that fails each time at the same gap still lets old scores go.
+#[test]
+fn failed_rechecks_forget_what_they_no_longer_ask_for() {
+    let h = Home::new();
+    let d = reranking_rechecks(&h);
+    let save = |rel, text| recheck_after_saving(&h, &d, rel, text);
+    let activity = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    activity
+        .execute_batch(
+            "CREATE TRIGGER stuck BEFORE UPDATE ON gaps BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+        )
+        .unwrap();
+
+    // The answer is there, so each recheck scores the notes and then cannot fill the gap.
+    for (rel, text) in [
+        ("b.md", note_with_id(2, PARIS)),
+        ("a.md", note_with_id(1, TOAST)),
+        ("a.md", note_with_id(1, PACKING)),
+    ] {
+        let said = save(rel, text);
+        assert!(said.starts_with("recheck failed: stuck"), "{said}");
+    }
+    activity.execute_batch("DROP TRIGGER stuck").unwrap();
+    // The last recheck did not ask for these words; the answer's score is still held.
+    let said = save("a.md", note_with_id(1, TOAST));
     assert_eq!(said, "recheck: 1 gaps filled, 1 pairs scored");
 }
 
