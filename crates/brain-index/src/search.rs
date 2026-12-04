@@ -208,7 +208,6 @@ const POOL: usize = 200;
 /// How many of the top the cross-encoder reorders.
 const RERANK_TOP: usize = 30;
 const SEEDS: usize = 5;
-pub(crate) const DAMPING: f32 = 0.85;
 const SNIPPET_CHARS: usize = 200;
 
 /// The `n` notes the rankings put first. Notes they score the same go by path, so a search
@@ -366,7 +365,7 @@ impl Index {
             .collect();
         if !seeds.is_empty() {
             let links = self.links(items)?;
-            let ranked = links.walk(&seeds, DAMPING, ll_core::PAGERANK_ITERS);
+            let ranked = links.walk(&seeds);
             add_weighted_rrf(&mut fused, weights.ppr, ranked.into_iter());
         }
 

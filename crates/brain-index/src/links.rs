@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+/// How likely the walk is to follow a link rather than start again from a seed.
+const DAMPING: f32 = 0.85;
 /// A note the walk barely reaches is not ranked by it.
 const REACHED: f64 = 1e-6;
 
@@ -24,9 +26,9 @@ impl Links {
 
     /// The `TOP_K` notes the walk reaches from `seeds`, best first, the seeds left out. Notes
     /// that score the same keep the order they were given in.
-    pub(crate) fn walk(&self, seeds: &[String], damping: f32, iterations: usize) -> Vec<&str> {
+    pub(crate) fn walk(&self, seeds: &[String]) -> Vec<&str> {
         let from = self.places(seeds);
-        let mut scores = self.scores(&from, damping, iterations);
+        let mut scores = self.scores(&from);
         for &i in &from {
             scores[i] = 0.0;
         }
@@ -49,7 +51,7 @@ impl Links {
 
     /// Each note's personalised PageRank from the notes at `seeds`, a seed with fewer links to
     /// it weighing more.
-    fn scores(&self, seeds: &[usize], damping: f32, iterations: usize) -> Vec<f64> {
+    fn scores(&self, seeds: &[usize]) -> Vec<f64> {
         let mut from: Vec<(usize, f64)> = seeds
             .iter()
             .filter(|&&i| !self.to[i].is_empty())
@@ -60,13 +62,13 @@ impl Links {
             *w /= total;
         }
 
-        let d = f64::from(damping);
+        let d = f64::from(DAMPING);
         let mut scores = vec![0.0; self.paths.len()];
         let mut next = scores.clone();
         for &(i, w) in &from {
             scores[i] = w;
         }
-        for _ in 0..iterations {
+        for _ in 0..ll_core::PAGERANK_ITERS {
             next.fill(0.0);
             for &(i, w) in &from {
                 next[i] += (1.0 - d) * w;
@@ -88,7 +90,6 @@ impl Links {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::DAMPING;
     use ll_core::graph::{GraphEdges, personalized_pagerank};
     use std::collections::HashMap;
 
@@ -103,7 +104,7 @@ mod tests {
         for i in (1..41).rev() {
             links.join(0, i);
         }
-        let reached = links.walk(&names(1), DAMPING, ll_core::PAGERANK_ITERS);
+        let reached = links.walk(&names(1));
         assert_eq!(reached, names(31)[1..]);
     }
 
@@ -143,10 +144,10 @@ mod tests {
                 personalized_pagerank(&graph, &seeds, DAMPING, ll_core::PAGERANK_ITERS)
                     .into_iter()
                     .collect();
-            let ours = links.walk(&seeds, DAMPING, ll_core::PAGERANK_ITERS);
+            let ours = links.walk(&seeds);
             assert_eq!(ours.len(), theirs.len(), "round {round}");
             // Compared by score, so that ties at the cut may name different notes.
-            let all = links.scores(&links.places(&seeds), DAMPING, ll_core::PAGERANK_ITERS);
+            let all = links.scores(&links.places(&seeds));
             let mut mine: Vec<f64> = ours
                 .iter()
                 .map(|p| all[paths.iter().position(|q| q == p).unwrap()])
