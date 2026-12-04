@@ -82,12 +82,24 @@ struct Running {
     thread: JoinHandle<anyhow::Result<Ended>>,
 }
 
+impl Running {
+    /// Waits for the client's thread to end.
+    fn join(self) -> anyhow::Result<Ended> {
+        self.thread
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("WhatsApp stopped unexpectedly")))
+    }
+}
+
 struct Link {
     deps: Deps,
     windows: Arc<dyn Windows>,
     vault: PathBuf,
     window: Option<(Pane, Box<dyn Window>)>,
     client: Option<Running>,
+    /// Why a link being made was closed, until what is stored can say whether the phone had
+    /// scanned. No client is made for it meanwhile.
+    closed: Option<String>,
     /// WhatsApp said it removed this device, or that it had.
     confirmed: bool,
     /// The chats are to be shown, once their count has stood since the time.
@@ -116,6 +128,7 @@ pub fn serve(
         vault,
         window: None,
         client: None,
+        closed: None,
         confirmed: false,
         review: None,
         offered: false,
@@ -185,6 +198,11 @@ impl Link {
             }
         }
         Ok(())
+    }
+
+    /// Whether what failed may be tried again.
+    fn due(&self) -> bool {
+        self.retry.is_none_or(|at| self.now() >= at)
     }
 
     /// Puts what failed off, longer each time.
@@ -295,10 +313,7 @@ impl Link {
         let Some(client) = self.client.take() else {
             return Ok(());
         };
-        let ended = client
-            .thread
-            .join()
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("WhatsApp stopped unexpectedly")));
+        let ended = client.join();
         self.close_code();
         match ended {
             Ok(Ended::Stopped | Ended::NotLinked) => Ok(()),
@@ -318,19 +333,33 @@ impl Link {
         }
     }
 
-    fn stop_client(&mut self) {
-        if let Some(client) = self.client.take() {
-            client.stop.stop();
-            let _ = client.thread.join();
-        }
+    /// Stops the client, if one runs, and returns how it ended.
+    fn stop_client(&mut self) -> Option<anyhow::Result<Ended>> {
+        let client = self.client.take()?;
+        client.stop.stop();
+        Some(client.join())
     }
 
-    /// Ends a link that is being made, and what it stored goes at the next look. A phone that
-    /// scanned may list the device, heard of here or not, and only a logout deletes a session,
-    /// so a scanned link is kept.
+    /// Closes a link that is being made. The client is waited for, so that what it holds of a
+    /// scan is written, and the next look settles what is left.
     fn abandon(&mut self, why: &str) -> anyhow::Result<()> {
-        self.stop_client();
+        let ended = self.stop_client();
         self.close();
+        self.failed(anyhow::Error::msg(why.to_string()));
+        match ended {
+            // Logged out just before, so there is no link left to settle.
+            Some(Ok(Ended::LoggedOut)) => return self.say(LOGGED_OUT),
+            Some(Err(e)) => self.failed(e),
+            _ => {}
+        }
+        self.closed = Some(why.to_string());
+        Ok(())
+    }
+
+    /// Ends a closed link, and what it stored goes at the next look. A phone that scanned may
+    /// list the device, heard of here or not, and only a logout deletes a session, so a scanned
+    /// link is kept.
+    fn settle(&self, why: &str) -> anyhow::Result<()> {
         if scanned(&self.deps)? {
             return self.say(SCANNED);
         }
@@ -439,6 +468,18 @@ impl Link {
 
     /// Does what the store asks for.
     fn look(&mut self) -> anyhow::Result<()> {
+        // Before the account is read, since this may end the link.
+        if self.due()
+            && let Some(why) = self.closed.clone()
+        {
+            match self.settle(&why) {
+                Ok(()) => self.closed = None,
+                Err(e) => {
+                    self.put_off();
+                    self.say(&format!("{e:#}"))?;
+                }
+            }
+        }
         let store = self.store()?;
         let Some(mut account) = store.wa_account()? else {
             return Ok(());
@@ -457,7 +498,7 @@ impl Link {
             self.unlinking = account.asked_at;
             self.retry = None;
         }
-        let due = self.retry.is_none_or(|at| now >= at);
+        let due = self.due();
         if account.request == Some(WaRequest::Unlink) {
             return self.unlink(account.state, due);
         }
@@ -537,8 +578,9 @@ impl Link {
     /// An unlink asked for: the client signs the device out, and once it has ended the session
     /// and its key go.
     fn unlink(&mut self, state: WaState, due: bool) -> anyhow::Result<()> {
-        // A window still up belongs to a link that is not wanted.
+        // A window still up belongs to a link that is not wanted, and so does one closed.
         self.close();
+        self.closed = None;
         if let Some(client) = &self.client {
             client.stop.sign_out();
             return Ok(());

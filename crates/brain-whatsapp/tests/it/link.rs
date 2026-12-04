@@ -648,12 +648,9 @@ async fn closing_the_code_window_ends_the_link() {
     serving.end();
 }
 
-/// The phone has scanned and brain has not heard of it yet: the device may be listed on the
-/// phone, so closing the window ends nothing, and only a logout deletes the session.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_code_window_closed_after_the_scan_keeps_the_pairing() {
-    let h = home(None);
-    let mut serving = start(&h, Chain::default(), Network::meeting([Meet::Silent]));
+/// A yes, and the code window up over a server that waits to be scanned.
+async fn showing_code(h: &Home) -> (Serving, FakeServer) {
+    let serving = start(h, Chain::default(), Network::meeting([Meet::Silent]));
     h.ask(WaRequest::Link, &serving.clock);
     serving.screen.window(0, "confirm").await;
     serving.screen.yes(0);
@@ -661,6 +658,13 @@ async fn a_code_window_closed_after_the_scan_keeps_the_pairing() {
     server.open().await;
     server.deliver(codes(&["ref-one"]));
     serving.screen.window(1, "image").await;
+    (serving, server)
+}
+
+/// `showing_code`, then a scan the service has not heard of: it is held at the code window
+/// until the sender returned is told.
+async fn scanned_unheard(h: &Home) -> (Serving, FakeServer, mpsc::Sender<()>) {
+    let (serving, server) = showing_code(h).await;
     let go = serving.screen.hold(1);
     server.deliver(pair_success(serving.chain.session(h.data())).await);
     server
@@ -670,13 +674,23 @@ async fn a_code_window_closed_after_the_scan_keeps_the_pairing() {
                 .is_some()
         })
         .await;
+    (serving, server, go)
+}
+
+const KEPT: &str = "the code window closed after your phone had scanned, so brain kept the \
+link; ask to unlink WhatsApp if you do not want it";
+
+/// The phone has scanned and brain has not heard of it yet: the device may be listed on the
+/// phone, so closing the window ends nothing, and only a logout deletes the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_window_closed_after_the_scan_keeps_the_pairing() {
+    let h = home(None);
+    let (mut serving, server, go) = scanned_unheard(&h).await;
     serving.screen.no(1);
     go.send(()).unwrap();
     until("the connection closing", || server.closed()).await;
     until("it being said", || !h.said().is_empty()).await;
-    let words = "the code window closed after your phone had scanned, so brain kept the link; \
-                 ask to unlink WhatsApp if you do not want it";
-    assert_eq!(h.said(), words);
+    assert_eq!(h.said(), KEPT);
     assert_eq!(h.state(), WaState::Linking);
 
     // The client waits before it dials again.
@@ -685,11 +699,106 @@ async fn a_code_window_closed_after_the_scan_keeps_the_pairing() {
     serving.up(1).await;
     assert_eq!(h.state(), WaState::Linked);
     a_look().await;
-    assert_eq!(h.said(), words, "the login took the words away");
+    assert_eq!(h.said(), KEPT, "the login took the words away");
     assert_eq!(
         serving.chain.changed(),
         [("write", Item::Session), ("write", Item::Names)]
     );
+    serving.end();
+}
+
+/// What closed the window is not lost when the link is kept all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scanned_link_whose_code_window_failed_logs_why() {
+    let h = home(None);
+    let (mut serving, _server, go) = scanned_unheard(&h).await;
+    serving
+        .screen
+        .answer(1, Err(io::Error::other("it went away")));
+    go.send(()).unwrap();
+    let why = serving.failure().await;
+    assert!(why.contains("it went away"), "{why}");
+    until("it being said", || h.said() == KEPT).await;
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_failed_as_its_code_window_closed_is_logged() {
+    let h = home(None);
+    let (mut serving, server, go) = scanned_unheard(&h).await;
+    // Paired, the client dials again, and fails before it does.
+    h.sql(NO_COUNT);
+    server.drop_link();
+    a_look().await;
+    serving.clock.advance(Duration::from_secs(60));
+    a_look().await;
+    serving.screen.no(1);
+    go.send(()).unwrap();
+    let closed = serving.failure().await;
+    assert!(closed.contains("the code window was closed"), "{closed}");
+    let why = serving.failure().await;
+    assert!(why.contains("no count"), "{why}");
+    serving.end();
+}
+
+/// A client that had just been logged out leaves no link to say was kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_logged_out_as_its_code_window_closed_is_said_so() {
+    let h = home(None);
+    let (mut serving, server, go) = scanned_unheard(&h).await;
+    server.deliver(stream_error("401"));
+    until("the logout", || h.state() == WaState::Unlinked).await;
+    a_look().await;
+    serving.screen.no(1);
+    go.send(()).unwrap();
+    until("the session going", || h.count("wa_session") == 0).await;
+    assert_eq!(
+        h.said(),
+        "WhatsApp unlinked brain from your phone; chats stop here until you link again."
+    );
+    serving.end();
+}
+
+/// A close is not forgotten for want of the key: once the session can be read, a link nobody
+/// scanned ends, and no code window comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_window_closed_while_locked_does_not_come_back() {
+    let h = home(None);
+    let (mut serving, _server) = showing_code(&h).await;
+    serving.chain.refuse(Some(KeyError::Locked));
+    serving.screen.no(1);
+    until("it being said", || !h.said().is_empty()).await;
+    a_look().await;
+    serving.chain.refuse(None);
+    serving.clock.advance(Duration::from_secs(60));
+    until("the link ending", || h.state() == WaState::Unlinked).await;
+    until("the session going", || h.count("wa_session") == 0).await;
+    assert_eq!(
+        h.said(),
+        "linking did not finish: the code window was closed"
+    );
+    serving.stays_at(1).await;
+    assert_eq!(serving.screen.count(), 2);
+    serving.end();
+}
+
+/// An unlink ends a closed link itself, so nothing is left to settle once the Keychain opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlink_takes_over_a_closed_link() {
+    let h = home(None);
+    let (mut serving, _server) = showing_code(&h).await;
+    serving.chain.refuse(Some(KeyError::Locked));
+    serving.screen.no(1);
+    until("it being said", || !h.said().is_empty()).await;
+    a_look().await;
+    serving.chain.refuse(None);
+    h.ask(WaRequest::Unlink, &serving.clock);
+    until("the request going", || h.request().is_none()).await;
+    let said = h.said();
+    serving.clock.advance(Duration::from_secs(600));
+    a_look().await;
+    assert_eq!(h.said(), said);
+    assert_eq!(h.state(), WaState::Unlinked);
     serving.end();
 }
 
