@@ -1,6 +1,6 @@
 # brain first: agent sessions ask brain before they write, and keep what they learn in it
 
-Status: designed, not built. 3 December 2026. Written against `origin/main` at `7ab7bbc`.
+Status: Ruling 9 built; Part 1 built and held on branch `hold/brain-first-record-hook` (Ruling 10); Part 2 designed, not built. 3 December 2026. Written against `origin/main` at `7ab7bbc`.
 
 ## Why
 
@@ -99,9 +99,11 @@ Two ways in:
 
 The index gains the names table and `brain_note::RULES` is bumped so notes already indexed are read again, with an upgrade test. The `store.db` change only adds, with its migration fixture and the last-released-binary check `CODING_STANDARDS.md` asks for. While brain is updating, or if the index is another vault's, the reflex says nothing. With the daemon stopped it answers from the last index.
 
+**Ruling 10 (chief of staff, 4 December): Part 1 is held.** Ruling 9 ships alone. In short headless sessions an offer to save followed the advice in 10 of 10 runs, and in all 10 of the same runs without the hook. The hook comes back only if a long or compacted session shows the instructions alone stop working.
+
 ## Release
 
-Ruled by the chief of staff, 4 December: Part 1 and Ruling 9 ship on their own as 0.7.0, cut from a branch off `v0.6.0`, with the same commits on `main`. brain's own store takes 0.8.0. Part 2's `about` tool writes the record from the MCP server, so it is built after the own-store plan that gives commands that path.
+Ruled by the chief of staff, 4 December: Ruling 9 ships on its own as 0.7.0, cut from a branch off `v0.6.0`, with the same commits on `main`. brain's own store takes 0.8.0. Part 2's `about` tool writes the record from the MCP server, so it is built after the own-store plan that gives commands that path.
 
 ## Limits
 
