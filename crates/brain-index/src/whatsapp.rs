@@ -555,7 +555,7 @@ impl WaTx<'_> {
         )?;
         self.0.execute(
             "UPDATE wa_chats SET name = ?2
-             WHERE jid_hash = ?1 AND NOT is_group AND name <> ?2",
+             WHERE jid_hash = ?1 AND name <> ?2",
             params![jid_hash, name],
         )?;
         Ok(())

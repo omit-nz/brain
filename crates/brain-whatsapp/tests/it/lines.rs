@@ -97,7 +97,11 @@ async fn keep(session: &SessionStore, info: MessageInfo, message: wa::Message) -
         .unwrap()
 }
 
-async fn undecryptable(session: &SessionStore, info: MessageInfo, mode: DecryptFailMode) {
+async fn undecryptable(
+    session: &SessionStore,
+    info: MessageInfo,
+    mode: DecryptFailMode,
+) -> Vec<DayKey> {
     let event = Event::UndecryptableMessage(
         UndecryptableMessage::builder()
             .info(Arc::new(info))
@@ -106,7 +110,7 @@ async fn undecryptable(session: &SessionStore, info: MessageInfo, mode: DecryptF
             .decrypt_fail_mode(mode)
             .build(),
     );
-    session.keep_event(&event, &zone()).await.unwrap();
+    session.keep_event(&event, &zone()).await.unwrap()
 }
 
 async fn contact(session: &SessionStore, address: &str, full: &str, first: &str) {
@@ -581,8 +585,9 @@ async fn a_quote_of_held_words_is_left_off() {
         ("q3", PN, reply(said(), "", Some(OTHER))),
         // A status: not a chat brain reads.
         ("q4", PN, reply(said(), PN, Some("status@broadcast"))),
-        // Nothing that says where it is from.
+        // Nothing that says where it is from, or who wrote it.
         ("q5", PN, reply(said(), PN, Some("@@"))),
+        ("q7", GROUP, reply(said(), "@@", None)),
     ] {
         keep(&session, info(chat, PN, id, "Pat"), quoted).await;
     }
@@ -602,7 +607,8 @@ async fn a_quote_of_held_words_is_left_off() {
             "q3|none",
             "q4|none",
             "q5|none",
-            "q6|in the group"
+            "q6|in the group",
+            "q7|none"
         ]
     );
     assert!(!h.on_disk("quokka-held-words"));
@@ -728,6 +734,32 @@ async fn a_linked_id_the_link_knows_is_its_number() {
     assert_eq!(h.count("wa_pending_lids"), 0);
 }
 
+/// A number and a linked id are of two kinds though their digits are the same, and two
+/// numbers on one message are not one person.
+#[tokio::test]
+async fn only_a_number_and_a_linked_id_make_a_person() {
+    let (h, session) = linked().await;
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+    let same_digits = "999000111@s.whatsapp.net";
+    keep(
+        &session,
+        info(same_digits, same_digits, "m1", ""),
+        words("one"),
+    )
+    .await;
+    assert_eq!(chat_of(&h, "m1"), hash(same_digits));
+
+    h.set("+15550002222", HeldBy::Person, Delete::Now);
+    let holds = h.count("wa_holds");
+    let mut two = info(PN, PN, "m2", "");
+    two.source.sender_alt = Some(jid(OTHER));
+    keep(&session, two, words("two")).await;
+    assert_eq!(h.count("wa_holds"), holds);
+}
+
 /// What the link learns moves what brain kept, whichever of the port's calls learns it.
 #[tokio::test]
 async fn a_mapping_the_port_stores_renames_what_was_kept() {
@@ -764,7 +796,8 @@ async fn a_line_that_cannot_be_read_is_replaced_by_the_resend_once() {
         lines(&h),
         ["Pat|Pat|m1|unreadable|[could not read this message]"]
     );
-    undecryptable(&session, info(PN, PN, "m1", "Pat"), DecryptFailMode::Show).await;
+    let again = undecryptable(&session, info(PN, PN, "m1", "Pat"), DecryptFailMode::Show).await;
+    assert_eq!(again, []);
 
     let changed = keep(&session, info(PN, PN, "m1", "Pat"), words("here it is")).await;
     assert_eq!(changed, [day(1, date(2026, 12, 5))]);
@@ -961,6 +994,26 @@ fn chunk() -> Vec<u8> {
         ),
         linked_chat,
     ];
+    let mut linked_too = conversation(
+        "15550005555@s.whatsapp.net",
+        None,
+        vec![
+            past("15550005555@s.whatsapp.net", "o1", true, None, "from me"),
+            past("15550005555@s.whatsapp.net", "", false, None, "no id"),
+        ],
+    );
+    linked_too.lid_jid = Some("999000555@lid".into());
+    linked_too.messages[0]
+        .message
+        .as_option_mut()
+        .unwrap()
+        .push_name = Some("Own Push".into());
+    sync.conversations.push(linked_too);
+    sync.conversations.push(conversation(
+        "120363000000000009@g.us",
+        None,
+        vec![past("120363000000000009@g.us", "o2", true, None, "mine")],
+    ));
     let mut pushed = wa::Pushname::default();
     pushed.id = Some(OTHER.into());
     pushed.pushname = Some("Bo Pushed".into());
@@ -976,8 +1029,14 @@ fn chunk() -> Vec<u8> {
 async fn history_becomes_lines_and_a_replay_changes_nothing() {
     let (h, session) = linked().await;
     let chunk = chunk();
+    // Kept under a linked id before the history says whose it is.
+    let by_id = "999000555@lid";
+    keep(&session, info(by_id, by_id, "o3", ""), words("earlier")).await;
 
     let changed = session.keep_history(&chunk, &zone()).await.unwrap();
+
+    assert_eq!(chat_of(&h, "o3"), hash("15550005555@s.whatsapp.net"));
+    h.run("DELETE FROM wa_lines WHERE msg_id = 'o3'");
 
     let expected = [
         "Club|+15550004444|g1|text|in the group",
@@ -986,15 +1045,17 @@ async fn history_becomes_lines_and_a_replay_changes_nothing() {
         "+15550003333|+15550003333|l1|text|by linked id",
         "Ana Saved|Ana Saved|m1|text|from them",
         "Ana Saved|Me|m2|text|from me",
+        "+15550005555|Me|o1|text|from me",
+        "120363000000000009|Me|o2|text|mine",
     ];
     assert_eq!(lines(&h), expected);
     assert_eq!(sender_of(&h, "g1"), hash("15550004444@s.whatsapp.net"));
     assert_eq!(chat_of(&h, "l1"), hash("15550003333@s.whatsapp.net"));
     assert_eq!(sender_of(&h, "m2"), hash(OWN));
     assert_eq!(h.text("SELECT DISTINCT day FROM wa_lines"), ["2026-12-05"]);
-    assert_eq!(h.count("wa_chats"), 3);
+    assert_eq!(h.count("wa_chats"), 5);
     // One key a day of a chat, however many of its lines changed.
-    assert_eq!(changed.len(), 3);
+    assert_eq!(changed.len(), 5);
 
     let rows = || {
         h.text("SELECT quote(chat) || quote(msg_id) || quote(sender_name) || quote(at) || quote(text) FROM wa_lines ORDER BY msg_id")
@@ -1019,12 +1080,29 @@ async fn history_of_a_held_chat_leaves_nothing_of_it() {
             "Club|Own Name|g2|text|named by the message",
             "Club|Bo Pushed|g3|text|participant beside the key",
             "+15550003333|+15550003333|l1|text|by linked id",
+            "+15550005555|Me|o1|text|from me",
+            "120363000000000009|Me|o2|text|mine",
         ]
     );
-    for words in ["from them", "from me", "in the group", "Ana Saved"] {
+    for words in ["from them", "in the group", "Ana Saved"] {
         assert!(!h.on_disk(words), "{words}");
     }
     assert_eq!(h.count("wa_contacts"), 0);
+}
+
+/// The phone's name for a chat does not take the place of the address book's.
+#[tokio::test]
+async fn history_does_not_replace_a_saved_name() {
+    let (h, session) = linked().await;
+    contact(&session, PN, "Trish", "").await;
+
+    session.keep_history(&chunk(), &zone()).await.unwrap();
+
+    assert_eq!(h.text("SELECT name FROM wa_contacts"), ["Trish"]);
+    assert_eq!(
+        h.text("SELECT sender_name FROM wa_lines WHERE msg_id = 'm1'"),
+        ["Trish"]
+    );
 }
 
 /// A chunk that cannot be read is an error, so no receipt says it was stored.

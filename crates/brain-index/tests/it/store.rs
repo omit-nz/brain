@@ -2773,6 +2773,16 @@ fn a_linked_ids_rows_move_to_its_number() {
 }
 
 #[test]
+fn a_chat_named_by_its_sender_keeps_the_name_at_the_number() {
+    let (data, store) = wa_linked_id();
+    execute(data.path(), "UPDATE wa_chats SET name = 'Pat' WHERE id = 1");
+
+    readdress(&store);
+
+    assert_eq!(chats_of(data.path())[0], (1, vec![0x20], "Pat".to_string()));
+}
+
+#[test]
 fn a_saved_name_follows_the_person_to_their_number() {
     for (saved, expected) in [
         ("INSERT INTO wa_contacts VALUES (X'10', 'Ana')", "Ana"),
@@ -2805,7 +2815,8 @@ fn a_linked_ids_chat_joins_the_numbers_chat() {
          INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, sender_name) VALUES
              (3, X'20', 'a', 0, '2026-12-04', 'text', 'Ana'),
              (3, X'20', 'b', 0, '2026-12-04', 'text', 'Ana'),
-             (1, X'10', 'c', 0, '2026-12-04', 'text', '999');",
+             (1, X'10', 'c', 0, '2026-12-04', 'text', '999'),
+             (2, X'20', 'g', 0, '2026-12-04', 'text', 'Ana');",
     );
 
     readdress(&store);

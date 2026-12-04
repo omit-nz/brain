@@ -255,11 +255,11 @@ impl Who<'_, '_> {
         let Some(from) = read_or(&reply.remote_jid, chat).filter(read) else {
             return Ok(None);
         };
-        let from = self.canonical(&from)?;
         let Some(author) = read_or(&reply.participant, &from) else {
             return Ok(None);
         };
-        if self.held(&from, &self.canonical(&author)?)? {
+        // A hold is on both addresses of a person, so whichever the reply names is asked.
+        if self.held(&from, &author)? {
             return Ok(None);
         }
         Ok(Some(quoted.text.chars().take(QUOTED).collect()))
@@ -489,7 +489,7 @@ fn past(chunk: &Chunk) -> Brought<'_> {
             brought.pairs.push((chat.clone(), other));
         }
         let subject = given(&conversation.name);
-        if let Some(name) = subject.filter(|_| direct(&chat)) {
+        if let Some(name) = subject {
             brought.names.push(Named {
                 address: chat.clone(),
                 name,
@@ -610,15 +610,12 @@ impl SessionStore {
                     let numbers = [address(&action.pn_jid), address(&action.lid_jid)];
                     let mut brought = Brought {
                         pairs: numbers
-                            .iter()
+                            .into_iter()
                             .flatten()
-                            .map(|other| (address_of.clone(), other.clone()))
+                            .map(|other| (address_of.clone(), other))
                             .collect(),
                         ..Brought::default()
                     };
-                    if let [Some(a), Some(b)] = numbers {
-                        brought.pairs.push((a, b));
-                    }
                     let name = given(&action.full_name).or_else(|| given(&action.first_name));
                     brought.names.extend(name.map(|name| Named {
                         address: address_of,
