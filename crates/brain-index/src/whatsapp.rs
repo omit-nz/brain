@@ -686,11 +686,11 @@ impl WaTx<'_> {
         Ok(shown)
     }
 
-    /// What brain wrote of a day, by part.
+    /// What brain wrote of a day, a part a row.
     pub fn day_parts(&self, chat: i64, day: Date) -> anyhow::Result<Vec<WaPart>> {
         let mut st = self.0.prepare_cached(
             "SELECT part, note_path, wrote_hash, stopped, held_words FROM wa_days
-             WHERE chat = ?1 AND day = ?2 ORDER BY part",
+             WHERE chat = ?1 AND day = ?2",
         )?;
         let rows = st.query_map(params![chat, day.to_string()], |r| {
             Ok(WaPart {
@@ -718,7 +718,7 @@ impl WaTx<'_> {
         self.0.execute(
             "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(chat, day, part) DO UPDATE SET note_path = excluded.note_path,
+             ON CONFLICT(chat, day, part) DO UPDATE SET
                  wrote_hash = excluded.wrote_hash, rendered_at = excluded.rendered_at,
                  removing = 0",
             params![chat, day.to_string(), part, path, hash, now.to_string()],
@@ -753,14 +753,14 @@ impl WaTx<'_> {
         Ok(())
     }
 
-    /// Keeps out for good the records that were at `path` in the vault `vault` and are elsewhere
-    /// now: a note with held words that was moved.
+    /// Keeps out for good the records that were moved from `path` in the vault `vault`: a note
+    /// with held words that was moved.
     pub fn keep_moved(&self, vault: &str, path: &str) -> anyhow::Result<()> {
         self.0.execute(
             "INSERT OR IGNORE INTO wa_kept(note)
              SELECT n.id FROM history h JOIN notes n ON n.id = h.note
                  JOIN sources s ON s.id = n.source
-             WHERE h.old_path = ?2 AND s.vault = ?1 AND n.path <> ?2",
+             WHERE h.old_path = ?2 AND s.vault = ?1",
             [vault, path],
         )?;
         Ok(())

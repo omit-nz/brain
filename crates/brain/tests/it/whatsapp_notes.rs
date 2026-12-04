@@ -275,6 +275,13 @@ fn resume_asks_for_one_stopped_day_of_one_chat() {
         1
     );
     assert_eq!(count(&h, "wa_days WHERE resume_asked = 1"), 1);
+    // A day with held words is written again from whatever is left, even nothing.
+    sql(
+        &h,
+        "UPDATE wa_days SET held_words = 1, stopped = 0 WHERE day = '2026-12-03'",
+    );
+    let said = resume(&["#1", "2026-12-03"]);
+    assert!(said.contains("writing that day again"), "{said}");
 }
 
 /// A link where brain left a note is the person's doing: what it leads to is not written.

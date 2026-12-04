@@ -517,7 +517,9 @@ pub(super) mod tests {
     use brain_index::db::{self, Durability};
     use brain_index::files;
     use brain_index::store::MIGRATIONS;
-    use brain_platform::fs::{Lock, Privacy, remove, rename_within, write_atomic};
+    use brain_platform::fs::{
+        Lock, Privacy, create_dir_private, remove, rename_within, write_atomic,
+    };
     use serde_json::json;
 
     use super::*;
@@ -804,6 +806,57 @@ pub(super) mod tests {
         // A hold lifted, its day is told of then.
         h.run("DELETE FROM wa_holds");
         assert!(said().contains("the note of \"Zebra\" for 2026-12-04"));
+    }
+
+    #[test]
+    fn a_day_asked_for_that_cannot_be_written_is_said_and_waits() {
+        let h = home();
+        h.linked(&h.vault_id());
+        h.run(
+            "UPDATE wa_account SET reviewed = 1;
+             UPDATE vaults SET save_folder = '';
+             INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                 SELECT 1, id, X'01', 'Ana', 0 FROM vaults;
+             INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
+                 VALUES (1, X'01', 'M', 0, '2026-12-04', 'text', 'one');
+             INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, stopped, resume_asked,
+                 rendered_at)
+                 VALUES (1, '2026-12-04', 1, 'whatsapp/Ana/2026-12-04.md', X'00', 1, 1, 'x');",
+        );
+        // A folder where the ignore file goes.
+        create_dir_private(&h.vault.root.join("whatsapp").join(".gitignore")).unwrap();
+        let mut idx = h.index();
+        let mut tend = || {
+            let mut renderer = Renderer::default();
+            tend(
+                &h.dirs,
+                &h.vault,
+                &mut idx,
+                &mut renderer,
+                Timestamp::UNIX_EPOCH,
+            )
+        };
+        let asked = || h.store().wa_resumes(&h.vault_id()).unwrap().len();
+
+        let said = format!("{:#}", tend().unwrap_err());
+
+        assert!(
+            said.starts_with("brain could not write a chat's note"),
+            "{said}"
+        );
+        assert_eq!(asked(), 1);
+
+        // With the notes folder away nothing is tried, and nothing made where it was.
+        let root = h.vault.root.clone();
+        let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
+        let away = name.with_extension("away");
+        rename_within(parent, name, &away).unwrap();
+        let waited = tend();
+        let made = root.exists();
+        rename_within(parent, &away, name).unwrap();
+        waited.unwrap();
+        assert!(!made);
+        assert_eq!(asked(), 1);
     }
 
     #[test]

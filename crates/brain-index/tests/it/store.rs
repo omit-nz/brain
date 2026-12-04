@@ -3224,3 +3224,86 @@ fn a_day_that_may_not_be_rendered_is_not_listed() {
     );
     assert_eq!(left, 0, "nothing waits for a chat that is gone");
 }
+
+/// Stopping, forgetting, keeping out, letting in and listing reach no other day's rows and no
+/// other vault's folders, queue or records.
+#[test]
+fn a_days_writes_reach_no_other_day_and_no_other_vault() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "INSERT INTO vaults(id, path, save_folder, made) VALUES ('w', '/w', 'inbox', 0);
+         INSERT INTO wa_chats(id, vault, jid_hash, name, is_group, dir)
+             VALUES (5, 'w', X'0C', 'Other', 0, 'Other');
+         INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, stopped, resume_asked,
+             rendered_at) VALUES
+             (7, '2026-12-05', 1, 'c.md', X'00', 0, 1, 'x'),
+             (7, '2026-12-03', 1, 'd.md', X'00', 1, 0, 'x'),
+             (5, '2026-12-04', 1, 'a.md', X'00', 1, 1, 'x');
+         INSERT INTO wa_purge(vault, path, queued_at) VALUES ('w', 'a.md', 'x');
+         INSERT INTO sources(id, vault, kind, name, path) VALUES
+             (91, 'v', 'home', 'mine', '/v'), (92, 'w', 'home', 'theirs', '/w');
+         INSERT INTO notes(id, source, path, size, mtime_ns, file_hash, words_hash, here,
+             first_seen) VALUES
+             ('mine', 91, 'moved.md', 1, 1, X'00', X'00', 1, 'x'),
+             ('theirs', 92, 'moved.md', 1, 1, X'00', X'00', 1, 'x'),
+             ('other', 91, 'else.md', 1, 1, X'00', X'00', 1, 'x');
+         INSERT INTO history(note, at, what, old_path, new_path, who) VALUES
+             ('mine', 'x', 'moved', 'a.md', 'moved.md', 'pass'),
+             ('theirs', 'x', 'moved', 'a.md', 'moved.md', 'pass'),
+             ('other', 'x', 'moved', 'b.md', 'else.md', 'pass');",
+    );
+    let rows = |sql: &str| -> Vec<String> {
+        let conn = Connection::open(data.path().join(files::STORE)).unwrap();
+        let mut st = conn.prepare(sql).unwrap();
+        let rows = st.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let day = |day: &str| day.parse().unwrap();
+    let kept = "SELECT note FROM wa_kept ORDER BY note";
+
+    store
+        .wa_write(|tx| {
+            assert!(tx.dirs("v")?.is_empty());
+            assert!(tx.queued("v")?.is_empty());
+            tx.keep_moved("v", "a.md")
+        })
+        .unwrap();
+    assert_eq!(rows(kept), ["mine"]);
+    execute(data.path(), "INSERT INTO wa_kept(note) VALUES ('theirs')");
+    store.wa_write(|tx| tx.unkeep("v", "moved.md")).unwrap();
+    assert_eq!(rows(kept), ["theirs"]);
+
+    let listed = |days: Vec<brain_index::whatsapp::WaStopped>| -> Vec<String> {
+        days.iter()
+            .map(|d| format!("{} {}", d.chat, d.day))
+            .collect()
+    };
+    assert_eq!(listed(store.wa_resumable("v").unwrap()), ["7 2026-12-03"]);
+    assert_eq!(store.wa_resumes("v").unwrap(), [(7, day("2026-12-05"))]);
+    store
+        .wa_write(|tx| tx.stop_day(7, day("2026-12-04")))
+        .unwrap();
+    execute(
+        data.path(),
+        "UPDATE wa_days SET held_words = 1 WHERE chat = 9",
+    );
+    // By the chat's name, then the day.
+    assert_eq!(
+        listed(store.wa_resumable("v").unwrap()),
+        ["9 2026-12-04", "7 2026-12-03", "7 2026-12-04"]
+    );
+
+    store
+        .wa_write(|tx| tx.drop_day(7, day("2026-12-04")))
+        .unwrap();
+    assert_eq!(
+        rows("SELECT chat || ' ' || day FROM wa_days ORDER BY chat, day"),
+        [
+            "5 2026-12-04",
+            "7 2026-12-03",
+            "7 2026-12-05",
+            "9 2026-12-04"
+        ]
+    );
+}

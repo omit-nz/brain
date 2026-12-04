@@ -818,6 +818,27 @@ mod tests {
         );
     }
 
+    /// A history sync brings lines in any order, and not every message has words.
+    #[test]
+    fn lines_are_shown_in_the_order_said_and_only_with_words() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:05", "second");
+        line(&h, ana, "07:00", "first");
+        h.run(
+            "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind)
+                 SELECT chat, sender, 'photo', at, day, 'image' FROM wa_lines LIMIT 1",
+        );
+
+        write(&h, ana);
+
+        let note = read(&h, ANA);
+        assert!(
+            note.ends_with("\n\n09:00 Ana: first\n09:05 Ana: second\n"),
+            "{note}"
+        );
+    }
+
     #[test]
     fn a_day_splits_before_a_mebibyte() {
         let h = chats();
@@ -1722,14 +1743,18 @@ mod tests {
         let (h, ana) = stopped();
         h.index().reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
         let read_words = || {
-            rusqlite::Connection::open(h.dirs.data.join(brain_index::files::INDEX))
-                .unwrap()
-                .query_row(
-                    "SELECT count(*) FROM notes_content WHERE body LIKE '%words%'",
-                    [],
-                    |r| r.get::<_, i64>(0),
-                )
-                .unwrap()
+            brain_index::db::open(
+                &h.dirs.data.join(brain_index::files::INDEX),
+                brain_index::db::INDEX_MIGRATIONS,
+                brain_index::db::Durability::Normal,
+            )
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM notes_content WHERE body LIKE '%words%'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
         };
         assert_eq!(read_words(), 1);
         h.run("UPDATE wa_days SET held_words = 1");
