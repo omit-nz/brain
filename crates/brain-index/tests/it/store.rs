@@ -2518,8 +2518,35 @@ fn the_review_holds_what_was_ticked_and_leaves_none_of_its_words() {
     ] {
         assert!(!on_disk(data.path(), words), "{words}");
     }
-    // Ticked again, as a second window might: the hold stands once.
+}
+
+#[test]
+fn the_review_of_an_already_held_chat_keeps_one_hold() {
+    let (data, store) = wa_two_chats();
+    let conn = Connection::open(data.path().join(files::STORE)).unwrap();
+    conn.execute_batch("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person')")
+        .unwrap();
+
     store.wa_review(&[7]).unwrap();
+
+    let holds: i64 = conn
+        .query_row("SELECT count(*) FROM wa_holds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(holds, 1);
+    assert_eq!(of_chat(data.path(), "wa_chats", 7), 0);
+}
+
+#[test]
+fn forgetting_a_link_leaves_no_session_bytes_in_the_files() {
+    let (data, store) = wa_linked();
+    store
+        .wa_write(|tx| tx.put(&[1], b"quokka-session-bytes"))
+        .unwrap();
+    assert!(on_disk(data.path(), "quokka-session-bytes"));
+
+    store.wa_forget().unwrap();
+
+    assert!(!on_disk(data.path(), "quokka-session-bytes"));
 }
 
 /// What a link leaves behind goes, and what the person has of their chats stays.

@@ -261,7 +261,8 @@ fn the_daemon_acts_on_what_a_door_left() {
         &h,
         &format!("UPDATE wa_account SET request = 'linking', asked_at = '{old}'"),
     );
-    let daemon = Daemon::start_with(&h, &[]);
+    // Were the age ignored, the window would be this program, which says no.
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_DIALOG", "false")]);
     until(
         "the old request going",
         || request(&h).is_none(),
