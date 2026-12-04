@@ -250,6 +250,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rusqlite",
+ "rustls",
  "schemars",
  "self_update",
  "serde",
