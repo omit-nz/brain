@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1181,7 +1181,7 @@ fn watching(h: &Home) -> Daemon {
 
 #[cfg(target_os = "macos")]
 /// Waits for the daemon to follow its folder to `to` and pass over it there.
-fn wait_followed(h: &Home, d: &Daemon, to: &Path) {
+fn wait_followed(h: &Home, d: &Daemon, to: &std::path::Path) {
     until(
         "a pass on the folder where it went",
         || {
