@@ -16,10 +16,11 @@ brain-platform = { path = "../brain-platform" }
 bytes = "1"
 getrandom = "0.4"
 hmac = "0.13"
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 whatsapp-rust = { version = "=0.8.0", default-features = false, features = ["tokio-runtime", "tokio-native", "tokio-transport"] }
 
 # The tests' fake WhatsApp server and the fake sender behind it.

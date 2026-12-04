@@ -23,6 +23,7 @@ use whatsapp_rust::Jid;
 use whatsapp_rust::wacore::appstate::hash::HashState;
 use whatsapp_rust::wacore::appstate::processor::AppStateMutationMAC;
 use whatsapp_rust::wacore::store::Device;
+use whatsapp_rust::wacore::store::device::default_device_props;
 use whatsapp_rust::wacore::store::error::{Result, StoreError};
 use whatsapp_rust::wacore::store::traits::{
     AppStateSyncKey, AppSyncStore, DeviceListRecord, DeviceStore, LidPnMappingEntry,
@@ -1422,7 +1423,13 @@ impl DeviceStore for SessionStore {
 
     async fn load(&self) -> Result<Option<Device>> {
         let at = self.rows.key(Table::Device, &[]);
-        self.json(at).await
+        let device: Option<Device> = self.json(at).await?;
+        // The port serializes no device props, so a store puts its defaults back, or the
+        // device would register with none.
+        Ok(device.map(|mut device| {
+            device.device_props = default_device_props();
+            device
+        }))
     }
 
     async fn exists(&self) -> Result<bool> {

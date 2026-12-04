@@ -1,10 +1,14 @@
 //! WhatsApp as a source of notes. It reads; it never sends.
 
+mod backoff;
+mod client;
 mod session;
 
 use brain_platform::keychain::Key;
 use whatsapp_rust::Jid;
 
+pub use backoff::delay as backoff_delay;
+pub use client::{Deps, Ended, Event, Stop, Why, run};
 pub use session::{NeedsLink, SessionStore};
 
 /// The hash a chat is known by in the store: HMAC-SHA256, under the Names key, of its address

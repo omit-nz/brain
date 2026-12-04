@@ -1,0 +1,1149 @@
+//! The client task against the fake WhatsApp, with a fake Keychain and a clock
+//! the test moves by hand.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use brain_index::db::{self, Durability};
+use brain_index::files;
+use brain_index::store::{MIGRATIONS, Store};
+use brain_index::whatsapp::{WaAccount, WaState};
+use brain_platform::clock::Clock;
+use brain_platform::keychain::{Item, KeyError, Keychain};
+use brain_whatsapp::{Deps, Ended, Event, SessionStore, Stop, Why, run};
+use hmac::{Hmac, KeyInit, Mac};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::Connection;
+use sha2::Sha256;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use whatsapp_rust::handshake::NoiseCertPolicy;
+use whatsapp_rust::store::commands::DeviceCommand;
+use whatsapp_rust::store::persistence_manager::PersistenceManager;
+use whatsapp_rust::wacore::libsignal::protocol::KeyPair;
+use whatsapp_rust::wacore::store::traits::DeviceStore;
+use whatsapp_rust::wacore::time::now_secs;
+use whatsapp_rust::wacore_binary::Node;
+use whatsapp_rust::waproto::protobuf::Message;
+use whatsapp_rust::waproto::whatsapp as wa;
+use whatsapp_rust::{Jid, NodeBuilder, Server};
+
+use crate::fake_server::{
+    DEADLINE, FakeServer, Meet, Network, NoHttp, OWN_NUMBER, linked_device_on,
+};
+use crate::gate::first_message;
+
+const SESSION_KEY: [u8; 32] = [0x11; 32];
+const NAMES_KEY: [u8; 32] = [0x22; 32];
+
+/// A Keychain holding the two keys, or refusing, which counts what is asked of
+/// it.
+#[derive(Clone)]
+struct Keys {
+    session: Result<[u8; 32], KeyError>,
+    names: Result<[u8; 32], KeyError>,
+    asked: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        Keys {
+            session: Ok(SESSION_KEY),
+            names: Ok(NAMES_KEY),
+            asked: Arc::default(),
+        }
+    }
+}
+
+impl Keys {
+    fn asked(&self) -> Vec<&'static str> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Keychain for Keys {
+    fn read(&self, item: Item) -> Result<Vec<u8>, KeyError> {
+        self.asked.lock().unwrap().push("read");
+        match item {
+            Item::Session => self.session.clone(),
+            Item::Names => self.names.clone(),
+        }
+        .map(|key| key.to_vec())
+    }
+
+    fn write(&self, _: Item, _: &[u8]) -> Result<(), KeyError> {
+        self.asked.lock().unwrap().push("write");
+        Ok(())
+    }
+
+    fn delete(&self, _: Item) -> Result<(), KeyError> {
+        self.asked.lock().unwrap().push("delete");
+        Ok(())
+    }
+}
+
+/// A clock that moves when the test moves it.
+#[derive(Clone)]
+struct Hands(Arc<Mutex<Timestamp>>);
+
+impl Hands {
+    fn new() -> Self {
+        Hands(Arc::new(Mutex::new(
+            Timestamp::from_second(1_800_000_000).unwrap(),
+        )))
+    }
+
+    fn advance(&self, by: Duration) {
+        let mut at = self.0.lock().unwrap();
+        *at += SignedDuration::try_from(by).unwrap();
+    }
+}
+
+impl Clock for Hands {
+    fn now(&self) -> Timestamp {
+        *self.0.lock().unwrap()
+    }
+
+    fn today(&self) -> Date {
+        self.now().to_zoned(TimeZone::UTC).date()
+    }
+}
+
+/// A data folder whose WhatsApp account is in `state`, with no session.
+fn account(state: Option<&str>) -> tempfile::TempDir {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join(files::STORE);
+    drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
+    if let Some(state) = state {
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('v', '/v', 'inbox', 0)",
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO wa_account(id, vault, state) VALUES (1, 'v', ?1)",
+            [state],
+        )
+        .unwrap();
+    }
+    data
+}
+
+fn sessions(data: &Path) -> Arc<SessionStore> {
+    let key = |item| Keys::default().get(item).unwrap();
+    let store = Store::open(data).unwrap();
+    Arc::new(SessionStore::new(store, key(Item::Session), key(Item::Names)).unwrap())
+}
+
+/// A linked account whose session is stored, as linking leaves it.
+async fn linked() -> tempfile::TempDir {
+    let data = account(Some("linked"));
+    let device = linked_device_on(sessions(data.path()), OWN_NUMBER).await;
+    device.flush().await.unwrap();
+    data
+}
+
+fn stored(data: &Path) -> WaAccount {
+    Store::open(data).unwrap().wa_account().unwrap().unwrap()
+}
+
+fn tried(data: &Path) -> u32 {
+    Store::open(data).unwrap().wa_backoff().unwrap()
+}
+
+/// The session's rows, as they lie in the store.
+fn rows(data: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+    Store::open(data)
+        .unwrap()
+        .wa_read(|tx| tx.scan(&[]))
+        .unwrap()
+}
+
+/// A client running on its own thread, as the daemon runs it.
+struct Running {
+    network: Network,
+    clock: Hands,
+    events: UnboundedReceiver<Event>,
+    stop: Stop,
+    thread: Option<JoinHandle<anyhow::Result<Ended>>>,
+}
+
+fn start(data: &Path, network: Network) -> Running {
+    start_with(data, network, Keys::default(), Hands::new())
+}
+
+fn start_with(data: &Path, network: Network, keys: Keys, clock: Hands) -> Running {
+    let (sender, events) = unbounded_channel();
+    let deps = Deps {
+        data: data.to_path_buf(),
+        keychain: Box::new(keys),
+        transport: Arc::new(network.clone()),
+        http: Arc::new(NoHttp),
+        version: Some((2, 3000, 0)),
+        certificates: NoiseCertPolicy::DangerSkipCertChainVerify,
+        clock: Arc::new(clock.clone()),
+        events: sender,
+    };
+    let stop = Stop::default();
+    let asked = stop.clone();
+    Running {
+        network,
+        clock,
+        events,
+        stop,
+        thread: Some(std::thread::spawn(move || run(deps, asked))),
+    }
+}
+
+impl Running {
+    /// The next event `pick` takes.
+    async fn event<T>(&mut self, what: &str, pick: impl Fn(Event) -> Option<T>) -> T {
+        tokio::time::timeout(DEADLINE, async {
+            loop {
+                let event = self.events.recv().await.expect("the client ended");
+                if let Some(found) = pick(event) {
+                    return found;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the client never {what}"))
+    }
+
+    /// Waits until the connection numbered `n` is logged in.
+    async fn up(&mut self, n: usize) -> FakeServer {
+        let server = self.network.server(n).await;
+        self.event("logged in", |e| matches!(e, Event::Up).then_some(()))
+            .await;
+        server
+    }
+
+    /// How long the client says it will wait before it connects again.
+    async fn waiting(&mut self) -> Duration {
+        let until = self
+            .event("waited", |e| match e {
+                Event::Waiting { until } => Some(until),
+                _ => None,
+            })
+            .await;
+        Duration::try_from(until.duration_since(self.clock.now())).unwrap()
+    }
+
+    /// Waits for the next wait, which is between `least` and `most` seconds,
+    /// makes sure no connection is made during it, and passes it.
+    async fn waits_out(&mut self, least: f64, most: f64) {
+        let before = self.network.count();
+        let wait = self.waiting().await;
+        assert!(
+            (least..=most).contains(&wait.as_secs_f64()),
+            "waited {wait:?}, not {least} to {most} seconds"
+        );
+        self.clock.advance(wait - Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(
+            self.network.count(),
+            before,
+            "it connected before the wait ended"
+        );
+        self.clock.advance(Duration::from_millis(100));
+        self.network.server(before).await;
+    }
+
+    async fn ended(&mut self) -> anyhow::Result<Ended> {
+        let thread = self.thread.take().unwrap();
+        tokio::time::timeout(DEADLINE, async {
+            while !thread.is_finished() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the client did not end");
+        thread.join().unwrap()
+    }
+
+    async fn stopped(&mut self) -> Ended {
+        self.stop.stop();
+        self.ended().await.unwrap()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_account_connects_once_and_stops_when_asked() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+    assert!(server.closed());
+    assert_eq!(client.network.count(), 1);
+    assert_eq!(stored(data.path()).state, WaState::Linked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_that_wants_no_client_makes_no_connection() {
+    for state in [None, Some("unlinked"), Some("attention")] {
+        let data = account(state);
+        let keys = Keys::default();
+        let mut client = start_with(data.path(), Network::default(), keys.clone(), Hands::new());
+        assert_eq!(client.ended().await.unwrap(), Ended::NotLinked, "{state:?}");
+        assert_eq!(client.network.count(), 0);
+        assert_eq!(keys.asked(), Vec::<&str>::new());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_account_with_no_session_needs_a_link_and_reads_no_key() {
+    let data = account(Some("linked"));
+    let keys = Keys::default();
+    let mut client = start_with(data.path(), Network::default(), keys.clone(), Hands::new());
+    assert_eq!(client.ended().await.unwrap(), Ended::NeedsLink);
+    assert_eq!(client.network.count(), 0);
+    assert_eq!(keys.asked(), Vec::<&str>::new());
+    assert_eq!(stored(data.path()).state, WaState::Linked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_or_denied_keychain_makes_no_connection_and_writes_and_deletes_nothing() {
+    for refusal in [KeyError::Locked, KeyError::Denied] {
+        for item in [Item::Session, Item::Names] {
+            let data = linked().await;
+            let before = rows(data.path());
+            let mut keys = Keys::default();
+            match item {
+                Item::Session => keys.session = Err(refusal.clone()),
+                Item::Names => keys.names = Err(refusal.clone()),
+            }
+            let mut client =
+                start_with(data.path(), Network::default(), keys.clone(), Hands::new());
+            let told = client.ended().await.unwrap_err();
+            assert_eq!(told.downcast_ref::<KeyError>(), Some(&refusal));
+            assert_eq!(told.to_string(), "brain needs Keychain access");
+            assert_eq!(client.network.count(), 0);
+            assert!(!keys.asked().contains(&"write") && !keys.asked().contains(&"delete"));
+            assert_eq!(rows(data.path()), before);
+            assert_eq!(stored(data.path()).state, WaState::Linked);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_or_wrong_key_needs_a_link_and_writes_nothing() {
+    let missing = Keys {
+        session: Err(KeyError::Missing),
+        ..Keys::default()
+    };
+    let no_names = Keys {
+        names: Err(KeyError::Missing),
+        ..Keys::default()
+    };
+    let wrong = Keys {
+        session: Ok([0x33; 32]),
+        ..Keys::default()
+    };
+    for keys in [missing, no_names, wrong] {
+        let data = linked().await;
+        let before = rows(data.path());
+        let mut client = start_with(data.path(), Network::default(), keys.clone(), Hands::new());
+        assert_eq!(client.ended().await.unwrap(), Ended::NeedsLink);
+        assert_eq!(client.network.count(), 0);
+        assert!(!keys.asked().contains(&"write") && !keys.asked().contains(&"delete"));
+        assert_eq!(rows(data.path()), before);
+        assert_eq!(stored(data.path()).state, WaState::Linked);
+    }
+}
+
+/// A linked account whose stored device was never paired would only register
+/// anew, which nobody asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_account_whose_device_was_never_paired_is_not_connected() {
+    let data = account(Some("linked"));
+    sessions(data.path()).create().await.unwrap();
+    let mut client = start(data.path(), Network::default());
+    assert_eq!(client.ended().await.unwrap(), Ended::NeedsLink);
+    assert_eq!(client.network.count(), 0);
+}
+
+// The outcome table, one test a row.
+
+fn stream_error(code: &str) -> Node {
+    NodeBuilder::new("stream:error").attr("code", code).build()
+}
+
+fn conflict(kind: &str) -> Node {
+    NodeBuilder::new("stream:error")
+        .children([NodeBuilder::new("conflict").attr("type", kind).build()])
+        .build()
+}
+
+fn failure(reason: u16) -> Node {
+    NodeBuilder::new("failure")
+        .attr("reason", reason.to_string())
+        .build()
+}
+
+/// Row: the restart the server asks for is taken at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_515_restart_reconnects_at_once_and_a_second_one_in_a_row_waits() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::meeting([Meet::LogIn, Meet::Silent]));
+    client.up(0).await.deliver(stream_error("515"));
+    let second = client.network.server(1).await;
+    while let Ok(event) = client.events.try_recv() {
+        assert!(
+            !matches!(event, Event::Waiting { .. }),
+            "it waited before the restart"
+        );
+    }
+    // The server asks again before anything logged in: that one waits.
+    second.open().await;
+    second.deliver(stream_error("515"));
+    client.waits_out(1.0, 2.0).await;
+    client.up(2).await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+/// Row: a lost link is tried again after a wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_connection_reconnects_after_a_wait() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    client.up(0).await.drop_link();
+    client.waits_out(0.5, 1.0).await;
+    client.up(1).await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+    assert_eq!(stored(data.path()).state, WaState::Linked);
+}
+
+/// Row: a connection that cannot be made is tried again, each time later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_cannot_be_made_waits_longer_each_time() {
+    let data = linked().await;
+    let mut client = start(
+        data.path(),
+        Network::meeting([Meet::Refuse, Meet::Refuse, Meet::Refuse]),
+    );
+    client.network.server(0).await;
+    client.waits_out(0.5, 1.0).await;
+    client.waits_out(1.0, 2.0).await;
+    client.waits_out(2.0, 4.0).await;
+    client.up(3).await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+/// Rows: a server's own trouble, and a rate limit, are tried again after a wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_error_or_rate_limit_reconnects_after_a_wait() {
+    for first in [
+        failure(500),
+        failure(503),
+        stream_error("429"),
+        stream_error("503"),
+    ] {
+        let data = linked().await;
+        let said = format!("{first:?}");
+        let mut client = start(data.path(), Network::meeting([Meet::Say(Box::new(first))]));
+        let server = client.network.server(0).await;
+        // A stream error is followed by the server closing the stream.
+        if said.contains("stream:error") {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            server.drop_link();
+        }
+        client.waits_out(0.5, 1.0).await;
+        client.up(1).await;
+        assert_eq!(client.stopped().await, Ended::Stopped, "{said}");
+        assert_eq!(stored(data.path()).state, WaState::Linked, "{said}");
+    }
+}
+
+/// Row: only a logout reads as one.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_real_logout_ends_as_logged_out() {
+    let on_connect = [(Some(failure(401)), None)];
+    let later = [
+        stream_error("401"),
+        stream_error("516"),
+        conflict("device_removed"),
+    ]
+    .map(|node| (None, Some(node)));
+    for (greeting, after) in on_connect.into_iter().chain(later) {
+        let data = linked().await;
+        let said = format!("{greeting:?} {after:?}");
+        let plan = greeting.map(|node| Meet::Say(Box::new(node)));
+        let mut client = start(data.path(), Network::meeting(plan));
+        if let Some(after) = after {
+            client.up(0).await.deliver(after);
+        }
+        assert_eq!(client.ended().await.unwrap(), Ended::LoggedOut, "{said}");
+        assert_eq!(client.network.count(), 1, "{said}");
+        assert_eq!(stored(data.path()).state, WaState::Unlinked, "{said}");
+    }
+}
+
+/// Rows: what only a person can mend ends the client for good, with the session
+/// kept, and a restart of the daemon does not try again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_only_a_person_can_mend_stops_for_good_and_keeps_the_session() {
+    let on_connect = [
+        (failure(403), Why::Locked),
+        (failure(406), Why::Refused(Some(406))),
+        (failure(405), Why::Outdated),
+        (failure(409), Why::UserAgent),
+        (failure(418), Why::Refused(Some(418))),
+        (failure(402), Why::Refused(Some(402))),
+        (NodeBuilder::new("failure").build(), Why::Refused(Some(0))),
+    ]
+    .map(|(node, why)| (Some(node), None, why));
+    let later = [
+        (conflict("replaced"), Why::Replaced),
+        (stream_error("409"), Why::Replaced),
+        // The port calls this one a logout, and it is not one brain knows.
+        (conflict("something_new"), Why::Refused(None)),
+    ]
+    .map(|(node, why)| (None, Some(node), why));
+    for (greeting, after, why) in on_connect.into_iter().chain(later) {
+        let data = linked().await;
+        let said = format!("{greeting:?} {after:?}");
+        let plan = greeting.map(|node| Meet::Say(Box::new(node)));
+        let mut client = start(data.path(), Network::meeting(plan));
+        if let Some(after) = after {
+            client.up(0).await.deliver(after);
+        }
+        assert_eq!(
+            client.ended().await.unwrap(),
+            Ended::Attention(why),
+            "{said}"
+        );
+        assert_eq!(client.network.count(), 1, "{said}");
+        assert_eq!(stored(data.path()).state, WaState::Attention, "{said}");
+        assert!(!rows(data.path()).is_empty(), "{said}");
+
+        let mut again = start(data.path(), Network::default());
+        assert_eq!(again.ended().await.unwrap(), Ended::NotLinked, "{said}");
+        assert_eq!(again.network.count(), 0, "{said}");
+    }
+}
+
+// The count of attempts.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_count_of_attempts_survives_a_restart() {
+    let data = linked().await;
+    Store::open(data.path()).unwrap().wa_set_backoff(4).unwrap();
+    let mut client = start(data.path(), Network::default());
+    client.waits_out(4.0, 8.0).await;
+    client.up(0).await;
+    assert_eq!(tried(data.path()), 5);
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+/// A daemon that dies mid-dial still counts that dial.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attempt_is_counted_before_it_is_made() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::meeting([Meet::Silent]));
+    client.network.server(0).await;
+    assert_eq!(tried(data.path()), 1);
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_count_resets_only_after_a_minute_up() {
+    let data = linked().await;
+    Store::open(data.path()).unwrap().wa_set_backoff(4).unwrap();
+    let mut client = start(data.path(), Network::default());
+    client.waits_out(4.0, 8.0).await;
+    client.up(0).await.drop_link();
+    // It dropped inside a minute: five attempts so far, so half of 16 seconds
+    // at the least.
+    client.waits_out(8.0, 16.0).await;
+    client.up(1).await;
+    client.clock.advance(Duration::from_secs(59));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(tried(data.path()), 6);
+    client.clock.advance(Duration::from_secs(1));
+    tokio::time::timeout(DEADLINE, async {
+        while tried(data.path()) != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a minute up did not reset the count");
+    client.network.server(1).await.drop_link();
+    client.waits_out(0.5, 1.0).await;
+    client.up(2).await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_a_wait_ends_it_with_no_connection() {
+    let data = linked().await;
+    Store::open(data.path()).unwrap().wa_set_backoff(9).unwrap();
+    let mut client = start(data.path(), Network::default());
+    client.waiting().await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+    assert_eq!(client.network.count(), 0);
+    assert_eq!(tried(data.path()), 9);
+}
+
+// A temporary ban.
+
+fn banned(expire: &str) -> Node {
+    NodeBuilder::new("failure")
+        .attr("reason", "402")
+        .attr("code", "101")
+        .attr("expire", expire)
+        .build()
+}
+
+fn ban_code(data: &Path) -> Option<i32> {
+    Connection::open(data.join(files::STORE))
+        .unwrap()
+        .query_row("SELECT ban_code FROM wa_account", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Row: a temporary ban is waited out to its end, and then the account is as it
+/// was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_temporary_ban_is_recorded_and_waited_out() {
+    let data = linked().await;
+    let mut client = start(
+        data.path(),
+        Network::meeting([Meet::Say(Box::new(banned("3600")))]),
+    );
+    client.network.server(0).await;
+    let wait = client.waiting().await;
+    assert_eq!(wait, Duration::from_secs(3600));
+    let account = stored(data.path());
+    assert_eq!(account.state, WaState::Linked);
+    assert_eq!(
+        account.ban_until,
+        Some(client.clock.now() + SignedDuration::from_secs(3600))
+    );
+    assert_eq!(ban_code(data.path()), Some(101));
+    client.clock.advance(Duration::from_secs(3599));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(client.network.count(), 1);
+    client.clock.advance(Duration::from_secs(1));
+    client.up(1).await;
+    assert_eq!(stored(data.path()).ban_until, None);
+    assert_eq!(ban_code(data.path()), None);
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ban_is_still_waited_out_after_a_restart() {
+    let data = linked().await;
+    let clock = Hands::new();
+    let until = clock.now() + SignedDuration::from_secs(7200);
+    Store::open(data.path())
+        .unwrap()
+        .wa_set_ban(Some((101, until)))
+        .unwrap();
+    let mut client = start_with(data.path(), Network::default(), Keys::default(), clock);
+    assert_eq!(client.waiting().await, Duration::from_secs(7200));
+    assert_eq!(client.network.count(), 0);
+    client.clock.advance(Duration::from_secs(7200));
+    client.up(0).await;
+    assert_eq!(client.stopped().await, Ended::Stopped);
+}
+
+/// An end no clock can hold is no end brain can wait for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ban_with_an_end_out_of_reach_needs_the_person() {
+    let data = linked().await;
+    let mut client = start(
+        data.path(),
+        Network::meeting([Meet::Say(Box::new(banned("9000000000000000")))]),
+    );
+    assert_eq!(
+        client.ended().await.unwrap(),
+        Ended::Attention(Why::Refused(Some(402)))
+    );
+    assert_eq!(client.network.count(), 1);
+}
+
+// Pairing.
+
+/// The `pair-success` a phone's scan of this client's code brings, signed as the
+/// port checks it.
+async fn pair_success(data: &Path) -> Node {
+    let device = sessions(data).load().await.unwrap().unwrap();
+    let account = KeyPair::generate(&mut rand::rng());
+    let mut identity = wa::ADVDeviceIdentity::default();
+    identity.key_index = Some(1);
+    let identity = identity.encode_to_vec();
+    let covered = [
+        &[6, 0][..],
+        &identity,
+        device.identity_key.public_key.public_key_bytes(),
+    ]
+    .concat();
+    let signature = account
+        .private_key
+        .calculate_signature(&covered, &mut rand::rng())
+        .unwrap();
+    let mut signed = wa::ADVSignedDeviceIdentity::default();
+    signed.details = Some(identity);
+    signed.account_signature_key = Some(account.public_key.public_key_bytes().to_vec());
+    signed.account_signature = Some(signature.to_vec());
+    let signed = signed.encode_to_vec();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&device.adv_secret_key).unwrap();
+    mac.update(&signed);
+    let mut container = wa::ADVSignedDeviceIdentityHMAC::default();
+    container.hmac = Some(mac.finalize().into_bytes().to_vec());
+    container.details = Some(signed);
+    NodeBuilder::new("iq")
+        .attr("from", Jid::new("", Server::Pn))
+        .attr("id", "PAIR")
+        .attr("type", "set")
+        .children([NodeBuilder::new("pair-success")
+            .children([
+                NodeBuilder::new("device-identity")
+                    .bytes(container.encode_to_vec())
+                    .build(),
+                NodeBuilder::new("device")
+                    .attr("jid", Jid::new(OWN_NUMBER, Server::Pn).with_device(1))
+                    .attr(
+                        "lid",
+                        Jid::new("100000000000001", Server::Lid).with_device(1),
+                    )
+                    .build(),
+            ])
+            .build()])
+        .build()
+}
+
+fn login(server: &FakeServer) -> wa::ClientPayload {
+    wa::ClientPayload::decode_from_slice(&server.payload()).unwrap()
+}
+
+/// The server ends the connection right after a pairing, and the next one logs
+/// in as the paired device.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_survives_the_515_restart() {
+    let data = account(Some("linking"));
+    let mut client = start(data.path(), Network::meeting([Meet::Silent]));
+    let first = client.network.server(0).await;
+    first.open().await;
+    assert_eq!(login(&first).username, None);
+    first.deliver(pair_success(data.path()).await);
+    first
+        .wait_for("its own signature", |node| {
+            node.as_node_ref()
+                .get_optional_child("pair-device-sign")
+                .is_some()
+        })
+        .await;
+    first.deliver(stream_error("515"));
+    let no_wait = client
+        .event("logged in", |e| match e {
+            Event::Up => Some(true),
+            Event::Waiting { .. } => Some(false),
+            Event::Port(_) => None,
+        })
+        .await;
+    assert!(no_wait, "it waited before the restart");
+    let second = client.network.server(1).await;
+    assert_eq!(login(&second).username, Some(15550000001));
+    assert_eq!(client.stopped().await, Ended::Stopped);
+    // The linking window says when it is linked.
+    assert_eq!(stored(data.path()).state, WaState::Linking);
+}
+
+/// Only a person can scan another code, so a link that does not finish is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_that_does_not_finish_is_not_tried_again() {
+    let no_codes_left = NodeBuilder::new("iq")
+        .attr("from", Jid::new("", Server::Pn))
+        .attr("id", "CODES")
+        .attr("type", "set")
+        .children([NodeBuilder::new("pair-device").build()])
+        .build();
+    for said in [None, Some(no_codes_left), Some(stream_error("515"))] {
+        let data = account(Some("linking"));
+        let how = format!("{said:?}");
+        let mut client = start(data.path(), Network::meeting([Meet::Silent]));
+        let server = client.network.server(0).await;
+        server.open().await;
+        match said {
+            Some(node) => server.deliver(node),
+            None => server.drop_link(),
+        }
+        assert_eq!(client.ended().await.unwrap(), Ended::NotPaired, "{how}");
+        assert_eq!(client.network.count(), 1, "{how}");
+        assert_eq!(stored(data.path()).state, WaState::Unlinked, "{how}");
+    }
+}
+
+// Read only.
+
+/// Every kind of thing WhatsApp says to a linked device, from a stranger, a
+/// group and the person's own phone.
+async fn a_full_session(data: &Path, server: &FakeServer) {
+    let device = sessions(data).load().await.unwrap().unwrap();
+    let stranger = Jid::new("15550000002", Server::Pn);
+    let phone = Jid::new(OWN_NUMBER, Server::Pn);
+    server.deliver(
+        NodeBuilder::new("ib")
+            .children([NodeBuilder::new("offline").attr("count", "0").build()])
+            .build(),
+    );
+    server.deliver(first_message(&device, &stranger, "M1", "see you at ten").await);
+    let mut own = first_message(&device, &phone, "M2", "note to self").await;
+    own.attrs.insert("category", "peer");
+    server.deliver(own);
+    let unreadable = |from: Jid, id: &str| {
+        NodeBuilder::new("message")
+            .attr("from", from)
+            .attr("id", id)
+            .attr("t", "1800000000")
+            .attr("type", "text")
+    };
+    let cipher = |kind: &str| {
+        NodeBuilder::new("enc")
+            .attr("type", kind)
+            .attr("v", "2")
+            .bytes(vec![7u8; 64])
+            .build()
+    };
+    // What the person sent from their phone comes to this device too.
+    let mut sent = first_message(&device, &phone, "M6", "on my way").await;
+    sent.attrs.insert("recipient", stranger.clone());
+    server.deliver(sent);
+    // Encrypted to a key this device does not have, so it asks for it again.
+    let mut stale = device.clone();
+    stale.signed_pre_key_id += 1;
+    server.deliver(first_message(&stale, &stranger, "M5", "lost").await);
+    server.deliver(
+        unreadable(stranger.clone(), "M3")
+            .children([cipher("msg")])
+            .build(),
+    );
+    server.deliver(
+        unreadable(Jid::new("120363000000000001", Server::Group), "M4")
+            .attr("participant", stranger.clone())
+            .children([cipher("skmsg")])
+            .build(),
+    );
+    server.deliver(
+        NodeBuilder::new("call")
+            .attr("from", stranger.clone())
+            .attr("id", "C1")
+            .attr("t", "1800000000")
+            .children([NodeBuilder::new("offer")
+                .attr("call-id", "CALL1")
+                .attr("call-creator", stranger.clone())
+                .children([NodeBuilder::new("audio")
+                    .attr("enc", "opus")
+                    .attr("rate", "16000")
+                    .build()])
+                .build()])
+            .build(),
+    );
+    server.deliver(
+        NodeBuilder::new("iq")
+            .attr("from", Jid::new("", Server::Pn))
+            .attr("id", "PING1")
+            .attr("type", "get")
+            .attr("xmlns", "urn:xmpp:ping")
+            .children([NodeBuilder::new("ping").build()])
+            .build(),
+    );
+    server.deliver(
+        NodeBuilder::new("notification")
+            .attr("from", Jid::new("", Server::Pn))
+            .attr("id", "N1")
+            .attr("type", "server_sync")
+            .children([NodeBuilder::new("collection")
+                .attr("name", "regular")
+                .attr("version", "2")
+                .build()])
+            .build(),
+    );
+    server.deliver(
+        NodeBuilder::new("receipt")
+            .attr("from", stranger.clone())
+            .attr("id", "SENT1")
+            .attr("type", "read")
+            .attr("t", "1800000000")
+            .build(),
+    );
+}
+
+/// Who a stanza goes to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum To {
+    /// WhatsApp's own servers.
+    Server,
+    /// The person's own account: their phone and other devices.
+    Own,
+    /// Anyone else, a person or a group.
+    Other,
+}
+
+/// What of a stanza the list is keyed on: its tag, its kind, its category and
+/// who it goes to.
+fn key(node: &Node) -> (String, String, String, To) {
+    let node = node.as_node_ref();
+    let attr = |name: &str| {
+        node.attrs()
+            .optional_string(name)
+            .map(|v| v.into_owned())
+            .unwrap_or_default()
+    };
+    let child = node
+        .children()
+        .and_then(|c| c.first())
+        .map(|c| c.tag.to_string())
+        .unwrap_or_default();
+    let kind = match &*node.tag {
+        "ack" => attr("class"),
+        "ib" => child,
+        "iq" => format!("{} {}", attr("type"), attr("xmlns"))
+            .trim()
+            .to_owned(),
+        "receipt" if child == "offer" => child,
+        _ => attr("type"),
+    };
+    let to = match node.attrs().optional_jid("to") {
+        None => To::Server,
+        Some(jid) if jid.user.is_empty() => To::Server,
+        Some(jid) if jid.user == OWN_NUMBER || jid.user == "100000000000001" => To::Own,
+        Some(_) => To::Other,
+    };
+    (node.tag.to_string(), kind, attr("category"), to)
+}
+
+/// Everything that may leave this device, written by hand: tag, kind, category
+/// and destination, each with why. brain says nothing to another person.
+const ALLOWED: &[(&str, &str, &str, &[To])] = &[
+    // The web client's session mark, sent on login.
+    ("ib", "unified_session", "", &[To::Server]),
+    // The active mark. The offline backlog follows it, and the port has no way
+    // to leave it out.
+    ("iq", "set passive", "", &[To::Server]),
+    // What a web client reads on login: its flags, the block list, privacy
+    // settings, and the person's own devices.
+    ("iq", "get abt", "", &[To::Server]),
+    ("iq", "get blocklist", "", &[To::Server]),
+    ("iq", "get privacy", "", &[To::Server]),
+    ("iq", "get usync", "", &[To::Server]),
+    // The keys others encrypt to: uploading them and checking the upload.
+    ("iq", "set encrypt", "", &[To::Server]),
+    ("iq", "get encrypt", "", &[To::Server]),
+    // App state: the phone's own settings, synced down.
+    ("iq", "set w:sync:app:state", "", &[To::Server]),
+    // The keepalive, and the answers to the server's own questions.
+    ("iq", "get w:p", "", &[To::Server]),
+    ("iq", "result", "", &[To::Server]),
+    // Every stanza received is acknowledged, or the server sends it again.
+    ("ack", "message", "", &[To::Other, To::Own]),
+    ("ack", "call", "", &[To::Other, To::Own]),
+    ("ack", "receipt", "", &[To::Other, To::Own]),
+    ("ack", "notification", "", &[To::Server, To::Other, To::Own]),
+    // The delivery receipt the protocol requires. An unavailable client's is
+    // `inactive`, which shows the sender no tick.
+    ("receipt", "inactive", "", &[To::Other]),
+    // The same for the person's own phone: what it sent, and what it told this
+    // device alone.
+    ("receipt", "sender", "", &[To::Own]),
+    ("receipt", "peer_msg", "", &[To::Own]),
+    // A message this device could not decrypt is asked for again.
+    ("receipt", "retry", "", &[To::Other, To::Own]),
+    // The port answers an incoming call's offer, so a caller can see it arrived.
+    ("receipt", "offer", "", &[To::Other]),
+    // Asking the person's own phone for a key or a message, never anyone else.
+    ("message", "text", "peer", &[To::Own]),
+];
+
+fn allowed(node: &Node) -> bool {
+    let (tag, kind, category, to) = key(node);
+    ALLOWED
+        .iter()
+        .any(|a| a.0 == tag && a.1 == kind && a.2 == category && a.3.contains(&to))
+}
+
+/// Waits for a stanza of this tag and kind.
+async fn sends(server: &FakeServer, tag: &str, kind: &str) {
+    server
+        .wait_for(&format!("a {tag} of kind {kind}"), |node| {
+            let key = key(node);
+            key.0 == tag && key.1 == kind
+        })
+        .await;
+}
+
+#[test]
+fn the_allowlist_tells_a_read_receipt_a_presence_and_a_user_message_apart() {
+    let stranger = Jid::new("15550000002", Server::Pn);
+    let own = Jid::new(OWN_NUMBER, Server::Pn);
+    let receipt = |kind: &str, to: &Jid| {
+        NodeBuilder::new("receipt")
+            .attr("type", kind)
+            .attr("to", to.clone())
+            .build()
+    };
+    let message = |category: Option<&str>, to: &Jid| {
+        let node = NodeBuilder::new("message")
+            .attr("type", "text")
+            .attr("to", to.clone());
+        match category {
+            Some(category) => node.attr("category", category).build(),
+            None => node.build(),
+        }
+    };
+    assert!(allowed(&receipt("inactive", &stranger)));
+    assert!(allowed(&message(Some("peer"), &own)));
+    for node in [
+        receipt("read", &stranger),
+        receipt("read-self", &own),
+        receipt("played", &stranger),
+        receipt("peer_msg", &stranger),
+        NodeBuilder::new("receipt")
+            .attr("to", stranger.clone())
+            .build(),
+        NodeBuilder::new("presence")
+            .attr("type", "available")
+            .build(),
+        NodeBuilder::new("chatstate")
+            .attr("to", stranger.clone())
+            .children([NodeBuilder::new("composing").build()])
+            .build(),
+        message(None, &stranger),
+        message(None, &own),
+        message(Some("peer"), &stranger),
+    ] {
+        assert!(!allowed(&node), "{node:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outbound_stanzas_stay_inside_the_allowlist() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    a_full_session(data.path(), &server).await;
+    for (tag, kind) in [
+        ("iq", "set passive"),
+        ("iq", "result"),
+        ("receipt", "peer_msg"),
+        ("receipt", "sender"),
+        ("receipt", "retry"),
+        ("receipt", "offer"),
+        ("message", "text"),
+        ("ack", "message"),
+        ("ack", "call"),
+        ("ack", "receipt"),
+        ("ack", "notification"),
+    ] {
+        sends(&server, tag, kind).await;
+    }
+    // What follows the last of them has time to leave.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    client.stopped().await;
+    let outside: Vec<_> = server.sent().into_iter().filter(|n| !allowed(n)).collect();
+    assert!(outside.is_empty(), "outside the list: {outside:#?}");
+}
+
+/// The phone sends the history it chooses, brain asks it for nothing, and the
+/// account has one connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_history_request_and_one_connection() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let first = client.up(0).await;
+    first.deliver(
+        NodeBuilder::new("ib")
+            .children([NodeBuilder::new("offline").attr("count", "0").build()])
+            .build(),
+    );
+    let stranger = Jid::new("15550000002", Server::Pn);
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    first.deliver(first_message(&device, &stranger, "M1", "see you at ten").await);
+    sends(&first, "receipt", "inactive").await;
+    first.drop_link();
+    client.waits_out(0.5, 1.0).await;
+    let second = client.up(1).await;
+    client.stopped().await;
+    assert_eq!(client.network.open_beside(), [0, 0]);
+    // A request for history is a message, and with nothing to repair none leaves.
+    for node in first.sent().iter().chain(&second.sent()) {
+        assert_ne!(node.tag, "message", "{node:?}");
+    }
+}
+
+/// A web client's registration, which asks for no history of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn device_props_blend_in() {
+    let data = account(Some("linking"));
+    let mut client = start(data.path(), Network::meeting([Meet::Silent]));
+    let server = client.network.server(0).await;
+    server.open().await;
+    let registration = login(&server).device_pairing_data;
+    let props =
+        wa::DeviceProps::decode_from_slice(registration.device_props.as_deref().unwrap()).unwrap();
+    assert_eq!(props.os.as_deref(), Some("Chrome (Linux)"));
+    assert_eq!(
+        props.platform_type,
+        Some(wa::device_props::PlatformType::DESKTOP)
+    );
+    assert_eq!(props.require_full_sync, Some(false));
+    let history = &props.history_sync_config;
+    assert!(
+        history.is_set(),
+        "a web client says what history it can read"
+    );
+    assert_eq!(history.full_sync_days_limit, None);
+    assert_eq!(history.full_sync_size_mb_limit, None);
+    assert_eq!(history.recent_sync_days_limit, None);
+    assert_eq!(history.storage_quota_mb, None);
+    assert_eq!(history.on_demand_ready, None);
+    client.stopped().await;
+}
+
+/// Stores a signed prekey last rotated `days` ago.
+async fn rotated_days_ago(data: &Path, days: i64) {
+    let manager = PersistenceManager::new(sessions(data)).await.unwrap();
+    let at = now_secs() - days * 24 * 60 * 60;
+    manager
+        .process_command(DeviceCommand::SetSignedPreKeyRotationBaseline(at * 1000))
+        .await;
+    manager.flush().await.unwrap();
+}
+
+fn rotates(node: &Node) -> bool {
+    node.as_node_ref().get_optional_child("rotate").is_some()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_prekey_rotates_when_due() {
+    for (days, due) in [(28, true), (1, false)] {
+        let data = linked().await;
+        rotated_days_ago(data.path(), days).await;
+        let before = sessions(data.path()).load().await.unwrap().unwrap();
+        let mut client = start(data.path(), Network::default());
+        let server = client.up(0).await;
+        sends(&server, "iq", "set passive").await;
+        if due {
+            server.wait_for("a new signed prekey", rotates).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        client.stopped().await;
+        assert_eq!(server.sent().iter().any(rotates), due, "{days} days");
+        let after = sessions(data.path()).load().await.unwrap().unwrap();
+        assert_eq!(
+            after.signed_pre_key_id != before.signed_pre_key_id,
+            due,
+            "{days} days"
+        );
+    }
+}

@@ -10,6 +10,7 @@ use whatsapp_rust::types::events::{Event, EventHandler};
 use whatsapp_rust::wacore::libsignal::protocol::{
     IdentityKey, PreKeyBundle, UsePQRatchet, message_encrypt, process_prekey_bundle,
 };
+use whatsapp_rust::wacore::store::Device;
 use whatsapp_rust::wacore::types::jid::JidExt;
 use whatsapp_rust::waproto;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -51,13 +52,13 @@ async fn the_harness_completes_the_ports_own_handshake() {
     reading.abort();
 }
 
-/// A first message from a stranger's phone to `to`, encrypted for real.
+/// A first message from `from`'s phone to `device`, encrypted for real.
 pub async fn first_message(
-    to: &Arc<Client>,
+    device: &Device,
     from: &Jid,
+    id: &str,
     text: &str,
 ) -> whatsapp_rust::wacore_binary::Node {
-    let device = to.persistence_manager().get_device_snapshot();
     let own = device.pn.clone().unwrap();
     let address = own.to_protocol_address();
     let bundle = PreKeyBundle::new(
@@ -98,7 +99,7 @@ pub async fn first_message(
     .unwrap();
     NodeBuilder::new("message")
         .attr("from", from.clone())
-        .attr("id", "FIRST")
+        .attr("id", id)
         .attr("t", whatsapp_rust::time::now_secs().to_string())
         .attr("type", "text")
         .children([NodeBuilder::new("enc")
@@ -127,7 +128,8 @@ async fn a_message_decrypts_through_the_port_and_the_harness() {
             .build(),
     );
     let from = Jid::new("15550000002", Server::Pn);
-    server.deliver(first_message(&client, &from, "see you at ten").await);
+    let device = client.persistence_manager().get_device_snapshot();
+    server.deliver(first_message(&device.core, &from, "FIRST", "see you at ten").await);
 
     let batch = tokio::time::timeout(DEADLINE, async {
         loop {

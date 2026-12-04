@@ -478,6 +478,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "hmac",
+ "jiff",
  "log",
  "rand 0.10.4",
  "rusqlite",

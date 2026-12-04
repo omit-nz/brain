@@ -1663,7 +1663,8 @@ async fn the_port_reads_two_messages(data: &tempfile::TempDir) -> Arc<SessionSto
     );
 
     for (from, pending) in [(Jid::new("15550000002", Server::Pn), true), (held, false)] {
-        server.deliver(first_message(&client, &from, "see you at ten").await);
+        let device = client.persistence_manager().get_device_snapshot();
+        server.deliver(first_message(&device.core, &from, "FIRST", "see you at ten").await);
         let commit = tokio::time::timeout(DEADLINE, committed.recv())
             .await
             .expect("the message never reached the hook")
