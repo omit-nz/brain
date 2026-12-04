@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-Gates before work: own-store plan 1 (`plan/own-store-0-7`) is merged before Task 2, and the chief sends the go for stage 2. Robin's ruling on Principle 6 (owner's yes plus a hold, holds survive deletion) is given. The executor stops and tells the chief if the first is not true. Own-store plan 2's dialog (an osascript text window today) is used if merged; otherwise Task 5 builds what it needs.
+Read the spec's "Rulings after the second review" first: it holds over any line here, and `.omit/reviews/cold-plan-reviewer-2.md` in the build worktree has the evidence with file and line. Gate before Task 2: the branch carries own-store plan 2's migration `0002` (stacked on `plan/own-store-2` or after its merge). Paths: the code this plan puts under `crates/brain/src/whatsapp/` and `crates/brain/tests/it/whatsapp_*` lives in `crates/brain-whatsapp/src/` and `crates/brain-whatsapp/tests/it/`; only the tool, the CLI, the daemon thread's handle and the purge are in `crates/brain`.
 
 - Read only: no message, reaction, read receipt, presence or typing stanza is ever sent; the outbound set is an allowlist of (tag, type) pairs. Guard: test: `outbound_stanzas_stay_inside_the_allowlist`, added by Task 4.
 - No on-demand history request is ever built, and there is one connection. Guard: test: `no_history_request_and_one_connection`, added by Task 4.
@@ -63,8 +63,12 @@ none
 
 ## Handoffs
 
+- chief of staff: before any number with client chats is linked, every client on the old terms is held (Robin, 4 December).
+
 - chief of staff: the CRM no-ai hold feed (`brain whatsapp hold --number <e164>` exists; the omit side per company is a separate lane), sent by Task 10.
 - chief of staff: new cases for the private search set `scripts/eval-search.py` reads (a "not found" kind for a withdrawn line), sent by Task 10.
+
+- Also live: the hold screen on a real account's history, a real incoming call, the real `brain-meet` child, a Keychain refusal.
 
 ## Library contract
 
@@ -93,6 +97,10 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 - Create: `crates/brain/tests/support/fake_server.rs`, `crates/brain/tests/it/whatsapp_gate.rs`
 
 **Interfaces:**
+Done 4 December: the crate exists and the port builds on this Mac with `tokio-runtime`, `tokio-native` and `tokio-transport`, one `libsqlite3-sys`, `rust-version` 1.95. Linux and Windows are checked by CI on the draft PR.
+
+- The harness is `crates/brain-whatsapp/tests/it/fake_server.rs` and needs `wacore-noise` `test-util` as a dev dependency. Every client built in a test or a subprocess test gets a fake transport factory, a fake HTTP client, `with_version` and the skip-verify cert policy; debug builds of the daemon refuse the real ones unless told otherwise. A rules test says the skip policy appears only under `tests/`.
+- The docs dash check is the existing `nothing_a_person_reads_holds_a_dash_or_an_emoji` made to walk `docs/` all the way down, with a nested stray.
 - Produces: `FakeServer::start(clock) -> FakeServer` (a loopback Noise responder adapted from the port's the port's handshake_integration test, speaking enough of the protocol to pair, deliver a recorded message, an edit, a call, a history sync and a logout, and recording every stanza the client sends as `(tag, type)`), and the dependency line `whatsapp-rust = { version = "=0.8.0", default-features = false, features = [..] }`.
 
 - [ ] **Step 1: Write the failing tests** in `whatsapp_gate.rs`: `the_harness_completes_the_ports_own_handshake` (validates the harness against the port with no brain code), `a_message_decrypts_through_the_port_and_the_harness`, and `docs_omit_has_no_dashes` (in `rules.rs`).
@@ -104,7 +112,7 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 ### Task 2: The store tables and the Keychain
 
 **Files:**
-- Create: the next store migration and its `store/N.sql` fixture (`wa_account`, `wa_session`, `wa_chats`, `wa_holds`, `wa_lines`, `wa_pending`, `wa_days`, `wa_pending_lids`, `wa_backoff`; spec "Where it sits in brain's own store"), `crates/brain-platform/src/keychain.rs`
+- Create: store migration `0003` and its `store/3.sql` fixture, the whole DDL written here once: `wa_account` (vault, state of `linking|linked|unlinked|attention`, request and when asked, number_tail, reviewed, told, ban code and expiry), `wa_session`, `wa_chats` (the group flag is `is_group`; `group` is a SQL keyword), `wa_holds` (jid_hash, held_by, delete_pending), `wa_lines` (chat, sender, msg_id, media_ref encrypted), `wa_pending`, `wa_days`, `wa_pending_lids`, `wa_backoff`, `wa_purge`, `crates/brain-platform/src/keychain.rs`
 - Modify: the store module of brain-index (own-store plan 1 creates it) (methods), `crates/brain-platform/src/lib.rs`, `crates/brain-platform/Cargo.toml`
 
 **Interfaces:**
@@ -123,6 +131,8 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 
 **Interfaces:**
 - Consumes: Task 2's store methods and `Key`.
+- Crates: `aes-gcm`, `hmac` and `sha2`, all already in the tree. The port's traits are `Send + Sync` and `Store` is not `Sync`: a `Mutex` around a store of its own, retrying on busy.
+- The port's inbound and history durability hooks write before it acknowledges; a held chat's messages never reach its pending-inbound rows.
 - Produces: `SessionStore::new(store, key) -> SessionStore` implementing all five of the port's backend traits, keys namespaced and JIDs hashed with a key derived from the Keychain key, values AES-256-GCM with a fresh nonce stored beside each.
 
 - [ ] **Step 1: Write the failing tests**: `session_round_trips_through_encryption`; `key_and_session_bytes_appear_nowhere` (greps the store file, vault, a captured log and a trace for the key, a plain session byte string and a plain JID); `a_value_that_fails_to_decrypt_reads_as_needs_a_link_again_and_nothing_is_overwritten`; `prefix_scans_and_batches_match_the_in_memory_store` (the port's own in-memory backend as the oracle, same operations on both).
@@ -139,6 +149,9 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 
 **Interfaces:**
 - Consumes: Task 3's `SessionStore`, Task 1's `FakeServer`.
+- First write the outcome table (disconnect reason to: reconnect now, back off, wait until expiry, stop and keep, stop and delete), one test a row, the 515 after pairing included.
+- The daemon's `serve` owns a handle: it starts the thread for a linked or requested account and stops and joins it before it returns, so there is never a second connection.
+- No history-window setting. Prekey rotation is asserted only as far as the harness can drive it; the rest is a live check.
 - Produces: `client::run(Deps)`, `Deps { store, transport: Box<dyn Transport>, clock: Box<dyn Clock>, events: Sender<Event> }`; `Backoff::next(&mut self, rng) -> Duration` (`2^attempt` s capped at 5 min, half the base plus a random half, counter persisted in the store, reset only after 60 s up); `ALLOWED_OUT: &[(&str, &str)]` derived from the recorded connect fixture and listing the active IQ only if Step 4 shows it cannot be skipped.
 
 - [ ] **Step 1: Write the failing tests**: `outbound_stanzas_stay_inside_the_allowlist` (the full harness session; a read receipt of type read, a presence and a chatstate each make it fail); `no_history_request_and_one_connection`; `device_props_blend_in` (Os `Chrome (Linux)`, desktop platform, through `with_device_props`); `signed_prekey_rotates_when_due` (harness, fake clock, drives the port's `RotateKeyJob`); `reconnect_backs_off_with_jitter_and_stops_on_logout` (fake clock; stream-replaced, logged-out and a 409 rejected user agent all stop for good; the counter survives a restart; no re-pair loop); `lid_resolution_falls_back_in_three_steps_and_never_shows_blank` (phone number on the event, then the port's lookup, then `wa_pending_lids` with additive 1 s backoff capped at 30 s; renamed when resolved); `history_window_is_set_at_pairing_if_the_port_exposes_it`; `skipping_the_active_iq_is_possible_or_the_allowlist_says_why` (records what skipping does to the offline drain on the harness); `real_transport_is_built_in_one_file_only` (rules).
@@ -155,6 +168,7 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 
 **Interfaces:**
 - Consumes: Task 4's `Deps`.
+- Windows go in `brain_platform::dialog` with the same kind of test stub plan 2 uses. Requests carry an expiry and answer "no daemon", as `share` does.
 - Produces: the tool writes `wa_account.request` (`linking`, `unlink`) and the daemon thread polls it each second; `link::on_logged_out`, `link::on_stream_replaced`; the second window screen lists chat names found with a hold tick each and sets `wa_account.reviewed` when closed.
 
 - [ ] **Step 1: Write the failing tests**: `link_asks_one_plain_question_then_shows_the_code` (a no stops everything; a session cannot grant: the tool answers "waiting for the window"); `window_text_names_the_ban_risk_and_what_is_read`; `logged_out_deletes_session_and_key_keeps_notes_and_says_it_once`; `stream_replaced_stops_and_does_not_reconnect`; `unlink_signs_out_and_clears_everything`; `relink_resumes_the_same_chats`; `hold_screen_ticks_delete_lines_before_any_note_exists`; `nothing_renders_before_reviewed`.
@@ -170,6 +184,7 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 - Modify: the `whatsapp` tool and CLI (`hold`, `unhold`, `hold --number`)
 
 **Interfaces:**
+- A hold from the tool records at once and deletes after a window yes; from the CLI it deletes at once. `unhold` asks. The tool's chat argument is counted, never recorded. Deletion is queued in `wa_purge`; the daemon purges vectors, the index's log and traces, and tests grep the raw files. Number holds cover linked ids, unseen chats and, for `crm`, group lines.
 - Produces: `hold::set(store, ChatRef, Held) -> Result<HoldOutcome>` where an ambiguous name returns candidates and holds nothing; `hold::is_held_in(tx, chat) -> bool`, called inside the transaction that inserts a line.
 
 - [ ] **Step 1: Write the failing tests**: `held_chat_reaches_no_table`; `hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_paths`; `hold_leaves_no_text_in_the_stores_free_pages`; `hold_and_arriving_message_cannot_race`; `ambiguous_name_holds_nothing_and_lists_candidates`; `hold_by_number_matches_every_chat_with_that_number`; `hold_needs_no_permission_question`; `unhold_does_not_bring_the_past_back`; `held_chat_has_only_jid_and_held_by`.
@@ -184,6 +199,7 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 - Create: `crates/brain/src/whatsapp/lines.rs`, `crates/brain/src/whatsapp/render.rs`, `crates/brain/tests/it/whatsapp_notes.rs`
 
 **Interfaces:**
+- Frontmatter has `date:` and `visibility: private`; the inbox listing skips `source: whatsapp`; a day splits before 1 MiB; file names are safe for hostile chat and push names; no record hash is set; `resume` archives first; a restore of the store clears session, lines, pending and `reviewed`. An admin's delete reads `[deleted]`.
 - Consumes: Task 4's events, Task 6's `is_held_in`, Task 2's tables.
 - Produces: `lines::apply(tx, event) -> Vec<DayKey>` (idempotent per `(chat, msg_id)`), `render::day(store, DayKey)` writing `<save folder>/whatsapp/<dir>/<yyyy-mm-dd>.md`, then setting `wa_days.wrote_hash` and the note record's hash the way `capture` does.
 
@@ -200,6 +216,7 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 - Modify: `Cargo.toml` (the Ogg Opus decoder)
 
 **Interfaces:**
+- Releases do not ship `brain-meet`, and an older one exits 2: stdout is trusted only on exit 0, a pending note gives up after three tries, `main.swift` and `meetings.rs` change too, and the README says voice notes need it.
 - Produces: `voice::transcribe(pcm: &[i16], meet: &dyn Meet) -> Result<Option<String>>`, `Meet` run as a child process with PCM on stdin and text on stdout, `None` when meet is not installed or the on-device model is unavailable; the mode never asks the recording question (`crates/brain/src/meetings.rs:28`).
 
 - [ ] **Step 1: Write the failing tests**: `voice_note_becomes_a_line_with_its_words` (fake `Meet`); `rust_side_writes_no_audio_to_disk` (work folder empty afterwards); `no_meet_means_a_not_transcribed_line_then_a_later_fetch_from_media_ref_fills_it_once`; `a_corrupt_opus_stream_is_a_line_not_a_crash`; Swift: `transcribe_arguments_and_pcm_framing_parse` in `MeetCoreTests`.
@@ -215,6 +232,8 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 
 - [ ] **Step 1: Write the failing tests**: `incoming_call_is_a_log_line_with_duration_when_known`, `missed_call_is_a_log_line`, `call_events_fire_with_voip_off_on_the_harness`, `calls_never_send_accept_or_media_stanzas` (the allowlist test over a call session).
 - [ ] **Step 2: Run them to see them fail.**
+Calls come from `IncomingCall` actions keyed on call id; `MissedCall` and `CallEndedElsewhere` need call control, which is off.
+
 - [ ] **Step 3: Map `IncomingCall`, `MissedCall` and `CallEndedElsewhere` to lines; no duration is invented. If the events do not fire with voip off, there is no call line and the spec is corrected.**
 - [ ] **Step 4: Run to pass.**
 - [ ] **Step 5: Commit.**
@@ -227,6 +246,8 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 
 - [ ] **Step 1: Write the failing tests** in `whatsapp_recall.rs`, over fixture notes through the real index: a day note, an edited line, a voice note and a group are found by their words; a deleted line's words are not found.
 - [ ] **Step 2: Run to see them fail.**
+`SECURITY.md` and the README's network line change too; NOTICE carries MIT, BSD-3-Clause and Apache-2.0; the README avoids the words its own rules ban.
+
 - [ ] **Step 3: Write the docs: README says only what the release does and the ban risk in the spec's words, and each `## Limits` bullet names a test. SendMessage the chief the two Handoffs.**
 - [ ] **Step 4: Run the full suite (`scripts/test.sh`) and `cargo clippy --workspace -- -D warnings`; expected PASS.**
 - [ ] **Step 5: Commit.**

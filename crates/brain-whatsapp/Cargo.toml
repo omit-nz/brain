@@ -1,0 +1,11 @@
+[package]
+name = "brain-whatsapp"
+description = "brain's WhatsApp source: a linked device that only reads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+whatsapp-rust = { version = "=0.8.0", default-features = false, features = ["tokio-runtime", "tokio-native", "tokio-transport"] }

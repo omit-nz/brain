@@ -146,6 +146,29 @@ All with recorded or synthetic protocol fixtures and fakes at the boundary (the 
 
 1. Task 0, the gate above (builds, one SQLite, tokio features compatible with the daemon's runtime, a fixture decrypts). 2. Store migration and the Keychain key. 3. The port's storage traits over `wa_session`. 4. The client task in the daemon, read-only allowlist (derived from the real connect-time stanzas) and backoff. 5. Link window, hold screen, tool, unlink, logged-out. 6. Holds. 7. Lines, rendering, edits, deletes, media references, groups, gated on `reviewed`. 8. Voice notes and `brain meet transcribe`. 9. Calls. 10. Docs, search cases and the CRM hold hand-off. 11. First live test on the spare number, after Robin says so.
 
+## Rulings after the second review
+
+4 December, against `origin/main` at `5b83ae6`. Where one of these differs from a line above, this one holds.
+
+- **Chats may be searched by a model.** Robin ruled on 4 December that Claude may search WhatsApp chats and that new client agreements will cover it. Until a client who signed the old terms signs new ones, that client's chats are held. This is a condition of linking any number that has such chats.
+- **The code is a crate of its own, `brain-whatsapp`.** Why: tests must reach it, and the port stays out of every other crate. Its store methods live in `brain-index`, and each write is one transaction that checks the hold.
+- **Two Keychain items.** `brain whatsapp session` encrypts the session and is deleted on logout. `brain whatsapp names` keys the hashes of chat addresses and is kept. Why: holds must still match after an unlink and relink.
+- **The Keychain item takes the default access of the program that made it.** Why: an access group needs entitlements brain's signed binary does not have. Whether a self-update reads it without a prompt is a live check.
+- **Own-store plan 2 comes first.** Its migration is `0002`, so this one is `0003`, and its `dialog` is where the windows go.
+- **Windows are scripts, not a native app.** The tick list is AppleScript's list chooser. The code window is a script that draws a window with the image. `reviewed` is set only by an explicit confirm; a closed or timed out window leaves it unset and the tool can open it again. A chat first seen after that is read, and the person is told they can hold it. The pairing-code fallback is cut: it needs a phone number box for a case macOS does not have.
+- **An agent cannot destroy on its own.** A hold stops recording at once. If brain already has lines for that chat, deleting them waits for a yes in a window; a no leaves the chat held and its notes where they are. `brain whatsapp hold` typed by the person deletes at once. `unhold` asks in a window, because it widens. `resume` archives the person's edited file before it writes.
+- **A number hold covers its person everywhere.** A held number matches the phone address and the linked id, applies to a chat not yet seen, and a `crm` hold also drops that sender's lines in groups. A name that matches nothing holds nothing and says so.
+- **Deletion is the daemon's work.** The vectors, the index's log and the traces are purged by the daemon from a queue in the store, since it alone writes the index. A tool call's chat name is not recorded in the traces. The store keeps its newest seven copies whatever their age, so brain does not say the words age out in seven days.
+- **After a restore of the store** the session, the lines and the parked edits are cleared and `reviewed` is unset, so the person sees the hold screen again before anything renders.
+- **Blend-in identity beats a longer history.** The year-long history window belongs to the Windows desktop registration, not to Chrome. brain asks for nothing and takes what the phone sends.
+- **Only a real logout deletes the session** (401 or device removed). An account locked, a temporary ban, a server error and an unknown code keep it. The port ends its run on every disconnect, the restart it asks for after pairing included, and brain's backoff decides what follows each. A temporary ban waits for its expiry; brain cannot read while banned.
+- **A message is stored before it is acknowledged** (the port's durability hooks), and is keyed by chat, sender and message id.
+- **The outbound allowlist is written by hand** and keyed on tag, type, category and destination. The port itself sends `message` stanzas to the person's own devices (key requests) and receipts. Those are allowed to the own account only.
+- **Calls come from the incoming call event alone**, keyed on call id: with call control off the port does not report a live missed call. The port sends the caller an offer receipt; it is on the list and the window says calls are seen.
+- **A day note** carries `date:` and `visibility: private`, is not listed as something to keep or skip in the inbox, and splits into a second file before it reaches 1 MiB.
+- **No hash is set on the note's record**: nothing reads one. A person's edit is found by the hash in `wa_days`.
+- **A newer store says "update brain"**, which is what a released daemon already says.
+
 ## Settled in review
 
 Calls made after the spec and plan reviews of 3 Dec, each with its reason.
