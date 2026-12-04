@@ -621,13 +621,14 @@ fn a_part_left_over_that_changed_since_it_was_looked_at_is_not_removed() {
 fn what_the_log_says_of_a_failure_carries_no_path() {
     let changed = io::Error::other("0-inbox/whatsapp/Quokka/2026-12-04.md changed");
 
+    // No promise to try again: a resume that failed may have been dropped.
     assert_eq!(
         format!("{:#}", unnamed(changed.into())),
-        "brain could not write a chat's note and tries again: other error"
+        "brain could not write a chat's note: other error"
     );
     assert_eq!(
         format!("{:#}", unnamed(anyhow!("no rule"))),
-        "brain could not write a chat's note and tries again: no rule"
+        "brain could not write a chat's note: no rule"
     );
 }
 
@@ -650,6 +651,23 @@ fn a_restored_day_is_not_written_over() {
     line(&h, ana, "07:01", "two");
     write(&h, ana);
     assert_eq!(read(&h, ANA), whole);
+    assert_eq!(parts(&h), [format!("{DAY} 1 {ANA} stopped")]);
+}
+
+/// A restored record with no file is not one brain never wrote.
+#[test]
+fn a_restored_day_whose_file_is_gone_is_not_written_again() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    remove(&h.vault.root.join(ANA)).unwrap();
+    h.run("DELETE FROM wa_lines; UPDATE wa_days SET wrote_hash = X'', claim_hash = NULL");
+    line(&h, ana, "07:01", "two");
+
+    write(&h, ana);
+
+    assert!(!there(&h, ANA));
     assert_eq!(parts(&h), [format!("{DAY} 1 {ANA} stopped")]);
 }
 
@@ -1572,24 +1590,35 @@ const REFUSED: &str = "brain did not write the note of \"Ana\" for 2026-12-04 ag
 
 /// A request that cannot be met is not left to be tried at every look, and the person, who was
 /// told brain was writing the day, is told it did not.
-#[cfg(unix)]
 #[test]
-fn a_resume_that_cannot_move_a_link_is_dropped_and_said() {
+fn a_resume_the_archive_refuses_is_dropped_and_said() {
     let (h, ana) = stopped();
-    let note = h.vault.root.join(ANA);
-    remove(&note).unwrap();
-    std::os::unix::fs::symlink(h.vault.root.join("theirs.md"), &note).unwrap();
+    // A file where the archive needs the chat's folder, which the move refuses.
+    h.put("_archive/0-inbox/whatsapp/Ana");
     // The stop itself was said already.
     h.run("UPDATE wa_days SET stop_told = 1");
 
     again(&h, ana).unwrap_err();
 
-    assert!(note.is_symlink());
+    assert_eq!(read(&h, ANA), "words");
     assert_eq!(asked(&h), 0);
     let said = status(&h);
     assert!(said.contains(REFUSED), "{said}");
     assert!(!said.contains("no longer writes"), "{said}");
     assert!(!status(&h).contains(REFUSED), "said once");
+}
+
+/// A day with held words can be asked for without being stopped.
+#[test]
+fn a_refused_resume_of_a_day_that_is_not_stopped_is_said() {
+    let (h, ana) = stopped();
+    h.run("UPDATE wa_days SET stopped = 0, held_words = 1");
+    create_dir_private(&h.vault.root.join("_archive/0-inbox/whatsapp/.gitignore")).unwrap();
+
+    again(&h, ana).unwrap_err();
+
+    let said = status(&h);
+    assert!(said.contains(REFUSED), "{said}");
 }
 
 fn record_at(h: &Home, path: &str) -> String {

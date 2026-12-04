@@ -97,7 +97,7 @@ pub fn unnamed(error: anyhow::Error) -> anyhow::Error {
         Some(io) => io.kind().to_string(),
         None => error.to_string(),
     };
-    anyhow!("brain could not write a chat's note and tries again: {why}")
+    anyhow!("brain could not write a chat's note: {why}")
 }
 
 /// Writes the note of the chat `chat` for `day` into the vault at `root`, when brain may. What it
@@ -320,12 +320,11 @@ fn write(
     // What is to be left at each path is on record before any file is touched.
     let mut claimed = false;
     for (file, there) in files.iter().zip(&there) {
-        let new = file.new.map(str::as_bytes);
         let left = WaLeft {
             wrote: there.as_deref().map_or_else(Vec::new, hash),
-            claim: Some(new.map_or_else(Vec::new, hash)),
+            claim: Some(file.new.map_or_else(Vec::new, |new| hash(new.as_bytes()))),
         };
-        if there.as_deref() != new && file.wrote.is_none_or(|w| w.left.claim != left.claim) {
+        if file.wrote.is_none_or(|w| w.left.claim != left.claim) {
             tx.claim_part(chat, day, file.part, &rel_key(&file.rel), &left, now)?;
             claimed = true;
         }

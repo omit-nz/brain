@@ -3119,7 +3119,8 @@ fn lifting_a_hold_marks_the_days_it_filtered() {
              (9, X'01', 'author', 0, '2026-11-08', 'text', X'0B', X'50'),
              (9, X'01', 'chat', 0, '2026-11-05', 'text', X'50', X'01'),
              (9, X'01', 'next', 0, '2026-11-02', 'text', NULL, NULL),
-             (9, X'50', 'sent', 0, '2026-11-01', 'text', NULL, NULL);
+             (9, X'50', 'sent', 0, '2026-11-01', 'text', NULL, NULL),
+             (9, X'50', 'again', 0, '2026-11-01', 'text', NULL, NULL);
          INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'50', 'crm');",
     );
     rendered(&store);
