@@ -281,3 +281,34 @@ fn with_the_runtime_a_gap_is_filled_only_by_an_answer() {
     let out = run(&["index"]);
     assert!(out.contains("1 gap filled"), "{out}");
 }
+
+#[test]
+fn a_gap_taken_back_while_a_recheck_holds_it_is_not_counted_filled() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    h.run(&["index"]);
+    h.run(&["search", "zeppelin"]);
+    h.put("z.md", "the zeppelin is moored at the north field\n");
+    let rechecking = crate::confined(&crate::built(), h.user.path())
+        .arg("index")
+        .env("BRAIN_HOME", h.home.path())
+        .env_remove("ORT_DYLIB_PATH")
+        .env("BRAIN_TEST_RECHECK_PAUSE_MS", "5000")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The recheck has read the gap and is held before it searches.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let today = SystemClock.today();
+    let gap = activity.open_gaps(1).unwrap().remove(0);
+    activity.withdraw_gap(gap.id, today, gap.door).unwrap();
+    let out = rechecking.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let filled = activity.day(today).unwrap();
+    assert!(
+        !filled.iter().any(|(e, _, _)| *e == Event::GapFilled),
+        "{filled:?}"
+    );
+}

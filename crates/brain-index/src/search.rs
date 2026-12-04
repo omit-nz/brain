@@ -130,6 +130,65 @@ pub fn is_gap(found: &Found) -> bool {
     }
 }
 
+/// What the cross-encoder is given of a note.
+fn passage(title: &str, body: &str) -> String {
+    format!("{title}\n{body}")
+}
+
+/// Whether a judged note is a hit: it scored at the floor, or a topic's every word is in it.
+fn stands(score: f64, holds_topic: bool) -> bool {
+    score >= RERANK_FLOOR || holds_topic
+}
+
+/// Whether a reranked search for `query` would take a note of `title` and `body` as a hit: judged
+/// on the query and, when it asks for the latest, on the topic cut out of it. Needs ONNX Runtime;
+/// a model that scores nothing answers nothing.
+pub fn answers(query: &str, title: &str, body: &str) -> anyhow::Result<bool> {
+    let doc = [(String::new(), passage(title, body))];
+    // Decided on what the person typed, as a search decides it.
+    let short = is_topic(query);
+    let topic = recent::latest(query).flatten();
+    for text in std::iter::once(query).chain(topic.as_deref()) {
+        let Some(judged) = rerank(text, &doc, 1).into_iter().next() else {
+            continue;
+        };
+        let holds = match every_word(text).filter(|_| short) {
+            Some(every) => holds_alone(&every, title, body)?,
+            None => false,
+        };
+        if stands(judged.score, holds) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The index's tokenizer, as `migrations/index2` made its table.
+const TOKENIZE: &str = "porter unicode61 remove_diacritics 1";
+
+/// Whether the FTS expression `every` matches this note, as the index would match it.
+fn holds_alone(every: &str, title: &str, body: &str) -> anyhow::Result<bool> {
+    let alone = crate::db::open_memory()?;
+    alone.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE note USING fts5(title, body, tokenize = '{TOKENIZE}')"
+    ))?;
+    alone.execute("INSERT INTO note VALUES (?1, ?2)", [title, body])?;
+    Ok(alone.query_row(
+        "SELECT count(*) > 0 FROM note WHERE note MATCH ?1",
+        [every],
+        |r| r.get(0),
+    )?)
+}
+
+#[cfg(test)]
+mod tokenizer {
+    #[test]
+    fn a_saved_note_is_matched_as_the_index_matches() {
+        let index = include_str!("../migrations/index2/0001_index.sql");
+        assert!(index.contains(&format!("tokenize = '{}'", super::TOKENIZE)));
+    }
+}
+
 /// The hashes of a question and of a note's text as the cross-encoder is given them.
 type Pair = ([u8; 32], [u8; 32]);
 
@@ -384,7 +443,7 @@ impl Index {
             }
             let docs: Vec<(String, String)> = pool
                 .iter()
-                .map(|h| (h.path.clone(), format!("{}\n{}", h.title, h.body)))
+                .map(|h| (h.path.clone(), passage(&h.title, &h.body)))
                 .collect();
             let order = scores.ranked(text, &docs);
             let holding = if short {
@@ -404,7 +463,7 @@ impl Index {
                     })
                 });
                 let (answers, dropped): (Vec<Hit>, Vec<Hit>) =
-                    scored.partition(|h| h.score >= RERANK_FLOOR || holding.contains(&h.path));
+                    scored.partition(|h| stands(h.score, holding.contains(&h.path)));
                 let close = dropped.into_iter().filter(|h| h.score >= NEAR_FLOOR);
                 found.near = close.take(NEAR).collect();
                 hits = answers;
@@ -493,7 +552,7 @@ impl Index {
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL
+                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
              FROM known n LEFT JOIN {view} v ON v.id = n.id"
         ))?;
         let notes = st.query_map([], |r| {
@@ -504,6 +563,7 @@ impl Index {
                 corrects: r.get(3)?,
                 supersedes: r.get(4)?,
                 seen: r.get(5)?,
+                file_ns: r.get(6)?,
             })
         })?;
         Ok(notes.collect::<Result<_, _>>()?)

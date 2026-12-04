@@ -72,6 +72,28 @@ pub(crate) struct Named {
     pub supersedes: Option<String>,
     /// Whether the search's view holds it.
     pub seen: bool,
+    /// The earlier of when its file was made and last written: brain rewrites a file keeping its
+    /// time, which on Linux makes it a new one.
+    pub file_ns: i64,
+}
+
+impl Named {
+    /// When the note was written, then its v7 id for two of one millisecond. brain's id says when
+    /// it was minted, which a copy or a move leaves alone (an import mints one as it copies); a
+    /// note without one has its file's time.
+    fn written(&self) -> (i64, Option<uuid::Uuid>) {
+        let minted = self
+            .id
+            .as_deref()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .filter(|id| id.get_version_num() == 7)
+            .and_then(|id| {
+                let (secs, nanos) = id.get_timestamp()?.to_unix();
+                let ms = secs as i64 * 1_000 + i64::from(nanos) / 1_000_000;
+                Some((ms, Some(id)))
+            });
+        minted.unwrap_or((self.file_ns / 1_000_000, None))
+    }
 }
 
 /// The note a name answers to: one that two notes answer to names neither.
@@ -140,15 +162,8 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         if mutual || !(notes[over].seen && notes[target].seen) {
             continue;
         }
-        // A v7 id, as brain gives what it writes, says which of one day's notes came later. A
-        // note without one ranks below those, then by path.
-        let rank = |i: usize| {
-            let timed = notes[i]
-                .id
-                .as_deref()
-                .filter(|id| id.as_bytes().get(14) == Some(&b'7'));
-            (notes[i].said, timed, &notes[i].path)
-        };
+        // Of one day's notes the later written wins, then by path.
+        let rank = |i: usize| (notes[i].said, notes[i].written(), &notes[i].path);
         let held = marks.entry(target).or_insert(over);
         if rank(over) > rank(*held) {
             *held = over;
