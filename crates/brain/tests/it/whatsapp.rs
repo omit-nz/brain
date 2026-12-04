@@ -212,6 +212,35 @@ fn status_adds_what_went_wrong_and_how_long_a_ban_lasts() {
 }
 
 #[test]
+fn status_counts_the_messages_that_could_not_be_read() {
+    let h = home();
+    account(&h, "linked");
+    sql(
+        &h,
+        "UPDATE wa_account SET reviewed = 1;
+         INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+             SELECT 1, id, X'0A', 'Ana', 0 FROM vaults;
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind)
+             VALUES (1, X'0A', 'm1', 0, '2026-12-04', 'text');",
+    );
+    let stands = "WhatsApp: linked (number ending 0001)";
+    assert_eq!(tool(&h, "status"), (stands.into(), false));
+    for (id, counted) in [
+        ("m2", "1 message could not be read"),
+        ("m3", "2 messages could not be read"),
+    ] {
+        sql(
+            &h,
+            &format!(
+                "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind)
+                 VALUES (1, X'0A', '{id}', 0, '2026-12-04', 'unreadable')"
+            ),
+        );
+        assert_eq!(tool(&h, "status"), (format!("{stands}\n{counted}"), false));
+    }
+}
+
+#[test]
 fn due_tells_what_happened_to_the_link_once() {
     for cli in [true, false] {
         let h = home();

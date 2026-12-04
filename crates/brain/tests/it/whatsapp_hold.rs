@@ -3,8 +3,13 @@
 
 use std::fs;
 
+use brain_index::store::Store;
 use brain_platform::dialog;
+use brain_platform::keychain::{Item, KeyError, Keychain};
+use brain_whatsapp::SessionStore;
 use serde_json::json;
+use whatsapp_rust::wacore::store::Device;
+use whatsapp_rust::wacore::store::traits::DeviceStore;
 
 use crate::Home;
 use crate::daemon::{Daemon, until};
@@ -292,6 +297,111 @@ fn hold_needs_no_permission_question() {
         !found.iter().any(|f| f.starts_with(brain_reflex::TRACES)),
         "{found:?}"
     );
+}
+
+const SESSION_KEY: [u8; 32] = [0xa7; 32];
+const NAMES_KEY: [u8; 32] = [0x5c; 32];
+
+/// The two keys, as the folder Keychain of the made-up home holds them too.
+struct Keys;
+
+impl Keychain for Keys {
+    fn read(&self, item: Item) -> Result<Vec<u8>, KeyError> {
+        Ok(match item {
+            Item::Session => SESSION_KEY.to_vec(),
+            Item::Names => NAMES_KEY.to_vec(),
+        })
+    }
+
+    fn write(&self, _: Item, _: &[u8]) -> Result<(), KeyError> {
+        Err(KeyError::Unsupported)
+    }
+
+    fn delete(&self, _: Item) -> Result<(), KeyError> {
+        Err(KeyError::Unsupported)
+    }
+}
+
+/// Whether `text` holds `secret`: as itself, in hex, or as a list of numbers, which is how JSON
+/// and `Debug` print bytes.
+fn shows(text: &[u8], secret: &[u8]) -> bool {
+    let found =
+        |haystack: &[u8], needle: &[u8]| haystack.windows(needle.len()).any(|w| w == needle);
+    let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    let list: Vec<String> = secret.iter().map(u8::to_string).collect();
+    let packed: Vec<u8> = text
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    found(text, secret)
+        || found(&text.to_ascii_lowercase(), hex.as_bytes())
+        || found(&packed, list.join(",").as_bytes())
+}
+
+/// The doors that open the session write none of it, and neither key, into the traces, what is
+/// said or what is answered.
+#[test]
+fn key_and_session_bytes_appear_nowhere_in_the_trace() {
+    let h = home();
+    sql(
+        &h,
+        "INSERT INTO wa_account(id, vault, state) SELECT 1, id, 'linked' FROM vaults",
+    );
+    let chain = h.user.path().join("keychain");
+    fs::create_dir_all(&chain).unwrap();
+    for item in [Item::Session, Item::Names] {
+        fs::write(chain.join(item.service()), Keys.read(item).unwrap()).unwrap();
+    }
+    let store = Store::open(&h.home.path().join("data")).unwrap();
+    let session = SessionStore::new(
+        store,
+        Keys.get(Item::Session).unwrap(),
+        Keys.get(Item::Names).unwrap(),
+    )
+    .unwrap();
+    let mut device = Device::new();
+    device.pn = Some("15550000001:3@s.whatsapp.net".parse().unwrap());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(session.save(&device)).unwrap();
+    let shape = serde_json::to_value(&device).unwrap();
+    let mut secrets = vec![SESSION_KEY.to_vec(), NAMES_KEY.to_vec()];
+    for name in ["noise_key", "identity_key", "signed_pre_key"] {
+        let bytes: Vec<u8> = serde_json::from_value(shape[name].clone()).unwrap();
+        secrets.push(bytes[..32].to_vec());
+    }
+    // The search sees a key printed each way.
+    assert!(shows(b"[167, 167]", &[0xa7, 0xa7]) && shows(b"A7A7", &[0xa7, 0xa7]));
+
+    let mut said = Vec::new();
+    for action in ["hold", "unhold"] {
+        let (reply, err) = tool(&h, json!({"action": action, "chat": "+15550002222"}));
+        said.extend(reply.into_bytes());
+        // An unhold waits for a window, which needs a running brain.
+        assert!(!err || action == "unhold", "{action}");
+    }
+    said.extend(tool(&h, json!({"action": "status"})).0.into_bytes());
+    for args in [["whatsapp", "status"], ["whatsapp", "unlink"]] {
+        let out = h.brain().args(args).output().unwrap();
+        said.extend(out.stdout);
+        said.extend(out.stderr);
+    }
+
+    // The calls are traced, so there is a trace to search.
+    let traced = on_disk(&h, "whatsapp");
+    assert!(
+        traced.iter().any(|f| f.starts_with(brain_reflex::TRACES)),
+        "{traced:?}"
+    );
+    for (file, _) in [(brain_reflex::TRACES, ()), (brain_reflex::VERDICTS, ())] {
+        said.extend(fs::read(data_file(&h, file)).unwrap_or_default());
+        said.extend(fs::read(data_file(&h, &format!("{file}-wal"))).unwrap_or_default());
+    }
+    for secret in &secrets {
+        assert!(!shows(&said, secret), "a secret is in what brain wrote");
+    }
 }
 
 #[cfg(unix)]

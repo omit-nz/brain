@@ -28,8 +28,8 @@ use crate::config::Config;
 use crate::daemon::{self, must_be_running};
 use crate::out::terminal;
 
-/// Whether a link can be asked for. Not until brain stores what a linked device is sent:
-/// WhatsApp is told it arrived, and does not send it again.
+/// Whether a link can be asked for. Not until brain applies edits and deletes to what it stores
+/// and writes its notes: WhatsApp is told a message arrived, and does not send it again.
 const READY: bool = false;
 const NOT_READY: &str =
     "linking WhatsApp is not ready in this version of brain; nothing was linked";
@@ -323,6 +323,11 @@ pub fn status(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<String>> {
     };
     let mut lines = vec![format!("WhatsApp: {stands}")];
     lines.extend(store.wa_said()?);
+    lines.extend(match store.wa_unreadable()? {
+        0 => None,
+        1 => Some("1 message could not be read".to_string()),
+        n => Some(format!("{n} messages could not be read")),
+    });
     // A count and no path: an AI tool reads this too, and the files are held out of its answers.
     let kept = match store.wa_days_kept()? {
         0 => None,
