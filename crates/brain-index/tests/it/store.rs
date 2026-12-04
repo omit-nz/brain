@@ -140,8 +140,12 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
         "SELECT note, title, body FROM confirmed_words ORDER BY note",
         "SELECT id, from_note, to_note, kind, by, state, at FROM supersessions ORDER BY id",
     ];
+    let holds = conn
+        .table_exists(None, "wa_holds")
+        .unwrap()
+        .then_some("SELECT jid_hash, held_by FROM wa_holds ORDER BY jid_hash, held_by");
     let mut out = Vec::new();
-    for q in queries {
+    for q in queries.into_iter().chain(holds) {
         let mut stmt = conn.prepare(q).unwrap();
         let n = stmt.column_count();
         let rows = stmt
@@ -1353,15 +1357,17 @@ fn a_changed_status_line_dates_the_status() {
 fn an_attached_store_from_a_newer_brain_is_refused() {
     let f = Fixture::new();
     drop(f.index());
+    let (ours, newer) = (MIGRATIONS.len(), MIGRATIONS.len() + 1);
     f.store()
         .execute(
-            "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
-            [],
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+            [newer.to_string()],
         )
         .unwrap();
     let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
     assert!(
-        err.contains("schema version 3") && err.contains("brain's 2"),
+        err.contains(&format!("schema version {newer}"))
+            && err.contains(&format!("brain's {ours}")),
         "{err}"
     );
 }
@@ -2145,4 +2151,36 @@ fn a_fence_left_open_for_a_pass_tells_the_record_nothing() {
     );
     pass(&f);
     assert_eq!(told(&f, &a), before, "once it closes");
+}
+
+/// The tables WhatsApp adds hold what the source depends on: a line is one per chat, sender and
+/// message id, a person's hold and omit's stand side by side, and there is one account.
+#[test]
+fn the_whatsapp_tables_take_a_line_once_and_a_hold_per_holder() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("store.db");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&fs::read_to_string(&fixtures()[1]).unwrap())
+        .unwrap();
+    drop(Store::open(data.path()).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         INSERT INTO wa_account(id, vault, state) SELECT 1, id, 'linked' FROM vaults;
+         INSERT INTO wa_chats(id, vault, jid_hash, name, is_group) SELECT 1, id, X'01', 'A', 0 FROM vaults;
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (1, X'02', 'M', 0, '2026-12-04', 'text');
+         INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (1, X'03', 'M', 0, '2026-12-04', 'text');
+         INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person');
+         INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'crm');",
+    )
+    .unwrap();
+    for refused in [
+        "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (1, X'02', 'M', 0, '2026-12-04', 'text')",
+        "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (9, X'02', 'N', 0, '2026-12-04', 'text')",
+        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'other')",
+        "INSERT INTO wa_account(id, vault, state) SELECT 2, id, 'linked' FROM vaults",
+    ] {
+        assert!(conn.execute(refused, []).is_err(), "{refused}");
+    }
 }

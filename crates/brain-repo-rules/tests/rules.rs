@@ -1216,6 +1216,7 @@ fn every_store_schema_has_a_fixture() {
 
 /// What a person told brain lives in these tables and columns of the store; no pass reads it again.
 const TOLD: &[&str] = &[
+    "wa_holds",
     "owner",
     "confirmed",
     "confirmed_hash",

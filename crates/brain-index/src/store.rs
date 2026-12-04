@@ -22,6 +22,7 @@ const SHARE_OFF_AT: &str = "share.off_at";
 pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/store/0001_store.sql"),
     include_str!("../migrations/store/0002_shown.sql"),
+    include_str!("../migrations/store/0003_whatsapp.sql"),
 ];
 
 /// The store does not exist yet: brain is still making it.

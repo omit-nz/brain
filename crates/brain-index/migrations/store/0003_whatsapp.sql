@@ -1,0 +1,86 @@
+-- WhatsApp as a source (docs/omit/specs/2026-12-03-whatsapp-source.md). A chat's address is held
+-- as its keyed hash, never as itself.
+CREATE TABLE wa_account (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    vault TEXT NOT NULL REFERENCES vaults(id),
+    state TEXT NOT NULL CHECK (state IN ('linking', 'linked', 'unlinked', 'attention')),
+    request TEXT CHECK (request IN ('linking', 'unlink')),
+    asked_at TEXT,
+    number_tail TEXT,
+    reviewed INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
+    told INTEGER NOT NULL DEFAULT 0 CHECK (told IN (0, 1)),
+    ban_code INTEGER,
+    ban_until TEXT
+);
+
+-- The port's storage: namespaced keys, values encrypted under a key held in the Keychain.
+CREATE TABLE wa_session (key BLOB PRIMARY KEY, value BLOB NOT NULL);
+
+CREATE TABLE wa_chats (
+    id INTEGER PRIMARY KEY,
+    vault TEXT NOT NULL REFERENCES vaults(id),
+    jid_hash BLOB NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    dir TEXT,
+    is_group INTEGER NOT NULL CHECK (is_group IN (0, 1))
+);
+
+-- A held chat is only its rows here.
+CREATE TABLE wa_holds (
+    jid_hash BLOB NOT NULL,
+    held_by TEXT NOT NULL CHECK (held_by IN ('person', 'crm')),
+    delete_pending INTEGER NOT NULL DEFAULT 0 CHECK (delete_pending IN (0, 1)),
+    PRIMARY KEY (jid_hash, held_by)
+);
+
+CREATE TABLE wa_lines (
+    chat INTEGER NOT NULL REFERENCES wa_chats(id),
+    sender BLOB NOT NULL,
+    msg_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    sender_name TEXT,
+    kind TEXT NOT NULL,
+    text TEXT,
+    quote TEXT,
+    voice TEXT NOT NULL DEFAULT 'none' CHECK (voice IN ('none', 'pending', 'done')),
+    media_ref BLOB,
+    state TEXT NOT NULL DEFAULT 'live' CHECK (state IN ('live', 'edited', 'deleted')),
+    PRIMARY KEY (chat, sender, msg_id)
+);
+CREATE INDEX wa_lines_day ON wa_lines(chat, day, at);
+
+-- An edit that came before its original.
+CREATE TABLE wa_pending (
+    chat INTEGER NOT NULL REFERENCES wa_chats(id),
+    sender BLOB NOT NULL,
+    msg_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (chat, sender, msg_id, kind)
+);
+
+-- What the renderer last wrote for a day; a day too long for one file has more parts.
+CREATE TABLE wa_days (
+    chat INTEGER NOT NULL REFERENCES wa_chats(id),
+    day TEXT NOT NULL,
+    part INTEGER NOT NULL,
+    note_path TEXT NOT NULL,
+    wrote_hash BLOB NOT NULL,
+    stopped INTEGER NOT NULL DEFAULT 0 CHECK (stopped IN (0, 1)),
+    stop_told INTEGER NOT NULL DEFAULT 0 CHECK (stop_told IN (0, 1)),
+    rendered_at TEXT NOT NULL,
+    PRIMARY KEY (chat, day, part)
+);
+
+CREATE TABLE wa_pending_lids (lid TEXT PRIMARY KEY, first_seen TEXT NOT NULL, tries INTEGER NOT NULL);
+
+CREATE TABLE wa_backoff (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    attempt INTEGER NOT NULL,
+    last_up_at TEXT
+);
+
+-- Files and records whose vectors, index log and traces the daemon still owes a purge.
+CREATE TABLE wa_purge (id INTEGER PRIMARY KEY, note TEXT, path TEXT NOT NULL, queued_at TEXT NOT NULL);
