@@ -12,7 +12,7 @@ use brain_index::store::{MIGRATIONS, Store};
 use brain_index::whatsapp::{WaAccount, WaState};
 use brain_platform::clock::Clock;
 use brain_platform::keychain::{Item, KeyError, Keychain};
-use brain_whatsapp::{Deps, Ended, Event, SessionStore, Stop, Why, run};
+use brain_whatsapp::{Deps, Ended, Event, Sender, SessionStore, Stop, Why, chat_hash, run};
 use hmac::{Hmac, KeyInit, Mac};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -24,7 +24,7 @@ use whatsapp_rust::handshake::NoiseCertPolicy;
 use whatsapp_rust::store::commands::DeviceCommand;
 use whatsapp_rust::store::persistence_manager::PersistenceManager;
 use whatsapp_rust::wacore::libsignal::protocol::KeyPair;
-use whatsapp_rust::wacore::store::traits::DeviceStore;
+use whatsapp_rust::wacore::store::traits::{DeviceStore, LidPnMappingEntry, ProtocolStore};
 use whatsapp_rust::wacore::time::now_secs;
 use whatsapp_rust::wacore_binary::Node;
 use whatsapp_rust::waproto::protobuf::Message;
@@ -748,7 +748,7 @@ async fn pairing_survives_the_515_restart() {
         .event("logged in", |e| match e {
             Event::Up => Some(true),
             Event::Waiting { .. } => Some(false),
-            Event::Port(_) => None,
+            _ => None,
         })
         .await;
     assert!(no_wait, "it waited before the restart");
@@ -1146,4 +1146,177 @@ async fn signed_prekey_rotates_when_due() {
             "{days} days"
         );
     }
+}
+
+// Linked ids.
+
+fn linked_id(user: &str) -> Jid {
+    Jid::new(user, Server::Lid)
+}
+
+/// The numbers each pending linked id was looked up.
+fn pending(data: &Path) -> Vec<(String, u32)> {
+    Store::open(data).unwrap().wa_pending_lids().unwrap()
+}
+
+/// Waits until the one pending id was looked up `times`.
+async fn looked_up(data: &Path, times: u32) {
+    tokio::time::timeout(DEADLINE, async {
+        while pending(data).first().map(|p| p.1) != Some(times) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never looked up {times} times: {:?}", pending(data)));
+}
+
+/// Passes `seconds` and makes sure the next look comes exactly then.
+async fn looks_again_after(client: &Running, data: &Path, seconds: u64, times: u32) {
+    client
+        .clock
+        .advance(Duration::from_millis(seconds * 1000 - 100));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(pending(data)[0].1, times - 1, "it looked too soon");
+    client.clock.advance(Duration::from_millis(100));
+    looked_up(data, times).await;
+}
+
+impl Running {
+    /// Who the next resolved message is from.
+    async fn sender(&mut self) -> (String, Sender) {
+        self.event("said who sent a message", |e| match e {
+            Event::Sender { id, sender, .. } => Some((id, sender)),
+            _ => None,
+        })
+        .await
+    }
+}
+
+fn phone(number: &str) -> Sender {
+    Sender::Phone(number.to_owned())
+}
+
+/// A sender is their number where the message carries it or the port knows it,
+/// and else the linked id, kept to be looked up again.
+#[tokio::test(flavor = "multi_thread")]
+async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
+    let data = linked().await;
+    sessions(data.path())
+        .put_lid_mapping(&LidPnMappingEntry {
+            lid: "200000000000002".into(),
+            phone_number: "15550000012".into(),
+            created_at: 1_800_000_000,
+            updated_at: 1_800_000_000,
+            learning_source: "usync".into(),
+        })
+        .await
+        .unwrap();
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let say = async |from: &Jid, id: &str| first_message(&device, from, id, "hello").await;
+
+    // By its number: nothing to look up.
+    server.deliver(say(&Jid::new("15550000010", Server::Pn), "A").await);
+    assert_eq!(client.sender().await, ("A".into(), phone("15550000010")));
+    // The message carries the number.
+    let mut carried = say(&linked_id("200000000000001"), "B").await;
+    carried
+        .attrs
+        .insert("sender_pn", Jid::new("15550000011", Server::Pn));
+    server.deliver(carried);
+    assert_eq!(client.sender().await, ("B".into(), phone("15550000011")));
+    // The port knows it.
+    server.deliver(say(&linked_id("200000000000002"), "C").await);
+    assert_eq!(client.sender().await, ("C".into(), phone("15550000012")));
+    assert_eq!(pending(data.path()), []);
+    // Nobody knows it yet: the id stands in, and is looked up again.
+    server.deliver(say(&linked_id("200000000000003"), "D").await);
+    assert_eq!(
+        client.sender().await,
+        ("D".into(), Sender::Lid("200000000000003".into()))
+    );
+    assert_eq!(pending(data.path()), [("200000000000003".into(), 0)]);
+    // Each look waits a second longer than the one before.
+    client.clock.advance(Duration::from_secs(1));
+    looked_up(data.path(), 1).await;
+    looks_again_after(&client, data.path(), 1, 2).await;
+    looks_again_after(&client, data.path(), 2, 3).await;
+    looks_again_after(&client, data.path(), 3, 4).await;
+    // And never longer than half a minute.
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute("UPDATE wa_pending_lids SET tries = 100", [])
+        .unwrap();
+    client.clock.advance(Duration::from_secs(4));
+    looked_up(data.path(), 101).await;
+    looks_again_after(&client, data.path(), 30, 102).await;
+
+    // A later message tells the port the number, and the id is renamed.
+    let mut told = say(&linked_id("200000000000003"), "E").await;
+    told.attrs
+        .insert("sender_pn", Jid::new("15550000013", Server::Pn));
+    server.deliver(told);
+    assert_eq!(client.sender().await, ("E".into(), phone("15550000013")));
+    client.clock.advance(Duration::from_secs(30));
+    let renamed = client
+        .event("resolved the id", |e| match e {
+            Event::Resolved { lid, phone } => Some((lid, phone)),
+            _ => None,
+        })
+        .await;
+    assert_eq!(renamed, ("200000000000003".into(), "15550000013".into()));
+    assert_eq!(pending(data.path()), []);
+    client.stopped().await;
+}
+
+/// Only what a person was sent names a sender, and a held id is not kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn own_messages_name_no_sender_and_a_held_id_is_not_kept() {
+    let data = linked().await;
+    let held_chat = linked_id("200000000000004");
+    let held_sender = linked_id("200000000000005");
+    for held in [&held_chat, &held_sender] {
+        let names = Keys::default().get(Item::Names).unwrap();
+        Connection::open(data.path().join(files::STORE))
+            .unwrap()
+            .execute(
+                "INSERT INTO wa_holds(jid_hash, held_by) VALUES (?1, 'person')",
+                [chat_hash(&names, held)],
+            )
+            .unwrap();
+    }
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let own = first_message(&device, &Jid::new(OWN_NUMBER, Server::Pn), "OWN", "mine").await;
+    server.deliver(own);
+    // A newsletter is no chat.
+    let mut post = wa::Message::default();
+    post.conversation = Some("news".to_owned());
+    server.deliver(
+        NodeBuilder::new("message")
+            .attr("from", Jid::new("120363000000000002", Server::Newsletter))
+            .attr("id", "NEWS")
+            .attr("server_id", "1")
+            .attr("t", "1800000000")
+            .attr("type", "text")
+            .children([NodeBuilder::new("plaintext")
+                .bytes(post.encode_to_vec())
+                .build()])
+            .build(),
+    );
+    server.deliver(first_message(&device, &held_chat, "F", "hello").await);
+    // In a group, the chat is not held and the sender is.
+    let mut grouped = first_message(&device, &held_sender, "G", "hello").await;
+    grouped
+        .attrs
+        .insert("from", Jid::new("120363000000000001", Server::Group));
+    grouped.attrs.insert("participant", held_sender.clone());
+    server.deliver(grouped);
+    for expected in ["F", "G"] {
+        assert_eq!(client.sender().await.0, expected);
+    }
+    assert_eq!(pending(data.path()), []);
+    client.stopped().await;
 }

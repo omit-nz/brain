@@ -265,6 +265,11 @@ fn id_of(bytes: &[u8]) -> Result<u32> {
 }
 
 impl SessionStore {
+    /// The hash `chat` is held by, under this account's Names key.
+    pub(crate) fn chat_hash(&self, chat: &Jid) -> [u8; 32] {
+        crate::chat_hash(&self.rows.names, chat)
+    }
+
     /// Refuses with `NeedsLink`, before anything is written, a Session key that does not open the
     /// device the store holds.
     pub fn new(store: Store, session: Key, names: Key) -> Result<SessionStore> {

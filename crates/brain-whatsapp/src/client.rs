@@ -12,16 +12,19 @@ use jiff::{SignedDuration, Timestamp};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use whatsapp_rust::bot::Bot;
+use whatsapp_rust::client::Client as PortClient;
 use whatsapp_rust::handshake::NoiseCertPolicy;
 use whatsapp_rust::http::HttpClient;
 use whatsapp_rust::transport::TransportFactory;
 use whatsapp_rust::types::events::{ConnectFailureReason, Event as PortEvent, EventHandler};
+use whatsapp_rust::types::message::MessageSource;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::wacore::store::error::StoreError;
 use whatsapp_rust::wacore::store::traits::DeviceStore;
 use whatsapp_rust::waproto::whatsapp::device_props::PlatformType;
 use whatsapp_rust::{
-    ConflictKind, PresencePolicy, ProtocolTerminalReason, RunCompletionReason, TokioRuntime,
+    ConflictKind, Jid, PresencePolicy, ProtocolTerminalReason, RunCompletionReason, Server,
+    TokioRuntime,
 };
 
 use crate::{NeedsLink, SessionStore, backoff_delay};
@@ -53,6 +56,22 @@ pub enum Event {
     Up,
     /// No connection is made before `until`.
     Waiting { until: Timestamp },
+    /// Who sent the message `id` in `chat`, a direct chat or a group.
+    Sender {
+        chat: Jid,
+        id: String,
+        sender: Sender,
+    },
+    /// The number of a linked id that stood in for one.
+    Resolved { lid: String, phone: String },
+}
+
+/// Who a message is from, as its line names them.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sender {
+    Phone(String),
+    /// A linked id whose number is not known yet: its user part, so a line is never blank.
+    Lid(String),
 }
 
 /// Asks a running client to end. Every clone asks the same one.
@@ -240,9 +259,11 @@ impl Client {
         let _ = self.deps.events.send(event);
     }
 
-    /// Passes on what the port has told, keeping the code and length of a temporary ban.
-    fn pass_on(
+    /// Passes on what the port has told, naming who sent each message and keeping the code and
+    /// length of a temporary ban.
+    async fn pass_on(
         &self,
+        port: &PortClient,
         events: &mut UnboundedReceiver<Arc<PortEvent>>,
         ban: &mut Option<(i32, Duration)>,
     ) -> anyhow::Result<()> {
@@ -250,9 +271,72 @@ impl Client {
             if let PortEvent::TemporaryBan(told) = &*event {
                 *ban = Some((told.code.code(), told.expire));
             }
-            self.tell(Event::Port(event));
+            self.tell(Event::Port(event.clone()));
+            for message in event.messages() {
+                let source = &message.info.source;
+                let chat = &source.chat;
+                // Direct chats and groups: no status posts, no newsletters.
+                let person = chat.server.is_pn_family() || chat.server.is_lid_family();
+                if source.is_from_me || !(person || chat.server == Server::Group) {
+                    continue;
+                }
+                let sender = self.sender(port, source).await?;
+                self.tell(Event::Sender {
+                    chat: chat.clone(),
+                    id: message.info.id.to_string(),
+                    sender,
+                });
+            }
         }
         Ok(())
+    }
+
+    /// The number the message carries, then the one the port knows. Else the linked id, kept to
+    /// be looked up again.
+    async fn sender(&self, port: &PortClient, source: &MessageSource) -> anyhow::Result<Sender> {
+        let from = &source.sender;
+        let carried = [Some(from), source.sender_alt.as_ref()];
+        if let Some(number) = carried
+            .into_iter()
+            .flatten()
+            .find(|jid| jid.server.is_pn_family())
+        {
+            return Ok(Sender::Phone(number.user.to_string()));
+        }
+        if let Some(entry) = port.get_lid_pn_entry(from).await? {
+            return Ok(Sender::Phone(entry.phone_number.to_string()));
+        }
+        let chat = self.session.chat_hash(&source.chat);
+        let own = self.session.chat_hash(from);
+        self.store
+            .wa_pend_lid(&from.user, &[&chat, &own], self.deps.clock.now())?;
+        Ok(Sender::Lid(from.user.to_string()))
+    }
+
+    /// Looks every pending linked id up again, in what the port has learned: nothing is asked of
+    /// WhatsApp. Returns how long until the next look, a second more for each look the least
+    /// looked up has had, half a minute at most.
+    async fn look_up(&self, port: &PortClient) -> anyhow::Result<SignedDuration> {
+        let mut missed = Vec::new();
+        let mut least = None;
+        for (lid, tries) in self.store.wa_pending_lids()? {
+            let jid = Jid::new(lid.as_str(), Server::Lid);
+            let Some(entry) = port.get_lid_pn_entry(&jid).await? else {
+                let looked = tries.saturating_add(1);
+                least = Some(least.map_or(looked, |l: u32| l.min(looked)));
+                missed.push(lid);
+                continue;
+            };
+            self.store.wa_lid_resolved(&lid)?;
+            let phone = entry.phone_number.to_string();
+            self.tell(Event::Resolved { lid, phone });
+        }
+        if !missed.is_empty() {
+            self.store.wa_lids_tried(&missed)?;
+        }
+        Ok(SignedDuration::from_secs(
+            least.map_or(1, |l| l.min(30)).into(),
+        ))
     }
 
     /// Connects, again and again as the outcome table allows. The count of attempts is stored
@@ -345,12 +429,13 @@ impl Client {
         let mut up_since = None;
         let mut stayed = false;
         let mut ban = None;
+        let mut look_up_at = None;
         let next = loop {
             tokio::select! {
                 ended = &mut run => {
                     // Flushes what the connection left, and ends its tasks.
                     let _ = client.shutdown().await;
-                    self.pass_on(&mut events, &mut ban)?;
+                    self.pass_on(&client, &mut events, &mut ban).await?;
                     break next(&ended, ban, self.deps.clock.now());
                 }
                 _ = self.stop.stopped() => {
@@ -358,7 +443,7 @@ impl Client {
                     break Next::Stopped;
                 }
                 _ = tick.tick() => {
-                    self.pass_on(&mut events, &mut ban)?;
+                    self.pass_on(&client, &mut events, &mut ban).await?;
                     if client.is_logged_in() {
                         let now = self.deps.clock.now();
                         if up_since.is_none() {
@@ -370,11 +455,14 @@ impl Client {
                             stayed = true;
                             self.store.wa_set_backoff(0)?;
                         }
+                        if look_up_at.is_none_or(|at| now >= at) {
+                            look_up_at = Some(now + self.look_up(&client).await?);
+                        }
                     }
                 }
             }
         };
-        self.pass_on(&mut events, &mut ban)?;
+        self.pass_on(&client, &mut events, &mut ban).await?;
         Ok(next)
     }
 }
