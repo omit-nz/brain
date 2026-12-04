@@ -20,6 +20,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::Index;
 use crate::embed::RECIPE;
 use crate::recent::{self, Named};
+use crate::reindex::sha256;
 use crate::sharing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +131,57 @@ pub fn is_gap(found: &Found) -> bool {
     }
 }
 
+/// The hashes of a question and of a note's text as the cross-encoder is given them.
+type Pair = ([u8; 32], [u8; 32]);
+
+/// What the cross-encoder scored, by question and note text, for a caller that asks the same
+/// questions again. It runs each pair on its own, so a score depends on those two texts alone and
+/// a held one is what the model would say again.
+#[derive(Default)]
+pub struct Scores {
+    /// Each pair's score, and whether it was asked for since `keep_asked`.
+    held: HashMap<Pair, (f64, bool)>,
+    scored: usize,
+}
+
+impl Scores {
+    /// How many pairs the model has scored into this memory since it was made.
+    pub fn pairs_scored(&self) -> usize {
+        self.scored
+    }
+
+    /// Forgets each pair not asked for since the last call, so none is held for ever.
+    pub fn keep_asked(&mut self) {
+        self.held.retain(|_, (_, asked)| std::mem::take(asked));
+    }
+
+    /// The place and score of each of `docs` against `text`, best first. Only a pair not held goes
+    /// to the model; one it fails on is left out and not held.
+    fn ranked(&mut self, text: &str, docs: &[(String, String)]) -> Vec<(usize, f64)> {
+        let asked = sha256(text);
+        let keys: Vec<Pair> = docs.iter().map(|(_, doc)| (asked, sha256(doc))).collect();
+        let new: Vec<usize> = (0..docs.len())
+            .filter(|&i| !self.held.contains_key(&keys[i]))
+            .collect();
+        let unscored: Vec<(String, String)> = new.iter().map(|&i| docs[i].clone()).collect();
+        for r in rerank(text, &unscored, unscored.len()) {
+            self.held.insert(keys[new[r.index]], (r.score, false));
+            self.scored += 1;
+        }
+        let mut order: Vec<(usize, f64)> = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(i, key)| {
+                let (score, asked) = self.held.get_mut(key)?;
+                *asked = true;
+                Some((i, *score))
+            })
+            .collect();
+        order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        order
+    }
+}
+
 const WEIGHTS: &str = "10.0, 5.0, 1.0";
 
 const MINE: FtsConfig =
@@ -181,6 +233,16 @@ impl Index {
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
     ) -> anyhow::Result<Found> {
+        self.search_remembering(q, provider, &mut Scores::default())
+    }
+
+    /// `search`, asking the cross-encoder only for the pairs `scores` does not hold.
+    pub fn search_remembering(
+        &self,
+        q: &Query<'_>,
+        provider: Option<&dyn EmbeddingProvider>,
+        scores: &mut Scores,
+    ) -> anyhow::Result<Found> {
         if q.rerank {
             crate::embed::runtime().context("reranking needs ONNX Runtime")?;
         }
@@ -200,7 +262,7 @@ impl Index {
         }
         // Decided on what the person typed, never on a topic cut out of it below.
         let short = is_topic(&text);
-        let (mut found, judged) = self.judged(&text, short, q, provider, &[])?;
+        let (mut found, judged) = self.judged(&text, short, q, provider, &[], scores)?;
         // Asking for the latest: the topic is also asked on its own, since a question's framing
         // can leave every note under the floor, and the answer is ordered by date.
         if found.reranked
@@ -209,7 +271,7 @@ impl Index {
             if let Some(topic) = topic {
                 // The whole question may have found a note the topic alone ranks too low to
                 // judge, as in a long note about many things, so those are judged on it too.
-                let (about, _) = self.judged(&topic, short, q, provider, &judged)?;
+                let (about, _) = self.judged(&topic, short, q, provider, &judged, scores)?;
                 if about.reranked {
                     for hit in about.hits {
                         if !found.hits.iter().any(|h| h.path == hit.path) {
@@ -242,6 +304,7 @@ impl Index {
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
         also: &[String],
+        scores: &mut Scores,
     ) -> anyhow::Result<(Found, Vec<String>)> {
         let mut found = Found {
             hits: Vec::new(),
@@ -320,7 +383,7 @@ impl Index {
                 .iter()
                 .map(|h| (h.path.clone(), format!("{}\n{}", h.title, h.body)))
                 .collect();
-            let order = rerank(text, &docs, docs.len());
+            let order = scores.ranked(text, &docs);
             let holding = if short {
                 self.holding_all(text, config)?
             } else {
@@ -331,9 +394,9 @@ impl Index {
             if pool.is_empty() || !order.is_empty() {
                 judged = pool.iter().map(|h| h.path.clone()).collect();
                 let mut head: Vec<Option<Hit>> = pool.into_iter().map(Some).collect();
-                let scored = order.iter().filter_map(|r| {
-                    head[r.index].take().map(|mut h| {
-                        h.score = r.score;
+                let scored = order.into_iter().filter_map(|(at, score)| {
+                    head[at].take().map(|mut h| {
+                        h.score = score;
                         h
                     })
                 });

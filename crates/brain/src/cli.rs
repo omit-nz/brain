@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use brain_index::activity::Activity;
 use brain_index::store::{self, Updating};
-use brain_index::{Index, NOTHING_SHARED, Query, Scope, embed, is_gap};
+use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
@@ -744,7 +744,9 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
         }
     };
     if r.added + r.changed + r.removed > 0 {
-        let filled = gaps::recheck(&idx, &activity(dirs)?, provider.as_deref(), clock)?;
+        // This process ends here, so it has no earlier scores to start from.
+        let scores = &mut Scores::default();
+        let filled = gaps::recheck(&idx, &activity(dirs)?, provider.as_deref(), clock, scores)?;
         if filled > 0 {
             println!("{}", plural(filled, "gap") + " filled");
         }
