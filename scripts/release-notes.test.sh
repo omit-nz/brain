@@ -188,6 +188,36 @@ Two things:
 
 ### Straight to main'
 
+# A cherry-pick has no pull request of its own: the squash commit it copies does, with or
+# without the number in the copy's subject. A subject that only looks alike takes nothing.
+git checkout -q -b squashed
+commit "fix: picked with its number (#20)"
+pr 20 "fix: picked with its number" $'## What and why\nFirst said.'
+commit "feat: picked without it (#21)"
+pr 21 "feat: picked without it" $'## What and why\nSecond said.'
+commit "fix: only alike, and more (#22)"
+pr 22 "fix: only alike, and more" $'## What and why\nNot for these notes.'
+git checkout -q -b release v0.1.2
+# First, so no copy below has the parent and message, and so the id, of what it copies.
+commit "chore: version 0.1.3"
+commit "fix: picked with its number (#20)"
+commit "feat: picked without it"
+commit "fix: only alike"
+git tag v0.1.3
+git checkout -q main
+expect 0 "writes the notes of cherry-picks" write v0.1.2 v0.1.3
+is "a cherry-pick takes its pull request's paragraph" '### Version 0.1.3
+
+### Picked with its number (#20)
+
+First said.
+
+### Picked without it (#21)
+
+Second said.
+
+### Only alike'
+
 # gh failing part way through is a failure, not a section written from the subject.
 : >"$FIXTURES/fail-$(git rev-parse HEAD)"
 expect 1 "a gh failure writes nothing" write v0.1.1 v0.1.2
@@ -204,7 +234,7 @@ expect 0 "a release with notes passes the check" check v0.1.1
 printf '\r\n  \n' >"$FIXTURES/body-v0.1.2"
 expect 1 "a release with an empty body is refused" check v0.1.2
 says "empty body"
-expect 1 "a release that cannot be read is refused" check v0.1.3
+expect 1 "a release that cannot be read is refused" check v0.1.9
 says "release not found"
 
 exit $failed

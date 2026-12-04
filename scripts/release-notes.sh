@@ -4,8 +4,9 @@
 #   release-notes.sh write <from> <to>  one section for each pull request merged in <from>..<to>,
 #                                       oldest first: its title, and the first paragraph under
 #                                       "What and why" (or of its body), with what that paragraph
-#                                       leads into. A commit no pull request merged is listed by
-#                                       its subject.
+#                                       leads into. A cherry-pick takes the pull request of the
+#                                       squash commit it copies. A commit no pull request merged
+#                                       is listed by its subject.
 #   release-notes.sh check <tag>        fails when the tag's GitHub release has an empty body.
 #
 # Needs gh, jq, and for write the history of the range. GITHUB_REPOSITORY names the repository.
@@ -58,15 +59,39 @@ map("### " + (.title | heading)
 | join("\n\n")
 '
 
+# merged <sha>: the merged pull requests that hold the commit.
+merged() {
+  local pulls
+  pulls=$(gh api "repos/$repo/commits/$1/pulls") || return
+  jq 'map(select(.merged_at != null) | {number, title, body})' <<<"$pulls"
+}
+
+# picked <subject>: for a cherry-pick, which GitHub links to no pull request, the one that made
+# the squash commit it copies: the same subject, with that pull request's number after it.
+picked() {
+  local stem=$1 numbered='^(.*) \(#([0-9]+)\)$' log sha subject number found='[]'
+  [[ $stem =~ $numbered ]] && stem=${BASH_REMATCH[1]}
+  log=$(git log --all -F --grep="$stem (#" --format='%H %s') || return
+  while read -r sha subject; do
+    [[ $subject =~ $numbered && ${BASH_REMATCH[1]} == "$stem" ]] || continue
+    number=${BASH_REMATCH[2]}
+    found=$(merged "$sha") || return
+    found=$(jq --argjson n "$number" 'map(select(.number == $n))' <<<"$found")
+    [ "$found" = '[]' ] || break
+  done <<<"$log"
+  echo "$found"
+}
+
 write() {
-  local from=$1 to=$2 commits sha pulls entries=''
+  local from=$1 to=$2 commits sha subject pulls entries=''
   commits=$(git rev-list --reverse --topo-order --no-merges "$from..$to") || die "no range $from..$to"
   [ -n "$commits" ] || die "no commits in $from..$to"
   for sha in $commits; do
-    pulls=$(gh api "repos/$repo/commits/$sha/pulls")
-    pulls=$(jq 'map(select(.merged_at != null) | {number, title, body})' <<<"$pulls")
-    if [ "$(jq length <<<"$pulls")" = 0 ]; then
-      pulls=$(jq -n --arg t "$(git log -1 --format=%s "$sha")" '[{number: null, title: $t, body: ""}]')
+    pulls=$(merged "$sha")
+    if [ "$pulls" = '[]' ]; then
+      subject=$(git log -1 --format=%s "$sha")
+      pulls=$(picked "$subject")
+      [ "$pulls" != '[]' ] || pulls=$(jq -n --arg t "$subject" '[{number: null, title: $t, body: ""}]')
     fi
     entries+=$pulls$'\n'
   done
