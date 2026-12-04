@@ -78,10 +78,14 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 | --- | --- | --- |
 | who sent an event | `MessageInfo` carries chat, sender, from-me, an epoch `timestamp` and no time zone | wacore/src/types/message.rs:418 |
 | which scopes the handler sees | every event, status and newsletters included; Task 7 filters to direct and group | wacore/src/types/events.rs:1040 |
-| a logout | `Event::LoggedOut` with a reason and sometimes the server's copy | wacore/src/types/events.rs:1915 |
+| a logout | `Event::LoggedOut` is also sent for a locked account and an unknown conflict, so brain reads the run's completion reason instead | src/client/node_io.rs:2629 |
 | presence | `PresencePolicy::Manual` is the setting; Task 4 sets it and tests it | src/features/presence.rs:36 |
-| after every connect | an active IQ `set_passive(false)`, then the offline drain; Task 4 tests skipping it | src/client/node_io.rs:1798 |
-| reconnect | the port has its own; Task 4 turns it off with `set_auto_reconnect(false)` | src/client.rs:2079 |
+| after every connect | an active IQ `set_passive(false)`, then the offline drain; no builder option skips it, so it is on the allowlist | src/client/node_io.rs:1798 |
+| reconnect | the port has its own; Task 4 turns it off with `set_auto_reconnect(false)`, and `run` then returns on every disconnect with what the server said | src/client/accessors.rs:28, src/client/lifecycle.rs:903 |
+| what a login sends | `ib` unified_session; `iq` passive (active), abt, blocklist, privacy, usync (own devices), encrypt and w:sync:app:state; acks; `receipt` inactive, sender, peer_msg, retry and the call offer; peer `message` to the own account; with the default presence policy also `presence` available | brain: crates/brain-whatsapp/tests/it/client.rs `ALLOWED` |
+| device props | not serialized, so a store restores the defaults on load or the device registers with none | wacore/src/store/device.rs:361 |
+| signed prekey | the port rotates it by itself at login and from its keepalive when 27 days old | src/features/rotate_key.rs:19 |
+| a linked id's number | `get_lid_pn_entry` reads the cache, then the store, and asks no server | src/client/lid_pn.rs:1463 |
 | call events | `IncomingCall`, `MissedCall`, `CallEndedElsewhere`, present with voip off | wacore/src/types/events.rs:264 |
 | read receipts | an API, not sent automatically | src/receipt.rs:1329 |
 | storage | about 108 async methods in five traits, prefix scans and batches included | wacore/src/store/traits.rs:722 |
