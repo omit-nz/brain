@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use omit:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**What shipped:** Task 2 only. Task 1 was built and is held on `hold/brain-first-record-hook` (last line of the Ledger). The goal, architecture and tasks below are the plan as written.
+
 **Goal:** a Claude Code session that creates a record outside the notes folder is told at once to search brain and offer to save it.
 
 **Architecture:** `brain hook post-write` already reads every `Write` and `Edit` payload and is silent outside the notes folder. It gains one case there: a newly created Markdown file that calls itself a record gets fixed advice naming its path. The MCP server instructions are reworded so they cover writing, and the skill stops restating them.
@@ -35,7 +37,7 @@ Codebase care:
 - Tags are compared with case ignored, as the words are.
 - `.md` is matched as the vault walk matches it (`extension == "md"`).
 - The tag, name and heading test runs before `holds_secret`, so the secret read costs nothing on files that would say nothing.
-- Release (chief of staff, 4 Dec): new behaviour, so `feat:` commits and a minor version: 0.7.0, cut from a branch off `v0.6.0`, with the same commits on `main`. brain's own store takes 0.8.0. The chief tags.
+- Release (4 Dec): new behaviour, so `feat:` commits and a minor version: 0.7.0, cut from a branch off `v0.6.0`, with the same commits on `main`. brain's own store takes 0.8.0.
 
 ## Review Focus
 
@@ -60,8 +62,8 @@ none
 
 ## Handoffs
 
-- chief of staff: the release question (posted 4 Dec) and the PR.
-- brain store 2, through the chief: `docs/release.md` "Notes for 0.7.0", the own-store plan 1 and spec still call the own-store release 0.7.0; it is 0.8.0.
+- release owner: the release branch and the PR.
+- own-store work: `docs/release.md` "Notes for 0.7.0", the own-store plan 1 and spec still call the own-store release 0.7.0; it is 0.8.0.
 
 ## Library contract
 
@@ -143,6 +145,6 @@ Live check, 4 December, built binary, scratch brain and notes, no user settings 
 - A build task that leaves a `decisions.md` beside it (5 and 5): with it, advice 5 of 5, offer 5 of 5; without it, searched 4 of 5, offered 5 of 5.
 - So these rehearsals show the advice arrives and is read, and show no difference it makes: the instructions alone already get the offer in a short session. The miss it answers happened in a long, busy session, which this does not reproduce. The bar "search then offer after the advice" is not met as written: the search comes first.
 - Count: of 8,936 Markdown paths sessions on this Mac wrote, 3,907 still exist outside the vault; the hook speaks of 1, a decisions record. None ran over the 250 ms budget.
-- Ruling (chief of staff, 4 December, after the final review): Task 1's hook is taken out and kept on `hold/brain-first-record-hook`, unmerged; Task 2's wording ships alone as 0.7.0. The long or compacted session rehearsal goes to brain quality, after 7 December. The live check's bar was for the hook and was not met.
+- Ruling (4 December, after the final review): Task 1's hook is taken out and kept on `hold/brain-first-record-hook`, unmerged; Task 2's wording ships alone as 0.7.0. The long or compacted session rehearsal is run separately, after 7 December. The live check's bar was for the hook and was not met.
 - What the 10 runs each way did not show: any difference the hook makes, or anything about a long session. They also did not compare the old instruction wording with the new, so nothing measured shows the reworded instructions do better than 0.6.0's.
 - Partial long-session runs, stopped by that ruling: an offer followed in 3 of 3 runs with the hook and 3 of 3 without (2 after `/compact`, 1 at about 200k tokens of context). Too few to conclude from.

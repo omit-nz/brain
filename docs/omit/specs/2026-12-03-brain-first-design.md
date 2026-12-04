@@ -48,8 +48,8 @@ Counts from this Mac, 3 December. Throwaway scripts; no note or prompt text was 
 | A hand list of 18 client, person and project names | 22 prompts (4.6%), one name per firing at the median, two at most. How many were useful was not labelled |
 | Names the vault declares today | 1 note with `aliases`, none with `about` |
 | Markdown files sessions wrote outside the vault, in places Ruling 3 leaves read, temporary folders included | 1,032 (566 temporary). Ruling 2 flags 3: a call notes file and two records of a person's decisions, one of which is also working instructions to a build |
-| Report files on disk in the lanes' report folder | 950; flags 2, both records of decisions |
-| The two lane briefs and the call recap given as examples | both briefs quiet; the recap flagged by its name and by its tags |
+| Report files on disk in a folder of agent reports | 950; flags 2, both records of decisions |
+| Two agent briefs and a call recap given as examples | both briefs quiet; the recap flagged by its name and by its tags |
 
 The write count excludes the retired vault and treats removed repositories and worktrees as repositories. How many records the rule misses is unknown: only flagged files were read.
 
@@ -99,11 +99,11 @@ Two ways in:
 
 The index gains the names table and `brain_note::RULES` is bumped so notes already indexed are read again, with an upgrade test. The `store.db` change only adds, with its migration fixture and the last-released-binary check `CODING_STANDARDS.md` asks for. While brain is updating, or if the index is another vault's, the reflex says nothing. With the daemon stopped it answers from the last index.
 
-**Ruling 10 (chief of staff, 4 December): Part 1 is held.** Ruling 9 ships alone. In short headless sessions an offer to save followed the advice in 10 of 10 runs, and in all 10 of the same runs without the hook. The hook comes back only if a long or compacted session shows the instructions alone stop working.
+**Ruling 10 (4 December): Part 1 is held.** Ruling 9 ships alone. In short headless sessions an offer to save followed the advice in 10 of 10 runs, and in all 10 of the same runs without the hook. The hook comes back only if a long or compacted session shows the instructions alone stop working.
 
 ## Release
 
-Ruled by the chief of staff, 4 December: Ruling 9 ships on its own as 0.7.0, cut from a branch off `v0.6.0`, with the same commits on `main`. brain's own store takes 0.8.0. Part 2's `about` tool writes the record from the MCP server, so it is built after the own-store plan that gives commands that path.
+Ruled 4 December: Ruling 9 ships on its own as 0.7.0, cut from a branch off `v0.6.0`, with the same commits on `main`. brain's own store takes 0.8.0. Part 2's `about` tool writes the record from the MCP server, so it is built after the own-store plan that gives commands that path.
 
 ## Limits
 
@@ -128,7 +128,7 @@ Ruled by the chief of staff, 4 December: Ruling 9 ships on its own as 0.7.0, cut
 
 ## Build order
 
-Part 1 and Ruling 9 first: they need no new table and answer the failure seen. Then Part 2.
+Ruling 9 first, on its own (Ruling 10); Part 1 stays held. Then Part 2.
 
 ## Open for Robin
 
