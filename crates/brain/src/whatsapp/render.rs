@@ -142,9 +142,9 @@ pub fn resume(
     let save = store.save_folder(&noted.vault)?;
     // Before anything of theirs moves: nothing is archived that could not be written again.
     keep_out_of_git(&vault.root, &save.join("whatsapp").join(".gitignore"))?;
-    // So that a file the person moved is known to be elsewhere.
-    idx.reindex(vault, now)?;
     if held {
+        // So that a file the person moved is known to be elsewhere.
+        idx.reindex(vault, now)?;
         store.wa_write(|tx| {
             parts
                 .iter()
@@ -504,12 +504,12 @@ fn notes(
     };
     let mut notes = Vec::new();
     let mut note = head(1);
-    let mut empty = note.len();
+    // The first line goes into the first part, however long its header.
+    let bare = note.len();
     for line in lines {
         let entry = entry(line)?;
-        if note.len() > empty && note.len() + entry.len() >= PART_BYTES {
+        if note.len() > bare && note.len() + entry.len() >= PART_BYTES {
             let next = head(notes.len() + 2);
-            empty = next.len();
             notes.push(std::mem::replace(&mut note, next));
         }
         note.push_str(&entry);
@@ -744,7 +744,7 @@ mod tests {
                     ana,
                     "2026-12-04T07:00:00Z",
                     "Bo\n# name\u{7}",
-                    "# one\n\n---\r\nkind: rule\u{2029}```\u{85}two\ttabbed\u{1b}[2J",
+                    "# one\n\n---\r\nkind: rule\u{2029}```\u{85}two\ttabbed\u{1b}[2J\u{b}three\u{c}four",
                 )
             },
         );
@@ -775,7 +775,9 @@ mod tests {
              \x20   ---\n\
              \x20   kind: rule\n\
              \x20   ```\n\
-             \x20   two tabbed[2J\n"
+             \x20   two tabbed[2J\n\
+             \x20   three\n\
+             \x20   four\n"
         );
     }
 
@@ -791,6 +793,29 @@ mod tests {
         let note = read(&h, ANA);
         let line = format!("09:00 {}: {} [cut]\n", "n".repeat(100), "t".repeat(65_536));
         assert!(note.ends_with(&line), "{}", note.len());
+    }
+
+    /// A turn writes newest first, so yesterday's note may be still to come; a restored day keeps
+    /// its note and not its lines.
+    #[test]
+    fn yesterday_is_linked_before_it_is_written_and_after_its_lines_are_gone() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        let linked = "[Yesterday](2026-12-03.md)";
+        keep(&h, &said(ana, "2026-12-03T07:00:00Z", "Ana", "one"));
+        line(&h, ana, "07:00", "two");
+        write(&h, ana);
+        assert!(read(&h, ANA).contains(linked), "to come");
+
+        write_on(&h, ana, "2026-12-03").unwrap();
+        h.run("DELETE FROM wa_lines WHERE day = '2026-12-03'");
+        line(&h, ana, "07:01", "three");
+        write(&h, ana);
+        let note = read(&h, ANA);
+        assert!(
+            note.contains(linked) && note.contains("three"),
+            "written: {note}"
+        );
     }
 
     #[test]
@@ -827,6 +852,35 @@ mod tests {
         write(&h, ana);
         assert!(!there(&h, &files[1]) && !there(&h, &files[2]));
         assert_eq!(parts(&h), [format!("{DAY} 1 {ANA}")]);
+    }
+
+    /// A sender who changed their name with every message can make a header that leaves no room.
+    #[test]
+    fn no_part_of_a_day_is_a_header_alone() {
+        let said = |sender_name: String, text: String| WaShown {
+            sender_name,
+            at: 0,
+            utc_offset: 0,
+            text,
+            quote: None,
+        };
+        let long = "\u{1d6fc}".repeat(TEXT_CHARS);
+        let mut lines = vec![said("Ana".to_string(), long)];
+        lines.extend(
+            (0..2_100).map(|n| said(format!("{n:0>4}{}", "\u{1d6fc}".repeat(96)), "x".into())),
+        );
+        let noted = WaNoted {
+            vault: String::new(),
+            jid_hash: Vec::new(),
+            name: "Ana".to_string(),
+            group: true,
+            dir: None,
+        };
+
+        let parts = notes(&noted, DAY.parse().unwrap(), false, &lines).unwrap();
+
+        assert!(parts.len() > 1);
+        assert!(parts.iter().all(|part| part.contains("\n00:00 ")));
     }
 
     /// A part left over that the person changed, or took away, is theirs like any other.
@@ -901,6 +955,8 @@ mod tests {
             let ana = chat(&h, 1, "Ana");
             line(&h, ana, "07:00", "one");
             write(&h, ana);
+            let hash = || texts(&h, "SELECT lower(hex(wrote_hash)) FROM wa_days");
+            let wrote = hash();
             let root = &h.vault.root;
             let away = match what {
                 "moved" => Some("kept.md"),
@@ -927,12 +983,17 @@ mod tests {
             }
             assert_eq!(parts(&h), [format!("{DAY} 1 {ANA} stopped")], "{what}");
             assert!(waiting(&h).is_empty(), "{what}");
-            // Stopped for good, whatever stands there later.
-            if what == "deleted" {
+            assert_eq!(hash(), wrote, "{what}");
+            // Stopped for good, whatever stands there later: nothing, or brain's own note again.
+            if let Some(from) = away {
+                rename_within(root, Path::new(from), Path::new(ANA)).unwrap();
+            }
+            if what == "deleted" || away.is_some() {
+                let before = fs::read(root.join(ANA)).ok();
                 line(&h, ana, "07:02", "three");
                 write(&h, ana);
-                assert!(!there(&h, ANA));
-                assert!(waiting(&h).is_empty());
+                assert_eq!(fs::read(root.join(ANA)).ok(), before, "{what}");
+                assert!(waiting(&h).is_empty(), "{what}");
             }
         }
     }
@@ -968,6 +1029,44 @@ mod tests {
         assert_eq!(
             texts(&h, "SELECT '' || length(wrote_hash) FROM wa_days"),
             ["32"]
+        );
+    }
+
+    /// A file is written over only while it holds what was looked at. Two parts recorded at one
+    /// path stand in for a person writing between the look and the write.
+    #[test]
+    fn a_file_that_changed_since_it_was_looked_at_is_not_written_over() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        let long = "x".repeat(60_000);
+        for minute in 10..30 {
+            line(&h, ana, &format!("07:{minute}"), &long);
+        }
+        write(&h, ana);
+        h.run(&format!(
+            "UPDATE wa_days SET note_path = '{ANA}',
+                 wrote_hash = (SELECT wrote_hash FROM wa_days WHERE part = 1) WHERE part = 2"
+        ));
+        h.store()
+            .wa_write(|tx| tx.name_chat(ana, "Ana", "Ana B"))
+            .unwrap();
+
+        write_on(&h, ana, DAY).unwrap_err();
+
+        assert!(read(&h, ANA).contains("# Ana B, 2026-12-04\n"));
+    }
+
+    #[test]
+    fn what_the_log_says_of_a_failure_carries_no_path() {
+        let changed = io::Error::other("0-inbox/whatsapp/Quokka/2026-12-04.md changed");
+
+        assert_eq!(
+            format!("{:#}", unnamed(changed.into())),
+            "brain could not write a chat's note and tries again: other error"
+        );
+        assert_eq!(
+            format!("{:#}", unnamed(anyhow!("no rule"))),
+            "brain could not write a chat's note and tries again: no rule"
         );
     }
 
@@ -1113,7 +1212,7 @@ mod tests {
             assert!(!there(&h, ANA), "{queued}");
             assert_eq!(waiting(&h).len(), 1, "{queued}");
             h.run("DELETE FROM wa_purge");
-            h.queue("0-inbox/whatsapp/Anab");
+            h.queue("0-inbox/whatsapp/An");
             write(&h, ana);
             assert!(there(&h, ANA), "{queued}");
         }
@@ -1141,7 +1240,8 @@ mod tests {
             ("CONIN$", "chat-CONIN$"),
             ("PRN", "chat-PRN"),
             ("CONOUT$", "chat-CONOUT$"),
-            ("COM10", "COM10"),
+            ("COM12", "COM12"),
+            ("Com", "Com"),
             ("Console", "Console"),
         ] {
             assert_eq!(plain_name(name), dir, "{name:?}");
@@ -1183,6 +1283,10 @@ mod tests {
                 "\u{e5}sa-03030303-2"
             ]
         );
+        // As a disk that ignores case may take them for one.
+        for (one, other) in [("Stra\u{df}e", "STRASSE"), ("\u{3f4}", "\u{3b8}")] {
+            assert_eq!(fold(one), fold(other), "{one} {other}");
+        }
     }
 
     #[test]
@@ -1277,6 +1381,13 @@ mod tests {
 
         assert_eq!(read(&h, ignore).as_bytes(), text);
         assert!(there(&h, ANA));
+
+        // A later rule wins, so the rule that is not last is no rule.
+        let undone = Path::new(ignore);
+        write_atomic(&h.vault.root, undone, b"*\n!*.md\n", Privacy::Normal).unwrap();
+        line(&h, ana, "07:01", "two");
+        write(&h, ana);
+        assert_eq!(read(&h, ignore), "*\n!*.md\n*\n");
     }
 
     /// With no rule keeping it out of git, no note is written, and the day waits.
@@ -1552,7 +1663,8 @@ mod tests {
     /// old one that was moved stays out.
     #[test]
     fn resume_takes_a_day_with_held_words_and_keeps_a_moved_copy_out() {
-        for stopped in [0, 1] {
+        // Whether anything has read the notes since the file was moved.
+        for (stopped, seen) in [(0, true), (1, false)] {
             let h = chats();
             let club = chat(&h, 3, "Ana");
             keep(
@@ -1568,8 +1680,10 @@ mod tests {
             idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
             let moved = record_at(&h, ANA);
             rename_within(&h.vault.root, Path::new(ANA), Path::new("kept.md")).unwrap();
-            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
-            assert_eq!(record_at(&h, "kept.md"), moved);
+            if seen {
+                idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+                assert_eq!(record_at(&h, "kept.md"), moved);
+            }
             hold(&h, 2, HeldBy::Crm, Delete::Now);
             h.run(&format!(
                 "UPDATE wa_days SET stopped = {stopped}, removing = 1, resume_asked = 1"
@@ -1600,6 +1714,29 @@ mod tests {
         again(&h, ana).unwrap();
 
         assert!(kept_out(&h).is_empty(), "{:?}", kept_out(&h));
+    }
+
+    /// The index loses what it read of the old note in the same step that lets the day back in.
+    #[test]
+    fn resume_leaves_nothing_of_the_old_note_in_the_index() {
+        let (h, ana) = stopped();
+        h.index().reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        let read_words = || {
+            rusqlite::Connection::open(h.dirs.data.join(brain_index::files::INDEX))
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM notes_content WHERE body LIKE '%words%'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(read_words(), 1);
+        h.run("UPDATE wa_days SET held_words = 1");
+
+        again(&h, ana).unwrap();
+
+        assert_eq!(read_words(), 0);
     }
 
     /// With every line gone the person's file is still archived and the held words forgotten.
