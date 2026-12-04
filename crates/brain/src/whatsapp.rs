@@ -1177,10 +1177,48 @@ pub(super) mod tests {
                 .sql()
                 .query_row("SELECT count(*) FROM wa_kept", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(kept, 1, "{case}");
+            // The moved day and the one brain deleted: every day of the held group, and none of
+            // the other's.
+            assert_eq!(kept, 2, "{case}");
             let said = status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
             // The moved day of the held group, and the other group's, which is not as written.
             assert!(said.contains("2 day notes you changed"), "{case}: {said}");
+        }
+    }
+
+    /// A day the person moved before their own hold of its chat stays on disk, and is as much of
+    /// the held chat as what brain deletes.
+    #[test]
+    fn a_day_moved_before_the_persons_own_hold_is_kept_out() {
+        for indexed in [true, false] {
+            let h = home();
+            let mut idx = h.index();
+            let day = group_day(&h, 1, "words", false);
+            let (mine, other) = ("0-inbox/mine.md", "0-inbox/other.md");
+            h.put(other);
+            h.sql()
+                .execute_batch(&format!(
+                    "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                         SELECT 2, id, X'0D', 'Other', 1 FROM vaults;
+                     INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+                         VALUES (2, '2026-12-01', 1, '{other}', X'00', 'x');"
+                ))
+                .unwrap();
+            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+            rename_within(&h.vault.root, Path::new(&day), Path::new(mine)).unwrap();
+            if indexed {
+                idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+            }
+
+            hold(&h, 0x0C, HeldBy::Person);
+            h.purge(&mut idx).unwrap();
+            idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+
+            assert!(h.vault.root.join(mine).exists(), "indexed {indexed}");
+            assert!(idx.lookup(mine).unwrap().is_none(), "indexed {indexed}");
+            assert!(idx.lookup(other).unwrap().is_some(), "indexed {indexed}");
+            let listed: Vec<_> = crate::inbox::paths(&h.vault, &idx).unwrap().collect();
+            assert_eq!(listed, [Path::new(other)], "indexed {indexed}");
         }
     }
 

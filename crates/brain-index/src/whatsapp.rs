@@ -398,14 +398,14 @@ impl WaTx<'_> {
                  AND (chat, day) IN (SELECT chat, day FROM wa_lines WHERE sender = ?1)",
             params![jid_hash, crm],
         )?;
-        // Such a day goes with its group, and a file the person moved out of the group's folder
-        // stays: from here its record is what keeps it out.
+        // The chat's days go with it, and a file the person moved out of its folder stays,
+        // whether or not the daemon has seen the move: from here its record is what keeps it out.
         self.0.execute(
             &format!(
                 "INSERT OR IGNORE INTO wa_kept(note)
                  SELECT p.note FROM wa_days d JOIN wa_chats c ON c.id = d.chat
                      JOIN {PATHS} p ON p.path = d.note_path AND p.vault = c.vault
-                 WHERE c.jid_hash = ?1 AND d.held_words = 1"
+                 WHERE c.jid_hash = ?1"
             ),
             [jid_hash],
         )?;
@@ -1123,8 +1123,8 @@ fn at_or_under(path: &str, root: &str) -> String {
 }
 
 /// `readable`: the index's notes without those of a held chat, those still to be deleted, and day
-/// notes with words of a sender the company's records hold; such day notes wherever they were
-/// moved. Every answer reads notes through it, so a hold takes them out before any file goes.
+/// notes with words of a sender the company's records hold; such day notes and a held chat's
+/// wherever they were moved. Every answer reads notes through it, so a hold takes them out before any file goes.
 pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     let mine = "(SELECT value FROM main.meta WHERE key = 'vault')";
     let held = "EXISTS (SELECT 1 FROM store.wa_holds h WHERE h.jid_hash = c.jid_hash)";
