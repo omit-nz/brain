@@ -31,7 +31,7 @@ Codebase care:
 - Tags are compared with case ignored, as the words are.
 - `.md` is matched as the vault walk matches it (`extension == "md"`).
 - The tag, name and heading test runs before `holds_secret`, so the secret read costs nothing on files that would say nothing.
-- Release: `fix:` commits, so they can be cherry-picked onto a branch from `v0.6.0` as a patch. The chief tags.
+- Release (chief of staff, 4 Dec): new behaviour, so `feat:` commits and a minor version: 0.7.0, cut from a branch off `v0.6.0`, with the same commits on `main`. brain's own store takes 0.8.0. The chief tags.
 
 ## Review Focus
 
@@ -102,7 +102,7 @@ Search brain for it first (search_my_brain). Then offer to keep it: if the perso
 - [ ] **Step 3:** implement.
 - [ ] **Step 4:** the same command passes.
 - [ ] **Step 5:** the four docs: `post-write` now also reads a newly created file outside the notes folder, records nothing about it, and quotes only its path.
-- [ ] **Step 6:** commit `fix: a record written outside your notes is said, with how to keep it`.
+- [ ] **Step 6:** commit `feat: a record written outside your notes is said, with how to keep it`.
 
 ### Task 2: the instructions cover writing, and the skill points at them
 
@@ -114,7 +114,7 @@ Search brain for it first (search_my_brain). Then offer to keep it: if the perso
 - [ ] **Step 2:** `cargo nextest run -p brain instructions`; fails on the text.
 - [ ] **Step 3:** the same two edits in `mcp.rs`. In `plugin/SKILL.md` keep the frontmatter, the heading and the first sentence, and replace the bullets with: "The brain MCP server's instructions say how to search, what to offer to save and how to treat what comes back. Follow them." Add "or before writing about it" to the description.
 - [ ] **Step 4:** `cargo nextest run -p brain` passes.
-- [ ] **Step 5:** commit `fix: search brain before writing, not only before answering`.
+- [ ] **Step 5:** commit `feat: search brain before writing, not only before answering`.
 
 ### Task 3: live check
 

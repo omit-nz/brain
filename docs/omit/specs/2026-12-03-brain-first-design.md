@@ -101,7 +101,7 @@ The index gains the names table and `brain_note::RULES` is bumped so notes alrea
 
 ## Release
 
-My call: built on `main` and shipped with 0.7.0, whose tag waits for all of its own-store plans (`docs/omit/plans/2026-12-02-own-store-1-record.md:29`). Part 1 needs nothing from those plans. Part 2's `about` tool writes the record from the MCP server, so it is built after the plan that gives commands that path. The other choice is a 0.6.x release of Part 1 alone, cut from `v0.6.0`.
+Ruled by the chief of staff, 4 December: Part 1 and Ruling 9 ship on their own as 0.7.0, cut from a branch off `v0.6.0`, with the same commits on `main`. brain's own store takes 0.8.0. Part 2's `about` tool writes the record from the MCP server, so it is built after the own-store plan that gives commands that path.
 
 ## Limits
 
