@@ -46,6 +46,9 @@ pub fn is_chat_note(raw: &str) -> bool {
 pub struct Renderer {
     /// When each chat was last written.
     last: HashMap<i64, Timestamp>,
+    /// The days that failed or wait, each with the turn that last tried it.
+    unsettled: HashMap<(i64, Date), u64>,
+    turns: u64,
 }
 
 impl Renderer {
@@ -60,7 +63,7 @@ impl Renderer {
         let Some(id) = store.vault_here(&vault.root)? else {
             return Ok(());
         };
-        let due: Vec<(i64, Date)> = store
+        let mut due: Vec<(i64, Date)> = store
             .wa_stale(&id)?
             .into_iter()
             .filter(|(chat, _)| {
@@ -68,14 +71,21 @@ impl Renderer {
                     !(SignedDuration::ZERO..PACE).contains(&now.duration_since(*at))
                 })
             })
-            .take(TURN)
             .collect();
+        // A day that failed or waits goes behind those not tried yet, the one tried longest ago
+        // first, so that none keeps another from its turn.
+        due.sort_by_key(|day| self.unsettled.get(day).copied());
+        self.turns += 1;
         let save = store.save_folder(&id)?;
         let mut failed = Ok(());
-        for (chat, date) in due {
+        for (chat, date) in due.into_iter().take(TURN) {
             self.last.insert(chat, now);
             let written = day(&store, &vault.root, &save, chat, date, now);
-            failed = failed.and(written);
+            match written {
+                Ok(true) => self.unsettled.remove(&(chat, date)),
+                _ => self.unsettled.insert((chat, date), self.turns),
+            };
+            failed = failed.and(written.map(drop));
         }
         failed.map_err(unnamed)
     }
@@ -91,7 +101,7 @@ pub fn unnamed(error: anyhow::Error) -> anyhow::Error {
 }
 
 /// Writes the note of the chat `chat` for `day` into the vault at `root`, when brain may. What it
-/// did before a failure stays recorded.
+/// did before a failure stays recorded. `false` when the day is still to be written.
 pub fn day(
     store: &Store,
     root: &Path,
@@ -99,15 +109,16 @@ pub fn day(
     chat: i64,
     day: Date,
     now: Timestamp,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     // Each pass is one transaction from its first read to its record, so no hold passes it.
     let pass = || store.wa_write(|tx| Ok(write(tx, root, save, chat, day, now)))?;
     // The first records what is about to be written, the second writes it. Rows that change
     // between the two have the second record anew, and a later turn writes.
-    if pass()? == Pass::Claimed {
-        pass()?;
+    let mut done = pass()?;
+    if done == Pass::Claimed {
+        done = pass()?;
     }
-    Ok(())
+    Ok(done == Pass::Settled)
 }
 
 /// How far a pass got with a day.
@@ -190,7 +201,7 @@ pub fn resume(
         }
         tx.drop_day(chat, day)
     })?;
-    self::day(store, &vault.root, &save, chat, day, now)
+    self::day(store, &vault.root, &save, chat, day, now).map(drop)
 }
 
 /// Whether `path` is one of `queued` or inside one, as a disk that ignores case has it.
@@ -670,6 +681,7 @@ mod tests {
             day.parse().unwrap(),
             Timestamp::UNIX_EPOCH,
         )
+        .map(drop)
     }
 
     fn write(h: &Home, chat: i64) {
@@ -1775,6 +1787,74 @@ mod tests {
         assert_eq!(waiting(&h), [(ana, first)]);
         turn(&h, &mut renderer, 11_000).unwrap();
         assert!(waiting(&h).is_empty());
+    }
+
+    /// A line of the chat `chat` on each of `days` days from `first`. The days.
+    fn days(h: &Home, chat: i64, first: &str, days: i64) -> Vec<Date> {
+        let first: Date = first.parse().unwrap();
+        (0..days)
+            .map(|n| {
+                let day = first.checked_add(jiff::Span::new().days(n)).unwrap();
+                keep(h, &said(chat, &format!("{day}T07:00:00Z"), "Ana", "one"));
+                day
+            })
+            .collect()
+    }
+
+    #[test]
+    fn failing_days_do_not_starve_older_ones() {
+        let h = chats();
+        let (secret, club) = (chat(&h, 1, "Quokka"), chat(&h, 2, "Club"));
+        h.put("0-inbox/whatsapp/Quokka");
+        days(&h, secret, "2026-10-01", 50);
+        days(&h, club, "2026-09-01", 1);
+        let mut renderer = Renderer::default();
+
+        turn(&h, &mut renderer, 10_000).unwrap_err();
+        turn(&h, &mut renderer, 11_000).unwrap_err();
+
+        assert!(there(&h, "0-inbox/whatsapp/Club/2026-09-01.md"));
+    }
+
+    /// More days wait than a turn takes: each is tried again in its turn, the one tried longest
+    /// ago first.
+    #[test]
+    fn every_waiting_day_is_tried_again_in_its_turn() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        let all = days(&h, ana, "2026-09-01", 51);
+        for day in &all {
+            h.queue(&format!("0-inbox/whatsapp/Ana/{day}.md"));
+        }
+        let mut renderer = Renderer::default();
+        turn(&h, &mut renderer, 10_000).unwrap();
+        turn(&h, &mut renderer, 11_000).unwrap();
+        let oldest = format!("0-inbox/whatsapp/Ana/{}.md", all[0]);
+        h.run(&format!("DELETE FROM wa_purge WHERE path = '{oldest}'"));
+
+        turn(&h, &mut renderer, 12_000).unwrap();
+        turn(&h, &mut renderer, 13_000).unwrap();
+
+        assert!(there(&h, &oldest));
+    }
+
+    #[test]
+    fn a_day_that_was_written_at_last_is_among_the_newest_again() {
+        let h = chats();
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:00", "one");
+        h.queue(ANA);
+        let mut renderer = Renderer::default();
+        turn(&h, &mut renderer, 10_000).unwrap();
+        h.run("DELETE FROM wa_purge");
+        turn(&h, &mut renderer, 11_000).unwrap();
+        assert!(read(&h, ANA).ends_with("one\n"));
+        days(&h, ana, "2026-09-01", 50);
+        line(&h, ana, "07:01", "two");
+
+        turn(&h, &mut renderer, 12_000).unwrap();
+
+        assert!(read(&h, ANA).ends_with("two\n"));
     }
 
     /// A notes folder that is away has its files still, wherever it is.
