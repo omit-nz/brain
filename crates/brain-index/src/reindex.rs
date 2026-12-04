@@ -6,6 +6,7 @@
 //! read. Content goes in batches of 200, each committed to the store and then to the index, so a
 //! killed pass keeps its whole batches and the next pass finishes the rest.
 
+use brain_platform::fs::is_folder;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -142,7 +143,7 @@ impl Index {
     pub fn reindex(&mut self, vault: &Vault, now: Timestamp) -> anyhow::Result<Reindexed> {
         // P1. A vault folder that is gone would read as a vault with no notes and lose them all.
         anyhow::ensure!(
-            vault.root.is_dir(),
+            is_folder(&vault.root),
             "the vault folder {} is not there; the index is left as it was",
             vault.root.display()
         );

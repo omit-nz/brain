@@ -23,6 +23,12 @@ pub fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+/// A folder at `path` itself: a link there is not the folder, which may have moved and left it
+/// behind, and may lead anywhere.
+pub fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
 /// Refuses a relative path that leaves `root` or passes through a link on the way, so a vault
 /// another app can write cannot redirect a write elsewhere.
 fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {

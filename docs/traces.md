@@ -14,7 +14,8 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   is kept.
 - The same file holds a run for each call of a tool an AI tool makes through `brain mcp`: the
   tool, the door it came by, when it was answered, what it asked, how long the reply was, whether
-  it failed, and the ids of the notes the reply named. No reply is kept. A capture, a correction,
+  it failed, and the ids of the notes the reply named. The folder a `share` call names is kept as asked,
+  as every argument is. No reply is kept. A capture, a correction,
   a room post, their titles, the note a correction names and the room and session names of a call
   that failed are kept as their length, and so is anything over 2,000 characters. A question is kept as asked, so it holds whatever words were put
   in it. A call refused before it reaches its tool is not recorded, nor is one brain fails inside,
@@ -22,7 +23,8 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   back, and they age out and are purged as the other runs are.
 - The same file holds a run for each pass of `brain memory follow` that changed something, with the
   full text of each memory it copied or updated.
-- When a note is removed, or stops being shared, the runs and verdicts holding its text, and the
+- When a note is removed, or stops being shared by a change to its file or its place (a change of
+  the shared folder, `share off` included, purges nothing), the runs and verdicts holding its text, and the
   tool calls that named it, are purged at the next index pass, labelled verdicts too. That is tried once: what a pass that was cut short
   or a busy store misses ages out with the rest.
 - A followed memory that `brain memory follow` archived is set aside, not removed: archiving purges

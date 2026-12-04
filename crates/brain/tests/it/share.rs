@@ -38,13 +38,45 @@ fn request(h: &Home) -> Option<Value> {
     Some(serde_json::from_slice(&raw).unwrap())
 }
 
-/// Holds the writer's lock, as a running daemon does.
-fn writer(h: &Home) -> Lock {
+/// `brain index` and the others hold the writer's lock too, and open no window.
+#[test]
+fn another_writer_is_not_read_as_the_daemon() {
+    let h = two();
+    let _writer = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let said = refused(&h, "work");
+    assert!(
+        said.contains("brain is not running") || said.contains("macOS only"),
+        "{said}"
+    );
+    assert_eq!(h.json(&["status", "--json"])["daemon"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_daemon_waiting_for_a_writer_is_running() {
+    let h = two();
+    let _writer = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let d = Daemon::start_with(&h, &[]);
+    until(
+        "the daemon waiting",
+        || d.stderr().contains("waiting for another brain writer"),
+        || d.stderr(),
+    );
+    assert_eq!(h.json(&["status", "--json"])["daemon"], true);
+    #[cfg(target_os = "macos")]
+    {
+        h.run(&["share", "work"]);
+        assert!(request(&h).is_some());
+    }
+}
+
+/// Holds the daemon's lock, as a running daemon does.
+fn daemon_lock(h: &Home) -> Lock {
     Lock::acquire(
         &h.home
             .path()
             .join("data")
-            .join(brain_index::files::WRITER_LOCK),
+            .join(brain_index::files::DAEMON_LOCK),
     )
     .unwrap()
 }
@@ -108,7 +140,7 @@ fn share_says_to_start_the_daemon() {
 #[test]
 fn share_outside_macos_says_so() {
     let h = two();
-    let _daemon = writer(&h);
+    let _daemon = daemon_lock(&h);
     let said = refused(&h, "work");
     assert!(said.contains("macOS only"), "{said}");
 }
@@ -134,7 +166,7 @@ fn share_refusal_does_not_echo_raw_input() {
 fn share_stores_the_folder_as_the_disk_spells_it() {
     let h = two();
     h.put("Notes/Deep/c.md", "quokka\n");
-    let _daemon = writer(&h);
+    let _daemon = daemon_lock(&h);
     let absolute = h.vault.path().join("Notes");
     for (typed, spelled) in [
         ("./Notes/", "Notes"),
@@ -160,7 +192,7 @@ fn share_stores_the_folder_as_the_disk_spells_it() {
 #[test]
 fn share_refuses_a_folder_outside_the_vault() {
     let h = two();
-    let _daemon = writer(&h);
+    let _daemon = daemon_lock(&h);
     let outside = tempfile::tempdir().unwrap();
     for typed in ["../x", "work/../..", outside.path().to_str().unwrap()] {
         let said = refused(&h, typed);
@@ -178,7 +210,7 @@ fn share_refuses_a_folder_reached_through_a_link() {
     let h = two();
     h.put("work/sub/c.md", "quokka\n");
     std::os::unix::fs::symlink(h.vault.path().join("work"), h.vault.path().join("linked")).unwrap();
-    let _daemon = writer(&h);
+    let _daemon = daemon_lock(&h);
     for typed in ["linked", "linked/sub"] {
         let said = refused(&h, typed);
         assert!(said.contains("reached through a link"), "{said}");
@@ -200,7 +232,7 @@ fn share_refuses_a_folder_that_is_never_shared() {
         .unwrap()
         .execute("UPDATE vaults SET save_folder = 'saved'", [])
         .unwrap();
-    let _daemon = writer(&h);
+    let _daemon = daemon_lock(&h);
     for typed in ["private", "a/inbox", "0-inbox"] {
         let said = refused(&h, typed);
         assert!(said.contains("is always private"), "{said}");
@@ -266,7 +298,7 @@ fn status_and_the_next_ask_say_a_window_that_did_not_work() {
         status.contains("the last window did not work: no screen to ask on"),
         "{status}"
     );
-    let _daemon = writer(&h);
+    let _daemon = daemon_lock(&h);
     let out = h.brain().args(["share", "work"]).output().unwrap();
     let said =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
@@ -456,7 +488,7 @@ fn a_long_window_failure_does_not_flood_a_session() {
         .unwrap()
         .set_meta("share.result", &format!("failed: {}", "<".repeat(100_000)))
         .unwrap();
-    let _daemon = writer(&h);
+    let _daemon = daemon_lock(&h);
     let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
     assert!(!err, "{reply}");
     assert!(reply.len() < 3_000, "{} bytes", reply.len());
@@ -750,4 +782,22 @@ fn the_window_counts_notes_saved_just_before_the_ask() {
     wait_result(&h, &d, "no");
     let said = &shown(&h)[0];
     assert!(said.contains("6 notes in \"work\""), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_over_a_link_left_where_the_folder_was_opens_no_window() {
+    let h = two();
+    let root = h.vault.path().canonicalize().unwrap();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    d.wait_for_passes(1);
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::create_dir(elsewhere.path().join("work")).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &root).unwrap();
+    let request = json!({"vault": root, "folder": "work", "at": SystemClock.now(), "offs": 0});
+    leave_raw(&h, &request.to_string());
+    wait_result(&h, &d, "failed");
+    assert!(result(&h).contains("is not there"), "{}", result(&h));
+    assert_eq!(shown(&h), Vec::<String>::new());
 }

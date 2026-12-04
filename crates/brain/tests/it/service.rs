@@ -196,6 +196,201 @@ fn the_plist_is_not_written_through_a_link() {
     assert!(s.stub.calls().is_empty());
 }
 
+/// The login item of the person's own brain, the one with no `BRAIN_HOME`.
+#[cfg(target_os = "macos")]
+fn own_agent(s: &Setup) -> (PathBuf, String) {
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.plist");
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    let plist = brain_platform::service::plist(
+        Path::new("/Users/sam/brain"),
+        Path::new("/Users/sam/daemon.log"),
+        None,
+    );
+    fs::write(&agent, &plist).unwrap();
+    (agent, plist)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brain_leaves_the_persons_login_item_alone() {
+    for command in ["start", "stop"] {
+        let s = Setup::new(true);
+        s.h.init();
+        let (agent, before) = own_agent(&s);
+        let out = s.brain(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command}: {said}");
+        assert!(said.contains("belongs to another brain"), "{said}");
+        assert!(said.contains("`brain daemon` in a terminal"), "{said}");
+        assert_eq!(fs::read_to_string(&agent).unwrap(), before, "{command}");
+        assert!(s.stub.calls().is_empty(), "{command}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_brain_replaces_and_stops_its_own_login_item() {
+    let s = Setup::new(true);
+    s.h.init();
+    for command in ["start", "start", "stop"] {
+        let out = s.brain(&[command]);
+        assert!(
+            out.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brains_update_restarts_no_one_elses_daemon() {
+    let s = Setup::new(true);
+    own_agent(&s);
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(!stdout.contains("restarted the daemon"), "{stdout}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("belongs to another brain"), "{said}");
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_says_when_it_cannot_read_the_login_item() {
+    let s = Setup::new(true);
+    let (agent, _) = own_agent(&s);
+    fs::remove_file(&agent).unwrap();
+    fs::create_dir(&agent).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("did not restart"), "{said}");
+    assert!(said.contains(&agent.display().to_string()), "{said}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_restart_says_what_tries_again() {
+    let s = Setup::new(true);
+    fs::write(
+        s.stub.path(),
+        "#!/bin/sh\n[ \"$1\" != kickstart ] || exit 5\n",
+    )
+    .unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("`brain start` tries again"), "{said}");
+}
+
+/// A scratch brain run from its own install, beside the person's login item.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_init_names_only_what_it_can_do() {
+    let s = Setup::new(true);
+    own_agent(&s);
+    let exe =
+        s.h.home
+            .path()
+            .join("data/bin/brain-current")
+            .join(brain::update::exe_name());
+    fs::copy(crate::built(), &exe).unwrap();
+    for run in ["first", "second"] {
+        let out = crate::confined(&exe, s.user.path())
+            .args(["init", "--me", "robin", "--vault"])
+            .arg(s.h.vault.path())
+            .env("BRAIN_HOME", s.h.home.path())
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .env_remove("ORT_DYLIB_PATH")
+            .env_remove("LL_MODELS_DIR")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{run}: {said}");
+        assert!(
+            said.contains("`brain daemon` in a terminal"),
+            "{run}: {said}"
+        );
+        assert!(!said.contains("`brain start`"), "{run}: {said}");
+        assert!(s.stub.calls().is_empty(), "{run}: {:?}", s.stub.calls());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_persons_own_brain_may_change_a_scratch_brains_item() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["start"]).status.success());
+    let out =
+        s.h.brain()
+            .env_remove("BRAIN_HOME")
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .arg("stop")
+            .output()
+            .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_brain_home_spelled_another_way_is_still_its_own() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["start"]).status.success());
+    let out =
+        s.h.brain()
+            .env("BRAIN_HOME", format!("{}/./", s.h.home.path().display()))
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .arg("stop")
+            .output()
+            .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_bootstrap_says_where_to_run_it_from() {
+    let s = Setup::new(true);
+    s.h.init();
+    fs::write(
+        s.stub.path(),
+        "#!/bin/sh\n[ \"$1\" != bootstrap ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }\n",
+    )
+    .unwrap();
+    let out = s.brain(&["start"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("Input/output error"), "{said}");
+    assert!(said.contains("new Terminal window"), "{said}");
+}
+
 /// A newer release, signed with a test key the debug build is told to trust.
 fn newer_release(dir: &Path) -> String {
     let k = key(7);

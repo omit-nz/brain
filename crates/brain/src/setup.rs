@@ -16,7 +16,7 @@ use brain_platform::fs::{Lock, create_dir_private, is_link};
 use crate::cli::{self, Switch};
 use crate::config::{Config, REVIEW_RANGE, review_range};
 use crate::daemon::writer_lock;
-use crate::import::{self, Ledger};
+use crate::import;
 use crate::offer;
 use crate::out::terminal;
 use crate::plugin;
@@ -104,15 +104,8 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         None => None,
     };
     let vault_given = given.is_some();
-    let root = notes_folder(dirs, &home, given, configured.clone())?;
-    check_reach(&root, true)?;
-    let recorded = recorded(dirs, &root)?;
-    // A folder on record is brain's already, wherever it is now.
-    let ours = match recorded {
-        Recorded::No | Recorded::Fresh => configured.as_deref(),
-        _ => Some(root.as_path()),
-    };
-    check_vault(&root, true, ours)?;
+    let root = notes_folder(&home, given, configured.clone())?;
+    let recorded = take_folder(dirs, &root, true, configured.as_deref())?;
 
     let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
     let said_no = before.as_ref().is_some_and(|c| c.memory.off);
@@ -160,7 +153,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
 
     create_dir_private(&dirs.data)?;
     let vault = make_vault(&root)?;
-    let was = keep_record(dirs, &vault.root, &recorded)?;
+    let kept = keep_record(dirs, &vault.root, &recorded)?;
     // The writer makes the store and the index; a running daemon does, or this setup when none is.
     if let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? {
         crate::daemon::writer_index(dirs, &vault, clock.now())?;
@@ -182,7 +175,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         sent = config.usage.send;
         // A command run while setup was asking may have changed either.
         if vault_given {
-            config.name_vault(&vault.root, &was);
+            name_vault(dirs, &mut config, &vault.root, kept)?;
         }
         if me_given {
             config.me = me.clone();
@@ -400,7 +393,6 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
 
 /// The folder setup works over: the one given, else the one set up before, else brain's own.
 fn notes_folder(
-    dirs: &Dirs,
     home: &Path,
     given: Option<PathBuf>,
     configured: Option<PathBuf>,
@@ -411,21 +403,15 @@ fn notes_folder(
         (None, None) => return default_folder(home),
     };
     ensure!(root.is_absolute(), "give the notes folder as a full path");
-    if let Some(old) = configured {
-        if resolved(&root) == resolved(&old) {
-            // Never made again, named or not: it may be on a disk that is not connected.
-            ensure!(
-                old.is_dir(),
-                "the vault folder {} is not there; connect it or name another with --vault",
-                old.display()
-            );
-        } else if Ledger::load(dirs)?.holds_memory(&old) {
-            bail!(
-                "brain keeps copies of your auto-memory in {}, and they stop following if the \
-                 folder changes; keep it, or run brain init if you mean to switch",
-                old.display()
-            );
-        }
+    if let Some(old) = configured
+        && resolved(&root) == resolved(&old)
+    {
+        // Never made again, named or not: it may be on a disk that is not connected.
+        ensure!(
+            old.is_dir(),
+            "the vault folder {} is not there; connect it or name another with --vault",
+            old.display()
+        );
     }
     Ok(root)
 }
@@ -482,11 +468,28 @@ pub fn check_reach(root: &Path, named: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refuses a folder brain must not take as its vault, writing nothing. brain reads and searches
-/// every note under its vault, so a folder `check_reach` refuses is refused, and so is one that is
-/// the person's own, unless it is `ours`: the vault already configured, or one on record.
-pub fn check_vault(root: &Path, named: bool, ours: Option<&Path>) -> anyhow::Result<()> {
+/// What brain's record says of `root`, once it is a folder brain may take, writing nothing.
+pub(crate) fn take_folder(
+    dirs: &Dirs,
+    root: &Path,
+    named: bool,
+    configured: Option<&Path>,
+) -> anyhow::Result<Recorded> {
+    // First: recognition can read every note under the folder.
     check_reach(root, named)?;
+    let recorded = recorded(dirs, root)?;
+    // A folder on record is brain's already, wherever it is now.
+    let ours = match recorded {
+        Recorded::No | Recorded::Fresh => configured,
+        _ => Some(root),
+    };
+    check_vault(root, ours)?;
+    Ok(recorded)
+}
+
+/// Refuses a folder that is not there to be made, or that is the person's own, unless it is
+/// `ours`: the vault already configured, or one on record.
+fn check_vault(root: &Path, ours: Option<&Path>) -> anyhow::Result<()> {
     // Making `typo/../notes` makes `typo`, and only then does it open as `notes`: unchecked.
     ensure!(
         root.exists() || !root.components().any(|part| part == Component::ParentDir),
@@ -528,7 +531,7 @@ fn is_found(root: &Path) -> bool {
 /// A folder brain has a record of, found before anything is written.
 pub(crate) enum Recorded {
     No,
-    Here,
+    Here(String),
     /// It moved here. A writer rebinds it, this command when none is running.
     Moved(String),
     /// The person said it is the one.
@@ -552,14 +555,14 @@ pub(crate) fn recorded(dirs: &Dirs, root: &Path) -> anyhow::Result<Recorded> {
         }
     };
     let (vault, question, moved) = match store.recognise(&root)? {
-        Recognised::Known(_) => return Ok(Recorded::Here),
+        Recognised::Known(vault) => return Ok(Recorded::Here(vault)),
         Recognised::Rebind(vault) => return Ok(Recorded::Moved(vault)),
         Recognised::New { .. } => return Ok(Recorded::No),
         Recognised::Ask(Doubt::Overlap { vault, path }) => (
             vault,
             format!(
-                "{path} is gone. Is this your notes folder, moved? (yes, or no to start a new \
-                 record)"
+                "brain last had your notes at {path}. Is this your notes folder, moved? (yes, \
+                 or no to start a new record)"
             ),
             true,
         ),
@@ -584,41 +587,57 @@ pub(crate) fn recorded(dirs: &Dirs, root: &Path) -> anyhow::Result<Recorded> {
     }
 }
 
-/// Points brain's record at the folder the person named, and returns everywhere that record has
-/// been. A folder that only moved is left to a running writer's own pass; their answer is written
+/// Points brain's record at the folder the person named, and returns the vault whose record that
+/// is. A folder that only moved is left to a running writer's own pass; their answer is written
 /// whoever is running, since no pass can ask.
-pub(crate) fn keep_record(
+pub(crate) fn keep_record<'a>(
     dirs: &Dirs,
     root: &Path,
-    recorded: &Recorded,
-) -> anyhow::Result<Vec<String>> {
+    recorded: &'a Recorded,
+) -> anyhow::Result<Option<&'a str>> {
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let vault = match recorded {
-        Recorded::No => return Ok(Vec::new()),
+        Recorded::No => return Ok(None),
         Recorded::Fresh => {
             Store::open(&dirs.data)?.new_record(root)?;
-            return Ok(Vec::new());
+            return Ok(None);
         }
-        Recorded::Here => None,
+        Recorded::Here(vault) => vault,
         Recorded::Moved(vault) => {
             if writer.is_some() {
                 Store::open(&dirs.data)?.move_vault(vault, root)?;
             }
-            Some(vault)
+            vault
         }
         Recorded::Said(vault) => {
             Store::open(&dirs.data)?.move_vault(vault, root)?;
-            Some(vault)
+            vault
         }
     };
     println!("kept your record of these notes");
-    match vault {
-        Some(vault) => Store::open(&dirs.data)?.vault_paths(vault),
-        None => Ok(Vec::new()),
-    }
+    Ok(Some(vault))
 }
 
-/// `root` as a vault, with the folders brain keeps in one, once `check_vault` has passed it.
+/// Names `root` as the notes folder in `config`. When the folder named there now is the one of the
+/// record `vault`, kept at `root`, it is the same folder moved, and what names it moves too.
+pub(crate) fn name_vault(
+    dirs: &Dirs,
+    config: &mut Config,
+    root: &Path,
+    vault: Option<&str>,
+) -> anyhow::Result<()> {
+    let moved = match vault {
+        Some(vault) => Store::open(&dirs.data)?.vault_id(&config.vault)?.as_deref() == Some(vault),
+        None => false,
+    };
+    match moved {
+        true => config.move_vault(root),
+        false => config.vault = root.to_path_buf(),
+    }
+    Ok(())
+}
+
+/// `root` as a vault, with the folders brain keeps in one, once `take_folder` has passed it.
 pub fn make_vault(root: &Path) -> anyhow::Result<Vault> {
     if !root.exists() {
         create_dir_private(root)?;

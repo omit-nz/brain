@@ -307,20 +307,19 @@ fn a_relative_vault_is_refused_and_makes_nothing() {
 }
 
 #[test]
-fn setup_does_not_switch_a_folder_that_holds_memory_copies() {
+fn setup_over_a_moved_folder_is_not_refused_for_the_ledger() {
     let h = Home::new();
-    h.init_without_setup();
+    let root = h.vault.path().canonicalize().unwrap();
+    let (old, new) = (root.join("old"), root.join("new"));
+    h.init_at(&old);
     let projects = projects(&h);
     h.run(&["memory", "follow", projects.to_str().unwrap()]);
     h.run(&["memory", "run"]);
-    let before = vault_of(&h);
-    let other = tempfile::tempdir().unwrap();
-    refused(
-        &h,
-        &["--vault", other.path().to_str().unwrap()],
-        "stop following",
-    );
-    assert_eq!(vault_of(&h), before);
+    fs::rename(&old, &new).unwrap();
+    ran(&h, &["--auto", "--vault", new.to_str().unwrap()], "");
+    assert_eq!(vault_of(&h), new);
+    let said = h.run(&["memory", "run"]);
+    assert!(said.contains("0 copied, 0 updated, 0 archived"), "{said}");
 }
 
 #[test]

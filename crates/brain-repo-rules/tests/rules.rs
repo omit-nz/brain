@@ -1519,3 +1519,10 @@ fn only_the_live_file_takes_the_real_keychain() {
     )];
     assert_eq!(namings(&stray, real).len(), 1);
 }
+
+#[test]
+fn visibility_doc_names_the_shared_folder() {
+    let doc = fs::read_to_string(root().join("docs/visibility.md")).unwrap();
+    assert!(doc.contains("shared folder"), "no shared folder named");
+    assert!(!doc.contains("shared by default"));
+}

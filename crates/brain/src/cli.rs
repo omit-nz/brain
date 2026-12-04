@@ -23,7 +23,7 @@ use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
 use crate::gaps;
-use crate::import::{self, Archive, Blocklist, Ledger, Left, Written};
+use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
 use crate::meetings;
@@ -237,7 +237,7 @@ struct SearchArgs {
     limit: usize,
     #[arg(long)]
     json: bool,
-    /// Only what a colleague could see.
+    /// Only the notes in the folder you chose to share.
     #[arg(long)]
     shared_only: bool,
 }
@@ -554,7 +554,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         },
         Command::Start => start(dirs),
         Command::Stop => {
-            launchctl().stop()?;
+            launchctl()?.stop()?;
             println!("brain's daemon is stopped and will not start at login");
             Ok(())
         }
@@ -624,6 +624,9 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
         }
         Ok(())
     })?;
+    if writer.is_some() {
+        import::rekey(dirs, &vault)?;
+    }
     let mut lines = vec![done.summary()];
     lines.extend(done.archived.iter().map(|p| format!("archived: {p}")));
     lines.extend(done.restored.iter().map(|p| format!("restored: {p}")));
@@ -644,9 +647,7 @@ pub(crate) fn start_daemon(dirs: &Dirs) {
         if let Err(e) = start(dirs) {
             eprintln!(
                 "{}",
-                terminal(&format!(
-                    "brain's daemon did not start: {e:#}; run `brain start`"
-                ))
+                terminal(&format!("brain's daemon did not start: {e:#}"))
             );
         }
     } else {
@@ -661,7 +662,7 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         start_daemon(dirs);
         return false;
     }
-    let restarted = launchctl().restart_if_loaded();
+    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
     match &restarted {
         Ok(true) => println!("brain's daemon restarted."),
         Ok(false) => println!(
@@ -669,9 +670,7 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         ),
         Err(e) => eprintln!(
             "{}",
-            terminal(&format!(
-                "brain's daemon did not restart: {e:#}; run `brain start`"
-            ))
+            terminal(&format!("brain's daemon did not restart: {e:#}"))
         ),
     }
     restarted.unwrap_or(false)
@@ -686,23 +685,16 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    setup::check_reach(&root, named)?;
-    let recorded = setup::recorded(dirs, &root)?;
-    // A folder on record is brain's already, wherever it is now.
-    let ours = match recorded {
-        setup::Recorded::No | setup::Recorded::Fresh => configured.as_deref(),
-        _ => Some(root.as_path()),
-    };
-    setup::check_vault(&root, named, ours)?;
+    let recorded = setup::take_folder(dirs, &root, named, configured.as_deref())?;
     let vault = setup::make_vault(&root)?;
-    let was = setup::keep_record(dirs, &vault.root, &recorded)?;
+    let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
     // quietly switching usage sending back on.
     let mut first = false;
     Config::update(dirs, |before| {
         first = before.is_none();
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
-        config.name_vault(&vault.root, &was);
+        setup::name_vault(dirs, &mut config, &vault.root, kept)?;
         config.me = me.clone();
         Ok(config)
     })?;
@@ -739,6 +731,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     let mut idx = daemon::writer_index(dirs, &vault, clock.now())?;
     let r = idx.reindex(&vault, clock.now())?;
     daemon::forget(dirs, &r, clock.now());
+    import::rekey_if_free(dirs, &vault);
     println!("{}", daemon::summary(&r));
     let provider = match embed::load() {
         Ok(provider) => {
@@ -853,9 +846,14 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
     // An unreadable ledger flags nothing: the notes are still worth showing.
     let vault = Vault::open(&config.vault).ok();
     let ledger = Ledger::load(dirs).ok();
+    let of = vault.as_ref().and_then(|v| VaultId::of(dirs, v).ok());
     let newer: Vec<_> = hits
         .iter()
-        .map(|h| ledger.as_ref()?.moved_on(vault.as_ref()?, &h.path))
+        .map(|h| {
+            ledger
+                .as_ref()?
+                .moved_on(vault.as_ref()?, of.as_ref()?, &h.path)
+        })
         .collect();
     if s.json {
         let rows: Vec<_> = hits
@@ -1139,11 +1137,13 @@ fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
 }
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
-fn launchctl() -> Launchctl {
-    Launchctl(
-        std::env::var_os("BRAIN_LAUNCHCTL")
+fn launchctl() -> anyhow::Result<Launchctl> {
+    Ok(Launchctl {
+        program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
-    )
+        home: std::env::home_dir().context("no home folder for the launch agent")?,
+        brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
+    })
 }
 
 /// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
@@ -1166,10 +1166,9 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
     if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
-    let home = std::env::home_dir().context("no home folder for the launch agent")?;
-    let log = home.join("Library/Logs/brain/daemon.log");
-    let brain_home = std::env::var_os("BRAIN_HOME").map(PathBuf::from);
-    launchctl().start(&home, &service::plist(&exe, &log, brain_home.as_deref()))?;
+    let agent = launchctl()?;
+    let log = agent.home.join("Library/Logs/brain/daemon.log");
+    agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
     println!(
         "{}",
         terminal(&format!(
@@ -1227,8 +1226,14 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
                 terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
             );
         }
-        if launchctl().restart_if_loaded()? {
-            println!("restarted the daemon");
+        // The new release is in place either way, so a daemon left as it was is only said.
+        match launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?)) {
+            Ok(true) => println!("restarted the daemon"),
+            Ok(false) => {}
+            Err(e) => eprintln!(
+                "{}",
+                terminal(&format!("brain's daemon did not restart: {e:#}"))
+            ),
         }
     }
     Ok(())
@@ -1309,6 +1314,17 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
+    let aside_store_lines: Vec<String> = aside_stores
+        .iter()
+        .map(|name| {
+            format!(
+                "brain could not read its record of your notes and set it aside as {name}; \
+                 it went on from the newest copy that read, or a fresh record; once you do not need \
+                 it, delete the files in {} whose names start with {name}",
+                dirs.data.display()
+            )
+        })
+        .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
         for (kind, _) in &unsaid {
@@ -1321,19 +1337,30 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
-    let daemon = Lock::is_held(&writer_lock(dirs));
-    // `None` for the count archived when its records cannot say.
-    let (mut behind, mut archived, mut unread) = (0, Some(0), Vec::new());
+    let daemon = daemon::running(dirs);
+    // `None` for a count its records cannot say.
+    let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
     if let Ok(vault) = Vault::open(&config.vault) {
-        match Ledger::load(dirs) {
-            Ok(ledger) => behind = ledger.behind(&vault),
-            Err(e) => unread.push(format!("the import ledger cannot be read: {e:#}")),
-        }
-        match Archive::load(dirs) {
-            Ok(archive) => archived = Some(archive.waiting(&vault)),
+        match VaultId::of(dirs, &vault) {
+            Ok(of) => {
+                match Ledger::load(dirs) {
+                    Ok(ledger) => behind = Some(ledger.behind(&vault, &of)),
+                    Err(e) => {
+                        behind = None;
+                        unread.push(format!("the import ledger cannot be read: {e:#}"));
+                    }
+                }
+                match Archive::load(dirs) {
+                    Ok(archive) => archived = Some(archive.waiting(&vault, &of)),
+                    Err(e) => {
+                        archived = None;
+                        unread.push(format!("the archive records cannot be read: {e:#}"));
+                    }
+                }
+            }
             Err(e) => {
-                archived = None;
-                unread.push(format!("the archive records cannot be read: {e:#}"));
+                (behind, archived) = (None, None);
+                unread.push(format!("brain's record of the vault cannot be read: {e:#}"));
             }
         }
     }
@@ -1354,6 +1381,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 config.vault.display(),
                 if daemon { "running" } else { "not running" }
             )];
+            lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
         }
@@ -1405,12 +1433,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(whatsapp);
     lines.extend(notices.iter().map(|n| n.to_string()));
-    lines.extend(aside_stores.iter().map(|name| {
-        format!(
-            "brain could not read its record of your notes and set it aside as {name}; \
-             it went on from the newest copy that read, or a fresh record"
-        )
-    }));
+    lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
     lines.extend(mark);
@@ -1450,7 +1473,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             lost.len() - 10
         ));
     }
-    match behind {
+    match behind.unwrap_or(0) {
         0 => {}
         1 => lines.push("1 copy is behind its source".into()),
         n => lines.push(format!("{n} copies are behind their source")),
@@ -1517,15 +1540,16 @@ fn import_learning_loop(
     } else {
         Lock::try_acquire(&writer_lock(dirs))?
     };
+    let of = VaultId::of(dirs, &dst)?;
     let (plan, written) = if a.dry_run {
         (
-            import::plan(&src, a.memory.as_deref(), &dst, &ledger)?,
+            import::plan(&src, a.memory.as_deref(), &dst, &of, &ledger)?,
             Vec::new(),
         )
     } else {
         // The ledger already holds every copy written before a failure; keeping it lets the next
         // run see those copies as its own instead of as conflicts.
-        match import::apply(&src, a.memory.as_deref(), &dst, &mut ledger, &w) {
+        match import::apply(&src, a.memory.as_deref(), &dst, &of, &mut ledger, &w) {
             Ok(applied) => applied,
             Err(e) => {
                 ledger.save(dirs)?;
@@ -1571,7 +1595,11 @@ fn import_learning_loop(
     };
     import::settle(&mut ledger, &dst, &written)?;
     ledger.save(dirs)?;
-    if reindexed?.is_none() {
+    if reindexed?.is_some() {
+        if let Err(e) = import::rekey(dirs, &dst) {
+            import::say_not_rekeyed(&e);
+        }
+    } else {
         println!(
             "brain's daemon will index them; with no daemon running, run `brain index` once the other brain command finishes\n"
         );
@@ -1631,8 +1659,10 @@ fn clear_review_dates(
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let mut ledger = Ledger::load(dirs)?;
     let mut archive = Archive::load(dirs)?;
+    let of = VaultId::of(dirs, &vault)?;
     let plan = import::plan_clearing(
         &vault,
+        &of,
         &ledger,
         &archive,
         &a.imported_on,
@@ -1649,6 +1679,7 @@ fn clear_review_dates(
         );
         let out = import::write_over(
             &vault,
+            &of,
             &plan.changes,
             &mut ledger,
             &mut archive,
@@ -1660,7 +1691,8 @@ fn clear_review_dates(
         if writer.is_some() {
             indexed = daemon::writer_index(dirs, &vault, SystemClock.now())
                 .and_then(|mut ix| ix.reindex(&vault, SystemClock.now()))
-                .map(|r| daemon::forget(dirs, &r, SystemClock.now()));
+                .map(|r| daemon::forget(dirs, &r, SystemClock.now()))
+                .and_then(|()| import::rekey(dirs, &vault).map(drop));
         }
     }
     let undone = left.len();

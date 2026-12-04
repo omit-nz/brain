@@ -9,6 +9,7 @@ use std::path::Path;
 
 use brain_note::mark::{self, Mark};
 use brain_note::{Entry, Note, Vault, rel_key};
+use brain_platform::dialog;
 use brain_platform::fs::{Privacy, file_id, remove, write_atomic};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -190,7 +191,7 @@ fn build_store(
             "INSERT INTO store.meta(key, value) VALUES (?1, ?2)",
             [
                 store::notice_key(store::SILENT_SHARED),
-                silent_shared(silent),
+                silent_shared(silent, dialog::supported()),
             ],
         )?;
     }
@@ -205,11 +206,15 @@ fn build_store(
 }
 
 /// What a person is told once of the `count` notes that are shared no longer.
-fn silent_shared(count: usize) -> String {
+fn silent_shared(count: usize, window: bool) -> String {
+    let next = if window {
+        "To share a folder, ask your AI to share it; a window on your screen asks you to say yes."
+    } else {
+        "Sharing a folder is macOS only at first."
+    };
     format!(
         "{count} of your notes counted as shared only because they said nothing about it. \
-         Nothing is shared now. To share a folder, ask your AI to share it; a window on your \
-         screen asks you to say yes."
+         Nothing is shared now. {next}"
     )
 }
 
@@ -322,4 +327,16 @@ fn build_index(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<usi
     let built = data.join(files::building(files::INDEX));
     db::seal(idx.conn, &built, &data.join(files::INDEX))?;
     Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_computer_with_no_window_is_offered_none() {
+        let said = super::silent_shared(1, false);
+        assert!(
+            !said.contains("window") && said.contains("macOS only"),
+            "{said}"
+        );
+    }
 }

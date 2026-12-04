@@ -197,12 +197,22 @@ fn status_says_a_store_was_set_aside() {
         .expect("the unreadable store is kept");
     let said = format!(
         "brain could not read its record of your notes and set it aside as {name}; \
-         it went on from the newest copy that read, or a fresh record"
+         it went on from the newest copy that read, or a fresh record; once you do not need it, \
+         delete the files in {} whose names start with {name}",
+        data.display()
     );
     let text = h.run(&["status"]);
     assert!(text.contains(&said), "{text}");
     let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
     assert_eq!(json["store_unreadable"], json!([name]));
+    // The index still holds the old notes folder when the config names another.
+    let config = h.home.path().join("config/config.toml");
+    let other = tempfile::tempdir().unwrap();
+    let mut table: toml::Table = fs::read_to_string(&config).unwrap().parse().unwrap();
+    table.insert("vault".into(), other.path().to_str().unwrap().into());
+    fs::write(&config, table.to_string()).unwrap();
+    let text = h.run(&["status"]);
+    assert!(text.contains(&said), "{text}");
 }
 
 fn record_ids(h: &Home) -> Vec<String> {
@@ -457,9 +467,13 @@ fn the_unreadable_mark_message_is_the_one_a_person_can_act_on() {
     assert!(data.join(files::STORE).exists());
 }
 
+#[cfg(target_os = "macos")]
 const SILENT: &str = "1 of your notes counted as shared only because they said nothing about it. \
     Nothing is shared now. To share a folder, ask your AI to share it; a window on your screen \
     asks you to say yes.";
+#[cfg(not(target_os = "macos"))]
+const SILENT: &str = "1 of your notes counted as shared only because they said nothing about it. \
+    Nothing is shared now. Sharing a folder is macOS only at first.";
 
 #[test]
 fn status_says_the_upgrade_notice_once() {
@@ -792,4 +806,60 @@ fn a_no_between_two_folders_leaves_everything() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("left everything as it was"), "{err}");
     assert_eq!((config_text(&h), vault_rows(&h), record_ids(&h)), before);
+}
+
+/// Adds a guard over `folder` to the config.
+fn guard(h: &Home, folder: &std::path::Path) {
+    let guards = format!(
+        "\n[guards]\nrequire = [\"owner\"]\nrequire_in = ['{}']\n",
+        folder.display()
+    );
+    let config = h.home.path().join("config/config.toml");
+    fs::write(&config, config_text(h) + &guards).unwrap();
+}
+
+#[test]
+fn another_vault_at_a_path_this_one_used_keeps_its_guards() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let (p1, p2, p3) = (root.join("old"), root.join("p2"), root.join("p3"));
+    fs::rename(&p1, &p2).unwrap();
+    assert!(init_in(&h, &p2, "").status.success());
+    assert!(init_in(&h, &p1, "").status.success());
+    h.run(&["index"]);
+    let theirs = p1.join("clients");
+    guard(&h, &theirs);
+    fs::rename(&p2, &p3).unwrap();
+    assert!(init_in(&h, &p3, "").status.success());
+    let text = config_text(&h);
+    assert!(text.contains(theirs.to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn init_after_the_record_moved_alone_moves_the_guards() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let (old, new) = (root.join("old"), root.join("new"));
+    guard(&h, &old.join("work"));
+    let id = vault_rows(&h)[0][..36].to_string();
+    fs::rename(&old, &new).unwrap();
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .move_vault(&id, &new)
+        .unwrap();
+    assert!(init_in(&h, &new, "").status.success());
+    let text = config_text(&h);
+    assert!(text.contains(new.join("work").to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn the_moved_question_says_only_where_brain_last_had_the_notes() {
+    let h = Home::new();
+    let (old, copy) = mostly_copied(&h);
+    let out = init_in(&h, &copy, "");
+    let said =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let asked = format!("brain last had your notes at {}.", old.display());
+    assert!(said.contains(&asked), "{said}");
+    assert!(!said.contains("is gone"), "{said}");
 }

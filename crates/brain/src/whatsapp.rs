@@ -282,7 +282,7 @@ mod tests {
 
     impl Home {
         fn daemon(&self) -> Lock {
-            Lock::acquire(&self.dirs.data.join(files::WRITER_LOCK)).unwrap()
+            Lock::acquire(&self.dirs.data.join(files::DAEMON_LOCK)).unwrap()
         }
 
         fn store(&self) -> Store {

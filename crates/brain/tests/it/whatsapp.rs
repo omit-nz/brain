@@ -50,7 +50,7 @@ fn writer(h: &Home) -> Lock {
         &h.home
             .path()
             .join("data")
-            .join(brain_index::files::WRITER_LOCK),
+            .join(brain_index::files::DAEMON_LOCK),
     )
     .unwrap()
 }

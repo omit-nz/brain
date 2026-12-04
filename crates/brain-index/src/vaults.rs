@@ -1,5 +1,6 @@
 //! A vault's folder, its mark and the store's row for it.
 
+use brain_platform::fs::is_folder;
 use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::fs;
@@ -202,9 +203,8 @@ fn leave(conn: &Connection, store: &str, vault: &str, path: &str) -> anyhow::Res
         return Ok(());
     }
     let mut held = was(conn, store, vault)?;
-    if !held.iter().any(|p| p == path) {
-        held.push(path.to_string());
-    }
+    held.retain(|p| p != path);
+    held.push(path.to_string());
     let set = format!(
         "INSERT INTO {store}.meta(key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value"
@@ -343,10 +343,7 @@ pub(crate) fn move_to(
         |r| r.get(0),
     )?;
     let gone = || format!("the folder {} is not there", root.display());
-    anyhow::ensure!(
-        fs::symlink_metadata(root).with_context(gone)?.is_dir(),
-        gone()
-    );
+    anyhow::ensure!(is_folder(root), gone());
     let now = dir_id(root).with_context(gone)?.map(|id| id.to_string());
     let reread = now.is_none() || now != recorded;
     rebind(conn, store, vault, root, now.as_deref(), reread)
@@ -361,7 +358,7 @@ pub(crate) fn refresh(
     vault: &str,
     root: &Path,
 ) -> anyhow::Result<()> {
-    if !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+    if !is_folder(root) {
         return Ok(());
     }
     let Ok(now) = dir_id(root) else {
