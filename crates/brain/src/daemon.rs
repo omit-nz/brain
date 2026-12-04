@@ -33,7 +33,7 @@ use crate::import::{self, Archive, Followed, Written};
 use crate::out::terminal;
 use crate::sessions;
 use crate::share;
-use crate::{gaps, plugin, usage};
+use crate::{gaps, plugin, usage, whatsapp};
 
 /// A full pass this long after the last, for whatever the watcher missed.
 const BACKSTOP: Duration = Duration::from_secs(600);
@@ -463,6 +463,11 @@ fn serve(
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
+    // Declared after the writer lock, so it has stopped before the lock is let go.
+    let _whatsapp = whatsapp::start(dirs, &vault)
+        .map_err(|e| eprintln!("{}", terminal(&format!("whatsapp: {e:#}"))))
+        .ok()
+        .flatten();
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {

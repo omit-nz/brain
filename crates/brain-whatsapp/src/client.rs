@@ -83,7 +83,7 @@ impl Stop {
         self.0.send_replace(true);
     }
 
-    fn asked(&self) -> bool {
+    pub fn asked(&self) -> bool {
         *self.0.borrow()
     }
 

@@ -339,6 +339,7 @@ dependencies = [
  "brain-platform",
  "brain-reflex",
  "brain-report",
+ "brain-whatsapp",
  "clap",
  "ed25519-dalek",
  "flate2",
