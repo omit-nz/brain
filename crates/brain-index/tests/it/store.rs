@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use brain_index::db::{self, Durability};
 use brain_index::store::{self, MIGRATIONS, Store, Updating};
+use brain_index::whatsapp::{WaAccount, WaState};
 use brain_index::{Index, files};
 use brain_note::Vault;
 use brain_platform::fs::FileId;
@@ -2271,4 +2272,99 @@ fn a_hold_by_either_holder_is_found_by_its_chats_hash() {
     let held = |hash: &[u8]| store.wa_read(|tx| tx.held(hash)).unwrap();
     assert!(held(&[1]) && held(&[2]));
     assert!(!held(&[3]));
+}
+
+/// A store with the one WhatsApp account row, as linking leaves it.
+fn wa_linked() -> (tempfile::TempDir, Store) {
+    let (data, store) = fresh_store();
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('v', '/v', 'inbox', 0);
+             INSERT INTO wa_account(id, vault, state) VALUES (1, 'v', 'linked');",
+        )
+        .unwrap();
+    (data, store)
+}
+
+#[test]
+fn the_whatsapp_account_reads_back_its_state_and_ban() {
+    let (_data, none) = fresh_store();
+    assert_eq!(none.wa_account().unwrap(), None);
+
+    let (data, store) = wa_linked();
+    let account = || {
+        Store::open(data.path())
+            .unwrap()
+            .wa_account()
+            .unwrap()
+            .unwrap()
+    };
+    let mut expected = WaAccount {
+        vault: "v".to_owned(),
+        state: WaState::Linked,
+        ban_until: None,
+    };
+    assert_eq!(account(), expected);
+
+    let until: jiff::Timestamp = "2026-12-05T01:02:03Z".parse().unwrap();
+    store.wa_set_ban(Some((101, until))).unwrap();
+    expected.ban_until = Some(until);
+    assert_eq!(account(), expected);
+    store.wa_set_ban(None).unwrap();
+    expected.ban_until = None;
+    assert_eq!(account(), expected);
+
+    for state in [
+        WaState::Linking,
+        WaState::Unlinked,
+        WaState::Attention,
+        WaState::Linked,
+    ] {
+        store.wa_set_state(state).unwrap();
+        assert_eq!(account().state, state);
+    }
+}
+
+#[test]
+fn the_reconnect_count_starts_at_none_and_is_kept() {
+    let (data, store) = fresh_store();
+    assert_eq!(store.wa_backoff().unwrap(), 0);
+    store.wa_set_backoff(3).unwrap();
+    store.wa_set_backoff(4).unwrap();
+    assert_eq!(Store::open(data.path()).unwrap().wa_backoff().unwrap(), 4);
+}
+
+#[test]
+fn the_session_reads_as_empty_until_a_row_is_stored() {
+    let (_data, store) = fresh_store();
+    assert!(store.wa_session_empty().unwrap());
+    store.wa_write(|tx| tx.put(&[1], b"row")).unwrap();
+    assert!(!store.wa_session_empty().unwrap());
+}
+
+/// A linked id waiting for its number is kept once, counts its tries, and goes when resolved. A
+/// held chat or sender leaves none.
+#[test]
+fn a_linked_id_waits_for_its_number_unless_its_chat_is_held() {
+    let (data, store) = wa_linked();
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute_batch("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person');")
+        .unwrap();
+    let now: jiff::Timestamp = "2026-12-05T01:02:03Z".parse().unwrap();
+    store.wa_pend_lid("100", &[&[1], &[2]], now).unwrap();
+    store.wa_pend_lid("101", &[&[2], &[1]], now).unwrap();
+    assert_eq!(store.wa_pending_lids().unwrap(), []);
+
+    store.wa_pend_lid("102", &[&[2]], now).unwrap();
+    store.wa_lids_tried(&["102".to_owned()]).unwrap();
+    store.wa_pend_lid("102", &[&[2]], now).unwrap();
+    store.wa_pend_lid("103", &[&[2]], now).unwrap();
+    assert_eq!(
+        store.wa_pending_lids().unwrap(),
+        [("102".to_owned(), 1), ("103".to_owned(), 0)]
+    );
+    store.wa_lid_resolved("102").unwrap();
+    assert_eq!(store.wa_pending_lids().unwrap(), [("103".to_owned(), 0)]);
 }
