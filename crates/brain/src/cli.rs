@@ -1304,7 +1304,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
-    let daemon = Lock::is_held(&writer_lock(dirs));
+    let daemon = daemon::running(dirs);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
     if let Ok(vault) = Vault::open(&config.vault) {
@@ -1400,8 +1400,9 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     lines.extend(aside_stores.iter().map(|name| {
         format!(
             "brain could not read its record of your notes and set it aside as {name}; \
-             it went on from the newest copy that read, or a fresh record; \
-             delete that file once you do not need it"
+             it went on from the newest copy that read, or a fresh record; once you do not need \
+             it, delete the files in {} whose names start with {name}",
+            dirs.data.display()
         )
     }));
     // A store that cannot be read is named further down.

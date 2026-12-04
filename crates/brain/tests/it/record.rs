@@ -197,8 +197,9 @@ fn status_says_a_store_was_set_aside() {
         .expect("the unreadable store is kept");
     let said = format!(
         "brain could not read its record of your notes and set it aside as {name}; \
-         it went on from the newest copy that read, or a fresh record; \
-         delete that file once you do not need it"
+         it went on from the newest copy that read, or a fresh record; once you do not need it, \
+         delete the files in {} whose names start with {name}",
+        data.display()
     );
     let text = h.run(&["status"]);
     assert!(text.contains(&said), "{text}");

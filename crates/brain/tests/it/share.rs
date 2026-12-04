@@ -48,6 +48,22 @@ fn another_writer_is_not_read_as_the_daemon() {
         said.contains("brain is not running") || said.contains("macOS only"),
         "{said}"
     );
+    assert_eq!(h.json(&["status", "--json"])["daemon"], false);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_waiting_for_a_writer_is_running() {
+    let h = two();
+    let _writer = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let d = Daemon::start_with(&h, &[]);
+    until(
+        "the daemon waiting",
+        || d.stderr().contains("waiting for another brain writer"),
+        || d.stderr(),
+    );
+    h.run(&["share", "work"]);
+    assert!(request(&h).is_some());
 }
 
 /// Holds the daemon's lock, as a running daemon does.

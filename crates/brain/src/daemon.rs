@@ -60,6 +60,11 @@ pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
 }
 
+/// Whether a daemon runs. Any writer holds `writer.lock`; only a daemon holds this one.
+pub fn running(dirs: &Dirs) -> bool {
+    Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_LOCK))
+}
+
 /// The line a pass prints, and `brain index` too.
 pub fn summary(r: &Reindexed) -> String {
     format!(
@@ -414,16 +419,16 @@ fn serve(
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
 ) -> anyhow::Result<Option<String>> {
-    let path = writer_lock(dirs);
-    let _lock = match Lock::try_acquire(&path)? {
-        Some(lock) => lock,
-        None => {
-            eprintln!("waiting for another brain writer to finish");
-            Lock::acquire(&path)?
+    let wait_for = |path: &Path| -> anyhow::Result<Lock> {
+        if let Some(lock) = Lock::try_acquire(path)? {
+            return Ok(lock);
         }
+        eprintln!("waiting for another brain writer to finish");
+        Ok(Lock::acquire(path)?)
     };
-    // Tells `share` that a daemon is there to open its window. A second daemon waits above.
-    let _daemon = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+    // The daemon's own first: it runs while it waits for the writer's.
+    let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+    let _lock = wait_for(&writer_lock(dirs))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;

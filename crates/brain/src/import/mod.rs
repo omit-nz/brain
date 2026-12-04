@@ -19,6 +19,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, bail};
 use brain_index::store::{Store, Updating};
+use brain_index::vaults::Recognised;
 use brain_note::{Layout, Place, Skip, Vault, holds_secret, is_withheld, mark, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, replace_unchanged, set_modified, write_atomic};
@@ -115,13 +116,16 @@ impl VaultId {
                 }
             }
             of.id = Some(id);
-        } else {
-            // A mark some record holds is a copy's, which `vault_here` did not take.
-            of.id = mark::read(&vault.root)
-                .ok()
-                .flatten()
-                .map(|m| m.id.to_string())
-                .filter(|id| store.as_ref().is_none_or(|s| s.save_folder(id).is_err()));
+        } else if let Ok(Some(mark)) = mark::read(&vault.root) {
+            // With a record, only a mark no vault on it holds: another's is a copy's.
+            of.id = match &store {
+                None => Some(mark.id),
+                Some(store) => match store.recognise(&vault.root)? {
+                    Recognised::New { id } => id,
+                    _ => None,
+                },
+            }
+            .map(|id| id.to_string());
         }
         Ok(of)
     }

@@ -6,18 +6,18 @@ use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
 use anyhow::{Context, bail, ensure};
-use brain_index::files::DAEMON_LOCK;
 use brain_index::store::Store;
 use brain_note::sharing::named_private;
 use brain_note::{Vault, under};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{
-    Lock, Privacy, file_id, is_link, remove, remove_any, rename_within, write_atomic,
+    Privacy, file_id, is_link, remove, remove_any, rename_within, write_atomic,
 };
 use brain_platform::{dialog, service};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::daemon;
 use crate::import::wait_at_gate;
 
 pub const REQUESTS: &str = "requests";
@@ -126,7 +126,7 @@ pub fn ask(dirs: &Dirs, vault: &Vault, typed: &str, now: Timestamp) -> anyhow::R
         dialog::supported(),
         "windows are macOS only at first, so nothing can be shared here yet"
     );
-    if !Lock::is_held(&dirs.data.join(DAEMON_LOCK)) {
+    if !daemon::running(dirs) {
         if service::SUPPORTED {
             bail!("brain is not running; start it with `brain start`, then ask again");
         }
