@@ -542,7 +542,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         },
         Command::Start => start(dirs),
         Command::Stop => {
-            launchctl().stop()?;
+            launchctl()?.stop()?;
             println!("brain's daemon is stopped and will not start at login");
             Ok(())
         }
@@ -635,9 +635,7 @@ pub(crate) fn start_daemon(dirs: &Dirs) {
         if let Err(e) = start(dirs) {
             eprintln!(
                 "{}",
-                terminal(&format!(
-                    "brain's daemon did not start: {e:#}; run `brain start`"
-                ))
+                terminal(&format!("brain's daemon did not start: {e:#}"))
             );
         }
     } else {
@@ -652,7 +650,7 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         start_daemon(dirs);
         return false;
     }
-    let restarted = launchctl().restart_if_loaded();
+    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
     match &restarted {
         Ok(true) => println!("brain's daemon restarted."),
         Ok(false) => println!(
@@ -660,9 +658,7 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         ),
         Err(e) => eprintln!(
             "{}",
-            terminal(&format!(
-                "brain's daemon did not restart: {e:#}; run `brain start`"
-            ))
+            terminal(&format!("brain's daemon did not restart: {e:#}"))
         ),
     }
     restarted.unwrap_or(false)
@@ -1124,11 +1120,13 @@ fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
 }
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
-fn launchctl() -> Launchctl {
-    Launchctl(
-        std::env::var_os("BRAIN_LAUNCHCTL")
+fn launchctl() -> anyhow::Result<Launchctl> {
+    Ok(Launchctl {
+        program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
-    )
+        home: std::env::home_dir().context("no home folder for the launch agent")?,
+        brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
+    })
 }
 
 /// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
@@ -1151,10 +1149,9 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
     if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
-    let home = std::env::home_dir().context("no home folder for the launch agent")?;
-    let log = home.join("Library/Logs/brain/daemon.log");
-    let brain_home = std::env::var_os("BRAIN_HOME").map(PathBuf::from);
-    launchctl().start(&home, &service::plist(&exe, &log, brain_home.as_deref()))?;
+    let agent = launchctl()?;
+    let log = agent.home.join("Library/Logs/brain/daemon.log");
+    agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
     println!(
         "{}",
         terminal(&format!(
@@ -1212,8 +1209,14 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
                 terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
             );
         }
-        if launchctl().restart_if_loaded()? {
-            println!("restarted the daemon");
+        // The new release is in place either way, so a daemon left as it was is only said.
+        match launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?)) {
+            Ok(true) => println!("restarted the daemon"),
+            Ok(false) => {}
+            Err(e) => eprintln!(
+                "{}",
+                terminal(&format!("brain's daemon did not restart: {e:#}"))
+            ),
         }
     }
     Ok(())
