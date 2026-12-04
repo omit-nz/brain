@@ -731,14 +731,7 @@ fn a_search_without_the_daemon_says_the_index_may_be_behind() {
     let mut m = Mcp::start(&h);
     let (text, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
     assert!(text.starts_with(notice), "{text}");
-    let daemon = crate::confined(&crate::built(), h.user.path())
-        .arg("daemon")
-        .env("BRAIN_HOME", h.home.path())
-        .env_remove("ORT_DYLIB_PATH")
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let daemon = super::daemon::Reaped(daemon);
+    let daemon = super::daemon::Daemon::start_with(&h, &[]);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while h.json(&["status", "--json"])["daemon"] != true {
         assert!(

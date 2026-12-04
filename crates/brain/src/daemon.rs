@@ -33,8 +33,7 @@ use crate::{gaps, plugin, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
-/// cheap: after `IDLE_PER_PASS` times what the last one took, and no sooner than
-/// `BACKSTOP_FLOOR`.
+/// cheap (`backstop`), and no sooner than `BACKSTOP_FLOOR`.
 const BACKSTOP: Duration = Duration::from_secs(600);
 const BACKSTOP_FLOOR: Duration = Duration::from_secs(60);
 const IDLE_PER_PASS: u32 = 50;
@@ -66,25 +65,24 @@ pub fn summary(r: &Reindexed) -> String {
     )
 }
 
-/// How often a followed memory folder is looked at; a debug build lets a test hurry it.
-fn follow_every() -> Duration {
-    let hurried = cfg!(debug_assertions)
-        .then(|| std::env::var("BRAIN_TEST_FOLLOW_EVERY_MS").ok())
+/// The milliseconds a test set `var` to, in a debug build only; release builds never read it.
+pub fn test_ms(var: &str) -> Option<Duration> {
+    let asked = cfg!(debug_assertions)
+        .then(|| std::env::var(var).ok())
         .flatten();
-    hurried
+    asked
         .and_then(|ms| ms.parse().ok())
-        .map_or(FOLLOW_EVERY, Duration::from_millis)
+        .map(Duration::from_millis)
 }
 
-/// How often past sessions are looked at once none is waiting; a debug build lets a test hurry
-/// it.
+/// How often a followed memory folder is looked at.
+fn follow_every() -> Duration {
+    test_ms("BRAIN_TEST_FOLLOW_EVERY_MS").unwrap_or(FOLLOW_EVERY)
+}
+
+/// How often past sessions are looked at once none is waiting.
 fn sessions_every() -> Duration {
-    let hurried = cfg!(debug_assertions)
-        .then(|| std::env::var("BRAIN_TEST_SESSIONS_EVERY_MS").ok())
-        .flatten();
-    hurried
-        .and_then(|ms| ms.parse().ok())
-        .map_or(SESSIONS_EVERY, Duration::from_millis)
+    test_ms("BRAIN_TEST_SESSIONS_EVERY_MS").unwrap_or(SESSIONS_EVERY)
 }
 
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
@@ -112,16 +110,12 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
     }
 }
 
-/// How long after a pass that took `took` the routine one comes; a debug build lets a test
-/// hurry it.
-fn backstop(took: Duration) -> Duration {
-    let hurried = cfg!(debug_assertions)
-        .then(|| std::env::var("BRAIN_TEST_BACKSTOP_FLOOR_MS").ok())
-        .flatten();
-    let floor = hurried
-        .and_then(|ms| ms.parse().ok())
-        .map_or(BACKSTOP_FLOOR, Duration::from_millis);
-    took.saturating_mul(IDLE_PER_PASS).max(floor).min(BACKSTOP)
+/// How long after a pass the routine one comes: `IDLE_PER_PASS` times what a pass costs, taken as
+/// the cheaper of the last two, so one slow reread of many notes does not stretch the wait.
+fn backstop(took: Duration, before: Duration) -> Duration {
+    took.min(before)
+        .saturating_mul(IDLE_PER_PASS)
+        .clamp(BACKSTOP_FLOOR, BACKSTOP)
 }
 
 /// Whether a debug build is to hear nothing from its watcher, as a dead one does.
@@ -354,6 +348,8 @@ fn serve(
     let mut next = Instant::now();
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
+    let mut took_before = Duration::ZERO;
+    let mut last_tidy: Option<Instant> = None;
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
@@ -368,15 +364,28 @@ fn serve(
             match idx.reindex(&vault, clock.now()) {
                 Ok(r) => {
                     let took = started.elapsed();
-                    forget(dirs, &r, clock.now());
                     let found = r.added + r.changed + r.moved + r.removed > 0;
-                    // A routine pass that finds nothing says nothing, or the log fills.
+                    // A routine pass that finds nothing is a look and no more: it says nothing,
+                    // and what a pass tries again waits as long as `BACKSTOP`.
+                    if found || !routine || last_tidy.is_none_or(|t| t.elapsed() >= BACKSTOP) {
+                        last_tidy = Some(Instant::now());
+                        forget(dirs, &r, clock.now());
+                        embedding = provider.is_some();
+                    }
                     if found || !routine {
                         passes += 1;
-                        eprintln!("{}", terminal(&format!("pass {passes}: {}", summary(&r))));
+                        let unheard = if routine {
+                            ", found before the watcher reported it"
+                        } else {
+                            ""
+                        };
+                        let said = format!("pass {passes}: {}{unheard}", summary(&r));
+                        eprintln!("{}", terminal(&said));
                     }
                     routine = r.removed == 0;
-                    next = Instant::now() + if routine { backstop(took) } else { RETRY };
+                    let wait = backstop(took, std::mem::replace(&mut took_before, took));
+                    let wait = test_ms("BRAIN_TEST_BACKSTOP_MS").unwrap_or(wait);
+                    next = Instant::now() + if routine { wait } else { RETRY };
                     changed |= r.added + r.changed + r.removed > 0;
                 }
                 Err(e) => {
@@ -389,9 +398,9 @@ fn serve(
                     // watcher on some systems; watching it again costs nothing when it is not.
                     let _ = watcher.unwatch(&vault.root);
                     rewatch = true;
+                    embedding = provider.is_some();
                 }
             }
-            embedding = provider.is_some();
             // At start and hourly; a pass comes at least every BACKSTOP, so the hour holds.
             if last_send.is_none_or(|t: Instant| t.elapsed() >= SEND_EVERY) {
                 last_send = Some(Instant::now());
@@ -552,4 +561,24 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
                         ))
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_routine_pass_waits_by_what_a_pass_costs_between_a_minute_and_ten() {
+        let s = Duration::from_secs;
+        for (took, before, wait) in [
+            (s(0), s(0), s(60)),
+            (s(2), s(2), s(100)),
+            (s(30), s(30), s(600)),
+            (Duration::MAX, Duration::MAX, s(600)),
+            (s(8), s(2), s(100)),
+            (s(2), s(8), s(100)),
+        ] {
+            assert_eq!(backstop(took, before), wait, "{took:?} after {before:?}");
+        }
+    }
 }

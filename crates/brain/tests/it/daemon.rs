@@ -21,7 +21,7 @@ use super::mcp::Mcp;
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// A child that ends with whoever holds it, so a test that fails leaves no daemon watching.
-pub(crate) struct Reaped(pub(crate) Child);
+struct Reaped(Child);
 
 impl std::ops::Deref for Reaped {
     type Target = Child;
@@ -45,7 +45,7 @@ impl Drop for Reaped {
 
 /// A running `brain daemon`, killed when dropped, with everything it printed to stderr.
 pub(crate) struct Daemon {
-    child: Child,
+    child: Reaped,
     stderr: Arc<Mutex<String>>,
 }
 
@@ -56,7 +56,7 @@ impl Daemon {
 
     /// A daemon that hears of a save from its watcher or not at all, within a test's wait.
     fn watching(h: &Home) -> Daemon {
-        Daemon::start_with(h, &[("BRAIN_TEST_BACKSTOP_FLOOR_MS", "600000")])
+        Daemon::start_with(h, &[("BRAIN_TEST_BACKSTOP_MS", "600000")])
     }
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
@@ -64,7 +64,7 @@ impl Daemon {
             .arg("daemon")
             // A watch can be dead from the start, so a test that is not about the watcher
             // does not wait on it alone.
-            .env("BRAIN_TEST_BACKSTOP_FLOOR_MS", "2000")
+            .env("BRAIN_TEST_BACKSTOP_MS", "2000")
             .envs(env.iter().copied())
             .env("BRAIN_HOME", h.home.path())
             .env_remove("ORT_DYLIB_PATH")
@@ -83,7 +83,10 @@ impl Daemon {
                 s.push('\n');
             }
         });
-        Daemon { child, stderr }
+        Daemon {
+            child: Reaped(child),
+            stderr,
+        }
     }
 
     pub(crate) fn stderr(&self) -> String {
@@ -118,12 +121,6 @@ impl Daemon {
     fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        self.kill();
     }
 }
 
@@ -467,15 +464,33 @@ fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
         &h,
         &[
             ("BRAIN_TEST_DEAF_WATCH", "1"),
-            ("BRAIN_TEST_BACKSTOP_FLOOR_MS", "500"),
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
         ],
     );
     d.wait_for_passes(1);
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
     wait_for_notes(&h, &d, 1);
+    until(
+        "the watcher's silence to be said",
+        || d.stderr().contains("before the watcher reported"),
+        || d.stderr(),
+    );
     // A routine pass that finds nothing says nothing.
     std::thread::sleep(Duration::from_secs(3));
     assert!(d.passes() <= 3, "{}", d.stderr());
+}
+
+/// Routine passes come sooner than the old one did; what each pass tries again does not.
+#[test]
+fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
+    let h = Home::new();
+    h.init();
+    std::fs::write(h.home.path().join("data/follow-archive.json"), "not json").unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_BACKSTOP_MS", "500")]);
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(3));
+    let said = d.stderr().matches("no trace was purged").count();
+    assert!(said <= 2, "{}", d.stderr());
 }
 
 /// The daemon embeds a batch a turn and keeps turning while notes are pending, without waiting
@@ -567,7 +582,7 @@ fn updating_daemon(
         .args(["daemon", "--from-dir", releases.to_str().unwrap()])
         .env("BRAIN_HOME", h.home.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
-        .env("BRAIN_TEST_BACKSTOP_FLOOR_MS", "2000")
+        .env("BRAIN_TEST_BACKSTOP_MS", "2000")
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
         .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap())
@@ -650,8 +665,7 @@ fn the_daemon_refuses_an_unsigned_release_and_keeps_running() {
     assert!(err.to_lowercase().contains("signature"), "{err}");
     std::thread::sleep(std::time::Duration::from_millis(500));
     let alive = d.try_wait().unwrap().is_none();
-    let _ = d.kill();
-    let _ = d.wait();
+    drop(d);
     assert!(alive, "the daemon keeps running the old version");
     assert!(
         std::fs::read(&exe).unwrap() == before,
@@ -668,8 +682,7 @@ fn a_daemon_outside_the_install_never_updates() {
     stderr_with(&h, "not run from its install, so it never updates itself");
     std::thread::sleep(std::time::Duration::from_millis(500));
     let alive = d.try_wait().unwrap().is_none();
-    let _ = d.kill();
-    let _ = d.wait();
+    drop(d);
     assert!(alive);
     assert!(std::fs::read(&exe).unwrap() == before);
 }
@@ -684,13 +697,12 @@ fn wake_pass(h: &Home, n: u32) {
 fn a_failed_update_is_counted_and_tried_once_a_day_not_once_a_pass() {
     let (h, exe) = installed_home();
     let (dir, hex) = releases(8);
-    let mut d = updating_daemon(&h, &exe, dir.path(), &hex);
+    let d = updating_daemon(&h, &exe, dir.path(), &hex);
     stderr_with(&h, "update failed");
     wake_pass(&h, 2);
     wake_pass(&h, 3);
     let err = std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap();
-    let _ = d.kill();
-    let _ = d.wait();
+    drop(d);
     assert_eq!(err.matches("update failed").count(), 1, "{err}");
     let usage = h.run(&["usage"]);
     assert!(
@@ -705,12 +717,11 @@ fn a_failed_update_is_counted_and_tried_once_a_day_not_once_a_pass() {
 fn a_daemon_outside_the_install_says_so_once() {
     let (h, _) = installed_home();
     let (dir, hex) = releases(7);
-    let mut d = updating_daemon(&h, &crate::built(), dir.path(), &hex);
+    let d = updating_daemon(&h, &crate::built(), dir.path(), &hex);
     stderr_with(&h, "never updates itself");
     wake_pass(&h, 2);
     let err = std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap();
-    let _ = d.kill();
-    let _ = d.wait();
+    drop(d);
     assert_eq!(err.matches("never updates itself").count(), 1, "{err}");
 }
 
