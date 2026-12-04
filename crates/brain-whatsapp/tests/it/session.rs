@@ -697,7 +697,14 @@ async fn trusted(s: &dyn Backend, log: &mut Log) {
         sender_timestamp: None,
     };
     s.put_tc_token("t1", &entry).await.unwrap();
+    let empty = TcTokenEntry {
+        token: Vec::new(),
+        token_timestamp: 70,
+        sender_timestamp: None,
+    };
+    s.put_tc_token("t2", &empty).await.unwrap();
     tokens(s, log).await;
+    // An older token fills an empty one, and replaces no other.
     s.store_received_tc_token("t1", b"older", 99).await.unwrap();
     s.store_received_tc_token("t2", b"filled", 10)
         .await

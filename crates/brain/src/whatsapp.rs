@@ -1,5 +1,6 @@
 //! The daemon's hold on the WhatsApp client, which runs on a thread of its own. Dropping the
-//! hold stops the client and waits for it, so there is never a second connection.
+//! hold stops the client and waits for it, only so long, so there is never a second connection
+//! and a stuck client never holds the daemon.
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;

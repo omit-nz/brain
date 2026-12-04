@@ -461,10 +461,16 @@ async fn reconnect_backs_off_with_jitter_and_stops_on_logout() {
     assert_eq!(stored(data.path()).state, WaState::Unlinked);
 }
 
-/// Rows: a server's own trouble is tried again after a wait.
+/// Rows: a server's own trouble, and a stream error that names none brain knows,
+/// are tried again after a wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_error_reconnects_after_a_wait() {
-    for first in [failure(500), failure(503), stream_error("503")] {
+    for first in [
+        failure(500),
+        failure(503),
+        stream_error("503"),
+        stream_error("999"),
+    ] {
         let data = linked().await;
         let said = format!("{first:?}");
         let mut client = start(data.path(), Network::meeting([Meet::Say(Box::new(first))]));
@@ -898,6 +904,8 @@ async fn a_pairing_that_failed_to_save_is_written_before_the_restart() {
     disk.execute_batch("DROP TRIGGER full").unwrap();
     first.deliver(stream_error("515"));
     let second = client.network.server(1).await;
+    // The connection is asked for before its handshake has said who logs in.
+    second.open().await;
     assert_eq!(login(&second).username, Some(15550000001));
     assert_eq!(client.stopped().await, Ended::Stopped);
 }
