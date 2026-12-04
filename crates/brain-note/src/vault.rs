@@ -91,6 +91,9 @@ impl Layout {
     }
 }
 
+/// A second name for a folder of notes not yet kept, private wherever it is.
+pub const INBOX: &str = "inbox";
+
 /// What the walk leaves out: dot folders and files, underscore folders and the archive.
 fn hidden(layout: &Layout, rel: &Path, name: &str, is_dir: bool) -> bool {
     name.starts_with('.') || (is_dir && name.starts_with('_')) || rel == layout.archive

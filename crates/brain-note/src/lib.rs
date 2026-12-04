@@ -8,6 +8,7 @@ pub mod guard;
 mod links;
 mod note;
 mod prose;
+pub mod sharing;
 mod vault;
 
 pub use disclosure::{

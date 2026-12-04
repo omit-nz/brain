@@ -1021,7 +1021,7 @@ fn the_help_command_text_names_at_most_one_command() {
 
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
-    11,
+    12,
     "0fd5c27308e2680db1ed68523962877043b3bf70215647c396b903766cc76ec8",
 );
 
