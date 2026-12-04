@@ -188,6 +188,99 @@ Two things:
 
 ### Straight to main'
 
+# A cherry-pick has no pull request of its own: the squash commit it copies does, with or
+# without the number in the copy's subject. It takes one only when exactly one fits.
+git checkout -q -b squashed
+commit "fix: picked with its number (#20)"
+pr 20 "fix: picked with its number" $'## What and why\nFirst said.'
+commit "feat: picked without it (#21)"
+pr 21 "feat: picked without it" $'## What and why\nSecond said.'
+picked_without=$(git rev-parse HEAD)
+git commit -q --allow-empty -m "feat: picked without it (#21)" -m "Held by a second commit too."
+pr 21 "feat: picked without it" $'## What and why\nSecond said.'
+commit "fix: only alike, and more (#22)"
+pr 22 "fix: only alike, and more" $'## What and why\nNot for these notes.'
+commit "fix: typo (#30)"
+pr 30 "fix: typo" $'## What and why\nThe first typo.'
+commit "fix: typo (#35)"
+pr 35 "fix: typo" $'## What and why\nThe second typo.'
+commit "fix: keep it (#40)"
+pr 40 "fix: keep it" $'## What and why\nKept.'
+commit 'Revert "fix: keep it (#40)" (#41)'
+pr 41 'Revert "fix: keep it (#40)"' $'## What and why\nTaken back.'
+commit "fix: another number (#50)"
+pr 51 "fix: another number" $'## What and why\nNot for these notes.'
+git update-ref refs/remotes/origin/main HEAD
+git checkout -q -b tagged v0.1.2
+commit "fix: only [tagged] (#60)"
+pr 60 "fix: only [tagged]" $'## What and why\nTagged.'
+git tag v0.1.2-side
+git checkout -q squashed
+git branch -q -D tagged
+# Only here, so gh has never heard of it.
+commit "feat: picked without it (#21)"
+: >"$FIXTURES/fail-$(git rev-parse HEAD)"
+git checkout -q -b release v0.1.2
+# First, so no copy below has the parent and message, and so the id, of what it copies.
+commit "chore: version 0.1.3"
+commit "fix: picked with its number (#20)"
+commit "feat: picked without it"
+commit "fix: only alike"
+commit "fix: typo (#30)"
+git commit -q --allow-empty -m "fix: typo" -m "A second copy, of which of the two is not said."
+commit "fix: keep it"
+commit "fix: another number"
+commit "fix: only [tagged]"
+git tag v0.1.3
+git checkout -q main
+
+expect 0 "writes the notes of cherry-picks" write v0.1.2 v0.1.3
+is "a cherry-pick takes the one pull request that fits" '### Version 0.1.3
+
+### Picked with its number (#20)
+
+First said.
+
+### Picked without it (#21)
+
+Second said.
+
+### Only alike
+
+### Typo (#30)
+
+The first typo.
+
+### Typo
+
+### Keep it (#40)
+
+Kept.
+
+### Another number
+
+### Only [tagged] (#60)
+
+Tagged.'
+
+: >"$FIXTURES/fail-$picked_without"
+expect 1 "a gh failure on the commit copied writes nothing" write v0.1.2 v0.1.3
+says "HTTP 502"
+is "and prints no notes for the copies" ""
+rm "$FIXTURES/fail-$picked_without"
+
+# The same subject again, pushed straight to main, is not a copy of what is already under it.
+git checkout -q -b bumped
+commit "fix: bump (#61)"
+pr 61 "fix: bump" $'## What and why\nBumped once.'
+git tag v0.1.4
+commit "fix: bump"
+git tag v0.1.5
+git update-ref refs/remotes/origin/bumped HEAD
+git checkout -q main
+expect 0 "writes the notes of a repeated subject" write v0.1.4 v0.1.5
+is "a commit takes no pull request from its own history" '### Bump'
+
 # gh failing part way through is a failure, not a section written from the subject.
 : >"$FIXTURES/fail-$(git rev-parse HEAD)"
 expect 1 "a gh failure writes nothing" write v0.1.1 v0.1.2
@@ -204,7 +297,7 @@ expect 0 "a release with notes passes the check" check v0.1.1
 printf '\r\n  \n' >"$FIXTURES/body-v0.1.2"
 expect 1 "a release with an empty body is refused" check v0.1.2
 says "empty body"
-expect 1 "a release that cannot be read is refused" check v0.1.3
+expect 1 "a release that cannot be read is refused" check v0.1.9
 says "release not found"
 
 exit $failed

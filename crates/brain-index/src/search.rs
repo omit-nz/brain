@@ -9,17 +9,17 @@ use anyhow::Context;
 use brain_note::{Disclosure, Kind, Place};
 use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
-use ll_core::graph::{GraphEdges, personalized_pagerank};
 use ll_core::rerank::rerank;
 use ll_core::scoring::{
-    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, finalize_rrf, fts_escape_or,
-    try_fts_bm25_query,
+    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, fts_escape_or, try_fts_bm25_query,
 };
 use rusqlite::{OptionalExtension, params};
 
 use crate::Index;
 use crate::embed::RECIPE;
+use crate::links::Links;
 use crate::recent::{self, Named};
+use crate::reindex::sha256;
 use crate::sharing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +130,57 @@ pub fn is_gap(found: &Found) -> bool {
     }
 }
 
+/// The hashes of a question and of a note's text as the cross-encoder is given them.
+type Pair = ([u8; 32], [u8; 32]);
+
+/// What the cross-encoder scored, by question and note text, for a caller that asks the same
+/// questions again. It runs each pair on its own, so a score depends on those two texts alone and
+/// a held one is what the model would say again.
+#[derive(Default)]
+pub struct Scores {
+    /// Each pair's score, and whether it was asked for since `keep_asked`.
+    held: HashMap<Pair, (f64, bool)>,
+    scored: usize,
+}
+
+impl Scores {
+    /// How many pairs the model has scored into this memory since it was made.
+    pub fn pairs_scored(&self) -> usize {
+        self.scored
+    }
+
+    /// Forgets each pair not asked for since the last call, so none is held for ever.
+    pub fn keep_asked(&mut self) {
+        self.held.retain(|_, (_, asked)| std::mem::take(asked));
+    }
+
+    /// The place and score of each of `docs` against `text`, best first. Only a pair not held goes
+    /// to the model; one it fails on is left out and not held.
+    fn ranked(&mut self, text: &str, docs: &[(String, String)]) -> Vec<(usize, f64)> {
+        let asked = sha256(text);
+        let keys: Vec<Pair> = docs.iter().map(|(_, doc)| (asked, sha256(doc))).collect();
+        let new: Vec<usize> = (0..docs.len())
+            .filter(|&i| !self.held.contains_key(&keys[i]))
+            .collect();
+        let unscored: Vec<(String, String)> = new.iter().map(|&i| docs[i].clone()).collect();
+        for r in rerank(text, &unscored, unscored.len()) {
+            self.held.insert(keys[new[r.index]], (r.score, false));
+            self.scored += 1;
+        }
+        let mut order: Vec<(usize, f64)> = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(i, key)| {
+                let (score, asked) = self.held.get_mut(key)?;
+                *asked = true;
+                Some((i, *score))
+            })
+            .collect();
+        order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        order
+    }
+}
+
 const WEIGHTS: &str = "10.0, 5.0, 1.0";
 
 const MINE: FtsConfig = FtsConfig::new(
@@ -163,8 +214,16 @@ const POOL: usize = 200;
 /// How many of the top the cross-encoder reorders.
 const RERANK_TOP: usize = 30;
 const SEEDS: usize = 5;
-const DAMPING: f32 = 0.85;
 const SNIPPET_CHARS: usize = 200;
+
+/// The `n` notes the rankings put first. Notes they score the same go by path, so a search
+/// lists the same ones every time.
+fn best(fused: HashMap<String, f64>, n: usize) -> Vec<(String, f64)> {
+    let mut best: Vec<(String, f64)> = fused.into_iter().collect();
+    best.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    best.truncate(n);
+    best
+}
 
 fn snippet(body: &str) -> String {
     let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -187,6 +246,16 @@ impl Index {
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
     ) -> anyhow::Result<Found> {
+        self.search_remembering(q, provider, &mut Scores::default())
+    }
+
+    /// `search`, asking the cross-encoder only for the pairs `scores` does not hold.
+    pub fn search_remembering(
+        &self,
+        q: &Query<'_>,
+        provider: Option<&dyn EmbeddingProvider>,
+        scores: &mut Scores,
+    ) -> anyhow::Result<Found> {
         if q.rerank {
             crate::embed::runtime().context("reranking needs ONNX Runtime")?;
         }
@@ -206,7 +275,7 @@ impl Index {
         }
         // Decided on what the person typed, never on a topic cut out of it below.
         let short = is_topic(&text);
-        let (mut found, judged) = self.judged(&text, short, q, provider, &[])?;
+        let (mut found, judged) = self.judged(&text, short, q, provider, &[], scores)?;
         // Asking for the latest: the topic is also asked on its own, since a question's framing
         // can leave every note under the floor, and the answer is ordered by date.
         if found.reranked
@@ -215,7 +284,7 @@ impl Index {
             if let Some(topic) = topic {
                 // The whole question may have found a note the topic alone ranks too low to
                 // judge, as in a long note about many things, so those are judged on it too.
-                let (about, _) = self.judged(&topic, short, q, provider, &judged)?;
+                let (about, _) = self.judged(&topic, short, q, provider, &judged, scores)?;
                 if about.reranked {
                     for hit in about.hits {
                         if !found.hits.iter().any(|h| h.path == hit.path) {
@@ -248,6 +317,7 @@ impl Index {
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
         also: &[String],
+        scores: &mut Scores,
     ) -> anyhow::Result<(Found, Vec<String>)> {
         let mut found = Found {
             hits: Vec::new(),
@@ -295,22 +365,18 @@ impl Index {
             );
         }
 
-        let seeds: Vec<String> = finalize_rrf(fused.clone(), SEEDS)
+        let seeds: Vec<String> = best(fused.clone(), SEEDS)
             .into_iter()
             .map(|(p, _)| p)
             .collect();
         if !seeds.is_empty() {
-            let graph = self.graph(items)?;
-            let ranked = personalized_pagerank(&graph, &seeds, DAMPING, ll_core::PAGERANK_ITERS);
-            add_weighted_rrf(
-                &mut fused,
-                weights.ppr,
-                ranked.iter().map(|(p, _)| p.as_str()),
-            );
+            let links = self.links(items)?;
+            let ranked = links.walk(&seeds);
+            add_weighted_rrf(&mut fused, weights.ppr, ranked.into_iter());
         }
 
         let mut hits = Vec::new();
-        for (path, score) in finalize_rrf(fused, POOL) {
+        for (path, score) in best(fused, POOL) {
             hits.extend(self.hit(items, path, score, q)?);
         }
 
@@ -326,7 +392,7 @@ impl Index {
                 .iter()
                 .map(|h| (h.path.clone(), format!("{}\n{}", h.title, h.body)))
                 .collect();
-            let order = rerank(text, &docs, docs.len());
+            let order = scores.ranked(text, &docs);
             let holding = if short {
                 self.holding_all(text, config)?
             } else {
@@ -337,9 +403,9 @@ impl Index {
             if pool.is_empty() || !order.is_empty() {
                 judged = pool.iter().map(|h| h.path.clone()).collect();
                 let mut head: Vec<Option<Hit>> = pool.into_iter().map(Some).collect();
-                let scored = order.iter().filter_map(|r| {
-                    head[r.index].take().map(|mut h| {
-                        h.score = r.score;
+                let scored = order.into_iter().filter_map(|(at, score)| {
+                    head[at].take().map(|mut h| {
+                        h.score = score;
                         h
                     })
                 });
@@ -498,29 +564,44 @@ impl Index {
 
     /// Links between notes in `items`, both ways, with targets resolved by lowercased file stem
     /// as wikilinks are. A note outside `items` is not in the graph, so it cannot be reached.
-    fn graph(&self, items: &str) -> anyhow::Result<GraphEdges> {
-        let mut st = self.conn.prepare(&format!("SELECT path FROM {items}"))?;
+    fn links(&self, items: &str) -> anyhow::Result<Links> {
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT path FROM {items} ORDER BY path"))?;
         let paths: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        let in_scope: HashSet<&str> = paths.iter().map(String::as_str).collect();
-        let by_stem: HashMap<String, &str> = paths.iter().map(|p| (stem(p), p.as_str())).collect();
+        let at: HashMap<&str, usize> = paths.iter().map(String::as_str).zip(0..).collect();
+        let by_stem: HashMap<String, usize> = paths.iter().map(|p| stem(p)).zip(0..).collect();
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, l.target FROM links l JOIN {items} n ON n.id = l.source_id"
         ))?;
-        let mut graph = GraphEdges::new();
+        let mut joins = Vec::new();
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (source, target) = row?;
-            let Some(&target) = by_stem.get(&target) else {
+            let (Some(&source), Some(&target)) = (at.get(source.as_str()), by_stem.get(&target))
+            else {
                 continue;
             };
-            if !in_scope.contains(target) || target == source {
-                continue;
+            if target != source {
+                joins.push((source, target));
             }
-            graph
-                .entry(source.clone())
-                .or_default()
-                .push(target.to_string());
-            graph.entry(target.to_string()).or_default().push(source);
         }
-        Ok(graph)
+        drop(at);
+        let mut links = Links::new(paths);
+        for (source, target) in joins {
+            links.join(source, target);
+        }
+        Ok(links)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_the_rankings_score_the_same_go_by_path() {
+        let fused: HashMap<String, f64> = (0..40).map(|i| (format!("n{i:02}.md"), 0.5)).collect();
+        let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
     }
 }

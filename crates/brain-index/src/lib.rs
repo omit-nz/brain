@@ -8,6 +8,7 @@ pub mod db;
 pub mod embed;
 pub mod files;
 pub mod identity;
+mod links;
 mod recent;
 mod reindex;
 mod search;
@@ -27,7 +28,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder};
 pub use reindex::Reindexed;
-pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, is_gap};
+pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, is_gap};
 pub use sharing::NOTHING_SHARED;
 
 pub struct Index {
@@ -233,7 +234,13 @@ impl Index {
         Ok(self
             .conn
             .query_row(
-                &format!("SELECT note, path, title, frontmatter_id FROM known WHERE {by} = ?1"),
+                &format!(
+                    "SELECT note, path, title,
+                            CASE (SELECT COUNT(*) FROM known o
+                                  WHERE o.frontmatter_id = k.frontmatter_id)
+                              WHEN 1 THEN frontmatter_id END
+                     FROM known k WHERE {by} = ?1"
+                ),
                 [target],
                 |r| {
                     Ok(Noted {
@@ -410,7 +417,7 @@ pub struct Noted {
     pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
-    /// The id the note's file holds, which may be another record's when the file is a copy.
+    /// The id its file holds, when no other note holds it too.
     pub frontmatter_id: Option<uuid::Uuid>,
 }
 

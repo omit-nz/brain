@@ -1,4 +1,4 @@
-use brain_index::{Found, Hit, Index, Query, Scope, is_gap};
+use brain_index::{Found, Hit, Index, Query, Scope, Scores, is_gap};
 use brain_note::{Kind, Place};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 
@@ -169,6 +169,46 @@ fn a_reranked_search_keeps_only_what_answers() {
     let found = idx.search(&q, None).unwrap();
     assert_eq!(paths(&found.hits), vec!["answer.md"]);
     assert!(!is_gap(&found));
+}
+
+/// A remembered score is the model's own: the same question over the same notes asks the model
+/// nothing and finds what a plain search finds, while another question is scored afresh.
+#[test]
+fn a_remembered_search_scores_each_pair_once() {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    let f = Fixture::new();
+    f.put(
+        "pruning.md",
+        "Prune the orchard in July, while the trees are dormant.\n",
+    );
+    f.put(
+        "spraying.md",
+        "Spray the orchard after the blossom has fallen.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let mut scores = Scores::default();
+    let mut ask = |text: &str| {
+        let mut q = query(text);
+        q.rerank = true;
+        let found = idx.search_remembering(&q, None, &mut scores).unwrap();
+        let ranked = |hits: &[Hit]| {
+            hits.iter()
+                .map(|h| (h.path.clone(), h.score))
+                .collect::<Vec<_>>()
+        };
+        let plain = idx.search(&q, None).unwrap();
+        assert_eq!(ranked(&found.hits), ranked(&plain.hits), "{text}");
+        assert_eq!(ranked(&found.near), ranked(&plain.near), "{text}");
+        scores.pairs_scored()
+    };
+    // Both notes hold "orchard", so both are judged on each question.
+    assert_eq!(ask("when is the orchard pruned"), 2);
+    assert_eq!(ask("when is the orchard pruned"), 2);
+    assert_eq!(ask("when is the orchard sprayed"), 4);
 }
 
 /// With no note that answers, a reranked search keeps nothing, and that is a gap, though the
@@ -621,4 +661,56 @@ fn every_reader_reads_the_record_not_the_line() {
     assert_eq!(written, [("a.md", a_said)], "written since");
     let hits = idx.search(&query("alpha"), None).unwrap().hits;
     assert_eq!(hits[0].said, Some(a_said), "a hit");
+}
+
+/// Forty notes one note links all score the same: a search keeps them in path order, whichever
+/// scope reads them and whatever order they were indexed in.
+#[test]
+fn notes_tied_by_links_go_by_path_in_either_scope() {
+    let f = Fixture::new();
+    let links: String = (0..40).map(|i| format!("[[s{i:02}]] ")).collect();
+    f.put("hub.md", &format!("gamma {links}\n"));
+    for i in 20..40 {
+        f.put(&format!("s{i:02}.md"), "a spoke\n");
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    for i in 0..20 {
+        f.put(&format!("s{i:02}.md"), "a spoke\n");
+    }
+    f.pass(&mut idx);
+    let want: Vec<String> = std::iter::once("hub.md".into())
+        .chain((0..30).map(|i| format!("s{i:02}.md")))
+        .collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let mut q = query("gamma");
+        q.limit = 50;
+        q.scope = scope;
+        assert_eq!(
+            paths(&idx.search(&q, None).unwrap().hits),
+            want,
+            "{scope:?}"
+        );
+    }
+}
+
+/// A link reaches the last by path of the notes that answer to its name, and a note linking
+/// itself weighs as if it did not.
+#[test]
+fn a_walk_follows_one_note_of_a_name_and_no_link_to_itself() {
+    let f = Fixture::new();
+    f.put("x.md", "gamma [[x]] [[x]] [[a]]\n");
+    f.put("y.md", "gamma [[b]]\n");
+    f.put("z.md", "delta [[dup]]\n");
+    f.put("a.md", "linked\n");
+    f.put("b.md", "linked\n");
+    f.put("one/dup.md", "linked\n");
+    f.put("two/dup.md", "linked\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let found = |word| idx.search(&query(word), None).unwrap().hits;
+    // x and y weigh the same, so what they link ties and goes by path.
+    assert_eq!(paths(&found("gamma"))[2..], ["a.md", "b.md"]);
+    assert_eq!(paths(&found("delta")), ["z.md", "two/dup.md"]);
 }

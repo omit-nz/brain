@@ -3,7 +3,7 @@
 
 use crate::daemon::test_ms;
 use brain_index::activity::Activity;
-use brain_index::{Hit, Index, Query, Scope, embed, is_gap};
+use brain_index::{Hit, Index, Query, Scope, Scores, embed, is_gap};
 use brain_platform::clock::Clock;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -26,13 +26,16 @@ fn pause() {
 }
 
 /// Searches the newest open gaps again and fills each one a note now answers. Returns how many
-/// were filled.
+/// were filled. `scores` is what earlier rechecks were told by the cross-encoder; what the last one
+/// did not ask for is forgotten first, so a recheck that fails does not hold up the forgetting.
 pub fn recheck(
     index: &Index,
     activity: &Activity,
     provider: Option<&dyn EmbeddingProvider>,
     clock: &dyn Clock,
+    scores: &mut Scores,
 ) -> anyhow::Result<usize> {
+    scores.keep_asked();
     let mut filled = 0;
     for gap in activity.open_gaps(RECHECK)? {
         pause();
@@ -44,7 +47,7 @@ pub fn recheck(
             rerank: embed::runtime().is_ok(),
             today: clock.today(),
         };
-        if !is_gap(&index.search(&q, provider)?) {
+        if !is_gap(&index.search_remembering(&q, provider, scores)?) {
             activity.fill_gap(gap.id, clock.now())?;
             activity.count(clock.today(), Event::GapFilled, Some(gap.door))?;
             filled += 1;
