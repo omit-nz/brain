@@ -21,6 +21,7 @@ mod room;
 mod runtime;
 mod sessions;
 mod setup;
+mod share;
 mod tutorial;
 mod usage;
 

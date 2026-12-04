@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
+use brain_index::store::{Door, Updating};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use serde::{Deserialize, Serialize};
@@ -46,7 +47,7 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     let due: Due = cx.read("due", &json!({ "by": today }), |env| {
         // Until a writer has made brain's record there is nothing due, and a hook makes none.
         let index = match Index::open(&env.data) {
-            Err(e) if e.is::<brain_index::store::Updating>() => {
+            Err(e) if e.is::<Updating>() => {
                 return Ok((Due::default(), Vec::new()));
             }
             index => index?,
@@ -98,7 +99,25 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         })?;
         indexes.extend(text.map(|t| (file.display().to_string(), t)));
     }
-    Ok((due.all > 0 || !indexes.is_empty()).then(|| assemble(&due, &indexes)))
+    // Read last, so nothing after it can fail the brief once it is marked as said.
+    let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
+        let index = match Index::open(&env.data) {
+            Err(e) if e.is::<Updating>() => return Ok((None, Vec::new())),
+            index => index?,
+        };
+        let unsaid = index.notices(Door::Session)?;
+        for (kind, _) in &unsaid {
+            if let Err(e) = index.said(kind, Door::Session) {
+                eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
+            }
+        }
+        let texts: Vec<String> = unsaid.into_iter().map(|(_, text)| text).collect();
+        Ok(((!texts.is_empty()).then(|| texts.join("\n\n")), Vec::new()))
+    })?;
+    if due.all == 0 && indexes.is_empty() {
+        return Ok(notice);
+    }
+    Ok(Some(assemble(notice.as_deref(), &due, &indexes)))
 }
 
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot
@@ -183,8 +202,10 @@ fn project_root(cwd: &Path) -> PathBuf {
     cwd.to_path_buf()
 }
 
-fn assemble(due: &Due, indexes: &[(String, String)]) -> String {
-    let mut out = OPEN.to_string();
+/// `notice` is brain's own words, so it stands before the fence round the person's.
+fn assemble(notice: Option<&str>, due: &Due, indexes: &[(String, String)]) -> String {
+    let mut out = notice.map(|n| format!("{n}\n\n")).unwrap_or_default();
+    out.push_str(OPEN);
     if due.all > 0 {
         out.push_str("Notes due for review:\n");
         for d in &due.shown {

@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -525,6 +526,7 @@ fn a_routine_pass_purges_what_it_newly_owes_without_waiting() {
         ],
     );
     d.wait_for_passes(1);
+    h.share_all();
     let asked = || d.stderr().matches("no trace was purged").count();
     std::thread::sleep(Duration::from_secs(2));
     let before = asked();
@@ -550,6 +552,7 @@ fn a_purge_that_was_done_asks_for_nothing_again() {
         ],
     );
     d.wait_for_passes(1);
+    h.share_all();
     let stopped = || d.stderr().matches("embedding stopped").count();
     std::thread::sleep(Duration::from_secs(2));
     let before = stopped();
@@ -606,7 +609,7 @@ fn the_daemon_follows_its_vault_away_and_back() {
     h.put("a.md", &note_with_id(1, "before"));
     let d = Daemon::watching(&h);
     wait_for_notes(&h, &d, 1);
-    let away = h.vault.path().with_extension("away");
+    let away = trash(&h).join("away");
     fs::rename(h.vault.path(), &away).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     fs::rename(&away, h.vault.path()).unwrap();
@@ -828,7 +831,7 @@ fn a_daemon_started_before_its_vault_waits_for_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "waited"));
-    let away = h.vault.path().with_extension("away");
+    let away = trash(&h).join("away");
     fs::rename(h.vault.path(), &away).unwrap();
     let mut d = Daemon::start(&h);
     until(
@@ -1192,6 +1195,7 @@ fn a_purge_is_done_once_and_later_traces_stay() {
         h.put("due.md", &shared);
         let d = Daemon::start(&h);
         wait_for_notes(&h, &d, 1);
+        h.share_all();
         session_start(&h);
         assert_eq!(traced(&h), 1, "{leave}");
         if leave == "private" {
@@ -1376,4 +1380,411 @@ fn an_update_alone_follows_nothing() {
     assert_eq!(fs::read_to_string(&config).unwrap(), before);
     let copies = h.vault.path().join("working-memory");
     assert!(!copies.exists() || fs::read_dir(copies).unwrap().next().is_none());
+}
+
+// A notes folder that moved while brain runs, or while it did not.
+
+/// A Trash of the home's own, which brain never follows a folder into.
+fn trash(h: &Home) -> PathBuf {
+    let trash = h.user.path().join(".Trash");
+    fs::create_dir_all(&trash).unwrap();
+    trash
+}
+
+/// brain set up over `old` inside a folder of its own, so it can be renamed there, holding fifty
+/// notes.
+fn movable() -> (Home, PathBuf) {
+    let h = Home::new();
+    let root = h.vault.path().canonicalize().unwrap();
+    h.init_at(&root.join("old"));
+    h.set_up();
+    for n in 0..50 {
+        let text = format!("pelican note number {n}\n");
+        fs::write(root.join("old").join(format!("note{n}.md")), text).unwrap();
+    }
+    (h, root)
+}
+
+/// The notes folder the config names.
+fn configured(h: &Home) -> PathBuf {
+    let text = fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
+    let line = text.lines().find(|l| l.starts_with("vault = ")).unwrap();
+    PathBuf::from(line["vault = ".len()..].trim_matches(['"', '\'']))
+}
+
+#[cfg(target_os = "macos")]
+fn rows(h: &Home, sql: &str) -> Vec<String> {
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = store.prepare(sql).unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn ids(h: &Home) -> Vec<String> {
+    rows(h, "SELECT id || ' ' || path FROM notes ORDER BY path")
+}
+
+#[cfg(target_os = "macos")]
+fn vault_paths(h: &Home) -> Vec<String> {
+    rows(h, "SELECT path FROM vaults")
+}
+
+/// A running daemon over `old`, with all fifty notes in.
+fn watching(h: &Home) -> Daemon {
+    let d = Daemon::start(h);
+    d.wait_for_passes(1);
+    wait_for_notes(h, &d, 50);
+    d
+}
+
+#[cfg(target_os = "macos")]
+/// Waits for the daemon to follow its folder to `to` and pass over it there.
+fn wait_followed(h: &Home, d: &Daemon, to: &std::path::Path) {
+    until(
+        "a pass on the folder where it went",
+        || {
+            let said = d.stderr();
+            said.split_once("brain followed it")
+                .is_some_and(|(_, after)| after.contains("\npass "))
+        },
+        || d.stderr(),
+    );
+    assert_eq!(configured(h), to);
+    assert_eq!(vault_paths(h), [to.to_str().unwrap()]);
+}
+
+fn said_waiting(d: &Daemon) {
+    until(
+        "the waiting line",
+        || d.stderr().contains("waiting for it"),
+        || d.stderr(),
+    );
+    // More looks, each a chance to follow it after all or to say it again.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        d.stderr().matches("waiting for it").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_renamed_folder_is_followed_with_no_rebuild() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    let before = ids(&h);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    wait_followed(&h, &d, &root.join("new"));
+    let said = d.stderr();
+    let after = said.split_once("brain followed it").unwrap().1;
+    let pass = after.lines().find(|l| l.starts_with("pass ")).unwrap();
+    assert!(
+        pass.ends_with("0 added, 0 changed, 0 moved, 0 removed, 0 skipped"),
+        "{said}"
+    );
+    assert_eq!(ids(&h), before);
+    assert_eq!(found(&h, "pelican").len(), 50);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_moved_folder_marks_nothing_gone_before_it_is_found() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    wait_followed(&h, &d, &root.join("new"));
+    let gone = rows(
+        &h,
+        "SELECT path FROM notes WHERE missed = 1 OR gone_at IS NOT NULL OR here = 0",
+    );
+    assert_eq!(gone, Vec::<String>::new());
+}
+
+#[test]
+fn a_folder_moved_into_the_trash_is_not_followed() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
+    said_waiting(&d);
+    assert_eq!(configured(&h), root.join("old"));
+    // Past two retries: a folder that is away is waited for, not passed over and failed.
+    std::thread::sleep(Duration::from_secs(10));
+    assert!(!d.stderr().contains("failed"), "{}", d.stderr());
+    #[cfg(target_os = "macos")]
+    assert!(d.stderr().contains("is in the Trash"), "{}", d.stderr());
+    // Back, and gone again: it is said again.
+    let good = || {
+        d.stderr()
+            .lines()
+            .filter(|l| l.starts_with("pass ") && !l.contains("failed"))
+            .count()
+    };
+    let seen = good();
+    fs::rename(trash(&h).join("x"), root.join("old")).unwrap();
+    until("a pass on it back", || good() > seen, || d.stderr());
+    fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
+    until(
+        "the waiting line again",
+        || d.stderr().matches("waiting for it").count() == 2,
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn a_daemon_waiting_for_its_folder_takes_a_new_one() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let d = Daemon::start(&h);
+    said_waiting(&d);
+    h.init_at(&root.join("other"));
+    fs::write(root.join("other/new.md"), "a note about egrets\n").unwrap();
+    until(
+        "the new vault indexed",
+        || {
+            let out = h
+                .brain()
+                .args(["search", "--json", "egrets"])
+                .output()
+                .unwrap();
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("new.md")
+        },
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn a_daemon_with_no_record_yet_waits_for_its_folder() {
+    let (h, root) = movable();
+    fs::remove_file(h.store_db()).unwrap();
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let d = Daemon::start(&h);
+    said_waiting(&d);
+}
+
+/// What macOS answers for a folder that left its volume is what it answers for a deleted one.
+#[test]
+fn a_folder_moved_to_another_volume_says_what_to_do() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let d = Daemon::start(&h);
+    said_waiting(&d);
+    assert!(
+        d.stderr().contains("run `brain init` in the new place"),
+        "{}",
+        d.stderr()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_whose_mark_names_another_vault_is_not_followed() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let other = brain_note::mark::Mark {
+        id: uuid::Uuid::now_v7(),
+        made: false,
+    };
+    brain_note::mark::write(&root.join("new"), &other).unwrap();
+    let d = Daemon::start(&h);
+    until(
+        "the refusal",
+        || d.stderr().contains("names another vault"),
+        || d.stderr(),
+    );
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(
+        d.stderr().matches("names another vault").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+    assert_eq!(configured(&h), root.join("old"));
+    assert_eq!(vault_paths(&h), [root.join("old").to_str().unwrap()]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_renamed_folder_with_no_mark_is_followed_and_rebound() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    let before = ids(&h);
+    fs::remove_file(root.join("old/.brain")).unwrap();
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    wait_followed(&h, &d, &root.join("new"));
+    assert_eq!(ids(&h), before);
+    until(
+        "the mark written back",
+        || root.join("new/.brain").is_file(),
+        || d.stderr(),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_move_is_said_once() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    for (from, to) in [("old", "new"), ("new", "newer")] {
+        let seen = d.stderr().len();
+        fs::rename(root.join(from), root.join(to)).unwrap();
+        until(
+            "a pass on the folder where it went",
+            || {
+                d.stderr()[seen..]
+                    .split_once("brain followed it")
+                    .is_some_and(|(_, after)| after.contains("\npass "))
+            },
+            || d.stderr(),
+        );
+        let notice = format!(
+            "your notes folder moved from {:?} to {:?}; brain followed it",
+            root.join(from),
+            root.join(to)
+        );
+        let first = h.run(&["status"]);
+        assert!(first.contains(&notice), "{first}");
+        assert!(!h.run(&["status"]).contains("brain followed it"));
+        let session = || {
+            let out = h
+                .brain()
+                .args(["hook", "session-start"])
+                .write_stdin("{}")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let first = session();
+        assert!(first.contains("brain followed it"), "{first}");
+        assert!(!session().contains("brain followed it"));
+        let printed = d.stderr()[seen..].matches("brain followed it").count();
+        assert_eq!(printed, 1, "{}", d.stderr());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_renamed_while_the_daemon_was_stopped_is_followed_at_start() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let before = ids(&h);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let d = Daemon::start(&h);
+    wait_followed(&h, &d, &root.join("new"));
+    assert_eq!(ids(&h), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_crash_between_rebind_and_config_is_followed_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    let id = store.vault_id(&root.join("old")).unwrap().unwrap();
+    store.move_vault(&id, &root.join("new")).unwrap();
+    drop(store);
+    let d = Daemon::start(&h);
+    wait_followed(&h, &d, &root.join("new"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_config_update_is_not_fatal() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, root) = movable();
+    let mut d = watching(&h);
+    let config = h.home.path().join("config");
+    let mode = |m| fs::set_permissions(&config, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let failed = "could not write the new folder to its config";
+    until("the failure", || d.stderr().contains(failed), || d.stderr());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(d.stderr().matches(failed).count(), 1, "{}", d.stderr());
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+    assert_eq!(configured(&h), root.join("old"));
+    mode(0o700);
+    wait_followed(&h, &d, &root.join("new"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_moved_with_a_link_left_behind_is_followed() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    let before = ids(&h);
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+    wait_followed(&h, &d, &root.join("cloud/notes"));
+    assert_eq!(ids(&h), before);
+    let identity = rows(&h, "SELECT ifnull(fs_identity, '') FROM vaults");
+    assert!(identity[0].starts_with("m:"), "{identity:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_renamed_while_the_daemon_starts_is_followed_and_not_made_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let before = ids(&h);
+    fs::remove_file(root.join("old/.brain")).unwrap();
+    let gate = h.user.path().join("start-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_GATE", gate.to_str().unwrap())]);
+    until("the held start", || waiting.exists(), || d.stderr());
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    wait_followed(&h, &d, &root.join("new"));
+    assert!(!root.join("old").exists(), "{}", d.stderr());
+    assert_eq!(ids(&h), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_started_over_the_link_its_folder_left_follows_it() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let before = ids(&h);
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+    let d = Daemon::start(&h);
+    wait_followed(&h, &d, &root.join("cloud/notes"));
+    assert_eq!(ids(&h), before);
+}
+
+#[test]
+fn a_daemon_started_over_a_link_it_cannot_follow_says_so_and_exits() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::remove_dir_all(root.join("old")).unwrap();
+    fs::create_dir(root.join("elsewhere")).unwrap();
+    link_dir(&root.join("elsewhere"), &root.join("old"));
+    let mut d = Daemon::start(&h);
+    let deadline = Instant::now() + LIMIT;
+    let status = loop {
+        if let Some(status) = d.child.try_wait().unwrap() {
+            break status;
+        }
+        let said = d.stderr();
+        let tail: String = said.chars().take(2000).collect();
+        assert!(Instant::now() < deadline, "still running:\n{tail}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!status.success());
+    until(
+        "the refusal",
+        || d.stderr().contains("is a link"),
+        || d.stderr(),
+    );
 }

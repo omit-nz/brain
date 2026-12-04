@@ -12,11 +12,14 @@ mod recent;
 mod reindex;
 mod search;
 pub mod sessions;
+mod sharing;
 pub mod store;
 pub mod upgrade;
+pub mod vaults;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
@@ -24,6 +27,7 @@ use rusqlite::{Connection, OptionalExtension};
 pub use embed::{Embedded, HashEmbedder};
 pub use reindex::Reindexed;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, is_gap};
+pub use sharing::NOTHING_SHARED;
 
 pub struct Index {
     conn: Connection,
@@ -61,7 +65,43 @@ impl Index {
                     s.changed_file_ns, s.said AS told_said
              FROM main.notes n JOIN store.notes s ON s.id = n.note",
         )?;
+        sharing::attach(&conn)?;
         Ok(Index { conn })
+    }
+
+    /// The notices `door` has not said, each with its kind.
+    pub fn notices(&self, door: store::Door) -> anyhow::Result<Vec<(&'static str, String)>> {
+        let mut unsaid = Vec::new();
+        for kind in store::NOTICES {
+            unsaid.extend(self.notice(kind, door)?.map(|text| (kind, text)));
+        }
+        Ok(unsaid)
+    }
+
+    /// The notice `kind`, unless `door` has said it.
+    pub fn notice(&self, kind: &str, door: store::Door) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM store.meta WHERE key = ?1
+                 AND NOT EXISTS (SELECT 1 FROM store.meta WHERE key = ?2)",
+                [store::notice_key(kind), store::said_key(kind, door)],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Records that `door` has said the notice `kind`. A store another writer holds is given up
+    /// on at once, since a session start has five seconds in all; the notice is then said again.
+    pub fn said(&self, kind: &str, door: store::Door) -> anyhow::Result<()> {
+        self.conn.busy_timeout(Duration::from_millis(100))?;
+        let wrote = self.conn.execute(
+            "INSERT INTO store.meta(key, value) VALUES (?1, 'yes') ON CONFLICT DO NOTHING",
+            [store::said_key(kind, door)],
+        );
+        self.conn.busy_timeout(Duration::from_millis(db::BUSY_MS))?;
+        wrote?;
+        Ok(())
     }
 
     /// Refuses to answer for `vault` from another vault's notes. An index that names no vault yet
@@ -85,6 +125,14 @@ impl Index {
         let Some(held) = held.filter(|held| Some(held) != this.as_ref()) else {
             return Ok(());
         };
+        // A folder that moved, and that no pass has rebound yet, is still the vault. Only a mark
+        // can say so, and with one no notes are read to find out.
+        if matches!(brain_note::mark::read(&vault), Ok(Some(_)))
+            && vaults::look(&self.conn, "store", &vault)?
+                == vaults::Recognised::Rebind(held.clone())
+        {
+            return Ok(());
+        }
         let path: String = self
             .conn
             .query_row(
@@ -93,11 +141,23 @@ impl Index {
                 |r| r.get(0),
             )
             .optional()?
+            .filter(|path: &String| !path.is_empty())
             .unwrap_or_else(|| "another vault's notes".into());
         anyhow::bail!(
             "brain's index still holds {path}; it is being rebuilt for {} (or run `brain index`)",
             vault.display()
         )
+    }
+
+    /// What is wrong with the mark in `root`, the vault this index holds.
+    pub fn mark_problem(&self, root: &Path) -> anyhow::Result<Option<String>> {
+        let held: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM main.meta WHERE key = 'vault'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(held.and_then(|id| vaults::mark_problem(root, &id)))
     }
 
     pub fn note_count(&self) -> anyhow::Result<usize> {

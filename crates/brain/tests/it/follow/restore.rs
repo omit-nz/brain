@@ -662,7 +662,7 @@ fn rename_vault(h: &Home) -> (tempfile::TempDir, PathBuf) {
 }
 
 #[test]
-fn a_renamed_vault_folder_stops_following_its_copies() {
+fn a_renamed_vault_folder_keeps_following_its_copies() {
     let (h, p) = following(&["one", "two", "three"]);
     let archived = (fs::read(p.file("three")).unwrap(), id(&h, "three"));
     p.remove("three");
@@ -671,22 +671,19 @@ fn a_renamed_vault_folder_stops_following_its_copies() {
     fs::remove_file(copy_path(h.vault.path(), "two")).unwrap();
     let (_aside, renamed) = rename_vault(&h);
     p.write("one", "one second");
-    let run = || {
-        h.brain()
-            .current_dir(h.home.path())
-            .args(["memory", "run"])
-            .assert()
-            .success()
-    };
     fs::write(p.file("three"), archived.0).unwrap();
-    run();
+    h.brain()
+        .current_dir(h.home.path())
+        .args(["memory", "run"])
+        .assert()
+        .success();
     let three = fs::read_to_string(copy_path(&renamed, "three")).unwrap();
-    assert_ne!(id_of(&three), archived.1, "not brought back");
+    assert_eq!(id_of(&three), archived.1, "brought back");
     let text = fs::read_to_string(copy_path(&renamed, "one")).unwrap();
-    assert!(text.contains("one first"), "no longer followed: {text}");
+    assert!(text.contains("one second"), "still followed: {text}");
     assert!(
-        copy_path(&renamed, "two").exists(),
-        "a removed copy is back"
+        !copy_path(&renamed, "two").exists(),
+        "a removed copy stays removed"
     );
 }
 

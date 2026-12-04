@@ -86,6 +86,12 @@ pub fn disclosure(split: &Split<'_>, place: Place) -> Disclosure {
     }
 }
 
+/// Whether the note is shared only because its frontmatter says nothing about it.
+pub(crate) fn silent(split: &Split<'_>, place: Place) -> bool {
+    disclosure(split, place) == Disclosure::Shared
+        && !matches!(&split.fm, Ok(Some(fm)) if fm.get("visibility").is_some())
+}
+
 /// learning-loop's normalising: an unquoted value loses a trailing `# comment`, and only
 /// matched quotes are stripped, so a half-quoted value stays unknown. As in YAML, a `#` starts a
 /// comment only after a space or tab: `shared#x` is one unknown value, not `shared`.
@@ -534,4 +540,4 @@ pub fn is_withheld(text: &str) -> bool {
 
 /// The version of how a note is read: frontmatter, places and disclosure. It goes up with every
 /// change to what a note parses to, and an index built under another version rereads every note.
-pub const RULES: u32 = 11;
+pub const RULES: u32 = 12;

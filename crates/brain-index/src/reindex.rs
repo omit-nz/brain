@@ -6,12 +6,15 @@
 //! read. Content goes in batches of 200, each committed to the store and then to the index, so a
 //! killed pass keeps its whole batches and the next pass finishes the rest.
 
+use brain_platform::fs::is_folder;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use brain_note::{Disclosure, Entry, Note, Place, Skip, Vault, rel_key};
+use brain_note::mark::{self, Mark};
+use brain_note::sharing::Sharing;
+use brain_note::{Disclosure, Entry, Layout, Note, Place, Skip, Vault, rel_key};
 use brain_platform::fs::{FileId, file_id};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -22,7 +25,8 @@ use uuid::Uuid;
 
 use crate::embed::{RECIPE, input};
 use crate::identity::{Held, Seen, Step, claim, hashed_path};
-use crate::{Index, store};
+use crate::vaults::Recognised;
+use crate::{Index, store, vaults};
 
 const BATCH: usize = 200;
 
@@ -36,6 +40,8 @@ const LINES: [(&str, &str); 4] = [
 
 #[derive(Debug, Default)]
 pub struct Reindexed {
+    /// What is wrong with the vault's mark, which the pass leaves as it is.
+    pub mark_problem: Option<String>,
     pub added: usize,
     pub changed: usize,
     pub moved: usize,
@@ -60,6 +66,8 @@ struct Record {
     mtime_ns: i64,
     lines: [Option<String>; 4],
     ids: Vec<Uuid>,
+    /// The shared folder it was last shown shared under.
+    shown: Option<String>,
 }
 
 /// A file the walk found and the pass claims a record for.
@@ -135,20 +143,34 @@ impl Index {
     pub fn reindex(&mut self, vault: &Vault, now: Timestamp) -> anyhow::Result<Reindexed> {
         // P1. A vault folder that is gone would read as a vault with no notes and lose them all.
         anyhow::ensure!(
-            vault.root.is_dir(),
+            is_folder(&vault.root),
             "the vault folder {} is not there; the index is left as it was",
             vault.root.display()
         );
         let today = now.to_zoned(TimeZone::system()).date();
         let abort_after = abort_after();
         let (vault_id, source) = self.vault_row(&vault.root)?;
+        let mark_problem = self.mark(&vault.root, &vault_id)?;
         self.belong_to(&vault_id)?;
-        // Read before the mend: a row a cut pass left shared is still what was shown shared.
-        let shared_before: HashSet<String> = self
+        // The folder as it was when the pass began.
+        let sharing = self.sharing(&vault_id)?;
+        let shown_as = |path: &str, own: Disclosure| {
+            let folder = sharing.shared.as_ref()?;
+            (sharing.effective(Path::new(path), own) == Disclosure::Shared)
+                .then(|| folder.to_string_lossy().into_owned())
+        };
+        // What is shared as the index stands, a folder chosen since the last pass included, kept in
+        // the records before the mend: they outlive the rows and the setting.
+        self.conn.execute(
+            "UPDATE store.notes SET shown_under = v.shared_folder FROM store.vaults v
+             WHERE v.id = ?1 AND shown_under IS NOT v.shared_folder
+               AND store.notes.id IN (SELECT note FROM shared_notes)",
+            [&vault_id],
+        )?;
+        let indexed_before: HashMap<String, Disclosure> = self
             .pairs("SELECT note, disclosure FROM main.notes")?
             .into_iter()
-            .filter(|(_, d)| d == "shared")
-            .map(|(n, _)| n)
+            .map(|(note, own)| (note, Disclosure::parse(&own)))
             .collect();
         self.mend()?;
         let records = self.records(source)?;
@@ -169,7 +191,10 @@ impl Index {
                 here_at.insert(&r.path, i);
             }
         }
-        let mut out = Reindexed::default();
+        let mut out = Reindexed {
+            mark_problem,
+            ..Reindexed::default()
+        };
         // Records the walk saw but left as they are (W1 to W3), the ones of those leaving search,
         // and the ones whose confirmed words go.
         let mut untouched: HashSet<usize> = HashSet::new();
@@ -335,7 +360,8 @@ impl Index {
             let (rec, id) = (&records[i], records[i].id.to_string());
             if rec.missed {
                 tx.execute(
-                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1 WHERE id = ?2",
+                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1, shown_under = NULL
+                     WHERE id = ?2",
                     params![at, id],
                 )?;
                 owe(&tx, &rec.id, &at)?;
@@ -379,31 +405,56 @@ impl Index {
                 [id.to_string()],
             )?;
         }
-        for id in unsearched
-            .iter()
-            .filter(|id| shared_before.contains(&id.to_string()))
-        {
-            owe(&tx, id, &at)?;
+        // A purge for what leaves sharing is owed here, in the write that moves the record and
+        // before the index follows: what was shown shared and, as its file and place now are,
+        // would not be shared under that folder.
+        for c in claims.iter().filter(|c| c.step != Step::New) {
+            let r = &records[record_of[&c.id]];
+            let path = &seen[c.seen].path;
+            let own = match &found[c.seen] {
+                Found::Read { note, .. } => note.disclosure,
+                Found::Unread => indexed_before
+                    .get(&c.id.to_string())
+                    .copied()
+                    .unwrap_or(Disclosure::Private),
+            };
+            if r.shown.as_ref().is_some_and(|folder| {
+                let then = Sharing {
+                    shared: Some(folder.into()),
+                    save: sharing.save.clone(),
+                };
+                then.effective(Path::new(path), own) != Disclosure::Shared
+            }) {
+                owe(&tx, &c.id, &at)?;
+            }
+            let now = shown_as(path, own);
+            if r.shown != now {
+                show(&tx, &c.id, now.as_deref())?;
+            }
+        }
+        // A note leaving search leaves sharing. A copy found to hold a secret owes a purge whether
+        // it was shared or not, since the traces may hold the secret: once, while its row is there.
+        for id in &unsearched {
+            let shown = records[record_of[id]].shown.is_some();
+            if shown || unworded.contains(id) && indexed_before.contains_key(&id.to_string()) {
+                owe(&tx, id, &at)?;
+                show(&tx, id, None)?;
+            }
         }
         tx.commit()?;
         abort_at("store-committed");
 
         let tx = self.conn.transaction()?;
-        let dropped = missed.iter().map(|&i| &records[i].id).chain(&unsearched);
-        for id in dropped {
+        // A moved note's row goes too: what it discloses was read at its old path, and the batches
+        // write it again.
+        let moved = moves.iter().map(|&(r, _)| &records[r].id);
+        for id in missed
+            .iter()
+            .map(|&i| &records[i].id)
+            .chain(&unsearched)
+            .chain(moved)
+        {
             tx.execute("DELETE FROM main.notes WHERE note = ?1", [id.to_string()])?;
-        }
-        for &(r, _) in &moves {
-            tx.execute(
-                "UPDATE main.notes SET path = char(0) || note WHERE note = ?1",
-                [records[r].id.to_string()],
-            )?;
-        }
-        for &(r, s) in &moves {
-            tx.execute(
-                "UPDATE main.notes SET path = ?1 WHERE note = ?2",
-                params![seen[s].path, records[r].id.to_string()],
-            )?;
         }
         tx.commit()?;
         // A note's words and path leave the WAL too, not only its table.
@@ -448,6 +499,8 @@ impl Index {
                             today,
                             &at,
                         )?;
+                        let now = shown_as(&seen[c.seen].path, note.disclosure);
+                        show(&tx, &c.id, now.as_deref())?;
                         out.added += 1;
                     }
                     Some(&r) => {
@@ -455,11 +508,6 @@ impl Index {
                             out.changed += 1;
                         }
                         update(&tx, &records[r], note, file, today, &at)?;
-                        if shared_before.contains(&c.id.to_string())
-                            && !matches!(note.disclosure, Disclosure::Shared)
-                        {
-                            owe(&tx, &c.id, &at)?;
-                        }
                     }
                 }
             }
@@ -520,24 +568,68 @@ impl Index {
     /// record of another vault is never walked here, so never marked gone.
     fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
         let tx = self.conn.transaction()?;
-        let held: Option<String> = tx
-            .query_row(
-                "SELECT id FROM store.vaults WHERE path = ?1",
-                [&*root.to_string_lossy()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let vault = match held {
-            Some(id) => id,
-            None => new_vault(&tx, root)?,
+        let mut remark = None;
+        let vault = match vaults::look(&tx, "store", root)? {
+            Recognised::Known(id) => id,
+            Recognised::Rebind(id) => {
+                vaults::move_to(&tx, "store", &id, root)?;
+                id
+            }
+            Recognised::New { id } => {
+                let mark = mark::read(root).ok().flatten();
+                // A mark that names a vault brain holds elsewhere came with a copy of its folder,
+                // which takes a mark of its own.
+                let copied = mark.filter(|m| Some(m.id) != id);
+                let mark = mark.map(|m| Mark {
+                    id: id.unwrap_or_else(Uuid::now_v7),
+                    made: m.made,
+                });
+                let vault = new_vault(&tx, "store", root, mark)?;
+                remark = mark.filter(|_| copied.is_some());
+                vault
+            }
+            Recognised::Ask(doubt) => {
+                anyhow::bail!(vaults::question(&tx, "store", root, &doubt)?)
+            }
         };
+        vaults::refresh(&tx, "store", &vault, root)?;
         let source: i64 = tx.query_row(
             "SELECT id FROM store.sources WHERE vault = ?1 AND kind = 'home'",
             [&vault],
             |r| r.get(0),
         )?;
         tx.commit()?;
+        if let Some(mark) = remark {
+            // Best effort: a mark that stays as it was is said by `mark`.
+            let _ = mark::write(root, &mark);
+        }
         Ok((vault, source))
+    }
+
+    /// Writes the vault's mark when the folder has none, and says what is wrong with one that is
+    /// there: it is never repaired, and never stops a pass.
+    fn mark(&self, root: &Path, vault: &str) -> anyhow::Result<Option<String>> {
+        if !matches!(mark::read(root), Ok(None)) {
+            return Ok(vaults::mark_problem(root, vault));
+        }
+        let made: bool = self.conn.query_row(
+            "SELECT made FROM store.vaults WHERE id = ?1",
+            [vault],
+            |r| r.get(0),
+        )?;
+        let written = mark::write(
+            root,
+            &Mark {
+                id: vault.parse()?,
+                made,
+            },
+        );
+        Ok(written.err().map(|e| {
+            format!(
+                "brain could not write .brain in {}: {e}; it goes on without it",
+                root.display()
+            )
+        }))
     }
 
     /// Makes the index the vault's, dropping every row of another vault in the same transaction
@@ -593,7 +685,8 @@ impl Index {
         }
         let mut st = self.conn.prepare(
             "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id, birth_ns, here,
-                    missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status
+                    missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status,
+                    shown_under
              FROM store.notes WHERE source = ?1",
         )?;
         let rows = st.query_map([source], |r| {
@@ -614,6 +707,7 @@ impl Index {
                     mtime_ns: r.get(11)?,
                     lines: [r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?],
                     ids: Vec::new(),
+                    shown: r.get(16)?,
                 },
             ))
         })?;
@@ -642,6 +736,15 @@ impl Index {
             .map(|id| Ok(id?.parse()?))
             .collect()
     }
+}
+
+/// Keeps the shared folder a record is shown shared under, or that it is not.
+fn show(tx: &Transaction<'_>, id: &Uuid, under: Option<&str>) -> anyhow::Result<()> {
+    tx.execute(
+        "UPDATE store.notes SET shown_under = ?1 WHERE id = ?2",
+        params![under, id.to_string()],
+    )?;
+    Ok(())
 }
 
 /// Records that the traces of a record are owed a purge, from `at` unless already owed.
@@ -695,17 +798,31 @@ fn said(n: &Note) -> (Option<String>, Option<String>) {
     )
 }
 
-/// A vault's row and its home source, made by brain when it holds brain's two folders. Its id.
-pub(crate) fn new_vault(tx: &Transaction<'_>, root: &Path) -> anyhow::Result<String> {
-    let id = Uuid::now_v7().to_string();
-    let made = root.join("0-inbox").is_dir() && root.join("working-memory").is_dir();
+/// A vault's row and its home source. Its id and who made it are what `mark` says; without one the
+/// id is new, and brain made the folder when it holds brain's two.
+pub(crate) fn new_vault(
+    tx: &Transaction<'_>,
+    store: &str,
+    root: &Path,
+    mark: Option<Mark>,
+) -> anyhow::Result<String> {
+    let layout = Layout::default();
+    let Mark { id, made } = mark.unwrap_or_else(|| Mark {
+        id: Uuid::now_v7(),
+        made: root.join(&layout.inbox).is_dir() && root.join(&layout.memory).is_dir(),
+    });
+    let id = id.to_string();
     let root = root.to_string_lossy();
     tx.execute(
-        "INSERT INTO store.vaults(id, path, save_folder, made) VALUES (?1, ?2, '0-inbox', ?3)",
+        &format!(
+            "INSERT INTO {store}.vaults(id, path, save_folder, made) VALUES (?1, ?2, '0-inbox', ?3)"
+        ),
         params![id, root, made],
     )?;
     tx.execute(
-        "INSERT INTO store.sources(vault, kind, name, path) VALUES (?1, 'home', 'home', ?2)",
+        &format!(
+            "INSERT INTO {store}.sources(vault, kind, name, path) VALUES (?1, 'home', 'home', ?2)"
+        ),
         params![id, root],
     )?;
     Ok(id)
@@ -866,6 +983,8 @@ fn update(
 /// pass, a note back from gone or an older version put back comes back to the words it confirmed,
 /// never to the words there now. A day still to come, a typo or a clock run ahead, is taken as
 /// `today`, and one already held, from a pass whose own clock ran ahead, holds nothing back.
+/// A day between a restore's copy and the restore keeps no words: the store never saw what was
+/// confirmed then, and the words there now may have been edited since.
 fn keep_words(
     tx: &Transaction<'_>,
     id: &str,
@@ -875,12 +994,30 @@ fn keep_words(
 ) -> anyhow::Result<()> {
     let today = today.to_string();
     let day = day.min(today.as_str());
+    let gap: Option<String> = tx
+        .query_row(
+            "SELECT value FROM store.meta WHERE key = ?1",
+            [store::RESTORED_GAP],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let unseen = gap
+        .as_deref()
+        .and_then(|gap| gap.split_once(' '))
+        .is_some_and(|(copied, restored)| copied <= day && day <= restored);
     let later = tx.execute(
-        "UPDATE store.notes SET confirmed_hash = words_hash, confirmed_for = ?2
+        "UPDATE store.notes
+         SET confirmed_hash = CASE WHEN ?4 THEN NULL ELSE words_hash END,
+             confirmed_for = CASE WHEN ?4 THEN NULL ELSE ?2 END
          WHERE id = ?1 AND (confirmed_for IS NULL OR confirmed_for < ?2 OR confirmed_for > ?3)",
-        params![id, day, today],
+        params![id, day, today, unseen],
     )?;
-    if later == 1 {
+    if later == 0 {
+        return Ok(());
+    }
+    if unseen {
+        tx.execute("DELETE FROM store.confirmed_words WHERE note = ?1", [id])?;
+    } else {
         tx.execute(
             "INSERT OR REPLACE INTO store.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)",
             params![id, n.title, n.body],
