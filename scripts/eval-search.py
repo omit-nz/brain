@@ -10,8 +10,9 @@ refuses to judge when a case names a note that is not there, when no case can be
 either release could not search with embeddings.
 
 A case is one JSON object a line: id, question, expect (paths, all of which must be in the top 5),
-must_not_present_as_current (paths each absent, below every expected one, or marked overtaken),
-and optionally required_for (a version it must pass in) and status.
+must_not_present_as_current (paths each absent, below every expected one, or marked overtaken; with
+none expected, absent or marked overtaken), and optionally required_for (a version it must pass in),
+status and must_not_be_gap (a search must not reply with a gap, whichever notes it picks).
 The notes a gap names as close count as shown, below the hits: the reader of the reply sees them.
 One counts as an expected note only on a case with "close": true, one a gap is an honest reply to,
 so an answer that turns into a gap still fails.
@@ -122,7 +123,9 @@ def due_call(case):
 
 
 def measured(case):
-    return bool(case["expect"] or due_call(case) and case["must_not_present_as_current"])
+    if due_call(case):
+        return bool(case["expect"] or case["must_not_present_as_current"])
+    return bool(case["expect"] or case.get("must_not_be_gap"))
 
 
 def check(cases, vault):
@@ -143,10 +146,13 @@ def check(cases, vault):
 def passes(case, found):
     hits = found["hits"] + found.get("near", [])
     paths = [h["path"] for h in hits]
-    answered = paths if case.get("close") else [h["path"] for h in found["hits"]]
-    if any(p not in answered[:TOP] for p in case["expect"]):
+    answered = [] if found["gap"] else [h["path"] for h in found["hits"]]
+    if any(p not in (paths if case.get("close") else answered)[:TOP] for p in case["expect"]):
         return False
-    lowest = max(paths.index(p) for p in case["expect"])
+    if case.get("must_not_be_gap") and found["gap"]:
+        return False
+    # With no note expected there is nothing for a must-not note to be below.
+    lowest = max((paths.index(p) for p in case["expect"]), default=len(paths))
     return all(
         path not in paths or paths.index(path) > lowest or hits[paths.index(path)].get("overtaken_by")
         for path in case["must_not_present_as_current"])

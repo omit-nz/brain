@@ -46,7 +46,8 @@ elif sys.argv[1] == "search":
     found = table["answers"].get(sys.argv[-1], [])
     near = [h for h in found if h.get("near")]
     hits = [h for h in found if not h.get("near")]
-    print(json.dumps({"gap": not hits, "hits": hits, **({"near": near} if near else {})}))
+    gap = not hits or any(h.get("gap") for h in hits)
+    print(json.dumps({"gap": gap, "hits": hits, **({"near": near} if near else {})}))
 elif sys.argv[1] == "due" and sys.argv[2::2] == ["--within", "--json"]:
     if table["due"] is None:
         sys.exit("secret-note.md is due and could not be read")
@@ -172,11 +173,29 @@ check("an expected note sixth fails", code == 1 and "case 1: FAIL" in said, said
 close = {QUESTION: [hit("secret-note.md", near=True)]}
 code, said, _ = run(one, good, close)
 check("an answer turned into a gap blocks", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run(one, good, {QUESTION: [hit("secret-note.md", gap=True)]})
+check("so is an expected note listed on a gap", code == 1 and "case 1: FAIL, blocks" in said, said)
 code, said, _ = run([case(1, ["secret-note.md"], close=True)], {}, close)
 check("a case that allows a close note passes on one", "case 1: pass" in said, said)
 code, said, _ = run([case(1, ["new.md"], ["old.md"], close=True, required_for="0.2.6")], {},
                     {QUESTION: [hit("old.md", near=True), hit("new.md", near=True)]})
 check("a must-not note above it among the close ones fails", "case 1: FAIL" in said, said)
+
+no_gap = [case(1, [], ["old.md"], must_not_be_gap=True)]
+code, said, _ = run(no_gap, good, good)
+check("a case that must not be a gap passes on any hit", code == 0 and "case 1: pass" in said, said)
+code, said, _ = run(no_gap, good, {})
+check("an empty answer to it blocks", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run(no_gap, good, close)
+check("close notes do not make it an answer", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run(no_gap, good, {QUESTION: [hit("secret-note.md", gap=True)]})
+check("a gap that still lists notes is a gap", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run(one + [due_case(2, [], must_not_be_gap=True)], good, good)
+check("the mark does not make a due case measured", "case 2: not measured" in said, said)
+code, said, _ = run(no_gap, good, {QUESTION: [hit("secret-note.md"), hit("old.md")]})
+check("with nothing expected, a must-not note anywhere fails it", "case 1: FAIL" in said, said)
+code, said, _ = run(no_gap, good, {QUESTION: [hit("old.md", overtaken_by="new.md")]})
+check("marked overtaken it still passes", "case 1: pass" in said, said)
 
 code, said, _ = run(one + [case(2, [], ["old.md"], status="open_in_0.2.6")], good, good)
 check("a case with nothing expected is not measured", code == 0 and
