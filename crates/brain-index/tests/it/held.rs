@@ -150,6 +150,36 @@ fn what_is_queued_for_deleting_is_out_for_its_own_vault_only() {
     assert_eq!(owed, ["other"]);
 }
 
+/// A day note with held words that the person keeps is out wherever they have moved it.
+#[test]
+fn a_kept_note_with_held_words_is_out_even_where_it_was_moved_to() {
+    let day = "old/whatsapp/club/d.md";
+    let (f, mut idx) = chat_notes(&[day, "kept.md"], "club");
+    f.store()
+        .execute(
+            "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             VALUES (1, '2026-12-04', 1, ?1, X'00', 'x')",
+            [day],
+        )
+        .unwrap();
+    assert_eq!(found(&idx, "quokka", Scope::Mine).len(), 2);
+
+    f.store()
+        .execute("UPDATE wa_days SET held_words = 1", [])
+        .unwrap();
+    assert_eq!(found(&idx, "quokka", Scope::Mine), ["kept.md"]);
+
+    std::fs::rename(f.vault.path().join(day), f.vault.path().join("mine.md")).unwrap();
+    f.pass(&mut idx);
+
+    assert_eq!(found(&idx, "quokka", Scope::Mine), ["kept.md"]);
+
+    f.store()
+        .execute("UPDATE wa_days SET held_words = 0", [])
+        .unwrap();
+    assert_eq!(found(&idx, "quokka", Scope::Mine).len(), 2);
+}
+
 /// A chat's folder name that is not one plain name would reach further than the chat: every
 /// chat's folder, or one outside them.
 #[test]
@@ -158,7 +188,7 @@ fn a_folder_name_that_is_not_one_name_is_never_queued_for_deleting() {
         let (f, _idx) = chat_notes(&["kept.md"], dir);
         let store = Store::open(f.data.path()).unwrap();
         store
-            .wa_destroy(|tx| tx.hold(&[0x0A], HeldBy::Person, Delete::Now, now()))
+            .wa_destroy(|tx| tx.hold(&[0x0A], HeldBy::Person, Delete::Now, now(), &|_| [0; 32]))
             .unwrap();
         let vault: String = f
             .store()

@@ -44,25 +44,48 @@ impl std::error::Error for NamesLost {}
 /// `make` is for what may be the first to need it, a link or a hold being asked for: it is made
 /// only for a store that has never had one.
 pub(crate) fn names_key(keychain: &dyn Keychain, store: &Store, make: bool) -> anyhow::Result<Key> {
-    let print = store.meta(NAMES_PRINT)?;
-    let key = match &print {
-        None if make => keychain.make(Item::Names)?,
-        None => keychain.get(Item::Names)?,
-        Some(_) => match keychain.get(Item::Names) {
-            Err(KeyError::Missing) => bail!(NamesLost),
-            key => key?,
-        },
+    if let Some(print) = store.meta(NAMES_PRINT)? {
+        return kept_key(keychain, &print);
+    }
+    // Under the store's write lock, so a second first caller finds the key and print of the first
+    // instead of writing its own over them.
+    store.wa_write(|_| {
+        if let Some(print) = store.meta(NAMES_PRINT)? {
+            return kept_key(keychain, &print);
+        }
+        let key = match make {
+            true => keychain.make(Item::Names)?,
+            false => keychain.get(Item::Names)?,
+        };
+        store.set_meta(NAMES_PRINT, &print_of(&key))?;
+        Ok(key)
+    })
+}
+
+/// The Names key the store has the print `print` of.
+fn kept_key(keychain: &dyn Keychain, print: &str) -> anyhow::Result<Key> {
+    let key = match keychain.get(Item::Names) {
+        Err(KeyError::Missing) => bail!(NamesLost),
+        key => key?,
     };
-    let own: String = session::hmac(key.bytes(), b"brain whatsapp names key")
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    match print {
-        None => store.set_meta(NAMES_PRINT, &own)?,
-        Some(print) if print != own => bail!(NamesLost),
-        Some(_) => {}
+    if print_of(&key) != print {
+        bail!(NamesLost);
     }
     Ok(key)
+}
+
+fn print_of(key: &Key) -> String {
+    session::hmac(key.bytes(), b"brain whatsapp names key")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What a held chat's name is kept as, so that it can be named once brain has deleted it. Neither
+/// case nor the space around it tells two apart.
+pub(crate) fn name_hash(names: &Key, name: &str) -> [u8; 32] {
+    let name = format!("name\0{}", name.trim().to_lowercase());
+    session::hmac(names.bytes(), name.as_bytes())
 }
 
 /// A chat as a person or an agent names it.
@@ -170,7 +193,18 @@ pub fn unhold(
         ChatRef::Name(_) | ChatRef::Id(_) => None,
     };
     store.wa_write(|wa| {
-        let addresses = match find(wa, &names, chat)? {
+        let deleted = match chat {
+            ChatRef::Name(name) if !name.trim().is_empty() => {
+                wa.held_named(&name_hash(&names, name))?
+            }
+            _ => Vec::new(),
+        };
+        // A held chat's name means it, whatever chats are called that now.
+        let found = match deleted.is_empty() {
+            true => find(wa, &names, chat)?,
+            false => Found::These(deleted),
+        };
+        let addresses = match found {
             Found::These(addresses) => addresses,
             Found::Candidates(chats) => return Ok(Unheld::Candidates(chats)),
             Found::Nothing => return Ok(Unheld::Nothing),
@@ -305,7 +339,8 @@ fn hold(
 ) -> anyhow::Result<bool> {
     let mut waits = false;
     for address in spread(wa, names, session, addresses)? {
-        waits |= wa.hold(&address, held.by, held.delete, now)?;
+        let name_hash = |name: &str| name_hash(names, name);
+        waits |= wa.hold(&address, held.by, held.delete, now, &name_hash)?;
     }
     let own = match session {
         Some(session) => session::own_in(wa, names, session)?,

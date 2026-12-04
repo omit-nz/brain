@@ -34,6 +34,9 @@ CREATE TABLE wa_holds (
     -- named, if it named one.
     lift_at TEXT,
     lift_tail TEXT,
+    -- The keyed hash of the name the held chat had, so that a chat brain deleted can still be
+    -- named: a group has no number.
+    name_hash BLOB,
     PRIMARY KEY (jid_hash, held_by)
 );
 
@@ -75,6 +78,9 @@ CREATE TABLE wa_days (
     stopped INTEGER NOT NULL DEFAULT 0 CHECK (stopped IN (0, 1)),
     stop_told INTEGER NOT NULL DEFAULT 0 CHECK (stop_told IN (0, 1)),
     rendered_at TEXT NOT NULL,
+    -- Words of a sender the company's records hold may be in the file: it is out of every answer,
+    -- and unless brain has stopped writing the day, the daemon has still to judge whose it is.
+    held_words INTEGER NOT NULL DEFAULT 0 CHECK (held_words IN (0, 1)),
     PRIMARY KEY (chat, day, part)
 );
 

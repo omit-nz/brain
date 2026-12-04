@@ -306,8 +306,10 @@ fn the_command_holds_a_number_for_the_companys_records() {
 
     let said = h.run(&["whatsapp", "hold", "--number", "+1 555 000 1111"]);
 
-    assert!(said.contains("keeps that chat out"), "{said}");
-    assert!(said.contains("once brain is running"), "{said}");
+    assert!(
+        said.contains("is deleted; its files go once brain is running."),
+        "{said}"
+    );
     assert_eq!(stored(&h, "wa_holds WHERE held_by = 'crm'"), 1);
     // A number typed for a chat is the person's own hold.
     h.run(&["whatsapp", "hold", "+15550002222"]);
@@ -350,6 +352,21 @@ fn a_name_that_is_not_one_chats_holds_nothing_and_says_which_could_be_meant() {
 }
 
 #[test]
+fn with_brain_running_the_command_says_it_is_deleted() {
+    let h = home();
+    let _daemon =
+        brain_platform::fs::Lock::acquire(&data_file(&h, brain_index::files::DAEMON_LOCK)).unwrap();
+
+    let said = h.run(&["whatsapp", "hold", "Zebra Person"]);
+
+    assert_eq!(
+        said,
+        "brain keeps that chat out: nothing more is recorded, and what brain had of it is \
+         deleted. Copies brain made of its own records may still hold it\n"
+    );
+}
+
+#[test]
 fn unhold_asks_a_running_daemon_for_a_window() {
     let h = home();
     h.run(&["whatsapp", "hold", "+15550001111"]);
@@ -372,4 +389,10 @@ fn unhold_asks_a_running_daemon_for_a_window() {
     assert!(said.contains("you hold it yourself"), "{said}");
     let said = h.run(&["whatsapp", "unhold", "+15550003333"]);
     assert_eq!(said, "that chat is not held\n");
+    let said = h.run(&["whatsapp", "unhold", "Nobody"]);
+    assert_eq!(
+        said,
+        "brain keeps no chat out under that name. Give the whole name as it was, or the number \
+         with + and the country code\n"
+    );
 }

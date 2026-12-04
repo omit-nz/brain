@@ -2475,7 +2475,7 @@ fn of_chat(data: &Path, table: &str, id: i64) -> i64 {
 /// The person holds the chat whose address hashes to `hash`, from their own command.
 fn hold_chat(store: &Store, hash: &[u8]) {
     store
-        .wa_destroy(|tx| tx.hold(hash, HeldBy::Person, Delete::Now, at(1)))
+        .wa_destroy(|tx| tx.hold(hash, HeldBy::Person, Delete::Now, at(1), &|_| [0; 32]))
         .unwrap();
 }
 

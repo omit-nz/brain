@@ -2,6 +2,7 @@
 //! window acts on one that widens what brain reads. The client runs while there is an account to
 //! connect, and what ends it is kept to be told once.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,7 +21,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use whatsapp_rust::wacore::store::error::StoreError;
 
 use crate::client::scanned;
-use crate::{Deps, Ended, Event, NeedsLink, SessionStore, Stop, Why, backoff_delay, hold, run};
+use crate::{
+    Deps, Ended, Event, NeedsLink, SessionStore, Stop, Why, backoff_delay, hold, listed, quoted,
+    run,
+};
 
 const TICK: Duration = Duration::from_millis(100);
 /// How often the store is looked at for what was asked.
@@ -130,6 +134,8 @@ struct Link {
     /// How many times something failed, and when it is next tried.
     failures: u32,
     retry: Option<Timestamp>,
+    /// When the window that holds up what a hold has to ask was first seen up.
+    busy_since: Option<Timestamp>,
     /// When the unlink last seen was asked.
     unlinking: Option<Timestamp>,
     /// The failure last told, so one that stays is told once.
@@ -155,6 +161,7 @@ pub fn serve(
         offered: false,
         failures: 0,
         retry: None,
+        busy_since: None,
         unlinking: None,
         told: String::new(),
     };
@@ -487,6 +494,8 @@ impl Link {
         self.offered = false;
         self.failures = 0;
         self.retry = None;
+        // A close still to be settled was of the link before this one.
+        self.closed = None;
         self.say("")
     }
 
@@ -528,6 +537,8 @@ impl Link {
     /// brain has of a chat, or to read one again. Both are asked with no account too.
     fn ask_holds(&mut self) -> anyhow::Result<()> {
         if self.window.is_some() {
+            let now = self.now();
+            self.busy_since.get_or_insert(now);
             return Ok(());
         }
         let store = self.store()?;
@@ -552,15 +563,16 @@ impl Link {
             };
             (pane, "Delete what brain has of a chat?", text, "Delete")
         } else {
-            let lifts = store.wa_lifts(self.now() - STALE)?;
+            // What waited behind a window is as old as the window found it.
+            let since = self.busy_since.take().unwrap_or_else(|| self.now()) - STALE;
+            let lifts = store.wa_lifts(since)?;
             if lifts.is_empty() {
                 return Ok(());
             }
-            let listed: Vec<String> = lifts.iter().map(lifted).collect();
+            let listed = lifted(&lifts);
             let text = format!(
-                "brain keeps {} out. Let it read them again from now on? What it deleted does not \
-                 come back.",
-                listed.join(", ")
+                "brain keeps {listed} out. Let it read them again from now on? What it deleted \
+                 does not come back."
             );
             let pane = Pane::Lift { lifts, until };
             (pane, "Let brain read a chat again?", text, "Read again")
@@ -741,10 +753,7 @@ impl Link {
         let ids = chats.iter().map(|c| c.id).collect();
         let items: Vec<String> = chats
             .into_iter()
-            .map(|c| match c.group {
-                true => format!("{} (group)", c.name),
-                false => c.name,
-            })
+            .map(|c| listed(&c.name, c.group))
             .collect();
         let ask = if items.is_empty() {
             Ask::Confirm {
@@ -771,22 +780,48 @@ impl Link {
     }
 }
 
-/// A chat's name as a window lists it: whatever it says, it stays inside its quotes.
-fn quoted(name: &str, group: bool) -> String {
-    let group = if group { " (group)" } else { "" };
-    format!("{name:?}{group}")
-}
-
-fn lifted(lift: &WaLift) -> String {
-    let chat = match (&lift.name, &lift.tail) {
-        (Some(name), _) => quoted(name, false),
-        (None, Some(tail)) => format!("the number ending {tail}"),
-        (None, None) => "a chat".to_string(),
-    };
-    match lift.by {
-        HeldBy::Person => chat,
-        HeldBy::Crm => format!("{chat} (kept out for your company's records)"),
+/// What a window about unholds says brain keeps out. A chat brain deleted has no name to show,
+/// so those are counted, and an address that has nothing to be called by says nothing.
+fn lifted(lifts: &[WaLift]) -> String {
+    let mut all = Vec::new();
+    for (by, whose) in [
+        (HeldBy::Person, ""),
+        (HeldBy::Crm, " (kept out for your company's records)"),
+    ] {
+        let of_one: Vec<&WaLift> = lifts.iter().filter(|lift| lift.by == by).collect();
+        if of_one.is_empty() {
+            continue;
+        }
+        let mut chats: Vec<String> = of_one
+            .iter()
+            .filter_map(|lift| lift.name.as_deref())
+            .map(|name| quoted(name, false))
+            .collect();
+        let numbers: BTreeSet<&str> = of_one
+            .iter()
+            .filter(|lift| lift.name.is_none())
+            .filter_map(|lift| lift.tail.as_deref())
+            .collect();
+        chats.extend(
+            numbers
+                .iter()
+                .map(|tail| format!("the number ending {tail}")),
+        );
+        let deleted = of_one
+            .iter()
+            .filter(|lift| lift.gone && lift.tail.is_none())
+            .count();
+        match deleted {
+            0 => {}
+            1 => chats.push("a chat it deleted".to_string()),
+            n => chats.push(format!("{n} chats it deleted")),
+        }
+        if chats.is_empty() {
+            chats.push("a chat".to_string());
+        }
+        all.extend(chats.into_iter().map(|chat| format!("{chat}{whose}")));
     }
+    all.join(", ")
 }
 
 fn words(why: Why) -> String {

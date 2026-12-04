@@ -1021,32 +1021,43 @@ impl ProtocolStore for SessionStore {
 
     async fn put_lid_mappings(&self, entries: &[LidPnMappingEntry]) -> Result<()> {
         let entries = entries.to_vec();
-        self.write(move |tx| {
-            let names = &tx.session.names;
-            let now = Timestamp::from_second(now_secs())?;
-            let mut gained = false;
-            for entry in &entries {
-                let [pn, lid] = [
-                    Jid::new(entry.phone_number.as_str(), Server::Pn),
-                    Jid::new(entry.lid.as_str(), Server::Lid),
-                ]
-                .map(|jid| chat_hash(names, &jid));
-                gained |= tx.wa.link_holds(&pn, &lid, now)?;
-                let at = tx.session.key(Table::Lid, &[entry.lid.as_bytes()]);
-                // The number this linked id had before no longer leads to it.
-                if let Some(old) = tx.json::<LidPnMappingEntry>(&at)? {
-                    tx.delete(&tx.session.key(Table::Pn, &[old.phone_number.as_bytes()]))?;
+        let gained = self
+            .write(move |tx| {
+                let names = &tx.session.names;
+                let name_hash = |name: &str| hold::name_hash(names, name);
+                let now = Timestamp::from_second(now_secs())?;
+                let mut gained = false;
+                for entry in &entries {
+                    let [pn, lid] = [
+                        Jid::new(entry.phone_number.as_str(), Server::Pn),
+                        Jid::new(entry.lid.as_str(), Server::Lid),
+                    ]
+                    .map(|jid| chat_hash(names, &jid));
+                    gained |= tx.wa.link_holds(&pn, &lid, now, &name_hash)?;
+                    let at = tx.session.key(Table::Lid, &[entry.lid.as_bytes()]);
+                    // The number this linked id had before no longer leads to it.
+                    if let Some(old) = tx.json::<LidPnMappingEntry>(&at)? {
+                        tx.delete(&tx.session.key(Table::Pn, &[old.phone_number.as_bytes()]))?;
+                    }
+                    let phone = tx.session.key(Table::Pn, &[entry.phone_number.as_bytes()]);
+                    tx.put(&phone, &[], entry.lid.as_bytes())?;
+                    tx.put_json(&at, &[], entry)?;
                 }
-                let phone = tx.session.key(Table::Pn, &[entry.phone_number.as_bytes()]);
-                tx.put(&phone, &[], entry.lid.as_bytes())?;
-                tx.put_json(&at, &[], entry)?;
-            }
-            if gained {
-                drop_waiting(tx.wa, names, &tx.own()?)?;
-            }
-            Ok(())
-        })
-        .await
+                if gained {
+                    drop_waiting(tx.wa, names, &tx.own()?)?;
+                }
+                Ok(gained)
+            })
+            .await?;
+        // What a company's hold deleted leaves the log too.
+        if gained {
+            self.blocking(|rows| {
+                let store = rows.store.lock().expect("the store's lock");
+                store.wa_empty_log().map_err(told)
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     async fn get_all_lid_mappings(&self) -> Result<Vec<LidPnMappingEntry>> {

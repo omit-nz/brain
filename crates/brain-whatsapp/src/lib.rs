@@ -16,6 +16,18 @@ pub use link::serve;
 pub use live::{live_keychain, run_live};
 pub use session::{NeedsLink, SessionStore};
 
+/// A chat's name as a list for a person or a model shows it, marked when it is a group.
+pub fn listed(name: &str, group: bool) -> String {
+    let group = if group { " (group)" } else { "" };
+    format!("{name}{group}")
+}
+
+/// `listed`, with the name quoted. It is whatever the chat's other side made it, so it stays
+/// inside its quotes.
+pub fn quoted(name: &str, group: bool) -> String {
+    listed(&format!("{name:?}"), group)
+}
+
 /// The hash a chat is known by in the store: HMAC-SHA256, under the Names key, of its address
 /// without a device, a hosted one as the account it is. Holds are matched on it, so every caller
 /// gets it here.

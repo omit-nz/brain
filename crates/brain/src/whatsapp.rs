@@ -4,6 +4,7 @@
 //! writes that straight to the store. Dropping the hold stops the service and waits for it, only
 //! so long, so there is never a second connection and a stuck client never holds the daemon.
 
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -17,10 +18,11 @@ use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{is_folder, remove_within};
 use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, HoldOutcome, Unheld};
-use brain_whatsapp::{Stop, live_keychain};
+use brain_whatsapp::{Stop, live_keychain, quoted};
 use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 use crate::daemon::{self, must_be_running};
@@ -90,9 +92,16 @@ pub fn act(
 fn keep_out(dirs: &Dirs, chat: &ChatRef, held: Held, now: Timestamp) -> anyhow::Result<String> {
     let store = Store::open(&dirs.data)?;
     let done = hold::set(store, &*live_keychain(), chat, held, now)?;
-    let later = match must_be_running(dirs) {
-        Ok(()) => "",
-        Err(_) => " once brain is running",
+    let running = must_be_running(dirs).is_ok();
+    let later = if running {
+        ""
+    } else {
+        " once brain is running"
+    };
+    let files = if running {
+        ""
+    } else {
+        "; its files go once brain is running"
     };
     Ok(match done {
         HoldOutcome::Held { waits: true } => format!(
@@ -101,7 +110,7 @@ fn keep_out(dirs: &Dirs, chat: &ChatRef, held: Held, now: Timestamp) -> anyhow::
         ),
         HoldOutcome::Held { waits: false } => format!(
             "brain keeps that chat out: nothing more is recorded, and what brain had of it is \
-             deleted, its files{later}. Copies brain made of its own records may still hold it"
+             deleted{files}. Copies brain made of its own records may still hold it"
         ),
         HoldOutcome::Candidates(chats) => candidates(&chats),
         HoldOutcome::Nothing => "brain knows no chat called that, so nothing is held. To keep \
@@ -118,32 +127,33 @@ fn read_again(dirs: &Dirs, chat: &ChatRef, by: HeldBy, now: Timestamp) -> anyhow
     );
     must_be_running(dirs)?;
     let store = Store::open(&dirs.data)?;
-    Ok(match hold::unhold(store, &*live_keychain(), chat, by, now)? {
-        Unheld::Asked => "brain is asking on your screen; the chat stays out unless you say yes",
-        Unheld::NotHeld { by_another: false } => "that chat is not held",
-        Unheld::NotHeld { by_another: true } if by == HeldBy::Person => {
-            "that chat is not held by you; it is held for your company's records"
+    Ok(
+        match hold::unhold(store, &*live_keychain(), chat, by, now)? {
+            Unheld::Asked => {
+                "brain is asking on your screen; the chat stays out unless you say yes"
+            }
+            Unheld::NotHeld { by_another: false } => "that chat is not held",
+            Unheld::NotHeld { by_another: true } if by == HeldBy::Person => {
+                "that chat is not held by you; it is held for your company's records"
+            }
+            Unheld::NotHeld { by_another: true } => {
+                "that chat is not held for your company's records; you hold it yourself"
+            }
+            Unheld::Candidates(chats) => return Ok(candidates(&chats)),
+            Unheld::Nothing => {
+                "brain keeps no chat out under that name. Give the whole name as it was, or the \
+             number with + and the country code"
+            }
         }
-        Unheld::NotHeld { by_another: true } => {
-            "that chat is not held for your company's records; you hold it yourself"
-        }
-        Unheld::Candidates(chats) => return Ok(candidates(&chats)),
-        Unheld::Nothing => {
-            "brain has nothing under that name. To read a held chat again, give its number with \
-             + and the country code"
-        }
-    }
-    .to_string())
+        .to_string(),
+    )
 }
 
-/// The chats a name could mean. A chat's name is whatever its other side made it, so it is quoted.
+/// The chats a name could mean.
 fn candidates(chats: &[WaChat]) -> String {
     let listed: String = chats
         .iter()
-        .map(|chat| {
-            let group = if chat.group { " (group)" } else { "" };
-            format!("\n#{} {:?}{group}", chat.id, chat.name)
-        })
+        .map(|chat| format!("\n#{} {}", chat.id, quoted(&chat.name, chat.group)))
         .collect();
     format!(
         "nothing is held yet: more than one chat could be meant, or only part of a name was \
@@ -152,15 +162,17 @@ fn candidates(chats: &[WaChat]) -> String {
 }
 
 /// Deletes what holds queued for the notes folder `vault`: the files, then what brain keeps of
-/// them in the index and its log, in the traces, and their paths in its history. What could not
-/// be deleted stays queued.
+/// them in the index and its log, in the traces, and their paths in its history. A day note with
+/// held words is queued first if it is still as brain wrote it. What could not be deleted stays
+/// queued.
 pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
-    let Some(id) = store.vault_id(&vault.root)? else {
+    // Not a folder a vault only left: that one is the person's own again.
+    let Some(id) = store.vault_here(&vault.root)? else {
         return Ok(());
     };
-    let queued = store.wa_purges(&id)?;
-    if queued.is_empty() {
+    let days = store.wa_days_to_judge(&id)?;
+    if days.is_empty() && store.wa_purges(&id)?.is_empty() {
         return Ok(());
     }
     // A folder that is away has its files still, wherever it is.
@@ -168,10 +180,19 @@ pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> any
         is_folder(&vault.root),
         "a held chat's files wait for your notes folder to be back"
     );
+    let mut failed = false;
+    for (day, path, wrote) in days {
+        match std::fs::read(vault.root.join(path)) {
+            Ok(file) => store.wa_day_judged(day, Sha256::digest(file)[..] == wrote[..], now)?,
+            // Moved or deleted by the person, which makes it theirs.
+            Err(e) if e.kind() == ErrorKind::NotFound => store.wa_day_judged(day, false, now)?,
+            Err(_) => failed = true,
+        }
+    }
+    let queued = store.wa_purges(&id)?;
     let all: Vec<String> = queued.iter().map(|(_, path)| path.clone()).collect();
     let notes = store.notes_under(&id, &all)?;
     let (mut done, mut gone) = (Vec::new(), Vec::new());
-    let mut failed = false;
     for (at, path) in queued {
         match remove_within(&vault.root, Path::new(&path)) {
             Ok(()) => {
@@ -278,6 +299,15 @@ pub fn status(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<String>> {
     };
     let mut lines = vec![format!("WhatsApp: {stands}")];
     lines.extend(store.wa_said()?);
+    // A count and no path: an AI tool reads this too, and the files are held out of its answers.
+    let kept = match store.wa_days_kept(&account.vault)? {
+        0 => None,
+        1 => Some(("1 day note you changed still has".to_string(), "it")),
+        n => Some((format!("{n} day notes you changed still have"), "them")),
+    };
+    lines.extend(kept.map(|(kept, which)| {
+        format!("{kept} words of someone who is kept out; brain leaves {which} out of its answers")
+    }));
     lines.extend(
         account
             .ban_until
@@ -567,10 +597,13 @@ mod tests {
             Index::open(&self.dirs.data).unwrap()
         }
 
-        fn queue(&self, path: &str) {
+        fn sql(&self) -> rusqlite::Connection {
             let store = self.dirs.data.join(files::STORE);
-            db::open(&store, MIGRATIONS, Durability::Full)
-                .unwrap()
+            db::open(&store, MIGRATIONS, Durability::Full).unwrap()
+        }
+
+        fn queue(&self, path: &str) {
+            self.sql()
                 .execute(
                     "INSERT INTO wa_purge(vault, path, queued_at) VALUES (?1, ?2, 'x')",
                     [self.vault_id().as_str(), path],
@@ -644,6 +677,194 @@ mod tests {
         h.purge(&mut idx).unwrap();
 
         assert!(!named());
+    }
+
+    /// A group's day note brain wrote, `text` as it wrote it.
+    fn group_day(h: &Home, day: u8, text: &str, stopped: bool) -> String {
+        let path = format!("0-inbox/whatsapp/club/2026-12-0{day}.md");
+        h.put(&path);
+        let wrote: [u8; 32] = Sha256::digest(text).into();
+        let conn = h.sql();
+        conn.execute(
+            "INSERT OR IGNORE INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
+             VALUES (1, ?1, X'0C', 'Club', 'club', 1)",
+            [h.vault_id()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
+             VALUES (1, X'0A', ?1, 0, ?1, 'text', 'held words')",
+            [format!("2026-12-0{day}")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, stopped, rendered_at)
+             VALUES (1, ?1, 1, ?2, ?3, ?4, 'x')",
+            rusqlite::params![format!("2026-12-0{day}"), path, wrote, stopped],
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn a_companys_hold_deletes_only_the_group_days_brain_still_owns() {
+        let h = home();
+        let mut idx = h.index();
+        // `put` writes "words".
+        let untouched = group_day(&h, 1, "words", false);
+        let edited = group_day(&h, 2, "what brain wrote", false);
+        let stopped = group_day(&h, 3, "words", true);
+        let moved = group_day(&h, 4, "words", false);
+        std::fs::remove_file(h.vault.root.join(&moved)).unwrap();
+        // Brain's own, with nobody's held words in it.
+        let others_only = group_day(&h, 8, "words", false);
+        h.sql()
+            .execute(
+                "UPDATE wa_lines SET sender = X'0B' WHERE day = '2026-12-08'",
+                [],
+            )
+            .unwrap();
+        let archived = format!("_archive/{untouched}");
+        h.put(&archived);
+        // A day that has no file, and days of another notes folder.
+        h.sql()
+            .execute_batch(
+                "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
+                     VALUES (1, X'0A', 'e', 0, '2026-12-05', 'text', 'held words');
+                 INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+                     VALUES (1, '2026-12-05', 1, '', X'00', 'x');
+                 INSERT INTO vaults(id, path, save_folder, made)
+                     VALUES ('w', '/elsewhere', 'x', 0);
+                 INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                     VALUES (2, 'w', X'0D', 'Other', 1);
+                 INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, stopped,
+                         rendered_at, held_words)
+                     VALUES (2, '2026-12-06', 1, 'a.md', X'00', 0, 'x', 1),
+                         (2, '2026-12-07', 1, 'b.md', X'00', 1, 'x', 1);",
+            )
+            .unwrap();
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        let seen = |idx: &Index, path: &str| idx.lookup(path).unwrap().is_some();
+        assert!(seen(&idx, &edited));
+        h.linked(&h.vault_id());
+        let status = || status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
+        assert!(!status().contains("day note"), "{}", status());
+
+        h.store()
+            .wa_destroy(|tx| {
+                tx.hold(
+                    &[0x0A],
+                    HeldBy::Crm,
+                    Delete::Now,
+                    Timestamp::UNIX_EPOCH,
+                    &|_| [0; 32],
+                )
+            })
+            .unwrap();
+
+        let one = "1 day note you changed still has words of someone who is kept out; brain \
+                   leaves it out of its answers";
+        assert!(status().contains(one), "{}", status());
+        // Out of every answer before the daemon has looked at them.
+        assert!(!seen(&idx, &edited) && !seen(&idx, &stopped) && !seen(&idx, &untouched));
+        h.purge(&mut idx).unwrap();
+
+        assert!(!h.vault.root.join(&untouched).exists());
+        assert!(!h.vault.root.join(&archived).exists());
+        for kept in [&edited, &stopped] {
+            assert!(h.vault.root.join(kept).exists(), "{kept}");
+            assert!(!seen(&idx, kept), "{kept}");
+        }
+        let days: Vec<(String, bool, bool)> = h
+            .sql()
+            .prepare("SELECT day, stopped, held_words FROM wa_days ORDER BY day")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let day = |day: &str, stopped, held| (format!("2026-12-0{day}"), stopped, held);
+        let kept = |at| day(at, true, true);
+        let others = [day("6", false, true), kept("7")];
+        let no_file = day("5", false, false);
+        let mut expected = vec![kept("2"), kept("3"), kept("4"), no_file];
+        expected.extend(others);
+        expected.push(day("8", false, false));
+        assert_eq!(days, expected);
+        assert!(h.vault.root.join(&others_only).exists());
+        let three = "3 day notes you changed still have words of someone who is kept out; brain \
+                     leaves them out of its answers";
+        assert!(status().contains(three), "{}", status());
+    }
+
+    #[test]
+    fn a_day_waiting_to_be_judged_is_not_judged_while_the_notes_folder_is_away() {
+        let h = home();
+        let mut idx = h.index();
+        group_day(&h, 1, "words", false);
+        h.sql()
+            .execute("UPDATE wa_days SET held_words = 1", [])
+            .unwrap();
+        let root = h.vault.root.clone();
+        let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
+        let away = name.with_extension("away");
+        rename_within(parent, name, &away).unwrap();
+        let waited = h.purge(&mut idx);
+        rename_within(parent, &away, name).unwrap();
+
+        assert!(waited.is_err());
+        let stopped: i64 = h
+            .sql()
+            .query_row("SELECT count(*) FROM wa_days WHERE stopped = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stopped, 0, "a folder that is away says nothing of a day");
+    }
+
+    /// A day whose file cannot be read now is judged later.
+    #[test]
+    fn a_day_that_cannot_be_read_is_left_to_judge() {
+        let h = home();
+        let mut idx = h.index();
+        let path = group_day(&h, 1, "words", false);
+        std::fs::remove_file(h.vault.root.join(&path)).unwrap();
+        // A folder where the note was cannot be read as one.
+        h.put(&format!("{path}/inside.md"));
+        h.sql()
+            .execute("UPDATE wa_days SET held_words = 1", [])
+            .unwrap();
+
+        let said = format!("{:#}", h.purge(&mut idx).unwrap_err());
+
+        assert!(said.contains("it tries again"), "{said}");
+        let waiting = h.store().wa_days_to_judge(&h.vault_id()).unwrap();
+        assert_eq!(waiting.len(), 1);
+    }
+
+    #[test]
+    fn a_purge_leaves_a_folder_a_vault_only_left() {
+        let h = home_with(false);
+        let mut idx = h.index();
+        let left = format!("left.{}", h.vault.root.to_string_lossy());
+        let conn = h.sql();
+        conn.execute(
+            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('w', '/elsewhere', 'x', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO meta(key, value) VALUES (?1, 'w')", [left])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO wa_purge(vault, path, queued_at) VALUES ('w', 'chat', 'x')",
+            [],
+        )
+        .unwrap();
+        h.put("chat/day.md");
+
+        h.purge(&mut idx).unwrap();
+
+        assert!(h.vault.root.join("chat/day.md").exists());
     }
 
     #[test]

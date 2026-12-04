@@ -786,6 +786,30 @@ async fn a_code_window_closed_while_locked_does_not_come_back() {
     serving.end();
 }
 
+/// A close still to be settled is of the link before the yes, not of the one it starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_drops_an_earlier_close() {
+    let h = home(None);
+    let (mut serving, _server) = showing_code(&h).await;
+    serving.chain.refuse(Some(KeyError::Locked));
+    serving.screen.no(1);
+    until("it being said", || !h.said().is_empty()).await;
+    h.sql("UPDATE wa_account SET state = 'unlinked'");
+    // The next link dials at once, with nothing to wait out on a clock that stands still.
+    h.sql("DELETE FROM wa_backoff");
+    serving.chain.refuse(None);
+
+    h.ask(WaRequest::Link, &serving.clock);
+    serving.screen.window(2, "confirm").await;
+    serving.screen.yes(2);
+
+    serving.network.server(1).await;
+    a_look().await;
+    a_look().await;
+    assert_eq!(h.state(), WaState::Linking);
+    serving.end();
+}
+
 /// An unlink ends a closed link itself, so nothing is left to settle once the Keychain opens.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unlink_takes_over_a_closed_link() {
@@ -1774,6 +1798,112 @@ async fn only_a_yes_lifts_a_hold() {
     .await;
     assert_eq!(h.count("wa_holds"), 1);
     serving.end();
+}
+
+/// An unhold waits its turn behind another window, however long that one is left up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_behind_another_window_is_still_asked() {
+    let h = home(None);
+    held_waiting(&h);
+    h.sql("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'02', 'person')");
+    let mut serving = start(&h, Chain::default(), Network::default());
+    serving.screen.window(0, "confirm").await;
+    h.store()
+        .wa_write(|tx| tx.ask_lift(&[vec![2]], HeldBy::Person, None, serving.clock.now()))
+        .unwrap();
+    a_look().await;
+    serving.clock.advance(Duration::from_secs(700));
+    a_look().await;
+
+    serving.screen.no(0);
+
+    let asked = serving.screen.window(1, "confirm").await;
+    assert_eq!(asked.yes, "Read again");
+    serving.end();
+}
+
+/// A wait ends with the window it was behind: one asked long ago is not asked because some
+/// window was up back then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_behind_a_window_ends_with_it() {
+    let h = home(None);
+    held_waiting(&h);
+    h.sql("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'02', 'person')");
+    let mut serving = start(&h, Chain::default(), Network::default());
+    serving.screen.window(0, "confirm").await;
+    let then = serving.clock.now();
+    a_look().await;
+    serving.screen.no(0);
+    until("the answer", || asked_to_delete(&h) == 0).await;
+    a_look().await;
+    serving.clock.advance(Duration::from_secs(700));
+
+    h.store()
+        .wa_write(|tx| tx.ask_lift(&[vec![2]], HeldBy::Person, None, then))
+        .unwrap();
+
+    until("it being dropped", || {
+        h.count("wa_holds WHERE lift_at IS NOT NULL") == 0
+    })
+    .await;
+    a_look().await;
+    assert_eq!(serving.screen.count(), 1);
+    serving.end();
+}
+
+/// Chats brain deleted have no name left to show, so the window says how many they are. Where the
+/// unhold named a number, or brain has the chat still, that is what it says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_about_deleted_chats_says_how_many() {
+    let (gone, number) = (Some("X'AA'"), Some("1111"));
+    for (chats, named, hashed, tail, words) in [
+        (1, false, gone, None, "brain keeps a chat it deleted out."),
+        (2, false, gone, None, "brain keeps 2 chats it deleted out."),
+        (
+            1,
+            false,
+            gone,
+            number,
+            "brain keeps the number ending 1111 out.",
+        ),
+        (1, false, None, None, "brain keeps a chat out."),
+        (1, true, gone, number, r#"brain keeps "Dana" out."#),
+        (1, true, gone, None, r#"brain keeps "Dana" out."#),
+    ] {
+        let h = home(None);
+        if named {
+            h.chat(1, &[1], "Dana");
+        }
+        let hashed = hashed.unwrap_or("NULL");
+        let mut all = Vec::new();
+        for hash in 1..=chats {
+            // The second address of a person has no chat, and no name, of its own.
+            h.sql(&format!(
+                "INSERT INTO wa_holds(jid_hash, held_by, name_hash)
+                 VALUES (X'0{hash}', 'person', {hashed}), (X'1{hash}', 'person', NULL)"
+            ));
+            all.push(vec![hash]);
+            if !named {
+                all.push(vec![16 + hash]);
+            }
+        }
+        let clock = Hands::new();
+        h.store()
+            .wa_write(|tx| tx.ask_lift(&all, HeldBy::Person, tail, clock.now()))
+            .unwrap();
+        let mut serving = start_on(
+            &h,
+            Chain::default(),
+            Network::default(),
+            Screen::default(),
+            clock,
+        );
+
+        let asked = serving.screen.window(0, "confirm").await;
+
+        assert!(asked.text.starts_with(words), "{}", asked.text);
+        serving.end();
+    }
 }
 
 /// Nobody is still waiting for a window about an unhold asked for while brain was not running.

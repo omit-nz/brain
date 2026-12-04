@@ -172,6 +172,10 @@ All with recorded or synthetic protocol fixtures and fakes at the boundary (the 
 - **A hold takes the chat out of search at once.** From the moment a chat is held, nothing of it is found or recalled, whether or not the deletion has had its yes. A no keeps the files on disk and still out of search. Why: holding a chat in one step, stored words included, is what a client can be promised.
 - **The link offers a notice to send.** The window that closes the link shows a short text the person can copy to a chat: that brain keeps these messages, that the person's AI assistant may read them, and that the other side can ask for them to be left out. brain never sends it.
 - **The code image is the one file holding a secret of the link.** It is private, removed with its window and at daemon start.
+- **A deleted chat can still be named.** A hold keeps, on its own row, a hash of the chat's name under the Names key: no readable name, and case makes no difference. `unhold "<name>"` matches it, so a group, which has no number, can be read again, through the same window. Several chats of that name are lifted by one window that says how many.
+- **A company hold deletes only the group days brain still owns.** A day brain has not stopped and whose file is still what brain wrote is deleted and rendered again without that sender. A day the person edited or moved keeps its file and its row, marked `stopped`; that file is out of search from the moment of the hold, and `status` says held words remain in a note they changed.
+- **The own chat is buffered like any other**, and only a history carrier (a history sync notification) is not buffered while anything is held. Not built: the port hands the buffer opaque bytes in a format of its own, so brain cannot tell the two apart, and while anything is held nothing of the own account's chat is buffered.
+- **An unhold waiting its turn is still asked.** One that waits behind another window is not dropped as stale while that window is up. While it waits, the held row keeps when it was asked and the last four digits of the number it named.
 
 ## Settled in review
 

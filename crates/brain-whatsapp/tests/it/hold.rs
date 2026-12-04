@@ -1,7 +1,7 @@
 //! Holds over brain's store, with a fake Keychain and synthetic addresses.
 
 use std::fs;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use brain_index::db::{self, Durability};
 use brain_index::files;
@@ -259,7 +259,8 @@ fn held_chat_has_only_jid_and_held_by() {
         .conn()
         .query_row(
             "SELECT count(*) FROM wa_holds WHERE jid_hash = ?1 AND held_by = 'person'
-             AND delete_pending = 0 AND lift_at IS NULL AND lift_tail IS NULL",
+             AND delete_pending = 0 AND lift_at IS NULL AND lift_tail IS NULL
+             AND length(name_hash) = 32",
             [hash(PN)],
             |r| r.get(0),
         )
@@ -525,7 +526,10 @@ async fn a_linked_id_learned_after_a_hold_is_held_too() {
     h.set("+15550001111", HeldBy::Person, Delete::Now);
     h.set("+15550002222", HeldBy::Crm, Delete::Now);
     h.chat(1, LID, "Ada", "recorded before brain knew");
-    h.chat(2, "999000333@lid", "Bo", "recorded before brain knew");
+    h.chat(2, "999000333@lid", "Bo", "quokka-crm-words");
+    // Another has the store open, so no close empties the log.
+    let daemon = h.store();
+    daemon.wa_chats().unwrap();
     let session = h.session();
     pend(&session, GROUP, "999000333@lid", "m1").await;
 
@@ -544,6 +548,9 @@ async fn a_linked_id_learned_after_a_hold_is_held_too() {
     assert_eq!(h.held_by("999000333@lid"), [("crm".to_string(), false)]);
     assert_eq!(h.text("SELECT name FROM wa_chats"), ["Ada"]);
     assert_eq!(h.pending_rows(), 0);
+    assert!(!h.on_disk("quokka-crm-words"));
+    // The chat that went with the hold can still be named.
+    assert_eq!(h.unhold("bo", HeldBy::Crm), Unheld::Asked);
 }
 
 /// Whichever of a person's addresses brain has lines under, and whichever it looks at first.
@@ -625,15 +632,13 @@ fn a_companys_number_hold_takes_the_senders_group_lines() {
         ["from somebody else", "the same day"]
     );
     assert_eq!(h.text("SELECT msg_id FROM wa_pending"), ["m2"]);
-    // The day they were in is written again from what is left; the other day stands.
-    assert_eq!(h.text("SELECT day FROM wa_days"), ["2026-12-04"]);
+    // The day they were in waits to be judged by its file; the other day stands.
     assert_eq!(
-        h.text("SELECT path FROM wa_purge ORDER BY path"),
-        [
-            "_archive/inbox/whatsapp/dir-1/2026-12-05.md",
-            "inbox/whatsapp/dir-1/2026-12-05.md"
-        ]
+        h.text("SELECT day FROM wa_days WHERE held_words = 1"),
+        ["2026-12-05"]
     );
+    assert_eq!(h.count("wa_days"), 2);
+    assert_eq!(h.count("wa_purge"), 0);
     for words in ["quokka-group-words", "quokka-group-edit"] {
         assert!(!h.on_disk(words), "{words}");
     }
@@ -650,7 +655,7 @@ fn a_persons_hold_of_a_number_leaves_their_group_lines() {
     h.set("+15550001111", HeldBy::Person, Delete::Now);
 
     assert_eq!(h.count("wa_lines"), 2);
-    assert_eq!(h.count("wa_days"), 1);
+    assert_eq!(h.count("wa_days WHERE held_words = 0"), 1);
     assert!(!h.drops(GROUP, PN));
 }
 
@@ -782,6 +787,302 @@ fn hold_and_arriving_message_cannot_race() {
     });
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
     assert!(h.drops(PN, PN));
+}
+
+/// A group has no number, so its name is the one way back to it.
+#[test]
+fn a_deleted_group_is_unheld_by_its_name() {
+    let h = home();
+    h.chat(1, GROUP, "Book Club", "words");
+    h.set("Book Club", HeldBy::Person, Delete::Now);
+    assert_eq!(h.count("wa_chats"), 0);
+    assert!(!h.on_disk("Book Club") && !h.on_disk("book club"));
+    assert_eq!(h.unhold("Book", HeldBy::Person), Unheld::Nothing);
+    // A chat with no name is not found by naming nothing.
+    h.chat(2, OTHER, "", "words");
+    h.set("#2", HeldBy::Person, Delete::Now);
+    assert_eq!(h.unhold(" ", HeldBy::Person), Unheld::Nothing);
+
+    assert_eq!(h.unhold(" BOOK CLUB ", HeldBy::Person), Unheld::Asked);
+
+    let store = h.store();
+    let lifts = store.wa_lifts(at(0)).unwrap();
+    assert_eq!(lifts.len(), 1);
+    assert!(lifts[0].gone);
+    store.wa_answer_lift(&lifts, true).unwrap();
+    assert!(!h.drops(GROUP, OTHER));
+}
+
+#[test]
+fn every_deleted_chat_of_that_name_is_asked_about_at_once() {
+    let h = home();
+    h.chat(1, PN, "Ada", "words");
+    h.chat(2, OTHER, "ada ", "words");
+    h.chat(3, GROUP, "Bo", "words");
+    for chat in ["#1", "#2", "#3"] {
+        h.set(chat, HeldBy::Person, Delete::Now);
+    }
+
+    assert_eq!(h.unhold("Ada", HeldBy::Person), Unheld::Asked);
+
+    let store = h.store();
+    let lifts = store.wa_lifts(at(0)).unwrap();
+    assert_eq!(lifts.len(), 2);
+    store.wa_answer_lift(&lifts, true).unwrap();
+    assert_eq!(h.count("wa_holds"), 1);
+    assert!(h.drops(GROUP, OTHER));
+}
+
+/// A name taken while another chat is called the same is the held one's.
+#[test]
+fn a_deleted_chats_name_wins_over_a_chat_still_there() {
+    let h = home();
+    h.chat(1, GROUP, "Book club", "words");
+    h.set("#1", HeldBy::Person, Delete::Now);
+    h.chat(2, OTHER, "Book club", "words");
+
+    assert_eq!(h.unhold("Book club", HeldBy::Person), Unheld::Asked);
+}
+
+/// A second holder of a deleted chat knows its name from the first.
+#[test]
+fn a_later_holder_can_name_the_deleted_chat_too() {
+    let h = home();
+    h.chat(1, PN, "Ada", "words");
+    h.set("Ada", HeldBy::Person, Delete::Now);
+    h.set("+15550001111", HeldBy::Crm, Delete::Now);
+
+    assert_eq!(h.unhold("Ada", HeldBy::Crm), Unheld::Asked);
+}
+
+/// The other holder's unhold of an address is not ended by what the link learns of it.
+#[tokio::test]
+async fn a_pair_learned_does_not_end_the_other_holders_unhold() {
+    let h = home();
+    let session = h.session();
+    h.set("+15550001111", HeldBy::Person, Delete::Now);
+    let linked: Jid = LID.parse().unwrap();
+    h.store()
+        .wa_write(|tx| {
+            let hash = chat_hash(&names(), &linked);
+            tx.hold(&hash, HeldBy::Crm, Delete::Now, at(1), &|_| [0; 32])?;
+            tx.ask_lift(&[hash.to_vec()], HeldBy::Crm, None, at(2))
+        })
+        .unwrap();
+
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+
+    assert_eq!(h.count("wa_holds WHERE held_by = 'crm'"), 2);
+    assert_eq!(
+        h.count("wa_holds WHERE held_by = 'crm' AND lift_at IS NULL"),
+        0
+    );
+}
+
+/// The print another caller wrote while a first one waited for the store is checked against the
+/// Keychain, and never written over.
+#[test]
+fn a_print_written_while_a_first_hold_waits_is_checked() {
+    let h = home();
+    let chain = Chain::new();
+    chain.set(Item::Names, None);
+    let other = rusqlite::Connection::open(h.data.path().join(brain_index::files::STORE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let chat = ChatRef::Number("15550001111".into());
+    let held = Held {
+        by: HeldBy::Person,
+        delete: Delete::Now,
+    };
+    let (store, data) = (h.store(), &chain);
+    let said = std::thread::scope(|scope| {
+        let waiting = scope.spawn(move || hold::set(store, data, &chat, held, at(1)));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        other
+            .execute_batch("INSERT INTO meta(key, value) VALUES ('whatsapp.names', 'x'); COMMIT")
+            .unwrap();
+        waiting.join().unwrap()
+    });
+
+    assert!(said.unwrap_err().is::<NamesLost>());
+    assert_eq!(
+        h.text("SELECT value FROM meta WHERE key = 'whatsapp.names'"),
+        ["x"]
+    );
+}
+
+/// A day nothing was written for has no file, and its empty path is not the vault or its archive.
+#[test]
+fn a_day_with_no_file_queues_nothing_of_its_own() {
+    let h = home();
+    h.chat(1, PN, "Ada", "words");
+    h.run("UPDATE wa_days SET note_path = ''");
+
+    h.set("Ada", HeldBy::Person, Delete::Now);
+
+    assert_eq!(h.count("wa_days"), 0);
+    // The chat's folder, and its place in the archive.
+    assert_eq!(h.count("wa_purge"), 2);
+    assert_eq!(h.count("wa_purge WHERE path IN ('', '_archive/')"), 0);
+}
+
+/// A Keychain that says whether the store could be written while it was being read.
+struct Watching {
+    chain: Chain,
+    store: std::path::PathBuf,
+    free: Mutex<Vec<bool>>,
+}
+
+impl Keychain for Watching {
+    fn read(&self, item: Item) -> Result<Vec<u8>, KeyError> {
+        if item == Item::Names {
+            let other = rusqlite::Connection::open(&self.store).unwrap();
+            let free = other.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_ok();
+            self.free.lock().unwrap().push(free);
+        }
+        self.chain.read(item)
+    }
+
+    fn write(&self, item: Item, bytes: &[u8]) -> Result<(), KeyError> {
+        self.chain.write(item, bytes)
+    }
+
+    fn delete(&self, item: Item) -> Result<(), KeyError> {
+        self.chain.delete(item)
+    }
+}
+
+/// Reading the Keychain can stop at a prompt nobody has answered yet, which must not stop every
+/// other writer once the key is the store's own.
+#[test]
+fn a_known_names_key_is_read_with_the_store_free() {
+    let h = home();
+    h.set("+15550001111", HeldBy::Person, Delete::Now);
+    let watching = Watching {
+        chain: Chain::new(),
+        store: h.data.path().join(brain_index::files::STORE),
+        free: Mutex::new(Vec::new()),
+    };
+    let chat = ChatRef::Number("15550002222".into());
+    let held = Held {
+        by: HeldBy::Person,
+        delete: Delete::Now,
+    };
+
+    hold::set(h.store(), &watching, &chat, held, at(1)).unwrap();
+
+    assert_eq!(*watching.free.lock().unwrap(), [true]);
+}
+
+/// The link can learn a person's other address while the window about an unhold is up, or before
+/// it is.
+#[tokio::test]
+async fn a_pair_learned_while_an_unhold_waits_does_not_undo_it() {
+    for (window_up_first, yes) in [(false, true), (true, true), (true, false)] {
+        let h = home();
+        let session = h.session();
+        let pair = mapping("999000111", "15550001111");
+        h.set("+15550001111", HeldBy::Person, Delete::Now);
+        h.unhold("+15550001111", HeldBy::Person);
+        let store = h.store();
+        let shown = store.wa_lifts(at(0)).unwrap();
+        session.put_lid_mapping(&pair).await.unwrap();
+        let lifts = match window_up_first {
+            true => shown,
+            false => store.wa_lifts(at(0)).unwrap(),
+        };
+
+        store.wa_answer_lift(&lifts, yes).unwrap();
+        session.put_lid_mapping(&pair).await.unwrap();
+
+        let case = format!("window up first: {window_up_first}, yes: {yes}");
+        assert_eq!(h.count("wa_holds"), if yes { 0 } else { 2 }, "{case}");
+        assert_eq!(h.count("wa_holds WHERE lift_at IS NOT NULL"), 0, "{case}");
+    }
+}
+
+#[test]
+fn a_holder_the_store_cannot_have_is_an_error() {
+    let h = home();
+    h.set("+15550001111", HeldBy::Person, Delete::Now);
+    h.unhold("+15550001111", HeldBy::Person);
+    h.run("PRAGMA ignore_check_constraints = 1; UPDATE wa_holds SET held_by = 'somebody'");
+
+    let read = h.store().wa_lifts(at(0));
+
+    let said = format!("{:#}", read.unwrap_err());
+    assert!(said.contains("somebody"), "{said}");
+}
+
+/// A Keychain with no Names item, whose first read of it waits a while for a second one.
+struct Slow {
+    chain: Chain,
+    reads: Mutex<u32>,
+    second: Condvar,
+}
+
+impl Keychain for Slow {
+    fn read(&self, item: Item) -> Result<Vec<u8>, KeyError> {
+        let held = self.chain.read(item);
+        if item == Item::Names {
+            let mut reads = self.reads.lock().unwrap();
+            *reads += 1;
+            self.second.notify_all();
+            if *reads == 1 {
+                let wait = std::time::Duration::from_secs(1);
+                let _ = self.second.wait_timeout_while(reads, wait, |n| *n < 2);
+            }
+        }
+        held
+    }
+
+    fn write(&self, item: Item, bytes: &[u8]) -> Result<(), KeyError> {
+        self.chain.write(item, bytes)
+    }
+
+    fn delete(&self, item: Item) -> Result<(), KeyError> {
+        self.chain.delete(item)
+    }
+}
+
+#[test]
+fn two_first_holds_at_once_use_one_names_key() {
+    let h = home();
+    let chain = Chain::new();
+    chain.set(Item::Session, None);
+    chain.set(Item::Names, None);
+    let slow = Slow {
+        chain,
+        reads: Mutex::new(0),
+        second: Condvar::new(),
+    };
+    let numbers = ["15550001111", "15550002222"];
+    std::thread::scope(|scope| {
+        for number in numbers {
+            let (h, slow) = (h.data.path(), &slow);
+            scope.spawn(move || {
+                let chat = ChatRef::Number(number.into());
+                let held = Held {
+                    by: HeldBy::Person,
+                    delete: Delete::Now,
+                };
+                let store = Store::open(h).unwrap();
+                hold::set(store, slow, &chat, held, at(1)).unwrap();
+            });
+        }
+    });
+
+    let kept = slow.chain.get(Item::Names).unwrap();
+    for number in numbers {
+        let address: Jid = format!("{number}@s.whatsapp.net").parse().unwrap();
+        let held = h
+            .store()
+            .wa_write(|tx| hold::is_held_in(tx, &kept, &address, &address))
+            .unwrap();
+        assert!(held, "{number}");
+    }
 }
 
 #[test]

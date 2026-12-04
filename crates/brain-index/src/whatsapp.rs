@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use anyhow::Context;
+use brain_note::Layout;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -96,6 +97,8 @@ pub enum HeldBy {
 }
 
 impl HeldBy {
+    const ALL: [HeldBy; 2] = [HeldBy::Person, HeldBy::Crm];
+
     fn name(self) -> &'static str {
         match self {
             HeldBy::Person => "person",
@@ -120,6 +123,10 @@ pub struct WaLift {
     pub name: Option<String>,
     /// The last digits of the number the unhold named.
     pub tail: Option<String>,
+    /// Whether it is a chat brain has deleted, and knew the name of.
+    pub gone: bool,
+    /// When it was asked.
+    pub at: String,
 }
 
 /// One transaction over the WhatsApp tables.
@@ -165,21 +172,50 @@ impl WaTx<'_> {
 
     /// Holds, for `by`, the chat whose address hashes to `jid_hash`. What the store has of it,
     /// its name included, goes now, or with `OnAYes` waits for the person's yes in a window:
-    /// `true` when there is something waiting. A new hold ends an unhold that was asked for.
+    /// `true` when there is something waiting. The name stays as what `name_hash` makes of it. A
+    /// new hold ends an unhold that was asked for.
     pub fn hold(
         &self,
         jid_hash: &[u8],
         by: HeldBy,
         delete: Delete,
         now: Timestamp,
+        name_hash: &dyn Fn(&str) -> [u8; 32],
+    ) -> anyhow::Result<bool> {
+        self.0.execute(
+            "UPDATE wa_holds SET lift_at = NULL, lift_tail = NULL WHERE jid_hash = ?1",
+            [jid_hash],
+        )?;
+        self.place(jid_hash, by, delete, now, name_hash)
+    }
+
+    /// `hold`, with whatever unhold was asked for left as it is.
+    fn place(
+        &self,
+        jid_hash: &[u8],
+        by: HeldBy,
+        delete: Delete,
+        now: Timestamp,
+        name_hash: &dyn Fn(&str) -> [u8; 32],
     ) -> anyhow::Result<bool> {
         self.0.execute(
             "INSERT INTO wa_holds(jid_hash, held_by) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
             params![jid_hash, by.name()],
         )?;
+        let name: Option<String> = self
+            .0
+            .query_row(
+                "SELECT name FROM wa_chats WHERE jid_hash = ?1",
+                [jid_hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        // Once the chat is gone, a second holder takes the name from the first.
         self.0.execute(
-            "UPDATE wa_holds SET lift_at = NULL, lift_tail = NULL WHERE jid_hash = ?1",
-            [jid_hash],
+            "UPDATE wa_holds SET name_hash = coalesce(?2, (SELECT name_hash
+                 FROM wa_holds WHERE jid_hash = ?1 AND name_hash IS NOT NULL))
+             WHERE jid_hash = ?1",
+            params![jid_hash, name.map(|name| name_hash(&name))],
         )?;
         let waits = delete == Delete::OnAYes && self.has_of(jid_hash)?;
         if waits {
@@ -206,40 +242,50 @@ impl WaTx<'_> {
         )?)
     }
 
+    /// The addresses held whose chats were called what hashes to `name_hash`.
+    pub fn held_named(&self, name_hash: &[u8]) -> anyhow::Result<Vec<Vec<u8>>> {
+        let mut st = self
+            .0
+            .prepare("SELECT DISTINCT jid_hash FROM wa_holds WHERE name_hash = ?1")?;
+        let rows = st.query_map([name_hash], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Deletes what the store has of the held chat `jid_hash`, and queues its folder and notes
-    /// for the daemon. A number the company's records hold loses its lines in groups too, and the
-    /// days they were in are written again from what is left.
+    /// for the daemon. A number the company's records hold loses its lines in groups too. A day
+    /// they were in may have been edited since brain wrote it, so the daemon judges it by its
+    /// file before anything of it goes.
     fn forget(&self, jid_hash: &[u8], now: Timestamp) -> anyhow::Result<()> {
         let crm: bool = self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM wa_holds WHERE jid_hash = ?1 AND held_by = 'crm')",
             [jid_hash],
             |r| r.get(0),
         )?;
-        let its_days = "SELECT d.rowid FROM wa_days d JOIN wa_chats c ON c.id = d.chat
-             WHERE c.jid_hash = ?1";
-        let senders_days = "SELECT d.rowid FROM wa_days d JOIN wa_lines l
-             ON l.chat = d.chat AND l.day = d.day WHERE ?2 AND l.sender = ?1";
-        let days = format!("{its_days} UNION {senders_days}");
+        self.0.execute(
+            "UPDATE wa_days SET held_words = 1 WHERE ?2 AND note_path <> ''
+                 AND (chat, day) IN (SELECT chat, day FROM wa_lines WHERE sender = ?1)",
+            params![jid_hash, crm],
+        )?;
         self.0.execute(
             &format!(
                 "INSERT INTO wa_purge(vault, path, queued_at)
-                 SELECT vault, path, ?3 FROM (
+                 SELECT vault, path, ?2 FROM (
                      SELECT c.vault AS vault, under || {FOLDER} AS path
-                     FROM (SELECT '' AS under UNION ALL SELECT '_archive/'),
+                     FROM (SELECT '' AS under UNION ALL SELECT ?3),
                          wa_chats c JOIN vaults v ON v.id = c.vault
                      WHERE c.jid_hash = ?1
                      UNION
                      SELECT c.vault, under || d.note_path
-                     FROM (SELECT '' AS under UNION ALL SELECT '_archive/'),
+                     FROM (SELECT '' AS under UNION ALL SELECT ?3),
                          wa_days d JOIN wa_chats c ON c.id = d.chat
-                     WHERE d.note_path <> '' AND d.rowid IN ({days}))
+                     WHERE d.note_path <> '' AND c.jid_hash = ?1)
                  WHERE path IS NOT NULL"
             ),
-            params![jid_hash, crm, now.to_string()],
+            params![jid_hash, now.to_string(), archived()],
         )?;
         self.0.execute(
-            &format!("DELETE FROM wa_days WHERE rowid IN ({days})"),
-            params![jid_hash, crm],
+            "DELETE FROM wa_days WHERE chat IN (SELECT id FROM wa_chats WHERE jid_hash = ?1)",
+            [jid_hash],
         )?;
         for table in ["wa_lines", "wa_pending"] {
             self.0.execute(
@@ -263,7 +309,13 @@ impl WaTx<'_> {
     /// A hold on either of the two addresses of one person holds the other. What the store has of
     /// the one that gains a hold waits for a yes, unless the company's records hold it. `true`
     /// when one of them gained a hold.
-    pub fn link_holds(&self, a: &[u8], b: &[u8], now: Timestamp) -> anyhow::Result<bool> {
+    pub fn link_holds(
+        &self,
+        a: &[u8],
+        b: &[u8],
+        now: Timestamp,
+        name_hash: &dyn Fn(&str) -> [u8; 32],
+    ) -> anyhow::Result<bool> {
         let mut gained = false;
         for (from, to) in [(a, b), (b, a)] {
             for by in [HeldBy::Person, HeldBy::Crm] {
@@ -279,7 +331,14 @@ impl WaTx<'_> {
                         HeldBy::Person => Delete::OnAYes,
                         HeldBy::Crm => Delete::Now,
                     };
-                    self.hold(to, by, delete, now)?;
+                    self.place(to, by, delete, now, name_hash)?;
+                    // An unhold asked of one address is asked of the other, so a yes ends both.
+                    self.0.execute(
+                        "UPDATE wa_holds SET (lift_at, lift_tail) = (SELECT lift_at, lift_tail
+                             FROM wa_holds WHERE jid_hash = ?1 AND held_by = ?3)
+                         WHERE jid_hash = ?2 AND held_by = ?3",
+                        params![from, to, by.name()],
+                    )?;
                     gained = true;
                 }
             }
@@ -375,8 +434,14 @@ const FOLDER: &str = "CASE WHEN c.dir NOT IN ('', '.', '..') \
     THEN CASE v.save_folder WHEN '' THEN '' ELSE v.save_folder || '/' END \
     || 'whatsapp/' || c.dir END";
 
-/// `readable`: the index's notes without those of a held chat and those still to be deleted. Every
-/// answer reads notes through it, so a hold takes a chat out of them before its files go.
+/// Where the archive keeps a vault's path, as a prefix of it.
+fn archived() -> String {
+    format!("{}/", Layout::default().archive.display())
+}
+
+/// `readable`: the index's notes without those of a held chat, those still to be deleted, and day
+/// notes with words of a sender the company's records hold, wherever they were moved. Every answer
+/// reads notes through it, so a hold takes them out before any file goes.
 pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     let mine = "(SELECT value FROM main.meta WHERE key = 'vault')";
     let held = "EXISTS (SELECT 1 FROM store.wa_holds h WHERE h.jid_hash = c.jid_hash)";
@@ -388,11 +453,15 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
              WHERE c.vault = {mine} AND {held}
              UNION ALL
              SELECT d.note_path FROM store.wa_days d JOIN store.wa_chats c ON c.id = d.chat
-             WHERE c.vault = {mine} AND {held};
+             WHERE c.vault = {mine} AND ({held} OR d.held_words = 1);
          CREATE TEMP VIEW readable AS
              SELECT n.* FROM main.notes n WHERE NOT EXISTS (
                  SELECT 1 FROM withheld w
-                 WHERE n.path = w.path OR substr(n.path, 1, length(w.path) + 1) = w.path || '/')"
+                 WHERE n.path = w.path OR substr(n.path, 1, length(w.path) + 1) = w.path || '/')
+             AND n.note NOT IN (
+                 SELECT h.note FROM store.wa_days d
+                 CROSS JOIN store.history h ON h.old_path = d.note_path
+                 WHERE d.held_words = 1)"
     ))
 }
 
@@ -552,8 +621,13 @@ impl Store {
     /// A transaction that deletes: what it took leaves the log too, so no copy stays in a file.
     pub fn wa_destroy<T>(&self, f: impl FnOnce(&WaTx) -> anyhow::Result<T>) -> anyhow::Result<T> {
         let done = self.wa_write(f)?;
-        db::forget_wal(&self.conn, "main")?;
+        self.wa_empty_log()?;
         Ok(done)
+    }
+
+    /// Takes what was deleted out of the log.
+    pub fn wa_empty_log(&self) -> anyhow::Result<()> {
+        db::forget_wal(&self.conn, "main")
     }
 
     /// The chats whose deleting waits for a yes in a window.
@@ -593,28 +667,40 @@ impl Store {
     /// for them.
     pub fn wa_lifts(&self, since: Timestamp) -> anyhow::Result<Vec<WaLift>> {
         let mut st = self.conn.prepare(
-            "SELECT h.jid_hash, h.held_by, h.lift_at, h.lift_tail, c.name
+            "SELECT h.jid_hash, h.held_by, h.lift_at, h.lift_tail, c.name,
+                 c.id IS NULL AND h.name_hash IS NOT NULL
              FROM wa_holds h LEFT JOIN wa_chats c ON c.jid_hash = h.jid_hash
              WHERE h.lift_at IS NOT NULL ORDER BY c.name, h.jid_hash",
         )?;
         let rows = st.query_map([], |r| {
-            let lift = WaLift {
-                jid_hash: r.get(0)?,
-                by: match r.get::<_, String>(1)?.as_str() {
-                    "crm" => HeldBy::Crm,
-                    _ => HeldBy::Person,
-                },
-                tail: r.get(3)?,
-                name: r.get(4)?,
-            };
-            Ok((r.get::<_, String>(2)?, lift))
+            Ok((
+                r.get(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?;
         let mut lifts = Vec::new();
         let mut stale = Vec::new();
         for row in rows {
-            let (at, lift) = row?;
-            match at.parse::<Timestamp>() {
-                Ok(at) if at >= since => lifts.push(lift),
+            let (jid_hash, held_by, at, tail, name, gone) = row?;
+            let by = HeldBy::ALL
+                .into_iter()
+                .find(|by| by.name() == held_by)
+                .with_context(|| format!("brain has no holder {held_by}"))?;
+            let asked = at.parse::<Timestamp>();
+            let lift = WaLift {
+                jid_hash,
+                by,
+                tail,
+                name,
+                gone,
+                at,
+            };
+            match asked {
+                Ok(asked) if asked >= since => lifts.push(lift),
                 _ => stale.push(lift),
             }
         }
@@ -625,19 +711,66 @@ impl Store {
     }
 
     /// The person's answer about `lifts`. A yes ends those holds; the past does not come back.
+    /// What was asked at the same moment as one of them is answered with it: the other address of
+    /// a person, learned since the window went up.
     pub fn wa_answer_lift(&self, lifts: &[WaLift], yes: bool) -> anyhow::Result<()> {
         let sql = if yes {
-            "DELETE FROM wa_holds WHERE jid_hash = ?1 AND held_by = ?2 AND lift_at IS NOT NULL"
+            "DELETE FROM wa_holds WHERE held_by = ?2 AND lift_at IS NOT NULL
+             AND (jid_hash = ?1 OR lift_at = ?3)"
         } else {
             "UPDATE wa_holds SET lift_at = NULL, lift_tail = NULL
-             WHERE jid_hash = ?1 AND held_by = ?2"
+             WHERE held_by = ?2 AND (jid_hash = ?1 OR lift_at = ?3)"
         };
         self.wa_write(|tx| {
             for lift in lifts {
-                tx.0.execute(sql, params![lift.jid_hash, lift.by.name()])?;
+                tx.0.execute(sql, params![lift.jid_hash, lift.by.name(), lift.at])?;
             }
             Ok(())
         })
+    }
+
+    /// The day notes of the vault `vault` with held words that brain may still own, each with the
+    /// id of its row, its path and the hash of what brain wrote.
+    pub fn wa_days_to_judge(&self, vault: &str) -> anyhow::Result<Vec<(i64, String, Vec<u8>)>> {
+        let mut st = self.conn.prepare(
+            "SELECT d.rowid, d.note_path, d.wrote_hash FROM wa_days d
+             JOIN wa_chats c ON c.id = d.chat
+             WHERE c.vault = ?1 AND d.held_words = 1 AND d.stopped = 0",
+        )?;
+        let rows = st.query_map([vault], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// What came of looking at a day of `wa_days_to_judge`. One brain owns is queued for deleting
+    /// and written again from what is left; one it does not keeps its file, and brain writes it
+    /// no more.
+    pub fn wa_day_judged(&self, day: i64, owned: bool, now: Timestamp) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            if !owned {
+                tx.0.execute("UPDATE wa_days SET stopped = 1 WHERE rowid = ?1", [day])?;
+                return Ok(());
+            }
+            tx.0.execute(
+                "INSERT INTO wa_purge(vault, path, queued_at)
+                 SELECT c.vault, under || d.note_path, ?2
+                 FROM (SELECT '' AS under UNION ALL SELECT ?3),
+                     wa_days d JOIN wa_chats c ON c.id = d.chat
+                 WHERE d.rowid = ?1",
+                params![day, now.to_string(), archived()],
+            )?;
+            tx.0.execute("DELETE FROM wa_days WHERE rowid = ?1", [day])?;
+            Ok(())
+        })
+    }
+
+    /// How many day notes of the vault `vault` keep held words, as brain does not own them.
+    pub fn wa_days_kept(&self, vault: &str) -> anyhow::Result<u32> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM wa_days d JOIN wa_chats c ON c.id = d.chat
+             WHERE c.vault = ?1 AND d.held_words = 1 AND d.stopped = 1",
+            [vault],
+            |r| r.get(0),
+        )?)
     }
 
     /// The files and folders of the vault `vault` that a hold queued for deleting, each with the
@@ -672,7 +805,7 @@ impl Store {
             )?;
             Ok(())
         })?;
-        db::forget_wal(&self.conn, "main")
+        self.wa_empty_log()
     }
 
     /// Keeps what a person is to be told of the link, or that there is nothing. What is already
