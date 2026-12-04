@@ -136,7 +136,10 @@ pub fn correct(
     let corrects = noted
         .frontmatter_id
         .map_or_else(|| noted.path.clone(), |u| u.to_string());
-    let title = format!("Correction: {}", noted.title);
+    let title = format!(
+        "Correction: {}",
+        noted.title.trim_start_matches("Correction: ")
+    );
     let written = write(
         vault,
         me,
