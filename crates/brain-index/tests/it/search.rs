@@ -1,4 +1,4 @@
-use brain_index::{Found, Hit, Index, Query, Scope, is_gap};
+use brain_index::{Found, Hit, Index, Query, Scope, Scores, is_gap};
 use brain_note::{Kind, Place};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 
@@ -169,6 +169,46 @@ fn a_reranked_search_keeps_only_what_answers() {
     let found = idx.search(&q, None).unwrap();
     assert_eq!(paths(&found.hits), vec!["answer.md"]);
     assert!(!is_gap(&found));
+}
+
+/// A remembered score is the model's own: the same question over the same notes asks the model
+/// nothing and finds what a plain search finds, while another question is scored afresh.
+#[test]
+fn a_remembered_search_scores_each_pair_once() {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    let f = Fixture::new();
+    f.put(
+        "pruning.md",
+        "Prune the orchard in July, while the trees are dormant.\n",
+    );
+    f.put(
+        "spraying.md",
+        "Spray the orchard after the blossom has fallen.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let mut scores = Scores::default();
+    let mut ask = |text: &str| {
+        let mut q = query(text);
+        q.rerank = true;
+        let found = idx.search_remembering(&q, None, &mut scores).unwrap();
+        let ranked = |hits: &[Hit]| {
+            hits.iter()
+                .map(|h| (h.path.clone(), h.score))
+                .collect::<Vec<_>>()
+        };
+        let plain = idx.search(&q, None).unwrap();
+        assert_eq!(ranked(&found.hits), ranked(&plain.hits), "{text}");
+        assert_eq!(ranked(&found.near), ranked(&plain.near), "{text}");
+        scores.pairs_scored()
+    };
+    // Both notes hold "orchard", so both are judged on each question.
+    assert_eq!(ask("when is the orchard pruned"), 2);
+    assert_eq!(ask("when is the orchard pruned"), 2);
+    assert_eq!(ask("when is the orchard sprayed"), 4);
 }
 
 /// With no note that answers, a reranked search keeps nothing, and that is a gap, though the

@@ -5,15 +5,15 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brain::update;
 use brain_index::activity::Activity;
 use brain_index::store::Store;
-use brain_index::{Index, Reindexed, embed};
+use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::Vault;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
@@ -339,6 +339,9 @@ fn serve(
     let mut changed = false;
     let mut last_recheck: Option<Instant> = None;
     let mut rechecking: Option<JoinHandle<()>> = None;
+    let recheck_every = test_ms("BRAIN_TEST_RECHECK_EVERY_MS").unwrap_or(RECHECK_EVERY);
+    // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
+    let scores = Arc::new(Mutex::new(Scores::default()));
     let mut last_send: Option<Instant> = None;
     let mut last_update: Option<Instant> = None;
     let mut last_follow: Option<Instant> = None;
@@ -482,12 +485,13 @@ fn serve(
         // their vectors, and runs at most once an hour, never once per save.
         if changed
             && !embedding
-            && last_recheck.is_none_or(|t: Instant| t.elapsed() >= RECHECK_EVERY)
+            && last_recheck.is_none_or(|t: Instant| t.elapsed() >= recheck_every)
             && rechecking.as_ref().is_none_or(JoinHandle::is_finished)
         {
             changed = false;
             last_recheck = Some(Instant::now());
-            rechecking = Some(recheck(&dirs.data, &store, provider.clone(), clock.clone()));
+            let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
+            rechecking = Some(recheck(&dirs.data, &store, provider, clock, scores));
         }
         let wait = if embedding {
             Duration::ZERO
@@ -527,15 +531,22 @@ fn recheck(
     store: &Path,
     provider: Option<Arc<dyn EmbeddingProvider>>,
     clock: Arc<dyn Clock>,
+    scores: Arc<Mutex<Scores>>,
 ) -> JoinHandle<()> {
     let (data, store) = (data.to_path_buf(), store.to_path_buf());
     std::thread::spawn(move || {
+        // Taken out and put back, as only one recheck runs at a time: the lock is never held
+        // across one, so a recheck that panics loses the memory and no more.
+        let mut told = std::mem::take(&mut *scores.lock().unwrap());
+        let before = told.pairs_scored();
         let filled = Index::open(&data).and_then(|idx| {
             let activity = Activity::open(&store)?;
-            gaps::recheck(&idx, &activity, provider.as_deref(), &*clock)
+            gaps::recheck(&idx, &activity, provider.as_deref(), &*clock, &mut told)
         });
+        let scored = told.pairs_scored() - before;
+        *scores.lock().unwrap() = told;
         match filled {
-            Ok(n) => eprintln!("recheck: {n} gaps filled"),
+            Ok(n) => eprintln!("recheck: {n} gaps filled, {scored} pairs scored"),
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
         }
     })
