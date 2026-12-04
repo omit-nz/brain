@@ -1032,6 +1032,27 @@ mod tests {
         assert!(!named());
     }
 
+    #[test]
+    fn a_day_is_not_removed_unless_brain_could_say_so_first() {
+        let h = home();
+        let mut idx = h.index();
+        let path = group_day(&h, 1, "words", false);
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        h.sql()
+            .execute("UPDATE wa_days SET held_words = 1", [])
+            .unwrap();
+        h.sql()
+            .execute_batch(
+                "CREATE TRIGGER mute BEFORE UPDATE OF removing ON wa_days
+                 BEGIN SELECT RAISE(ABORT, 'it could not be said'); END",
+            )
+            .unwrap();
+
+        h.purge(&mut idx).unwrap_err();
+
+        assert!(h.vault.root.join(&path).exists());
+    }
+
     /// A file brain meant to delete, and the person moved before it could, is theirs.
     #[test]
     fn a_day_moved_while_it_was_being_removed_is_kept() {
