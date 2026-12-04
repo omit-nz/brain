@@ -186,15 +186,25 @@ pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> any
         match std::fs::read(vault.root.join(path)) {
             // Compared as it is deleted: what was written to it since is not brain's to delete.
             Ok(file) if Sha256::digest(&file)[..] == day.wrote_hash[..] => {
+                store.wa_day_removing(day.id, true)?;
                 match remove_within(&vault.root, path) {
                     Ok(()) => store.wa_day_removed(day.id, now)?,
-                    Err(_) => failed = true,
+                    Err(_) => {
+                        // The file is there still: gone later, it was not brain that took it.
+                        store.wa_day_removing(day.id, false)?;
+                        failed = true;
+                    }
                 }
             }
             Ok(_) => store.wa_day_stop(day.id)?,
-            // A file that is not there settles nothing, since the folder may be an empty stand-in
-            // for the person's. Seen elsewhere, it was moved, which makes it theirs.
+            // Seen elsewhere, it was moved, which makes it theirs.
             Err(e) if e.kind() == ErrorKind::NotFound && day.moved => store.wa_day_stop(day.id)?,
+            // brain was deleting it, and did.
+            Err(e) if e.kind() == ErrorKind::NotFound && day.removing => {
+                store.wa_day_removed(day.id, now)?;
+            }
+            // Otherwise a file that is not there settles nothing, since the folder may be an
+            // empty stand-in for the person's.
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(_) => failed = true,
         }
@@ -664,6 +674,27 @@ mod tests {
         assert!(h.queued().is_empty());
     }
 
+    /// Records a call that read the first note at or under `under`, and gives what says whether a
+    /// trace still names that note.
+    fn traced(h: &Home, under: &[String]) -> impl Fn() -> bool + use<> {
+        let notes = h.store().notes_under(&h.vault_id(), under).unwrap();
+        let source = format!("note:{}", notes[0]);
+        let records = calls::Records::start().unwrap();
+        let reply = format!("<note id=\"{}\">", notes[0]);
+        records.record(&h.dirs.data, "mcp", "read", json!({}), &reply, false);
+        records.flush();
+        let data = h.dirs.data.clone();
+        let named = move || {
+            let traces = brain_reflex::TRACES;
+            [traces.to_string(), format!("{traces}-wal")]
+                .iter()
+                .filter_map(|file| std::fs::read(data.join(file)).ok())
+                .any(|bytes| bytes.windows(source.len()).any(|w| w == source.as_bytes()))
+        };
+        assert!(named(), "no trace names the note");
+        named
+    }
+
     /// No later pass is waited for: once the queue lets a file go, no trace names its note.
     #[test]
     fn a_purge_takes_the_traces_itself() {
@@ -671,21 +702,7 @@ mod tests {
         let mut idx = h.index();
         h.put("chat/day.md");
         idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
-        let under = ["chat".to_string()];
-        let notes = h.store().notes_under(&h.vault_id(), &under).unwrap();
-        let source = format!("note:{}", notes[0]);
-        let records = calls::Records::start().unwrap();
-        let reply = format!("<note id=\"{}\">", notes[0]);
-        records.record(&h.dirs.data, "mcp", "read", json!({}), &reply, false);
-        records.flush();
-        let named = || {
-            let traces = brain_reflex::TRACES;
-            [traces.to_string(), format!("{traces}-wal")]
-                .iter()
-                .filter_map(|file| std::fs::read(h.dirs.data.join(file)).ok())
-                .any(|bytes| bytes.windows(source.len()).any(|w| w == source.as_bytes()))
-        };
-        assert!(named(), "no trace names the note");
+        let named = traced(&h, &["chat".to_string()]);
         h.queue("chat");
 
         h.purge(&mut idx).unwrap();
@@ -831,6 +848,13 @@ mod tests {
                  leaves them out of its answers"
             )
         };
+        elsewhere(&h, "e1", "w.md", &stopped);
+        h.sql()
+            .execute(
+                "INSERT INTO wa_purge(vault, path, queued_at) VALUES ('w', ?1, 'x')",
+                [&edited],
+            )
+            .unwrap();
         assert!(status().contains(&counted(3)), "{}", status());
         // One the person has deleted since has no words left to speak of, from the first pass
         // that misses it.
@@ -839,6 +863,24 @@ mod tests {
             idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
             assert!(status().contains(&counted(2)), "{pass}: {}", status());
         }
+    }
+
+    /// A note of another notes folder, now at `at`, that was once at `was`, a path this one has
+    /// too.
+    fn elsewhere(h: &Home, id: &str, at: &str, was: &str) {
+        h.sql()
+            .execute_batch(&format!(
+                "INSERT OR IGNORE INTO vaults(id, path, save_folder, made)
+                     VALUES ('w', '/elsewhere', 'x', 0);
+                 INSERT OR IGNORE INTO sources(id, vault, kind, name, path)
+                     VALUES (900, 'w', 'home', 'w', '');
+                 INSERT INTO notes(
+                         id, source, path, size, mtime_ns, file_hash, words_hash, here, first_seen)
+                     VALUES ('{id}', 900, '{at}', 0, 0, X'00', X'00', 1, 'x');
+                 INSERT INTO history(note, at, what, old_path, new_path, who)
+                     VALUES ('{id}', 'x', 'moved', '{was}', '{at}', 'pass');"
+            ))
+            .unwrap();
     }
 
     fn hold(h: &Home, hash: u8, by: HeldBy) {
@@ -888,6 +930,7 @@ mod tests {
                 h.purge(&mut idx).unwrap();
             }
 
+            elsewhere(&h, "e1", "w.md", &day);
             hold(&h, 0x0C, HeldBy::Person);
             h.purge(&mut idx).unwrap();
             idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
@@ -925,6 +968,7 @@ mod tests {
         rename_within(&h.vault.root, Path::new(&path), mine).unwrap();
         idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
         remove(&h.vault.root.join(mine)).unwrap();
+        elsewhere(&h, "e1", "w.md", &path);
         for pass in ["missed", "gone"] {
             idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
 
@@ -938,6 +982,79 @@ mod tests {
 
         assert!(!h.vault.root.join(&path).exists());
         assert_eq!(days(""), 0);
+    }
+
+    #[test]
+    fn status_counts_no_day_that_is_still_to_be_deleted() {
+        let h = home();
+        let mut idx = h.index();
+        group_day(&h, 1, "words", false);
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        h.linked(&h.vault_id());
+        hold(&h, 0x0A, HeldBy::Crm);
+
+        // The group's folder is queued, and the daemon has not been at it.
+        hold(&h, 0x0C, HeldBy::Person);
+
+        let said = status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
+        assert!(!said.contains("day note"), "{said}");
+    }
+
+    #[test]
+    fn a_day_removed_but_not_recorded_is_still_purged() {
+        let h = home();
+        let mut idx = h.index();
+        let path = group_day(&h, 1, "words", false);
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        h.sql()
+            .execute("UPDATE wa_days SET held_words = 1", [])
+            .unwrap();
+        let named = traced(&h, std::slice::from_ref(&path));
+        // The file goes and the record of it fails, as when the daemon dies in between.
+        h.sql()
+            .execute_batch(
+                "CREATE TRIGGER dies BEFORE DELETE ON wa_days
+                 BEGIN SELECT RAISE(ABORT, 'it died here'); END",
+            )
+            .unwrap();
+        h.purge(&mut idx).unwrap_err();
+        assert!(!h.vault.root.join(&path).exists() && named());
+        h.sql().execute_batch("DROP TRIGGER dies").unwrap();
+
+        h.purge(&mut idx).unwrap();
+
+        let days: i64 = h
+            .sql()
+            .query_row("SELECT count(*) FROM wa_days", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(days, 0);
+        assert_eq!(h.queued(), Vec::<String>::new());
+        assert!(!named());
+    }
+
+    /// A file brain meant to delete, and the person moved before it could, is theirs.
+    #[test]
+    fn a_day_moved_while_it_was_being_removed_is_kept() {
+        let h = home();
+        let mut idx = h.index();
+        let path = group_day(&h, 1, "words", false);
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+        h.sql()
+            .execute("UPDATE wa_days SET held_words = 1, removing = 1", [])
+            .unwrap();
+        rename_within(&h.vault.root, Path::new(&path), Path::new("mine.md")).unwrap();
+        idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+
+        h.purge(&mut idx).unwrap();
+
+        let stopped: i64 = h
+            .sql()
+            .query_row("SELECT count(*) FROM wa_days WHERE stopped = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stopped, 1);
+        assert!(idx.lookup("mine.md").unwrap().is_none());
     }
 
     /// Once brain has deleted a day, what stands at its path later is not what was queued.
@@ -995,7 +1112,7 @@ mod tests {
         let h = home();
         let mut idx = h.index();
         let path = group_day(&h, 1, "words", false);
-        std::fs::remove_file(h.vault.root.join(&path)).unwrap();
+        remove(&h.vault.root.join(&path)).unwrap();
         // A folder where the note was cannot be read as one.
         h.put(&format!("{path}/inside.md"));
         h.sql()

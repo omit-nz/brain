@@ -194,6 +194,12 @@ fn a_day_is_compared_as_it_is_deleted() {
     let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
     let said = || daemon.stderr().contains("could not delete");
     until("it being said", said, || daemon.stderr());
+    // The file is there still, so brain no longer says it is deleting it.
+    until(
+        "the intent being withdrawn",
+        || stored(&h, "wa_days WHERE removing = 1") == 0,
+        || daemon.stderr(),
+    );
 
     fs::write(h.vault.path().join(DAY), "what I added\n").unwrap();
     mode(0o755);

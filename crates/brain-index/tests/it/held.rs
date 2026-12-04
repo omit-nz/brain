@@ -174,6 +174,21 @@ fn a_kept_note_with_held_words_is_out_even_where_it_was_moved_to() {
 
     assert_eq!(found(&idx, "quokka", Scope::Mine), ["kept.md"]);
 
+    // A day of another notes folder at that path says nothing of this one's note.
+    f.store()
+        .execute_batch(
+            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('x', '/x', 'x', 0);
+             UPDATE wa_chats SET vault = 'x';",
+        )
+        .unwrap();
+    assert_eq!(found(&idx, "quokka", Scope::Mine).len(), 2);
+    f.store()
+        .execute(
+            "UPDATE wa_chats SET vault = (SELECT id FROM vaults WHERE id <> 'x')",
+            [],
+        )
+        .unwrap();
+
     f.store()
         .execute("UPDATE wa_days SET held_words = 0", [])
         .unwrap();

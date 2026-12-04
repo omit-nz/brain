@@ -660,12 +660,15 @@ impl Index {
     /// missed, or one at another path or with another size or time. A pass cut after the store's
     /// commit leaves such rows, and this is where they mend.
     fn mend(&mut self) -> anyhow::Result<()> {
+        let found = store::found("s");
         self.conn.execute(
-            "DELETE FROM main.notes WHERE NOT EXISTS (
-                 SELECT 1 FROM store.notes s
-                 WHERE s.id = main.notes.note AND s.here = 1 AND s.missed = 0
-                   AND s.path = main.notes.path AND s.size = main.notes.size
-                   AND s.mtime_ns = main.notes.mtime_ns)",
+            &format!(
+                "DELETE FROM main.notes WHERE NOT EXISTS (
+                     SELECT 1 FROM store.notes s
+                     WHERE s.id = main.notes.note AND {found}
+                       AND s.path = main.notes.path AND s.size = main.notes.size
+                       AND s.mtime_ns = main.notes.mtime_ns)"
+            ),
             [],
         )?;
         Ok(())

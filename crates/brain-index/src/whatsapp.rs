@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db;
-use crate::store::{PATHS, Store};
+use crate::store::{PATHS, Store, found};
 
 /// How long a write waits for other writers, retrying, before it fails: a message not stored is
 /// not acknowledged, so waiting beats failing.
@@ -124,6 +124,8 @@ pub struct WaDay {
     pub wrote_hash: Vec<u8>,
     /// Whether the file that was at its path has been seen somewhere else.
     pub moved: bool,
+    /// Whether brain has said it is deleting the file and not recorded that it did.
+    pub removing: bool,
 }
 
 /// An unhold waiting for its yes.
@@ -284,7 +286,7 @@ impl WaTx<'_> {
             &format!(
                 "INSERT OR IGNORE INTO wa_kept(note)
                  SELECT p.note FROM wa_days d JOIN wa_chats c ON c.id = d.chat
-                     JOIN {PATHS} p ON p.path = d.note_path
+                     JOIN {PATHS} p ON p.path = d.note_path AND p.vault = c.vault
                  WHERE c.jid_hash = ?1 AND d.held_words = 1"
             ),
             [jid_hash],
@@ -462,6 +464,11 @@ fn archived() -> String {
     format!("{}/", Layout::default().archive.display())
 }
 
+/// SQL for: the path `path` is `root` or inside it.
+fn at_or_under(path: &str, root: &str) -> String {
+    format!("({path} = {root} OR substr({path}, 1, length({root}) + 1) = {root} || '/')")
+}
+
 /// `readable`: the index's notes without those of a held chat, those still to be deleted, and day
 /// notes with words of a sender the company's records hold, wherever they were moved. Every answer
 /// reads notes through it, so a hold takes them out before any file goes.
@@ -479,14 +486,15 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
              WHERE c.vault = {mine} AND ({held} OR d.held_words = 1);
          CREATE TEMP VIEW readable AS
              SELECT n.* FROM main.notes n WHERE NOT EXISTS (
-                 SELECT 1 FROM withheld w
-                 WHERE n.path = w.path OR substr(n.path, 1, length(w.path) + 1) = w.path || '/')
+                 SELECT 1 FROM withheld w WHERE {under})
              AND n.note NOT IN (
                  SELECT note FROM store.wa_kept
                  UNION ALL
                  SELECT h.note FROM store.wa_days d
+                 JOIN store.wa_chats c ON c.id = d.chat AND c.vault = {mine}
                  CROSS JOIN store.history h ON h.old_path = d.note_path
-                 WHERE d.held_words = 1)"
+                 WHERE d.held_words = 1)",
+        under = at_or_under("n.path", "w.path")
     ))
 }
 
@@ -756,22 +764,38 @@ impl Store {
 
     /// The day notes of the vault `vault` with held words that brain may still own.
     pub fn wa_days_to_judge(&self, vault: &str) -> anyhow::Result<Vec<WaDay>> {
-        let mut st = self.conn.prepare(
+        let seen = found("n");
+        let mut st = self.conn.prepare(&format!(
             "SELECT d.rowid, d.note_path, d.wrote_hash, EXISTS(
                  SELECT 1 FROM history h JOIN notes n ON n.id = h.note
-                 WHERE h.old_path = d.note_path AND n.here = 1 AND n.missed = 0)
+                     JOIN sources s ON s.id = n.source
+                 WHERE h.old_path = d.note_path AND s.vault = c.vault AND {seen}),
+                 d.removing
              FROM wa_days d JOIN wa_chats c ON c.id = d.chat
-             WHERE c.vault = ?1 AND d.held_words = 1 AND d.stopped = 0",
-        )?;
+             WHERE c.vault = ?1 AND d.held_words = 1 AND d.stopped = 0"
+        ))?;
         let rows = st.query_map([vault], |r| {
             Ok(WaDay {
                 id: r.get(0)?,
                 path: r.get(1)?,
                 wrote_hash: r.get(2)?,
                 moved: r.get(3)?,
+                removing: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Says that brain is deleting the file of the day `day`, before it does, so that a death
+    /// between the two leaves it known whose deleting it was; or takes that back.
+    pub fn wa_day_removing(&self, day: i64, removing: bool) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            tx.0.execute(
+                "UPDATE wa_days SET removing = ?2 WHERE rowid = ?1",
+                params![day, removing],
+            )?;
+            Ok(())
+        })
     }
 
     /// For a day of `wa_days_to_judge` whose file brain has just deleted as its own: queues what
@@ -801,14 +825,20 @@ impl Store {
     }
 
     /// How many notes there are that brain keeps out and does not own, with held words in them.
+    /// One that is still to be deleted is not among them.
     pub fn wa_days_kept(&self) -> anyhow::Result<u32> {
+        let (seen, queued) = (found("n"), at_or_under("n.path", "q.path"));
         Ok(self.conn.query_row(
             &format!(
-                "SELECT count(*) FROM notes WHERE here = 1 AND missed = 0 AND id IN (
+                "SELECT count(*) FROM notes n JOIN sources s ON s.id = n.source
+                 WHERE {seen} AND n.id IN (
                      SELECT note FROM wa_kept
                      UNION ALL
-                     SELECT p.note FROM wa_days d JOIN {PATHS} p ON p.path = d.note_path
-                     WHERE d.held_words = 1 AND d.stopped = 1)"
+                     SELECT p.note FROM wa_days d JOIN wa_chats c ON c.id = d.chat
+                         JOIN {PATHS} p ON p.path = d.note_path AND p.vault = c.vault
+                     WHERE d.held_words = 1 AND d.stopped = 1)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM wa_purge q WHERE q.vault = s.vault AND {queued})"
             ),
             [],
             |r| r.get(0),

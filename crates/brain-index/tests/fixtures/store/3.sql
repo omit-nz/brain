@@ -186,6 +186,9 @@ CREATE TABLE wa_days (
     -- Words of a sender the company's records hold may be in the file: it is out of every answer,
     -- and unless brain has stopped writing the day, the daemon has still to judge whose it is.
     held_words INTEGER NOT NULL DEFAULT 0 CHECK (held_words IN (0, 1)),
+    -- brain has said it is deleting the file as its own and has not recorded that it did: a file
+    -- that is gone then, and is seen nowhere else, was deleted by brain.
+    removing INTEGER NOT NULL DEFAULT 0 CHECK (removing IN (0, 1)),
     PRIMARY KEY (chat, day, part)
 );
 

@@ -372,9 +372,7 @@ impl Store {
     /// The records of the vault `vault` that are or were at or under one of `under`.
     pub fn notes_under(&self, vault: &str, under: &[String]) -> anyhow::Result<Vec<Uuid>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.id, p.path FROM notes n JOIN sources s ON s.id = n.source
-             JOIN {PATHS} p ON p.note = n.id
-             WHERE s.vault = ?1 AND p.path IS NOT NULL"
+            "SELECT note, path FROM {PATHS} WHERE vault = ?1 AND path IS NOT NULL"
         ))?;
         let rows = st.query_map([vault], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -402,9 +400,15 @@ impl Store {
     }
 }
 
-/// Every path each record is at or was moved from.
-pub(crate) const PATHS: &str = "(SELECT id AS note, path FROM notes \
-    UNION ALL SELECT note, old_path FROM history)";
+/// Every path each record is at or was moved from, with the vault the record is of.
+pub(crate) const PATHS: &str = "(SELECT p.note, p.path, s.vault \
+    FROM (SELECT id AS note, path FROM notes UNION ALL SELECT note, old_path FROM history) p \
+    JOIN notes n ON n.id = p.note JOIN sources s ON s.id = n.source)";
+
+/// SQL for: the record `of` is of a file the last pass found.
+pub(crate) fn found(of: &str) -> String {
+    format!("{of}.here = 1 AND {of}.missed = 0")
+}
 
 /// Whether `path` is one of `under` or inside one.
 fn is_under(path: &str, under: &[String]) -> bool {
