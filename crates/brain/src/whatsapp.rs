@@ -451,12 +451,18 @@ pub fn status(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<String>> {
     }));
     // Said once each.
     lines.extend(store.wa_tell_stopped(&account.vault)?.iter().map(|d| {
-        format!(
-            "brain no longer writes the note of {} for {}: it is gone, or is not what brain \
-             wrote. Ask to resume that day to have it written again",
-            quoted(&d.name, d.group),
-            d.day
-        )
+        let (name, day) = (quoted(&d.name, d.group), d.day);
+        match d.resume_failed {
+            true => format!(
+                "brain did not write the note of {name} for {day} again: what is in its place \
+                 could not be moved safely to the archive, perhaps because of a link. Put that \
+                 right, then ask to resume that day again"
+            ),
+            false => format!(
+                "brain no longer writes the note of {name} for {day}: it is gone, or is not \
+                 what brain wrote. Ask to resume that day to have it written again"
+            ),
+        }
     }));
     lines.extend(
         account
@@ -813,7 +819,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_day_asked_for_that_cannot_be_written_is_said_and_waits() {
+    fn a_day_asked_for_that_cannot_be_written_is_said_and_not_tried_again() {
         let h = home();
         h.linked(&h.vault_id());
         h.run(
@@ -848,9 +854,18 @@ pub(super) mod tests {
             said.starts_with("brain could not write a chat's note"),
             "{said}"
         );
-        assert_eq!(asked(), 1);
+        assert_eq!(asked(), 0);
+        let told = status(&h.dirs, Timestamp::UNIX_EPOCH).unwrap().unwrap();
+        assert!(
+            told.contains("did not write the note of \"Ana\" for 2026-12-04 again"),
+            "{told}"
+        );
+        tend().unwrap();
 
         // With the notes folder away nothing is tried, and nothing made where it was.
+        h.store()
+            .wa_ask_resume(1, "2026-12-04".parse().unwrap())
+            .unwrap();
         let root = h.vault.root.clone();
         let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
         let away = name.with_extension("away");

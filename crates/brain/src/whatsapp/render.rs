@@ -168,25 +168,11 @@ pub fn resume(
         return Ok(());
     }
     let save = store.save_folder(&noted.vault)?;
-    // Before anything of theirs moves: nothing is archived that could not be written again, or
-    // that git would then take.
-    keep_out_of_git(&vault.root, &save.join("whatsapp"))?;
-    for part in &parts {
-        let chats = Path::new(&part.path)
-            .ancestors()
-            .nth(2)
-            .context("a day's note is in no chat's folder")?;
-        keep_out_of_git(&vault.root, &vault.layout.archive.join(chats))?;
-    }
-    for part in &parts {
-        let rel = Path::new(&part.path);
-        match fs::symlink_metadata(vault.root.join(rel)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            found => {
-                found?;
-                archive(&vault.root, rel, &vault.layout.archive)?;
-            }
-        }
+    // What cannot be moved aside is the person's to put right: the request is dropped and status
+    // says so, rather than tried at every look.
+    if let Err(error) = move_aside(vault, &save, &parts) {
+        store.wa_write(|tx| tx.refuse_resume(chat, day))?;
+        return Err(error);
     }
     // So that the index has nothing of what was archived, and knows where a moved file went.
     idx.reindex(vault, now)?;
@@ -202,6 +188,31 @@ pub fn resume(
         tx.drop_day(chat, day)
     })?;
     self::day(store, &vault.root, &save, chat, day, now).map(drop)
+}
+
+/// Moves what stands where the files of `parts` go into the archive.
+fn move_aside(vault: &Vault, save: &Path, parts: &[WaPart]) -> anyhow::Result<()> {
+    // Before anything of theirs moves: nothing is archived that could not be written again, or
+    // that git would then take.
+    keep_out_of_git(&vault.root, &save.join("whatsapp"))?;
+    for part in parts {
+        let chats = Path::new(&part.path)
+            .ancestors()
+            .nth(2)
+            .context("a day's note is in no chat's folder")?;
+        keep_out_of_git(&vault.root, &vault.layout.archive.join(chats))?;
+    }
+    for part in parts {
+        let rel = Path::new(&part.path);
+        match fs::symlink_metadata(vault.root.join(rel)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            found => {
+                found?;
+                archive(&vault.root, rel, &vault.layout.archive)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `path` is one of `queued` or inside one, as a disk that ignores case has it.
@@ -2040,7 +2051,8 @@ mod tests {
         for (what, sql, still_asked) in [
             ("not reviewed", "UPDATE wa_account SET reviewed = 0", 1),
             ("queued", "", 1),
-            ("no ignore rule", "", 1),
+            // The person's to put right, so the request is dropped.
+            ("no ignore rule", "", 0),
             // A restored store has the day's file and not its lines.
             ("no lines", "DELETE FROM wa_lines", 0),
         ] {
@@ -2075,6 +2087,38 @@ mod tests {
         // And a chat that is gone is nothing to do.
         again(&h, ana + 100).unwrap();
         assert_eq!(asked(&h), 0);
+    }
+
+    fn status(h: &Home) -> String {
+        crate::whatsapp::status(&h.dirs, Timestamp::UNIX_EPOCH)
+            .unwrap()
+            .unwrap()
+    }
+
+    const REFUSED: &str = "brain did not write the note of \"Ana\" for 2026-12-04 again: what is \
+                           in its place could not be moved safely to the archive, perhaps \
+                           because of a link. Put that right, then ask to resume that day again";
+
+    /// A request that cannot be met is not left to be tried at every look, and the person, who was
+    /// told brain was writing the day, is told it did not.
+    #[cfg(unix)]
+    #[test]
+    fn a_resume_that_cannot_move_a_link_is_dropped_and_said() {
+        let (h, ana) = stopped();
+        let note = h.vault.root.join(ANA);
+        remove(&note).unwrap();
+        std::os::unix::fs::symlink(h.vault.root.join("theirs.md"), &note).unwrap();
+        // The stop itself was said already.
+        h.run("UPDATE wa_days SET stop_told = 1");
+
+        again(&h, ana).unwrap_err();
+
+        assert!(note.is_symlink());
+        assert_eq!(asked(&h), 0);
+        let said = status(&h);
+        assert!(said.contains(REFUSED), "{said}");
+        assert!(!said.contains("no longer writes"), "{said}");
+        assert!(!status(&h).contains(REFUSED), "said once");
     }
 
     fn record_at(h: &Home, path: &str) -> String {

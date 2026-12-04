@@ -211,6 +211,8 @@ CREATE TABLE wa_days (
     -- bytes, or empty for no file. NULL once that is recorded as done. `wrote_hash` is then what
     -- was there, empty for nothing.
     claim_hash BLOB,
+    -- Asked to be written again, which could not be done.
+    resume_failed INTEGER NOT NULL DEFAULT 0 CHECK (resume_failed IN (0, 1)),
     PRIMARY KEY (chat, day, part)
 );
 

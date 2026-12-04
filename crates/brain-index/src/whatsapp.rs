@@ -213,6 +213,8 @@ pub struct WaStopped {
     pub name: String,
     pub group: bool,
     pub day: Date,
+    /// Whether it was asked to be written again and could not be.
+    pub resume_failed: bool,
 }
 
 /// The `kind` of a line whose message could not be decrypted: the one a resend replaces.
@@ -803,6 +805,16 @@ impl WaTx<'_> {
     pub fn drop_resume(&self, chat: i64, day: Date) -> anyhow::Result<()> {
         self.0.execute(
             "UPDATE wa_days SET resume_asked = 0 WHERE chat = ?1 AND day = ?2",
+            params![chat, day.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Drops a request to write the day again that could not be met, to be told of.
+    pub fn refuse_resume(&self, chat: i64, day: Date) -> anyhow::Result<()> {
+        self.0.execute(
+            "UPDATE wa_days SET resume_asked = 0, resume_failed = 1, stop_told = 0
+             WHERE chat = ?1 AND day = ?2",
             params![chat, day.to_string()],
         )?;
         Ok(())
@@ -1510,22 +1522,29 @@ impl Store {
     /// The days of the vault `vault`, in chats nobody holds, of which `which` is true.
     fn wa_days_that(&self, vault: &str, which: &str) -> anyhow::Result<Vec<WaStopped>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT DISTINCT c.id, c.name, c.is_group, d.day
+            "SELECT DISTINCT c.id, c.name, c.is_group, d.day, d.resume_failed
              FROM wa_days d JOIN wa_chats c ON c.id = d.chat
              WHERE c.vault = ?1 AND ({which}) AND NOT EXISTS(
                  SELECT 1 FROM wa_holds h WHERE h.jid_hash = c.jid_hash)
              ORDER BY c.name, c.id, d.day"
         ))?;
         let rows = st.query_map([vault], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get::<_, String>(3)?,
+                r.get(4)?,
+            ))
         })?;
         rows.map(|row| {
-            let (chat, name, group, day) = row?;
+            let (chat, name, group, day, resume_failed) = row?;
             Ok(WaStopped {
                 chat,
                 name,
                 group,
                 day: day.parse()?,
+                resume_failed,
             })
         })
         .collect()
@@ -1536,10 +1555,14 @@ impl Store {
         self.wa_days_that(vault, "d.stopped = 1 OR d.held_words = 1")
     }
 
-    /// The stopped days not told of yet, which are told of by this.
+    /// The days stopped, or not written again when asked, and not told of yet, which are told of
+    /// by this.
     pub fn wa_tell_stopped(&self, vault: &str) -> anyhow::Result<Vec<WaStopped>> {
         self.wa_write(|tx| {
-            let days = self.wa_days_that(vault, "d.stopped = 1 AND d.stop_told = 0")?;
+            let days = self.wa_days_that(
+                vault,
+                "(d.stopped = 1 OR d.resume_failed = 1) AND d.stop_told = 0",
+            )?;
             for day in &days {
                 tx.0.execute(
                     "UPDATE wa_days SET stop_told = 1 WHERE chat = ?1 AND day = ?2",
