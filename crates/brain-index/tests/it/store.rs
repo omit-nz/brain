@@ -3161,6 +3161,28 @@ fn a_change_to_what_a_day_is_rendered_from_marks_it() {
     );
 }
 
+/// A write that settles its own conflicts must not fail on a day that is waiting already: what
+/// could not be read comes again while its day still waits.
+#[test]
+fn a_waiting_day_is_marked_again_without_failing_the_write() {
+    let (data, store) = wa_two_chats();
+    execute(data.path(), "UPDATE wa_account SET reviewed = 1");
+    let unread = WaLine {
+        kind: "unreadable",
+        ..heard(9, "u", "2026-12-04")
+    };
+
+    store
+        .wa_write(|tx| {
+            tx.line(&unread)?;
+            tx.line(&heard(9, "v", "2026-12-05"))?;
+            tx.line(&heard(9, "u", "2026-12-04")).map(drop)
+        })
+        .unwrap();
+
+    assert_eq!(stale(&store), ["9 2026-12-05", "9 2026-12-04"]);
+}
+
 /// A day waits while brain may not render it, and a chat brain deletes waits for nothing.
 #[test]
 fn a_day_that_may_not_be_rendered_is_not_listed() {

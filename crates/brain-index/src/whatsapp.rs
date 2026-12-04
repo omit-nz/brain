@@ -754,13 +754,15 @@ impl WaTx<'_> {
 /// note behind. The triggers are the connection's own, since the store carries none: every writer
 /// of those rows comes through `Store`.
 pub(crate) fn watch(conn: &Connection) -> rusqlite::Result<()> {
+    // `ON CONFLICT`, since a trigger's `OR IGNORE` gives way to the upsert that fired it.
     // The next day's header links this one.
     let line = |row: &str| {
         format!(
-            "INSERT OR IGNORE INTO wa_stale(chat, day) VALUES ({row}.chat, {row}.day);
-             INSERT OR IGNORE INTO wa_stale(chat, day)
+            "INSERT INTO wa_stale(chat, day) VALUES ({row}.chat, {row}.day) ON CONFLICT DO NOTHING;
+             INSERT INTO wa_stale(chat, day)
                  SELECT chat, day FROM wa_lines
-                 WHERE chat = {row}.chat AND day = date({row}.day, '+1 day') LIMIT 1;"
+                 WHERE chat = {row}.chat AND day = date({row}.day, '+1 day') LIMIT 1
+                 ON CONFLICT DO NOTHING;"
         )
     };
     let (old, new) = (line("OLD"), line("NEW"));
@@ -770,12 +772,13 @@ pub(crate) fn watch(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TEMP TRIGGER wa_line_changed AFTER UPDATE ON main.wa_lines BEGIN {new} END;
          CREATE TEMP TRIGGER wa_line_gone AFTER DELETE ON main.wa_lines BEGIN {old} END;
          CREATE TEMP TRIGGER wa_day_gone AFTER DELETE ON main.wa_days BEGIN
-             INSERT OR IGNORE INTO wa_stale(chat, day) VALUES (OLD.chat, OLD.day);
+             INSERT INTO wa_stale(chat, day) VALUES (OLD.chat, OLD.day) ON CONFLICT DO NOTHING;
          END;
          CREATE TEMP TRIGGER wa_chat_renamed AFTER UPDATE OF name ON main.wa_chats
          WHEN OLD.name IS NOT NEW.name BEGIN
-             INSERT OR IGNORE INTO wa_stale(chat, day)
-                 SELECT DISTINCT chat, day FROM wa_lines WHERE chat = NEW.id;
+             INSERT INTO wa_stale(chat, day)
+                 SELECT DISTINCT chat, day FROM wa_lines WHERE chat = NEW.id
+                 ON CONFLICT DO NOTHING;
          END;
          CREATE TEMP TRIGGER wa_chat_gone AFTER DELETE ON main.wa_chats BEGIN
              DELETE FROM wa_stale WHERE chat = OLD.id;
