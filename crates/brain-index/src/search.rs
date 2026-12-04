@@ -67,8 +67,8 @@ pub struct Hit {
 #[derive(Debug, Clone)]
 pub struct Found {
     pub hits: Vec<Hit>,
-    /// When the judging left no hit, the closest of what it dropped: not answers, so a gap stays
-    /// a gap, but the reader can judge them.
+    /// When the judging left no hit, the closest of what it dropped, each under any note that
+    /// overtakes it: not answers, so a gap stays a gap, but the reader can judge them.
     pub near: Vec<Hit>,
     /// Whether any note matched a word of the question, the loose OR fallback included.
     pub words: bool,
@@ -220,13 +220,14 @@ impl Index {
             }
             recent::newest_first(&mut found.hits);
         }
-        if !found.hits.is_empty() {
+        let shown = if found.hits.is_empty() {
+            &mut found.near
+        } else {
             found.near.clear();
-        }
-        for hits in [&mut found.hits, &mut found.near] {
-            self.mark_overtaken(hits, q)?;
-            hits.truncate(q.limit);
-        }
+            &mut found.hits
+        };
+        self.mark_overtaken(shown, q)?;
+        shown.truncate(q.limit);
         Ok(found)
     }
 
@@ -337,10 +338,8 @@ impl Index {
                 });
                 let (answers, dropped): (Vec<Hit>, Vec<Hit>) =
                     scored.partition(|h| h.score >= RERANK_FLOOR || holding.contains(&h.path));
-                if answers.is_empty() {
-                    let close = dropped.into_iter().filter(|h| h.score >= NEAR_FLOOR);
-                    found.near = close.take(NEAR).collect();
-                }
+                let close = dropped.into_iter().filter(|h| h.score >= NEAR_FLOOR);
+                found.near = close.take(NEAR).collect();
                 hits = answers;
                 found.reranked = true;
             }

@@ -850,7 +850,7 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
     }
     if gap {
         println!("no note answers this; logged as a gap");
-        if answers < hits.len() {
+        if !hits.is_empty() {
             println!("closest notes, which may not answer it:");
         }
     } else if hits.is_empty() {

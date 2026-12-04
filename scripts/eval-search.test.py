@@ -169,8 +169,11 @@ check("marked overtaken it passes", code == 0, said)
 code, said, _ = run(two, {}, {QUESTION: [hit(f"n{i}.md") for i in range(5)] + [hit("new.md")]})
 check("an expected note sixth fails", code == 1 and "case 1: FAIL" in said, said)
 
-code, said, _ = run(one, {}, {QUESTION: [hit("secret-note.md", near=True)]})
-check("a note named as close to a gap counts as shown", "case 1: pass" in said, said)
+close = {QUESTION: [hit("secret-note.md", near=True)]}
+code, said, _ = run(one, good, close)
+check("an answer turned into a gap blocks", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run([case(1, ["secret-note.md"], close=True)], {}, close)
+check("a case that allows a close note passes on one", "case 1: pass" in said, said)
 code, said, _ = run(two, {}, {QUESTION: [hit("old.md", near=True), hit("new.md", near=True)]})
 check("a must-not note above it among the close ones fails", "case 1: FAIL" in said, said)
 

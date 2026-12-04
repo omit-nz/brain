@@ -475,7 +475,8 @@ fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     assert!(!is_gap(&found(true, false)));
 }
 
-/// Invented notes for a keyword search no note answers: one on the subject, one on something else.
+/// Invented notes for a keyword search no note answers: one on the subject, one on something else
+/// that shares a word with it.
 fn orchard() -> (Fixture, Index) {
     let f = Fixture::new();
     f.put(
@@ -483,8 +484,8 @@ fn orchard() -> (Fixture, Index) {
         "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
     );
     f.put(
-        "meeting.md",
-        "The plumber wants a booking form by Thursday.\n",
+        "dentist.md",
+        "Book the dentist and write the date in my diary.\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);
@@ -521,6 +522,39 @@ fn a_close_note_lists_what_overtakes_it_above_it() {
     let found = judged(&idx, BARELY);
     assert_eq!(paths(&found.near), vec!["fix.md", "pruning.md"]);
     assert_eq!(found.near[1].overtaken_by.as_deref(), Some("fix.md"));
+}
+
+#[test]
+fn only_the_three_closest_are_named() {
+    let (f, mut idx) = orchard();
+    for n in 1..5 {
+        f.put(
+            &format!("block{n}.md"),
+            &format!("# Orchard pruning\n\nPrune block {n} of the apple trees in July.\n"),
+        );
+    }
+    f.pass(&mut idx);
+    assert_eq!(judged(&idx, BARELY).near.len(), 3);
+}
+
+/// A shared-only search draws its close notes, and what overtakes them, from what is shared.
+#[test]
+fn a_shared_search_names_no_private_note_as_close() {
+    let (f, mut idx) = orchard();
+    f.put(
+        "mine.md",
+        "---\nvisibility: private\n---\n# Orchard pruning\n\nPrune the pear trees in July.\n",
+    );
+    f.put(
+        "fix.md",
+        "---\nvisibility: private\ncorrects: pruning.md\n---\nAugust now.\n",
+    );
+    f.pass(&mut idx);
+    let mut q = query(BARELY);
+    q.rerank = true;
+    q.scope = Scope::SharedOnly;
+    let found = idx.search(&q, None).unwrap();
+    assert_eq!(paths(&found.near), vec!["pruning.md"]);
 }
 
 #[test]
