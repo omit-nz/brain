@@ -46,7 +46,8 @@ elif sys.argv[1] == "search":
     found = table["answers"].get(sys.argv[-1], [])
     near = [h for h in found if h.get("near")]
     hits = [h for h in found if not h.get("near")]
-    print(json.dumps({"gap": not hits, "hits": hits, **({"near": near} if near else {})}))
+    gap = not hits or any(h.get("gap") for h in hits)
+    print(json.dumps({"gap": gap, "hits": hits, **({"near": near} if near else {})}))
 elif sys.argv[1] == "due" and sys.argv[2::2] == ["--within", "--json"]:
     if table["due"] is None:
         sys.exit("secret-note.md is due and could not be read")
@@ -185,6 +186,10 @@ code, said, _ = run(no_gap, good, {})
 check("an empty answer to it blocks", code == 1 and "case 1: FAIL, blocks" in said, said)
 code, said, _ = run(no_gap, good, close)
 check("close notes do not make it an answer", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run(no_gap, good, {QUESTION: [hit("secret-note.md", gap=True)]})
+check("a gap that still lists notes is a gap", code == 1 and "case 1: FAIL, blocks" in said, said)
+code, said, _ = run(one + [due_case(2, [], must_not_be_gap=True)], good, good)
+check("the mark does not make a due case measured", "case 2: not measured" in said, said)
 code, said, _ = run(no_gap, good, {QUESTION: [hit("secret-note.md"), hit("old.md")]})
 check("with nothing expected, a must-not note anywhere fails it", "case 1: FAIL" in said, said)
 code, said, _ = run(no_gap, good, {QUESTION: [hit("old.md", overtaken_by="new.md")]})

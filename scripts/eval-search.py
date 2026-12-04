@@ -10,9 +10,10 @@ refuses to judge when a case names a note that is not there, when no case can be
 either release could not search with embeddings.
 
 A case is one JSON object a line: id, question, expect (paths, all of which must be in the top 5),
-must_not_present_as_current (paths each absent, below every expected one, or marked overtaken),
-and optionally required_for (a version it must pass in), status and must_not_be_gap (the search must
-answer it, whichever notes it picks).
+must_not_present_as_current (paths each absent, below every expected one, or marked overtaken; with none expected, absent or
+marked overtaken),
+and optionally required_for (a version it must pass in), status and must_not_be_gap (a search must not
+reply with a gap, whichever notes it picks).
 The notes a gap names as close count as shown, below the hits: the reader of the reply sees them.
 One counts as an expected note only on a case with "close": true, one a gap is an honest reply to,
 so an answer that turns into a gap still fails.
@@ -149,7 +150,7 @@ def passes(case, found):
     answered = paths if case.get("close") else [h["path"] for h in found["hits"]]
     if any(p not in answered[:TOP] for p in case["expect"]):
         return False
-    if case.get("must_not_be_gap") and not found["hits"]:
+    if case.get("must_not_be_gap") and found["gap"]:
         return False
     # With no note expected there is nothing for a must-not note to be below.
     lowest = max((paths.index(p) for p in case["expect"]), default=len(paths))
