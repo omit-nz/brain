@@ -140,7 +140,14 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         if mutual || !(notes[over].seen && notes[target].seen) {
             continue;
         }
-        let rank = |i: usize| (notes[i].said, &notes[i].path);
+        // A v7 id, as a capture's is, orders two written on one day; a path says nothing.
+        let rank = |i: usize| {
+            let timed = notes[i]
+                .id
+                .as_deref()
+                .filter(|id| id.as_bytes().get(14) == Some(&b'7'));
+            (notes[i].said, timed, &notes[i].path)
+        };
         let held = marks.entry(target).or_insert(over);
         if rank(over) > rank(*held) {
             *held = over;
