@@ -8,7 +8,7 @@ use brain_index::store::Store;
 use brain_index::whatsapp::WAIT;
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
-use brain_whatsapp::{Ended, Stop, Why, live};
+use brain_whatsapp::{Ended, Stop, Why};
 
 use crate::out::terminal;
 
@@ -45,7 +45,9 @@ pub fn start(dirs: &Dirs, vault: &Vault) -> anyhow::Result<Option<Client>> {
         return Ok(None);
     }
     let data = dirs.data.clone();
-    Ok(Some(spawn(move |stop| live::run(data, stop))))
+    Ok(Some(spawn(move |stop| {
+        brain_whatsapp::run_live(data, stop)
+    })))
 }
 
 fn spawn(run: impl FnOnce(Stop) -> anyhow::Result<Ended> + Send + 'static) -> Client {

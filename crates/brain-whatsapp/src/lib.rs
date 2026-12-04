@@ -2,7 +2,7 @@
 
 mod backoff;
 mod client;
-pub mod live;
+mod live;
 mod session;
 
 use brain_platform::keychain::Key;
@@ -10,6 +10,7 @@ use whatsapp_rust::Jid;
 
 pub use backoff::delay as backoff_delay;
 pub use client::{Deps, Ended, Event, Sender, Stop, Why, run};
+pub use live::run_live;
 pub use session::{NeedsLink, SessionStore};
 
 /// The hash a chat is known by in the store: HMAC-SHA256, under the Names key, of its address

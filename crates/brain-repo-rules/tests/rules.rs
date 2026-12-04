@@ -1394,3 +1394,71 @@ fn brain_never_asks_whatsapp_for_history() {
     )];
     assert_eq!(naming(&stray, &asking).len(), 1);
 }
+
+/// How often each file that names `name` does, in path order.
+fn namings<'a>(files: &'a [(PathBuf, String)], name: &str) -> Vec<(&'a Path, usize)> {
+    let mut found: Vec<_> = files
+        .iter()
+        .map(|(path, text)| (path.as_path(), text.matches(name).count()))
+        .filter(|(_, times)| *times > 0)
+        .collect();
+    found.sort();
+    found
+}
+
+/// The live client dials WhatsApp and reads the real Keychain. Its name is its
+/// own, so no import or path spells it another way: it is defined, handed out
+/// and called once each, the call being the daemon's handle's. So no test calls
+/// it, not even one in that file.
+#[test]
+fn only_the_daemons_handle_runs_the_live_client() {
+    let live = concat!("run_", "live");
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = namings(&files, live)
+        .into_iter()
+        .map(|(path, times)| (path.strip_prefix(root()).unwrap(), times))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (Path::new("crates/brain/src/whatsapp.rs"), 1),
+            (Path::new("crates/brain-whatsapp/src/lib.rs"), 1),
+            (Path::new("crates/brain-whatsapp/src/live.rs"), 1),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain/tests/it/stray.rs"),
+        format!("brain_whatsapp::{live}(data, stop)"),
+    )];
+    assert_eq!(namings(&stray, live).len(), 1);
+}
+
+/// A test that holds the real Keychain reads or writes the person's own items,
+/// so only the live client takes it. The platform crate defines it, and its one
+/// test of it is built only where there is no Keychain.
+#[test]
+fn only_the_live_file_takes_the_real_keychain() {
+    let real = concat!("Mac", "Keychain");
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = namings(&files, real)
+        .into_iter()
+        .map(|(path, _)| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Path::new("crates/brain-platform/src/keychain.rs"),
+            Path::new("crates/brain-platform/tests/it/keychain.rs"),
+            Path::new("crates/brain-whatsapp/src/live.rs"),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain/tests/it/stray.rs"),
+        format!("{real}.get(item)"),
+    )];
+    assert_eq!(namings(&stray, real).len(), 1);
+}

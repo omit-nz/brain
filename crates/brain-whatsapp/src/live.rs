@@ -1,5 +1,6 @@
 //! The one file that reaches WhatsApp itself: the real transport, HTTP client, Keychain and
-//! clock. Everything else is handed its own, which a repo rule holds.
+//! clock. Everything else is handed its own. Repo rules hold that for the transport, the HTTP
+//! client and the Keychain, and that only the daemon runs the client built here.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 use crate::{Deps, Ended, Event, Stop};
 
 /// Runs the account's client against WhatsApp, as `run` does.
-pub fn run(data: PathBuf, stop: Stop) -> anyhow::Result<Ended> {
+pub fn run_live(data: PathBuf, stop: Stop) -> anyhow::Result<Ended> {
     let (events, mut told) = unbounded_channel();
     // Only a failure is said: nothing reads the rest yet. The thread ends with the client.
     std::thread::spawn(move || {
