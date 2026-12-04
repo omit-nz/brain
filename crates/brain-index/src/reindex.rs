@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::embed::{RECIPE, input};
 use crate::identity::{Held, Seen, Step, claim, hashed_path};
+use crate::vaults::Recognised;
 use crate::{Index, store, vaults};
 
 const BATCH: usize = 200;
@@ -566,36 +567,41 @@ impl Index {
     /// record of another vault is never walked here, so never marked gone.
     fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
         let tx = self.conn.transaction()?;
-        let held: Option<String> = tx
-            .query_row(
-                "SELECT id FROM store.vaults WHERE path = ?1",
-                [&*root.to_string_lossy()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let vault = match held {
-            Some(id) => id,
-            None => {
-                let mut mark = mark::read(root).ok().flatten();
-                // A mark another row holds came with a renamed or copied folder.
-                if let Some(m) = &mark
-                    && tx.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM store.vaults WHERE id = ?1)",
-                        [m.id.to_string()],
-                        |r| r.get(0),
-                    )?
-                {
-                    mark = None;
-                }
-                new_vault(&tx, root, mark)?
+        let mut remark = None;
+        let vault = match vaults::look(&tx, "store", root)? {
+            Recognised::Known(id) => id,
+            Recognised::Rebind(id) => {
+                vaults::move_to(&tx, "store", &id, root)?;
+                id
+            }
+            Recognised::New { id } => {
+                let mark = mark::read(root).ok().flatten();
+                // A mark that names a vault brain holds elsewhere came with a copy of its folder,
+                // which takes a mark of its own.
+                let copied = mark.filter(|m| Some(m.id) != id);
+                let mark = mark.map(|m| Mark {
+                    id: id.unwrap_or_else(Uuid::now_v7),
+                    made: m.made,
+                });
+                let vault = new_vault(&tx, root, mark)?;
+                remark = mark.filter(|_| copied.is_some());
+                vault
+            }
+            Recognised::Ask(doubt) => {
+                anyhow::bail!(vaults::question(&tx, "store", root, &doubt)?)
             }
         };
+        vaults::refresh(&tx, "store", &vault, root)?;
         let source: i64 = tx.query_row(
             "SELECT id FROM store.sources WHERE vault = ?1 AND kind = 'home'",
             [&vault],
             |r| r.get(0),
         )?;
         tx.commit()?;
+        if let Some(mark) = remark {
+            // Best effort: a mark that stays as it was is said by `mark`.
+            let _ = mark::write(root, &mark);
+        }
         Ok((vault, source))
     }
 

@@ -5,8 +5,8 @@ use std::path::Path;
 use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
-    Lock, Privacy, archive, create_dir_private, create_new, ensure_private_file, file_id, remove,
-    rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
+    DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
+    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
 };
 
 #[test]
@@ -668,3 +668,65 @@ fn file_systems_without_stable_ids_fall_back_to_bytes() {
 }
 
 mod dialog;
+
+#[test]
+fn dir_id_text_round_trips() {
+    for id in [
+        DirId::Mac {
+            fsid: [0x0100_000e, 26],
+            inode: 7,
+            birth_ns: 1_700_000_000_000_000_001,
+        },
+        DirId::Windows {
+            volume: u64::MAX,
+            file: u128::MAX,
+        },
+        DirId::Linux {
+            volume: 0xfd01,
+            inode: 2,
+            birth_ns: -5,
+        },
+    ] {
+        assert_eq!(id.to_string().parse::<DirId>().unwrap(), id, "{id}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir_id(dir.path())
+        .unwrap()
+        .expect("the main disk keeps folder ids");
+    assert_eq!(held.to_string().parse::<DirId>().unwrap(), held);
+    for bad in ["", "m:1:2:3", "w:1:2", "x:1:2:3", "l:1:2:3:4"] {
+        assert!(bad.parse::<DirId>().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_negative_fsid_word_round_trips() {
+    let id = DirId::Mac {
+        fsid: [-1, 26],
+        inode: 7,
+        birth_ns: 3,
+    };
+    assert_eq!(id.to_string(), "m:ffffffff:1a:7:3");
+    assert_eq!(id.to_string().parse::<DirId>().unwrap(), id);
+}
+
+#[test]
+fn a_folders_identity_survives_a_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    let before = dir_id(&a).unwrap().expect("the main disk keeps folder ids");
+    std::fs::rename(&a, &b).unwrap();
+    assert_eq!(dir_id(&b).unwrap(), Some(before));
+    std::fs::create_dir(&a).unwrap();
+    assert_ne!(dir_id(&a).unwrap(), Some(before));
+    std::fs::write(dir.path().join("f"), "x").unwrap();
+    assert_eq!(dir_id(&dir.path().join("f")).unwrap(), None);
+}
+
+#[test]
+fn a_file_system_without_stable_ids_has_no_dir_id() {
+    for name in ["exfat", "smbfs", "nfs"] {
+        assert!(!stable_ids(name), "{name}");
+    }
+}

@@ -674,8 +674,16 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    setup::check_vault(&root, named, configured.as_deref())?;
+    setup::check_reach(&root, named)?;
+    let recorded = setup::recorded(dirs, &root)?;
+    // A folder on record is brain's already, wherever it is now.
+    let ours = match recorded {
+        setup::Recorded::No => configured.as_deref(),
+        _ => Some(root.as_path()),
+    };
+    setup::check_vault(&root, named, ours)?;
     let vault = setup::make_vault(&root)?;
+    setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
     // quietly switching usage sending back on.
     let mut first = false;

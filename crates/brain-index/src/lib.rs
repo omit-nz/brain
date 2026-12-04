@@ -15,7 +15,7 @@ pub mod sessions;
 mod sharing;
 pub mod store;
 pub mod upgrade;
-mod vaults;
+pub mod vaults;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -116,6 +116,14 @@ impl Index {
         let Some(held) = held.filter(|held| Some(held) != this.as_ref()) else {
             return Ok(());
         };
+        // A folder that moved, and that no pass has rebound yet, is still the vault. Only a mark
+        // can say so, and with one no notes are read to find out.
+        if matches!(brain_note::mark::read(&vault), Ok(Some(_)))
+            && vaults::look(&self.conn, "store", &vault)?
+                == vaults::Recognised::Rebind(held.clone())
+        {
+            return Ok(());
+        }
         let path: String = self
             .conn
             .query_row(

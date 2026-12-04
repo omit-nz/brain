@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
+use crate::vaults::{self, Recognised};
 
 /// How often sharing has been turned off.
 const SHARE_OFFS: &str = "share.offs";
@@ -165,6 +166,35 @@ impl Store {
             )
             .optional()?;
         row.map(|(id, made)| Ok((id.parse()?, made))).transpose()
+    }
+
+    /// Which of the vaults on record the folder at `root` is.
+    pub fn recognise(&self, root: &Path) -> anyhow::Result<Recognised> {
+        vaults::look(&self.conn, "main", root)
+    }
+
+    /// Points the vault `vault` at `root`, which has the folder identity `identity`, keeping where
+    /// it was. `reread` makes the next pass read every file once.
+    pub fn rebind(
+        &self,
+        vault: &str,
+        root: &Path,
+        identity: Option<&str>,
+        reread: bool,
+    ) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        vaults::rebind(&tx, "main", vault, root, identity, reread)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// `rebind` to the folder at `root` as it is now, reading its files again unless it is the
+    /// very folder recorded.
+    pub fn move_vault(&self, vault: &str, root: &Path) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        vaults::move_to(&tx, "main", vault, root)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The id of the record of the vault at `root`: the one at that path, failing that the one

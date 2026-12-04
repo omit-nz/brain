@@ -1184,28 +1184,6 @@ fn a_pass_writes_nothing_once_the_mark_is_there() {
     assert_eq!(snapshot(&f), before);
 }
 
-/// A renamed vault carries its mark to a path with no record. Until a pass can tell that it is the
-/// same vault, it takes a record of its own and the mark is left as it is.
-#[test]
-fn a_mark_another_record_holds_is_not_taken_twice() {
-    let f = Fixture::new();
-    f.put("a.md", "a note\n");
-    pass(&f);
-    let elsewhere = tempfile::tempdir().unwrap();
-    for file in ["a.md", ".brain"] {
-        fs::copy(f.vault.path().join(file), elsewhere.path().join(file)).unwrap();
-    }
-    let mark = fs::read(elsewhere.path().join(".brain")).unwrap();
-    let done = f
-        .index()
-        .reindex(&Vault::open(elsewhere.path()).unwrap(), crate::now())
-        .unwrap();
-    assert!(done.mark_problem.unwrap().contains("another vault"));
-    assert_eq!(fs::read(elsewhere.path().join(".brain")).unwrap(), mark);
-    let ids: i64 = one(&f.store(), "SELECT count(DISTINCT id) FROM vaults", []);
-    assert_eq!(ids, 2);
-}
-
 #[test]
 fn clear_share_clears_every_vault_and_refuses_a_yes_asked_before() {
     let f = Fixture::new();

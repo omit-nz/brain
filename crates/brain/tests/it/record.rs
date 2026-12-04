@@ -1,7 +1,7 @@
 //! brain's own record of the notes: made, or upgraded from an older release, by a writer.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brain_index::files;
 use rusqlite::Connection;
@@ -477,4 +477,139 @@ fn status_as_json_says_the_upgrade_notice_once() {
     h.run(&["index"]);
     assert_eq!(h.json(&["status", "--json"])["notices"], json!([SILENT]));
     assert_eq!(h.json(&["status", "--json"])["notices"], json!([]));
+}
+
+// A notes folder that moved.
+
+/// brain set up over `old` inside the home's vault folder, which can then be renamed, holding
+/// five notes with no ids, as brain leaves a person's own.
+fn init_over_old(h: &Home) -> PathBuf {
+    let root = h.vault.path().canonicalize().unwrap();
+    let old = root.join("old");
+    h.run(&["init", "--me", "robin", "--vault", old.to_str().unwrap()]);
+    h.usage("send = false");
+    for word in ["alpha", "beta", "gamma", "delta", "epsilon"] {
+        fs::write(old.join(format!("{word}.md")), format!("{word} words\n")).unwrap();
+    }
+    h.run(&["index"]);
+    root
+}
+
+fn init_in(h: &Home, root: &Path, stdin: &str) -> std::process::Output {
+    h.brain()
+        .args(["init", "--me", "robin", "--vault", root.to_str().unwrap()])
+        .write_stdin(stdin)
+        .output()
+        .unwrap()
+}
+
+fn config_text(h: &Home) -> String {
+    fs::read_to_string(h.home.path().join("config/config.toml")).unwrap()
+}
+
+fn vault_rows(h: &Home) -> Vec<String> {
+    let c = Connection::open(h.store_db()).unwrap();
+    let mut st = c.prepare("SELECT id || ' ' || path FROM vaults").unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn found(h: &Home, word: &str) -> serde_json::Value {
+    h.json(&["search", word, "--json"])
+}
+
+#[test]
+fn init_in_the_new_place_recognises_the_mark_with_no_question() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let before = (record_ids(&h), found(&h, "gamma")["hits"][0]["id"].clone());
+    assert!(before.1.is_string(), "{}", found(&h, "gamma"));
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let out = init_in(&h, &root.join("new"), "");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("kept your record of these notes"), "{said}");
+    assert_eq!(found(&h, "gamma")["hits"][0]["id"], before.1);
+    assert_eq!(record_ids(&h), before.0);
+    // With no daemon, init rebinds the record itself, before any pass.
+    let rows = vault_rows(&h);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].ends_with("new"), "{rows:?}");
+}
+
+#[test]
+fn init_asks_before_taking_a_folder_by_overlap() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let copy = root.join("copy");
+    fs::create_dir(&copy).unwrap();
+    for word in ["alpha", "beta", "gamma"] {
+        let name = format!("{word}.md");
+        fs::copy(root.join("old").join(&name), copy.join(&name)).unwrap();
+    }
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let before = (config_text(&h), vault_rows(&h), record_ids(&h));
+    for stdin in ["", "no\n"] {
+        let out = init_in(&h, &copy, stdin);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(1), "{stdin:?}: {said}");
+        assert!(said.contains("Is this your notes folder, moved?"), "{said}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("left everything as it was"), "{err}");
+        assert_eq!((config_text(&h), vault_rows(&h), record_ids(&h)), before);
+        assert_eq!(fs::read_dir(&copy).unwrap().count(), 3, "nothing is made");
+    }
+    let out = init_in(&h, &copy, "yes\n");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(config_text(&h).contains("copy"));
+    let rows = vault_rows(&h);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].ends_with("copy"), "{rows:?}");
+}
+
+#[test]
+fn setup_in_the_new_place_keeps_the_record() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let ids = record_ids(&h);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let new = root.join("new");
+    let out = crate::setup::setup(&h, &["--auto", "--vault", new.to_str().unwrap()], "");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("kept your record of these notes"), "{said}");
+    assert_eq!(record_ids(&h), ids);
+    assert_eq!(vault_rows(&h).len(), 1);
+}
+
+#[test]
+fn a_rebind_keeps_traces_and_the_ledger_records() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let mut mcp = Mcp::start(&h);
+    mcp.call("search_my_brain", json!({ "query": "gamma" }));
+    drop(mcp);
+    let ledger = h.home.path().join("data/import-ledger.json");
+    fs::write(&ledger, "{}").unwrap();
+    let before = h.json(&["calls", "--json"]);
+    assert!(!before.as_array().unwrap().is_empty());
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    assert!(init_in(&h, &root.join("new"), "").status.success());
+    h.run(&["index"]);
+    assert_eq!(h.json(&["calls", "--json"]), before);
+    assert_eq!(fs::read_to_string(&ledger).unwrap(), "{}");
 }
