@@ -3396,6 +3396,25 @@ fn a_hold_made_since_the_copy_is_gone_after_a_restore() {
     assert_eq!(listed, ["Ana"]);
 }
 
+/// With no copy to bring back, the store brain starts has no hold in it.
+#[test]
+fn a_fresh_store_has_no_hold() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    execute(
+        f.data.path(),
+        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person')",
+    );
+    fs::write(f.data.path().join(files::MADE), "").unwrap();
+    lose_store(&f);
+
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+
+    let store = Store::open(f.data.path()).unwrap();
+    assert!(!store.wa_read(|tx| tx.held(&[0x0a])).unwrap());
+}
+
 /// What a copy holds of the session, of what was said and of the ids still to be looked up is not
 /// brought back, and nothing renders until the person has seen the hold screen again. A held chat
 /// stays held.
