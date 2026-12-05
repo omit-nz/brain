@@ -15,7 +15,6 @@ use brain_index::whatsapp::{
     DELETED, REMOVED, VIDEO_CALL, VOICE_CALL, WaLeft, WaNoted, WaPart, WaShown, WaTx, in_mark,
 };
 use brain_note::{Vault, rel_key};
-use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive, is_folder, remove_unchanged, replace_unchanged};
 use jiff::civil::Date;
 use jiff::tz::{Offset, TimeZone};
@@ -49,8 +48,7 @@ pub struct Renderer {
 impl Renderer {
     /// Writes the days of `vault` whose rows changed. What cannot be written waits for a later
     /// turn, and holds up no other.
-    pub fn turn(&mut self, dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<()> {
-        let store = Store::open(&dirs.data)?;
+    pub fn turn(&mut self, store: &Store, vault: &Vault, now: Timestamp) -> anyhow::Result<()> {
         // A folder that is away has its files still: written now, each would count as deleted.
         if !is_folder(&vault.root) {
             return Ok(());
@@ -75,7 +73,7 @@ impl Renderer {
         let mut failed = Ok(());
         for (chat, date) in due.into_iter().take(TURN) {
             self.last.insert(chat, now);
-            let written = day(&store, vault, &save, chat, date, now);
+            let written = day(store, vault, &save, chat, date, now);
             match written {
                 Ok(true) => self.unsettled.remove(&(chat, date)),
                 _ => self.unsettled.insert((chat, date), self.turns),

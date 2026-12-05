@@ -534,6 +534,32 @@ async fn links(h: &Home, serving: &mut Serving, question: usize) {
     serving.up(first + 1).await;
 }
 
+// Looking.
+
+/// The service looks at the store every second, linked or not, so it opens it once. Every
+/// opening makes the file private again, which shows one. What a look did is read without one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_services_looks_share_one_connection_to_the_store() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = home(Some("unlinked"));
+    let too_old = "UPDATE wa_account SET request = 'linking', asked_at = '2000-01-01T00:00:00Z'";
+    let waits = || h.count("wa_account WHERE request IS NOT NULL") == 1;
+    h.sql(too_old);
+    let mut serving = start(&h, Chain::default(), Network::meeting([]));
+    until("the first look", || !waits()).await;
+    let at = h.data().join(files::STORE);
+    std::fs::set_permissions(&at, PermissionsExt::from_mode(0o644)).unwrap();
+
+    h.sql(too_old);
+    until("another look", || !waits()).await;
+    serving.end();
+
+    let mode = std::fs::metadata(&at).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644, "the store was opened again");
+}
+
 // Linking.
 
 #[tokio::test(flavor = "multi_thread")]

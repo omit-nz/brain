@@ -1271,7 +1271,8 @@ fn cut(h: &Home, chat: i64) {
 fn purge(h: &Home) {
     let mut idx = h.index();
     idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
-    crate::whatsapp::purge(&h.dirs, &h.vault, &mut idx, Timestamp::UNIX_EPOCH).unwrap();
+    let now = Timestamp::UNIX_EPOCH;
+    crate::whatsapp::purge(&h.dirs, &h.store(), &h.vault, &mut idx, now).unwrap();
 }
 
 #[test]
@@ -1471,7 +1472,7 @@ fn a_company_hold_after_a_cut_removal_settles_the_part_that_is_gone() {
 
 fn turn(h: &Home, renderer: &mut Renderer, millis: i64) -> anyhow::Result<()> {
     let now = Timestamp::from_millisecond(millis).unwrap();
-    renderer.turn(&h.dirs, &h.vault, now)
+    renderer.turn(&h.store(), &h.vault, now)
 }
 
 #[test]

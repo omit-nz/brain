@@ -32,7 +32,8 @@ use crate::{extension, meetings};
 
 mod render;
 
-pub use render::{FOLDER, Renderer};
+pub use render::FOLDER;
+use render::Renderer;
 
 /// The longest a drop waits for the service to end: past a store write that waits its whole time
 /// for another writer.
@@ -235,8 +236,13 @@ fn candidates(chats: &[WaChat]) -> String {
 /// them in the index and its log, in the traces, and their paths in its history. A day note with
 /// held words goes first, if it is still as brain wrote it. What could not be deleted is tried
 /// again.
-pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> anyhow::Result<()> {
-    let store = Store::open(&dirs.data)?;
+pub fn purge(
+    dirs: &Dirs,
+    store: &Store,
+    vault: &Vault,
+    idx: &mut Index,
+    now: Timestamp,
+) -> anyhow::Result<()> {
     // Not a folder a vault only left: that one is the person's own again.
     let Some(id) = store.vault_here(&vault.root)? else {
         return Ok(());
@@ -326,6 +332,14 @@ pub fn purge(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> any
     Ok(())
 }
 
+/// What the daemon keeps between its looks: one connection to the store, which the first look
+/// opens, and the renderer's pace.
+#[derive(Default)]
+pub struct Tending {
+    store: Option<Store>,
+    renderer: Renderer,
+}
+
 /// What the daemon does for the chats of `vault` at each look: drops the edits that waited too
 /// long, deletes what holds queued, writes again the days asked for, then the days whose rows
 /// changed, and then takes what their senders took back out of what else has it.
@@ -333,14 +347,18 @@ pub fn tend(
     dirs: &Dirs,
     vault: &Vault,
     idx: &mut Index,
-    renderer: &mut Renderer,
+    kept: &mut Tending,
     now: Timestamp,
 ) -> anyhow::Result<()> {
-    let expired = Store::open(&dirs.data).and_then(|store| store.wa_expire_pending(now));
-    let purged = purge(dirs, vault, idx, now);
-    let resumed = resume_asked(dirs, vault, idx, now);
-    let written = renderer.turn(dirs, vault, now);
-    let forgotten = forget_withdrawn(dirs, vault, idx, now);
+    let store = match &mut kept.store {
+        Some(store) => store,
+        none => none.insert(Store::open(&dirs.data)?),
+    };
+    let expired = store.wa_expire_pending(now);
+    let purged = purge(dirs, store, vault, idx, now);
+    let resumed = resume_asked(store, vault, idx, now);
+    let written = kept.renderer.turn(store, vault, now);
+    let forgotten = forget_withdrawn(dirs, store, vault, idx, now);
     expired.and(purged).and(resumed).and(written).and(forgotten)
 }
 
@@ -348,11 +366,11 @@ pub fn tend(
 /// deleted, once the day's note is written without them.
 fn forget_withdrawn(
     dirs: &Dirs,
+    store: &Store,
     vault: &Vault,
     idx: &mut Index,
     now: Timestamp,
 ) -> anyhow::Result<()> {
-    let store = Store::open(&dirs.data)?;
     // A folder that is away has its files still.
     if !is_folder(&vault.root) {
         return Ok(());
@@ -376,8 +394,12 @@ fn forget_withdrawn(
 }
 
 /// Writes again the days asked for.
-fn resume_asked(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> anyhow::Result<()> {
-    let store = Store::open(&dirs.data)?;
+fn resume_asked(
+    store: &Store,
+    vault: &Vault,
+    idx: &mut Index,
+    now: Timestamp,
+) -> anyhow::Result<()> {
     if !is_folder(&vault.root) {
         return Ok(());
     }
@@ -385,7 +407,7 @@ fn resume_asked(dirs: &Dirs, vault: &Vault, idx: &mut Index, now: Timestamp) -> 
         return Ok(());
     };
     for (chat, day) in store.wa_resumes(&id)? {
-        render::resume(&store, vault, idx, chat, day, now).map_err(render::unnamed)?;
+        render::resume(store, vault, idx, chat, day, now).map_err(render::unnamed)?;
     }
     Ok(())
 }
@@ -837,7 +859,8 @@ pub(super) mod tests {
         }
 
         fn purge(&self, idx: &mut Index) -> anyhow::Result<()> {
-            purge(&self.dirs, &self.vault, idx, Timestamp::UNIX_EPOCH)
+            let now = Timestamp::UNIX_EPOCH;
+            purge(&self.dirs, &self.store(), &self.vault, idx, now)
         }
     }
 
@@ -890,12 +913,12 @@ pub(super) mod tests {
         create_dir_private(&h.vault.root.join("whatsapp").join(".gitignore")).unwrap();
         let mut idx = h.index();
         let mut tend = || {
-            let mut renderer = Renderer::default();
+            let mut kept = Tending::default();
             tend(
                 &h.dirs,
                 &h.vault,
                 &mut idx,
-                &mut renderer,
+                &mut kept,
                 Timestamp::UNIX_EPOCH,
             )
         };
@@ -993,7 +1016,31 @@ pub(super) mod tests {
     /// One look of the daemon's, `later` after the epoch.
     fn look(h: &Home, idx: &mut Index, later: SignedDuration) -> anyhow::Result<()> {
         let now = Timestamp::UNIX_EPOCH + later;
-        tend(&h.dirs, &h.vault, idx, &mut Renderer::default(), now)
+        tend(&h.dirs, &h.vault, idx, &mut Tending::default(), now)
+    }
+
+    /// The daemon looks several times a second, linked or not, so it opens the store once. Every
+    /// opening makes the file private again, which shows one.
+    #[cfg(unix)]
+    #[test]
+    fn the_daemons_looks_share_one_connection_to_the_store() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let h = home();
+        let mut idx = h.index();
+        let mut kept = Tending::default();
+        let at = h.dirs.data.join(files::STORE);
+        let mut look = || {
+            let now = Timestamp::UNIX_EPOCH;
+            tend(&h.dirs, &h.vault, &mut idx, &mut kept, now).unwrap();
+        };
+        look();
+        std::fs::set_permissions(&at, PermissionsExt::from_mode(0o644)).unwrap();
+
+        look();
+
+        let mode = std::fs::metadata(&at).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "the store was opened again");
     }
 
     fn count(h: &Home, table: &str) -> i64 {
@@ -1099,9 +1146,9 @@ pub(super) mod tests {
             said_on(&h, day, "M");
             let mut idx = h.index();
             let tend = |idx: &mut Index| {
-                let mut renderer = Renderer::default();
+                let mut kept = Tending::default();
                 let epoch = Timestamp::UNIX_EPOCH;
-                tend(&h.dirs, &h.vault, idx, &mut renderer, epoch).unwrap();
+                tend(&h.dirs, &h.vault, idx, &mut kept, epoch).unwrap();
             };
             tend(&mut idx);
             let written = h.vault.root.join("whatsapp/Ana/2026-12-04.md");

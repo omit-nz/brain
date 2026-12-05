@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use brain_index::store::Store;
+use brain_index::whatsapp::WaVoice;
 use brain_platform::keychain::{Item, KeyError, Keychain};
 use brain_whatsapp::Deps;
 use brain_whatsapp::hold::{Delete, HeldBy};
@@ -202,9 +204,15 @@ fn on(h: &Home, cdn: &Cdn, clock: &Hands) -> Deps {
     deps(h.data.path(), Arc::new(cdn.clone()), clock)
 }
 
+/// The next note of `vault`, by a store opened for the asking.
+fn next_of(deps: &Deps, meet: &dyn Meet, vault: &str) -> anyhow::Result<Option<WaVoice>> {
+    let store = Store::open(&deps.data).unwrap();
+    next(&store, meet, vault, deps.clock.now())
+}
+
 /// The daemon's turn: the next note, heard. `None` when none was due.
 fn turn(deps: &Deps, meet: &FakeMeet) -> Option<anyhow::Result<()>> {
-    next(deps, meet, "v")
+    next_of(deps, meet, "v")
         .unwrap()
         .map(|note| hear(deps, meet, &note))
 }
@@ -499,10 +507,10 @@ fn only_a_reviewed_linked_account_of_this_vault_has_its_audio_fetched() {
     let (h, cdn) = noted(&tone(1));
     let meet = FakeMeet::saying(Some("made up"));
     let deps = on(&h, &cdn, &Hands::new());
-    assert!(next(&deps, &meet, "w").unwrap().is_none());
+    assert!(next_of(&deps, &meet, "w").unwrap().is_none());
     // A link asked again changes nothing of what may be heard.
     h.run("UPDATE wa_account SET request = 'linking'");
-    assert!(next(&deps, &meet, "v").unwrap().is_some());
+    assert!(next_of(&deps, &meet, "v").unwrap().is_some());
 }
 
 /// What another process may do to a waiting line, and what `voices` then reads of it.
@@ -578,7 +586,7 @@ fn words_never_land_on_a_line_that_changed_while_it_was_heard() {
         let (h, cdn) = noted(&tone(1));
         let meet = Meanwhile::new(&h, change);
         let deps = on(&h, &cdn, &Hands::new());
-        let note = next(&deps, &meet, "v").unwrap().unwrap();
+        let note = next_of(&deps, &meet, "v").unwrap().unwrap();
         hear(&deps, &meet, &note).unwrap();
         assert_eq!(voices(&h), [left], "{change}");
     }
@@ -592,7 +600,7 @@ fn a_line_that_changed_before_its_audio_was_fetched_has_none_fetched() {
         let (h, cdn) = noted(&tone(1));
         let meet = FakeMeet::saying(Some("made up"));
         let mut deps = on(&h, &cdn, &Hands::new());
-        let note = next(&deps, &meet, "v").unwrap().unwrap();
+        let note = next_of(&deps, &meet, "v").unwrap().unwrap();
         deps.keychain = Arc::new(Meanwhile::new(&h, change));
         hear(&deps, &meet, &note).unwrap();
         assert!(cdn.asked().is_empty(), "{change}");
@@ -623,7 +631,7 @@ fn nothing_due_waits_for_no_writer() {
     let meet = FakeMeet::saying(Some("made up"));
     let deps = on(&h, &cdn, &Hands::new());
     let (done, told) = mpsc::channel();
-    std::thread::spawn(move || done.send(next(&deps, &meet, "v").unwrap().is_none()));
+    std::thread::spawn(move || done.send(next_of(&deps, &meet, "v").unwrap().is_none()));
     // Waiting for the writer would take the store's whole 30 s.
     assert!(told.recv_timeout(Duration::from_secs(20)).unwrap());
 }

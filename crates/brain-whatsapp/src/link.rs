@@ -2,9 +2,11 @@
 //! window acts on one that widens what brain reads. The client runs while there is an account to
 //! connect, and what ends it is kept to be told once.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -119,6 +121,8 @@ impl Running {
 
 struct Link {
     deps: Deps,
+    /// The one connection the service looks by, opened by the first look that finds a store.
+    store: OnceCell<Rc<Store>>,
     windows: Arc<dyn Windows>,
     vault: PathBuf,
     window: Option<(Pane, Box<dyn Window>)>,
@@ -156,6 +160,7 @@ pub fn serve(
 ) -> anyhow::Result<()> {
     let mut link = Link {
         deps,
+        store: OnceCell::new(),
         windows,
         vault,
         window: None,
@@ -207,8 +212,12 @@ impl Link {
         self.deps.clock.now()
     }
 
-    fn store(&self) -> anyhow::Result<Store> {
-        Store::open(&self.deps.data)
+    fn store(&self) -> anyhow::Result<Rc<Store>> {
+        if let Some(store) = self.store.get() {
+            return Ok(store.clone());
+        }
+        let store = Rc::new(Store::open(&self.deps.data)?);
+        Ok(self.store.get_or_init(|| store).clone())
     }
 
     fn tell(&self, event: Event) {
@@ -509,9 +518,10 @@ impl Link {
     /// Makes the keys that are not there, and drops a stored session they do not open.
     fn keys(&self) -> anyhow::Result<()> {
         let session = self.deps.keychain.make(Item::Session)?;
-        let names = hold::names_key(&*self.deps.keychain, &self.store()?, true)?;
-        match SessionStore::new(self.store()?, session, names) {
-            Err(StoreError::Database(e)) if e.is::<NeedsLink>() => self.store()?.wa_forget()?,
+        let store = self.store()?;
+        let names = hold::names_key(&*self.deps.keychain, &store, true)?;
+        match SessionStore::new(Store::open(&self.deps.data)?, session, names) {
+            Err(StoreError::Database(e)) if e.is::<NeedsLink>() => store.wa_forget()?,
             opened => drop(opened?),
         }
         Ok(())
@@ -552,10 +562,11 @@ impl Link {
         if self.hearing.is_some() {
             return Ok(());
         }
-        let Some(vault) = self.store()?.vault_id(&self.vault)? else {
+        let store = self.store()?;
+        let Some(vault) = store.vault_id(&self.vault)? else {
             return Ok(());
         };
-        let Some(note) = voice::next(&self.deps, &*self.meet, &vault)? else {
+        let Some(note) = voice::next(&store, &*self.meet, &vault, self.now())? else {
             return Ok(());
         };
         let (deps, meet) = (self.deps.clone(), self.meet.clone());

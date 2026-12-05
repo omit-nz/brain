@@ -484,7 +484,7 @@ fn serve(
     let mut follow_said = None;
     let mut mark_said = None;
     let mut tend_said = None;
-    let mut renderer = whatsapp::Renderer::default();
+    let mut tending = whatsapp::Tending::default();
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
     let mut next = Instant::now();
@@ -642,7 +642,7 @@ fn serve(
         }
         if polled {
             last_request = Some(Instant::now());
-            let said = whatsapp::tend(dirs, &vault, &mut idx, &mut renderer, clock.now())
+            let said = whatsapp::tend(dirs, &vault, &mut idx, &mut tending, clock.now())
                 .err()
                 .map(|e| format!("whatsapp: {e:#}"));
             if said.is_some() && said != tend_said {

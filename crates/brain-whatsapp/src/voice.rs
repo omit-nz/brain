@@ -14,6 +14,7 @@ use brain_index::store::Store;
 use brain_index::whatsapp::WaVoice;
 use brain_platform::keychain::Item;
 use brain_platform::process::fed;
+use jiff::Timestamp;
 use opus_pure::{MAX_PACKET_SAMPLES, OggOpusReader, OpusDecoder};
 use whatsapp_rust::TokioRuntime;
 use whatsapp_rust::download::{DownloadLimits, MediaDownloader};
@@ -56,11 +57,16 @@ pub fn transcribe(pcm: &[i16], meet: &dyn Meet) -> anyhow::Result<Option<String>
 }
 
 /// The next voice note of the vault `vault` to hear, counted as tried.
-pub fn next(deps: &Deps, meet: &dyn Meet, vault: &str) -> anyhow::Result<Option<WaVoice>> {
+pub fn next(
+    store: &Store,
+    meet: &dyn Meet,
+    vault: &str,
+    now: Timestamp,
+) -> anyhow::Result<Option<WaVoice>> {
     if !meet.installed() {
         return Ok(None);
     }
-    Store::open(&deps.data)?.wa_voice_next(vault, deps.clock.now())
+    store.wa_voice_next(vault, now)
 }
 
 /// Puts the words of `note` on its line.
