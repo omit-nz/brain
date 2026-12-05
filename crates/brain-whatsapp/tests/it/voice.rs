@@ -313,7 +313,15 @@ fn a_corrupt_opus_stream_is_a_line_not_a_crash() {
     for byte in &mut broken[ogg.len() / 2..] {
         *byte ^= 0x5a;
     }
-    for plain in [b"not an ogg stream at all".to_vec(), broken] {
+    // A stream that reads, with a packet the decoder refuses: a count of no frames.
+    let encoder = OpusEncoder::new(16_000, 1, Application::Voip).unwrap();
+    let head = OpusHead::for_encoder(&encoder, 16_000);
+    let mut refused = OggOpusWriter::new(Vec::new(), head).unwrap();
+    refused
+        .write_packet_with_duration(&[0x1b, 0x00], 960)
+        .unwrap();
+    let refused = refused.finish().unwrap();
+    for plain in [b"not an ogg stream at all".to_vec(), broken, refused] {
         let (h, cdn) = noted(&plain);
         let meet = FakeMeet::saying(Some("made up"));
         let heard = turn(&on(&h, &cdn, &Hands::new()), &meet).unwrap();
