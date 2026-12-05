@@ -965,8 +965,15 @@ pub(super) mod tests {
         };
         h.store()
             .wa_write(|tx| {
-                tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
-                    .map(drop)
+                tx.change(
+                    &of,
+                    WaChange::Delete {
+                        kind: DELETED,
+                        utc_offset: 0,
+                    },
+                    1,
+                )
+                .map(drop)
             })
             .unwrap();
     }

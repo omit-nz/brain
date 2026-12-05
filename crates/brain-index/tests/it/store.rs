@@ -3076,8 +3076,15 @@ fn a_day_changed_since_it_was_listed_is_not_forgotten() {
     };
     store
         .wa_write(|tx| {
-            tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
-                .map(drop)
+            tx.change(
+                &of,
+                WaChange::Delete {
+                    kind: DELETED,
+                    utc_offset: 0,
+                },
+                1,
+            )
+            .map(drop)
         })
         .unwrap();
     store.wa_forgot_withdrawn(&listed).unwrap();
@@ -3098,6 +3105,73 @@ fn a_day_changed_since_it_was_listed_is_not_forgotten() {
     assert_eq!(marks, [7]);
 }
 
+/// A day brain does not write is purged once, and again when more is taken back, also what was
+/// taken while the daemon was purging what it had listed.
+#[test]
+fn a_left_alone_day_withdrawn_again_since_listed_is_purged_again() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
+             VALUES (7, X'01', 'M2', 0, '2026-12-04', 'text', 'x');
+         UPDATE wa_days SET stopped = 1 WHERE chat = 7;",
+    );
+    let delete = |msg_id| {
+        let of = WaNamed {
+            chats: [&[0x0a], &[0x0a]],
+            senders: [&[1], &[1]],
+            msg_id,
+        };
+        store
+            .wa_write(|tx| {
+                tx.change(
+                    &of,
+                    WaChange::Delete {
+                        kind: DELETED,
+                        utc_offset: 0,
+                    },
+                    1,
+                )
+                .map(drop)
+            })
+            .unwrap();
+    };
+    let owed = || store.wa_withdrawn("v").unwrap().len();
+    delete("M");
+    let listed = store.wa_withdrawn("v").unwrap();
+
+    delete("M2");
+    store.wa_forgot_withdrawn(&listed).unwrap();
+
+    assert_eq!(owed(), 1, "what was taken since is still to be purged");
+    let listed = store.wa_withdrawn("v").unwrap();
+    store.wa_forgot_withdrawn(&listed).unwrap();
+    assert_eq!(owed(), 0, "and once purged, is not purged again");
+}
+
+/// A held chat let back in while the daemon purges its day has the day still to be written, so
+/// the mark stays, owed even if the chat is held again before then.
+#[test]
+fn a_day_let_back_in_since_it_was_listed_is_still_owed_its_purge() {
+    let (data, store) = wa_two_chats();
+    let hold = "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person');";
+    execute(data.path(), hold);
+    execute(
+        data.path(),
+        "INSERT INTO wa_withdrawn(chat, day, path) VALUES (7, '2026-12-04', 'a.md');",
+    );
+    let listed = store.wa_withdrawn("v").unwrap();
+
+    execute(
+        data.path(),
+        "DELETE FROM wa_holds; INSERT INTO wa_stale(chat, day) VALUES (7, '2026-12-04');",
+    );
+    store.wa_forgot_withdrawn(&listed).unwrap();
+    execute(data.path(), hold);
+
+    assert_eq!(store.wa_withdrawn("v").unwrap().len(), 1);
+}
+
 /// A day nothing was written for leaves nothing to purge, and another vault's days are not this
 /// one's.
 #[test]
@@ -3116,8 +3190,15 @@ fn only_a_written_day_of_the_vault_is_marked_as_having_withdrawn_words() {
         };
         store
             .wa_write(|tx| {
-                tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
-                    .map(drop)
+                tx.change(
+                    &of,
+                    WaChange::Delete {
+                        kind: DELETED,
+                        utc_offset: 0,
+                    },
+                    1,
+                )
+                .map(drop)
             })
             .unwrap();
     }
@@ -3125,7 +3206,8 @@ fn only_a_written_day_of_the_vault_is_marked_as_having_withdrawn_words() {
 
     let marked = store.wa_withdrawn("v").unwrap();
 
-    assert_eq!(marked, [(9, "2026-12-04".to_owned(), "b.md".to_owned())]);
+    let paths: Vec<&str> = marked.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(paths, ["b.md"]);
     assert_eq!(store.wa_withdrawn("w").unwrap(), []);
 }
 

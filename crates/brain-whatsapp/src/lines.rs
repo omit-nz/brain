@@ -75,6 +75,8 @@ struct Changed<'a> {
     /// When it was made.
     at: Timestamp,
     change: Change<'a>,
+    /// Who made it, where it names an author who may be that same person by another address.
+    by: Option<Jid>,
 }
 
 /// What the address book, or the phone's history in its stead, calls an address.
@@ -395,7 +397,7 @@ impl Who<'_, '_> {
     }
 
     /// Does what `changed` says to the line it names, or sets that aside for the line when it
-    /// has not arrived. A hold leaves nothing to be set aside, and no new words: only what was
+    /// has not arrived. A hold sets nothing new aside and stores no new words: only what was
     /// said before goes.
     fn change(&self, changed: &Changed, zone: &TimeZone) -> anyhow::Result<Vec<DayKey>> {
         if !read(&changed.chat) {
@@ -407,6 +409,12 @@ impl Who<'_, '_> {
             _ => self.canonical(&changed.sender)?,
         };
         let held = self.held(&chat, &sender)?;
+        // A delete that names its sender by their other address is their own.
+        let by = changed
+            .by
+            .as_ref()
+            .map(|by| self.canonical(by))
+            .transpose()?;
         let new = match changed.change {
             Change::Edit(said) => Some(said.and_then(content).map_or_else(
                 || (UNREAD.0, UNREAD.1.to_owned()),
@@ -415,15 +423,13 @@ impl Who<'_, '_> {
             Change::Delete | Change::Remove => None,
         };
         let to = match &new {
-            Some((kind, text)) => WaChange::Edit {
-                kind,
-                text: if held { "" } else { text },
-            },
+            Some((kind, text)) => WaChange::Edit { kind, text, held },
             None => WaChange::Delete {
                 kind: match changed.change {
-                    Change::Remove => REMOVED,
+                    Change::Remove if by.as_ref() != Some(&sender) => REMOVED,
                     _ => DELETED,
                 },
+                utc_offset: zone.to_offset(changed.at).seconds(),
             },
         };
         let wa = self.tx.wa;
@@ -447,9 +453,6 @@ impl Who<'_, '_> {
             let missing = WaMissing {
                 chat: id,
                 sender: &sender_hash,
-                at: changed.at,
-                day: changed.at.to_zoned(zone.clone()).date(),
-                utc_offset: zone.to_offset(changed.at).seconds(),
                 now,
             };
             wa.set_aside(&missing, changed.id, to, at)?;
@@ -681,6 +684,8 @@ fn told<'a>(info: &'a MessageInfo, said: Option<&'a wa::Message>) -> Brought<'a>
                 .and_then(|at| Timestamp::from_millisecond(at).ok())
                 .unwrap_or(at),
             change,
+            // Live, the stanza says it is an admin's.
+            by: None,
         });
     }
     if let (None, Change::Edit(now)) = (done.key, done.change) {
@@ -814,12 +819,10 @@ fn past(chunk: &Chunk) -> Brought<'_> {
             };
             if let (Some(done), Some(target)) = (&done, target) {
                 // History has no stanza to say a delete is an admin's. The phone it comes from
-                // took it, so an author it names who is not its sender is believed.
-                let by_admin = named_author(done, &chat)
-                    .filter(|author| author.to_user_jid() != sender.to_user_jid());
-                let (sender, from_me, change) = match by_admin {
-                    Some(author) => (author, false, Change::Remove),
-                    None => (sender.clone(), from_me, done.change),
+                // took it, so the author it names is believed.
+                let (sender, from_me, change, by) = match named_author(done, &chat) {
+                    Some(author) => (author, false, Change::Remove, Some(sender.clone())),
+                    None => (sender.clone(), from_me, done.change, None),
                 };
                 brought.changed.push(Changed {
                     chat: chat.clone(),
@@ -831,6 +834,7 @@ fn past(chunk: &Chunk) -> Brought<'_> {
                         .and_then(|at| Timestamp::from_millisecond(at).ok())
                         .unwrap_or(at),
                     change,
+                    by,
                 });
             }
             // As in a live message, only an edited message as it now is has words of its own.

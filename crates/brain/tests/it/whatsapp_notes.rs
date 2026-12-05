@@ -527,8 +527,15 @@ fn delete_for_everyone_clears_store_note_index_vectors_and_traces() {
     };
     store
         .wa_write(|tx| {
-            tx.change(&of, WaChange::Delete { kind: DELETED }, 1)
-                .map(drop)
+            tx.change(
+                &of,
+                WaChange::Delete {
+                    kind: DELETED,
+                    utc_offset: 0,
+                },
+                1,
+            )
+            .map(drop)
         })
         .unwrap();
     store.wa_empty_log().unwrap();

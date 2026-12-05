@@ -115,10 +115,18 @@ fn a_changed_line_says_what_was_done_to_it() {
         line(&h, ana, time, text);
     }
     line(&h, ana, "07:03", "long");
-    let edit = |text| WaChange::Edit { kind: "text", text };
+    let edit = |text| WaChange::Edit {
+        kind: "text",
+        text,
+        held: false,
+    };
+    let delete = |kind| WaChange::Delete {
+        kind,
+        utc_offset: 0,
+    };
     change(&h, "07:00", edit("one [new]"));
-    change(&h, "07:01", WaChange::Delete { kind: DELETED });
-    change(&h, "07:02", WaChange::Delete { kind: REMOVED });
+    change(&h, "07:01", delete(DELETED));
+    change(&h, "07:02", delete(REMOVED));
     let long = "a".repeat(TEXT_CHARS + 1);
     change(&h, "07:03", edit(&long));
 

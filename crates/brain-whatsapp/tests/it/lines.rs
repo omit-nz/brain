@@ -887,6 +887,82 @@ async fn a_newer_edit_in_a_held_chat_takes_the_parked_words() {
     assert!(!h.on_disk("quokka-first"));
 }
 
+/// An edit brought again says nothing new, though a hold keeps its words from being stored to
+/// compare: the line and the waiting edit keep what they say, and no day is written for it.
+#[tokio::test]
+async fn the_same_edit_brought_again_to_a_held_chat_keeps_its_words() {
+    let (h, session) = linked().await;
+    said(&session, "m1", "quokka-first").await;
+    edit(&session, "m1", "second", 60).await;
+    edit(&session, "m2", "waiting", 60).await;
+    h.set("+15550001111", HeldBy::Person, Delete::OnAYes);
+
+    let changed = edit(&session, "m1", "second", 60).await;
+    edit(&session, "m2", "waiting", 60).await;
+
+    assert_eq!(states(&h), ["m1|edited|text|second"]);
+    assert_eq!(parked(&h), ["m2|waiting"]);
+    assert_eq!(changed, []);
+}
+
+/// A line a hold left without its edit's words has none to tell that edit from another by, so
+/// the edit brought again after the hold changes nothing.
+#[tokio::test]
+async fn an_edit_a_hold_emptied_brought_again_after_it_changes_nothing() {
+    let (h, session) = linked().await;
+    said(&session, "m1", "quokka-first").await;
+    h.set("+15550001111", HeldBy::Person, Delete::OnAYes);
+    edit(&session, "m1", "quokka-second", 60).await;
+    h.run("DELETE FROM wa_holds");
+
+    let changed = edit(&session, "m1", "quokka-second", 60).await;
+
+    assert_eq!(states(&h), ["m1|edited|text|"]);
+    assert_eq!(changed, []);
+}
+
+/// An edit that cannot be read says nothing that differs from one made at the same time: for all
+/// brain can tell it is that one brought again.
+#[tokio::test]
+async fn an_unreadable_edit_of_the_same_time_takes_no_words() {
+    let (h, session) = linked().await;
+    said(&session, "m1", "quokka-first").await;
+    edit(&session, "m1", "second", 60).await;
+    let mut unreadable = changes(wa::message::protocol_message::Type::MESSAGE_EDIT, "m1");
+    unreadable.edited_message = Some(wa::Message::default()).into();
+    unreadable.timestamp_ms = Some((seconds() + 60) * 1000);
+
+    let info = changing(PN, PN, EditAttribute::MessageEdit);
+    let changed = keep(&session, info, carrying(unreadable)).await;
+
+    assert_eq!(states(&h), ["m1|edited|text|second"]);
+    assert_eq!(changed, []);
+}
+
+/// A held delete takes the waiting edit that kept the first words out, so it leaves the
+/// message's place deleted: the original that comes after an unhold shows nothing.
+#[tokio::test]
+async fn a_held_delete_of_a_waiting_edit_keeps_the_original_out() {
+    let (h, session) = linked().await;
+    edit(&session, "m1", "quokka-a", 60).await;
+    h.set("+15550001111", HeldBy::Person, Delete::OnAYes);
+
+    revoke(&session, "m1").await;
+
+    assert_eq!(parked(&h), Vec::<String>::new());
+    h.run("DELETE FROM wa_holds");
+    said(&session, "m1", "quokka-first").await;
+    assert_eq!(states(&h), ["m1|deleted|deleted|-"]);
+    for words in ["quokka-a", "quokka-first"] {
+        assert!(!h.on_disk(words), "{words}");
+    }
+    // Dated by the delete, as one that is not held is.
+    assert_eq!(
+        h.text("SELECT day || ' ' || utc_offset || ' ' || at FROM wa_lines"),
+        [format!("2026-12-05 7200 {}", seconds())]
+    );
+}
+
 /// A waiting edit's seven days run from the newest one heard.
 #[tokio::test]
 async fn a_newer_waiting_edit_starts_its_seven_days_again() {
@@ -964,6 +1040,39 @@ async fn a_history_admin_delete_in_protocol_form_takes_the_authors_line() {
 
     assert_eq!(states(&h), ["g1|deleted|removed|", "g2|deleted|deleted|"]);
     assert!(!h.on_disk("quokka-group"));
+}
+
+/// A person's own delete may name them by their other address, in history, which has no stanza
+/// to say whether it was an admin's.
+#[tokio::test]
+async fn a_history_delete_naming_the_senders_other_address_is_their_own() {
+    let (h, session) = linked().await;
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+    for id in ["g1", "g2"] {
+        keep(&session, info(GROUP, PN, id, "Pat"), words("quokka-group")).await;
+    }
+    let by = |participant, id, target, author| {
+        let mut past = past(GROUP, id, false, Some(participant), "");
+        past.message.as_option_mut().unwrap().message =
+            Some(revoke_of(target, Some(author))).into();
+        past
+    };
+    let chunk = synced(vec![conversation(
+        GROUP,
+        None,
+        vec![by(PN, "r1", "g1", LID), by(LID, "r2", "g2", PN)],
+    )]);
+
+    session.keep_history(&chunk, &zone()).await.unwrap();
+
+    let group = h.text(
+        "SELECT msg_id || '|' || state || '|' || kind FROM wa_lines
+         WHERE msg_id LIKE 'g%' ORDER BY msg_id",
+    );
+    assert_eq!(group, ["g1|deleted|deleted", "g2|deleted|deleted"]);
 }
 
 async fn renamed(session: &SessionStore, group: &str, subject: &str) {

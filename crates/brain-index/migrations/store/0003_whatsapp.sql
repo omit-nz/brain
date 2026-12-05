@@ -153,10 +153,13 @@ CREATE TABLE wa_kept (note TEXT PRIMARY KEY);
 -- Day notes that had words their sender has since edited or deleted, until the index and the
 -- traces have nothing of them. One brain does not write stays after that.
 CREATE TABLE wa_withdrawn (
+    -- A new one each time more is taken back, never one used before: a purge answers only for
+    -- the marks it listed.
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat INTEGER NOT NULL,
     day TEXT NOT NULL,
     path TEXT NOT NULL,
     -- The index and the traces were purged while brain did not write the day.
     purged INTEGER NOT NULL DEFAULT 0 CHECK (purged IN (0, 1)),
-    PRIMARY KEY (chat, day, path)
+    UNIQUE (chat, day, path)
 );
