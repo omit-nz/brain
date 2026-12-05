@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brain_index::files;
 use brain_index::store::Store;
@@ -493,9 +493,16 @@ impl Serving {
         assert_eq!(self.network.count(), connections);
     }
 
+    /// Stops the service. One that does not end fails the test: a bare join would hang it.
     fn end(&mut self) {
         self.stop.stop();
-        self.thread.take().unwrap().join().unwrap().unwrap();
+        let thread = self.thread.take().unwrap();
+        let asked = Instant::now();
+        while !thread.is_finished() {
+            assert!(asked.elapsed() < DEADLINE, "the service did not stop");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        thread.join().unwrap().unwrap();
     }
 }
 
@@ -2664,7 +2671,9 @@ async fn voice_notes_are_heard_one_at_a_time_while_the_service_goes_on() {
     .expect("the service waited on the note");
     // The unlink took the way to the audio, so the words of the note in hand are not kept.
     drop(end);
-    a_look().await;
+    // The thread that hears lets go of `meet` once it has written all it will: the test's and the
+    // service's are left.
+    until("end to the note in hand", || Arc::strong_count(&meet) == 2).await;
     assert_eq!(heard_notes(&h), 0);
     assert_eq!(meet.runs(), 1);
     serving.end();
@@ -2717,15 +2726,7 @@ async fn the_service_stops_without_waiting_for_a_note_in_hand() {
     })
     .await
     .expect("no note was heard");
-    serving.stop.stop();
-    let thread = serving.thread.take().unwrap();
-    tokio::time::timeout(DEADLINE, async {
-        while !thread.is_finished() {
-            a_look().await;
-        }
-    })
-    .await
-    .expect("the stop waited on the note");
-    thread.join().unwrap().unwrap();
+    // The note is still in hand: a stop that waited on it would not end.
+    serving.end();
     drop(end);
 }
