@@ -202,7 +202,8 @@ async fn a_message_becomes_a_line_of_its_chat_on_the_day_it_arrived() {
     assert_eq!(
         h.text(
             "SELECT c.vault || '|' || c.is_group || '|' || l.day || '|' || l.at || '|' || l.voice
-                 || '|' || l.state || '|' || (l.quote IS NULL) || '|' || (c.dir IS NULL)
+                 || '|' || l.state || '|' || (l.quote IS NULL) || '|' ||
+                 NOT EXISTS(SELECT 1 FROM wa_folders f WHERE f.jid_hash = c.jid_hash)
              FROM wa_lines l JOIN wa_chats c ON c.id = l.chat"
         ),
         [format!("v|0|2026-12-05|{}|none|live|1|1", seconds())]
@@ -1493,7 +1494,10 @@ async fn an_edit_waiting_in_a_chat_that_stayed_finds_its_line() {
     )
     .await;
     said(&session, "new", "new").await;
-    h.run("UPDATE wa_chats SET dir = 'Pat' WHERE id = 1");
+    h.run(
+        "INSERT INTO wa_folders(vault, dir, jid_hash)
+             SELECT vault, 'Pat', jid_hash FROM wa_chats WHERE id = 1",
+    );
     session
         .put_lid_mapping(&mapping("999000111", "15550001111"))
         .await
@@ -1529,7 +1533,10 @@ async fn a_reply_quoting_a_line_deleted_in_a_stayed_chat_keeps_no_quote() {
     let (h, session) = linked().await;
     keep(&session, info(LID, LID, "old", "Pat"), words("old")).await;
     said(&session, "new", "new").await;
-    h.run("UPDATE wa_chats SET dir = 'Pat' WHERE id = 1");
+    h.run(
+        "INSERT INTO wa_folders(vault, dir, jid_hash)
+             SELECT vault, 'Pat', jid_hash FROM wa_chats WHERE id = 1",
+    );
     session
         .put_lid_mapping(&mapping("999000111", "15550001111"))
         .await
@@ -1553,7 +1560,10 @@ async fn a_quote_of_a_line_in_a_stayed_chat_leaves_at_the_pair() {
     keep(&session, by_id, edit_of("old", "second", 60)).await;
     let quoting = reply_to("old", "quokka-quoted");
     keep(&session, info(PN, PN, "r1", "Pat"), quoting).await;
-    h.run("UPDATE wa_chats SET dir = 'Pat' WHERE id = 1");
+    h.run(
+        "INSERT INTO wa_folders(vault, dir, jid_hash)
+             SELECT vault, 'Pat', jid_hash FROM wa_chats WHERE id = 1",
+    );
     assert!(h.on_disk("quokka-quoted"));
 
     session
@@ -2476,7 +2486,10 @@ async fn a_replay_lands_on_the_line_a_linked_ids_chat_keeps() {
         undecryptable(&session, info(LID, LID, "m0", ""), DecryptFailMode::Show).await;
         keep(&session, info(LID, LID, "m1", ""), words("one")).await;
         keep(&session, info(PN, PN, "m2", ""), words("two")).await;
-        h.run("UPDATE wa_chats SET dir = 'notes' WHERE id = 1");
+        h.run(
+            "INSERT INTO wa_folders(vault, dir, jid_hash)
+             SELECT vault, 'notes', jid_hash FROM wa_chats WHERE id = 1",
+        );
         if stored {
             session
                 .put_lid_mapping(&mapping("999000111", "15550001111"))
@@ -2661,7 +2674,7 @@ async fn history_becomes_lines_and_a_replay_changes_nothing() {
         [
             "SELECT quote(chat) || quote(msg_id) || quote(sender_name) || quote(at) || quote(text)
              FROM wa_lines ORDER BY msg_id",
-            "SELECT quote(id) || quote(jid_hash) || quote(name) || quote(dir) FROM wa_chats
+            "SELECT quote(id) || quote(jid_hash) || quote(name) FROM wa_chats
              ORDER BY id",
             "SELECT quote(jid_hash) || quote(name) FROM wa_contacts ORDER BY jid_hash",
             "SELECT quote(lid) || quote(first_seen) || quote(tries) FROM wa_pending_lids

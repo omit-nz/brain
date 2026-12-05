@@ -12,10 +12,13 @@ use anyhow::{Context, anyhow, ensure};
 use brain_index::Index;
 use brain_index::store::Store;
 use brain_index::whatsapp::{
-    DELETED, REMOVED, VIDEO_CALL, VOICE_CALL, WaLeft, WaNoted, WaPart, WaShown, WaTx, in_mark,
+    DELETED, REMOVED, VIDEO_CALL, VOICE_CALL, WaLeft, WaNoted, WaPart, WaShown, WaTx, folder_mark,
+    in_mark,
 };
 use brain_note::{Vault, rel_key};
-use brain_platform::fs::{Privacy, archive, is_folder, remove_unchanged, replace_unchanged};
+use brain_platform::fs::{
+    Privacy, archive, is_folder, remove_unchanged, replace_unchanged, write_atomic,
+};
 use jiff::civil::Date;
 use jiff::tz::{Offset, TimeZone};
 use jiff::{SignedDuration, Timestamp};
@@ -34,6 +37,9 @@ const PACE: SignedDuration = SignedDuration::from_secs(1);
 const TURN: usize = 50;
 /// The folder of the save folder that day notes are written in and that is kept out of git.
 pub const FOLDER: &str = "whatsapp";
+/// The file in a chat's folder that says brain made it, and for which chat. The walk of notes
+/// passes over its dot, and the folder's ignore rule keeps it out of git.
+const MARKER: &str = ".brain-chat";
 
 /// The daemon's writing of day notes.
 #[derive(Default)]
@@ -82,6 +88,77 @@ impl Renderer {
         }
         failed.map_err(unnamed)
     }
+}
+
+/// Records the chat folders of `vault` that stand marked and unrecorded: those of a lost store,
+/// or of one older than their first note. So a chat is written where it was, and a hold of it
+/// reaches what was written there.
+pub fn recognise(store: &Store, vault: &Vault) -> anyhow::Result<()> {
+    let Some(id) = store.vault_here(&vault.root)? else {
+        return Ok(());
+    };
+    let chats = store.save_folder(&id)?.join(FOLDER);
+    let entries = match fs::read_dir(vault.root.join(&chats)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    let known: Vec<String> = store.wa_read(|tx| tx.dirs(&id))?;
+    let known: Vec<String> = known.iter().map(|dir| fold(dir)).collect();
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(dir) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !known.contains(&fold(&dir))
+            && let Some(mark) = marked(&entry.path(), &dir)
+        {
+            found.push((dir, mark));
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    store.wa_write(|tx| {
+        // Asked here, so a folder a hold queued meanwhile stays on its way out.
+        let queued = tx.queued(&id)?;
+        for (dir, mark) in &found {
+            if !doomed(&queued, &rel_key(&chats.join(dir))) {
+                tx.found_folder(&id, dir, mark)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// What the file in the chat folder `dir` says: the chat's `mark`, which tells nothing without
+/// the Names key, and that mark with the folder's name, so that a copy of the folder, or one
+/// renamed, is not taken for brain's.
+fn marker(mark: &[u8], dir: &str) -> String {
+    let here = hash(&[mark, fold(dir).as_bytes()].concat());
+    format!("{} {}", hex(mark), hex(&here))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The mark of the chat that the folder at `path`, named `dir`, says it is brain's folder of.
+fn marked(path: &Path, dir: &str) -> Option<Vec<u8>> {
+    let said = fs::read_to_string(path.join(MARKER)).ok()?;
+    let mark: Vec<u8> = (0..32)
+        .map(|i| u8::from_str_radix(said.get(2 * i..2 * i + 2)?, 16).ok())
+        .collect::<Option<_>>()?;
+    (said == marker(&mark, dir)).then_some(mark)
+}
+
+/// Marks `folder`, which a file of the chat `jid_hash` is about to be written in.
+fn mark(root: &Path, folder: &Path, jid_hash: &[u8]) -> anyhow::Result<()> {
+    let dir = folder.file_name().and_then(|dir| dir.to_str());
+    let dir = dir.context("a chat's folder has a name")?;
+    let new = marker(&folder_mark(jid_hash), dir);
+    write_atomic(root, &folder.join(MARKER), new.as_bytes(), Privacy::Normal)?;
+    Ok(())
 }
 
 /// `error` for the daemon's log, which names no path and no chat.
@@ -252,14 +329,19 @@ fn write(
         return settled();
     }
     let chats = save.join(FOLDER);
-    let dir = match &noted.dir {
-        Some(dir) => dir.clone(),
+    // One found by its mark since the store lost its record is the chat's again.
+    let had = match noted.dir.clone() {
+        Some(dir) => Some(dir),
+        None => tx.claim_folders(&noted.jid_hash)?,
+    };
+    let dir = match had {
+        Some(dir) => dir,
         None => {
             // Where a hold of the chat deletes its folder, whole.
             let archived = vault.layout.archive.join(&chats);
             let places = [root.join(&chats), root.join(archived)];
             let dir = new_folder(&noted, &tx.dirs(&noted.vault)?, &places)?;
-            tx.set_dir(chat, &dir)?;
+            tx.record_folder(&noted.vault, &dir, &noted.jid_hash)?;
             dir
         }
     };
@@ -333,6 +415,9 @@ fn write(
         match file.new {
             Some(text) => {
                 let bytes = text.as_bytes();
+                // Before the file, so none of brain's stands in a folder with no mark.
+                let folder = file.rel.parent().context("a day's note is in a folder")?;
+                mark(root, folder, &noted.jid_hash)?;
                 if there.as_deref() != Some(bytes) {
                     replace_unchanged(
                         root,

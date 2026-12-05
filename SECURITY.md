@@ -28,7 +28,7 @@ Off until you ask, and on macOS only. WhatsApp's terms bar unofficial apps like 
 - A hold deletes a chat's whole folder, files you added to it included. It does not reach what brain kept of past AI sessions that quoted the chat.
 - If brain's store is brought back from a daily copy, holds made since that copy are gone: set them again before you link again.
 - The link's keys are in brain's store, sealed with AES-256-GCM under a key in your Keychain. A second Keychain key is what brain hashes names and numbers under to match them with your holds. Messages, chat names and the names in your address book are not encrypted: they are plain text in the store and its daily copies, and messages and chat names are in your notes too.
-- Chat notes are private and kept out of git. brain keeps no copy of a voice note's audio.
+- Chat notes are private and kept out of git. Each chat's folder has a `.brain-chat` file, which says whose it is only as a digest made with a key in your Keychain, so that brain finds the folder again if its store is lost. brain keeps no copy of a voice note's audio.
 - `brain whatsapp unlink` signs brain out and deletes the link's keys and the Keychain key that sealed them. Your notes and what the store had of your chats stay, and no command deletes all of that at once.
 
 ## Not done yet

@@ -9,6 +9,7 @@ use brain_note::Layout;
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
 
 use crate::store::{PATHS, Store, found};
 use crate::{Index, db};
@@ -19,6 +20,13 @@ pub const WAIT: Duration = Duration::from_secs(30);
 
 /// How long an edit waits for the message it changes.
 const PARKED_FOR: SignedDuration = SignedDuration::from_hours(7 * 24);
+
+/// What a chat's folder says of whose it is: a digest of the chat's keyed hash, so that the hash
+/// itself stays in the store.
+pub fn folder_mark(jid_hash: &[u8]) -> [u8; 32] {
+    let marked = [b"brain chat folder\0", jid_hash].concat();
+    Sha256::digest(marked).into()
+}
 
 /// The linked account's row.
 #[derive(Debug, PartialEq, Eq)]
@@ -391,6 +399,7 @@ impl WaTx<'_> {
         now: Timestamp,
         name_hash: &dyn Fn(&str) -> [u8; 32],
     ) -> anyhow::Result<bool> {
+        self.claim_folders(jid_hash)?;
         self.0.execute(
             "INSERT INTO wa_holds(jid_hash, held_by) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
             params![jid_hash, by.name()],
@@ -427,9 +436,9 @@ impl WaTx<'_> {
     fn has_of(&self, jid_hash: &[u8]) -> anyhow::Result<bool> {
         let crm = self.held_by_company(jid_hash)?;
         Ok(self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM wa_chats c WHERE c.jid_hash = ?1 AND (
-                     c.dir IS NOT NULL
-                     OR EXISTS(SELECT 1 FROM wa_lines WHERE chat = c.id)
+            "SELECT EXISTS(SELECT 1 FROM wa_folders WHERE jid_hash = ?1)
+                 OR EXISTS(SELECT 1 FROM wa_chats c WHERE c.jid_hash = ?1 AND (
+                     EXISTS(SELECT 1 FROM wa_lines WHERE chat = c.id)
                      OR EXISTS(SELECT 1 FROM wa_pending WHERE chat = c.id)
                      OR EXISTS(SELECT 1 FROM wa_days WHERE chat = c.id)))
                  OR EXISTS(SELECT 1 FROM wa_lines WHERE quote_chat = ?1)
@@ -486,10 +495,10 @@ impl WaTx<'_> {
             &format!(
                 "INSERT INTO wa_purge(vault, path, queued_at)
                  SELECT vault, path, ?2 FROM (
-                     SELECT c.vault AS vault, under || {FOLDER} AS path
+                     SELECT f.vault AS vault, under || {FOLDER} AS path
                      FROM (SELECT '' AS under UNION ALL SELECT ?3),
-                         wa_chats c JOIN vaults v ON v.id = c.vault
-                     WHERE c.jid_hash = ?1
+                         wa_folders f JOIN vaults v ON v.id = f.vault
+                     WHERE f.jid_hash = ?1
                      UNION
                      SELECT c.vault, under || d.note_path
                      FROM (SELECT '' AS under UNION ALL SELECT ?3),
@@ -509,8 +518,10 @@ impl WaTx<'_> {
                 [jid_hash],
             )?;
         }
-        self.0
-            .execute("DELETE FROM wa_contacts WHERE jid_hash = ?1", [jid_hash])?;
+        for table in ["wa_contacts", "wa_folders"] {
+            let sql = format!("DELETE FROM {table} WHERE jid_hash = ?1");
+            self.0.execute(&sql, [jid_hash])?;
+        }
         for table in ["wa_lines", "wa_pending"] {
             self.0.execute(
                 &format!(
@@ -954,7 +965,9 @@ impl WaTx<'_> {
         Ok(self
             .0
             .query_row(
-                "SELECT vault, jid_hash, name, is_group, dir FROM wa_chats WHERE id = ?1",
+                "SELECT vault, jid_hash, name, is_group, (SELECT dir FROM wa_folders f
+                     WHERE f.vault = c.vault AND f.jid_hash = c.jid_hash)
+                 FROM wa_chats c WHERE id = ?1",
                 [chat],
                 |r| {
                     Ok(WaNoted {
@@ -973,17 +986,49 @@ impl WaTx<'_> {
     pub fn dirs(&self, vault: &str) -> anyhow::Result<Vec<String>> {
         let mut st = self
             .0
-            .prepare("SELECT dir FROM wa_chats WHERE vault = ?1 AND dir IS NOT NULL")?;
+            .prepare("SELECT dir FROM wa_folders WHERE vault = ?1")?;
         let rows = st.query_map([vault], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn set_dir(&self, chat: i64, dir: &str) -> anyhow::Result<()> {
+    /// Records `dir` of the vault `vault` as a folder of the chat `jid_hash`.
+    pub fn record_folder(&self, vault: &str, dir: &str, jid_hash: &[u8]) -> anyhow::Result<()> {
         self.0.execute(
-            "UPDATE wa_chats SET dir = ?2 WHERE id = ?1",
-            params![chat, dir],
+            "INSERT OR IGNORE INTO wa_folders(vault, dir, jid_hash) VALUES (?1, ?2, ?3)",
+            params![vault, dir, jid_hash],
         )?;
         Ok(())
+    }
+
+    /// Records `dir`, found standing with the mark `mark`, as a folder of whoever that is. One of
+    /// a chat held already had no say in that hold, so deleting it waits for a yes in a window.
+    pub fn found_folder(&self, vault: &str, dir: &str, mark: &[u8]) -> anyhow::Result<()> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO wa_folders(vault, dir, mark) VALUES (?1, ?2, ?3)",
+            params![vault, dir, mark],
+        )?;
+        let mut st = self.0.prepare("SELECT DISTINCT jid_hash FROM wa_holds")?;
+        let held = st.query_map([], |r| r.get(0))?;
+        for jid_hash in held.collect::<Result<Vec<Vec<u8>>, _>>()? {
+            if self.claim_folders(&jid_hash)?.is_some() {
+                self.0.execute(
+                    "UPDATE wa_holds SET delete_pending = 1 WHERE jid_hash = ?1",
+                    [jid_hash],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the chat `jid_hash` the folders found with its mark, and returns one of them.
+    pub fn claim_folders(&self, jid_hash: &[u8]) -> anyhow::Result<Option<String>> {
+        let mut st = self.0.prepare_cached(
+            "UPDATE wa_folders SET jid_hash = ?1 WHERE jid_hash IS NULL AND mark = ?2
+             RETURNING dir",
+        )?;
+        let claimed = st.query_map(params![jid_hash, folder_mark(jid_hash)], |r| r.get(0))?;
+        let claimed = claimed.collect::<Result<Vec<String>, _>>()?;
+        Ok(claimed.into_iter().next())
     }
 
     /// The lines of a day as its note may show them, in the order they were said: none a hold
@@ -1452,13 +1497,21 @@ impl WaTx<'_> {
              WHERE jid_hash = ?1",
             params![lid, pn, short, number],
         )?;
+        // The folders move with the chat, and so do those of a chat the store has no row of.
+        self.claim_folders(lid)?;
+        self.0.execute(
+            "UPDATE wa_folders SET jid_hash = ?2 WHERE jid_hash = ?1
+                 AND NOT EXISTS(SELECT 1 FROM wa_chats WHERE jid_hash = ?1)",
+            [lid, pn],
+        )?;
         // Still there only when the number has a chat already. One brain has made nothing of yet
         // joins it.
         let both: Option<(i64, i64)> = self
             .0
             .query_row(
                 "SELECT l.id, p.id FROM wa_chats l JOIN wa_chats p ON p.jid_hash = ?2
-                 WHERE l.jid_hash = ?1 AND l.dir IS NULL
+                 WHERE l.jid_hash = ?1
+                     AND NOT EXISTS(SELECT 1 FROM wa_folders WHERE jid_hash = ?1)
                      AND NOT EXISTS(SELECT 1 FROM wa_days WHERE chat = l.id)",
                 params![lid, pn],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1698,12 +1751,12 @@ const LEFT_ALONE: &str = "(EXISTS(SELECT 1 FROM wa_days d \
 /// SQL for: a line keeps nothing of what it quoted.
 const UNQUOTED: &str = "quote = NULL, quote_chat = NULL, quote_author = NULL, quote_id = NULL";
 
-/// The folder of the chat `c` in its vault `v`: null for a folder name that is not one plain
+/// The folder `f` of a chat, in its vault `v`: null for a folder name that is not one plain
 /// name, which would reach further than the chat.
-const FOLDER: &str = "CASE WHEN c.dir NOT IN ('', '.', '..') \
-    AND instr(c.dir, '/') = 0 AND instr(c.dir, '\\') = 0 \
+const FOLDER: &str = "CASE WHEN f.dir NOT IN ('', '.', '..') \
+    AND instr(f.dir, '/') = 0 AND instr(f.dir, '\\') = 0 \
     THEN CASE v.save_folder WHEN '' THEN '' ELSE v.save_folder || '/' END \
-    || 'whatsapp/' || c.dir END";
+    || 'whatsapp/' || f.dir END";
 
 /// Where the archive keeps a vault's path, as a prefix of it.
 fn archived() -> String {
@@ -1735,8 +1788,10 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TEMP VIEW withheld(path) AS
              SELECT path FROM store.wa_purge WHERE vault = {mine}
              UNION ALL
-             SELECT {FOLDER} FROM {held} JOIN store.vaults v ON v.id = c.vault
-             WHERE c.vault = {mine}
+             SELECT {FOLDER} FROM store.wa_holds o
+             CROSS JOIN store.wa_folders f ON f.jid_hash = o.jid_hash
+             JOIN store.vaults v ON v.id = f.vault
+             WHERE f.vault = {mine}
              UNION ALL
              SELECT note_path FROM held_days;
          CREATE TEMP VIEW readable AS
@@ -2510,15 +2565,19 @@ mod tests {
             .execute_batch(&format!(
                 "PRAGMA foreign_keys = OFF;
                  INSERT INTO vaults(id, path, save_folder, made) VALUES ('v', '/v', 'inbox', 0);
-                 INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
-                     VALUES (1, 'v', X'01', 'A', 'a', 0);
+                 INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                     VALUES (1, 'v', X'01', 'A', 0);
+                 INSERT INTO wa_folders(vault, dir, jid_hash) VALUES ('v', 'a', X'01');
                  INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person');
                  WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i <= {others})
-                 INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
-                     SELECT i, 'v', CAST('h' || i AS BLOB), 'C', 'c' || i, 0 FROM n;
+                 INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                     SELECT i, 'v', CAST('h' || i AS BLOB), 'C', 0 FROM n;
+                 INSERT INTO wa_folders(vault, dir, jid_hash)
+                     SELECT 'v', 'c' || id, jid_hash FROM wa_chats WHERE id > 1;
                  INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
-                     SELECT id, '2026-12-04', 1, 'inbox/whatsapp/' || dir || '/d.md', X'00', 'x'
-                     FROM wa_chats;
+                     SELECT c.id, '2026-12-04', 1, 'inbox/whatsapp/' || f.dir || '/d.md', X'00',
+                         'x'
+                     FROM wa_chats c JOIN wa_folders f ON f.jid_hash = c.jid_hash;
                  INSERT INTO history(note, at, what, old_path, new_path, who)
                      SELECT 'r' || id, 'x', 'moved', 'old/' || id, 'new/' || id, 'pass'
                      FROM wa_chats WHERE id > 1;"

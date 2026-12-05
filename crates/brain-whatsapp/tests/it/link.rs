@@ -1805,11 +1805,8 @@ async fn a_delete_waiting_for_someone_with_no_chat_is_asked_about() {
 
     let asked = serving.screen.window(0, "confirm").await;
 
-    assert!(
-        asked.text.contains("someone it has no chat with"),
-        "{}",
-        asked.text
-    );
+    let who = "someone it has no chat with, whose words or notes it still has";
+    assert!(asked.text.contains(who), "{}", asked.text);
     assert!(!asked.text.contains("Dana"), "{}", asked.text);
     serving.screen.yes(0);
     until("the deleting", || asked_to_delete(&h) == 0).await;

@@ -40,8 +40,14 @@ fn chat_notes(notes: &[&str], dir: &str) -> (Fixture, Index) {
     f.share_all();
     f.store()
         .execute(
-            "INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
-             SELECT 1, id, X'0A', 'A', ?1, 0 FROM vaults",
+            "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+             SELECT 1, id, X'0A', 'A', 0 FROM vaults",
+            [],
+        )
+        .unwrap();
+    f.store()
+        .execute(
+            "INSERT INTO wa_folders(vault, dir, jid_hash) SELECT id, ?1, X'0A' FROM vaults",
             [dir],
         )
         .unwrap();
@@ -260,10 +266,13 @@ fn what_a_hold_keeps_out_is_exactly_these_notes() {
     store
         .execute_batch(
             "INSERT INTO vaults(id, path, save_folder, made) VALUES ('w', '/w', 'x', 0);
-             INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
-                 SELECT 2, id, X'0B', 'Club', 'club', 1 FROM vaults WHERE id <> 'w';
-             INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
-                 VALUES (3, 'w', X'0C', 'Theirs', 'theirs', 0);
+             INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                 SELECT 2, id, X'0B', 'Club', 1 FROM vaults WHERE id <> 'w';
+             INSERT INTO wa_folders(vault, dir, jid_hash)
+                 SELECT id, 'club', X'0B' FROM vaults WHERE id <> 'w';
+             INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                 VALUES (3, 'w', X'0C', 'Theirs', 0);
+             INSERT INTO wa_folders(vault, dir, jid_hash) VALUES ('w', 'theirs', X'0C');
              INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person'), (X'0A', 'crm'),
                  (X'0C', 'person');
              INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at, held_words)

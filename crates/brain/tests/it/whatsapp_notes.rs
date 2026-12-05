@@ -175,14 +175,16 @@ fn a_moved_note_with_held_words_is_not_listed() {
     sql(
         &h,
         &format!(
-            "INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
-             SELECT column1, (SELECT id FROM vaults), column2, column3, column3, column4
+            "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+             SELECT column1, (SELECT id FROM vaults), column2, column3, column4
              FROM (VALUES (1, X'0A', 'moved', 1), (2, X'0B', 'recorded', 0),
                  (3, X'0C', 'waiting', 0));
+             INSERT INTO wa_folders(vault, dir, jid_hash)
+             SELECT vault, name, jid_hash FROM wa_chats;
              INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text)
              SELECT 1, jid_hash, 'm1', 0, '{DAY}', 'text', 'quokkaword' FROM wa_holds;
              INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
-             SELECT id, '{DAY}', 1, '0-inbox/whatsapp/' || dir || '/{DAY}.md', X'00', 'x'
+             SELECT id, '{DAY}', 1, '0-inbox/whatsapp/' || name || '/{DAY}.md', X'00', 'x'
              FROM wa_chats;
              DELETE FROM wa_holds;"
         ),

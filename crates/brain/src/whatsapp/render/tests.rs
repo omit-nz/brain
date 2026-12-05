@@ -3,6 +3,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use brain_index::db::{self, Durability};
+use brain_index::files;
+use brain_index::store::MIGRATIONS;
 use brain_index::whatsapp::{DELETED, Delete, HeldBy, REMOVED, WaChange, WaLine, WaNamed, WaQuote};
 use brain_note::{Split, Value};
 use brain_platform::fs::{
@@ -13,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::whatsapp::tests::{Home, home};
+use crate::whatsapp::{Tending, tend};
 
 const DAY: &str = "2026-12-04";
 const ANA: &str = "0-inbox/whatsapp/Ana/2026-12-04.md";
@@ -38,7 +42,12 @@ fn chat(h: &Home, n: u8, name: &str) -> i64 {
 
 /// Records `dir` as the folder brain made for the chat.
 fn own(h: &Home, chat: i64, dir: &str) {
-    h.store().wa_write(|tx| tx.set_dir(chat, dir)).unwrap();
+    h.store()
+        .wa_write(|tx| {
+            let noted = tx.noted(chat)?.unwrap();
+            tx.record_folder(&noted.vault, dir, &noted.jid_hash)
+        })
+        .unwrap();
 }
 
 /// A line heard two hours east of UTC at `at`.
@@ -334,7 +343,7 @@ fn no_words_of_another_break_the_shape() {
 
     write(&h, ana);
 
-    let dir = texts(&h, "SELECT dir FROM wa_chats").remove(0);
+    let dir = texts(&h, "SELECT dir FROM wa_folders").remove(0);
     let note = read(&h, &format!("0-inbox/whatsapp/{dir}/{DAY}.md"));
     let split = Split::parse(&note);
     let fm = split.fm.unwrap().unwrap();
@@ -386,7 +395,7 @@ fn nothing_in_anothers_words_is_live_markdown() {
 
     write(&h, ana);
 
-    let dir = texts(&h, "SELECT dir FROM wa_chats").remove(0);
+    let dir = texts(&h, "SELECT dir FROM wa_folders").remove(0);
     let note = read(&h, &format!("0-inbox/whatsapp/{dir}/{DAY}.md"));
     let (front, body) = note.split_once("---\n# ").unwrap();
     assert!(
@@ -993,7 +1002,11 @@ fn a_folder_another_chat_has_in_any_spelling_gets_the_chats_short_hash() {
     }
 
     assert_eq!(
-        texts(&h, "SELECT dir FROM wa_chats ORDER BY id"),
+        texts(
+            &h,
+            "SELECT f.dir FROM wa_chats c JOIN wa_folders f ON f.jid_hash = c.jid_hash
+             ORDER BY c.id"
+        ),
         [
             "\u{c5}sa",
             "a\u{30a}SA-02020202",
@@ -1020,8 +1033,8 @@ fn no_folder_is_taken_where_brain_cannot_look() {
 
     assert!(!there(&h, ANA));
     assert_eq!(
-        texts(&h, "SELECT coalesce(dir, 'none') FROM wa_chats"),
-        ["none"]
+        texts(&h, "SELECT dir FROM wa_folders"),
+        Vec::<String>::new()
     );
 }
 
@@ -1044,7 +1057,7 @@ fn a_folder_that_is_there_already_is_never_a_chats() {
         write(&h, ana);
 
         assert_eq!(
-            texts(&h, "SELECT dir FROM wa_chats"),
+            texts(&h, "SELECT dir FROM wa_folders"),
             ["Ana-01010101"],
             "{theirs}"
         );
@@ -1053,6 +1066,329 @@ fn a_folder_that_is_there_already_is_never_a_chats() {
         assert_eq!(read(&h, theirs), "mine", "{theirs}");
         assert!(!there(&h, "0-inbox/whatsapp/Ana-01010101"), "{theirs}");
     }
+}
+
+const NEXT: &str = "0-inbox/whatsapp/Ana/2026-12-05.md";
+const SUFFIXED: &str = "0-inbox/whatsapp/Ana-01010101";
+
+/// One look of the daemon's.
+fn look(h: &Home) {
+    let mut idx = h.index();
+    let now = Timestamp::UNIX_EPOCH;
+    tend(&h.dirs, &h.vault, &mut idx, &mut Tending::default(), now).unwrap();
+}
+
+/// brain's store is gone and a fresh one stands in its place, linked and reviewed anew. What a
+/// chat's hash is made under is the Keychain's, so it outlives the store.
+fn lose_the_store(h: &Home) {
+    for end in ["", "-wal", "-shm"] {
+        remove(&h.dirs.data.join(format!("{}{end}", files::STORE))).unwrap();
+    }
+    let path = h.dirs.data.join(files::STORE);
+    drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
+    h.store().new_record(&h.vault.root).unwrap();
+    h.linked(&h.vault_id());
+    h.run("UPDATE wa_account SET reviewed = 1; UPDATE vaults SET save_folder = '0-inbox'");
+}
+
+/// Whether an answer can find the note at `rel`, the index brought up to date first.
+fn found(h: &Home, rel: &str) -> bool {
+    let mut idx = h.index();
+    idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+    idx.lookup(rel).unwrap().is_some()
+}
+
+/// Ana's day written, and then the store of it lost.
+fn written_then_lost() -> Home {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "quokka");
+    look(&h);
+    assert!(found(&h, ANA));
+    lose_the_store(&h);
+    h
+}
+
+/// The folder brain made is the chat's again, so its days are not written a second time beside
+/// it and a hold reaches what was written before the loss.
+#[test]
+fn a_lost_store_finds_the_chats_folder_again_and_a_hold_reaches_its_old_notes() {
+    let h = written_then_lost();
+    let before = read(&h, ANA);
+    let ana = chat(&h, 1, "Ana");
+    // The phone brings the old day again, and a new one.
+    line(&h, ana, "07:00", "quokka again");
+    keep(&h, &said(ana, "2026-12-05T07:00:00Z", "Ana", "tomorrow"));
+
+    look(&h);
+
+    assert!(!there(&h, SUFFIXED), "a second folder was made");
+    assert_eq!(read(&h, ANA), before);
+    assert!(read(&h, NEXT).contains("tomorrow"));
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    assert!(!found(&h, ANA), "a held chat's old note is still found");
+    purge(&h);
+    assert!(!there(&h, "0-inbox/whatsapp/Ana"));
+}
+
+/// A number can be held before brain has seen its chat again.
+#[test]
+fn a_hold_before_the_chat_is_seen_again_reaches_its_old_notes() {
+    let h = written_then_lost();
+    look(&h);
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+
+    assert!(!found(&h, ANA), "a held chat's old note is still found");
+    look(&h);
+    assert!(!there(&h, "0-inbox/whatsapp/Ana"));
+}
+
+/// Where an AI tool's hold finds nothing but the folder, deleting it still waits for the yes.
+#[test]
+fn old_notes_of_a_chat_brain_has_no_row_of_wait_for_a_yes() {
+    let h = written_then_lost();
+    look(&h);
+
+    hold(&h, 1, HeldBy::Person, Delete::OnAYes);
+    look(&h);
+
+    assert!(there(&h, ANA), "deleted without a yes");
+    assert!(!found(&h, ANA), "a held chat's old note is still found");
+    let store = h.store();
+    let asked = store.wa_deletes_asked().unwrap();
+    let hashes: Vec<Vec<u8>> = asked.into_iter().map(|(_, hash)| hash).collect();
+    assert_eq!(hashes, [address(1).to_vec()]);
+    store
+        .wa_answer_delete(&hashes, true, Timestamp::UNIX_EPOCH)
+        .unwrap();
+    look(&h);
+    assert!(!there(&h, "0-inbox/whatsapp/Ana"));
+}
+
+/// A hold taken before brain has found the folder has had no say over it, so it is asked.
+#[test]
+fn a_folder_found_after_its_chat_was_held_waits_for_a_yes() {
+    let h = written_then_lost();
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+
+    look(&h);
+
+    assert!(there(&h, ANA), "deleted without a yes");
+    assert!(!found(&h, ANA), "a held chat's old note is still found");
+    assert_eq!(h.store().wa_deletes_asked().unwrap().len(), 1);
+}
+
+/// What names a chat in its folder is a digest of its keyed hash, in a file no note walk reads.
+#[test]
+fn a_chats_folder_says_whose_it_is_by_a_digest_alone() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+
+    write(&h, ana);
+
+    let mark = read(&h, "0-inbox/whatsapp/Ana/.brain-chat");
+    let (whose, rest) = mark.split_once(' ').expect("two hashes");
+    let digest: String = Sha256::digest([&b"brain chat folder\0"[..], &address(1)].concat())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(whose, digest);
+    assert!(
+        rest.len() == 64 && rest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{mark}"
+    );
+    let mut idx = h.index();
+    idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
+    assert_eq!(
+        texts(&h, "SELECT path FROM notes ORDER BY path"),
+        [ANA.to_string()]
+    );
+}
+
+/// A mark the person removed comes back with the next write into the folder, saying the number
+/// once the linked id's pair is learned.
+#[test]
+fn a_chats_mark_is_put_back_and_follows_a_new_address() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    remove(&h.vault.root.join("0-inbox/whatsapp/Ana/.brain-chat")).unwrap();
+    h.store()
+        .wa_write(|tx| tx.readdress(&address(1), &address(2), "Ana", "Ana"))
+        .unwrap();
+    line(&h, ana, "07:01", "two");
+
+    write(&h, ana);
+
+    let mark = read(&h, "0-inbox/whatsapp/Ana/.brain-chat");
+    let digest: String = Sha256::digest([&b"brain chat folder\0"[..], &address(2)].concat())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert!(mark.starts_with(&digest), "{mark}");
+}
+
+/// A linked id's folders are its number's once the pair is learned, those of a chat the store has
+/// no row of too. A chat that stays beside its number's keeps its own.
+#[test]
+fn a_linked_ids_folders_go_where_its_chat_goes() {
+    for (rows, owner) in [(&[1][..], 2), (&[], 2), (&[1, 2], 1)] {
+        let h = chats();
+        for &n in rows {
+            chat(&h, n, "Ana");
+        }
+        let vault = h.vault_id();
+        h.store()
+            .wa_write(|tx| {
+                tx.found_folder(&vault, "Ana", &folder_mark(&address(1)))?;
+                tx.readdress(&address(1), &address(2), "Ana", "Ana")
+                    .map(drop)
+            })
+            .unwrap();
+
+        let whose = texts(&h, "SELECT lower(hex(jid_hash)) FROM wa_folders");
+        assert_eq!(whose, [format!("{owner:02x}").repeat(32)], "{rows:?}");
+    }
+}
+
+/// A folder brain did not mark for the chat is the person's, or another chat's: nothing is
+/// written into it and no hold of the chat takes it.
+#[test]
+fn a_folder_marked_for_no_chat_or_another_is_left_alone() {
+    // Another chat's of the same name.
+    let h = chats();
+    let other = chat(&h, 9, "Ana");
+    line(&h, other, "07:00", "theirs");
+    look(&h);
+    lose_the_store(&h);
+    let theirs = read(&h, ANA);
+    // One whose mark is not one brain wrote, and a file where a folder would be.
+    let root = &h.vault.root;
+    let junk = "0-inbox/whatsapp/Notes/.brain-chat";
+    let mine = "0-inbox/whatsapp/Notes/mine.md";
+    create_dir_private(root.join(junk).parent().unwrap()).unwrap();
+    for (path, words) in [
+        (junk, "01".repeat(32)),
+        (mine, "mine".to_string()),
+        ("0-inbox/whatsapp/list.md", "mine".to_string()),
+    ] {
+        write_atomic(root, Path::new(path), words.as_bytes(), Privacy::Normal).unwrap();
+    }
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+
+    look(&h);
+    assert!(there(&h, &format!("{SUFFIXED}/2026-12-04.md")));
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+
+    assert!(!there(&h, SUFFIXED));
+    assert_eq!(read(&h, ANA), theirs);
+    assert_eq!(read(&h, mine), "mine");
+}
+
+/// A copy of a chat's folder carries its mark, and is not one brain made.
+#[test]
+fn a_copy_of_a_chats_folder_is_left_alone() {
+    let h = written_then_lost();
+    let copy = "0-inbox/whatsapp/Ana copy";
+    create_dir_private(&h.vault.root.join(copy)).unwrap();
+    for file in [".brain-chat", "2026-12-04.md"] {
+        let from = format!("0-inbox/whatsapp/Ana/{file}");
+        let bytes = fs::read(h.vault.root.join(from)).unwrap_or_default();
+        let to = Path::new(copy).join(file);
+        write_atomic(&h.vault.root, &to, &bytes, Privacy::Normal).unwrap();
+    }
+    look(&h);
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+
+    assert!(
+        there(&h, &format!("{copy}/2026-12-04.md")),
+        "a copy was deleted"
+    );
+    assert!(!there(&h, "0-inbox/whatsapp/Ana"));
+}
+
+/// What a hold has queued is on its way out, and is not taken on record again.
+#[test]
+fn a_folder_queued_for_deleting_is_not_taken_back() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    let store = h.store();
+
+    recognise(&store, &h.vault).unwrap();
+
+    let known = store.wa_read(|tx| tx.dirs(&h.vault_id())).unwrap();
+    assert!(known.is_empty(), "{known:?}");
+}
+
+/// A folder on record under its name in another case, as a person renaming it leaves it, is not
+/// recorded a second time.
+#[test]
+fn a_folder_on_record_under_another_form_of_its_name_is_recorded_once() {
+    let h = chats();
+    let emile = chat(&h, 1, "\u{c9}mile");
+    line(&h, emile, "07:00", "one");
+    write(&h, emile);
+    h.run("UPDATE wa_folders SET dir = '\u{e9}mile'");
+
+    recognise(&h.store(), &h.vault).unwrap();
+
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["\u{e9}mile"]);
+}
+
+/// A lost Names key makes another, under which no mark brain left matches anyone.
+#[test]
+fn under_another_names_key_old_notes_are_left_as_they_are() {
+    let h = written_then_lost();
+    // The same person, as another key hashes their address.
+    let ana = chat(&h, 7, "Ana");
+    line(&h, ana, "07:00", "one");
+    look(&h);
+
+    hold(&h, 7, HeldBy::Person, Delete::Now);
+    look(&h);
+
+    assert!(!there(&h, "0-inbox/whatsapp/Ana-07070707"));
+    assert!(there(&h, ANA));
+    assert!(found(&h, ANA));
+}
+
+/// After a loss a hold knows a chat's folder by its mark and nothing else brain once recorded:
+/// not a day note moved out of it, nor what other chats' old notes keep of the person.
+#[test]
+fn after_a_lost_store_a_hold_reaches_only_the_chats_own_folder() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "quokka");
+    let club = chat(&h, 3, "Club");
+    keep(
+        &h,
+        &Said {
+            sender: 1,
+            ..said(club, "2026-12-04T07:00:00Z", "Ana", "in the group")
+        },
+    );
+    look(&h);
+    rename_within(&h.vault.root, Path::new(ANA), Path::new("kept.md")).unwrap();
+    lose_the_store(&h);
+    look(&h);
+
+    hold(&h, 1, HeldBy::Crm, Delete::Now);
+    look(&h);
+
+    assert!(!there(&h, "0-inbox/whatsapp/Ana"));
+    assert!(found(&h, "kept.md"));
+    assert!(found(&h, "0-inbox/whatsapp/Club/2026-12-04.md"));
 }
 
 #[test]
@@ -1071,7 +1407,7 @@ fn a_renamed_chat_keeps_its_folder_and_changes_its_header() {
     let note = read(&h, ANA);
     assert!(note.contains("chat: \"Ana B\"\n"), "{note}");
     assert!(note.contains("# Ana B, 2026-12-04\n"), "{note}");
-    assert_eq!(texts(&h, "SELECT dir FROM wa_chats"), ["Ana"]);
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
     assert!(!there(&h, "0-inbox/whatsapp/Ana B"));
 }
 

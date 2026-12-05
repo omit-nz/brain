@@ -126,9 +126,23 @@ CREATE TABLE wa_chats (
     vault TEXT NOT NULL REFERENCES vaults(id),
     jid_hash BLOB NOT NULL UNIQUE,
     name TEXT NOT NULL,
-    dir TEXT,
     is_group INTEGER NOT NULL CHECK (is_group IN (0, 1))
 );
+
+-- The folder in `whatsapp/` that has a chat's notes: chosen when its first note is written, or
+-- found by the mark brain left in it, for a chat the store may have no row of.
+CREATE TABLE wa_folders (
+    vault TEXT NOT NULL REFERENCES vaults(id),
+    -- A chat's folder is its own, on a disk that ignores case too.
+    dir TEXT NOT NULL COLLATE NOCASE,
+    -- Whose it is. A folder found by its mark says only a digest of that, `mark`, and is no
+    -- chat's until brain next has a hash that digest is of.
+    jid_hash BLOB,
+    mark BLOB,
+    PRIMARY KEY (vault, dir)
+);
+-- A hold finds its chat's folders, and every read of a note asks for the held ones.
+CREATE INDEX wa_folders_chat ON wa_folders(jid_hash, vault);
 
 -- A held chat is only its rows here.
 CREATE TABLE wa_holds (
@@ -184,9 +198,6 @@ CREATE INDEX wa_lines_quote_author ON wa_lines(quote_author) WHERE quote_author 
 CREATE INDEX wa_lines_quote_id ON wa_lines(quote_id) WHERE quote_id IS NOT NULL;
 -- An edit or a delete names its message by id before brain knows its chat has it.
 CREATE INDEX wa_lines_msg_id ON wa_lines(msg_id);
--- A chat's folder is its own, on a disk that ignores case too.
-CREATE UNIQUE INDEX wa_chats_dir ON wa_chats(vault, dir COLLATE NOCASE);
-
 -- What the person's address book calls an address, which wins over what its sender calls
 -- themselves.
 CREATE TABLE wa_contacts (jid_hash BLOB PRIMARY KEY, name TEXT NOT NULL);

@@ -2185,11 +2185,11 @@ fn the_whatsapp_tables_take_a_line_once_and_a_hold_per_holder() {
          INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (1, X'03', 'M', 0, '2026-12-04', 'text');
          INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person');
          INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'crm');
-         UPDATE wa_chats SET dir = 'Mum' WHERE id = 1;",
+         INSERT INTO wa_folders(vault, dir, jid_hash) SELECT id, 'Mum', X'01' FROM vaults;",
     )
     .unwrap();
     for refused in [
-        "INSERT INTO wa_chats(vault, jid_hash, name, dir, is_group) SELECT id, X'09', 'B', 'MUM', 0 FROM vaults",
+        "INSERT INTO wa_folders(vault, dir, jid_hash) SELECT id, 'MUM', X'09' FROM vaults",
         "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (1, X'02', 'M', 0, '2026-12-04', 'text')",
         "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind) VALUES (9, X'02', 'N', 0, '2026-12-04', 'text')",
         "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'other')",
@@ -3313,7 +3313,7 @@ fn a_linked_ids_chat_with_notes_or_a_hold_is_not_moved() {
     let chat = "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
                 VALUES (3, 'v', X'20', 'Ana', 0);";
     for made in [
-        format!("{chat} UPDATE wa_chats SET dir = 'x' WHERE id = 1"),
+        format!("{chat} INSERT INTO wa_folders(vault, dir, jid_hash) VALUES ('v', 'x', X'10')"),
         format!(
             "{chat} INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
              VALUES (1, '2026-12-04', 1, 'a.md', X'00', 'x')"
@@ -3655,8 +3655,9 @@ fn a_days_writes_reach_no_other_day_and_no_other_vault() {
     execute(
         data.path(),
         "INSERT INTO vaults(id, path, save_folder, made) VALUES ('w', '/w', 'inbox', 0);
-         INSERT INTO wa_chats(id, vault, jid_hash, name, is_group, dir)
-             VALUES (5, 'w', X'0C', 'Other', 0, 'Other');
+         INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+             VALUES (5, 'w', X'0C', 'Other', 0);
+         INSERT INTO wa_folders(vault, dir, jid_hash) VALUES ('w', 'Other', X'0C');
          INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, stopped, resume_asked,
              rendered_at) VALUES
              (7, '2026-12-05', 1, 'c.md', X'00', 0, 1, 'x'),

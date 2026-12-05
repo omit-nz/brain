@@ -341,7 +341,7 @@ pub struct Tending {
 }
 
 /// What the daemon does for the chats of `vault` at each look: drops the edits that waited too
-/// long, deletes what holds queued, writes again the days asked for, then the days whose rows
+/// long, takes back on record the chat folders it has lost, deletes what holds queued, writes again the days asked for, then the days whose rows
 /// changed, and then takes what their senders took back out of what else has it.
 pub fn tend(
     dirs: &Dirs,
@@ -356,11 +356,17 @@ pub fn tend(
     }
     .look()?;
     let expired = store.wa_expire_pending(now);
+    let found = render::recognise(store, vault).map_err(render::unnamed);
     let purged = purge(dirs, store, vault, idx, now);
     let resumed = resume_asked(store, vault, idx, now);
     let written = kept.renderer.turn(store, vault, now);
     let forgotten = forget_withdrawn(dirs, store, vault, idx, now);
-    expired.and(purged).and(resumed).and(written).and(forgotten)
+    expired
+        .and(found)
+        .and(purged)
+        .and(resumed)
+        .and(written)
+        .and(forgotten)
 }
 
 /// Takes out of the index and the traces what is left there of words that were edited or
@@ -1404,8 +1410,13 @@ pub(super) mod tests {
         let wrote: [u8; 32] = Sha256::digest(text).into();
         let conn = h.sql();
         conn.execute(
-            "INSERT OR IGNORE INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
-             VALUES (1, ?1, X'0C', 'Club', 'club', 1)",
+            "INSERT OR IGNORE INTO wa_chats(id, vault, jid_hash, name, is_group)
+             VALUES (1, ?1, X'0C', 'Club', 1)",
+            [h.vault_id()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO wa_folders(vault, dir, jid_hash) VALUES (?1, 'club', X'0C')",
             [h.vault_id()],
         )
         .unwrap();

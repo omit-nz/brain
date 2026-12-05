@@ -599,7 +599,7 @@ impl Link {
                 .iter()
                 .map(|chat| match chat {
                     Some(c) => quoted(&c.name, c.group),
-                    None => "someone it has no chat with, whose words are in other chats".into(),
+                    None => "someone it has no chat with, whose words or notes it still has".into(),
                 })
                 .collect();
             let text = format!(

@@ -123,9 +123,14 @@ impl Home {
         let conn = self.conn();
         let group = address.ends_with("@g.us");
         conn.execute(
-            "INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
-             VALUES (?1, 'v', ?2, ?3, ?4, ?5)",
-            rusqlite::params![id, hash(address), name, format!("dir-{id}"), group],
+            "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+             VALUES (?1, 'v', ?2, ?3, ?4)",
+            rusqlite::params![id, hash(address), name, group],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO wa_folders(vault, dir, jid_hash) VALUES ('v', ?1, ?2)",
+            rusqlite::params![format!("dir-{id}"), hash(address)],
         )
         .unwrap();
         self.line(id, address, "m1", "2026-12-04", words);
@@ -370,7 +375,7 @@ fn a_folder_a_line_an_edit_or_a_day_each_wait_for_a_yes() {
             h.run(&format!("DELETE FROM {table}"));
         }
         if kept != "a folder" {
-            h.run("UPDATE wa_chats SET dir = NULL");
+            h.run("DELETE FROM wa_folders");
         }
 
         let outcome = h.set("Ada", HeldBy::Person, Delete::OnAYes);
