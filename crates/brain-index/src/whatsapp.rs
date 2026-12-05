@@ -2424,3 +2424,42 @@ impl Store {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{self, Durability};
+
+    /// `watch` names the columns whose change writes a day again. One added to the table and left
+    /// out there would never reach a note.
+    #[test]
+    fn a_change_to_any_column_a_note_could_show_marks_its_day() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("t.db");
+        let conn = db::open(&path, crate::store::MIGRATIONS, Durability::Normal).unwrap();
+        watch(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('v', '/v', 'inbox', 0);
+             INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+                 VALUES (1, 'v', X'01', 'A', 0);
+             INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind)
+                 VALUES (1, X'02', 'M', 0, '2026-12-04', 'text');",
+        )
+        .unwrap();
+        // Only the hearing of voice notes reads these.
+        let unshown = ["voice", "media_ref", "voice_tries", "voice_after"];
+        let mut st = conn
+            .prepare("SELECT name FROM pragma_table_info('wa_lines')")
+            .unwrap();
+        let columns = st.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        for column in columns.map(Result::unwrap) {
+            conn.execute("DELETE FROM wa_stale", []).unwrap();
+            let unchanged = format!("UPDATE wa_lines SET {column} = {column}");
+            assert_eq!(conn.execute(&unchanged, []).unwrap(), 1);
+            let marked: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM wa_stale)", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(marked, !unshown.contains(&column.as_str()), "{column}");
+        }
+    }
+}
