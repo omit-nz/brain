@@ -18,6 +18,17 @@ The answers below follow what NIST SP 800-218 v1.1 (the Secure Software Developm
 
 omit looks at usage, never at notes. brain sends one report a day of counts of its own use, signed with a key made for each install, and never note text, titles, questions or paths. `docs/usage.md` lists every field; `brain usage off` stops it.
 
+## WhatsApp
+
+Off until you ask, and on macOS only. WhatsApp's terms bar unofficial apps like this one; the README says what that risks.
+
+- brain reads and never sends: no message, reaction, read or played receipt, presence or typing state. What goes out is what the connection needs, such as acknowledgements, delivery receipts and key traffic. A test drives the client against a made-up WhatsApp and fails on anything outside a written list; nothing filters what goes out while brain runs.
+- A linked daemon connects to WhatsApp's servers, to `web.whatsapp.com` for a version number, and to WhatsApp's media hosts for the audio of voice notes and any history too big to come over the link.
+- A system window asks you before brain links, before it deletes what it had of a chat your AI tool held, and before a held chat is read again.
+- The link's keys are in brain's store, sealed with AES-256-GCM under a key in your Keychain. A second Keychain key is what brain hashes names and numbers under to match them with your holds. Messages, chat names and the names in your address book are not encrypted: they are plain text in the store and its daily copies, and messages and chat names are in your notes too.
+- Chat notes are private and kept out of git. brain keeps no copy of a voice note's audio.
+- `brain whatsapp unlink` signs brain out and deletes the link's keys and the Keychain key that sealed them. Your notes and what the store had of your chats stay.
+
 ## Not done yet
 
 - Reproducible builds and a published SBOM (later).

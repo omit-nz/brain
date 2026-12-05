@@ -12,6 +12,7 @@ Leave a brain at home. brain keeps a folder of your Markdown notes searchable on
 - Note guards: when Claude Code writes a note, brain says what the write put wrong and offers the fix. It never stops a save. This needs the plugin, which `brain connect claude-code` installs.
 - Copies of Claude Code's auto-memory that follow their sources (`brain memory follow`).
 - Import of a learning-loop vault.
+- Your WhatsApp chats as notes your AI tool can search (macOS). WhatsApp's terms bar it, so read [WhatsApp](#whatsapp) before you link.
 - `brain setup`, and `/brain:setup` in Claude Code: your notes folder, the index and the settings in one step.
 - Signed releases and updates.
 
@@ -56,6 +57,26 @@ When a project's memory folder becomes a link to another project's, its copies m
 
 `search_my_brain` answers from past sessions too: up to three of them after your notes, marked as what was said then, where ONNX Runtime can rank them. `search_company` never does, and a question only a session answers still counts as one your notes do not. `brain transcripts search` searches what was said, and `brain transcripts status` says what is read and held. `brain transcripts pause`, `brain transcripts resume` and `brain transcripts off` stop and start reading; off leaves what was read, unused. `brain transcripts skip` leaves a project's folder out and drops what it gave. `brain transcripts delete` takes a session, or a span of days, out of the store for good: it says what it would take until you add `--apply`, purges the calls brain recorded as answered from it, and never reads it again, nor the same words in a resumed or forked copy (a session file already gone before brain could look is one it cannot cover, and it says so). Your Claude Code session files, notes and memories, and later sessions that quote what you deleted, stay. What a session's agents said is left out unless you ask with `brain transcripts agents`. A store brain cannot read is named by `brain status`, and `brain transcripts reset` sets it aside, keeping what was deleted and the folders left out where the old store can still give them.
 
+## WhatsApp
+
+brain can link to your WhatsApp account as one more linked device and keep your chats as notes. This needs macOS, and nothing happens until you ask for it: ask your AI tool to link WhatsApp, or run `brain whatsapp link`.
+
+WhatsApp's terms bar unofficial apps like this one. Your account can be warned, restricted or banned, and brain cannot promise otherwise.
+
+**Before you link.** If anyone's messages must not reach your AI tool, such as a client whose agreement with you does not allow it, hold them first: `brain whatsapp hold --number <number with the country code>`. That keeps out their own chat and what they write in groups ([Limits](#limits) says when it can come late).
+
+**Linking.** A system window says what will be read and asks you. brain then shows a code to scan with your phone, and after the scan a window lists your chats so you can tick the ones to keep out. Nothing becomes a note until you have answered.
+
+**What is read.** Your direct and group chats, what you send and what others send you, and that calls came in. You get recent history, not everything. Disappearing messages are kept. The people you chat with are not asked or told; brain shows you a message you can copy and send them, and never sends it itself. brain sends no message and no reaction, marks nothing read or played, and shows no typing or online state. It does send what the connection itself needs, delivery receipts among them, so a sender may see a message as delivered while only brain is online.
+
+**What a note holds.** Each chat becomes one note a day under `whatsapp/` in the folder AI writes are saved in, private and kept out of git. A message reads as a time, a name and its words. Photos, videos, documents and other media are named and never downloaded, and a call reads as a line saying whether it was voice or video and from whom. Your AI tool searches these notes, and what it reads of them goes where its model runs, as with any of your notes. The link's keys are kept in brain's store, encrypted under a key in your Keychain. The words of your messages are not encrypted, in the store or in the notes.
+
+**Changes.** A message its sender edits or deletes for everyone changes in the note too, and the words it had leave brain's store, search and traces, though copies brain made of its own records may still hold them. Delete for me changes nothing. A note you change, move or delete is left alone, and `brain whatsapp status` counts the ones that may still have such words; `brain whatsapp resume <chat> <day>` archives what stands in its place and writes the day again.
+
+**Voice notes** need `brain meet`, which writes them out on your Mac in English; brain keeps no copy of their audio. Releases do not carry `brain meet` yet: from a checkout, `scripts/install-meet.sh` builds and installs it (macOS 26 on Apple silicon). Without it a voice note reads as not transcribed, and is written out once you install it.
+
+**Keeping chats out.** `brain whatsapp hold <chat>` keeps a chat out and deletes what brain had of it. Or ask your AI tool: asked there, the hold takes effect at once and a system window asks before anything is deleted. `brain whatsapp unlink` signs brain out and deletes the link's keys; your notes and what brain had of your chats stay.
+
 ## Limits
 
 - brain writes no id into a note it finds: a note with no id in its frontmatter is known by its path, and one that repeats another note's id is too, so renaming or moving it reads as one note removed and another added. Notes that already carry an id keep it. (`a_pass_writes_nothing_into_a_note_with_no_id`, `a_duplicate_id_leaves_both_files_alone`)
@@ -74,6 +95,20 @@ When a project's memory folder becomes a link to another project's, its copies m
 - An archived file you move back by hand while its source is still gone is archived again. (`an_archived_file_moved_back_while_its_source_is_gone_is_archived_again`)
 - After you follow a different folder, memories archived before are not brought back; one that returns is copied afresh, and the archived file stays. brain no longer tracks that file, so deleting it purges nothing. (`another_followed_folder_restores_nothing_and_takes_no_id`)
 - `brain import` of an archived memory's source writes a fresh copy with a new id, and the archived file stays. brain no longer tracks that file, so deleting it purges nothing. (`an_import_copies_an_archived_memory_afresh`)
+- WhatsApp is linked on macOS only: the question and the code to scan come in system windows. (`a_link_is_only_asked_of_a_running_daemon`)
+- WhatsApp names some people by a linked id and not by their number. `brain whatsapp hold --number` meets such a person once brain has learned which number the id is: until then their messages are kept, and the hold takes them when it is learned. (`a_linked_id_shows_its_short_form_until_its_number_is_learned`, `a_pair_learned_from_a_message_takes_what_the_linked_id_had`)
+- A hold without `--number`, from your AI tool or the command line, keeps out that chat only: what the same person writes in a group is still read. (`a_persons_hold_of_a_number_leaves_their_group_lines`, `a_companys_number_hold_takes_the_senders_group_lines`)
+- What a sender deletes for everyone leaves brain's store but stays in the daily copies brain had made of that store. The newest seven copies are kept, however old they are. (`a_daily_copy_of_the_store_keeps_words_deleted_after_it`, `the_newest_seven_copies_are_kept`)
+- A held chat whose delete you answered no keeps its day notes as they were, out of brain's answers: they keep words their sender has deleted since. (`a_held_chat_answered_no_keeps_deleted_words_in_its_files`, `held_chat_leaves_search_before_any_yes_and_stays_out_after_a_no`)
+- A piece of WhatsApp history brain cannot store is not acknowledged, and your phone may not send it again: an edit or a delete in it is then missed. (`a_history_chunk_that_cannot_be_stored_gets_no_receipt`)
+- A conversation in that history which brain cannot decode is skipped, and nothing says so. (`a_conversation_that_does_not_decode_is_skipped_without_a_word`)
+- The names saved in your phone's address book are kept in brain's store as plain text, for people you have no chat with too. None is taken in for yourself or for a person you have held. (`a_saved_name_is_kept_in_plain_text_with_no_chat`, `no_saved_name_is_kept_of_a_held_person_or_of_oneself`)
+- A call line does not say whether the call was missed or answered. A call that rang while brain was not connected makes no line, nor does one that names anyone held, nor a group call that names no group. (`a_call_nobody_answered_is_a_line_that_does_not_say_missed`, `a_call_offered_while_brain_was_away_is_no_line`, `any_hold_of_anyone_a_call_names_keeps_it_out`, `a_group_call_that_names_no_group_chat_is_no_line`)
+- A voice note is written out only where `brain meet` is installed, only as English, and not at all if it is over fifteen minutes. (`no_meet_means_a_not_transcribed_line_then_a_later_fetch_from_media_ref_fills_it_once`, `a_voice_note_is_written_out_as_english`, `a_note_over_fifteen_minutes_is_not_heard`)
+- A voice note brain cannot fetch or hear is tried three times over about a day, then stays not transcribed. (`a_note_is_tried_three_times_a_while_apart_then_given_up`)
+- An edit that arrives before its message waits seven days for it, then is dropped. (`parked_edits_expire_after_seven_days_and_go_with_a_hold`)
+- A WhatsApp day note you changed or moved is not written again, so it can keep words their sender has since edited or deleted. `brain whatsapp status` counts such days. (`a_withdrawn_line_in_a_stopped_day_is_said_in_status`)
+- If the `brain whatsapp names` item in your Keychain is lost or changed, brain cannot tell who is held: it reads nothing from WhatsApp and refuses to hold, unhold or link, and this release has no way back. (`a_lost_or_changed_names_key_never_reads_as_no_holds`, `no_link_is_made_once_the_names_key_is_not_the_holds`)
 
 ## Connect your AI
 
@@ -91,7 +126,7 @@ A room lets your AI sessions leave each other messages on this computer, even se
 - `brain setup`: set brain up, taking the defaults, or `--guided` to be asked. On a brain already set up it restarts a running daemon and starts none.
 - `brain init`, `brain status`, `brain update`: set up over an empty folder or one of brain's own notes, see what the index holds, install the newest signed release.
 - `brain start`, `brain stop`, `brain daemon`: keep the index up to date at every login or in a terminal.
-- `brain whatsapp link`, `brain whatsapp status`, `brain whatsapp unlink`, `brain whatsapp resume <chat> <day>`: your WhatsApp chats as a source of notes. `link` asks you in a system window (macOS only at first), shows a code to scan with your phone, and then asks which chats to keep out; nothing becomes a note until you have answered. Each chat becomes one note a day under `whatsapp/` in the folder AI writes are saved in, private and kept out of git. A message its sender edits or deletes for everyone changes in the note too, and the words it had leave brain's store, search and traces, though copies brain made of its own records may still hold them; delete for me changes nothing. A note you change, move or delete is left alone, and `status` counts the ones that may still have such words; `resume` archives what stands in its place and writes the day again. Voice notes need `brain meet` (below), which writes them out on your Mac in English; brain keeps no copy of their audio. Without it a voice note reads as not transcribed, and is written out once you install it.
+- `brain whatsapp link`, `brain whatsapp status`, `brain whatsapp unlink`, `brain whatsapp resume <chat> <day>`: link your WhatsApp account, see where it stands, unlink it, and write a day's note again ([WhatsApp](#whatsapp)).
 - `brain whatsapp hold <chat>`, `brain whatsapp unhold <chat>`: keep a chat, by its name or its number with the country code, out of brain, or ask to have it read again. A hold records nothing more and deletes what brain had of the chat; copies brain made of its own records may still hold it. `--number` is for a number your company's records keep out, which also drops what that number wrote in groups. A group day note you changed or moved keeps those words: brain leaves it out of its answers and `brain whatsapp status` says so. A copy you made of it is searched like any note.
 - `brain share <folder>`, `brain share off`: ask to share one folder of your notes, which a system window asks you to confirm (macOS only at first), or share nothing again, at once.
 - `brain index`, `brain search`, `brain show`, `brain gaps`, `brain due`: index now, search, print a note, list unanswered questions, the oldest 20 notes due for review (`--all` for every one) and recent notes with something left open.
@@ -112,4 +147,4 @@ A room lets your AI sessions leave each other messages on this computer, even se
 
 ## What omit sees
 
-omit looks at usage, never at notes. brain sends one report a day of counts of its own use, and never note text, titles, questions or paths. [docs/usage.md](docs/usage.md) lists every field, and `brain usage off` stops it. Sending is on by default. brain also downloads its search model from Hugging Face on first use, and the installed daemon checks GitHub for updates.
+omit looks at usage, never at notes. brain sends one report a day of counts of its own use, and never note text, titles, questions or paths. [docs/usage.md](docs/usage.md) lists every field, and `brain usage off` stops it. Sending is on by default. brain also downloads its search model from Hugging Face on first use, and the installed daemon checks GitHub for updates. Once you link WhatsApp, the daemon also connects to WhatsApp: for the link itself, for a version number from `web.whatsapp.com`, and, from WhatsApp's media hosts, for the audio of voice notes and any history too big to come over the link.
