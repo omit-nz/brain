@@ -88,7 +88,7 @@ Port paths are relative to the `whatsapp-rust` repository, not brain.
 | a rate limit | a 429 stream error is told only as `Event::StreamError`: the run ends with no protocol error and no length is named, only five more steps of the port's own backoff. brain waits five minutes, kept in the account's ban columns | src/client/node_io.rs:2723 |
 | privacy tokens | on a contact's new identity the port gives them a token again if the store says when one was last given; brain's store keeps no such time. With none kept the port would also give one after any message to a contact, and brain sends none | src/send/tctoken_lifecycle.rs:267 |
 | a linked id's number | `get_lid_pn_entry` reads the cache, then the store, and asks no server | src/client/lid_pn.rs:1463 |
-| call events | `IncomingCall`, `MissedCall`, `CallEndedElsewhere`, present with voip off | wacore/src/types/events.rs:264 |
+| call events | with voip off: `IncomingCall` for every call action, `MissedCall` only for an offer replayed offline, no live missed call and no `CallEndedElsewhere` | src/handlers/call.rs:231, :350, :953 |
 | read receipts | an API, not sent automatically | src/receipt.rs:1329 |
 | storage | about 108 async methods in five traits, prefix scans and batches included | wacore/src/store/traits.rs:722 |
 | what it holds in memory only | the signal cache, flushed to the store; a crash can lose the last ratchet step and the protocol resends | src/store/signal_cache.rs |
@@ -238,7 +238,7 @@ Done 4 December: the crate exists and the port builds on this Mac with `tokio-ru
 
 - [ ] **Step 1: Write the failing tests**: `incoming_call_is_a_log_line_with_duration_when_known`, `missed_call_is_a_log_line`, `call_events_fire_with_voip_off_on_the_harness`, `calls_never_send_accept_or_media_stanzas` (the allowlist test over a call session).
 - [ ] **Step 2: Run them to see them fail.**
-Calls come from `IncomingCall` actions keyed on call id; `MissedCall` and `CallEndedElsewhere` need call control, which is off.
+Calls come from `IncomingCall` actions keyed on call id. With call control, which is off, left out, `MissedCall` is told only for an offer replayed offline and `CallEndedElsewhere` never; neither makes a line (spec rulings).
 
 - [ ] **Step 3: Map `IncomingCall`, `MissedCall` and `CallEndedElsewhere` to lines; no duration is invented. If the events do not fire with voip off, there is no call line and the spec is corrected.**
 - [ ] **Step 4: Run to pass.**
