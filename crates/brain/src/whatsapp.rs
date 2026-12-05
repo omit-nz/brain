@@ -367,7 +367,7 @@ pub fn tend(
         .filter_map(Result::err)
         .map(|e| format!("{e:#}"))
         .collect();
-    ensure!(failed.is_empty(), "{}", failed.join("\n"));
+    ensure!(failed.is_empty(), "{}", failed.join("\nwhatsapp: "));
     Ok(())
 }
 

@@ -1518,11 +1518,15 @@ fn every_step_of_a_look_that_failed_is_said() {
     };
     let unwritten = "brain could not write a chat's note: ";
     assert!(mark.starts_with(unwritten), "{said}");
+    // The daemon labels the first line; each after it carries the label itself.
     assert!(
-        held.starts_with("brain could not delete some of a held chat's files"),
+        held.starts_with("whatsapp: brain could not delete some of a held chat's files"),
         "{said}"
     );
-    assert!(note.starts_with(unwritten), "{said}");
+    assert!(
+        note.starts_with(&format!("whatsapp: {unwritten}")),
+        "{said}"
+    );
 }
 
 /// A lost Names key makes another, under which no mark brain left matches anyone.
