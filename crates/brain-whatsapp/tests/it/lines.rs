@@ -1693,6 +1693,14 @@ fn media() -> Vec<(wa::Message, &'static str, &'static str)> {
     add("location", "[location]", &|m| {
         m.location_message = Some(location(None)).into();
     });
+    // Another's name inside a mark neither closes it nor says what brain would.
+    add("document", "[document: a.pdf; 900.0 MB) (b, 1 KB]", &|m| {
+        let one = document(Some("a.pdf, 900.0 MB] [b"), Some(300), None);
+        m.document_message = Some(one).into();
+    });
+    add("location", "[location: Pier 4) (deleted; 2]", &|m| {
+        m.location_message = Some(location(Some("Pier 4] [deleted, 2"))).into();
+    });
     add("text", "a link https://example.org", &|m| {
         let mut text = wa::message::ExtendedTextMessage::default();
         text.text = Some("a link https://example.org".into());
@@ -2678,17 +2686,24 @@ async fn a_history_chunk_that_does_not_read_is_an_error() {
 
 // Calls.
 
-/// The `<call>` stanza `from` sends doing `action`, as the port reads it and tells of it.
-fn call(from: &str, action: Node) -> Event {
-    let node = NodeBuilder::new("call")
+/// The `<call>` wrapper of a stanza `from` sends, which gives the name Pat.
+fn stanza(from: &str) -> NodeBuilder {
+    NodeBuilder::new("call")
         .attr("from", jid(from))
         .attr("id", "STANZA")
         .attr("t", seconds().to_string())
         .attr("notify", "Pat")
-        .children([action])
-        .build();
+}
+
+/// `stanza` doing `action`, as the port reads it and tells of it.
+fn doing(stanza: NodeBuilder, action: Node) -> Event {
+    let node = stanza.children([action]).build();
     let call = parse_call_stanza(&node.as_node_ref()).unwrap().unwrap();
     Event::IncomingCall(Box::new(call))
+}
+
+fn call(from: &str, action: Node) -> Event {
+    doing(stanza(from), action)
 }
 
 /// The action `tag` on the call `id` that `creator` started.
@@ -2714,18 +2729,36 @@ fn ended(id: &str, creator: &str, seconds: &str) -> Node {
         .build()
 }
 
-/// An offer of a call among several people, in the group `group` when it names one.
-fn several(id: &str, creator: &str, group: Option<&str>) -> Node {
-    let mut info = NodeBuilder::new("group_info")
+/// What an offer says of a call among several people.
+fn group_info() -> NodeBuilder {
+    NodeBuilder::new("group_info")
         .attr("media", "audio")
         .attr("transaction-id", "1")
-        .attr("connected-limit", "32");
+        .attr("connected-limit", "32")
+}
+
+/// An offer of a call among several people, in the group `group` when it names one.
+fn several(id: &str, creator: &str, group: Option<&str>) -> Node {
+    let mut info = group_info();
     if let Some(group) = group {
         info = info.attr("group-jid", jid(group));
     }
     action("offer", id, creator)
         .children([info.build()])
         .build()
+}
+
+/// An offer of a call in `GROUP` that lists `user` as one of those in it.
+fn listing(creator: &str, user: Node) -> Node {
+    let info = group_info().attr("group-jid", jid(GROUP)).children([user]);
+    action("offer", "c1", creator)
+        .children([info.build()])
+        .build()
+}
+
+/// One of those a group's call lists.
+fn user(address: &str) -> NodeBuilder {
+    NodeBuilder::new("user").attr("jid", jid(address))
 }
 
 async fn ring(session: &SessionStore, event: Event) -> Vec<DayKey> {
@@ -2947,9 +2980,9 @@ async fn a_call_is_dropped_by_the_holds_a_message_is() {
 
     h.set("+15550001111", HeldBy::Person, Delete::Now);
     assert_eq!(ring(&session, call(PN, offer("c1", PN))).await, []);
-    // A person's hold is of a chat, so the same caller's group call is the group's.
-    assert_eq!(ring(&session, in_group("c2", PN)).await.len(), 1);
-    // The company's is of a person, wherever they call.
+    // Held by the person themselves, the caller is kept out of a group's call too.
+    assert_eq!(ring(&session, in_group("c2", PN)).await, []);
+    // And so is one the company holds.
     h.set("+15550002222", HeldBy::Crm, Delete::Now);
     assert_eq!(ring(&session, in_group("c3", OTHER)).await, []);
     assert_eq!(ring(&session, call(OTHER, offer("c4", OTHER))).await, []);
@@ -2960,7 +2993,113 @@ async fn a_call_is_dropped_by_the_holds_a_message_is() {
         .unwrap();
     assert_eq!(ring(&session, call(LID, offer("c5", LID))).await, []);
 
-    assert_eq!(h.text("SELECT msg_id FROM wa_lines"), ["c2"]);
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+}
+
+/// The one who rings the account into a call need not be the one who started it.
+#[tokio::test]
+async fn a_call_rung_by_a_held_person_into_anothers_call_is_no_line() {
+    let (h, session) = linked().await;
+    h.set("+15550002222", HeldBy::Crm, Delete::Now);
+
+    let rung = stanza(OTHER).attr("participant", jid(OTHER));
+    let offered = action("offer", "c1", PN)
+        .attr("group-jid", jid(GROUP))
+        .build();
+    assert_eq!(ring(&session, doing(rung, offered)).await, []);
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+}
+
+/// Every place an offer names someone, each with nobody else there held.
+#[tokio::test]
+async fn a_call_that_names_a_held_address_anywhere_is_no_line() {
+    let in_group = |creator| {
+        action("offer", "c1", creator)
+            .attr("group-jid", jid(GROUP))
+            .build()
+    };
+    let device = NodeBuilder::new("device")
+        .attr("jid", jid("15550002222:7@s.whatsapp.net"))
+        .build();
+    let said = action("offer", "c1", LID)
+        .attr("caller_pn", jid(OTHER))
+        .build();
+    let numbered = user(LID).attr("user_pn", jid(OTHER)).build();
+    let places = [
+        ("from", call(OTHER, in_group(PN))),
+        (
+            "participant",
+            doing(stanza(PN).attr("participant", jid(OTHER)), in_group(PN)),
+        ),
+        (
+            "recipient",
+            doing(stanza(PN).attr("recipient", jid(OTHER)), in_group(PN)),
+        ),
+        ("call-creator", call(PN, in_group(OTHER))),
+        ("caller_pn", call(LID, said)),
+        ("a listed jid", call(PN, listing(PN, user(OTHER).build()))),
+        ("a listed number", call(PN, listing(PN, numbered))),
+        (
+            "a listed device",
+            call(PN, listing(PN, user(LID).children([device]).build())),
+        ),
+    ];
+    for (place, event) in places {
+        let (h, session) = linked().await;
+        h.set("+15550002222", HeldBy::Person, Delete::Now);
+
+        assert_eq!(ring(&session, event).await, [], "{place}");
+
+        let kept = (h.count("wa_lines"), h.count("wa_chats"));
+        assert_eq!(kept, (0, 0), "{place}");
+    }
+}
+
+/// The account is in every call it is offered, so a hold on the chat with oneself is of no call.
+#[tokio::test]
+async fn my_own_address_in_an_offer_holds_no_call() {
+    let (h, session) = linked().await;
+    // The hold covers the account's linked id too.
+    session
+        .put_lid_mapping(&mapping("999000999", "15550009999"))
+        .await
+        .unwrap();
+    h.set("+15550009999", HeldBy::Person, Delete::Now);
+
+    let mine = user(OWN_LID).attr("user_pn", jid(OWN)).build();
+    let rung = stanza(PN).attr("recipient", jid(OWN_LID));
+    let changed = ring(&session, doing(rung, listing(PN, mine))).await;
+
+    assert_eq!(changed.len(), 1);
+}
+
+/// The name on a stanza is its sender's, so it names a caller only when they sent it.
+#[tokio::test]
+async fn a_call_takes_its_name_only_from_the_callers_own_stanza() {
+    let (h, session) = linked().await;
+    let in_group = |id| {
+        action("offer", id, PN)
+            .attr("group-jid", jid(GROUP))
+            .build()
+    };
+
+    ring(&session, call(OTHER, offer("c1", PN))).await;
+    ring(&session, call(OTHER, in_group("c2"))).await;
+    let rung = stanza(PN).attr("participant", jid(OTHER));
+    ring(&session, doing(rung, in_group("c3"))).await;
+    assert_eq!(
+        h.text("SELECT sender_name FROM wa_lines ORDER BY msg_id"),
+        ["+15550001111", "+15550001111", "+15550001111"]
+    );
+    assert_eq!(h.count("wa_chats WHERE name = 'Pat'"), 0);
+
+    let rung = stanza(OTHER).attr("participant", jid("15550001111:2@s.whatsapp.net"));
+    ring(&session, doing(rung, in_group("c4"))).await;
+    assert_eq!(
+        h.text("SELECT sender_name FROM wa_lines WHERE msg_id = 'c4'"),
+        ["Pat"]
+    );
 }
 
 /// A hold stores nothing new, while what brain had waits for the person's yes.

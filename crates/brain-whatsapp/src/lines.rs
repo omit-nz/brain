@@ -11,7 +11,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use brain_index::whatsapp::{
     DELETED, REMOVED, UNREAD, UNREADABLE, VIDEO_CALL, VOICE_CALL, WaChange, WaLine, WaMissing,
-    WaNamed, WaQuote,
+    WaNamed, WaQuote, in_mark,
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -61,6 +61,7 @@ enum Said<'a> {
     /// A message that could not be decrypted.
     Lost,
     Call {
+        offer: &'a IncomingCall,
         video: bool,
     },
 }
@@ -290,7 +291,7 @@ fn content(message: &wa::Message) -> Option<Content<'_>> {
         });
     }
     if let Some(m) = message.document_message.as_option() {
-        let named = given(&m.file_name).unwrap_or("file");
+        let named = in_mark(given(&m.file_name).unwrap_or("file"));
         let long = m.file_length.map(|bytes| format!(", {}", size(bytes)));
         let mut text = reference(
             "document",
@@ -306,7 +307,7 @@ fn content(message: &wa::Message) -> Option<Content<'_>> {
         return Some(said("sticker", text, m.context_info.as_option()));
     }
     let m = message.location_message.as_option()?;
-    let text = reference("location", given(&m.name).map(str::to_owned));
+    let text = reference("location", given(&m.name).map(in_mark));
     Some(said("location", text, m.context_info.as_option()))
 }
 
@@ -516,8 +517,8 @@ impl<'a, 'b> Who<'a, 'b> {
         let said = match heard.said {
             Said::Message(message) => content(message),
             Said::Lost => Some(bare(UNREADABLE, "[could not read this message]")),
-            Said::Call { video: true } => Some(bare(VIDEO_CALL, "")),
-            Said::Call { video: false } => Some(bare(VOICE_CALL, "")),
+            Said::Call { video: true, .. } => Some(bare(VIDEO_CALL, "")),
+            Said::Call { video: false, .. } => Some(bare(VOICE_CALL, "")),
         };
         let Some(said) = said else {
             return Ok(None);
@@ -535,6 +536,16 @@ impl<'a, 'b> Who<'a, 'b> {
         // other.
         if self.held(&chat, &sender)? {
             return Ok(None);
+        }
+        // A call names more people than its line does, and a hold of any of them, whoever
+        // holds, keeps the whole call out. The account's own is in every call.
+        if let Said::Call { offer, .. } = heard.said {
+            for address in named(offer) {
+                let address = self.canonical(address)?;
+                if self.own.as_ref() != Some(&address) && self.held(&address, &address)? {
+                    return Ok(None);
+                }
+            }
         }
         let wa = self.tx.wa;
         let [chat_hash, sender_hash] = [&chat, &sender].map(|a| self.hash(a));
@@ -745,6 +756,30 @@ fn live(messages: &[InboundMessage]) -> Brought<'_> {
     brought
 }
 
+/// Everyone an offer names. The group it is in is not among them: that is its line's chat.
+fn named(offer: &IncomingCall) -> impl Iterator<Item = &Jid> {
+    let caller_pn = match &offer.action {
+        CallAction::Offer { caller_pn, .. } => caller_pn.as_ref(),
+        _ => None,
+    };
+    let listed = offer.group.iter().flat_map(|group| &group.participants);
+    let listed = listed.flat_map(|one| {
+        let devices = one.devices.iter().map(|device| &device.jid);
+        [Some(&one.jid), one.pn.as_ref()]
+            .into_iter()
+            .flatten()
+            .chain(devices)
+    });
+    let others = [
+        Some(&offer.from),
+        offer.participant.as_ref(),
+        offer.recipient.as_ref(),
+        Some(offer.action.call_creator()),
+        caller_pn,
+    ];
+    others.into_iter().flatten().chain(listed)
+}
+
 /// The line an offer is, of a call that came in. Nothing else the port says of a call is one. The
 /// number an offer may say is for the port to learn, or not to: it does before it tells of the call.
 fn rung(call: &IncomingCall) -> Brought<'_> {
@@ -771,7 +806,12 @@ fn rung(call: &IncomingCall) -> Brought<'_> {
     let (Some(chat), Some(at)) = (chat, at) else {
         return brought;
     };
-    let name = call.notify.as_deref();
+    // The stanza's name is its sender's, who need not be who started the call.
+    let sender = call.participant.as_ref().unwrap_or(&call.from);
+    let name = call
+        .notify
+        .as_deref()
+        .filter(|_| sender.to_user_jid() == call_creator.to_user_jid());
     brought.heard.push(Heard {
         chat: chat.clone(),
         sender: call_creator.clone(),
@@ -780,7 +820,10 @@ fn rung(call: &IncomingCall) -> Brought<'_> {
         at,
         push_name: name.unwrap_or_default(),
         chat_name: name.filter(|_| direct(chat)),
-        said: Said::Call { video: *is_video },
+        said: Said::Call {
+            offer: call,
+            video: *is_video,
+        },
     });
     brought
 }
