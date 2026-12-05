@@ -234,13 +234,13 @@ Done 4 December: the crate exists and the port builds on this Mac with `tokio-ru
 ### Task 9: Calls
 
 **Files:**
-- Modify: `crates/brain/src/whatsapp/lines.rs`, `crates/brain/src/whatsapp/render.rs`, `crates/brain/tests/it/whatsapp_notes.rs`
+- Modify: `crates/brain-whatsapp/src/lines.rs`, `crates/brain-index/src/whatsapp.rs`, `crates/brain/src/whatsapp/render.rs`; tests in `crates/brain-whatsapp/tests/it/{client,gate,lines}.rs` and `crates/brain/src/whatsapp/render/tests.rs`
 
-- [ ] **Step 1: Write the failing tests**: `incoming_call_is_a_log_line_with_duration_when_known`, `missed_call_is_a_log_line`, `call_events_fire_with_voip_off_on_the_harness`, `calls_never_send_accept_or_media_stanzas` (the allowlist test over a call session).
+- [ ] **Step 1: Write the failing tests**: `incoming_call_is_a_log_line_with_duration_when_known`, `a_call_nobody_answered_is_a_line_that_does_not_say_missed`, `a_call_offered_while_brain_was_away_is_no_line`, `call_events_fire_with_voip_off_on_the_harness`, `calls_never_send_accept_or_media_stanzas` (the allowlist test over a call session), `a_call_that_names_a_held_address_anywhere_is_no_line`.
 - [ ] **Step 2: Run them to see them fail.**
 Calls come from `IncomingCall` actions keyed on call id. With call control, which is off, left out, `MissedCall` is told only for an offer replayed offline and `CallEndedElsewhere` never; neither makes a line (spec rulings).
 
-- [ ] **Step 3: Map `IncomingCall`, `MissedCall` and `CallEndedElsewhere` to lines; no duration is invented. If the events do not fire with voip off, there is no call line and the spec is corrected.**
+- [ ] **Step 3: Map the offer of `IncomingCall` to a line and the length a `terminate` says onto it; no duration, "missed" or "answered" is invented, and `MissedCall` makes no line. A hold of anyone the offer names keeps the call out.**
 - [ ] **Step 4: Run to pass.**
 - [ ] **Step 5: Commit.**
 
