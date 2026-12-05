@@ -273,6 +273,12 @@ pub const REMOVED: &str = "removed";
 pub const VOICE_CALL: &str = "call: voice";
 pub const VIDEO_CALL: &str = "call: video";
 
+/// Another's name as a mark of brain's says it, with nothing in it that ends the mark or the
+/// part of the mark the name is.
+pub fn in_mark(name: &str) -> String {
+    name.replace('[', "(").replace(']', ")").replace(',', ";")
+}
+
 /// The `kind` and the words of a line whose edit could not be read, or could not be told from
 /// another.
 pub const UNREAD: (&str, &str) = ("unread", "[could not read this edit]");

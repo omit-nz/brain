@@ -146,8 +146,8 @@ fn a_changed_line_says_what_was_done_to_it() {
     );
 }
 
-/// A call says who called and, when it was told, how long it lasted. Its bracket is escaped as a
-/// reference's is, so no name makes a link of it.
+/// A call says who called and, when it was told, how long it lasted. No name closes its bracket,
+/// makes a link of it, or says a length nothing told.
 #[test]
 fn a_call_is_a_line_that_names_the_caller_and_its_length() {
     let h = chats();
@@ -156,6 +156,7 @@ fn a_call_is_a_line_that_names_the_caller_and_its_length() {
         ("07:00", "Ana", "call: voice", ""),
         ("07:01", "x](http://example.com)", "call: video", "12:34"),
         ("07:02", "[[Other]]", "call: voice", "0:09"),
+        ("07:03", "Ana, 59:00", "call: voice", ""),
     ];
     for (time, name, kind, lasted) in calls {
         let at = format!("{DAY}T{time}:00Z");
@@ -186,8 +187,9 @@ fn a_call_is_a_line_that_names_the_caller_and_its_length() {
     assert_eq!(
         lines,
         "09:00 \\[call: voice, from Ana]\n\
-         09:01 \\[call: video, from x](http://example.com), 12:34]\n\
-         09:02 \\[call: voice, from \\[\\[Other]], 0:09]\n"
+         09:01 \\[call: video, from x)(http://example.com), 12:34]\n\
+         09:02 \\[call: voice, from ((Other)), 0:09]\n\
+         09:03 \\[call: voice, from Ana; 59:00]\n"
     );
 }
 
