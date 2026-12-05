@@ -63,7 +63,7 @@ brain can link to your WhatsApp account as one more linked device and keep your 
 
 WhatsApp's terms bar unofficial apps like this one. Your account can be warned, restricted or banned, and brain cannot promise otherwise.
 
-**Before you link.** If anyone's messages must not reach your AI tool, such as a client whose agreement with you does not allow it, hold them first: `brain whatsapp hold --number <number with the country code>`. That keeps out their own chat and what they write in groups ([Limits](#limits) says when it can come late).
+**Before you link.** Try it on a spare number and phone first, for a week with no warning, before the number your work depends on. If anyone's messages must not reach your AI tool, such as a client whose agreement with you does not allow it, hold them first: `brain whatsapp hold --number <number with the country code>`. That keeps out their own chat and what they write in groups ([Limits](#limits) says when it can come late).
 
 **Linking.** A system window says what will be read and asks you. brain then shows a code to scan with your phone, and after the scan a window lists your chats so you can tick the ones to keep out. Nothing becomes a note until you have answered.
 
