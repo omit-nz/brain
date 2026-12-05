@@ -116,9 +116,6 @@ pub fn recognise(store: &Store, vault: &Vault) -> anyhow::Result<()> {
             found.push((dir, mark));
         }
     }
-    if found.is_empty() {
-        return Ok(());
-    }
     store.wa_write(|tx| {
         // Asked here, so a folder a hold queued meanwhile stays on its way out.
         let queued = tx.queued(&id)?;

@@ -31,7 +31,7 @@ CREATE TABLE wa_folders (
     -- A chat's folder is its own, on a disk that ignores case too.
     dir TEXT NOT NULL COLLATE NOCASE,
     -- Whose it is. A folder found by its mark says only a digest of that, `mark`, and is no
-    -- chat's until brain next has a hash that digest is of.
+    -- chat's until brain next has a hash that digest is of, which takes the mark's place.
     jid_hash BLOB,
     mark BLOB,
     PRIMARY KEY (vault, dir)

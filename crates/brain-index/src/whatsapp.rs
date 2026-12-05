@@ -994,7 +994,7 @@ impl WaTx<'_> {
     /// Records `dir` of the vault `vault` as a folder of the chat `jid_hash`.
     pub fn record_folder(&self, vault: &str, dir: &str, jid_hash: &[u8]) -> anyhow::Result<()> {
         self.0.execute(
-            "INSERT OR IGNORE INTO wa_folders(vault, dir, jid_hash) VALUES (?1, ?2, ?3)",
+            "INSERT INTO wa_folders(vault, dir, jid_hash) VALUES (?1, ?2, ?3)",
             params![vault, dir, jid_hash],
         )?;
         Ok(())
@@ -1007,7 +1007,7 @@ impl WaTx<'_> {
             "INSERT OR IGNORE INTO wa_folders(vault, dir, mark) VALUES (?1, ?2, ?3)",
             params![vault, dir, mark],
         )?;
-        let mut st = self.0.prepare("SELECT DISTINCT jid_hash FROM wa_holds")?;
+        let mut st = self.0.prepare("SELECT jid_hash FROM wa_holds")?;
         let held = st.query_map([], |r| r.get(0))?;
         for jid_hash in held.collect::<Result<Vec<Vec<u8>>, _>>()? {
             if self.claim_folders(&jid_hash)?.is_some() {
@@ -1023,7 +1023,7 @@ impl WaTx<'_> {
     /// Gives the chat `jid_hash` the folders found with its mark, and returns one of them.
     pub fn claim_folders(&self, jid_hash: &[u8]) -> anyhow::Result<Option<String>> {
         let mut st = self.0.prepare_cached(
-            "UPDATE wa_folders SET jid_hash = ?1 WHERE jid_hash IS NULL AND mark = ?2
+            "UPDATE wa_folders SET jid_hash = ?1, mark = NULL WHERE mark = ?2
              RETURNING dir",
         )?;
         let claimed = st.query_map(params![jid_hash, folder_mark(jid_hash)], |r| r.get(0))?;

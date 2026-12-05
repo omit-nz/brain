@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use brain_index::db::{self, Durability};
 use brain_index::store::{self, MIGRATIONS, Store, Updating};
+use brain_index::whatsapp::folder_mark;
 use brain_index::whatsapp::{
     DELETED, Delete, HeldBy, WaAccount, WaChange, WaChat, WaLine, WaNamed, WaRequest, WaState, WaTx,
 };
@@ -3394,6 +3395,41 @@ fn a_hold_made_since_the_copy_is_gone_after_a_restore() {
     let listed = store.wa_chats().unwrap();
     let listed: Vec<&str> = listed.iter().map(|chat| chat.name.as_str()).collect();
     assert_eq!(listed, ["Ana"]);
+}
+
+/// A folder found by its mark is claimed once, so a delete the person said no to is not asked
+/// about again as another folder is found. One found under a name on record already, as two
+/// folders a case apart are, changes nothing.
+#[test]
+fn a_found_folder_is_claimed_once() {
+    let f = Fixture::new();
+    pass(&f);
+    execute(
+        f.data.path(),
+        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person'), (X'0B', 'person')",
+    );
+    let store = Store::open(f.data.path()).unwrap();
+    let vault: String = one(&f.store(), "SELECT id FROM vaults", []);
+    let found = |dir: &str, whose: u8| {
+        let mark = folder_mark(&[whose]);
+        store
+            .wa_write(|tx| tx.found_folder(&vault, dir, &mark))
+            .unwrap();
+    };
+    found("Ana", 0x0a);
+    execute(f.data.path(), "UPDATE wa_holds SET delete_pending = 0");
+
+    found("Ben", 0x0b);
+    found("ana", 0x0a);
+
+    let asked: String = one(
+        &f.store(),
+        "SELECT group_concat(hex(jid_hash)) FROM wa_holds WHERE delete_pending",
+        [],
+    );
+    assert_eq!(asked, "0B");
+    let folders: i64 = one(&f.store(), "SELECT count(*) FROM wa_folders", []);
+    assert_eq!(folders, 2);
 }
 
 /// With no copy to bring back, the store brain starts has no hold in it.

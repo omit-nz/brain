@@ -1346,6 +1346,21 @@ fn a_folder_on_record_under_another_form_of_its_name_is_recorded_once() {
     assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["\u{e9}mile"]);
 }
 
+/// A look that cannot read the chat folders says it failed.
+#[test]
+fn a_look_that_cannot_read_the_chat_folders_says_so() {
+    let h = chats();
+    let chats = Path::new("0-inbox/whatsapp");
+    write_atomic(&h.vault.root, chats, b"mine", Privacy::Normal).unwrap();
+    let mut idx = h.index();
+    let now = Timestamp::UNIX_EPOCH;
+
+    let failed = tend(&h.dirs, &h.vault, &mut idx, &mut Tending::default(), now);
+
+    let failed = failed.unwrap_err().to_string();
+    assert!(failed.starts_with("brain could not write"), "{failed}");
+}
+
 /// A lost Names key makes another, under which no mark brain left matches anyone.
 #[test]
 fn under_another_names_key_old_notes_are_left_as_they_are() {
