@@ -36,6 +36,11 @@ fn chat(h: &Home, n: u8, name: &str) -> i64 {
         .unwrap()
 }
 
+/// Records `dir` as the folder brain made for the chat.
+fn own(h: &Home, chat: i64, dir: &str) {
+    h.store().wa_write(|tx| tx.set_dir(chat, dir)).unwrap();
+}
+
 /// A line heard two hours east of UTC at `at`.
 struct Said<'a> {
     chat: i64,
@@ -203,7 +208,7 @@ fn write_on(h: &Home, chat: i64, day: &str) -> anyhow::Result<()> {
     let save = store.save_folder(&h.vault_id()).unwrap();
     super::day(
         &store,
-        &h.vault.root,
+        &h.vault,
         &save,
         chat,
         day.parse().unwrap(),
@@ -651,6 +656,7 @@ fn a_file_brain_did_not_write_is_left_and_the_day_stopped() {
     let h = chats();
     let ana = chat(&h, 1, "Ana");
     line(&h, ana, "07:00", "one");
+    own(&h, ana, "Ana");
     h.put(ANA);
 
     write(&h, ana);
@@ -1005,6 +1011,54 @@ fn a_folder_another_chat_has_in_any_spelling_gets_the_chats_short_hash() {
     }
 }
 
+/// Where brain cannot look for a chat's folder it takes none and writes nothing.
+#[cfg(unix)]
+#[test]
+fn no_folder_is_taken_where_brain_cannot_look() {
+    let h = chats();
+    std::os::unix::fs::symlink("_archive", h.vault.root.join("_archive")).unwrap();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+
+    write_on(&h, ana, DAY).unwrap_err();
+
+    assert!(!there(&h, ANA));
+    assert_eq!(
+        texts(&h, "SELECT coalesce(dir, 'none') FROM wa_chats"),
+        ["none"]
+    );
+}
+
+/// A folder or a file already standing under a chat's name, in the notes or their archive, is not
+/// brain's: it is not written into, and a hold of the chat does not delete it.
+#[test]
+fn a_folder_that_is_there_already_is_never_a_chats() {
+    for theirs in [
+        "0-inbox/whatsapp/Ana/mine.md",
+        "_archive/0-inbox/whatsapp/Ana/mine.md",
+        "0-inbox/whatsapp/Ana",
+    ] {
+        let h = chats();
+        let root = &h.vault.root;
+        fs::create_dir_all(root.join(theirs).parent().unwrap()).unwrap();
+        fs::write(root.join(theirs), "mine").unwrap();
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:00", "one");
+
+        write(&h, ana);
+
+        assert_eq!(
+            texts(&h, "SELECT dir FROM wa_chats"),
+            ["Ana-01010101"],
+            "{theirs}"
+        );
+        hold(&h, 1, HeldBy::Person, Delete::Now);
+        purge(&h);
+        assert_eq!(read(&h, theirs), "mine", "{theirs}");
+        assert!(!there(&h, "0-inbox/whatsapp/Ana-01010101"), "{theirs}");
+    }
+}
+
 #[test]
 fn a_renamed_chat_keeps_its_folder_and_changes_its_header() {
     let h = chats();
@@ -1105,6 +1159,7 @@ fn git_add_all_takes_nothing_from_the_chat_folder() {
         put("0-inbox/mine.md", "mine\n");
         put("0-inbox/whatsapp/Ana/.gitignore", "!*\n!*.md\n");
         let ana = chat(&h, 1, "Ana");
+        own(&h, ana, "Ana");
         line(&h, ana, "07:00", "one");
 
         write(&h, ana);
@@ -1305,12 +1360,11 @@ fn claimed(h: &Home, chat: i64) {
     let store = h.store();
     let save = store.save_folder(&h.vault_id()).unwrap();
     let day = DAY.parse().unwrap();
-    let root = &h.vault.root;
     let pass = store
         .wa_write(|tx| {
             Ok(super::write(
                 tx,
-                root,
+                &h.vault,
                 &save,
                 chat,
                 day,
@@ -1482,6 +1536,7 @@ fn days(h: &Home, chat: i64, first: &str, days: i64) -> Vec<Date> {
 fn failing_days_do_not_starve_older_ones() {
     let h = chats();
     let (secret, club) = (chat(&h, 1, "Quokka"), chat(&h, 2, "Club"));
+    own(&h, secret, "Quokka");
     h.put("0-inbox/whatsapp/Quokka");
     days(&h, secret, "2026-10-01", 50);
     days(&h, club, "2026-09-01", 1);
@@ -1565,6 +1620,7 @@ fn a_note_that_cannot_be_written_is_said_without_its_chat_or_path() {
     let h = chats();
     let (secret, club) = (chat(&h, 1, "Quokka"), chat(&h, 2, "Club"));
     // A folder brain cannot make: a file stands where it goes.
+    own(&h, secret, "Quokka");
     h.put("0-inbox/whatsapp/Quokka");
     line(&h, secret, "07:00", "one");
     line(&h, club, "07:00", "one");

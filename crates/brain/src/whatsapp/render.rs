@@ -75,7 +75,7 @@ impl Renderer {
         let mut failed = Ok(());
         for (chat, date) in due.into_iter().take(TURN) {
             self.last.insert(chat, now);
-            let written = day(&store, &vault.root, &save, chat, date, now);
+            let written = day(&store, vault, &save, chat, date, now);
             match written {
                 Ok(true) => self.unsettled.remove(&(chat, date)),
                 _ => self.unsettled.insert((chat, date), self.turns),
@@ -95,18 +95,18 @@ pub fn unnamed(error: anyhow::Error) -> anyhow::Error {
     anyhow!("brain could not write a chat's note: {why}")
 }
 
-/// Writes the note of the chat `chat` for `day` into the vault at `root`, when brain may. What it
+/// Writes the note of the chat `chat` for `day` into `vault`, when brain may. What it
 /// did before a failure stays recorded. `false` when the day is still to be written.
 pub fn day(
     store: &Store,
-    root: &Path,
+    vault: &Vault,
     save: &Path,
     chat: i64,
     day: Date,
     now: Timestamp,
 ) -> anyhow::Result<bool> {
     // Each pass is one transaction from its first read to its record, so no hold passes it.
-    let pass = || store.wa_write(|tx| Ok(write(tx, root, save, chat, day, now)))?;
+    let pass = || store.wa_write(|tx| Ok(write(tx, vault, save, chat, day, now)))?;
     // The first records what is about to be written, the second writes it. Rows that change
     // between the two have the second record anew, and a later turn writes.
     let mut done = pass()?;
@@ -182,7 +182,7 @@ pub fn resume(
         }
         tx.drop_day(chat, day)
     })?;
-    self::day(store, &vault.root, &save, chat, day, now).map(drop)
+    self::day(store, vault, &save, chat, day, now).map(drop)
 }
 
 /// Moves what stands where the files of `parts` go into the archive.
@@ -229,12 +229,13 @@ struct File<'a> {
 
 fn write(
     tx: &WaTx,
-    root: &Path,
+    vault: &Vault,
     save: &Path,
     chat: i64,
     day: Date,
     now: Timestamp,
 ) -> anyhow::Result<Pass> {
+    let root = vault.root.as_path();
     let Some(noted) = tx.noted(chat)? else {
         return Ok(Pass::Settled);
     };
@@ -252,15 +253,18 @@ fn write(
     if lines.is_empty() {
         return settled();
     }
+    let chats = save.join(FOLDER);
     let dir = match &noted.dir {
         Some(dir) => dir.clone(),
         None => {
-            let dir = new_folder(&noted, &tx.dirs(&noted.vault)?);
+            // Where a hold of the chat deletes its folder, whole.
+            let archived = vault.layout.archive.join(&chats);
+            let places = [root.join(&chats), root.join(archived)];
+            let dir = new_folder(&noted, &tx.dirs(&noted.vault)?, &places)?;
             tx.set_dir(chat, &dir)?;
             dir
         }
     };
-    let chats = save.join(FOLDER);
     let before = day.yesterday()?;
     let linked =
         !tx.day_parts(chat, before)?.is_empty() || !tx.shown_lines(chat, before)?.is_empty();
@@ -411,8 +415,9 @@ fn keep_out_of_git(root: &Path, folder: &Path) -> anyhow::Result<()> {
     .context(failed)
 }
 
-/// A folder name for a chat that no other chat of its vault has, however a disk compares names.
-fn new_folder(noted: &WaNoted, taken: &[String]) -> String {
+/// A folder name for a chat that no other chat of its vault has, however a disk compares names,
+/// and under which nothing stands in `places`: what is there already is not brain's.
+fn new_folder(noted: &WaNoted, taken: &[String], places: &[PathBuf]) -> io::Result<String> {
     let taken: Vec<String> = taken.iter().map(|dir| fold(dir)).collect();
     let base = plain_name(&noted.name);
     let short: String = noted
@@ -423,14 +428,25 @@ fn new_folder(noted: &WaNoted, taken: &[String]) -> String {
         .collect();
     let mut dir = base.clone();
     let mut n = 1;
-    while taken.contains(&fold(&dir)) {
+    while taken.contains(&fold(&dir)) || stands(places, &dir)? {
         dir = match n {
             1 => format!("{base}-{short}"),
             n => format!("{base}-{short}-{n}"),
         };
         n += 1;
     }
-    dir
+    Ok(dir)
+}
+
+/// Whether anything is called `name` in one of `places`, as the disk itself compares names.
+fn stands(places: &[PathBuf], name: &str) -> io::Result<bool> {
+    for place in places {
+        match fs::symlink_metadata(place.join(name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            found => return found.map(|_| true),
+        }
+    }
+    Ok(false)
 }
 
 /// `name` as a file system that ignores case, and how accents are composed, compares it.
