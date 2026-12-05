@@ -935,7 +935,7 @@ async fn a_hold_takes_what_arriving_messages_made() {
     }
 }
 
-/// Keeps a message saying `text` that `sender` wrote in `chat`, and says how many days changed.
+/// Keeps a message saying `text` that `sender` wrote in `chat`.
 async fn keep(session: &SessionStore, chat: &str, sender: &str, text: &str) {
     let mut info = MessageInfo {
         source: MessageSource {

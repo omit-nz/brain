@@ -462,7 +462,6 @@ impl SessionStore {
         self.blocking(|rows| rows.write(f)).await
     }
 
-    /// Takes what a transaction deleted out of the log.
     /// The linked ids still without a number, each under its hash and with how often it was
     /// looked up.
     pub async fn pending_lids(&self) -> Result<Vec<(Vec<u8>, String, u32)>> {
@@ -478,6 +477,7 @@ impl SessionStore {
         .await
     }
 
+    /// Takes what a transaction deleted out of the log.
     pub(crate) async fn empty_log(&self) -> Result<()> {
         self.blocking(|rows| {
             let store = rows.store.lock().expect("the store's lock");
