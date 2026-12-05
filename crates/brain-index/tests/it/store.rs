@@ -3172,6 +3172,36 @@ fn a_day_let_back_in_since_it_was_listed_is_still_owed_its_purge() {
     assert_eq!(store.wa_withdrawn("v").unwrap().len(), 1);
 }
 
+/// A hold takes its chat's marks while the daemon purges what it listed. A mark made after that
+/// is another one, which that purge does not answer for.
+#[test]
+fn a_mark_gone_since_it_was_listed_lends_no_other_its_place() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "UPDATE wa_days SET stopped = 1;
+         INSERT INTO wa_withdrawn(chat, day, path) VALUES (7, '2026-12-04', 'a.md');",
+    );
+    let listed = store.wa_withdrawn("v").unwrap();
+
+    hold_chat(&store, &[0x0a]);
+    let of = WaNamed {
+        chats: [&[0x0b], &[0x0b]],
+        senders: [&[1], &[1]],
+        msg_id: "M",
+    };
+    let delete = WaChange::Delete {
+        kind: DELETED,
+        utc_offset: 0,
+    };
+    store
+        .wa_write(|tx| tx.change(&of, delete, 1).map(drop))
+        .unwrap();
+    store.wa_forgot_withdrawn(&listed).unwrap();
+
+    assert_eq!(store.wa_withdrawn("v").unwrap().len(), 1);
+}
+
 /// A day nothing was written for leaves nothing to purge, and another vault's days are not this
 /// one's.
 #[test]
