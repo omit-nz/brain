@@ -586,7 +586,9 @@ fn words_never_land_on_a_line_that_changed_while_it_was_heard() {
 
 #[test]
 fn a_line_that_changed_before_its_audio_was_fetched_has_none_fetched() {
-    for (change, left) in CHANGES {
+    // An unlink keeps lines, so words already being heard still land; it only fetches no more.
+    let unlinking = ("UPDATE wa_account SET request = 'unlink'", WAITING);
+    for (change, left) in CHANGES.into_iter().chain([unlinking]) {
         let (h, cdn) = noted(&tone(1));
         let meet = FakeMeet::saying(Some("made up"));
         let mut deps = on(&h, &cdn, &Hands::new());

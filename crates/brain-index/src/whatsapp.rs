@@ -1557,8 +1557,13 @@ const AWAITED: &str = "l.voice = 'pending' AND l.state = 'live' AND NOT EXISTS(
     SELECT 1 FROM wa_holds h
     WHERE h.jid_hash = c.jid_hash OR (h.jid_hash = l.sender AND h.held_by = 'crm'))";
 
-/// The voice note to hear next, with its row and how often it was tried: none unless the vault's
-/// account is linked, to stay, and its person has seen the hold screen.
+/// SQL for: audio of the chat `c` may be fetched, as its vault's account is linked, to stay, and
+/// its person has seen the hold screen.
+const FETCHING: &str = "EXISTS(SELECT 1 FROM wa_account a WHERE a.vault = c.vault
+    AND a.state = 'linked' AND a.reviewed AND a.request IS NOT 'unlink')";
+
+/// The voice note to hear next, with its row and how often it was tried: none whose audio may not
+/// be fetched.
 fn due_voice(
     conn: &Connection,
     vault: &str,
@@ -1567,9 +1572,7 @@ fn due_voice(
     conn.prepare_cached(&format!(
         "SELECT l.rowid, l.voice_tries, l.msg_id, l.media_ref
          FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
-         WHERE c.vault = ?1 AND l.voice_after <= ?2 AND {AWAITED}
-             AND EXISTS(SELECT 1 FROM wa_account a WHERE a.vault = c.vault
-                 AND a.state = 'linked' AND a.reviewed AND a.request IS NOT 'unlink')
+         WHERE c.vault = ?1 AND l.voice_after <= ?2 AND {AWAITED} AND {FETCHING}
          ORDER BY l.at DESC LIMIT 1"
     ))?
     .query_row(params![vault, now.as_second()], |r| {
@@ -1743,12 +1746,12 @@ impl Store {
         })
     }
 
-    /// Whether the line whose way to its audio is `media_ref` still waits for its words and may
-    /// have them.
+    /// Whether the line whose way to its audio is `media_ref` still waits for its words, may have
+    /// them, and may have its audio fetched.
     pub fn wa_voice_awaited(&self, media_ref: &[u8]) -> anyhow::Result<bool> {
         let awaited = format!(
             "SELECT EXISTS(SELECT 1 FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
-             WHERE l.media_ref = ?1 AND {AWAITED})"
+             WHERE l.media_ref = ?1 AND {AWAITED} AND {FETCHING})"
         );
         Ok(self.conn.query_row(&awaited, [media_ref], |r| r.get(0))?)
     }
