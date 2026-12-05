@@ -34,6 +34,50 @@ struct AppleTranscriber: Transcriber {
         withExtendedLifetime(analyzer) {}
         return heard
     }
+
+    /// The words of 16 kHz mono samples, which are handed over in memory.
+    func words(_ samples: [Int16], locale: Locale) async throws -> String {
+        try await prepare(locale)
+        let transcriber = try await module(locale)
+        async let said = transcriber.results.reduce(into: "") { said, result in
+            said += String(result.text.characters)
+        }
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let audio = try await buffer(samples, for: transcriber)
+        let input = AsyncStream<AnalyzerInput> { feed in
+            feed.yield(AnalyzerInput(buffer: audio))
+            feed.finish()
+        }
+        if let last = try await analyzer.analyzeSequence(input) {
+            try await analyzer.finalizeAndFinish(through: last)
+        } else {
+            await analyzer.cancelAndFinishNow()
+        }
+        return try await said
+    }
+
+    /// The samples in the format the transcriber asks for.
+    private func buffer(_ samples: [Int16], for transcriber: SpeechTranscriber) async throws -> AVAudioPCMBuffer {
+        guard let given = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false),
+            let wanted = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: given),
+            let heard = AVAudioPCMBuffer(pcmFormat: given, frameCapacity: AVAudioFrameCount(samples.count)),
+            let converter = AVAudioConverter(from: given, to: wanted),
+            let converted = AVAudioPCMBuffer(
+                pcmFormat: wanted, frameCapacity: AVAudioFrameCount(Double(samples.count) * wanted.sampleRate / given.sampleRate) + 1)
+        else { throw NoEnglish() }
+        heard.frameLength = heard.frameCapacity
+        samples.withUnsafeBufferPointer { heard.int16ChannelData?[0].update(from: $0.baseAddress!, count: $0.count) }
+        // Asked for once more after it has had everything.
+        nonisolated(unsafe) var left: AVAudioPCMBuffer? = heard
+        var failure: NSError?
+        converter.convert(to: converted, error: &failure) { _, status in
+            defer { left = nil }
+            status.pointee = left == nil ? .endOfStream : .haveData
+            return left
+        }
+        if let failure { throw failure }
+        return converted
+    }
 }
 
 /// FluidAudio's offline diariser. Its models, at a revision the library pins, are fetched from

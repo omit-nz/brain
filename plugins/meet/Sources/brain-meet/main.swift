@@ -23,21 +23,29 @@ let engines = Engines(transcriber: AppleTranscriber(), diariser: FluidDiariser()
 let terminal = SystemTerminal()
 let arguments = Array(CommandLine.arguments.dropFirst())
 
-if arguments == ["check"] {
-    exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))
-}
-guard arguments.count <= 1, [nil, "retry", "drop"].contains(arguments.first) else {
+guard let mode = Mode(arguments: arguments) else {
     print("usage: brain meet [--no-ai | check | retry | drop]")
     exit(2)
+}
+if mode == .check {
+    exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))
+}
+// brain's daemon runs this one for a voice note, with none of a call's environment.
+if mode == .transcribe {
+    let heard = await transcribe(FileHandle.standardInput.readDataToEndOfFile()) { samples in
+        try await AppleTranscriber().words(samples, locale: Locale(identifier: "en_US"))
+    }
+    print(heard.said, terminator: "")
+    exit(heard.code)
 }
 guard let env = Env.from(ProcessInfo.processInfo.environment) else {
     print("run this as brain meet")
     exit(1)
 }
-switch arguments.first {
-case "retry":
+switch mode {
+case .retry:
     exit(await retry(env: env, terminal: terminal, finisher: engines))
-case "drop":
+case .drop:
     exit(await drop(env: env, terminal: terminal))
 default:
     let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "recording a call")
