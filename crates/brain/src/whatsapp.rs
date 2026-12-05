@@ -361,12 +361,14 @@ pub fn tend(
     let resumed = resume_asked(store, vault, idx, now);
     let written = kept.renderer.turn(store, vault, now);
     let forgotten = forget_withdrawn(dirs, store, vault, idx, now);
-    expired
-        .and(found)
-        .and(purged)
-        .and(resumed)
-        .and(written)
-        .and(forgotten)
+    // Each failure is said: one that stays, as an unread mark does, hides no other.
+    let failed: Vec<String> = [expired, found, purged, resumed, written, forgotten]
+        .into_iter()
+        .filter_map(Result::err)
+        .map(|e| format!("{e:#}"))
+        .collect();
+    ensure!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
 }
 
 /// Takes out of the index and the traces what is left there of words that were edited or

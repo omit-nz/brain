@@ -1470,11 +1470,17 @@ fn a_hold_reaches_a_folder_with_an_unread_mark_only_once_it_is_read() {
     bar_the_mark(&h);
     let ana = chat(&h, 1, "Ana");
     keep(&h, &said(ana, "2026-12-05T07:00:00Z", "Ana", "tomorrow"));
+    // What the daemon's log says, which README quotes.
     let look_failing = || {
         let mut idx = h.index();
         let mut kept = Tending::default();
         let now = Timestamp::UNIX_EPOCH;
-        tend(&h.dirs, &h.vault, &mut idx, &mut kept, now).expect_err("nothing was said");
+        let looked = tend(&h.dirs, &h.vault, &mut idx, &mut kept, now);
+        let said = looked.expect_err("nothing was said").to_string();
+        assert!(
+            said.starts_with("brain could not write a chat's note: "),
+            "{said}"
+        );
     };
     look_failing();
     assert!(there(&h, &format!("{SUFFIXED}/2026-12-05.md")));
@@ -1487,6 +1493,36 @@ fn a_hold_reaches_a_folder_with_an_unread_mark_only_once_it_is_read() {
     look(&h);
     assert!(!found(&h, ANA), "a held chat's old note is still found");
     assert_eq!(h.store().wa_deletes_asked().unwrap().len(), 1);
+}
+
+/// A step that fails at every look, as an unread mark does, hides no other step's failure.
+#[test]
+fn every_step_of_a_look_that_failed_is_said() {
+    let h = written_then_lost();
+    bar_the_mark(&h);
+    // A hold's delete of a path that leaves the notes, and a note for where a file stands.
+    h.queue("../outside");
+    let secret = chat(&h, 3, "Quokka");
+    own(&h, secret, "Quokka");
+    h.put("0-inbox/whatsapp/Quokka");
+    line(&h, secret, "07:00", "one");
+    let mut idx = h.index();
+    let now = Timestamp::UNIX_EPOCH;
+
+    let looked = tend(&h.dirs, &h.vault, &mut idx, &mut Tending::default(), now);
+
+    let said = format!("{:#}", looked.unwrap_err());
+    let lines: Vec<&str> = said.lines().collect();
+    let [mark, held, note] = lines[..] else {
+        panic!("{said}");
+    };
+    let unwritten = "brain could not write a chat's note: ";
+    assert!(mark.starts_with(unwritten), "{said}");
+    assert!(
+        held.starts_with("brain could not delete some of a held chat's files"),
+        "{said}"
+    );
+    assert!(note.starts_with(unwritten), "{said}");
 }
 
 /// A lost Names key makes another, under which no mark brain left matches anyone.
