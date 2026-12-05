@@ -98,8 +98,8 @@ pub enum Ask<'a> {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Answer {
+#[derive(PartialEq, Eq)]
+enum Answer {
     Yes,
     /// Not now, a close, or the 300 second give-up.
     No,
@@ -149,12 +149,6 @@ fn command(ask: &Ask<'_>) -> io::Result<(PathBuf, Vec<String>, bool)> {
         ));
     }
     Ok((PathBuf::from(OSASCRIPT), args, false))
-}
-
-/// Opens the window and waits for the answer.
-pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
-    let (program, args, stub) = command(ask)?;
-    run(&program, &args, stub)
 }
 
 /// What `osascript` is given for `ask`.
@@ -296,9 +290,18 @@ fn answered(program: &Path, status: ExitStatus, said: &str, stub: bool) -> io::R
     }
 }
 
-/// Runs a window's program to its answer; one that cannot start is an error.
-pub fn run(program: &Path, args: &[String], stub: bool) -> io::Result<Answer> {
-    let out = Command::new(program).args(args).output()?;
-    let said = String::from_utf8_lossy(&out.stderr);
-    answered(program, out.status, &said, stub)
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outside_macos_a_window_is_unsupported() {
+        let ask = Ask::Confirm {
+            title: "t",
+            text: "x",
+            yes: "y",
+        };
+        let err = command(&ask).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
 }

@@ -1502,10 +1502,10 @@ fn only_the_whatsapp_doors_take_this_computers_keychain() {
     assert_eq!(namings(&stray, live).len(), 1);
 }
 
-/// A window on this computer is a question to the person, so no test may open one: the live
-/// client alone is handed the real ones.
+/// A window on this computer is a question to the person, so no test may open one: the daemon,
+/// for its own question, and the live client alone take the real ones.
 #[test]
-fn only_the_live_file_takes_the_real_windows() {
+fn only_the_daemon_and_the_live_file_take_the_real_windows() {
     let real = concat!("System", "Windows");
     let mut files = Vec::new();
     rust_files(&root().join("crates"), &mut files);
@@ -1516,6 +1516,7 @@ fn only_the_live_file_takes_the_real_windows() {
     assert_eq!(
         found,
         [
+            Path::new("crates/brain/src/daemon.rs"),
             Path::new("crates/brain-platform/src/dialog.rs"),
             Path::new("crates/brain-whatsapp/src/live.rs"),
         ]

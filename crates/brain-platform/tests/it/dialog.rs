@@ -1,5 +1,3 @@
-#[cfg(not(target_os = "macos"))]
-use brain_platform::dialog::ask;
 use brain_platform::dialog::{Ask, osascript_args, supported};
 
 #[test]
@@ -115,24 +113,12 @@ fn a_window_is_supported_on_macos_only() {
     assert_eq!(supported(), cfg!(target_os = "macos"));
 }
 
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn outside_macos_a_window_is_unsupported() {
-    let err = ask(&Ask::Confirm {
-        title: "t",
-        text: "x",
-        yes: "y",
-    })
-    .unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
-}
-
 #[cfg(unix)]
 mod stubbed {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use brain_platform::dialog::{Answer, Ask, Window, run, spawn};
+    use brain_platform::dialog::{Ask, Window, spawn};
 
     fn stub(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("stub");
@@ -141,23 +127,28 @@ mod stubbed {
         path
     }
 
-    fn answer(body: &str, stubbed: bool) -> std::io::Result<Answer> {
+    const CONFIRM: Ask<'static> = Ask::Confirm {
+        title: "t",
+        text: "x",
+        yes: "y",
+    };
+
+    /// What a confirming window whose program is `body` answers: a yes or a no.
+    fn answer(body: &str, stubbed: bool) -> std::io::Result<bool> {
         let dir = tempfile::tempdir().unwrap();
-        run(&stub(dir.path(), body), &[], stubbed)
+        let mut window = spawn(&stub(dir.path(), body), &[], stubbed, &CONFIRM)?;
+        Ok(answered(&mut *window)?.is_some())
     }
 
     #[test]
     fn a_yes_exit_is_yes() {
-        assert_eq!(answer("exit 0", false).unwrap(), Answer::Yes);
+        assert!(answer("exit 0", false).unwrap());
     }
 
     #[test]
     fn a_no_exit_is_no() {
-        assert_eq!(
-            answer("echo '(-128)' >&2; exit 1", false).unwrap(),
-            Answer::No
-        );
-        assert_eq!(answer("exit 1", true).unwrap(), Answer::No);
+        assert!(!answer("echo '(-128)' >&2; exit 1", false).unwrap());
+        assert!(!answer("exit 1", true).unwrap());
     }
 
     #[test]
@@ -173,7 +164,8 @@ mod stubbed {
 
     #[test]
     fn a_missing_program_is_an_error() {
-        assert!(run(Path::new("/nonexistent/program"), &[], true).is_err());
+        let missing = Path::new("/nonexistent/program");
+        assert!(spawn(missing, &[], true, &CONFIRM).is_err());
     }
 
     #[test]
@@ -185,7 +177,8 @@ mod stubbed {
             &format!("printf '%s' \"$2\" > '{}'", out.display()),
         );
         let text = "x\" & do shell script \"touch pwned\" & \"";
-        run(&program, &["t".into(), text.into(), "y".into()], true).unwrap();
+        let args = ["t".into(), text.into(), "y".into()];
+        answered(&mut *spawn(&program, &args, true, &CONFIRM).unwrap()).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
         assert!(!dir.path().join("pwned").exists());
         assert!(!std::path::Path::new("pwned").exists());

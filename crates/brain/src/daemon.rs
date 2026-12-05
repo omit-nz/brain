@@ -4,9 +4,8 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -18,7 +17,7 @@ use brain_index::store::{MOVED, Store, Updating};
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
-use brain_platform::dialog::{self, Answer, Ask};
+use brain_platform::dialog::{Ask, SystemWindows, Window, Windows};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::{process, service};
@@ -119,7 +118,7 @@ struct Asking {
     folder: String,
     /// How often sharing had been turned off when it was asked for.
     offs: u64,
-    answer: Receiver<io::Result<Answer>>,
+    window: Box<dyn Window>,
 }
 
 /// One look at the share requests, which never waits: the open window's answer, or else the next
@@ -132,14 +131,14 @@ fn share_turn(
     open: &mut Option<Asking>,
 ) {
     let outcome = match open.take() {
-        Some(asking) => match asking.answer.try_recv() {
-            Err(TryRecvError::Empty) => {
+        Some(mut asking) => match asking.window.answer() {
+            None => {
                 *open = Some(asking);
                 return;
             }
-            got => got
-                .context("the window's thread stopped")
-                .and_then(|answer| answered(dirs, &asking, answer?)),
+            Some(answer) => answer
+                .map_err(anyhow::Error::from)
+                .and_then(|yes| answered(dirs, &asking, yes.is_some())),
         },
         None => match open_window(dirs, vault, idx, now) {
             Ok(window) => {
@@ -184,8 +183,8 @@ fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
     }
 }
 
-/// The window for the waiting request, on a thread of its own. The folder is resolved again here,
-/// since anything may have written the request or moved the folder.
+/// Opens the window for the waiting request. The folder is resolved again here, since anything
+/// may have written the request or moved the folder.
 fn open_window(
     dirs: &Dirs,
     vault: &Vault,
@@ -206,24 +205,22 @@ fn open_window(
     let folder = share::resolve(vault, &store.save_folder(&id)?, &request.folder)?;
     let (title, text, yes) = share::window(idx.shared_count(&folder)?, &folder);
     store.set_meta(share::OPEN, "yes")?;
-    let (tx, answer) = mpsc::channel();
-    std::thread::spawn(move || {
-        let (text, yes) = (&text, yes);
-        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
-    });
+    let window = SystemWindows.open(&Ask::Confirm {
+        title,
+        text: &text,
+        yes,
+    })?;
     Ok(Some(Asking {
         vault: id,
         folder,
         offs: request.offs,
-        answer,
+        window,
     }))
 }
 
 /// Acts on a window's answer: the one place a folder becomes shared.
-fn answered(dirs: &Dirs, asking: &Asking, answer: Answer) -> anyhow::Result<&'static str> {
-    if answer == Answer::No
-        || !Store::open(&dirs.data)?.grant_share(&asking.vault, &asking.folder, asking.offs)?
-    {
+fn answered(dirs: &Dirs, asking: &Asking, yes: bool) -> anyhow::Result<&'static str> {
+    if !yes || !Store::open(&dirs.data)?.grant_share(&asking.vault, &asking.folder, asking.offs)? {
         return Ok("no");
     }
     let said = format!(
