@@ -7,6 +7,7 @@ use brain_index::store::Store;
 use brain_platform::dialog;
 use brain_platform::keychain::{Item, KeyError, Keychain};
 use brain_whatsapp::SessionStore;
+use brain_whatsapp::hold::{self, ChatRef};
 use serde_json::json;
 use whatsapp_rust::wacore::store::Device;
 use whatsapp_rust::wacore::store::traits::DeviceStore;
@@ -60,7 +61,19 @@ fn home() -> Home {
              VALUES (1, '2026-12-04', 1, '{DAY}', X'00', 'x');"
         ),
     );
+    keyed(&h);
     h
+}
+
+/// The Names key in this home's Keychain and on record, as a link leaves them: only then has a
+/// store any chat.
+pub(crate) fn keyed(h: &Home) {
+    let chain = h.user.path().join("keychain");
+    fs::create_dir_all(&chain).unwrap();
+    fs::write(chain.join(Item::Names.service()), NAMES_KEY).unwrap();
+    let store = Store::open(&h.home.path().join("data")).unwrap();
+    let any = ChatRef::parse("+15550000000").unwrap();
+    hold::meant(&store, &Keys, &any).unwrap();
 }
 
 fn tool(h: &Home, args: serde_json::Value) -> (String, bool) {

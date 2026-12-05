@@ -104,7 +104,14 @@ impl Home {
         self.run("INSERT INTO wa_account(id, vault, state) VALUES (1, 'v', 'linked')");
     }
 
+    /// Records the Names key, as a link does before a store has any chat.
+    fn keyed(&self) {
+        let any = ChatRef::parse("+15550000000").unwrap();
+        hold::meant(&self.store(), &self.chain, &any).unwrap();
+    }
+
     pub(crate) fn session(&self) -> SessionStore {
+        self.keyed();
         let key = |item| self.chain.get(item).unwrap();
         SessionStore::new(self.store(), key(Item::Session), key(Item::Names)).unwrap()
     }
@@ -112,6 +119,7 @@ impl Home {
     /// A chat called `name` at `address`, with a line of its own words, a waiting edit and a
     /// written day.
     fn chat(&self, id: i64, address: &str, name: &str, words: &str) {
+        self.keyed();
         let conn = self.conn();
         let group = address.ends_with("@g.us");
         conn.execute(
@@ -334,6 +342,7 @@ fn a_hold_that_waits_for_a_yes_keeps_what_brain_has() {
 #[test]
 fn a_hold_with_nothing_to_delete_waits_for_nothing() {
     let h = home();
+    h.keyed();
     h.run(&format!(
         "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
          VALUES (1, 'v', X'{}', 'Ada', 0)",
@@ -1342,6 +1351,31 @@ fn an_unhold_nobody_answered_in_time_or_refused_leaves_the_hold() {
     assert!(store.wa_lifts(at(0)).unwrap().is_empty());
 }
 
+/// Before any key there is no chat and no hold, so asking after one by name, and unholding, make
+/// no Keychain item and write nothing.
+#[test]
+fn asking_after_a_chat_before_any_key_makes_nothing() {
+    let h = home();
+    for item in [Item::Session, Item::Names] {
+        h.chain.set(item, None);
+    }
+    let nobody = HoldOutcome::Nothing;
+
+    assert_eq!(h.set("Mum", HeldBy::Person, Delete::Now), nobody);
+    assert_eq!(h.set("#4", HeldBy::Person, Delete::Now), nobody);
+    assert_eq!(h.unhold("Mum", HeldBy::Person), Unheld::Nothing);
+    assert_eq!(
+        h.unhold("+15550001111", HeldBy::Person),
+        Unheld::NotHeld { by_another: false }
+    );
+
+    assert_eq!(h.chain.read(Item::Names), Err(KeyError::Missing));
+    assert_eq!(h.count("meta WHERE key = 'whatsapp.names'"), 0);
+    // A number can be held with no chat, and that makes the key.
+    h.set("+15550001111", HeldBy::Person, Delete::Now);
+    assert!(h.chain.read(Item::Names).is_ok());
+}
+
 #[test]
 fn a_lost_or_changed_names_key_never_reads_as_no_holds() {
     let h = home();
@@ -1372,9 +1406,11 @@ fn a_hold_before_any_link_makes_the_names_key_once() {
     let h = home();
     h.chain.set(Item::Session, None);
     h.chain.set(Item::Names, None);
-    h.chat(1, PN, "Ada", "words");
 
-    assert_eq!(h.set("Ada", HeldBy::Person, Delete::Now), done(false));
+    assert_eq!(
+        h.set("+15550001111", HeldBy::Person, Delete::Now),
+        done(false)
+    );
     let made = h.chain.read(Item::Names).unwrap();
     h.set("+15550002222", HeldBy::Person, Delete::Now);
 

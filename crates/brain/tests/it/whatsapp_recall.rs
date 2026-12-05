@@ -20,7 +20,7 @@ use whatsapp_rust::waproto::whatsapp as wa;
 use crate::Home;
 use crate::daemon::{Daemon, until};
 use crate::mcp::{Mcp, indexed};
-use crate::whatsapp_hold::Keys;
+use crate::whatsapp_hold::{Keys, keyed};
 
 const DAY: &str = "2026-12-04";
 const ANA: &str = "15550001111@s.whatsapp.net";
@@ -46,13 +46,7 @@ impl Link {
             .unwrap();
         // The Names key alone: a hold hashes as the link does, and with no Session key the
         // daemon dials nothing.
-        let chain = h.user.path().join("keychain");
-        fs::create_dir_all(&chain).unwrap();
-        fs::write(
-            chain.join(Item::Names.service()),
-            Keys.read(Item::Names).unwrap(),
-        )
-        .unwrap();
+        keyed(&h);
         let session = SessionStore::new(
             Store::open(&h.home.path().join("data")).unwrap(),
             Keys.get(Item::Session).unwrap(),

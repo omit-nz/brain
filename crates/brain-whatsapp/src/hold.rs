@@ -165,6 +165,10 @@ pub fn set(
     held: Held,
     now: Timestamp,
 ) -> anyhow::Result<HoldOutcome> {
+    // With no key ever, brain has seen no chat, so only a number means anyone.
+    if !matches!(chat, ChatRef::Number(_)) && store.meta(NAMES_PRINT)?.is_none() {
+        return Ok(HoldOutcome::Nothing);
+    }
     let names = names_key(keychain, &store, true)?;
     let session = session_key(keychain)?;
     store.wa_destroy(|wa| {
@@ -186,7 +190,14 @@ pub fn unhold(
     by: HeldBy,
     now: Timestamp,
 ) -> anyhow::Result<Unheld> {
-    let names = names_key(keychain, &store, true)?;
+    // With no key ever there is no hold, and none is made to find that out.
+    if store.meta(NAMES_PRINT)?.is_none() {
+        return Ok(match chat {
+            ChatRef::Number(_) => Unheld::NotHeld { by_another: false },
+            ChatRef::Name(_) | ChatRef::Id(_) => Unheld::Nothing,
+        });
+    }
+    let names = names_key(keychain, &store, false)?;
     let session = session_key(keychain)?;
     let tail = match chat {
         ChatRef::Number(digits) => digits.get(digits.len().saturating_sub(4)..),
