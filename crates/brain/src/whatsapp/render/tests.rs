@@ -1068,6 +1068,44 @@ fn a_folder_that_is_there_already_is_never_a_chats() {
     }
 }
 
+/// A folder found by its mark in one notes folder says nothing of a folder of that name in
+/// another, whether that one is the person's or another chat's.
+#[test]
+fn a_folder_found_in_one_notes_folder_takes_none_in_another() {
+    for another_chats in [false, true] {
+        let mut h = written_then_lost();
+        look(&h);
+        let notes = tempfile::tempdir().unwrap();
+        h.vault = Vault::open(notes.path()).unwrap();
+        h.store().new_record(&h.vault.root).unwrap();
+        let id = h.vault_id();
+        h.run(&format!(
+            "UPDATE wa_account SET vault = '{id}'; UPDATE vaults SET save_folder = '0-inbox'"
+        ));
+        let theirs = if another_chats {
+            let other = chat(&h, 9, "Ana");
+            line(&h, other, "07:00", "theirs");
+            look(&h);
+            ANA
+        } else {
+            let mine = "0-inbox/whatsapp/Ana/mine.md";
+            create_dir_private(h.vault.root.join(mine).parent().unwrap()).unwrap();
+            write_atomic(&h.vault.root, Path::new(mine), b"mine", Privacy::Normal).unwrap();
+            mine
+        };
+        let before = read(&h, theirs);
+        let ana = chat(&h, 1, "Ana");
+        line(&h, ana, "07:00", "one");
+
+        look(&h);
+        look(&h);
+        hold(&h, 1, HeldBy::Person, Delete::Now);
+        look(&h);
+
+        assert_eq!(read(&h, theirs), before, "another chat's: {another_chats}");
+    }
+}
+
 const NEXT: &str = "0-inbox/whatsapp/Ana/2026-12-05.md";
 const SUFFIXED: &str = "0-inbox/whatsapp/Ana-01010101";
 
@@ -1271,12 +1309,15 @@ fn a_folder_marked_for_no_chat_or_another_is_left_alone() {
     let junk = "0-inbox/whatsapp/Notes/.brain-chat";
     let mine = "0-inbox/whatsapp/Notes/mine.md";
     create_dir_private(root.join(junk).parent().unwrap()).unwrap();
+    let bytes = "0-inbox/whatsapp/Bytes/.brain-chat";
+    create_dir_private(root.join(bytes).parent().unwrap()).unwrap();
     for (path, words) in [
-        (junk, "01".repeat(32)),
-        (mine, "mine".to_string()),
-        ("0-inbox/whatsapp/list.md", "mine".to_string()),
+        (junk, "01".repeat(32).into_bytes()),
+        (bytes, vec![0xff; 129]),
+        (mine, b"mine".to_vec()),
+        ("0-inbox/whatsapp/list.md", b"mine".to_vec()),
     ] {
-        write_atomic(root, Path::new(path), words.as_bytes(), Privacy::Normal).unwrap();
+        write_atomic(root, Path::new(path), &words, Privacy::Normal).unwrap();
     }
     let ana = chat(&h, 1, "Ana");
     line(&h, ana, "07:00", "one");
@@ -1361,6 +1402,93 @@ fn a_look_that_cannot_read_the_chat_folders_says_so() {
     assert!(failed.starts_with("brain could not write"), "{failed}");
 }
 
+/// A look with no folder to take back writes nothing, so it waits for no other writer.
+#[test]
+fn a_look_with_no_folder_to_take_back_waits_for_no_writer() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    let mut idx = h.index();
+    let mut kept = Tending::default();
+    let now = Timestamp::UNIX_EPOCH;
+    tend(&h.dirs, &h.vault, &mut idx, &mut kept, now).unwrap();
+    let writer = h.sql();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    tend(&h.dirs, &h.vault, &mut idx, &mut kept, now).unwrap();
+}
+
+const MARK: &str = "0-inbox/whatsapp/Ana/.brain-chat";
+const ASIDE: &str = "0-inbox/whatsapp/Ana/aside";
+
+/// Puts a folder where Ana's mark was, which no system reads as a file.
+fn bar_the_mark(h: &Home) {
+    let root = &h.vault.root;
+    rename_within(root, Path::new(MARK), Path::new(ASIDE)).unwrap();
+    create_dir_private(&root.join(MARK)).unwrap();
+}
+
+fn unbar_the_mark(h: &Home) {
+    let root = &h.vault.root;
+    remove_any(&root.join(MARK)).unwrap();
+    rename_within(root, Path::new(ASIDE), Path::new(MARK)).unwrap();
+}
+
+/// A mark brain cannot read is not taken for no mark: the look says it failed, takes back the
+/// folders whose marks it can read, and this one once it can.
+#[test]
+fn a_mark_that_cannot_be_read_is_said_and_keeps_no_other_folder_back() {
+    let h = chats();
+    for (n, name) in [(1, "Ana"), (3, "Ben")] {
+        let chat = chat(&h, n, name);
+        line(&h, chat, "07:00", "one");
+    }
+    look(&h);
+    lose_the_store(&h);
+    bar_the_mark(&h);
+    let mut idx = h.index();
+    let now = Timestamp::UNIX_EPOCH;
+
+    let looked = tend(&h.dirs, &h.vault, &mut idx, &mut Tending::default(), now);
+
+    let failed = looked.expect_err("nothing was said").to_string();
+    assert!(failed.starts_with("brain could not write"), "{failed}");
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ben"]);
+    unbar_the_mark(&h);
+    look(&h);
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders ORDER BY dir"),
+        ["Ana", "Ben"]
+    );
+}
+
+/// Until a mark can be read its folder is not the chat's: the chat is written in a new one, and a
+/// hold leaves the old notes in search. Once it is read, deleting them waits for a yes.
+#[test]
+fn a_hold_reaches_a_folder_with_an_unread_mark_only_once_it_is_read() {
+    let h = written_then_lost();
+    bar_the_mark(&h);
+    let ana = chat(&h, 1, "Ana");
+    keep(&h, &said(ana, "2026-12-05T07:00:00Z", "Ana", "tomorrow"));
+    let look_failing = || {
+        let mut idx = h.index();
+        let mut kept = Tending::default();
+        let now = Timestamp::UNIX_EPOCH;
+        tend(&h.dirs, &h.vault, &mut idx, &mut kept, now).expect_err("nothing was said");
+    };
+    look_failing();
+    assert!(there(&h, &format!("{SUFFIXED}/2026-12-05.md")));
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look_failing();
+    assert!(found(&h, ANA));
+
+    unbar_the_mark(&h);
+    look(&h);
+    assert!(!found(&h, ANA), "a held chat's old note is still found");
+    assert_eq!(h.store().wa_deletes_asked().unwrap().len(), 1);
+}
+
 /// A lost Names key makes another, under which no mark brain left matches anyone.
 #[test]
 fn under_another_names_key_old_notes_are_left_as_they_are() {
@@ -1404,6 +1532,25 @@ fn after_a_lost_store_a_hold_reaches_only_the_chats_own_folder() {
     assert!(!there(&h, "0-inbox/whatsapp/Ana"));
     assert!(found(&h, "kept.md"));
     assert!(found(&h, "0-inbox/whatsapp/Club/2026-12-04.md"));
+}
+
+/// The archive's folders carry no mark, so with a chat's own folder gone, nothing says after a
+/// loss whose its archived notes are.
+#[test]
+fn after_a_lost_store_the_archive_alone_is_no_chats() {
+    let h = written_then_lost();
+    let root = &h.vault.root;
+    let old = "_archive/0-inbox/whatsapp/Ana/old.md";
+    create_dir_private(root.join(old).parent().unwrap()).unwrap();
+    write_atomic(root, Path::new(old), b"quokka", Privacy::Normal).unwrap();
+    remove_any(&root.join("0-inbox/whatsapp/Ana")).unwrap();
+    look(&h);
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+
+    assert_eq!(read(&h, old), "quokka");
+    assert!(!found(&h, old));
 }
 
 #[test]

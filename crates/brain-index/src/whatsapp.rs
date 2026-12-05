@@ -1010,7 +1010,7 @@ impl WaTx<'_> {
         let mut st = self.0.prepare("SELECT jid_hash FROM wa_holds")?;
         let held = st.query_map([], |r| r.get(0))?;
         for jid_hash in held.collect::<Result<Vec<Vec<u8>>, _>>()? {
-            if self.claim_folders(&jid_hash)?.is_some() {
+            if self.claim_folders(&jid_hash)? {
                 self.0.execute(
                     "UPDATE wa_holds SET delete_pending = 1 WHERE jid_hash = ?1",
                     [jid_hash],
@@ -1020,15 +1020,13 @@ impl WaTx<'_> {
         Ok(())
     }
 
-    /// Gives the chat `jid_hash` the folders found with its mark, and returns one of them.
-    pub fn claim_folders(&self, jid_hash: &[u8]) -> anyhow::Result<Option<String>> {
-        let mut st = self.0.prepare_cached(
-            "UPDATE wa_folders SET jid_hash = ?1, mark = NULL WHERE mark = ?2
-             RETURNING dir",
-        )?;
-        let claimed = st.query_map(params![jid_hash, folder_mark(jid_hash)], |r| r.get(0))?;
-        let claimed = claimed.collect::<Result<Vec<String>, _>>()?;
-        Ok(claimed.into_iter().next())
+    /// Gives the chat `jid_hash` the folders found with its mark, in whichever vault, and says
+    /// whether there were any. Which of them a vault has is `noted`'s to say.
+    pub fn claim_folders(&self, jid_hash: &[u8]) -> anyhow::Result<bool> {
+        let mut st = self
+            .0
+            .prepare_cached("UPDATE wa_folders SET jid_hash = ?1, mark = NULL WHERE mark = ?2")?;
+        Ok(st.execute(params![jid_hash, folder_mark(jid_hash)])? > 0)
     }
 
     /// The lines of a day as its note may show them, in the order they were said: none a hold

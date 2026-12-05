@@ -105,16 +105,23 @@ pub fn recognise(store: &Store, vault: &Vault) -> anyhow::Result<()> {
     let known: Vec<String> = store.wa_read(|tx| tx.dirs(&id))?;
     let known: Vec<String> = known.iter().map(|dir| fold(dir)).collect();
     let mut found = Vec::new();
+    // A mark that cannot be read is said, and keeps no other folder from being recorded.
+    let mut unread = Ok(());
     for entry in entries {
         let entry = entry?;
         let Ok(dir) = entry.file_name().into_string() else {
             continue;
         };
-        if !known.contains(&fold(&dir))
-            && let Some(mark) = marked(&entry.path(), &dir)
-        {
-            found.push((dir, mark));
+        if !known.contains(&fold(&dir)) {
+            match marked(&entry.path(), &dir) {
+                Ok(mark) => found.extend(mark.map(|mark| (dir, mark))),
+                Err(error) => unread = Err(error),
+            }
         }
+    }
+    // Most looks find nothing, and wait for no writer.
+    if found.is_empty() {
+        return Ok(unread?);
     }
     store.wa_write(|tx| {
         // Asked here, so a folder a hold queued meanwhile stays on its way out.
@@ -125,7 +132,8 @@ pub fn recognise(store: &Store, vault: &Vault) -> anyhow::Result<()> {
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(unread?)
 }
 
 /// What the file in the chat folder `dir` says: the chat's `mark`, which tells nothing without
@@ -141,12 +149,19 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The mark of the chat that the folder at `path`, named `dir`, says it is brain's folder of.
-fn marked(path: &Path, dir: &str) -> Option<Vec<u8>> {
-    let said = fs::read_to_string(path.join(MARKER)).ok()?;
-    let mark: Vec<u8> = (0..32)
+/// `None` when it has no such file, is no folder, or the file says something else.
+fn marked(path: &Path, dir: &str) -> io::Result<Option<Vec<u8>>> {
+    let said = match fs::read(path.join(MARKER)) {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        said => said?,
+    };
+    let said = String::from_utf8_lossy(&said);
+    let mark: Option<Vec<u8>> = (0..32)
         .map(|i| u8::from_str_radix(said.get(2 * i..2 * i + 2)?, 16).ok())
-        .collect::<Option<_>>()?;
-    (said == marker(&mark, dir)).then_some(mark)
+        .collect();
+    Ok(mark.filter(|mark| said == marker(mark, dir)))
 }
 
 /// Marks `folder`, which a file of the chat `jid_hash` is about to be written in.
@@ -329,7 +344,11 @@ fn write(
     // One found by its mark since the store lost its record is the chat's again.
     let had = match noted.dir.clone() {
         Some(dir) => Some(dir),
-        None => tx.claim_folders(&noted.jid_hash)?,
+        None => {
+            tx.claim_folders(&noted.jid_hash)?;
+            // Of this vault only: another's folder of the same name is not this one.
+            tx.noted(chat)?.and_then(|noted| noted.dir)
+        }
     };
     let dir = match had {
         Some(dir) => dir,
