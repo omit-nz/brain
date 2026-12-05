@@ -268,6 +268,11 @@ pub struct WaQuote<'a> {
 pub const DELETED: &str = "deleted";
 pub const REMOVED: &str = "removed";
 
+/// The `kind` of a call's line, which is also what a note calls it. Its words are how long the
+/// call lasted, or none when that was not told.
+pub const VOICE_CALL: &str = "call: voice";
+pub const VIDEO_CALL: &str = "call: video";
+
 /// The `kind` and the words of a line whose edit could not be read, or could not be told from
 /// another.
 pub const UNREAD: (&str, &str) = ("unread", "[could not read this edit]");
@@ -854,6 +859,33 @@ impl WaTx<'_> {
             st.execute(params![chat, day.to_string()])?;
         }
         Ok(())
+    }
+
+    /// Says `lasted` on the line of the call `call_id` that `caller` started, if it says no
+    /// length yet and no hold drops it: a hold stores nothing new. The days that changed.
+    pub fn call_lasted(
+        &self,
+        call_id: &str,
+        caller: &[u8],
+        lasted: &str,
+    ) -> anyhow::Result<Vec<(i64, Date)>> {
+        let found: Option<(i64, Vec<u8>)> = self
+            .0
+            .prepare_cached(
+                "SELECT l.rowid, c.jid_hash FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
+                 WHERE l.msg_id = ?1 AND l.sender = ?2 AND l.kind IN (?3, ?4) AND l.text = ''",
+            )?
+            .query_row(params![call_id, caller, VOICE_CALL, VIDEO_CALL], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        match found {
+            Some((row, chat)) if !self.drops(&chat, caller)? => self.days(
+                "UPDATE wa_lines SET text = ?2 WHERE rowid = ?1 RETURNING chat, day",
+                params![row, lasted],
+            ),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Whether the store has the line `of` names.

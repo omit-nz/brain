@@ -146,6 +146,51 @@ fn a_changed_line_says_what_was_done_to_it() {
     );
 }
 
+/// A call says who called and, when it was told, how long it lasted. Its bracket is escaped as a
+/// reference's is, so no name makes a link of it.
+#[test]
+fn a_call_is_a_line_that_names_the_caller_and_its_length() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    let calls = [
+        ("07:00", "Ana", "call: voice", ""),
+        ("07:01", "x](http://example.com)", "call: video", "12:34"),
+        ("07:02", "[[Other]]", "call: voice", "0:09"),
+    ];
+    for (time, name, kind, lasted) in calls {
+        let at = format!("{DAY}T{time}:00Z");
+        h.store()
+            .wa_write(|tx| {
+                tx.line(&WaLine {
+                    chat: ana,
+                    sender: &address(1),
+                    msg_id: time,
+                    at: at.parse().unwrap(),
+                    day: DAY.parse().unwrap(),
+                    utc_offset: 7200,
+                    sender_name: name,
+                    kind,
+                    text: Some(lasted),
+                    quote: None,
+                    media_ref: None,
+                })
+                .map(drop)
+            })
+            .unwrap();
+    }
+
+    write(&h, ana);
+
+    let note = read(&h, ANA);
+    let lines = note.split_once("2026-12-04\n\n").unwrap().1;
+    assert_eq!(
+        lines,
+        "09:00 \\[call: voice, from Ana]\n\
+         09:01 \\[call: video, from x](http://example.com), 12:34]\n\
+         09:02 \\[call: voice, from \\[\\[Other]], 0:09]\n"
+    );
+}
+
 /// A line of Ana's own chat on the day, at `time` in UTC.
 fn line(h: &Home, chat: i64, time: &str, text: &str) {
     keep(h, &said(chat, &format!("{DAY}T{time}:00Z"), "Ana", text));

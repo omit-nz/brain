@@ -13,10 +13,12 @@ use jiff::SignedDuration;
 use jiff::civil::{Date, date};
 use jiff::tz::{Offset, TimeZone};
 use whatsapp_rust::Jid;
+use whatsapp_rust::types::call::{CallAction, IncomingCall, MissedCall, MissedReason};
 use whatsapp_rust::types::events::{
     ContactUpdate, DecryptFailMode, DeleteMessageForMeUpdate, Event, GroupUpdate, InboundMessage,
     UnavailableType, UndecryptableMessage,
 };
+use whatsapp_rust::wacore::stanza::call::parse_call_stanza;
 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore::store::Device;
 use whatsapp_rust::wacore::store::traits::{DeviceStore, ProtocolStore};
@@ -24,6 +26,7 @@ use whatsapp_rust::wacore::time::Timestamp;
 use whatsapp_rust::wacore::types::message::{
     EditAttribute, MessageCategory, MessageInfo, MessageSource,
 };
+use whatsapp_rust::wacore_binary::{Node, builder::NodeBuilder};
 use whatsapp_rust::waproto::protobuf::Message as _;
 use whatsapp_rust::waproto::whatsapp as wa;
 
@@ -2671,4 +2674,350 @@ async fn a_history_chunk_that_inflates_past_the_ports_limit_is_an_error() {
 async fn a_history_chunk_that_does_not_read_is_an_error() {
     let (_h, session) = linked().await;
     assert!(session.keep_history(b"not zlib", &zone()).await.is_err());
+}
+
+// Calls.
+
+/// The `<call>` stanza `from` sends doing `action`, as the port reads it and tells of it.
+fn call(from: &str, action: Node) -> Event {
+    let node = NodeBuilder::new("call")
+        .attr("from", jid(from))
+        .attr("id", "STANZA")
+        .attr("t", seconds().to_string())
+        .attr("notify", "Pat")
+        .children([action])
+        .build();
+    let call = parse_call_stanza(&node.as_node_ref()).unwrap().unwrap();
+    Event::IncomingCall(Box::new(call))
+}
+
+/// The action `tag` on the call `id` that `creator` started.
+fn action(tag: &'static str, id: &str, creator: &str) -> NodeBuilder {
+    NodeBuilder::new(tag)
+        .attr("call-id", id.to_owned())
+        .attr("call-creator", jid(creator))
+}
+
+fn offer(id: &str, creator: &str) -> Node {
+    action("offer", id, creator).build()
+}
+
+fn video_offer(id: &str, creator: &str) -> Node {
+    let video = NodeBuilder::new("video").build();
+    action("offer", id, creator).children([video]).build()
+}
+
+/// A hang-up that says the call lasted `seconds`.
+fn ended(id: &str, creator: &str, seconds: &str) -> Node {
+    action("terminate", id, creator)
+        .attr("duration", seconds.to_owned())
+        .build()
+}
+
+/// An offer of a call among several people, in the group `group` when it names one.
+fn several(id: &str, creator: &str, group: Option<&str>) -> Node {
+    let mut info = NodeBuilder::new("group_info")
+        .attr("media", "audio")
+        .attr("transaction-id", "1")
+        .attr("connected-limit", "32");
+    if let Some(group) = group {
+        info = info.attr("group-jid", jid(group));
+    }
+    action("offer", id, creator)
+        .children([info.build()])
+        .build()
+}
+
+async fn ring(session: &SessionStore, event: Event) -> Vec<DayKey> {
+    session.keep_event(&event, &zone()).await.unwrap()
+}
+
+/// Each line as its id and its words.
+fn words_of(h: &Home) -> Vec<String> {
+    h.text("SELECT msg_id || '|' || text FROM wa_lines ORDER BY msg_id")
+}
+
+#[tokio::test]
+async fn an_incoming_call_is_a_line_of_the_callers_chat() {
+    let (h, session) = linked().await;
+
+    let device = "15550001111:2@s.whatsapp.net";
+    let changed = ring(&session, call(PN, offer("c1", device))).await;
+    ring(&session, call(PN, video_offer("c2", PN))).await;
+
+    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    assert_eq!(
+        lines(&h),
+        ["Pat|Pat|c1|call: voice|", "Pat|Pat|c2|call: video|"]
+    );
+    assert_eq!(sender_of(&h, "c1"), hash(PN));
+    assert_eq!(chat_of(&h, "c1"), hash(PN));
+    assert_eq!(
+        h.count("wa_lines WHERE voice = 'none' AND media_ref IS NULL AND state = 'live'"),
+        2
+    );
+}
+
+/// A length is the one thing said of a call after its offer. Brought again, or said otherwise,
+/// it changes nothing, and neither does the offer brought again.
+#[tokio::test]
+async fn incoming_call_is_a_log_line_with_duration_when_known() {
+    let (h, session) = linked().await;
+    ring(&session, call(PN, offer("c1", PN))).await;
+    ring(&session, call(PN, video_offer("c2", PN))).await;
+
+    let changed = ring(&session, call(PN, ended("c1", PN, "754"))).await;
+    ring(&session, call(PN, ended("c2", PN, "9"))).await;
+
+    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    let said = [
+        "Pat|Pat|c1|call: voice|12:34",
+        "Pat|Pat|c2|call: video|0:09",
+    ];
+    assert_eq!(lines(&h), said);
+    for again in [
+        ended("c1", PN, "754"),
+        ended("c1", PN, "60"),
+        offer("c1", PN),
+        video_offer("c1", PN),
+    ] {
+        assert_eq!(ring(&session, call(PN, again)).await, []);
+    }
+    assert_eq!(lines(&h), said);
+}
+
+/// With call control off no event says a call was missed, so a line says only that one came.
+#[tokio::test]
+async fn a_call_nobody_answered_is_a_line_that_does_not_say_missed() {
+    let (h, session) = linked().await;
+    ring(&session, call(PN, offer("c1", PN))).await;
+
+    let timeout = action("terminate", "c1", PN)
+        .attr("reason", "timeout")
+        .build();
+    assert_eq!(ring(&session, call(PN, timeout)).await, []);
+
+    assert_eq!(lines(&h), ["Pat|Pat|c1|call: voice|"]);
+}
+
+/// Of all a call says, only an offer is a line: not what a call does later, nor the notice of
+/// one, which names no group.
+#[tokio::test]
+async fn only_an_offer_makes_a_call_line() {
+    let (h, session) = linked().await;
+
+    let notice = action("offer_notice", "c1", PN)
+        .attr("media", "video")
+        .build();
+    for said in [
+        action("preaccept", "c1", PN).build(),
+        action("accept", "c1", PN).build(),
+        action("reject", "c1", PN).build(),
+        action("terminate", "c1", PN).build(),
+        action("transport", "c1", PN).build(),
+        action("relaylatency", "c1", PN).build(),
+        ended("c1", PN, "60"),
+        notice,
+    ] {
+        assert_eq!(ring(&session, call(PN, said)).await, []);
+    }
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+}
+
+/// An offer replayed from the offline queue reaches brain only as this, which says neither voice
+/// nor video, nor whether it was a group's, nor that the person did not answer on their phone.
+#[tokio::test]
+async fn a_call_offered_while_brain_was_away_is_no_line() {
+    let (h, session) = linked().await;
+
+    let missed = Event::MissedCall(MissedCall::new(
+        jid(PN),
+        "c1".into(),
+        Timestamp::from_secs(seconds()).unwrap(),
+        MissedReason::Offline,
+    ));
+    assert_eq!(ring(&session, missed).await, []);
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+}
+
+#[tokio::test]
+async fn a_call_with_no_time_is_no_line() {
+    let (h, session) = linked().await;
+    let action = CallAction::Offer {
+        call_id: "c1".into(),
+        call_creator: jid(PN),
+        caller_pn: None,
+        caller_country_code: None,
+        device_class: None,
+        joinable: false,
+        is_video: false,
+        audio: Vec::new(),
+        group_jid: None,
+    };
+    let untimed = IncomingCall::builder()
+        .from(jid(PN))
+        .stanza_id("STANZA".into())
+        .offline(false)
+        .action(action)
+        .build();
+
+    let event = Event::IncomingCall(Box::new(untimed));
+    assert_eq!(ring(&session, event).await, []);
+
+    assert_eq!(h.count("wa_lines"), 0);
+}
+
+#[tokio::test]
+async fn a_group_call_is_a_line_of_its_group() {
+    let (h, session) = linked().await;
+
+    let named = action("offer", "c1", OTHER)
+        .attr("group-jid", jid(GROUP))
+        .build();
+    ring(&session, call(OTHER, named)).await;
+    ring(&session, call(OTHER, several("c2", OTHER, Some(GROUP)))).await;
+
+    assert_eq!(
+        lines(&h),
+        [
+            "120363000000000001|Pat|c1|call: voice|",
+            "120363000000000001|Pat|c2|call: voice|",
+        ]
+    );
+    for id in ["c1", "c2"] {
+        assert_eq!(chat_of(&h, id), hash(GROUP));
+        assert_eq!(sender_of(&h, id), hash(OTHER));
+    }
+    assert_eq!(h.count("wa_chats WHERE is_group = 1"), 1);
+}
+
+/// No group's hold could be asked of it, and it is nobody's own chat.
+#[tokio::test]
+async fn a_group_call_that_names_no_group_chat_is_no_line() {
+    let (h, session) = linked().await;
+
+    let notice = action("offer_notice", "c1", OTHER)
+        .attr("media", "audio")
+        .attr("type", "group")
+        .build();
+    for said in [several("c2", OTHER, None), notice] {
+        assert_eq!(ring(&session, call(OTHER, said)).await, []);
+    }
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+}
+
+#[tokio::test]
+async fn my_own_call_is_no_line() {
+    let (h, session) = linked().await;
+
+    let group = action("offer", "c3", OWN)
+        .attr("group-jid", jid(GROUP))
+        .build();
+    for (from, said) in [
+        (PN, offer("c1", "15550009999:4@s.whatsapp.net")),
+        (PN, offer("c2", OWN_LID)),
+        (OWN, group),
+    ] {
+        assert_eq!(ring(&session, call(from, said)).await, []);
+    }
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+}
+
+/// The port learns the number an offer says before it tells of the call, and not where it must
+/// not (`src/handlers/call.rs:1468-1498`), so brain takes none from the offer itself.
+#[tokio::test]
+async fn a_call_takes_no_number_from_the_offer_itself() {
+    let (h, session) = linked().await;
+    let said = action("offer", "c1", LID).attr("caller_pn", jid(PN));
+
+    ring(&session, call(LID, said.build())).await;
+
+    assert_eq!(chat_of(&h, "c1"), hash(LID));
+    assert_eq!(sender_of(&h, "c1"), hash(LID));
+}
+
+#[tokio::test]
+async fn a_call_is_dropped_by_the_holds_a_message_is() {
+    let (h, session) = linked().await;
+    let in_group = |id, creator| call(creator, several(id, creator, Some(GROUP)));
+
+    h.set("+15550001111", HeldBy::Person, Delete::Now);
+    assert_eq!(ring(&session, call(PN, offer("c1", PN))).await, []);
+    // A person's hold is of a chat, so the same caller's group call is the group's.
+    assert_eq!(ring(&session, in_group("c2", PN)).await.len(), 1);
+    // The company's is of a person, wherever they call.
+    h.set("+15550002222", HeldBy::Crm, Delete::Now);
+    assert_eq!(ring(&session, in_group("c3", OTHER)).await, []);
+    assert_eq!(ring(&session, call(OTHER, offer("c4", OTHER))).await, []);
+    // Nor from the other address of a held chat, once the store knows whose it is.
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+    assert_eq!(ring(&session, call(LID, offer("c5", LID))).await, []);
+
+    assert_eq!(h.text("SELECT msg_id FROM wa_lines"), ["c2"]);
+}
+
+/// A hold stores nothing new, while what brain had waits for the person's yes.
+#[tokio::test]
+async fn a_call_a_hold_waits_on_is_given_no_length() {
+    let (h, session) = linked().await;
+    ring(&session, call(PN, offer("c1", PN))).await;
+    ring(&session, call(OTHER, several("c2", OTHER, Some(GROUP)))).await;
+    let second = "120363000000000002@g.us";
+    ring(&session, call(LID, several("c3", LID, Some(second)))).await;
+
+    h.set("+15550001111", HeldBy::Person, Delete::OnAYes);
+    h.set("+15550002222", HeldBy::Crm, Delete::OnAYes);
+    h.set("120363000000000002", HeldBy::Person, Delete::OnAYes);
+    for (from, id) in [(PN, "c1"), (OTHER, "c2"), (LID, "c3")] {
+        assert_eq!(ring(&session, call(from, ended(id, from, "60"))).await, []);
+    }
+
+    assert_eq!(words_of(&h), ["c1|", "c2|", "c3|"]);
+}
+
+/// Only the line of the call that ended is given its length: not a line of the same id another
+/// started, and not a message that has the id.
+#[tokio::test]
+async fn a_length_reaches_only_the_call_it_ends() {
+    let (h, session) = linked().await;
+    ring(&session, call(PN, offer("c1", PN))).await;
+    keep(&session, info(PN, PN, "m1", "Pat"), words("gone")).await;
+    keep(
+        &session,
+        changing(PN, PN, EditAttribute::SenderRevoke),
+        carrying(changes(wa::message::protocol_message::Type::REVOKE, "m1")),
+    )
+    .await;
+
+    for said in [
+        ended("c1", OTHER, "60"),
+        ended("c9", PN, "60"),
+        ended("m1", PN, "60"),
+    ] {
+        assert_eq!(ring(&session, call(PN, said)).await, []);
+    }
+
+    assert_eq!(words_of(&h), ["c1|", "m1|"]);
+}
+
+/// A length said under the caller's linked id reaches the line kept under their number.
+#[tokio::test]
+async fn a_length_said_under_the_callers_other_address_reaches_the_line() {
+    let (h, session) = linked().await;
+    session
+        .put_lid_mapping(&mapping("999000111", "15550001111"))
+        .await
+        .unwrap();
+    ring(&session, call(PN, offer("c1", PN))).await;
+
+    ring(&session, call(LID, ended("c1", LID, "60"))).await;
+
+    assert_eq!(words_of(&h), ["c1|1:00"]);
 }

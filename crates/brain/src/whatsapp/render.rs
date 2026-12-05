@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, ensure};
 use brain_index::Index;
 use brain_index::store::Store;
-use brain_index::whatsapp::{DELETED, REMOVED, WaLeft, WaNoted, WaPart, WaShown, WaTx};
+use brain_index::whatsapp::{
+    DELETED, REMOVED, VIDEO_CALL, VOICE_CALL, WaLeft, WaNoted, WaPart, WaShown, WaTx,
+};
 use brain_note::{Vault, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive, is_folder, remove_unchanged, replace_unchanged};
@@ -522,12 +524,21 @@ fn entry(line: &WaShown) -> anyhow::Result<String> {
         Some(quote) => format!("> \"{}\"\n\n", inert(&one_line(quote))),
         None => String::new(),
     };
-    entry.push_str(&format!(
-        "{} {}: {}",
-        time.strftime("%H:%M"),
-        inert(&name(&line.sender_name)),
-        rows.next().unwrap_or_default()
-    ));
+    let time = time.strftime("%H:%M");
+    let who = inert(&name(&line.sender_name));
+    let first = rows.next();
+    entry.push_str(&match line.kind.as_str() {
+        // A call is no one's words, so the name is inside it. Its bracket is escaped as a
+        // reference's is, so no name makes a link of it.
+        call @ (VOICE_CALL | VIDEO_CALL) => {
+            let lasted = first.map(|lasted| format!(", {lasted}"));
+            format!(
+                "{time} \\[{call}, from {who}{}]",
+                lasted.unwrap_or_default()
+            )
+        }
+        _ => format!("{time} {who}: {}", first.unwrap_or_default()),
+    });
     for row in rows {
         entry.push_str(&format!("\n    {row}"));
     }

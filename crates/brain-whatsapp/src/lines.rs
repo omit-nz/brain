@@ -1,6 +1,6 @@
-//! Messages becoming lines of `wa_lines`: through the port's durability hooks, so a message is
-//! stored before it is acknowledged and a history chunk before its receipt, and from the events
-//! no hook is given.
+//! Messages and calls becoming lines of `wa_lines`: through the port's durability hooks, so a
+//! message is stored before it is acknowledged and a history chunk before its receipt, and from
+//! the events no hook is given, calls among them.
 //!
 //! A line is kept under a person's number, whichever address the message used, and under their
 //! linked id until brain knows the number.
@@ -10,13 +10,15 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use brain_index::whatsapp::{
-    DELETED, REMOVED, UNREAD, UNREADABLE, WaChange, WaLine, WaMissing, WaNamed, WaQuote,
+    DELETED, REMOVED, UNREAD, UNREADABLE, VIDEO_CALL, VOICE_CALL, WaChange, WaLine, WaMissing,
+    WaNamed, WaQuote,
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use tokio::sync::mpsc::UnboundedSender;
 use whatsapp_rust::client::Client;
+use whatsapp_rust::types::call::{CallAction, IncomingCall};
 use whatsapp_rust::types::events::{DecryptFailMode, Event as PortEvent, InboundMessage};
 use whatsapp_rust::wacore::history_sync::{HistorySyncStream, MAX_DECOMPRESSED};
 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
@@ -40,7 +42,7 @@ pub struct DayKey {
     pub day: Date,
 }
 
-/// A message as brain heard it, live or from history.
+/// A message as brain heard it, live or from history, or a call that came in.
 struct Heard<'a> {
     chat: Jid,
     sender: Jid,
@@ -50,8 +52,17 @@ struct Heard<'a> {
     push_name: &'a str,
     /// What the message calls its chat.
     chat_name: Option<&'a str>,
-    /// `None` when it could not be decrypted.
-    said: Option<&'a wa::Message>,
+    said: Said<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum Said<'a> {
+    Message(&'a wa::Message),
+    /// A message that could not be decrypted.
+    Lost,
+    Call {
+        video: bool,
+    },
 }
 
 /// What is done to a line already said.
@@ -316,7 +327,24 @@ struct Who<'a, 'b> {
     own_linked: Option<Jid>,
 }
 
-impl Who<'_, '_> {
+impl<'a, 'b> Who<'a, 'b> {
+    /// Who is who as the store has it.
+    fn of(tx: &'a Tx<'b>) -> anyhow::Result<Self> {
+        let device = tx.device()?;
+        Ok(Who {
+            tx,
+            said: HashMap::new(),
+            own: device
+                .as_ref()
+                .and_then(|d| d.pn.as_ref())
+                .map(Jid::to_user_jid),
+            own_linked: device
+                .as_ref()
+                .and_then(|d| d.lid.as_ref())
+                .map(Jid::to_user_jid),
+        })
+    }
+
     /// The address a line is kept under: a person's number when brain knows it.
     fn canonical(&self, address: &Jid) -> anyhow::Result<Jid> {
         let address = address.to_user_jid();
@@ -463,19 +491,33 @@ impl Who<'_, '_> {
             .collect())
     }
 
+    /// Says on the line of the call `id` that `caller` started how long it lasted.
+    fn lasted(&self, id: &str, caller: &Jid, seconds: u32) -> anyhow::Result<Vec<DayKey>> {
+        let caller = self.hash(&self.canonical(caller)?);
+        let lasted = length(Some(seconds));
+        let days = self.tx.wa.call_lasted(id, &caller, &lasted)?;
+        Ok(days
+            .into_iter()
+            .map(|(chat, day)| DayKey { chat, day })
+            .collect())
+    }
+
     /// Keeps `heard` as a line, unless a hold drops it or it says nothing. The day it changed.
     fn line(&self, heard: &Heard, zone: &TimeZone) -> anyhow::Result<Option<DayKey>> {
         if !read(&heard.chat) {
             return Ok(None);
         }
+        let bare = |kind, text: &str| Content {
+            kind,
+            text: text.to_owned(),
+            context: None,
+            voice: None,
+        };
         let said = match heard.said {
-            Some(message) => content(message),
-            None => Some(Content {
-                kind: UNREADABLE,
-                text: "[could not read this message]".to_owned(),
-                context: None,
-                voice: None,
-            }),
+            Said::Message(message) => content(message),
+            Said::Lost => Some(bare(UNREADABLE, "[could not read this message]")),
+            Said::Call { video: true } => Some(bare(VIDEO_CALL, "")),
+            Said::Call { video: false } => Some(bare(VOICE_CALL, "")),
         };
         let Some(said) = said else {
             return Ok(None);
@@ -485,6 +527,10 @@ impl Who<'_, '_> {
             Some(own) if heard.from_me => own.clone(),
             _ => self.canonical(&heard.sender)?,
         };
+        // A call the person makes is none that came in.
+        if matches!(heard.said, Said::Call { .. }) && self.own.as_ref() == Some(&sender) {
+            return Ok(None);
+        }
         // In the transaction that inserts, so a hold and an arriving message cannot pass each
         // other.
         if self.held(&chat, &sender)? {
@@ -564,19 +610,7 @@ impl Who<'_, '_> {
 /// whether words may have been taken out of the store: by an edit, a delete, or a hold a pair
 /// put on an address.
 fn apply(tx: &Tx, brought: &Brought, zone: &TimeZone) -> anyhow::Result<(Vec<DayKey>, bool)> {
-    let device = tx.device()?;
-    let mut who = Who {
-        tx,
-        said: HashMap::new(),
-        own: device
-            .as_ref()
-            .and_then(|d| d.pn.as_ref())
-            .map(Jid::to_user_jid),
-        own_linked: device
-            .as_ref()
-            .and_then(|d| d.lid.as_ref())
-            .map(Jid::to_user_jid),
-    };
+    let mut who = Who::of(tx)?;
     for (a, b) in &brought.pairs {
         let (a, b) = (a.to_user_jid(), b.to_user_jid());
         let (linked, number) = match a.server.is_lid_family() {
@@ -644,7 +678,7 @@ fn told<'a>(info: &'a MessageInfo, said: Option<&'a wa::Message>) -> Brought<'a>
         .collect();
     let theirs = direct(&source.chat) && !source.is_from_me;
     let at = Timestamp::from_second(info.timestamp.as_secs()).unwrap_or_default();
-    let heard = |said| Heard {
+    let heard = |said: Option<&'a wa::Message>| Heard {
         chat: source.chat.clone(),
         sender: source.sender.clone(),
         from_me: source.is_from_me,
@@ -652,7 +686,7 @@ fn told<'a>(info: &'a MessageInfo, said: Option<&'a wa::Message>) -> Brought<'a>
         at,
         push_name: &info.push_name,
         chat_name: Some(info.push_name.as_str()).filter(|name| theirs && !name.is_empty()),
-        said,
+        said: said.map_or(Said::Lost, Said::Message),
     };
     let Some(done) = said.and_then(done) else {
         // A stanza that edits or deletes and carries nothing brain reads as that says no line.
@@ -708,6 +742,46 @@ fn live(messages: &[InboundMessage]) -> Brought<'_> {
     for message in messages {
         brought.extend(told(&message.info, Some(&message.message)));
     }
+    brought
+}
+
+/// The line an offer is, of a call that came in. Nothing else the port says of a call is one. The
+/// number an offer may say is for the port to learn, or not to: it does before it tells of the call.
+fn rung(call: &IncomingCall) -> Brought<'_> {
+    let mut brought = Brought::default();
+    let CallAction::Offer {
+        call_id,
+        call_creator,
+        is_video,
+        group_jid,
+        ..
+    } = &call.action
+    else {
+        return brought;
+    };
+    // A call among several people that names no group chat is in no chat: no group's hold could
+    // be asked of it.
+    let chat = match &call.group {
+        Some(several) => several.group_jid.as_ref(),
+        None => Some(group_jid.as_ref().unwrap_or(&call.from)),
+    };
+    let at = call
+        .timestamp
+        .and_then(|at| Timestamp::from_second(at.as_secs()).ok());
+    let (Some(chat), Some(at)) = (chat, at) else {
+        return brought;
+    };
+    let name = call.notify.as_deref();
+    brought.heard.push(Heard {
+        chat: chat.clone(),
+        sender: call_creator.clone(),
+        from_me: false,
+        id: call_id,
+        at,
+        push_name: name.unwrap_or_default(),
+        chat_name: name.filter(|_| direct(chat)),
+        said: Said::Call { video: *is_video },
+    });
     brought
 }
 
@@ -855,7 +929,7 @@ fn past(chunk: &Chunk) -> Brought<'_> {
                     at,
                     push_name,
                     chat_name,
-                    said: Some(said),
+                    said: Said::Message(said),
                 });
             }
         }
@@ -902,8 +976,8 @@ impl SessionStore {
     }
 
     /// Keeps what an event says that no hook was given: a message that could not be decrypted,
-    /// one the port recovered without its hook, a contact's name in the address book, and a
-    /// group's new subject.
+    /// one the port recovered without its hook, a call that came in and how long it lasted, a
+    /// contact's name in the address book, and a group's new subject.
     pub async fn keep_event(
         &self,
         event: &PortEvent,
@@ -923,6 +997,22 @@ impl SessionStore {
                 let (info, zone) = (lost.info.clone(), zone.clone());
                 self.bring(move |tx| apply(tx, &told(&info, None), &zone))
                     .await
+            }
+            PortEvent::IncomingCall(call) => {
+                let (call, zone) = (call.clone(), zone.clone());
+                self.bring(move |tx| match &call.action {
+                    CallAction::Terminate {
+                        call_id,
+                        call_creator,
+                        duration: Some(seconds),
+                        ..
+                    } => {
+                        let days = Who::of(tx)?.lasted(call_id, call_creator, *seconds)?;
+                        Ok((days, false))
+                    }
+                    _ => apply(tx, &rung(&call), &zone),
+                })
+                .await
             }
             PortEvent::GroupUpdate(update) => {
                 let GroupNotificationAction::Subject { subject, .. } = update.action.as_ref()

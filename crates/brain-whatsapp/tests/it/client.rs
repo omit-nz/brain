@@ -1490,6 +1490,156 @@ async fn outbound_stanzas_stay_inside_the_allowlist() {
     assert_inside_the_list(&server);
 }
 
+/// A `<call>` stanza `from` sends, the `n`th, doing `action`.
+fn calling(from: &Jid, n: u32, action: Node) -> Node {
+    NodeBuilder::new("call")
+        .attr("from", from.clone())
+        .attr("id", format!("CALL-{n}"))
+        .attr("t", "1800000000")
+        .children([action])
+        .build()
+}
+
+/// The action `tag` on the call `id` that `creator` started.
+fn act(tag: &'static str, id: &str, creator: &Jid) -> NodeBuilder {
+    NodeBuilder::new(tag)
+        .attr("call-id", id.to_owned())
+        .attr("call-creator", creator.clone())
+}
+
+/// `node` as the server replays it from what waited while the device was away.
+fn replayed(mut node: Node) -> Node {
+    node.attrs.insert("offline", "1");
+    node
+}
+
+/// Waits for the words of the line `id` to be `words`.
+async fn says(data: &Path, id: &str, words: &str) {
+    let conn = Connection::open(data.join(files::STORE)).unwrap();
+    let text = || {
+        conn.query_row("SELECT text FROM wa_lines WHERE msg_id = ?1", [id], |r| {
+            r.get::<_, String>(0)
+        })
+    };
+    tokio::time::timeout(DEADLINE, async {
+        while text().ok().as_deref() != Some(words) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the line {id} says {:?}, not {words:?}", text()));
+}
+
+/// A connected client keeps an offer as a line and its hang-up's length on it. An offer replayed
+/// from the offline queue makes none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_on_the_wire_becomes_a_line() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let stranger = Jid::new("15550000002", Server::Pn);
+
+    let away = act("offer", "AWAY", &stranger).build();
+    server.deliver(replayed(calling(&stranger, 1, away)));
+    let video = NodeBuilder::new("video").build();
+    let offer = act("offer", "LIVE", &stranger).children([video]).build();
+    server.deliver(calling(&stranger, 2, offer));
+    // A hang-up that overtakes its offer inside the port takes the offer's event with it.
+    named(data.path(), "LIVE").await;
+    let hung_up = act("terminate", "LIVE", &stranger).attr("duration", "61");
+    server.deliver(calling(&stranger, 3, hung_up.build()));
+    says(data.path(), "LIVE", "1:01").await;
+
+    client.stopped().await;
+    let conn = Connection::open(data.path().join(files::STORE)).unwrap();
+    let mut st = conn
+        .prepare("SELECT msg_id || '|' || kind FROM wa_lines")
+        .unwrap();
+    let rows = st.query_map([], |r| r.get(0)).unwrap();
+    let lines: Vec<String> = rows.map(Result::unwrap).collect();
+    assert_eq!(lines, ["LIVE|call: video"]);
+}
+
+/// The port writes the number a live offer from a linked id says into brain's own store before it
+/// tells of the call, so the line is in the same chat as one from the number.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_from_a_linked_id_is_in_the_chat_of_the_number_it_says() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let number = Jid::new("15550000002", Server::Pn);
+    let linked_id = Jid::new("999000333", Server::Lid);
+
+    let offer = act("offer", "LINKED", &linked_id).attr("caller_pn", number.clone());
+    server.deliver(calling(&linked_id, 1, offer.build()));
+    named(data.path(), "LINKED").await;
+    server.deliver(calling(&number, 2, act("offer", "NUMBER", &number).build()));
+    named(data.path(), "NUMBER").await;
+
+    client.stopped().await;
+    let conn = Connection::open(data.path().join(files::STORE)).unwrap();
+    let counted: (i64, i64, i64) = conn
+        .query_row(
+            "SELECT count(*), count(DISTINCT chat), count(DISTINCT sender) FROM wa_lines",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(counted, (2, 1, 1));
+}
+
+/// All a call says, from one person and in a group, is acknowledged, an offer is receipted, and
+/// nothing accepts, rejects or carries one.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_never_send_accept_or_media_stanzas() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let stranger = Jid::new("15550000002", Server::Pn);
+    let group = Jid::new("120363000000000001", Server::Group);
+    let one = |tag| act(tag, "ONE", &stranger).build();
+
+    server.deliver(calling(&stranger, 0, one("offer")));
+    named(data.path(), "ONE").await;
+    let in_group = act("offer", "GROUP", &stranger).attr("group-jid", group);
+    server.deliver(calling(&stranger, 1, in_group.build()));
+    named(data.path(), "GROUP").await;
+    let away = act("offer", "AWAY", &stranger).build();
+    server.deliver(replayed(calling(&stranger, 2, away)));
+    let notice = act("offer_notice", "NOTICE", &stranger).attr("type", "group");
+    let later = [
+        notice.build(),
+        one("preaccept"),
+        one("transport"),
+        one("relaylatency"),
+        one("accept"),
+        one("reject"),
+        one("terminate"),
+    ];
+    for (n, said) in (3..).zip(later) {
+        server.deliver(calling(&stranger, n, said));
+    }
+    for n in 0..10 {
+        let id = format!("CALL-{n}");
+        server
+            .wait_for(&format!("its answer to {id}"), |node| {
+                let node = node.as_node_ref();
+                let about = node.attrs().optional_string("id");
+                node.tag == "ack" && about.is_some_and(|about| about == id)
+            })
+            .await;
+    }
+    sends(&server, "receipt", "offer").await;
+    // What follows the last of them has time to leave.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    client.stopped().await;
+
+    assert_inside_the_list(&server);
+    let sent = server.sent();
+    let calls: Vec<_> = sent.iter().filter(|node| node.tag == "call").collect();
+    assert!(calls.is_empty(), "{calls:#?}");
+}
+
 /// The phone gave `contact` a privacy token, and the history says when. The port
 /// would give them a fresh one on seeing their new identity, which is brain
 /// writing to another person. What they gave the account is kept.

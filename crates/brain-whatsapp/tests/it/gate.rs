@@ -1,5 +1,5 @@
-//! The gate for building on the port: it logs in to the harness and reads a
-//! message encrypted to it. No brain code runs here.
+//! The gate for building on the port: it logs in to the harness, reads a
+//! message encrypted to it and tells of calls. No brain code runs here.
 
 use std::sync::Arc;
 
@@ -158,5 +158,69 @@ async fn a_message_decrypts_through_the_port_and_the_harness() {
         message.message.conversation.as_deref(),
         Some("see you at ten")
     );
+    reading.abort();
+}
+
+/// With call control off, as brain builds the port, a live offer and its hang-up are each told
+/// as the incoming call, with no event that says the call was missed. An offer replayed from the
+/// offline queue is told only as missed.
+#[tokio::test(flavor = "multi_thread")]
+async fn call_events_fire_with_voip_off_on_the_harness() {
+    let server = FakeServer::start();
+    let client = client(&server).await;
+    let (sender, events) = async_channel::unbounded();
+    let _subscription = client.subscribe_handler(Arc::new(Events(sender)));
+    let reading = read(&client);
+    server
+        .wait_for("its active mark", |node| {
+            node.as_node_ref().get_optional_child("active").is_some()
+        })
+        .await;
+    let from = Jid::new("15550000002", Server::Pn);
+    let call = |tag: &'static str, id: &str| {
+        let action = NodeBuilder::new(tag)
+            .attr("call-id", id.to_owned())
+            .attr("call-creator", from.clone());
+        let action = match tag {
+            "terminate" => action.attr("reason", "timeout"),
+            _ => action,
+        };
+        NodeBuilder::new("call")
+            .attr("from", from.clone())
+            .attr("id", format!("{tag}-{id}"))
+            .attr("t", "1800000000")
+            .children([action.build()])
+            .build()
+    };
+    // The next thing told of any call.
+    let told = || async {
+        tokio::time::timeout(DEADLINE, async {
+            loop {
+                match &*events.recv().await.unwrap() {
+                    Event::IncomingCall(call) => {
+                        let tag = call.action.wire_tag();
+                        return format!("incoming {tag} {}", call.action.call_id());
+                    }
+                    Event::MissedCall(call) => return format!("missed {}", call.call_id),
+                    Event::CallEndedElsewhere(call) => {
+                        return format!("elsewhere {}", call.call_id);
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("nothing was told of the call")
+    };
+
+    let mut away = call("offer", "AWAY");
+    away.attrs.insert("offline", "1");
+    server.deliver(away);
+    assert_eq!(told().await, "missed AWAY");
+    server.deliver(call("offer", "LIVE"));
+    assert_eq!(told().await, "incoming offer LIVE");
+    // A missed event for a hang-up would be told before the hang-up itself is.
+    server.deliver(call("terminate", "LIVE"));
+    assert_eq!(told().await, "incoming terminate LIVE");
     reading.abort();
 }
