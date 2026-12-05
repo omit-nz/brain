@@ -1743,6 +1743,16 @@ impl Store {
         })
     }
 
+    /// Whether the line whose way to its audio is `media_ref` still waits for its words and may
+    /// have them.
+    pub fn wa_voice_awaited(&self, media_ref: &[u8]) -> anyhow::Result<bool> {
+        let awaited = format!(
+            "SELECT EXISTS(SELECT 1 FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
+             WHERE l.media_ref = ?1 AND {AWAITED})"
+        );
+        Ok(self.conn.query_row(&awaited, [media_ref], |r| r.get(0))?)
+    }
+
     /// Puts `text` on the line whose way to its audio is `media_ref`, if it still waits for its
     /// words and may have them.
     pub fn wa_voice_said(&self, media_ref: &[u8], text: &str) -> anyhow::Result<()> {

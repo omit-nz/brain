@@ -2,18 +2,19 @@
 //! a fake CDN and heard by a fake `brain meet`.
 
 use std::fs;
-use std::io::{self, Cursor, Read};
-use std::path::Path;
+use std::io::{self, Cursor};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use brain_platform::keychain::{Item, KeyError, Keychain};
 use brain_whatsapp::Deps;
 use brain_whatsapp::hold::{Delete, HeldBy};
 #[cfg(unix)]
 use brain_whatsapp::voice::Program;
-use brain_whatsapp::voice::{Meet, fetched, hear, next, transcribe};
+use brain_whatsapp::voice::{Meet, hear, next, transcribe};
 use opus_pure::{Application, MAX_PACKET_BYTES, OggOpusWriter, OpusEncoder, OpusHead};
 use tokio::sync::mpsc::unbounded_channel;
 use whatsapp_rust::handshake::NoiseCertPolicy;
@@ -245,35 +246,82 @@ fn voice_note_becomes_a_line_with_its_words() {
     );
 }
 
+/// Names the folder the child run below is given as its temporary one.
+const WATCHED: &str = "BRAIN_TEST_WATCHED_TEMP";
+
+/// The turn is run in a child whose temporary folder is a new one, with its data folder in it, so
+/// that whatever it writes in either, however deep, is seen.
 #[test]
 fn rust_side_writes_no_audio_to_disk() {
+    let temp = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "voice::a_turn_under_a_watched_temp_folder",
+            "--exact",
+            "--ignored",
+        ])
+        .env(WATCHED, temp.path())
+        .env("TMPDIR", temp.path())
+        .env("TMP", temp.path())
+        .env("TEMP", temp.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    let failed = String::from_utf8_lossy(&child.stderr);
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "{said}{failed}"
+    );
+}
+
+#[test]
+#[ignore = "run by rust_side_writes_no_audio_to_disk, which gives it its temporary folder"]
+fn a_turn_under_a_watched_temp_folder() {
+    let Some(watched) = std::env::var_os(WATCHED) else {
+        return;
+    };
+    let temp = std::env::temp_dir();
+    assert_eq!(temp, PathBuf::from(watched));
     let ogg = tone(1);
     let (h, cdn) = noted(&ogg);
+    assert!(h.data.path().starts_with(&temp));
     let meet = FakeMeet::saying(Some("the heron is late"));
-    let before = files(h.data.path());
+    let before = files(&temp);
 
     turn(&on(&h, &cdn, &Hands::new()), &meet).unwrap().unwrap();
 
     assert_eq!(voices(&h), [format!("done|0|{SAID}")]);
     let pcm = meet.heard.lock().unwrap()[0].clone();
-    for file in files(h.data.path()) {
+    for file in files(&temp) {
         // SQLite makes and removes its own files beside the store as it pleases.
-        assert!(
-            before.contains(&file) || file.starts_with(brain_index::files::STORE),
-            "{file}"
-        );
-        let bytes = fs::read(h.data.path().join(&file)).unwrap();
+        let sqlite = file.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .starts_with(brain_index::files::STORE)
+        });
+        assert!(before.contains(&file) || sqlite, "{}", file.display());
+        let bytes = fs::read(&file).unwrap();
         for audio in [&ogg[ogg.len() - 64..], &pcm[16_000..16_064]] {
-            assert!(!bytes.windows(audio.len()).any(|w| w == audio), "{file}");
+            assert!(
+                !bytes.windows(audio.len()).any(|w| w == audio),
+                "{}",
+                file.display()
+            );
         }
     }
 }
 
-/// The names of the files in `dir`.
-fn files(dir: &Path) -> Vec<String> {
+/// Every file under `dir`.
+fn files(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir)
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .flat_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path)
+            } else {
+                vec![path]
+            }
+        })
         .collect()
 }
 
@@ -457,37 +505,99 @@ fn only_a_reviewed_linked_account_of_this_vault_has_its_audio_fetched() {
     assert!(next(&deps, &meet, "v").unwrap().is_some());
 }
 
+/// What another process may do to a waiting line, and what `voices` then reads of it.
+const CHANGES: [(&str, &str); 6] = [
+    ("UPDATE wa_lines SET state = 'edited'", WAITING),
+    ("UPDATE wa_lines SET state = 'deleted'", WAITING),
+    ("UPDATE wa_lines SET voice = 'none'", GIVEN_UP_KEPT),
+    (
+        "INSERT INTO wa_holds(jid_hash, held_by) SELECT jid_hash, 'person' FROM wa_chats",
+        WAITING,
+    ),
+    (
+        "INSERT INTO wa_holds(jid_hash, held_by) SELECT sender, 'crm' FROM wa_lines",
+        WAITING,
+    ),
+    (
+        "UPDATE wa_lines SET state = 'edited', text = 'typed instead', voice = 'none',
+             media_ref = NULL",
+        "none|0|typed instead",
+    ),
+];
+
+const GIVEN_UP_KEPT: &str = "none|1|[voice, 0:01, not transcribed]";
+
+/// Writes to the store while brain waits on something, as another process may: on the Keychain,
+/// which can sit on a prompt, or on `brain meet`, which takes minutes.
+struct Meanwhile {
+    store: PathBuf,
+    sql: &'static str,
+}
+
+impl Meanwhile {
+    fn new(h: &Home, sql: &'static str) -> Meanwhile {
+        let store = h.data.path().join(brain_index::files::STORE);
+        Meanwhile { store, sql }
+    }
+
+    fn write_it(&self) {
+        let store = rusqlite::Connection::open(&self.store).unwrap();
+        store.execute_batch(self.sql).unwrap();
+    }
+}
+
+impl Keychain for Meanwhile {
+    fn read(&self, item: Item) -> Result<Vec<u8>, KeyError> {
+        self.write_it();
+        Chain::new().read(item)
+    }
+
+    fn write(&self, item: Item, bytes: &[u8]) -> Result<(), KeyError> {
+        Chain::new().write(item, bytes)
+    }
+
+    fn delete(&self, item: Item) -> Result<(), KeyError> {
+        Chain::new().delete(item)
+    }
+}
+
+impl Meet for Meanwhile {
+    fn installed(&self) -> bool {
+        true
+    }
+
+    fn run(&self, _: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        self.write_it();
+        Ok(Some(b"the heron is late".to_vec()))
+    }
+}
+
 #[test]
 fn words_never_land_on_a_line_that_changed_while_it_was_heard() {
-    for (change, left) in [
-        ("UPDATE wa_lines SET state = 'edited'", WAITING),
-        ("UPDATE wa_lines SET state = 'deleted'", WAITING),
-        ("UPDATE wa_lines SET voice = 'none'", GIVEN_UP_KEPT),
-        (
-            "INSERT INTO wa_holds(jid_hash, held_by) SELECT jid_hash, 'person' FROM wa_chats",
-            WAITING,
-        ),
-        (
-            "INSERT INTO wa_holds(jid_hash, held_by) SELECT sender, 'crm' FROM wa_lines",
-            WAITING,
-        ),
-        (
-            "UPDATE wa_lines SET state = 'edited', text = 'typed instead', voice = 'none',
-                 media_ref = NULL",
-            "none|0|typed instead",
-        ),
-    ] {
+    for (change, left) in CHANGES {
         let (h, cdn) = noted(&tone(1));
-        let meet = FakeMeet::saying(Some("the heron is late"));
+        let meet = Meanwhile::new(&h, change);
         let deps = on(&h, &cdn, &Hands::new());
         let note = next(&deps, &meet, "v").unwrap().unwrap();
-        h.run(change);
         hear(&deps, &meet, &note).unwrap();
         assert_eq!(voices(&h), [left], "{change}");
     }
 }
 
-const GIVEN_UP_KEPT: &str = "none|1|[voice, 0:01, not transcribed]";
+#[test]
+fn a_line_that_changed_before_its_audio_was_fetched_has_none_fetched() {
+    for (change, left) in CHANGES {
+        let (h, cdn) = noted(&tone(1));
+        let meet = FakeMeet::saying(Some("made up"));
+        let mut deps = on(&h, &cdn, &Hands::new());
+        let note = next(&deps, &meet, "v").unwrap().unwrap();
+        deps.keychain = Arc::new(Meanwhile::new(&h, change));
+        hear(&deps, &meet, &note).unwrap();
+        assert!(cdn.asked().is_empty(), "{change}");
+        assert_eq!(meet.runs(), 0, "{change}");
+        assert_eq!(voices(&h), [left], "{change}");
+    }
+}
 
 #[test]
 fn an_unlink_keeps_no_way_to_the_audio() {
@@ -572,62 +682,6 @@ fn what_a_failed_fetch_says_does_not_name_the_audio() {
     assert_eq!(meet.runs(), 0);
 }
 
-/// A body that gives nothing until the test ends, or says it gave up waiting for that.
-struct Stalled {
-    release: mpsc::Receiver<()>,
-    gave_up: Arc<AtomicBool>,
-}
-
-impl Read for Stalled {
-    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-        if self.release.recv_timeout(Duration::from_secs(20))
-            == Err(mpsc::RecvTimeoutError::Timeout)
-        {
-            self.gave_up.store(true, Ordering::SeqCst);
-        }
-        Ok(0)
-    }
-}
-
-#[derive(Default)]
-struct StalledCdn {
-    body: Mutex<Option<Stalled>>,
-}
-
-#[async_trait]
-impl HttpClient for StalledCdn {
-    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(io::Error::other("media is only streamed").into())
-    }
-
-    fn supports_streaming(&self) -> bool {
-        true
-    }
-
-    fn execute_streaming(&self, _: HttpRequest) -> Result<StreamingHttpResponse, HttpError> {
-        match self.body.lock().unwrap().take() {
-            Some(body) => Ok(StreamingHttpResponse::new(200, Box::new(body))),
-            None => Err(io::Error::other("only one answer").into()),
-        }
-    }
-}
-
-#[test]
-fn a_download_that_stalls_is_left_behind() {
-    let (audio, _) = sent(&tone(1), 1);
-    let (release, released) = mpsc::channel();
-    let gave_up = Arc::new(AtomicBool::new(false));
-    let cdn = StalledCdn::default();
-    *cdn.body.lock().unwrap() = Some(Stalled {
-        release: released,
-        gave_up: gave_up.clone(),
-    });
-    let why = fetched(Arc::new(cdn), &audio, Duration::from_millis(100)).unwrap_err();
-    assert!(!gave_up.load(Ordering::SeqCst), "it waited for the body");
-    assert!(format!("{why:#}").contains("took too long"), "{why:#}");
-    drop(release);
-}
-
 #[test]
 fn meet_is_given_little_endian_samples_and_its_words_are_trimmed() {
     let meet = FakeMeet::saying(Some("\n two words \n"));
@@ -645,6 +699,8 @@ fn a_note_with_no_words_in_it_says_only_its_length() {
     assert_eq!(voices(&h), ["done|0|[voice, 0:01]"]);
 }
 
+// The stand-in is a shell script, so nothing runs a `Program` on Windows CI; `brain meet` is macOS
+// only.
 #[cfg(unix)]
 #[test]
 fn brain_meet_is_run_where_it_is_found() {

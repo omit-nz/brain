@@ -66,6 +66,10 @@ pub fn next(deps: &Deps, meet: &dyn Meet, vault: &str) -> anyhow::Result<Option<
 /// Puts the words of `note` on its line.
 pub fn hear(deps: &Deps, meet: &dyn Meet, note: &WaVoice) -> anyhow::Result<()> {
     let session = deps.keychain.get(Item::Session)?;
+    // The Keychain can sit on a prompt, and a chat held meanwhile has no audio fetched.
+    if !Store::open(&deps.data)?.wa_voice_awaited(&note.media_ref)? {
+        return Ok(());
+    }
     let bound = [b"media", note.msg_id.as_bytes()].concat();
     let audio = session::unseal(&session, &bound, &note.media_ref)
         .context("a voice note's way to its audio does not open")?;
@@ -78,7 +82,7 @@ pub fn hear(deps: &Deps, meet: &dyn Meet, note: &WaVoice) -> anyhow::Result<()> 
 
 /// The samples of the voice note `audio`, fetched within `within`. It blocks, so it is never
 /// called on a runtime's worker.
-pub fn fetched(
+fn fetched(
     http: Arc<dyn HttpClient>,
     audio: &wa::message::AudioMessage,
     within: Duration,
@@ -130,5 +134,88 @@ impl<F: Fn() -> Option<PathBuf> + Send + Sync> Meet for Program<F> {
         };
         let mut command = Command::new(program);
         fed(command.arg("transcribe"), pcm, HEARING, MOST_WORDS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    use async_trait::async_trait;
+    use whatsapp_rust::http::{HttpError, HttpRequest, HttpResponse};
+    use whatsapp_rust::wacore::download::MediaType;
+    use whatsapp_rust::wacore::net::StreamingHttpResponse;
+    use whatsapp_rust::wacore::upload::MediaEncryptor;
+
+    use super::*;
+
+    /// A body that gives nothing until the test ends, or says it gave up waiting for that.
+    struct Stalled {
+        release: mpsc::Receiver<()>,
+        gave_up: Arc<AtomicBool>,
+    }
+
+    impl Read for Stalled {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if self.release.recv_timeout(Duration::from_secs(20))
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                self.gave_up.store(true, Ordering::SeqCst);
+            }
+            Ok(0)
+        }
+    }
+
+    /// A CDN whose one answer is that body.
+    struct StalledCdn(Mutex<Option<Stalled>>);
+
+    #[async_trait]
+    impl HttpClient for StalledCdn {
+        async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, HttpError> {
+            Err(io::Error::other("media is only streamed").into())
+        }
+
+        fn supports_streaming(&self) -> bool {
+            true
+        }
+
+        fn execute_streaming(&self, _: HttpRequest) -> Result<StreamingHttpResponse, HttpError> {
+            match self.0.lock().unwrap().take() {
+                Some(body) => Ok(StreamingHttpResponse::new(200, Box::new(body))),
+                None => Err(io::Error::other("only one answer").into()),
+            }
+        }
+    }
+
+    /// What a voice note's message says of its audio.
+    fn said() -> wa::message::AudioMessage {
+        let mut encryptor = MediaEncryptor::new(MediaType::Audio).unwrap();
+        let mut body = Vec::new();
+        encryptor.update(b"synthetic", &mut body);
+        let sealed = encryptor.finalize(&mut body).unwrap();
+        let mut audio = wa::message::AudioMessage::default();
+        audio.media_key = Some(sealed.media_key.to_vec());
+        audio.direct_path = Some("/v/synthetic-note".into());
+        audio.file_sha256 = Some(sealed.file_sha256.to_vec());
+        audio.file_enc_sha256 = Some(sealed.file_enc_sha256.to_vec());
+        audio.file_length = Some(9);
+        audio
+    }
+
+    #[test]
+    fn a_download_that_stalls_is_left_behind() {
+        let (release, released) = mpsc::channel();
+        let gave_up = Arc::new(AtomicBool::new(false));
+        let cdn = StalledCdn(Mutex::new(Some(Stalled {
+            release: released,
+            gave_up: gave_up.clone(),
+        })));
+        let why = fetched(Arc::new(cdn), &said(), Duration::from_millis(100)).unwrap_err();
+        assert!(!gave_up.load(Ordering::SeqCst), "it waited for the body");
+        assert!(format!("{why:#}").contains("took too long"), "{why:#}");
+        drop(release);
     }
 }
