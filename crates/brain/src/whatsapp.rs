@@ -97,7 +97,7 @@ pub fn act(
 fn keep_out(dirs: &Dirs, chat: &ChatRef, held: Held, now: Timestamp) -> anyhow::Result<String> {
     let store = Store::open(&dirs.data)?;
     let done = hold::set(store, &*live_keychain(), chat, held, now)?;
-    let running = must_be_running(dirs).is_ok();
+    let running = daemon::running(dirs);
     let later = if running {
         ""
     } else {
