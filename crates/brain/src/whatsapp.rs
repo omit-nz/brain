@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::config::Config;
 use crate::daemon::{self, must_be_running};
 use crate::out::terminal;
+use crate::{extension, meetings};
 
 mod render;
 
@@ -546,7 +547,10 @@ impl Drop for Client {
 /// Serves the link for the notes folder `vault` until the hold is dropped.
 pub fn start(dirs: &Dirs, vault: &Vault) -> Client {
     let (data, root) = (dirs.data.clone(), vault.root.clone());
-    spawn(move |stop| brain_whatsapp::run_live(data, root, stop, said))
+    // Looked for each time, since it may be installed while the daemon runs.
+    let dirs = dirs.clone();
+    let meet = move || extension::find(&dirs, meetings::NAME);
+    spawn(move |stop| brain_whatsapp::run_live(data, root, stop, said, meet))
 }
 
 fn spawn(run: impl FnOnce(Stop) -> anyhow::Result<()> + Send + 'static) -> Client {

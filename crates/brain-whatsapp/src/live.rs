@@ -16,6 +16,7 @@ use whatsapp_rust::handshake::NoiseCertPolicy;
 use whatsapp_rust::http::UreqHttpClient;
 use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 
+use crate::voice::Program;
 use crate::{Deps, Event, Stop};
 
 /// This computer's Keychain. A debug build given `BRAIN_TEST_KEYCHAIN=<folder>` keeps the items
@@ -54,8 +55,15 @@ impl Keychain for Folder {
 }
 
 /// Serves the link against WhatsApp, with this computer's windows, as `serve` does. `say` is
-/// given what is worth a line of the daemon's log.
-pub fn run_live(data: PathBuf, vault: PathBuf, stop: Stop, say: fn(&str)) -> anyhow::Result<()> {
+/// given what is worth a line of the daemon's log, and `meet` finds `brain meet`, which hears
+/// voice notes.
+pub fn run_live(
+    data: PathBuf,
+    vault: PathBuf,
+    stop: Stop,
+    say: fn(&str),
+    meet: impl Fn() -> Option<PathBuf> + Send + Sync + 'static,
+) -> anyhow::Result<()> {
     let (events, mut told) = unbounded_channel();
     // Nothing reads the rest yet. The thread ends with the service.
     std::thread::spawn(move || {
@@ -76,5 +84,6 @@ pub fn run_live(data: PathBuf, vault: PathBuf, stop: Stop, say: fn(&str)) -> any
         clock: Arc::new(SystemClock),
         events,
     };
-    crate::serve(deps, Arc::new(SystemWindows), vault, stop)
+    let meet = Arc::new(Program(meet));
+    crate::serve(deps, Arc::new(SystemWindows), meet, vault, stop)
 }

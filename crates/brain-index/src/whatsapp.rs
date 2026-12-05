@@ -59,6 +59,14 @@ impl WaRequest {
 /// The `meta` key of what last went wrong with the link, as a person is told it.
 const SAID: &str = "whatsapp.said";
 
+/// A voice note waiting for its words.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WaVoice {
+    pub msg_id: String,
+    /// The way to its audio, sealed.
+    pub media_ref: Vec<u8>,
+}
+
 /// A chat brain has lines of.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WaChat {
@@ -773,8 +781,7 @@ impl WaTx<'_> {
                     .execute(edit)?;
                 self.days(
                     &format!(
-                        "UPDATE wa_lines SET state = 'edited', {SAYS}, voice = 'none',
-                             media_ref = NULL
+                        "UPDATE wa_lines SET state = 'edited', {SAYS}, {UNHEARD}
                          WHERE {NAMED} AND state <> 'deleted' AND {TAKES}
                          RETURNING chat, day"
                     ),
@@ -805,7 +812,7 @@ impl WaTx<'_> {
                 self.days(
                     &format!(
                         "UPDATE wa_lines SET state = 'deleted', kind = ?6, text = '', {UNQUOTED},
-                             voice = 'none', media_ref = NULL
+                             {UNHEARD}
                          WHERE {NAMED} AND state <> 'deleted' RETURNING chat, day"
                     ),
                     params![of.msg_id, sender, other_sender, chat, other_chat, kind],
@@ -1496,7 +1503,10 @@ pub(crate) fn watch(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&format!(
         "CREATE TEMP TRIGGER wa_line_new AFTER INSERT ON main.wa_lines BEGIN {new} END;
          -- A line changes chat only as its chat goes, one with no note.
-         CREATE TEMP TRIGGER wa_line_changed AFTER UPDATE ON main.wa_lines BEGIN {new} END;
+         -- Not by what only the hearing of voice notes reads, which changes no note.
+         CREATE TEMP TRIGGER wa_line_changed AFTER UPDATE OF chat, sender, msg_id, at, day,
+             utc_offset, sender_name, kind, text, quote, quote_chat, quote_author, quote_id,
+             state, edited_at ON main.wa_lines BEGIN {new} END;
          CREATE TEMP TRIGGER wa_line_gone AFTER DELETE ON main.wa_lines BEGIN {old} END;
          CREATE TEMP TRIGGER wa_day_gone AFTER DELETE ON main.wa_days BEGIN
              INSERT INTO wa_stale(chat, day) VALUES (OLD.chat, OLD.day) ON CONFLICT DO NOTHING;
@@ -1534,6 +1544,42 @@ pub(crate) fn restored(conn: &Connection) -> rusqlite::Result<()> {
          UPDATE wa_days SET wrote_hash = X'', claim_hash = NULL;
          UPDATE wa_account SET reviewed = 0;",
     )
+}
+
+/// How often a voice note is tried.
+const VOICE_TRIES: u32 = 3;
+
+/// SQL for: the line gets no words, and keeps no way to its audio.
+const UNHEARD: &str = "voice = 'none', media_ref = NULL";
+
+/// SQL for: the line `l` of the chat `c` waits for its words and may have them.
+const AWAITED: &str = "l.voice = 'pending' AND l.state = 'live' AND NOT EXISTS(
+    SELECT 1 FROM wa_holds h
+    WHERE h.jid_hash = c.jid_hash OR (h.jid_hash = l.sender AND h.held_by = 'crm'))";
+
+/// The voice note to hear next, with its row and how often it was tried: none unless the vault's
+/// account is linked, to stay, and its person has seen the hold screen.
+fn due_voice(
+    conn: &Connection,
+    vault: &str,
+    now: Timestamp,
+) -> rusqlite::Result<Option<(i64, u32, WaVoice)>> {
+    conn.prepare_cached(&format!(
+        "SELECT l.rowid, l.voice_tries, l.msg_id, l.media_ref
+         FROM wa_lines l JOIN wa_chats c ON c.id = l.chat
+         WHERE c.vault = ?1 AND l.voice_after <= ?2 AND {AWAITED}
+             AND EXISTS(SELECT 1 FROM wa_account a WHERE a.vault = c.vault
+                 AND a.state = 'linked' AND a.reviewed AND a.request IS NOT 'unlink')
+         ORDER BY l.at DESC LIMIT 1"
+    ))?
+    .query_row(params![vault, now.as_second()], |r| {
+        let note = WaVoice {
+            msg_id: r.get(2)?,
+            media_ref: r.get(3)?,
+        };
+        Ok((r.get(0)?, r.get(1)?, note))
+    })
+    .optional()
 }
 
 /// SQL for: the row is of the line a `WaNamed` names, with its id as ?1, its senders as ?2 and
@@ -1666,6 +1712,50 @@ impl Store {
         let done = f(&WaTx(&tx))?;
         tx.commit()?;
         Ok(done)
+    }
+
+    /// The newest voice note of the vault `vault` that is due to be heard, counted as tried
+    /// before it is, so that whatever stops the try counts too. A note tried three times keeps
+    /// no way to its audio.
+    pub fn wa_voice_next(&self, vault: &str, now: Timestamp) -> anyhow::Result<Option<WaVoice>> {
+        // Most looks find nothing, and wait for no writer.
+        if due_voice(&self.conn, vault, now)?.is_none() {
+            return Ok(None);
+        }
+        self.wa_write(|tx| {
+            let Some((row, tries, note)) = due_voice(tx.0, vault, now)? else {
+                return Ok(None);
+            };
+            if tries >= VOICE_TRIES {
+                let given_up = format!("UPDATE wa_lines SET {UNHEARD} WHERE rowid = ?1");
+                tx.0.execute(&given_up, [row])?;
+                return Ok(None);
+            }
+            // An hour after the first try, a day after the second, and after the last only until
+            // the next look gives it up.
+            tx.0.execute(
+                "UPDATE wa_lines SET voice_tries = voice_tries + 1, voice_after = ?2
+                     + CASE voice_tries WHEN 0 THEN 3600 WHEN 1 THEN 86400 ELSE 0 END
+                 WHERE rowid = ?1",
+                params![row, now.as_second()],
+            )?;
+            Ok(Some(note))
+        })
+    }
+
+    /// Puts `text` on the line whose way to its audio is `media_ref`, if it still waits for its
+    /// words and may have them.
+    pub fn wa_voice_said(&self, media_ref: &[u8], text: &str) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            tx.0.execute(
+                &format!(
+                    "UPDATE wa_lines AS l SET text = ?2, voice = 'done', media_ref = NULL
+                     FROM wa_chats c WHERE c.id = l.chat AND l.media_ref = ?1 AND {AWAITED}"
+                ),
+                params![media_ref, text],
+            )?;
+            Ok(())
+        })
     }
 
     /// The days of the vault `vault` brain may render and has not since they changed, newest
@@ -2204,13 +2294,14 @@ impl Store {
     /// unlinked. Chats, lines and holds stay.
     pub fn wa_forget(&self) -> anyhow::Result<()> {
         self.wa_write(|tx| {
-            tx.0.execute_batch(
+            tx.0.execute_batch(&format!(
                 "DELETE FROM wa_session;
                  DELETE FROM wa_pending_lids;
                  DELETE FROM wa_backoff;
+                 UPDATE wa_lines SET {UNHEARD} WHERE voice = 'pending';
                  UPDATE wa_account SET state = 'unlinked', number_tail = NULL,
-                     ban_code = NULL, ban_until = NULL;",
-            )?;
+                     ban_code = NULL, ban_until = NULL;"
+            ))?;
             Ok(())
         })?;
         self.wa_empty_log()

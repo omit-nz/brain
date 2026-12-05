@@ -58,7 +58,7 @@ pub(crate) async fn linked() -> (Home, SessionStore) {
 }
 
 /// What the port knows of a message `sender` wrote in `chat`.
-fn info(chat: &str, sender: &str, id: &str, push_name: &str) -> MessageInfo {
+pub(crate) fn info(chat: &str, sender: &str, id: &str, push_name: &str) -> MessageInfo {
     let mut info = MessageInfo {
         source: MessageSource {
             chat: jid(chat),
@@ -93,7 +93,11 @@ fn heard(info: MessageInfo, message: wa::Message) -> InboundMessage {
         .build()
 }
 
-async fn keep(session: &SessionStore, info: MessageInfo, message: wa::Message) -> Vec<DayKey> {
+pub(crate) async fn keep(
+    session: &SessionStore,
+    info: MessageInfo,
+    message: wa::Message,
+) -> Vec<DayKey> {
     session
         .keep_messages(&[heard(info, message)], &zone())
         .await

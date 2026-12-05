@@ -31,7 +31,7 @@ pub(crate) const OWN: &str = "15550009999@s.whatsapp.net";
 pub(crate) struct Chain(Mutex<[Option<[u8; 32]>; 2]>);
 
 impl Chain {
-    fn new() -> Chain {
+    pub(crate) fn new() -> Chain {
         Chain(Mutex::new([Some([0x11; 32]), Some([0x22; 32])]))
     }
 

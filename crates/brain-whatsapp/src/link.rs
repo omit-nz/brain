@@ -21,6 +21,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use whatsapp_rust::wacore::store::error::StoreError;
 
 use crate::client::scanned;
+use crate::voice::{self, Meet};
 use crate::{
     Deps, Ended, Event, NeedsLink, SessionStore, Stop, Why, backoff_delay, hold, listed, quoted,
     run,
@@ -122,6 +123,9 @@ struct Link {
     vault: PathBuf,
     window: Option<(Pane, Box<dyn Window>)>,
     client: Option<Running>,
+    meet: Arc<dyn Meet>,
+    /// The voice note being heard, on a thread of its own.
+    hearing: Option<JoinHandle<anyhow::Result<()>>>,
     /// Why a link being made was closed, until what is stored can say whether the phone had
     /// scanned. No client is made for it meanwhile.
     closed: Option<String>,
@@ -146,6 +150,7 @@ struct Link {
 pub fn serve(
     deps: Deps,
     windows: Arc<dyn Windows>,
+    meet: Arc<dyn Meet>,
     vault: PathBuf,
     stop: Stop,
 ) -> anyhow::Result<()> {
@@ -155,6 +160,8 @@ pub fn serve(
         vault,
         window: None,
         client: None,
+        meet,
+        hearing: None,
         closed: None,
         confirmed: false,
         review: None,
@@ -530,7 +537,30 @@ impl Link {
     /// Does what the store asks for.
     fn look(&mut self) -> anyhow::Result<()> {
         self.serve_account()?;
-        self.ask_holds()
+        self.ask_holds()?;
+        self.hear_voice()
+    }
+
+    /// Has the next voice note heard, one at a time. Nothing here waits for it, not even a
+    /// stop: a fetch and `brain meet` take as long as they take.
+    fn hear_voice(&mut self) -> anyhow::Result<()> {
+        if let Some(heard) = self.hearing.take_if(|hearing| hearing.is_finished()) {
+            heard.join().unwrap_or_else(|_| {
+                Err(anyhow::anyhow!("hearing a voice note stopped unexpectedly"))
+            })?;
+        }
+        if self.hearing.is_some() {
+            return Ok(());
+        }
+        let Some(vault) = self.store()?.vault_id(&self.vault)? else {
+            return Ok(());
+        };
+        let Some(note) = voice::next(&self.deps, &*self.meet, &vault)? else {
+            return Ok(());
+        };
+        let (deps, meet) = (self.deps.clone(), self.meet.clone());
+        self.hearing = Some(thread::spawn(move || voice::hear(&deps, &*meet, &note)));
+        Ok(())
     }
 
     /// Asks, in a window when none is up, what a hold left to the person: whether to delete what

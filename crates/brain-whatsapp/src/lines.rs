@@ -222,7 +222,7 @@ fn reads_as_me(name: &str) -> bool {
         .eq("me".chars())
 }
 
-fn length(seconds: Option<u32>) -> String {
+pub(crate) fn length(seconds: Option<u32>) -> String {
     let seconds = seconds.unwrap_or(0);
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }

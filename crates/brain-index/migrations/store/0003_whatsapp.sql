@@ -59,6 +59,9 @@ CREATE TABLE wa_lines (
     quote_id TEXT,
     voice TEXT NOT NULL DEFAULT 'none' CHECK (voice IN ('none', 'pending', 'done')),
     media_ref BLOB,
+    -- How often the audio was fetched to be heard, and the second from which it may be again.
+    voice_tries INTEGER NOT NULL DEFAULT 0,
+    voice_after INTEGER NOT NULL DEFAULT 0,
     -- A deleted line with no `text` was deleted before it arrived: it shows nowhere, and is there
     -- so that it never does.
     state TEXT NOT NULL DEFAULT 'live' CHECK (state IN ('live', 'edited', 'deleted')),
@@ -67,6 +70,8 @@ CREATE TABLE wa_lines (
     PRIMARY KEY (chat, sender, msg_id)
 );
 CREATE INDEX wa_lines_day ON wa_lines(chat, day, at);
+-- The newest voice note still to be heard is looked for every second.
+CREATE INDEX wa_lines_voice ON wa_lines(at) WHERE voice = 'pending';
 -- A hold and a new name find a sender's lines in every chat.
 CREATE INDEX wa_lines_sender ON wa_lines(sender);
 -- And what quotes them. Every message of a linked id's person says the pair, which asks these.

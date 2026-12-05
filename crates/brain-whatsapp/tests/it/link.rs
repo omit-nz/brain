@@ -4,6 +4,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -18,7 +19,9 @@ use brain_whatsapp::{Deps, Event, SessionStore, Stop, chat_hash, serve};
 use rusqlite::Connection;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use whatsapp_rust::handshake::NoiseCertPolicy;
+use whatsapp_rust::http::HttpClient;
 use whatsapp_rust::wacore::store::traits::{LidPnMappingEntry, ProtocolStore};
+use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{Jid, Server};
 
 use crate::client::{
@@ -28,6 +31,9 @@ use crate::client::{
 use crate::fake_server::{
     DEADLINE, FakeServer, Meet, Network, NoHttp, OWN_NUMBER, linked_device_on,
 };
+use crate::hold::PN;
+use crate::lines::{info, keep};
+use crate::voice::{Cdn, FakeMeet, sent, tone};
 
 const SESSION_KEY: [u8; 32] = [0x11; 32];
 const NAMES_KEY: [u8; 32] = [0x22; 32];
@@ -406,12 +412,28 @@ fn start(h: &Home, chain: Chain, network: Network) -> Serving {
 }
 
 fn start_on(h: &Home, chain: Chain, network: Network, screen: Screen, clock: Hands) -> Serving {
+    // No one to hear a voice note.
+    let meet = FakeMeet::saying(None);
+    meet.installed.store(false, Ordering::SeqCst);
+    let heard = (Arc::new(NoHttp) as Arc<dyn HttpClient>, Arc::new(meet));
+    start_hearing(h, chain, network, screen, clock, heard)
+}
+
+/// `start_on`, with the media hosts and the `brain meet` that voice notes go to.
+fn start_hearing(
+    h: &Home,
+    chain: Chain,
+    network: Network,
+    screen: Screen,
+    clock: Hands,
+    (http, meet): (Arc<dyn HttpClient>, Arc<FakeMeet>),
+) -> Serving {
     let (sender, events) = unbounded_channel();
     let deps = Deps {
         data: h.data().to_path_buf(),
         keychain: Arc::new(chain.clone()),
         transport: Arc::new(network.clone()),
-        http: Arc::new(NoHttp),
+        http,
         version: Some((2, 3000, 0)),
         certificates: NoiseCertPolicy::DangerSkipCertChainVerify,
         clock: Arc::new(clock.clone()),
@@ -429,7 +451,7 @@ fn start_on(h: &Home, chain: Chain, network: Network, screen: Screen, clock: Han
         events,
         stop,
         thread: Some(std::thread::spawn(move || {
-            serve(deps, windows, vault, asked)
+            serve(deps, windows, meet, vault, asked)
         })),
     }
 }
@@ -2571,4 +2593,139 @@ async fn no_session_is_deleted_while_a_client_runs() {
     assert_ne!(h.count("wa_session"), 0);
     assert_eq!(serving.chain.changed(), []);
     serving.end();
+}
+
+// Voice notes.
+
+/// A linked, reviewed account with voice notes of these ids in a chat, and the CDN that has the
+/// audio they all name.
+async fn with_voice_notes(ids: &[&str]) -> (Home, Cdn) {
+    let h = with_session("linked").await;
+    h.sql("UPDATE wa_account SET reviewed = 1");
+    let (audio, body) = sent(&tone(1), 1);
+    let session = sessions(h.data());
+    for id in ids {
+        let mut message = wa::Message::default();
+        message.audio_message = Some(audio.clone()).into();
+        keep(&session, info(PN, PN, id, "Pat"), message).await;
+    }
+    (h, Cdn::holding(body))
+}
+
+fn serving_voice(h: &Home, cdn: &Cdn, meet: &Arc<FakeMeet>) -> Serving {
+    let heard = (Arc::new(cdn.clone()) as Arc<dyn HttpClient>, meet.clone());
+    let network = Network::meeting([Meet::Silent]);
+    start_hearing(
+        h,
+        Chain::keyed(),
+        network,
+        Screen::default(),
+        Hands::new(),
+        heard,
+    )
+}
+
+fn heard_notes(h: &Home) -> i64 {
+    Connection::open(h.data().join(files::STORE))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM wa_lines WHERE text = '[voice, 0:01] the heron is late'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_notes_are_heard_one_at_a_time_while_the_service_goes_on() {
+    let (h, cdn) = with_voice_notes(&["v1", "v2"]).await;
+    let meet = Arc::new(FakeMeet::saying(Some("the heron is late")));
+    let end = meet.hold_up();
+    let mut serving = serving_voice(&h, &cdn, &meet);
+    tokio::time::timeout(DEADLINE, async {
+        while meet.runs() == 0 {
+            a_look().await;
+        }
+    })
+    .await
+    .expect("no note was heard");
+    a_look().await;
+    a_look().await;
+    assert_eq!(meet.runs(), 1, "a second note began while one was heard");
+
+    // The service still does what is asked of it.
+    h.ask(WaRequest::Unlink, &serving.clock);
+    tokio::time::timeout(DEADLINE, async {
+        while h.state() != WaState::Unlinked {
+            a_look().await;
+        }
+    })
+    .await
+    .expect("the service waited on the note");
+    // The unlink took the way to the audio, so the words of the note in hand are not kept.
+    drop(end);
+    a_look().await;
+    assert_eq!(heard_notes(&h), 0);
+    assert_eq!(meet.runs(), 1);
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_waiting_voice_note_is_heard_in_its_turn() {
+    let (h, cdn) = with_voice_notes(&["v1", "v2"]).await;
+    let meet = Arc::new(FakeMeet::saying(Some("the heron is late")));
+    let mut serving = serving_voice(&h, &cdn, &meet);
+    tokio::time::timeout(DEADLINE, async {
+        while heard_notes(&h) < 2 {
+            a_look().await;
+        }
+    })
+    .await
+    .expect("not every note was heard");
+    assert_eq!(meet.runs(), 2);
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_note_that_ends_its_thread_is_logged_and_the_next_is_heard() {
+    let (h, cdn) = with_voice_notes(&["v1", "v2"]).await;
+    let meet = Arc::new(FakeMeet::saying(Some("made up")));
+    meet.panic();
+    let mut serving = serving_voice(&h, &cdn, &meet);
+    let why = serving.failure().await;
+    assert_eq!(why, "hearing a voice note stopped unexpectedly");
+    tokio::time::timeout(DEADLINE, async {
+        while meet.runs() < 2 {
+            a_look().await;
+        }
+    })
+    .await
+    .expect("the service stopped at the first");
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_stops_without_waiting_for_a_note_in_hand() {
+    let (h, cdn) = with_voice_notes(&["v1"]).await;
+    let meet = Arc::new(FakeMeet::saying(Some("made up")));
+    let end = meet.hold_up();
+    let mut serving = serving_voice(&h, &cdn, &meet);
+    tokio::time::timeout(DEADLINE, async {
+        while meet.runs() == 0 {
+            a_look().await;
+        }
+    })
+    .await
+    .expect("no note was heard");
+    serving.stop.stop();
+    let thread = serving.thread.take().unwrap();
+    tokio::time::timeout(DEADLINE, async {
+        while !thread.is_finished() {
+            a_look().await;
+        }
+    })
+    .await
+    .expect("the stop waited on the note");
+    thread.join().unwrap().unwrap();
+    drop(end);
 }

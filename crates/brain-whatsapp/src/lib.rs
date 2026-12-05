@@ -7,6 +7,7 @@ mod lines;
 mod link;
 mod live;
 mod session;
+pub mod voice;
 
 use brain_platform::keychain::Key;
 use whatsapp_rust::Jid;

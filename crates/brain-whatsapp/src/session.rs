@@ -340,6 +340,12 @@ pub(crate) fn drop_waiting(wa: &WaTx, names: &Key, own: &[[u8; HASH]]) -> anyhow
     Ok(())
 }
 
+/// What `Tx::seal` sealed as `bound`, when the Session key still opens it.
+pub(crate) fn unseal(session: &Key, bound: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    let cipher = Aes256Gcm::new(session.bytes().into());
+    Some(open_row(&cipher, bound, sealed)?.value)
+}
+
 fn open_row(cipher: &Aes256Gcm, key: &[u8], sealed: &[u8]) -> Option<Row> {
     let (nonce, sealed) = sealed.split_first_chunk::<NONCE>()?;
     let payload = Payload {
