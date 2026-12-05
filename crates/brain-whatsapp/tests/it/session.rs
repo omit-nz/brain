@@ -233,8 +233,8 @@ fn voice_note() -> InboundMessage {
         .build()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn key_and_session_bytes_appear_nowhere() {
+#[test]
+fn key_and_session_bytes_appear_nowhere() {
     log::set_logger(&CAPTURED).unwrap();
     log::set_max_level(log::LevelFilter::Trace);
 
@@ -251,44 +251,53 @@ async fn key_and_session_bytes_appear_nowhere() {
     }
 
     let data = data();
-    let store = open(&data);
-    let first = device();
-    store.save(&first).await.unwrap();
-    store
-        .put_session(ADDRESS, b"plain ratchet bytes")
-        .await
-        .unwrap();
-    store.put_identity(ADDRESS, [0x5a; 32]).await.unwrap();
-    store
-        .put_sender_key("120363000000000001@g.us:15550001111", b"plain sender key")
-        .await
-        .unwrap();
-
-    // And through every other method, deletes included.
-    script(&store).await;
-    store
-        .store_pending_inbound(G, ADDRESS, "kept", b"plain pending words")
-        .await
-        .unwrap();
-
-    // A voice note's line, whose way to its audio is a secret of its sender's.
-    raw(&data)
-        .execute_batch(
-            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('v', '/v', 'inbox', 0);
-             INSERT INTO wa_account(id, vault, state) VALUES (1, 'v', 'linked');",
-        )
-        .unwrap();
-    store
-        .keep_messages(&[voice_note()], &TimeZone::UTC)
-        .await
-        .unwrap();
-
-    // The port's own run, which logs as it goes.
     let ports = self::data();
-    let port = the_port_reads_two_messages(&ports).await;
-    let linked = port.load().await.unwrap().unwrap();
+    // A runtime of its own, dropped before any file is read: that ends the port's client, which
+    // goes on writing after its two messages, and waits for each write under way. A write holds
+    // locks on the file beside its store, and Windows refuses to read a locked file.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (_store, port, first, linked) = runtime.block_on(async {
+        let store = open(&data);
+        let first = device();
+        store.save(&first).await.unwrap();
+        store
+            .put_session(ADDRESS, b"plain ratchet bytes")
+            .await
+            .unwrap();
+        store.put_identity(ADDRESS, [0x5a; 32]).await.unwrap();
+        store
+            .put_sender_key("120363000000000001@g.us:15550001111", b"plain sender key")
+            .await
+            .unwrap();
+
+        // And through every other method, deletes included.
+        script(&store).await;
+        store
+            .store_pending_inbound(G, ADDRESS, "kept", b"plain pending words")
+            .await
+            .unwrap();
+
+        // A voice note's line, whose way to its audio is a secret of its sender's.
+        raw(&data)
+            .execute_batch(
+                "INSERT INTO vaults(id, path, save_folder, made) VALUES ('v', '/v', 'inbox', 0);
+                 INSERT INTO wa_account(id, vault, state) VALUES (1, 'v', 'linked');",
+            )
+            .unwrap();
+        store
+            .keep_messages(&[voice_note()], &TimeZone::UTC)
+            .await
+            .unwrap();
+
+        // The port's own run, which logs as it goes.
+        let port = the_port_reads_two_messages(&ports).await;
+        let linked = port.load().await.unwrap().unwrap();
+        (store, port, first, linked)
+    });
+    drop(runtime);
 
     // Read while the stores are open, so the log beside each is read too.
+    assert_eq!(Arc::strong_count(&port), 1, "the port's client still runs");
     let files = [all_bytes(data.path()), all_bytes(ports.path())].concat();
     assert!(found(&files, b"wa_session"), "the store was not read");
     let logged = CAPTURED.0.lock().unwrap().clone();
