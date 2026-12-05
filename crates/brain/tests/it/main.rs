@@ -33,6 +33,7 @@ mod vault;
 mod whatsapp;
 mod whatsapp_hold;
 mod whatsapp_notes;
+mod whatsapp_recall;
 
 use std::fs;
 use std::path::{Path, PathBuf};

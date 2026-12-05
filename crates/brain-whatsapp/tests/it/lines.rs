@@ -2684,6 +2684,42 @@ async fn a_history_chunk_that_does_not_read_is_an_error() {
     assert!(session.keep_history(b"not zlib", &zone()).await.is_err());
 }
 
+/// A limit: the port skips a conversation it cannot decode, so the chunk is kept without it and
+/// nothing says so.
+#[tokio::test]
+async fn a_conversation_that_does_not_decode_is_skipped_without_a_word() {
+    let (h, session) = linked().await;
+    let mut sync = wa::HistorySync::default();
+    sync.sync_type = wa::history_sync::HistorySyncType::RECENT;
+    sync.conversations = vec![conversation(
+        PN,
+        None,
+        vec![past(PN, "m1", false, None, "the one that reads")],
+    )];
+    // A conversation of two bytes, whose id claims 127 more than there are.
+    let mut chunk = vec![0x12, 0x02, 0x0a, 0x7f];
+    chunk.extend(sync.encode_to_vec());
+    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
+    zlib.write_all(&chunk).unwrap();
+
+    let kept = session.keep_history(&zlib.finish().unwrap(), &zone()).await;
+
+    assert_eq!(kept.unwrap().len(), 1);
+    assert_eq!(states(&h), ["m1|live|text|the one that reads"]);
+    assert_eq!(h.store().wa_unreadable().unwrap(), 0);
+}
+
+/// A limit: the address book's names are kept as they are, for people there is no chat with too.
+#[tokio::test]
+async fn a_saved_name_is_kept_in_plain_text_with_no_chat() {
+    let (h, session) = linked().await;
+
+    contact(&session, PN, "quokka-saved-name", "").await;
+
+    assert!(h.on_disk("quokka-saved-name"));
+    assert_eq!(h.count("wa_chats"), 0);
+}
+
 // Calls.
 
 /// The `<call>` wrapper of a stanza `from` sends, which gives the name Pat.

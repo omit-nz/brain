@@ -923,7 +923,7 @@ fn a_release_published_without_notes_is_found() {
 }
 
 /// The limits in `readme` that no test pins: a bullet under `## Limits` naming none in its closing
-/// brackets, and a name there that is no `#[test]` in `sources`.
+/// brackets, and a name there that is no `#[test]` or `#[tokio::test]` in `sources`.
 fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
     let Some((_, rest)) = readme.split_once("\n## Limits\n") else {
         return vec!["no `## Limits` section".into()];
@@ -936,7 +936,7 @@ fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
         sources.iter().any(|text| {
             text.match_indices(&head).any(|(at, _)| {
                 let above = text[..at].rsplit("\n\n").next().unwrap_or_default();
-                above.contains("#[test]")
+                above.contains("#[test]") || above.contains("#[tokio::test")
             })
         })
     };
@@ -963,8 +963,11 @@ fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
 
 #[test]
 fn a_limit_without_its_test_is_found() {
-    let sources = ["#[test]\nfn kept() {}\n\nfn not_a_test() {}\n".to_string()];
-    let readme = "# x\n\n## Limits\n\n- One. (`kept`)\n- Two.\n- Three. (`gone`, `not_a_test`)\n\n## Next\n\n- Four.\n";
+    let sources = [
+        "#[test]\nfn kept() {}\n\nfn not_a_test() {}\n".to_string(),
+        "#[tokio::test(flavor = \"multi_thread\")]\nasync fn kept_async() {}\n".to_string(),
+    ];
+    let readme = "# x\n\n## Limits\n\n- One. (`kept`, `kept_async`)\n- Two.\n- Three. (`gone`, `not_a_test`)\n\n## Next\n\n- Four.\n";
     assert_eq!(
         unpinned(readme, &sources),
         [
@@ -1140,6 +1143,18 @@ fn meet_ends_its_own_transcribe_run_after_brain_would() {
         })
         .expect("HEARING in voice.rs");
     assert!(own > brains, "meet ends at {own} s, brain at {brains} s");
+}
+
+/// The README says voice notes are written out as English: brain meet's transcribe run asks for
+/// that and takes no other language.
+#[test]
+fn a_voice_note_is_written_out_as_english() {
+    let main =
+        fs::read_to_string(root().join("plugins/meet/Sources/brain-meet/main.swift")).unwrap();
+    let (_, branch) = main.split_once("\nif mode == .transcribe {\n").unwrap();
+    let (branch, _) = branch.split_once("\n}\n").unwrap();
+    let asked = "AppleTranscriber().words(samples, locale: Locale(identifier: \"en_US\"))";
+    assert!(branch.contains(asked), "{branch}");
 }
 
 /// Help answers what the person is doing, and is not a list of commands.

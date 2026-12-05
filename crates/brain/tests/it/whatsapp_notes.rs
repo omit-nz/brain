@@ -470,6 +470,42 @@ fn a_linked_ignore_file_is_no_rule() {
     assert!(!note(&h, "0-inbox").exists());
 }
 
+/// Ana deletes for everyone the line `say` kept at `time`.
+fn delete_for_everyone(h: &Home, time: &str) {
+    let store = Store::open(&h.home.path().join("data")).unwrap();
+    let one = [1; 32];
+    let of = WaNamed {
+        chats: [&one, &one],
+        senders: [&one, &one],
+        msg_id: time,
+    };
+    let delete = WaChange::Delete {
+        kind: DELETED,
+        utc_offset: 0,
+    };
+    store
+        .wa_write(|tx| tx.change(&of, delete, 1).map(drop))
+        .unwrap();
+    store.wa_empty_log().unwrap();
+}
+
+/// A limit: the copy brain made of its store keeps what is deleted after it.
+#[test]
+fn a_daily_copy_of_the_store_keeps_words_deleted_after_it() {
+    const SECRET: &str = "xylophonequokka";
+    let h = linked();
+    say(&h, "07:00", SECRET);
+    let data = h.home.path().join("data");
+    brain_index::store::copy_today(&data, DAY.parse().unwrap()).unwrap();
+
+    delete_for_everyone(&h, "07:00");
+
+    assert_eq!(on_disk(&h, SECRET), Vec::<String>::new());
+    let copies = data.join(brain_index::files::COPIES);
+    let copy = fs::read(copies.join(format!("1.{DAY}.db"))).unwrap();
+    assert!(copy.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()));
+}
+
 /// What its sender deletes for everyone leaves the store, the day's note, the index, its vectors
 /// and the traces, whose copy of the note as it was is dropped.
 #[test]
@@ -518,27 +554,7 @@ fn delete_for_everyone_clears_store_note_index_vectors_and_traces() {
     assert!(traced(), "{:?}", on_disk(&h, &source));
     assert!(!on_disk(&h, SECRET).is_empty());
 
-    let store = Store::open(&h.home.path().join("data")).unwrap();
-    let one = [1; 32];
-    let of = WaNamed {
-        chats: [&one, &one],
-        senders: [&one, &one],
-        msg_id: "07:00",
-    };
-    store
-        .wa_write(|tx| {
-            tx.change(
-                &of,
-                WaChange::Delete {
-                    kind: DELETED,
-                    utc_offset: 0,
-                },
-                1,
-            )
-            .map(drop)
-        })
-        .unwrap();
-    store.wa_empty_log().unwrap();
+    delete_for_everyone(&h, "07:00");
 
     until(
         "the words to leave",
