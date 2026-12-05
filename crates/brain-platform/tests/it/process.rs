@@ -28,7 +28,10 @@ fn a_child_is_given_its_input_and_what_it_wrote_comes_back() {
         let _ = sender.send((said, input));
     });
     let (said, input) = done.recv_timeout(PATIENCE).expect("it never came back");
-    assert!(said.unwrap() == Some(input), "it came back changed or short");
+    assert!(
+        said.unwrap() == Some(input),
+        "it came back changed or short"
+    );
 }
 
 #[test]
