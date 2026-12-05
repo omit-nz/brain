@@ -1117,6 +1117,31 @@ fn brain_meet_names_no_network_client() {
     );
 }
 
+/// brain kills a `brain meet transcribe` that outlasts `HEARING`, and the run ends itself for when
+/// brain is no longer there to. Its own deadline has to be set before it waits on anything, and be
+/// the later one, or it cuts off a long note brain would still have heard.
+#[test]
+fn meet_ends_its_own_transcribe_run_after_brain_would() {
+    let read = |file| fs::read_to_string(root().join(file)).unwrap();
+    let own: u64 = read("plugins/meet/Sources/brain-meet/main.swift")
+        .lines()
+        .skip_while(|line| *line != "if mode == .transcribe {")
+        .take_while(|line| *line != "}" && !line.contains("await "))
+        .find_map(|line| {
+            let seconds = line.trim().strip_prefix("deadline(.seconds(")?;
+            seconds.strip_suffix(")) { _exit(1) }")?.parse().ok()
+        })
+        .expect("the transcribe branch sets no deadline of its own");
+    let brains: u64 = read("crates/brain-whatsapp/src/voice.rs")
+        .lines()
+        .find_map(|line| {
+            let seconds = line.strip_prefix("const HEARING: Duration = Duration::from_secs(")?;
+            seconds.strip_suffix(");")?.parse().ok()
+        })
+        .expect("HEARING in voice.rs");
+    assert!(own > brains, "meet ends at {own} s, brain at {brains} s");
+}
+
 /// Help answers what the person is doing, and is not a list of commands.
 #[test]
 fn the_help_command_text_names_at_most_one_command() {
