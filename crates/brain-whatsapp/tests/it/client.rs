@@ -1244,6 +1244,15 @@ async fn carrying(device: &Device, carrier: &str, sync: &wa::HistorySync) -> Nod
     let mut notice = wa::message::HistorySyncNotification::default();
     notice.sync_type = Some(wa::message::HistorySyncType::RECENT);
     notice.initial_hist_bootstrap_inline_payload = Some(zipped(sync));
+    notifying(device, carrier, notice).await
+}
+
+/// The phone's message that says `notice` of a chunk of history.
+async fn notifying(
+    device: &Device,
+    carrier: &str,
+    notice: wa::message::HistorySyncNotification,
+) -> Node {
     let mut protocol = wa::message::ProtocolMessage::default();
     protocol.r#type = Some(wa::message::protocol_message::Type::HISTORY_SYNC_NOTIFICATION);
     protocol.history_sync_notification = Some(notice).into();
@@ -1354,6 +1363,10 @@ const ALLOWED: &[(&str, &str, &str, &[To])] = &[
     ("iq", "get encrypt", "", &[To::Server]),
     // App state: the phone's own settings, synced down.
     ("iq", "set w:sync:app:state", "", &[To::Server]),
+    // Which hosts have media. A history chunk too large to come inline is a blob there, and the
+    // port asks before it fetches one, with no way for brain to give it the hosts instead. It
+    // names no chat and no file.
+    ("iq", "set w:m", "", &[To::Server]),
     // This device taking itself off the account, when the person unlinks it.
     ("iq", "set md", "", &[To::Server]),
     // The keepalive, and the answers to the server's own questions.
@@ -2052,6 +2065,29 @@ async fn a_history_chunks_receipt_follows_its_lines() {
     sends(&server, "receipt", "hist_sync").await;
     assert_eq!(named(data.path(), "PAST").await, "+15550000010");
     client.stopped().await;
+}
+
+/// A chunk too large to come inline is a blob on the media hosts, and the port asks the server
+/// which those are before it fetches it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_chunk_that_is_not_inline_asks_only_which_hosts_have_media() {
+    let data = linked().await;
+    let mut client = start(data.path(), Network::default());
+    let server = client.up(0).await;
+    let device = sessions(data.path()).load().await.unwrap().unwrap();
+    let mut notice = wa::message::HistorySyncNotification::default();
+    notice.sync_type = Some(wa::message::HistorySyncType::RECENT);
+    notice.direct_path = Some("/v/synthetic-history".into());
+    notice.media_key = Some(vec![3; 32]);
+    notice.file_sha256 = Some(vec![1; 32]);
+    notice.file_enc_sha256 = Some(vec![2; 32]);
+    notice.file_length = Some(64);
+    server.deliver(notifying(&device, "HISTORY", notice).await);
+    sends(&server, "iq", "set w:m").await;
+    // What follows the answer has time to leave.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    client.stopped().await;
+    assert_inside_the_list(&server);
 }
 
 #[tokio::test(flavor = "multi_thread")]
