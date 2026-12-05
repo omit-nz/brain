@@ -742,7 +742,7 @@ async fn held_chat_reaches_no_table() {
             .unwrap();
     }
     h.store()
-        .wa_write(|tx| tx.pend_lid("999000444", &[&hash(PN)], at(1)))
+        .wa_write(|tx| tx.pend_lid(&hash("999000444@lid"), b"sealed", &[&hash(PN)], at(1)))
         .unwrap();
 
     assert_eq!(h.count("wa_session"), before);
@@ -811,14 +811,16 @@ fn a_hold_forgets_the_linked_ids_it_covers_that_wait_for_a_number() {
     let h = home();
     h.chat(1, LID, "Ada", "words");
     for lid in ["999000111", "999000333"] {
+        let own = hash(&format!("{lid}@lid"));
         h.store()
-            .wa_write(|tx| tx.pend_lid(lid, &[], at(1)))
+            .wa_write(|tx| tx.pend_lid(&own, lid.as_bytes(), &[], at(1)))
             .unwrap();
     }
 
     h.set("Ada", HeldBy::Person, Delete::Now);
 
-    assert_eq!(h.text("SELECT lid FROM wa_pending_lids"), ["999000333"]);
+    let waits = "SELECT CAST(lid AS TEXT) FROM wa_pending_lids";
+    assert_eq!(h.text(waits), ["999000333"]);
 }
 
 #[test]

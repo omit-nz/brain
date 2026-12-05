@@ -370,6 +370,6 @@ fn hold(
         Some(session) => session::own_in(wa, names, session)?,
         None => Vec::new(),
     };
-    session::drop_waiting(wa, names, &own)?;
+    session::drop_waiting(wa, &own)?;
     Ok(waits)
 }

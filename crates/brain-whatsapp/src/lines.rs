@@ -476,7 +476,8 @@ impl<'a, 'b> Who<'a, 'b> {
             let now = Timestamp::from_second(now_secs())?;
             for linked in [&chat, &sender] {
                 if linked.server.is_lid_family() {
-                    wa.pend_lid(&linked.user, &[&chat_hash, &sender_hash], now)?;
+                    self.tx
+                        .pend_lid(&linked.user, &[&chat_hash, &sender_hash], now)?;
                 }
             }
             let missing = WaMissing {
@@ -576,7 +577,8 @@ impl<'a, 'b> Who<'a, 'b> {
         let now = Timestamp::from_second(now_secs())?;
         for linked in [&chat, &sender] {
             if linked.server.is_lid_family() {
-                wa.pend_lid(&linked.user, &[&chat_hash, &sender_hash], now)?;
+                self.tx
+                    .pend_lid(&linked.user, &[&chat_hash, &sender_hash], now)?;
             }
         }
         let quote = match said.context {
@@ -640,7 +642,7 @@ fn apply(tx: &Tx, brought: &Brought, zone: &TimeZone) -> anyhow::Result<(Vec<Day
         took |= words;
     }
     if gained {
-        session::drop_waiting(tx.wa, tx.names(), &tx.own()?)?;
+        session::drop_waiting(tx.wa, &tx.own()?)?;
     }
     for named in &brought.names {
         let address = who.canonical(&named.address)?;
@@ -1102,9 +1104,8 @@ impl SessionStore {
     /// looked up, and what was kept under it becomes the number's.
     pub(crate) async fn resolved(&self, linked: &str, number: &str) -> anyhow::Result<()> {
         let pair = (Jid::new(linked, Server::Lid), Jid::new(number, Server::Pn));
-        let linked = linked.to_owned();
         self.bring(move |tx| {
-            tx.wa.drop_pending_lid(&linked)?;
+            tx.wa.drop_pending_lid(&chat_hash(tx.names(), &pair.0))?;
             let brought = Brought {
                 pairs: vec![pair],
                 ..Brought::default()

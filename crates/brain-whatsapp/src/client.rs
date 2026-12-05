@@ -347,12 +347,12 @@ impl Client {
     async fn look_up(&self, port: &PortClient) -> anyhow::Result<SignedDuration> {
         let mut missed = Vec::new();
         let mut least = None;
-        for (lid, tries) in self.on_store(|store| store.wa_pending_lids()).await? {
+        for (hash, lid, tries) in self.session.pending_lids().await? {
             let jid = Jid::new(lid.as_str(), Server::Lid);
             let Some(entry) = port.get_lid_pn_entry(&jid).await? else {
                 let looked = tries.saturating_add(1);
                 least = Some(least.map_or(looked, |l: u32| l.min(looked)));
-                missed.push(lid);
+                missed.push(hash);
                 continue;
             };
             let phone = entry.phone_number.to_string();

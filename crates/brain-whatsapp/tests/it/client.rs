@@ -37,7 +37,7 @@ use crate::fake_server::{
     DEADLINE, FakeServer, Meet, Network, NoHttp, OWN_NUMBER, linked_device_on,
 };
 use crate::gate::{first_encrypted, first_message};
-use crate::lines::zipped;
+use crate::lines::{info, keep, words, zipped};
 
 const SESSION_KEY: [u8; 32] = [0x11; 32];
 const NAMES_KEY: [u8; 32] = [0x22; 32];
@@ -1783,19 +1783,35 @@ fn linked_id(user: &str) -> Jid {
 }
 
 /// The numbers each pending linked id was looked up.
-fn pending(data: &Path) -> Vec<(String, u32)> {
-    Store::open(data).unwrap().wa_pending_lids().unwrap()
+async fn pending(data: &Path) -> Vec<(String, u32)> {
+    let waits = sessions(data).pending_lids().await.unwrap();
+    let mut waits: Vec<(String, u32)> = waits
+        .into_iter()
+        .map(|(_, lid, tries)| (lid, tries))
+        .collect();
+    waits.sort();
+    waits
+}
+
+/// The linked id of `waits_for_a_number`, which nobody knows.
+const UNKNOWN: &str = "200000000000009";
+
+/// Leaves `UNKNOWN` waiting for its number, as a message from it does.
+async fn waits_for_a_number(data: &Path) {
+    let from = format!("{UNKNOWN}@lid");
+    let message = info(&from, &from, "WAITS", "");
+    keep(&sessions(data), message, words("waiting")).await;
 }
 
 /// Waits until the one pending id was looked up `times`.
 async fn looked_up(data: &Path, times: u32) {
     tokio::time::timeout(DEADLINE, async {
-        while pending(data).first().map(|p| p.1) != Some(times) {
+        while pending(data).await.first().map(|p| p.1) != Some(times) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("never looked up {times} times: {:?}", pending(data)));
+    .unwrap_or_else(|_| panic!("never looked up {times} times"));
 }
 
 /// Passes `seconds` and makes sure the next look comes exactly then.
@@ -1804,7 +1820,7 @@ async fn looks_again_after(client: &Running, data: &Path, seconds: u64, times: u
         .clock
         .advance(Duration::from_millis(seconds * 1000 - 100));
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(pending(data)[0].1, times - 1, "it looked too soon");
+    assert_eq!(pending(data).await[0].1, times - 1, "it looked too soon");
     client.clock.advance(Duration::from_millis(100));
     looked_up(data, times).await;
 }
@@ -1883,7 +1899,7 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
     // The port knows it.
     server.deliver(say(&linked_id("200000000000002"), "C").await);
     assert_eq!(named(data.path(), "C").await, "+15550000012");
-    assert_eq!(pending(data.path()), []);
+    assert_eq!(pending(data.path()).await, []);
     // What a message carries comes before what the port knew: it keeps its old
     // number for an id it has already seen.
     let mut moved = say(&linked_id("200000000000002"), "C2").await;
@@ -1895,7 +1911,7 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
     // Nobody knows it yet: the id stands in, and is looked up again.
     server.deliver(say(&linked_id("200000000000003"), "D").await);
     assert_eq!(named(data.path(), "D").await, "200000000000003");
-    assert_eq!(pending(data.path()), [("200000000000003".into(), 0)]);
+    assert_eq!(pending(data.path()).await, [("200000000000003".into(), 0)]);
     // Each look waits a second longer than the one before.
     client.clock.advance(Duration::from_secs(1));
     looked_up(data.path(), 1).await;
@@ -1911,23 +1927,15 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
     looked_up(data.path(), 101).await;
     looks_again_after(&client, data.path(), 30, 102).await;
     // An id looked up less sets the pace for all.
-    let store = Connection::open(data.path().join(files::STORE)).unwrap();
-    store
-        .execute(
-            "INSERT INTO wa_pending_lids(lid, first_seen, tries)
-             VALUES ('200000000000009', '2027-01-01T00:00:00Z', 0)",
-            [],
-        )
-        .unwrap();
+    waits_for_a_number(data.path()).await;
     client.clock.advance(Duration::from_secs(30));
     looked_up(data.path(), 103).await;
     looks_again_after(&client, data.path(), 1, 104).await;
     looks_again_after(&client, data.path(), 2, 105).await;
-    store
-        .execute(
-            "DELETE FROM wa_pending_lids WHERE lid = '200000000000009'",
-            [],
-        )
+    // The one that waited from the start has been looked up far more.
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute("DELETE FROM wa_pending_lids WHERE tries < 100", [])
         .unwrap();
 
     // A later message tells the port the number, and the id is renamed.
@@ -1945,7 +1953,7 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
         })
         .await;
     assert_eq!(renamed, ("200000000000003".into(), "15550000013".into()));
-    assert_eq!(pending(data.path()), []);
+    assert_eq!(pending(data.path()).await, []);
     client.stopped().await;
 }
 
@@ -2014,7 +2022,7 @@ async fn a_held_chat_and_a_newsletter_leave_no_line_and_no_id_to_look_up() {
         .map(Result::unwrap)
         .collect();
     assert_eq!(kept, ["G", "OWN"]);
-    assert_eq!(pending(data.path()), []);
+    assert_eq!(pending(data.path()).await, []);
     client.stopped().await;
 }
 
@@ -2302,14 +2310,7 @@ impl Running {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_that_fails_while_up_is_said_and_ends_nothing() {
     let data = linked().await;
-    Connection::open(data.path().join(files::STORE))
-        .unwrap()
-        .execute(
-            "INSERT INTO wa_pending_lids(lid, first_seen, tries)
-             VALUES ('200000000000009', '2027-01-01T00:00:00Z', 0)",
-            [],
-        )
-        .unwrap();
+    waits_for_a_number(data.path()).await;
     // The ban cleared at login, the look written down, and the count reset.
     let writes = [
         "UPDATE OF ban_code ON wa_account",
@@ -2351,14 +2352,7 @@ async fn a_write_that_fails_while_up_is_said_and_ends_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_that_waits_holds_up_neither_the_port_nor_a_stop() {
     let data = linked().await;
-    Connection::open(data.path().join(files::STORE))
-        .unwrap()
-        .execute(
-            "INSERT INTO wa_pending_lids(lid, first_seen, tries)
-             VALUES ('200000000000009', '2027-01-01T00:00:00Z', 0)",
-            [],
-        )
-        .unwrap();
+    waits_for_a_number(data.path()).await;
     let mut client = start(data.path(), Network::default());
     let server = client.up(0).await;
     looked_up(data.path(), 1).await;
@@ -2405,14 +2399,7 @@ async fn a_write_that_waits_holds_up_neither_the_port_nor_a_stop() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_queued_when_the_connection_ends_is_still_kept() {
     let data = linked().await;
-    Connection::open(data.path().join(files::STORE))
-        .unwrap()
-        .execute(
-            "INSERT INTO wa_pending_lids(lid, first_seen, tries)
-             VALUES ('200000000000009', '2027-01-01T00:00:00Z', 0)",
-            [],
-        )
-        .unwrap();
+    waits_for_a_number(data.path()).await;
     let mut client = start(data.path(), Network::default());
     let server = client.up(0).await;
     looked_up(data.path(), 1).await;

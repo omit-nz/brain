@@ -2599,7 +2599,7 @@ fn forgetting_a_link_keeps_chats_lines_and_holds() {
     store.wa_write(|tx| tx.put(&[1], b"session")).unwrap();
     store.wa_set_backoff(4).unwrap();
     store.wa_set_ban(Some((101, at(9)))).unwrap();
-    pend(&store, "1", &[], at(1));
+    pend(&store, 1, &[], at(1));
     store.wa_linked("0001").unwrap();
     store.wa_request("v", WaRequest::Link, at(2)).unwrap();
     Connection::open(data.path().join(files::STORE))
@@ -2614,7 +2614,7 @@ fn forgetting_a_link_keeps_chats_lines_and_holds() {
 
     assert!(store.wa_session_empty().unwrap());
     assert_eq!(store.wa_backoff().unwrap(), 0);
-    assert_eq!(store.wa_pending_lids().unwrap(), []);
+    assert_eq!(waiting(&store), []);
     let account = account_of(&store);
     assert_eq!(account.state, WaState::Unlinked);
     assert_eq!(account.number_tail, None);
@@ -2678,8 +2678,18 @@ fn the_session_reads_as_empty_until_a_row_is_stored() {
     assert!(!store.wa_session_empty().unwrap());
 }
 
-fn pend(store: &Store, lid: &str, hashes: &[&[u8]], now: jiff::Timestamp) {
-    store.wa_write(|tx| tx.pend_lid(lid, hashes, now)).unwrap();
+/// Leaves the linked id of the hash `[own]` waiting.
+fn pend(store: &Store, own: u8, hashes: &[&[u8]], now: jiff::Timestamp) {
+    let sealed = [own, own];
+    store
+        .wa_write(|tx| tx.pend_lid(&[own], &sealed, hashes, now))
+        .unwrap();
+}
+
+/// The linked ids waiting, each by its hash and how often it was looked up.
+fn waiting(store: &Store) -> Vec<(u8, u32)> {
+    let waits = store.wa_read(|tx| tx.pending_lids()).unwrap();
+    waits.iter().map(|w| (w.hash[0], w.tries)).collect()
 }
 
 /// A linked id waiting for its number is kept once, counts its tries, and goes when resolved. A
@@ -2692,20 +2702,26 @@ fn a_linked_id_waits_for_its_number_unless_its_chat_is_held() {
         .execute_batch("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person');")
         .unwrap();
     let now: jiff::Timestamp = "2026-12-05T01:02:03Z".parse().unwrap();
-    pend(&store, "100", &[&[1], &[2]], now);
-    pend(&store, "101", &[&[2], &[1]], now);
-    assert_eq!(store.wa_pending_lids().unwrap(), []);
+    pend(&store, 100, &[&[1], &[2]], now);
+    pend(&store, 101, &[&[2], &[1]], now);
+    assert_eq!(waiting(&store), []);
 
-    pend(&store, "102", &[&[2]], now);
-    store.wa_lids_tried(&["102".to_owned()]).unwrap();
-    pend(&store, "102", &[&[2]], now);
-    pend(&store, "103", &[&[2]], now);
-    assert_eq!(
-        store.wa_pending_lids().unwrap(),
-        [("102".to_owned(), 1), ("103".to_owned(), 0)]
-    );
-    store.wa_write(|tx| tx.drop_pending_lid("102")).unwrap();
-    assert_eq!(store.wa_pending_lids().unwrap(), [("103".to_owned(), 0)]);
+    pend(&store, 102, &[&[2]], now);
+    store.wa_lids_tried(&[vec![102]]).unwrap();
+    pend(&store, 102, &[&[2]], now);
+    pend(&store, 103, &[&[2]], now);
+    assert_eq!(waiting(&store), [(102, 1), (103, 0)]);
+    store.wa_write(|tx| tx.drop_pending_lid(&[102])).unwrap();
+    assert_eq!(waiting(&store), [(103, 0)]);
+
+    // A hold of the id itself, made since, stops it waiting.
+    pend(&store, 104, &[&[2]], now);
+    Connection::open(data.path().join(files::STORE))
+        .unwrap()
+        .execute_batch("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'67', 'person');")
+        .unwrap();
+    store.wa_write(|tx| tx.drop_held_lids()).unwrap();
+    assert_eq!(waiting(&store), [(104, 0)]);
 }
 
 /// The lines of the store, each as its chat, sender, message id and sender's name.
@@ -3353,8 +3369,9 @@ fn unreadable_lines_are_counted_but_a_held_chats_are_not() {
     assert_eq!(store.wa_unreadable().unwrap(), 1);
 }
 
-/// What a copy holds of the session and of what was said is not brought back, and nothing renders
-/// until the person has seen the hold screen again. A held chat stays held.
+/// What a copy holds of the session, of what was said and of the ids still to be looked up is not
+/// brought back, and nothing renders until the person has seen the hold screen again. A held chat
+/// stays held.
 #[test]
 fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
     let f = Fixture::new();
@@ -3370,6 +3387,7 @@ fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
              VALUES (1, X'0A', 'M', 0, '2026-12-04', 'text', 'quokka-secret-words');
          INSERT INTO wa_pending(chat, sender, msg_id, kind, text, edited_at, parked_at)
              VALUES (1, X'0A', 'N', 'text', 'quokka-secret-edit', 0, 0);
+         INSERT INTO wa_pending_lids VALUES (X'0D', X'0D', 'x', 0);
          INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0C', 'person');
          INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, claim_hash, rendered_at)
              VALUES (1, '2026-12-04', 1, 'a.md', X'00', X'01', 'x');",
@@ -3380,7 +3398,7 @@ fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
     store::restore(f.data.path(), day(9)).unwrap();
 
     let c = f.store();
-    for table in ["wa_session", "wa_lines", "wa_pending"] {
+    for table in ["wa_session", "wa_lines", "wa_pending", "wa_pending_lids"] {
         let n: i64 = one(&c, &format!("SELECT count(*) FROM {table}"), []);
         assert_eq!(n, 0, "{table}");
     }

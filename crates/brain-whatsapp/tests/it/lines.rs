@@ -83,7 +83,7 @@ fn mine(chat: &str, id: &str) -> MessageInfo {
     info
 }
 
-fn words(text: &str) -> wa::Message {
+pub(crate) fn words(text: &str) -> wa::Message {
     let mut message = wa::Message::default();
     message.conversation = Some(text.into());
     message
@@ -2003,7 +2003,9 @@ async fn a_linked_id_shows_its_short_form_until_its_number_is_learned() {
             "999000111|999000111|m1|text|one",
         ]
     );
-    assert_eq!(h.text("SELECT lid FROM wa_pending_lids"), ["999000111"]);
+    let waits = session.pending_lids().await.unwrap();
+    let waits: Vec<&str> = waits.iter().map(|(_, lid, _)| lid.as_str()).collect();
+    assert_eq!(waits, ["999000111"]);
 
     let mut with_number = info(LID, LID, "m2", "");
     with_number.source.sender_alt = Some(jid(PN));
@@ -2620,6 +2622,21 @@ async fn history_becomes_lines_and_a_replay_changes_nothing() {
     let before = rows();
     assert_eq!(session.keep_history(&chunk, &zone()).await.unwrap(), []);
     assert_eq!(rows(), before);
+}
+
+/// A linked id waiting for its number is somebody's address: the row that waits keeps it sealed,
+/// under the hash a hold is matched on.
+#[tokio::test]
+async fn a_waiting_linked_id_is_not_kept_as_itself() {
+    let (h, session) = linked().await;
+
+    keep(&session, info(LID, LID, "m1", ""), words("one")).await;
+
+    assert_eq!(h.count("wa_pending_lids"), 1);
+    assert_eq!(
+        h.count("wa_pending_lids WHERE instr(CAST(lid AS BLOB), CAST('999000111' AS BLOB))"),
+        0
+    );
 }
 
 #[tokio::test]

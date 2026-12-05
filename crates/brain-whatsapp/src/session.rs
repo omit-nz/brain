@@ -253,6 +253,18 @@ impl Tx<'_> {
         Ok(self.session.seal(bound, &[], value)?)
     }
 
+    /// Keeps the linked id `lid` to be looked up later, unless any of `hashes` is held.
+    pub(crate) fn pend_lid(
+        &self,
+        lid: &str,
+        hashes: &[&[u8]],
+        now: Timestamp,
+    ) -> anyhow::Result<()> {
+        let hash = chat_hash(&self.session.names, &Jid::new(lid, Server::Lid));
+        let sealed = self.seal(&hash, lid.as_bytes())?;
+        self.wa.pend_lid(&hash, &sealed, hashes, now)
+    }
+
     /// The linked id `lid` is the number `phone`'s: a hold on either holds both, and what is
     /// kept under the id becomes the number's. The first is `true` when one of them gained a
     /// hold, which may have deleted: then `drop_waiting` is owed. The second is `true` when
@@ -322,7 +334,7 @@ pub(crate) fn own_in(wa: &WaTx, names: &Key, session: &Key) -> anyhow::Result<Ve
 
 /// Deletes what waits to be read of what is held: pending rows, found by their keys alone, and
 /// the linked ids still to be looked up.
-pub(crate) fn drop_waiting(wa: &WaTx, names: &Key, own: &[[u8; HASH]]) -> anyhow::Result<()> {
+pub(crate) fn drop_waiting(wa: &WaTx, own: &[[u8; HASH]]) -> anyhow::Result<()> {
     for (key, _) in wa.scan(&[Table::Pending as u8])? {
         let Some((chat, sender)) = key.get(HELD_AS..).and_then(|k| k.split_at_checked(HASH)) else {
             continue;
@@ -331,13 +343,7 @@ pub(crate) fn drop_waiting(wa: &WaTx, names: &Key, own: &[[u8; HASH]]) -> anyhow
             wa.delete(&key)?;
         }
     }
-    for lid in wa.pending_lids()? {
-        let address = Jid::new(lid.as_str(), Server::Lid);
-        if wa.held(&chat_hash(names, &address))? {
-            wa.drop_pending_lid(&lid)?;
-        }
-    }
-    Ok(())
+    wa.drop_held_lids()
 }
 
 /// What `Tx::seal` sealed as `bound`, when the Session key still opens it.
@@ -457,6 +463,21 @@ impl SessionStore {
     }
 
     /// Takes what a transaction deleted out of the log.
+    /// The linked ids still without a number, each under its hash and with how often it was
+    /// looked up.
+    pub async fn pending_lids(&self) -> Result<Vec<(Vec<u8>, String, u32)>> {
+        self.read(|tx| {
+            let waiting = tx.wa.pending_lids()?.into_iter();
+            waiting
+                .map(|waits| {
+                    let lid = tx.session.open(&waits.hash, &waits.sealed)?.value;
+                    Ok((waits.hash, String::from_utf8(lid)?, waits.tries))
+                })
+                .collect()
+        })
+        .await
+    }
+
     pub(crate) async fn empty_log(&self) -> Result<()> {
         self.blocking(|rows| {
             let store = rows.store.lock().expect("the store's lock");
@@ -1095,7 +1116,7 @@ impl ProtocolStore for SessionStore {
                     tx.put_json(&at, &[], entry)?;
                 }
                 if gained {
-                    drop_waiting(tx.wa, tx.names(), &tx.own()?)?;
+                    drop_waiting(tx.wa, &tx.own()?)?;
                 }
                 Ok(took)
             })

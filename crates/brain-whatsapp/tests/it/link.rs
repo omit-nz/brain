@@ -1365,7 +1365,15 @@ async fn a_keychain_that_refuses_at_the_yes_links_nothing_and_says_why() {
 async fn unlink_signs_out_and_clears_everything() {
     let h = with_session("linked").await;
     let note = keeps_notes(&h);
-    h.sql("INSERT INTO wa_pending_lids(lid, first_seen, tries) VALUES ('9', 'x', 0)");
+    let waits = "200000000000009@lid";
+    let session = Chain::keyed().session(h.data());
+    keep(
+        &session,
+        info(waits, waits, "WAITS", ""),
+        crate::lines::words("w"),
+    )
+    .await;
+    assert_eq!(h.count("wa_pending_lids"), 1);
     let mut serving = start(&h, Chain::keyed(), Network::default());
     let server = serving.up(0).await;
     h.ask(WaRequest::Unlink, &serving.clock);
@@ -1388,7 +1396,8 @@ async fn unlink_signs_out_and_clears_everything() {
     assert_eq!(serving.chain.item(Item::Names), Some(NAMES_KEY.to_vec()));
     // WhatsApp confirmed it, so the phone has nothing left to remove.
     assert_eq!(h.said(), "");
-    assert_eq!(h.count("wa_lines"), 1);
+    // The line already there, and the one the waiting id was learned from.
+    assert_eq!(h.count("wa_lines"), 2);
     assert!(note.exists());
     assert_inside_the_list(&server);
     serving.stays_at(1).await;

@@ -235,7 +235,12 @@ CREATE INDEX history_old_path ON history(old_path);
 
 CREATE TABLE wa_stale (chat INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (chat, day));
 
-CREATE TABLE wa_pending_lids (lid TEXT PRIMARY KEY, first_seen TEXT NOT NULL, tries INTEGER NOT NULL);
+CREATE TABLE wa_pending_lids (
+    lid_hash BLOB PRIMARY KEY,
+    lid BLOB NOT NULL,
+    first_seen TEXT NOT NULL,
+    tries INTEGER NOT NULL
+);
 
 CREATE TABLE wa_backoff (
     id INTEGER PRIMARY KEY CHECK (id = 1),

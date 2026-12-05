@@ -134,7 +134,14 @@ CREATE INDEX history_old_path ON history(old_path);
 -- Days whose rows changed since they were rendered.
 CREATE TABLE wa_stale (chat INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (chat, day));
 
-CREATE TABLE wa_pending_lids (lid TEXT PRIMARY KEY, first_seen TEXT NOT NULL, tries INTEGER NOT NULL);
+-- Linked ids still without a number: each sealed under the Session key, as the row of the hash a
+-- hold of it is matched on.
+CREATE TABLE wa_pending_lids (
+    lid_hash BLOB PRIMARY KEY,
+    lid BLOB NOT NULL,
+    first_seen TEXT NOT NULL,
+    tries INTEGER NOT NULL
+);
 
 CREATE TABLE wa_backoff (
     id INTEGER PRIMARY KEY CHECK (id = 1),

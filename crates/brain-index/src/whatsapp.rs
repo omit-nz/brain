@@ -67,6 +67,16 @@ pub struct WaVoice {
     pub media_ref: Vec<u8>,
 }
 
+/// A linked id waiting for its number.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WaPendingLid {
+    /// The hash a hold of the id is matched on.
+    pub hash: Vec<u8>,
+    /// The id, sealed.
+    pub sealed: Vec<u8>,
+    pub tries: u32,
+}
+
 /// A chat brain has lines of.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WaChat {
@@ -1493,31 +1503,57 @@ impl WaTx<'_> {
         self.show_contact(pn)
     }
 
-    /// Keeps `lid` to be resolved to its number later, unless any of `hashes`, its chat's and
-    /// its own, is held.
-    pub fn pend_lid(&self, lid: &str, hashes: &[&[u8]], now: Timestamp) -> anyhow::Result<()> {
+    /// Keeps a linked id, sealed as `lid` under `lid_hash`, to be resolved to its number later,
+    /// unless any of `hashes`, its chat's and its own, is held.
+    pub fn pend_lid(
+        &self,
+        lid_hash: &[u8],
+        lid: &[u8],
+        hashes: &[&[u8]],
+        now: Timestamp,
+    ) -> anyhow::Result<()> {
         for hash in hashes {
             if self.held(hash)? {
                 return Ok(());
             }
         }
         self.0.execute(
-            "INSERT INTO wa_pending_lids(lid, first_seen, tries) VALUES (?1, ?2, 0)
-             ON CONFLICT(lid) DO NOTHING",
-            params![lid, now.to_string()],
+            "INSERT INTO wa_pending_lids(lid_hash, lid, first_seen, tries) VALUES (?1, ?2, ?3, 0)
+             ON CONFLICT(lid_hash) DO NOTHING",
+            params![lid_hash, lid, now.to_string()],
         )?;
         Ok(())
     }
 
-    pub fn pending_lids(&self) -> anyhow::Result<Vec<String>> {
-        let mut st = self.0.prepare("SELECT lid FROM wa_pending_lids")?;
-        let rows = st.query_map([], |r| r.get(0))?;
+    /// The linked ids still without a number.
+    pub fn pending_lids(&self) -> anyhow::Result<Vec<WaPendingLid>> {
+        let mut st = self
+            .0
+            .prepare("SELECT lid_hash, lid, tries FROM wa_pending_lids ORDER BY lid_hash")?;
+        let rows = st.query_map([], |r| {
+            Ok(WaPendingLid {
+                hash: r.get(0)?,
+                sealed: r.get(1)?,
+                tries: r.get(2)?,
+            })
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn drop_pending_lid(&self, lid: &str) -> anyhow::Result<()> {
-        self.0
-            .execute("DELETE FROM wa_pending_lids WHERE lid = ?1", [lid])?;
+    pub fn drop_pending_lid(&self, lid_hash: &[u8]) -> anyhow::Result<()> {
+        self.0.execute(
+            "DELETE FROM wa_pending_lids WHERE lid_hash = ?1",
+            [lid_hash],
+        )?;
+        Ok(())
+    }
+
+    /// Stops the linked ids that are held themselves from waiting.
+    pub fn drop_held_lids(&self) -> anyhow::Result<()> {
+        self.0.execute(
+            "DELETE FROM wa_pending_lids WHERE lid_hash IN (SELECT jid_hash FROM wa_holds)",
+            [],
+        )?;
         Ok(())
     }
 }
@@ -1577,6 +1613,7 @@ pub(crate) fn watch(conn: &Connection) -> rusqlite::Result<()> {
 pub(crate) fn restored(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM wa_session;
+         DELETE FROM wa_pending_lids;
          DELETE FROM wa_lines;
          DELETE FROM wa_pending;
          UPDATE wa_days SET wrote_hash = X'', claim_hash = NULL;
@@ -2452,21 +2489,12 @@ impl Store {
             })?)
     }
 
-    /// The linked ids still without a number, each with how often it was looked up.
-    pub fn wa_pending_lids(&self) -> anyhow::Result<Vec<(String, u32)>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT lid, tries FROM wa_pending_lids ORDER BY lid")?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    pub fn wa_lids_tried(&self, lids: &[String]) -> anyhow::Result<()> {
+    pub fn wa_lids_tried(&self, lid_hashes: &[Vec<u8>]) -> anyhow::Result<()> {
         self.wa_write(|tx| {
-            for lid in lids {
+            for hash in lid_hashes {
                 tx.0.execute(
-                    "UPDATE wa_pending_lids SET tries = tries + 1 WHERE lid = ?1",
-                    [lid],
+                    "UPDATE wa_pending_lids SET tries = tries + 1 WHERE lid_hash = ?1",
+                    [hash],
                 )?;
             }
             Ok(())
