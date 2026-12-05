@@ -109,6 +109,12 @@ WhatsApp's terms bar unofficial apps like this one. Your account can be warned, 
 - An edit that arrives before its message waits seven days for it, then is dropped. (`parked_edits_expire_after_seven_days_and_go_with_a_hold`)
 - A WhatsApp day note you changed or moved is not written again, so it can keep words their sender has since edited or deleted. `brain whatsapp status` counts such days. (`a_withdrawn_line_in_a_stopped_day_is_said_in_status`)
 - If the `brain whatsapp names` item in your Keychain is lost or changed, brain cannot tell who is held: it reads nothing from WhatsApp and refuses to hold, unhold or link, and this release has no way back. (`a_lost_or_changed_names_key_never_reads_as_no_holds`, `no_link_is_made_once_the_names_key_is_not_the_holds`)
+- If brain's store is brought back from a daily copy, holds made since that copy are gone, and those chats are read again once you link again. The list of chats you are shown then has only the chats the copy knew, so someone you held by number and never had a chat with is not on it: hold them again before you link. (`a_hold_made_since_the_copy_is_gone_after_a_restore`)
+- A hold deletes a chat's whole folder, in your notes and in their archive. A file you put in it goes too. (`hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_paths`)
+- brain never takes a folder that is already there. If its store is lost, or brought back from a copy made before a chat had its first note, that chat gets a new folder and a hold deletes only the new one: delete the old folder yourself. (`a_folder_that_is_there_already_is_never_a_chats`)
+- A hold, or a delete for everyone, does not reach what brain kept of your past AI sessions. If a session quoted a chat, `search_my_brain` can still answer with those words. `brain transcripts delete` takes a session out. (`a_hold_leaves_what_a_past_session_quoted`)
+- `brain whatsapp unlink` keeps your chats: the notes, and the messages in brain's store, in plain text, those of a link you left before choosing what to keep out too. No command deletes all of them at once. (`unlink_signs_out_and_clears_everything`)
+- `brain whatsapp hold` on a command line deletes at once, with no window, so an AI tool that can run commands on your computer can delete that way. (`the_command_line_deletes_at_once_with_no_window`)
 
 ## Connect your AI
 

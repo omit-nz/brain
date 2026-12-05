@@ -3364,6 +3364,38 @@ fn unreadable_lines_are_counted_but_a_held_chats_are_not() {
     assert_eq!(store.wa_unreadable().unwrap(), 1);
 }
 
+/// A limit: a hold made since the copy is not in it, and a chat brain had nothing of is in no
+/// list to be ticked again.
+#[test]
+fn a_hold_made_since_the_copy_is_gone_after_a_restore() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    execute(
+        f.data.path(),
+        "INSERT INTO wa_account(id, vault, state, reviewed) SELECT 1, id, 'linked', 1 FROM vaults;
+         INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+             SELECT 1, id, X'0A', 'Ana', 0 FROM vaults;",
+    );
+    store::copy_today(f.data.path(), day(0)).unwrap();
+    // Held since: the chat brain has, and one it has nothing of.
+    execute(
+        f.data.path(),
+        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person'), (X'0B', 'person')",
+    );
+    lose_store(&f);
+
+    store::restore(f.data.path(), day(9)).unwrap();
+
+    let store = Store::open(f.data.path()).unwrap();
+    for held in [0x0a, 0x0b] {
+        assert!(!store.wa_read(|tx| tx.held(&[held])).unwrap(), "{held}");
+    }
+    let listed = store.wa_chats().unwrap();
+    let listed: Vec<&str> = listed.iter().map(|chat| chat.name.as_str()).collect();
+    assert_eq!(listed, ["Ana"]);
+}
+
 /// What a copy holds of the session, of what was said and of the ids still to be looked up is not
 /// brought back, and nothing renders until the person has seen the hold screen again. A held chat
 /// stays held.

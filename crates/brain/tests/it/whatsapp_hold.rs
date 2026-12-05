@@ -15,6 +15,7 @@ use whatsapp_rust::wacore::store::traits::DeviceStore;
 use crate::Home;
 use crate::daemon::{Daemon, until};
 use crate::mcp::{Mcp, indexed};
+use crate::sessions::{ago, session, turn, work};
 
 const FOLDER: &str = "0-inbox/whatsapp/zebra-folder";
 const DAY: &str = "0-inbox/whatsapp/zebra-folder/2026-12-04.md";
@@ -517,6 +518,49 @@ fn a_name_that_is_not_one_chats_holds_nothing_and_says_which_could_be_meant() {
     let (said, err) = tool(&h, json!({"action": "unlink", "chat": "Zebra"}));
     assert!(err && said.contains("take a chat"), "{said}");
     assert_eq!(stored(&h, "wa_holds"), 0);
+}
+
+/// A limit: the command line deletes with no window, whoever runs it, with no terminal too.
+#[test]
+fn the_command_line_deletes_at_once_with_no_window() {
+    let h = home();
+
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+
+    assert_eq!(stored(&h, "wa_holds WHERE delete_pending = 1"), 0);
+    assert_eq!(stored(&h, "wa_lines"), 0);
+}
+
+/// A limit: what a past session quoted from a chat is brain's record of that session, which a
+/// hold does not touch.
+#[test]
+fn a_hold_leaves_what_a_past_session_quoted() {
+    let h = home();
+    h.run(&["transcripts", "on"]);
+    let quoted = turn(
+        "s1",
+        "u1",
+        &work("kiln"),
+        ago(3600),
+        "what did Zebra say",
+        &format!("Zebra said {SECRET}"),
+    );
+    session(&h, "-work-kiln", "s1", &quoted);
+    h.run(&["transcripts", "run"]);
+
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    until(
+        "the deleting",
+        || !h.vault.path().join(FOLDER).exists() && stored(&h, "wa_purge") == 0,
+        || daemon.stderr(),
+    );
+
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut asked = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
+    let (found, _) = asked.text("search_my_brain", json!({"query": "what did Zebra say"}));
+    assert!(found.contains(&format!("Zebra said {SECRET}")), "{found}");
 }
 
 #[test]
