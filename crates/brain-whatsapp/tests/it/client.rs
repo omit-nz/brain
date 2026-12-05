@@ -1945,15 +1945,15 @@ async fn lid_resolution_falls_back_in_three_steps_and_never_shows_blank() {
     server.deliver(told);
     assert_eq!(named(data.path(), "E").await, "+15550000013");
     assert_eq!(named(data.path(), "D").await, "+15550000013");
+    // And the next look stops it waiting.
     client.clock.advance(Duration::from_secs(30));
-    let renamed = client
-        .event("resolved the id", |e| match e {
-            Event::Resolved { lid, phone } => Some((lid, phone)),
-            _ => None,
-        })
-        .await;
-    assert_eq!(renamed, ("200000000000003".into(), "15550000013".into()));
-    assert_eq!(pending(data.path()).await, []);
+    tokio::time::timeout(DEADLINE, async {
+        while !pending(data.path()).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the id still waits for its number");
     client.stopped().await;
 }
 

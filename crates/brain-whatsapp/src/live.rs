@@ -69,7 +69,7 @@ pub fn run_live(
     meet: impl Fn() -> Option<PathBuf> + Send + Sync + 'static,
 ) -> anyhow::Result<()> {
     let (events, mut told) = unbounded_channel();
-    // Nothing reads the rest yet. The thread ends with the service.
+    // Only what is a line of the log is passed on. The thread ends with the service.
     std::thread::spawn(move || {
         while let Some(event) = told.blocking_recv() {
             if let Event::Failed(line) | Event::Said(line) = event {

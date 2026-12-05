@@ -65,8 +65,6 @@ pub enum Event {
     SignedOut,
     /// No connection is made before `until`.
     Waiting { until: Timestamp },
-    /// The number of a linked id that stood in for one.
-    Resolved { lid: String, phone: String },
     /// What brain could not keep, look up or write down while connected. The connection goes on.
     Failed(String),
     /// What the person is to be told of the link, as it is first kept.
@@ -357,7 +355,6 @@ impl Client {
             };
             let phone = entry.phone_number.to_string();
             self.session.resolved(&lid, &phone).await?;
-            self.tell(Event::Resolved { lid, phone });
         }
         if !missed.is_empty() {
             self.on_store(move |store| store.wa_lids_tried(&missed))
