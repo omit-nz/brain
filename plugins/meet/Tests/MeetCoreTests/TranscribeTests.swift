@@ -43,3 +43,11 @@ struct Deaf: Error {}
     let failed = await transcribe(Data([1, 0])) { _ in throw Deaf() }
     #expect(failed == Transcribed(said: "", code: 1))
 }
+
+@Test func aDeadlineEndsARunWhenItsTimeIsUpAndNotBefore() {
+    let ended = DispatchSemaphore(value: 0)
+    deadline(.seconds(3600)) { ended.signal() }
+    #expect(ended.wait(timeout: .now() + .milliseconds(200)) == .timedOut)
+    deadline(.milliseconds(1)) { ended.signal() }
+    #expect(ended.wait(timeout: .now() + 20) == .success)
+}

@@ -48,3 +48,8 @@ public func transcribe(_ pcm: Data, hear: ([Int16]) async throws -> String) asyn
         return failed
     }
 }
+
+/// Calls `end` once `time` is up, from a queue that an engine which hangs does not hold up.
+public func deadline(_ time: DispatchTimeInterval, end: @escaping @Sendable () -> Void) {
+    DispatchQueue.global().asyncAfter(deadline: .now() + time, execute: end)
+}
