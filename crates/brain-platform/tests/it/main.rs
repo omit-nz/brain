@@ -709,6 +709,8 @@ fn file_systems_without_stable_ids_fall_back_to_bytes() {
 
 mod dialog;
 mod keychain;
+// Its children are `sh`, so on Windows CI the child runner's pipes, kill and deadline are only
+// compiled. `brain meet`, the one program it runs, is macOS only.
 #[cfg(unix)]
 mod process;
 

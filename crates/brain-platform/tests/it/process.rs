@@ -2,6 +2,7 @@
 
 use std::io::ErrorKind;
 use std::process::Command;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use brain_platform::process::fed;
@@ -20,14 +21,28 @@ fn sh(script: &str) -> Command {
 fn a_child_is_given_its_input_and_what_it_wrote_comes_back() {
     // More than a pipe holds, read only after the child has written as much.
     let input = vec![7; 4 << 20];
-    let said = fed(&mut sh("cat"), &input, PATIENCE, input.len() as u64).unwrap();
-    assert!(said == Some(input), "it came back changed or short");
+    // On a thread of its own: a `fed` that wrote all of it before reading would never return.
+    let (sender, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        let said = fed(&mut sh("cat"), &input, PATIENCE, input.len() as u64);
+        let _ = sender.send((said, input));
+    });
+    let (said, input) = done.recv_timeout(PATIENCE).expect("it never came back");
+    assert!(said.unwrap() == Some(input), "it came back changed or short");
 }
 
 #[test]
 fn a_child_that_does_not_end_well_says_nothing() {
     let said = fed(&mut sh("echo usage; exit 2"), b"", PATIENCE, MOST).unwrap();
     assert_eq!(said, None);
+}
+
+/// What a speech engine prints may be the words it heard, so none of it reaches the daemon's log.
+#[test]
+fn a_childs_errors_go_nowhere() {
+    let script = "[ /dev/stderr -ef /dev/null ] && echo null";
+    let said = fed(&mut sh(script), b"", PATIENCE, MOST).unwrap();
+    assert_eq!(said, Some(b"null\n".to_vec()));
 }
 
 #[test]
