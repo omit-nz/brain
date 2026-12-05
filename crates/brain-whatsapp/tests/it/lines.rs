@@ -2974,7 +2974,7 @@ async fn a_call_takes_no_number_from_the_offer_itself() {
 }
 
 #[tokio::test]
-async fn a_call_is_dropped_by_the_holds_a_message_is() {
+async fn any_hold_of_anyone_a_call_names_keeps_it_out() {
     let (h, session) = linked().await;
     let in_group = |id, creator| call(creator, several(id, creator, Some(GROUP)));
 
