@@ -150,8 +150,9 @@ impl HttpClient for Refused {
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use brain_index::db::{self, Durability};
+    use brain_index::files;
     use brain_index::store::{MIGRATIONS, Store};
-    use brain_index::whatsapp::WaRequest;
+    use brain_index::whatsapp::{WaRequest, WaState};
     use jiff::Timestamp;
 
     use super::*;
@@ -192,14 +193,14 @@ mod tests {
     #[test]
     fn a_link_does_not_finish_with_nothing_to_reach() {
         let data = tempfile::tempdir().unwrap();
-        let at = data.path().join("store.db");
+        let at = data.path().join(files::STORE);
         drop(db::open(&at, MIGRATIONS, Durability::Full).unwrap());
         let store = Store::open(data.path()).unwrap();
         store.new_record(data.path()).unwrap();
         let vault = store.vault_id(data.path()).unwrap().unwrap();
         let now = Timestamp::UNIX_EPOCH;
         store.wa_request(&vault, WaRequest::Link, now).unwrap();
-        store.wa_start_linking(now).unwrap();
+        store.wa_set_state(WaState::Linking).unwrap();
         let keychain = Arc::new(Folder(data.path().join("keys")));
         keychain.make(Item::Session).unwrap();
         hold::names_key(&*keychain, &store, true).unwrap();

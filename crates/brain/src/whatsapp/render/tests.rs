@@ -1008,11 +1008,11 @@ fn a_folder_another_chat_has_in_any_spelling_gets_the_chats_short_hash() {
 }
 
 /// Where brain cannot look for a chat's folder it takes none and writes nothing.
-#[cfg(unix)]
 #[test]
 fn no_folder_is_taken_where_brain_cannot_look() {
-    let h = chats();
-    std::os::unix::fs::symlink("_archive", h.vault.root.join("_archive")).unwrap();
+    let mut h = chats();
+    // No system takes a name with a NUL in it, so looking there fails.
+    h.vault.layout.archive = "\0".into();
     let ana = chat(&h, 1, "Ana");
     line(&h, ana, "07:00", "one");
 
@@ -1036,8 +1036,8 @@ fn a_folder_that_is_there_already_is_never_a_chats() {
     ] {
         let h = chats();
         let root = &h.vault.root;
-        fs::create_dir_all(root.join(theirs).parent().unwrap()).unwrap();
-        fs::write(root.join(theirs), "mine").unwrap();
+        create_dir_private(root.join(theirs).parent().unwrap()).unwrap();
+        write_atomic(root, Path::new(theirs), b"mine", Privacy::Normal).unwrap();
         let ana = chat(&h, 1, "Ana");
         line(&h, ana, "07:00", "one");
 

@@ -1017,28 +1017,22 @@ pub(super) mod tests {
         tend(&h.dirs, &h.vault, idx, &mut Tending::default(), now)
     }
 
-    /// The daemon looks several times a second, linked or not, so it opens the store once. Every
-    /// opening makes the file private again, which shows one.
-    #[cfg(unix)]
+    /// The daemon looks several times a second, linked or not, so it opens the store once. One
+    /// opened after the first look would be refused here, as a newer brain's.
     #[test]
     fn the_daemons_looks_share_one_connection_to_the_store() {
-        use std::os::unix::fs::PermissionsExt;
-
         let h = home();
         let mut idx = h.index();
         let mut kept = Tending::default();
-        let at = h.dirs.data.join(files::STORE);
         let mut look = || {
             let now = Timestamp::UNIX_EPOCH;
-            tend(&h.dirs, &h.vault, &mut idx, &mut kept, now).unwrap();
+            tend(&h.dirs, &h.vault, &mut idx, &mut kept, now)
         };
-        look();
-        std::fs::set_permissions(&at, PermissionsExt::from_mode(0o644)).unwrap();
+        look().unwrap();
+        h.run("UPDATE meta SET value = '999' WHERE key = 'schema_version'");
+        assert!(Store::open(&h.dirs.data).is_err());
 
-        look();
-
-        let mode = std::fs::metadata(&at).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o644, "the store was opened again");
+        look().expect("the store was opened again");
     }
 
     fn count(h: &Home, table: &str) -> i64 {
