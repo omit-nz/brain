@@ -169,7 +169,7 @@ mod tests {
     /// nothing leaves it, should the real client be handed out.
     fn asked(http: &dyn HttpClient) -> String {
         let said = block_on(http.execute(HttpRequest::get("http://127.0.0.1:1/")));
-        said.err().expect("nothing listens there").to_string()
+        said.expect_err("nothing listens there").to_string()
     }
 
     #[test]
