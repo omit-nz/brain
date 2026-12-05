@@ -1773,3 +1773,27 @@ async fn the_port_reads_two_messages(data: &tempfile::TempDir) -> Arc<SessionSto
 async fn the_port_reads_over_the_store_and_a_held_message_is_never_pending() {
     the_port_reads_two_messages(&data()).await;
 }
+
+/// The connection the session keeps refuses a store a newer brain has migrated under it.
+#[tokio::test]
+async fn a_session_leaves_a_newer_brains_store_alone() {
+    let data = data();
+    let store = open(&data);
+    store.put_identity(ADDRESS, [9; 32]).await.unwrap();
+    let before = rows(&data);
+    raw(&data)
+        .execute_batch("UPDATE meta SET value = '999' WHERE key = 'schema_version'")
+        .unwrap();
+
+    let wrote = store.put_identity(ADDRESS, [8; 32]).await;
+
+    assert_eq!(rows(&data), before, "a newer brain's store was written to");
+    let refused = wrote.unwrap_err();
+    let said = std::error::Error::source(&refused).map(ToString::to_string);
+    assert!(
+        said.as_ref()
+            .is_some_and(|why| why.contains("update brain")),
+        "{said:?}"
+    );
+    assert!(store.load_identity(ADDRESS).await.is_err());
+}

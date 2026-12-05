@@ -529,6 +529,39 @@ async fn a_server_error_reconnects_after_a_wait() {
     }
 }
 
+/// The connection the client keeps refuses a store a newer brain has migrated under it, before
+/// it counts another attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_client_leaves_a_newer_brains_store_alone() {
+    let data = linked().await;
+    let first = Meet::Say(Box::new(failure(503)));
+    let mut client = start(data.path(), Network::meeting([first]));
+    client.network.server(0).await;
+    let wait = client.waiting().await;
+    let raw = Connection::open(data.path().join(files::STORE)).unwrap();
+    let attempts = || -> u32 {
+        raw.query_row("SELECT attempt FROM wa_backoff", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = attempts();
+    raw.execute_batch("UPDATE meta SET value = '999' WHERE key = 'schema_version'")
+        .unwrap();
+
+    client.clock.advance(wait);
+    // Whichever comes: the client ends, or dials again.
+    tokio::time::timeout(DEADLINE, async {
+        while !client.thread.as_ref().unwrap().is_finished() && client.network.count() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("neither ended nor dialled");
+
+    assert_eq!(attempts(), before, "a newer brain's store was written to");
+    let said = format!("{:#}", client.ended().await.unwrap_err());
+    assert!(said.contains("update brain"), "{said}");
+}
+
 /// Row: a rate limit is waited out for five minutes, the longest the count of
 /// attempts ever gives, however long the connection had been up, and a restart
 /// of the daemon does not cut it short.

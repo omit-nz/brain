@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use brain_index::Index;
-use brain_index::store::Store;
+use brain_index::store::{Kept, Store};
 use brain_index::whatsapp::{WAIT, WaChat, WaRequest, WaState, WaStopped};
 use brain_note::Vault;
 use brain_platform::dialog;
@@ -336,7 +336,7 @@ pub fn purge(
 /// opens, and the renderer's pace.
 #[derive(Default)]
 pub struct Tending {
-    store: Option<Store>,
+    store: Option<Kept>,
     renderer: Renderer,
 }
 
@@ -352,8 +352,9 @@ pub fn tend(
 ) -> anyhow::Result<()> {
     let store = match &mut kept.store {
         Some(store) => store,
-        none => none.insert(Store::open(&dirs.data)?),
-    };
+        none => none.insert(Kept::new(Store::open(&dirs.data)?)),
+    }
+    .look()?;
     let expired = store.wa_expire_pending(now);
     let purged = purge(dirs, store, vault, idx, now);
     let resumed = resume_asked(store, vault, idx, now);
@@ -1017,8 +1018,8 @@ pub(super) mod tests {
         tend(&h.dirs, &h.vault, idx, &mut Tending::default(), now)
     }
 
-    /// The daemon looks several times a second, linked or not, so it opens the store once. One
-    /// opened after the first look would be refused here, as a newer brain's.
+    /// The daemon looks several times a second, linked or not, so it opens the store once. A look
+    /// that opened it again would have to migrate it from the version set here, and could not.
     #[test]
     fn the_daemons_looks_share_one_connection_to_the_store() {
         let h = home();
@@ -1029,10 +1030,44 @@ pub(super) mod tests {
             tend(&h.dirs, &h.vault, &mut idx, &mut kept, now)
         };
         look().unwrap();
-        h.run("UPDATE meta SET value = '999' WHERE key = 'schema_version'");
+        h.run("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
         assert!(Store::open(&h.dirs.data).is_err());
 
         look().expect("the store was opened again");
+    }
+
+    /// The connection the daemon keeps refuses a store a newer brain has migrated under it, as
+    /// every other door does, and takes nothing from it.
+    #[test]
+    fn a_look_leaves_a_newer_brains_store_alone() {
+        let h = home();
+        let mut idx = h.index();
+        let mut kept = Tending::default();
+        let mut look = || {
+            let now = Timestamp::UNIX_EPOCH;
+            tend(&h.dirs, &h.vault, &mut idx, &mut kept, now)
+        };
+        look().unwrap();
+        let file = "whatsapp/Ana/2026-12-04.md";
+        h.put(file);
+        h.queue("whatsapp/Ana");
+        // Opened while it still can be.
+        let sql = h.sql();
+        let version = |to: &str| {
+            let set = "UPDATE meta SET value = ?1 WHERE key = 'schema_version'";
+            sql.execute(set, [to]).unwrap();
+        };
+        version("999");
+
+        let said = look();
+
+        let there = h.vault.root.join(file).exists();
+        assert!(there, "a file a newer brain's store listed was deleted");
+        let said = format!("{:#}", said.unwrap_err());
+        let why = "newer than this brain's 3; update brain";
+        assert!(said.contains(why), "{said}");
+        version("3");
+        assert_eq!(h.queued(), ["whatsapp/Ana"]);
     }
 
     fn count(h: &Home, table: &str) -> i64 {

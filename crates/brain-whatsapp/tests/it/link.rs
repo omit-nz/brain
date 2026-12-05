@@ -560,6 +560,39 @@ async fn the_services_looks_share_one_connection_to_the_store() {
     assert_eq!(mode & 0o777, 0o644, "the store was opened again");
 }
 
+/// The connection the service keeps refuses a store a newer brain has migrated under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_services_look_leaves_a_newer_brains_store_alone() {
+    let h = home(Some("unlinked"));
+    let too_old = "UPDATE wa_account SET request = 'linking', asked_at = '2000-01-01T00:00:00Z'";
+    let waits = || h.count("wa_account WHERE request IS NOT NULL") == 1;
+    h.sql(too_old);
+    let mut serving = start(&h, Chain::default(), Network::meeting([]));
+    until("the first look", || !waits()).await;
+    h.sql("UPDATE meta SET value = '999' WHERE key = 'schema_version'");
+    h.sql(too_old);
+
+    // Whichever the next look does: drops the request, or says why it does not.
+    let said = tokio::time::timeout(DEADLINE, async {
+        loop {
+            if let Ok(Event::Failed(why)) = serving.events.try_recv() {
+                return Some(why);
+            }
+            if !waits() {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no further look");
+
+    assert!(waits(), "a newer brain's store was written to");
+    let said = said.unwrap();
+    assert!(said.contains("update brain"), "{said}");
+    serving.end();
+}
+
 // Linking.
 
 #[tokio::test(flavor = "multi_thread")]

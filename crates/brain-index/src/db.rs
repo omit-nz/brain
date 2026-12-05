@@ -269,7 +269,7 @@ fn use_wal(conn: &Connection) -> anyhow::Result<()> {
 }
 
 /// How many of `migrations` have run on `conn`'s database; one from a newer brain is refused.
-fn version(conn: &Connection, migrations: &[&str]) -> anyhow::Result<usize> {
+pub(crate) fn version(conn: &Connection, migrations: &[&str]) -> anyhow::Result<usize> {
     let has_meta: bool = conn.query_row(
         "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
         [],

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use brain_index::store::Store;
+use brain_index::store::{Kept, Store};
 use brain_index::whatsapp::WaState;
 use brain_platform::clock::Clock;
 use brain_platform::keychain::{Item, Key, KeyError, Keychain};
@@ -198,7 +198,7 @@ pub fn run(deps: Deps, stop: Stop) -> anyhow::Result<Ended> {
         let client = Client {
             deps,
             stop,
-            store: Arc::new(Mutex::new(store)),
+            store: Arc::new(Mutex::new(Kept::new(store))),
             session,
         };
         client.supervise().await
@@ -297,7 +297,7 @@ impl EventHandler for Forward {
 struct Client {
     deps: Deps,
     stop: Stop,
-    store: Arc<Mutex<Store>>,
+    store: Arc<Mutex<Kept>>,
     session: Arc<SessionStore>,
 }
 
@@ -318,7 +318,12 @@ impl Client {
     ) -> anyhow::Result<T> {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
-            work(&store.lock().unwrap_or_else(PoisonError::into_inner))
+            work(
+                store
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .look()?,
+            )
         })
         .await?
     }

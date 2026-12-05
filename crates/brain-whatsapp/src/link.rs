@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use brain_index::store::{Store, Updating};
+use brain_index::store::{Kept, Store, Updating};
 use brain_index::whatsapp::{HeldBy, WaAccount, WaChat, WaLift, WaRequest, WaState};
 use brain_platform::dialog::{Ask, Window, Windows};
 use brain_platform::fs::{Privacy, remove, write_atomic};
@@ -122,7 +122,7 @@ impl Running {
 struct Link {
     deps: Deps,
     /// The one connection the service looks by, opened by the first look that finds a store.
-    store: OnceCell<Rc<Store>>,
+    store: OnceCell<Kept<Rc<Store>>>,
     windows: Arc<dyn Windows>,
     vault: PathBuf,
     window: Option<(Pane, Box<dyn Window>)>,
@@ -213,11 +213,14 @@ impl Link {
     }
 
     fn store(&self) -> anyhow::Result<Rc<Store>> {
-        if let Some(store) = self.store.get() {
-            return Ok(store.clone());
-        }
-        let store = Rc::new(Store::open(&self.deps.data)?);
-        Ok(self.store.get_or_init(|| store).clone())
+        let kept = match self.store.get() {
+            Some(kept) => kept,
+            None => {
+                let opened = Kept::new(Rc::new(Store::open(&self.deps.data)?));
+                self.store.get_or_init(|| opened)
+            }
+        };
+        Ok(kept.look()?.clone())
     }
 
     fn tell(&self, event: Event) {

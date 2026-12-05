@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use async_trait::async_trait;
-use brain_index::store::Store;
+use brain_index::store::{Kept, Store};
 use brain_index::whatsapp::WaTx;
 use brain_platform::keychain::Key;
 use bytes::Bytes;
@@ -116,7 +116,7 @@ pub struct SessionStore {
 
 /// What a call takes with it to its blocking thread.
 struct Rows {
-    store: Mutex<Store>,
+    store: Mutex<Kept>,
     cipher: Aes256Gcm,
     /// Derived from the Session key, so a name's hash says nothing without it.
     hash_key: [u8; HASH],
@@ -426,7 +426,7 @@ impl SessionStore {
     /// device the store holds.
     pub fn new(store: Store, session: Key, names: Key) -> Result<SessionStore> {
         let rows = Rows {
-            store: Mutex::new(store),
+            store: Mutex::new(Kept::new(store)),
             cipher: Aes256Gcm::new(session.bytes().into()),
             hash_key: hmac(session.bytes(), b"brain whatsapp session row names"),
             names,
@@ -481,7 +481,7 @@ impl SessionStore {
     pub(crate) async fn empty_log(&self) -> Result<()> {
         self.blocking(|rows| {
             let store = rows.store.lock().expect("the store's lock");
-            store.wa_empty_log().map_err(told)
+            store.look().and_then(Store::wa_empty_log).map_err(told)
         })
         .await
     }
@@ -553,14 +553,16 @@ impl Rows {
     fn read<T>(&self, f: impl FnOnce(&Tx) -> anyhow::Result<T>) -> Result<T> {
         let store = self.store.lock().expect("the store's lock");
         store
-            .wa_read(|wa| f(&Tx { session: self, wa }))
+            .look()
+            .and_then(|store| store.wa_read(|wa| f(&Tx { session: self, wa })))
             .map_err(told)
     }
 
     fn write<T>(&self, f: impl FnOnce(&Tx) -> anyhow::Result<T>) -> Result<T> {
         let store = self.store.lock().expect("the store's lock");
         store
-            .wa_write(|wa| f(&Tx { session: self, wa }))
+            .look()
+            .and_then(|store| store.wa_write(|wa| f(&Tx { session: self, wa })))
             .map_err(told)
     }
 

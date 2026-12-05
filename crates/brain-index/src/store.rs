@@ -1,6 +1,7 @@
 //! brain's own store: vaults, sources, a record per note, what the person told brain about it,
 //! and its history. It is never rebuilt, so it syncs every commit and is copied before a migration.
 
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
@@ -150,6 +151,23 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
 
 pub struct Store {
     pub(crate) conn: Connection,
+}
+
+/// A store held from one look to the next. A newer brain may migrate it under the connection, so
+/// it is reached only by asking its version again, and refused as `Store::open` refuses it. A
+/// struct holds a store as this and no other way (a repo rule).
+pub struct Kept<S = Store>(S);
+
+impl<S: Borrow<Store>> Kept<S> {
+    pub fn new(store: S) -> Kept<S> {
+        Kept(store)
+    }
+
+    /// The store, for one look.
+    pub fn look(&self) -> anyhow::Result<&S> {
+        db::version(&self.0.borrow().conn, MIGRATIONS)?;
+        Ok(&self.0)
+    }
 }
 
 impl Store {
