@@ -222,6 +222,87 @@ fn a_held_chats_moved_note_is_out_before_its_deleting_has_its_yes() {
     assert_eq!(found(&idx, "quokka", Scope::Mine), ["kept.md"]);
 }
 
+/// Everything a hold keeps out at once, and beside each a neighbour that stays: the rows
+/// `readable` leaves out, however its query reads them.
+#[test]
+fn what_a_hold_keeps_out_is_exactly_these_notes() {
+    // The folder of a held chat, a day it wrote under an older save folder, days of another chat
+    // with held words, one of them moved, paths queued for deleting and a note kept out by its
+    // record.
+    let out = [
+        "0-inbox/whatsapp/ada/2026-12-04.md",
+        "0-inbox/whatsapp/ada/deeper/d.md",
+        "old/day.md",
+        "old/folder.md/inner.md",
+        "club/held.md",
+        "club/moved-here.md",
+        "queued/a.md",
+        "single.md",
+        "recorded.md",
+    ];
+    let stay = [
+        "0-inbox/whatsapp/ada.md",
+        "0-inbox/whatsapp/ada-2/2026-12-04.md",
+        "0-inbox/whatsapp/ada0/2026-12-04.md",
+        "old/day.md0.md",
+        "old/folder.md0/inner.md",
+        "club/open.md",
+        "queued.md",
+        "queued0/a.md",
+        "single.md.md",
+        "theirs/a.md",
+    ];
+    let notes: Vec<&str> = out.iter().chain(&stay).copied().collect();
+    let (f, idx) = chat_notes(&notes, "ada");
+    let recorded = f.record_of("recorded.md").unwrap();
+    let moved = f.record_of("club/moved-here.md").unwrap();
+    let store = f.store();
+    store
+        .execute_batch(
+            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('w', '/w', 'x', 0);
+             INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
+                 SELECT 2, id, X'0B', 'Club', 'club', 1 FROM vaults WHERE id <> 'w';
+             INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
+                 VALUES (3, 'w', X'0C', 'Theirs', 'theirs', 0);
+             INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person'), (X'0A', 'crm'),
+                 (X'0C', 'person');
+             INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at, held_words)
+             VALUES (1, '2026-12-01', 1, 'old/day.md', X'00', 'x', 0),
+                 (1, '2026-12-02', 1, 'old/folder.md', X'00', 'x', 0),
+                 (2, '2026-12-03', 1, 'club/held.md', X'00', 'x', 1),
+                 (2, '2026-12-04', 1, 'club/was-here.md', X'00', 'x', 1),
+                 (2, '2026-12-05', 1, 'club/open.md', X'00', 'x', 0),
+                 (3, '2026-12-04', 1, 'theirs/a.md', X'00', 'x', 1);
+             INSERT INTO wa_purge(vault, path, queued_at)
+             SELECT id, 'queued', 'x' FROM vaults WHERE id <> 'w';
+             INSERT INTO wa_purge(vault, path, queued_at)
+             SELECT id, 'single.md', 'x' FROM vaults WHERE id <> 'w';
+             INSERT INTO wa_purge(vault, path, queued_at) VALUES ('w', 'club', 'x');",
+        )
+        .unwrap();
+    store
+        .execute("INSERT INTO wa_kept(note) VALUES (?1)", [&recorded])
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO history(note, at, what, old_path, new_path, who)
+             VALUES (?1, 'x', 'moved', 'club/was-here.md', 'club/moved-here.md', 'pass')",
+            [&moved],
+        )
+        .unwrap();
+
+    let mut kept_out: Vec<String> = idx.kept_out().unwrap().into_iter().collect();
+    kept_out.sort();
+    let mut expected = out.to_vec();
+    expected.sort();
+    assert_eq!(kept_out, expected);
+    for path in &notes {
+        let found = idx.lookup(path).unwrap().is_some();
+        assert_eq!(found, stay.contains(path), "{path}");
+    }
+    assert_eq!(idx.stats().unwrap().notes, stay.len());
+}
+
 /// A chat's folder name that is not one plain name would reach further than the chat: every
 /// chat's folder, or one outside them.
 #[test]

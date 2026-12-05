@@ -230,6 +230,8 @@ CREATE TABLE wa_days (
     resume_failed INTEGER NOT NULL DEFAULT 0 CHECK (resume_failed IN (0, 1)),
     PRIMARY KEY (chat, day, part)
 );
+CREATE INDEX wa_days_held ON wa_days(chat) WHERE held_words = 1;
+CREATE INDEX history_old_path ON history(old_path);
 
 CREATE TABLE wa_stale (chat INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (chat, day));
 

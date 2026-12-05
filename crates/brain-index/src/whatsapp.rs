@@ -1685,37 +1685,45 @@ fn archived() -> String {
     format!("{}/", Layout::default().archive.display())
 }
 
-/// SQL for: the path `path` is `root` or inside it.
+/// SQL for: the path `path` is `root` or inside it. A range, so that an index on `path` answers
+/// it: `0` follows `/`.
 fn at_or_under(path: &str, root: &str) -> String {
-    format!("({path} = {root} OR substr({path}, 1, length({root}) + 1) = {root} || '/')")
+    format!("({path} = {root} OR {path} >= {root} || '/' AND {path} < {root} || '0')")
 }
 
 /// `readable`: the index's notes without those of a held chat, those still to be deleted, and day
 /// notes with words of a sender the company's records hold; such day notes and a held chat's
-/// wherever they were moved. Every answer reads notes through it, so a hold takes them out before any file goes.
+/// wherever they were moved. Every answer reads notes through it, so a hold takes them out before
+/// any file goes. Its lists start from what is held, and each is made once a statement, so that
+/// reading it costs what is held and not what brain has of other chats.
 pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     let mine = "(SELECT value FROM main.meta WHERE key = 'vault')";
-    let held = "EXISTS (SELECT 1 FROM store.wa_holds h WHERE h.jid_hash = c.jid_hash)";
+    // The chats held, whoever holds.
+    let held = "store.wa_holds o CROSS JOIN store.wa_chats c ON c.jid_hash = o.jid_hash";
     conn.execute_batch(&format!(
-        "CREATE TEMP VIEW withheld(path) AS
+        "CREATE TEMP VIEW held_days(note_path) AS
+             SELECT d.note_path FROM {held} CROSS JOIN store.wa_days d ON d.chat = c.id
+             WHERE c.vault = {mine}
+             UNION ALL
+             SELECT d.note_path FROM store.wa_days d CROSS JOIN store.wa_chats c ON c.id = d.chat
+             WHERE d.held_words = 1 AND c.vault = {mine};
+         CREATE TEMP VIEW withheld(path) AS
              SELECT path FROM store.wa_purge WHERE vault = {mine}
              UNION ALL
-             SELECT {FOLDER} FROM store.wa_chats c JOIN store.vaults v ON v.id = c.vault
-             WHERE c.vault = {mine} AND {held}
+             SELECT {FOLDER} FROM {held} JOIN store.vaults v ON v.id = c.vault
+             WHERE c.vault = {mine}
              UNION ALL
-             SELECT d.note_path FROM store.wa_days d JOIN store.wa_chats c ON c.id = d.chat
-             WHERE c.vault = {mine} AND ({held} OR d.held_words = 1);
+             SELECT note_path FROM held_days;
          CREATE TEMP VIEW readable AS
-             SELECT n.* FROM main.notes n WHERE NOT EXISTS (
-                 SELECT 1 FROM withheld w WHERE {under})
+             SELECT n.* FROM main.notes n
+             WHERE n.id NOT IN (
+                 SELECT m.id FROM withheld w CROSS JOIN main.notes m ON {under})
              AND n.note NOT IN (
                  SELECT note FROM store.wa_kept
                  UNION ALL
-                 SELECT h.note FROM store.wa_days d
-                 JOIN store.wa_chats c ON c.id = d.chat AND c.vault = {mine}
-                 CROSS JOIN store.history h ON h.old_path = d.note_path
-                 WHERE {held} OR d.held_words = 1)",
-        under = at_or_under("n.path", "w.path")
+                 SELECT h.note FROM held_days d
+                 CROSS JOIN store.history h ON h.old_path = d.note_path)",
+        under = at_or_under("m.path", "w.path")
     ))
 }
 
@@ -2468,8 +2476,75 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::StatementStatus;
+
     use super::*;
     use crate::db::{self, Durability};
+    use crate::files;
+
+    /// An index whose store holds one chat with a day and, for each of `others`, a note, and a
+    /// chat that no hold is of with a day and a line of history.
+    fn held_among(others: u32) -> (tempfile::TempDir, Index) {
+        let data = tempfile::tempdir().unwrap();
+        let at = data.path().join(files::STORE);
+        let store = db::open(&at, crate::store::MIGRATIONS, Durability::Normal).unwrap();
+        let index = data.path().join(files::INDEX);
+        drop(db::open(&index, db::INDEX_MIGRATIONS, Durability::Normal).unwrap());
+        store
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO vaults(id, path, save_folder, made) VALUES ('v', '/v', 'inbox', 0);
+                 INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
+                     VALUES (1, 'v', X'01', 'A', 'a', 0);
+                 INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'01', 'person');
+                 WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i <= {others})
+                 INSERT INTO wa_chats(id, vault, jid_hash, name, dir, is_group)
+                     SELECT i, 'v', CAST('h' || i AS BLOB), 'C', 'c' || i, 0 FROM n;
+                 INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+                     SELECT id, '2026-12-04', 1, 'inbox/whatsapp/' || dir || '/d.md', X'00', 'x'
+                     FROM wa_chats;
+                 INSERT INTO history(note, at, what, old_path, new_path, who)
+                     SELECT 'r' || id, 'x', 'moved', 'old/' || id, 'new/' || id, 'pass'
+                     FROM wa_chats WHERE id > 1;"
+            ))
+            .unwrap();
+        let idx = Index::open(data.path()).unwrap();
+        idx.conn
+            .execute_batch(&format!(
+                "INSERT INTO main.meta(key, value) VALUES ('vault', 'v');
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= {others})
+                 INSERT INTO main.notes(note, path, hash, size, mtime_ns, title, tags, kind, place,
+                         disclosure, text_hash)
+                     SELECT 'r' || i, 'n' || i || '.md', X'00', 0, 0, '', '', 'knowledge',
+                         'kept', 'private', X'00' FROM n;"
+            ))
+            .unwrap();
+        (data, idx)
+    }
+
+    /// The steps SQLite takes to read the one note at `n1.md` through `readable`.
+    fn steps_to_read_one(idx: &Index) -> i32 {
+        let mut st = idx
+            .conn
+            .prepare("SELECT path FROM readable WHERE path = 'n1.md'")
+            .unwrap();
+        let found: Vec<String> = st
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(found, ["n1.md"]);
+        st.get_status(StatementStatus::VmStep)
+    }
+
+    /// Reading a note costs what is held, not what brain has of the chats that are not. SQLite's
+    /// count of its steps stands in for the time, which no test reads.
+    #[test]
+    fn a_note_is_read_in_as_many_steps_however_much_no_hold_is_of() {
+        let (_few, few) = held_among(5);
+        let (_many, many) = held_among(500);
+        assert_eq!(steps_to_read_one(&many), steps_to_read_one(&few));
+    }
 
     /// `watch` names the columns whose change writes a day again. One added to the table and left
     /// out there would never reach a note.
