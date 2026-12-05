@@ -3100,7 +3100,6 @@ fn a_day_changed_since_it_was_listed_is_not_forgotten() {
                 },
                 1,
             )
-            .map(drop)
         })
         .unwrap();
     store.wa_forgot_withdrawn(&listed).unwrap();
@@ -3148,7 +3147,6 @@ fn a_left_alone_day_withdrawn_again_since_listed_is_purged_again() {
                     },
                     1,
                 )
-                .map(drop)
             })
             .unwrap();
     };
@@ -3210,9 +3208,7 @@ fn a_mark_gone_since_it_was_listed_lends_no_other_its_place() {
         kind: DELETED,
         utc_offset: 0,
     };
-    store
-        .wa_write(|tx| tx.change(&of, delete, 1).map(drop))
-        .unwrap();
+    store.wa_write(|tx| tx.change(&of, delete, 1)).unwrap();
     store.wa_forgot_withdrawn(&listed).unwrap();
 
     assert_eq!(store.wa_withdrawn("v").unwrap().len(), 1);
@@ -3244,7 +3240,6 @@ fn only_a_written_day_of_the_vault_is_marked_as_having_withdrawn_words() {
                     },
                     1,
                 )
-                .map(drop)
             })
             .unwrap();
     }
@@ -3507,15 +3502,15 @@ fn a_change_to_what_a_day_is_rendered_from_marks_it() {
     };
     // A new line, newest day first. The next day's header links this one.
     assert_eq!(
-        after(&|tx| tx.line(&heard(9, "a", "2026-12-05")).map(drop)),
+        after(&|tx| tx.line(&heard(9, "a", "2026-12-05"))),
         ["9 2026-12-05"]
     );
     assert_eq!(
-        after(&|tx| tx.line(&heard(9, "b", "2026-12-04")).map(drop)),
+        after(&|tx| tx.line(&heard(9, "b", "2026-12-04"))),
         ["9 2026-12-05", "9 2026-12-04"]
     );
     // A line that came again changes nothing.
-    assert!(after(&|tx| tx.line(&heard(9, "b", "2026-12-04")).map(drop)).is_empty());
+    assert!(after(&|tx| tx.line(&heard(9, "b", "2026-12-04"))).is_empty());
     // A sender's new name.
     let all = ["9 2026-12-05", "7 2026-12-04", "9 2026-12-04"];
     assert_eq!(after(&|tx| tx.name_contact(&[0x01], "Ada", true)), all);
@@ -3571,7 +3566,7 @@ fn a_waiting_day_is_marked_again_without_failing_the_write() {
         .wa_write(|tx| {
             tx.line(&unread)?;
             tx.line(&heard(9, "v", "2026-12-05"))?;
-            tx.line(&heard(9, "u", "2026-12-04")).map(drop)
+            tx.line(&heard(9, "u", "2026-12-04"))
         })
         .unwrap();
 
@@ -3585,7 +3580,7 @@ fn a_day_that_may_not_be_rendered_is_not_listed() {
     store
         .wa_write(|tx| {
             tx.line(&heard(7, "n", "2026-12-04"))?;
-            tx.line(&heard(9, "n", "2026-12-04")).map(drop)
+            tx.line(&heard(9, "n", "2026-12-04"))
         })
         .unwrap();
     assert!(stale(&store).is_empty(), "nothing before the review");

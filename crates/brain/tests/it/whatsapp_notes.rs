@@ -69,7 +69,6 @@ fn say(h: &Home, time: &str, text: &str) {
                 quote: None,
                 media_ref: None,
             })
-            .map(drop)
         })
         .unwrap();
 }
@@ -483,9 +482,7 @@ fn delete_for_everyone(h: &Home, time: &str) {
         kind: DELETED,
         utc_offset: 0,
     };
-    store
-        .wa_write(|tx| tx.change(&of, delete, 1).map(drop))
-        .unwrap();
+    store.wa_write(|tx| tx.change(&of, delete, 1)).unwrap();
     store.wa_empty_log().unwrap();
 }
 

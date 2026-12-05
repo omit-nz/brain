@@ -728,7 +728,7 @@ async fn held_chat_reaches_no_table() {
     for (chat, sender) in [(PN, PN), (GROUP, PN)] {
         assert!(h.drops(chat, sender));
         pend(&session, chat, sender, "m1").await;
-        assert_eq!(keep(&session, chat, sender, "quokka-held-words").await, 0);
+        keep(&session, chat, sender, "quokka-held-words").await;
         session
             .put_msg_secrets(vec![MsgSecretEntry {
                 chat: chat.into(),
@@ -759,7 +759,8 @@ async fn held_chat_reaches_no_table() {
     // Others in the same group are still kept.
     pend(&session, GROUP, OTHER, "m1").await;
     assert_eq!(h.pending_rows(), 1);
-    assert_eq!(keep(&session, GROUP, OTHER, "others").await, 1);
+    keep(&session, GROUP, OTHER, "others").await;
+    assert_eq!(h.count("wa_lines"), 1);
 }
 
 /// The phone carries history to its own chat with the messages inline, whoever they are from.
@@ -881,7 +882,7 @@ fn a_message_that_arrives_as_a_hold_commits_is_dropped() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!keeping.is_finished(), "the insert waits for the hold");
         holder.execute_batch("COMMIT").unwrap();
-        assert_eq!(keeping.join().unwrap(), 0);
+        keeping.join().unwrap();
     });
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
     assert!(!h.on_disk("quokka-late"));
@@ -921,7 +922,7 @@ async fn a_hold_takes_what_arriving_messages_made() {
 }
 
 /// Keeps a message saying `text` that `sender` wrote in `chat`, and says how many days changed.
-async fn keep(session: &SessionStore, chat: &str, sender: &str, text: &str) -> usize {
+async fn keep(session: &SessionStore, chat: &str, sender: &str, text: &str) {
     let mut info = MessageInfo {
         source: MessageSource {
             chat: chat.parse().unwrap(),
@@ -939,7 +940,7 @@ async fn keep(session: &SessionStore, chat: &str, sender: &str, text: &str) -> u
         .info(std::sync::Arc::new(info))
         .build();
     let kept = session.keep_messages(&[heard], &TimeZone::UTC).await;
-    kept.unwrap().len()
+    kept.unwrap();
 }
 
 /// A group has no number, so its name is the one way back to it.

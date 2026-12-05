@@ -14,7 +14,6 @@ use whatsapp_rust::Jid;
 
 pub use backoff::delay as backoff_delay;
 pub use client::{Deps, Ended, Event, Stop, Why, run};
-pub use lines::DayKey;
 pub use link::serve;
 pub use live::{live_keychain, run_live};
 pub use session::{NeedsLink, SessionStore};

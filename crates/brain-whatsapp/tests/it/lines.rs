@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
+use brain_whatsapp::SessionStore;
 use brain_whatsapp::hold::{Delete, HeldBy};
-use brain_whatsapp::{DayKey, SessionStore};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use jiff::SignedDuration;
@@ -96,22 +96,14 @@ fn heard(info: MessageInfo, message: wa::Message) -> InboundMessage {
         .build()
 }
 
-pub(crate) async fn keep(
-    session: &SessionStore,
-    info: MessageInfo,
-    message: wa::Message,
-) -> Vec<DayKey> {
+pub(crate) async fn keep(session: &SessionStore, info: MessageInfo, message: wa::Message) {
     session
         .keep_messages(&[heard(info, message)], &zone())
         .await
-        .unwrap()
+        .unwrap();
 }
 
-async fn undecryptable(
-    session: &SessionStore,
-    info: MessageInfo,
-    mode: DecryptFailMode,
-) -> Vec<DayKey> {
+async fn undecryptable(session: &SessionStore, info: MessageInfo, mode: DecryptFailMode) {
     let event = Event::UndecryptableMessage(
         UndecryptableMessage::builder()
             .info(Arc::new(info))
@@ -120,7 +112,7 @@ async fn undecryptable(
             .decrypt_fail_mode(mode)
             .build(),
     );
-    session.keep_event(&event, &zone()).await.unwrap()
+    session.keep_event(&event, &zone()).await.unwrap();
 }
 
 async fn contact(session: &SessionStore, address: &str, full: &str, first: &str) {
@@ -170,27 +162,40 @@ fn chat_of(h: &Home, id: &str) -> Vec<u8> {
         .unwrap()
 }
 
-fn day(chat: i64, day: Date) -> DayKey {
-    DayKey { chat, day }
+/// The days `work` marks to be written again, each as its chat and day.
+async fn marks<T>(h: &Home, work: impl Future<Output = T>) -> Vec<(i64, Date)> {
+    h.run("DELETE FROM wa_stale");
+    work.await;
+    let marked = h.text("SELECT chat || ' ' || day FROM wa_stale ORDER BY chat, day");
+    marked
+        .iter()
+        .map(|row| {
+            let (chat, day) = row.split_once(' ').unwrap();
+            (chat.parse().unwrap(), day.parse().unwrap())
+        })
+        .collect()
 }
 
 #[tokio::test]
 async fn a_message_becomes_a_line_of_its_chat_on_the_day_it_arrived() {
     let (h, session) = linked().await;
 
-    let changed = keep(
-        &session,
-        info(
-            "15550001111:4@s.whatsapp.net",
-            "15550001111:4@s.whatsapp.net",
-            "m1",
-            "Pat",
+    let changed = marks(
+        &h,
+        keep(
+            &session,
+            info(
+                "15550001111:4@s.whatsapp.net",
+                "15550001111:4@s.whatsapp.net",
+                "m1",
+                "Pat",
+            ),
+            words("see you at eight"),
         ),
-        words("see you at eight"),
     )
     .await;
 
-    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    assert_eq!(changed, [(1, date(2026, 12, 5))]);
     assert_eq!(lines(&h), ["Pat|Pat|m1|text|see you at eight"]);
     assert_eq!(sender_of(&h, "m1"), hash(PN));
     assert_eq!(chat_of(&h, "m1"), hash(PN));
@@ -289,7 +294,7 @@ async fn only_direct_chats_and_groups_become_lines() {
         (stanza, words("a status too")),
         (info(PN, PN, "r", "Pat"), reaction),
     ] {
-        assert_eq!(keep(&session, info, message).await, []);
+        assert_eq!(marks(&h, keep(&session, info, message)).await, []);
     }
 
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
@@ -359,7 +364,7 @@ async fn an_edit_or_delete_that_names_no_message_reaches_no_row() {
         (plain(), wrapped(edited.clone(), "sent")),
         (plain(), wrapped(edited, "ephemeral")),
     ] {
-        assert_eq!(keep(&session, info, message).await, []);
+        assert_eq!(marks(&h, keep(&session, info, message)).await, []);
     }
     // A delete for me is the phone's own record, not a message.
     let mut for_me = info(OWN, OWN, "d", "");
@@ -424,9 +429,9 @@ async fn edit_replaces_the_line_and_marks_it() {
     keep(&session, info(PN, PN, "m1", "Pat"), words("quokka-first")).await;
     let edit = changing(PN, PN, EditAttribute::MessageEdit);
 
-    let changed = keep(&session, edit, edit_of("m1", "second", 60)).await;
+    let changed = marks(&h, keep(&session, edit, edit_of("m1", "second", 60))).await;
 
-    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    assert_eq!(changed, [(1, date(2026, 12, 5))]);
     assert_eq!(states(&h), ["m1|edited|text|second"]);
     assert!(!h.on_disk("quokka-first"));
 
@@ -491,20 +496,20 @@ fn revoke_of(target: &str, author: Option<&str>) -> wa::Message {
 }
 
 /// Its sender deletes `target` in the direct chat with `PN`.
-async fn revoke(session: &SessionStore, target: &str) -> Vec<DayKey> {
+async fn revoke(session: &SessionStore, target: &str) {
     let info = changing(PN, PN, EditAttribute::SenderRevoke);
-    keep(session, info, revoke_of(target, None)).await
+    keep(session, info, revoke_of(target, None)).await;
 }
 
 /// Its sender edits `target` in the direct chat with `PN`.
-async fn edit(session: &SessionStore, target: &str, text: &str, later: i64) -> Vec<DayKey> {
+async fn edit(session: &SessionStore, target: &str, text: &str, later: i64) {
     let info = changing(PN, PN, EditAttribute::MessageEdit);
-    keep(session, info, edit_of(target, text, later)).await
+    keep(session, info, edit_of(target, text, later)).await;
 }
 
 /// The message `id` of `PN` in their chat with the person.
-async fn said(session: &SessionStore, id: &str, text: &str) -> Vec<DayKey> {
-    keep(session, info(PN, PN, id, "Pat"), words(text)).await
+async fn said(session: &SessionStore, id: &str, text: &str) {
+    keep(session, info(PN, PN, id, "Pat"), words(text)).await;
 }
 
 fn parked(h: &Home) -> Vec<String> {
@@ -524,7 +529,10 @@ async fn delete_for_everyone_takes_the_words_out_of_the_line() {
     let quoting = reply(words("quokka-quoted"), OTHER, None);
     keep(&session, info(PN, PN, "r1", "Pat"), quoting).await;
 
-    assert_eq!(revoke(&session, "m1").await, [day(1, date(2026, 12, 5))]);
+    assert_eq!(
+        marks(&h, revoke(&session, "m1")).await,
+        [(1, date(2026, 12, 5))]
+    );
     revoke(&session, "v1").await;
     revoke(&session, "r1").await;
 
@@ -554,9 +562,9 @@ async fn nothing_brings_a_deleted_line_back() {
     said(&session, "m1", "quokka-words").await;
     revoke(&session, "m1").await;
 
-    assert_eq!(edit(&session, "m1", "quokka-edit", 60).await, []);
-    assert_eq!(said(&session, "m1", "quokka-words").await, []);
-    assert_eq!(revoke(&session, "m1").await, []);
+    assert_eq!(marks(&h, edit(&session, "m1", "quokka-edit", 60)).await, []);
+    assert_eq!(marks(&h, said(&session, "m1", "quokka-words")).await, []);
+    assert_eq!(marks(&h, revoke(&session, "m1")).await, []);
 
     assert_eq!(states(&h), ["m1|deleted|deleted|"]);
     assert_eq!(parked(&h), Vec::<String>::new());
@@ -571,8 +579,11 @@ async fn an_older_edit_replaces_no_newer_one_and_the_same_one_changes_nothing() 
     said(&session, "m1", "first").await;
     edit(&session, "m1", "third", 120).await;
 
-    assert_eq!(edit(&session, "m1", "quokka-second", 60).await, []);
-    assert_eq!(edit(&session, "m1", "third", 120).await, []);
+    assert_eq!(
+        marks(&h, edit(&session, "m1", "quokka-second", 60)).await,
+        []
+    );
+    assert_eq!(marks(&h, edit(&session, "m1", "third", 120)).await, []);
 
     assert_eq!(states(&h), ["m1|edited|text|third"]);
     assert!(!h.on_disk("quokka-second"));
@@ -582,12 +593,15 @@ async fn an_older_edit_replaces_no_newer_one_and_the_same_one_changes_nothing() 
 async fn edit_or_delete_before_the_original_is_parked_or_tombstoned() {
     let (h, session) = linked().await;
     // The edits come in the wrong order.
-    assert_eq!(edit(&session, "m1", "third", 120).await, []);
-    assert_eq!(edit(&session, "m1", "quokka-second", 60).await, []);
+    assert_eq!(marks(&h, edit(&session, "m1", "third", 120)).await, []);
+    assert_eq!(
+        marks(&h, edit(&session, "m1", "quokka-second", 60)).await,
+        []
+    );
     assert_eq!(parked(&h), ["m1|third"]);
     // A delete takes what was set aside, and no edit is set aside after it.
     edit(&session, "m2", "quokka-parked", 60).await;
-    assert_eq!(revoke(&session, "m2").await, []);
+    revoke(&session, "m2").await;
     edit(&session, "m2", "quokka-late", 90).await;
     assert_eq!(parked(&h), ["m1|third"]);
     assert_eq!(states(&h), ["m2|deleted|deleted|-"]);
@@ -597,11 +611,11 @@ async fn edit_or_delete_before_the_original_is_parked_or_tombstoned() {
 
     // The originals come, and one comes again.
     assert_eq!(
-        said(&session, "m1", "quokka-first").await,
-        [day(1, date(2026, 12, 5))]
+        marks(&h, said(&session, "m1", "quokka-first")).await,
+        [(1, date(2026, 12, 5))]
     );
-    assert_eq!(said(&session, "m2", "quokka-deleted").await, []);
-    assert_eq!(said(&session, "m1", "quokka-first").await, []);
+    assert_eq!(marks(&h, said(&session, "m2", "quokka-deleted")).await, []);
+    assert_eq!(marks(&h, said(&session, "m1", "quokka-first")).await, []);
 
     assert_eq!(states(&h), ["m1|edited|text|third", "m2|deleted|deleted|-"]);
     assert_eq!(parked(&h), Vec::<String>::new());
@@ -691,8 +705,8 @@ async fn another_persons_stanza_naming_the_id_changes_nothing() {
         }),
     ];
 
-    for (n, (info, message)) in attempts.into_iter().enumerate() {
-        assert_eq!(keep(&session, info, message).await, [], "{n}");
+    for (info, message) in attempts {
+        keep(&session, info, message).await;
     }
 
     let after: Vec<String> = states(&h)
@@ -788,7 +802,13 @@ async fn delete_for_me_changes_nothing() {
             .build(),
     );
 
-    assert_eq!(session.keep_event(&for_me, &zone()).await.unwrap(), []);
+    assert_eq!(
+        marks(&h, async {
+            session.keep_event(&for_me, &zone()).await.unwrap();
+        })
+        .await,
+        []
+    );
 
     assert_eq!(states(&h), ["m1|live|text|kept"]);
 }
@@ -904,7 +924,7 @@ async fn the_same_edit_brought_again_to_a_held_chat_keeps_its_words() {
     edit(&session, "m2", "waiting", 60).await;
     h.set("+15550001111", HeldBy::Person, Delete::OnAYes);
 
-    let changed = edit(&session, "m1", "second", 60).await;
+    let changed = marks(&h, edit(&session, "m1", "second", 60)).await;
     edit(&session, "m2", "waiting", 60).await;
 
     assert_eq!(states(&h), ["m1|edited|text|second"]);
@@ -922,7 +942,7 @@ async fn an_edit_a_hold_emptied_brought_again_after_it_changes_nothing() {
     edit(&session, "m1", "quokka-second", 60).await;
     h.run("DELETE FROM wa_holds");
 
-    let changed = edit(&session, "m1", "quokka-second", 60).await;
+    let changed = marks(&h, edit(&session, "m1", "quokka-second", 60)).await;
 
     assert_eq!(states(&h), ["m1|edited|text|"]);
     assert_eq!(changed, []);
@@ -940,7 +960,7 @@ async fn an_unreadable_edit_of_the_same_time_takes_no_words() {
     unreadable.timestamp_ms = Some((seconds() + 60) * 1000);
 
     let info = changing(PN, PN, EditAttribute::MessageEdit);
-    let changed = keep(&session, info, carrying(unreadable)).await;
+    let changed = marks(&h, keep(&session, info, carrying(unreadable))).await;
 
     assert_eq!(states(&h), ["m1|edited|text|second"]);
     assert_eq!(changed, []);
@@ -995,7 +1015,13 @@ async fn two_history_forms_that_differ_keep_neither_text() {
     };
     let one = chunk("quokka-one");
     session.keep_history(&one, &zone()).await.unwrap();
-    assert_eq!(session.keep_history(&one, &zone()).await.unwrap(), []);
+    assert_eq!(
+        marks(&h, async {
+            session.keep_history(&one, &zone()).await.unwrap();
+        })
+        .await,
+        []
+    );
     assert_eq!(states(&h), ["m1|edited|text|quokka-one"]);
 
     let two = chunk("quokka-two");
@@ -1008,7 +1034,13 @@ async fn two_history_forms_that_differ_keep_neither_text() {
     }
     // Brought again, neither comes back, and no day is written again for it.
     for again in [&one, &two] {
-        assert_eq!(session.keep_history(again, &zone()).await.unwrap(), []);
+        assert_eq!(
+            marks(&h, async {
+                session.keep_history(again, &zone()).await.unwrap();
+            })
+            .await,
+            []
+        );
         assert_eq!(states(&h), neither);
     }
     // An edit with a time of its own is later than the message.
@@ -1934,7 +1966,10 @@ async fn a_hold_by_number_covers_the_linked_id_a_message_first_shows() {
     let mut group = info(GROUP, "999000222@lid", "m3", "Bo");
     group.source.sender_alt = Some(jid(OTHER));
     for info in [first, sent, group] {
-        assert_eq!(keep(&session, info, words("quokka-held")).await, []);
+        assert_eq!(
+            marks(&h, keep(&session, info, words("quokka-held"))).await,
+            []
+        );
     }
     // Later with the linked id alone.
     keep(&session, info(LID, LID, "m4", "Pat"), words("quokka-held")).await;
@@ -2103,15 +2138,27 @@ async fn a_line_that_cannot_be_read_is_replaced_by_the_resend_once() {
         lines(&h),
         ["Pat|Pat|m1|unreadable|[could not read this message]"]
     );
-    let again = undecryptable(&session, info(PN, PN, "m1", "Pat"), DecryptFailMode::Show).await;
+    let again = marks(
+        &h,
+        undecryptable(&session, info(PN, PN, "m1", "Pat"), DecryptFailMode::Show),
+    )
+    .await;
     assert_eq!(again, []);
 
-    let changed = keep(&session, info(PN, PN, "m1", "Pat"), words("here it is")).await;
-    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    let changed = marks(
+        &h,
+        keep(&session, info(PN, PN, "m1", "Pat"), words("here it is")),
+    )
+    .await;
+    assert_eq!(changed, [(1, date(2026, 12, 5))]);
     assert_eq!(lines(&h), ["Pat|Pat|m1|text|here it is"]);
 
     assert_eq!(
-        keep(&session, info(PN, PN, "m1", "Pat"), words("other")).await,
+        marks(
+            &h,
+            keep(&session, info(PN, PN, "m1", "Pat"), words("other"))
+        )
+        .await,
         []
     );
     undecryptable(&session, info(PN, PN, "m1", "Pat"), DecryptFailMode::Show).await;
@@ -2443,10 +2490,10 @@ async fn a_replay_lands_on_the_line_a_linked_ids_chat_keeps() {
             again
         };
 
-        assert_eq!(keep(&session, again("m1"), words("one")).await, []);
-        let resent = keep(&session, again("m0"), words("zero")).await;
+        keep(&session, again("m1"), words("one")).await;
+        let resent = marks(&h, keep(&session, again("m0"), words("zero"))).await;
 
-        assert_eq!(resent, [day(1, date(2026, 12, 5))], "stored: {stored}");
+        assert_eq!(resent, [(1, date(2026, 12, 5))], "stored: {stored}");
         // Another message, and the person's own under an id of theirs, are not those lines.
         keep(&session, again("m3"), words("three")).await;
         let mut own = mine(PN, "m1");
@@ -2583,7 +2630,10 @@ async fn history_becomes_lines_and_a_replay_changes_nothing() {
     let by_id = "999000555@lid";
     keep(&session, info(by_id, by_id, "o3", ""), words("earlier")).await;
 
-    let changed = session.keep_history(&chunk, &zone()).await.unwrap();
+    let changed = marks(&h, async {
+        session.keep_history(&chunk, &zone()).await.unwrap();
+    })
+    .await;
 
     assert_eq!(chat_of(&h, "o3"), hash("15550005555@s.whatsapp.net"));
     h.run("DELETE FROM wa_lines WHERE msg_id = 'o3'");
@@ -2620,7 +2670,13 @@ async fn history_becomes_lines_and_a_replay_changes_nothing() {
         .map(|sql| h.text(sql))
     };
     let before = rows();
-    assert_eq!(session.keep_history(&chunk, &zone()).await.unwrap(), []);
+    assert_eq!(
+        marks(&h, async {
+            session.keep_history(&chunk, &zone()).await.unwrap();
+        })
+        .await,
+        []
+    );
     assert_eq!(rows(), before);
 }
 
@@ -2721,7 +2777,7 @@ async fn a_conversation_that_does_not_decode_is_skipped_without_a_word() {
 
     let kept = session.keep_history(&zlib.finish().unwrap(), &zone()).await;
 
-    assert_eq!(kept.unwrap().len(), 1);
+    kept.unwrap();
     assert_eq!(states(&h), ["m1|live|text|the one that reads"]);
     assert_eq!(h.store().wa_unreadable().unwrap(), 0);
 }
@@ -2814,8 +2870,8 @@ fn user(address: &str) -> NodeBuilder {
     NodeBuilder::new("user").attr("jid", jid(address))
 }
 
-async fn ring(session: &SessionStore, event: Event) -> Vec<DayKey> {
-    session.keep_event(&event, &zone()).await.unwrap()
+async fn ring(session: &SessionStore, event: Event) {
+    session.keep_event(&event, &zone()).await.unwrap();
 }
 
 /// Each line as its id and its words.
@@ -2828,10 +2884,10 @@ async fn an_incoming_call_is_a_line_of_the_callers_chat() {
     let (h, session) = linked().await;
 
     let device = "15550001111:2@s.whatsapp.net";
-    let changed = ring(&session, call(PN, offer("c1", device))).await;
+    let changed = marks(&h, ring(&session, call(PN, offer("c1", device)))).await;
     ring(&session, call(PN, video_offer("c2", PN))).await;
 
-    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    assert_eq!(changed, [(1, date(2026, 12, 5))]);
     assert_eq!(
         lines(&h),
         ["Pat|Pat|c1|call: voice|", "Pat|Pat|c2|call: video|"]
@@ -2852,10 +2908,10 @@ async fn incoming_call_is_a_log_line_with_duration_when_known() {
     ring(&session, call(PN, offer("c1", PN))).await;
     ring(&session, call(PN, video_offer("c2", PN))).await;
 
-    let changed = ring(&session, call(PN, ended("c1", PN, "754"))).await;
+    let changed = marks(&h, ring(&session, call(PN, ended("c1", PN, "754")))).await;
     ring(&session, call(PN, ended("c2", PN, "9"))).await;
 
-    assert_eq!(changed, [day(1, date(2026, 12, 5))]);
+    assert_eq!(changed, [(1, date(2026, 12, 5))]);
     let said = [
         "Pat|Pat|c1|call: voice|12:34",
         "Pat|Pat|c2|call: video|0:09",
@@ -2867,7 +2923,7 @@ async fn incoming_call_is_a_log_line_with_duration_when_known() {
         offer("c1", PN),
         video_offer("c1", PN),
     ] {
-        assert_eq!(ring(&session, call(PN, again)).await, []);
+        assert_eq!(marks(&h, ring(&session, call(PN, again))).await, []);
     }
     assert_eq!(lines(&h), said);
 }
@@ -2881,7 +2937,7 @@ async fn a_call_nobody_answered_is_a_line_that_does_not_say_missed() {
     let timeout = action("terminate", "c1", PN)
         .attr("reason", "timeout")
         .build();
-    assert_eq!(ring(&session, call(PN, timeout)).await, []);
+    assert_eq!(marks(&h, ring(&session, call(PN, timeout))).await, []);
 
     assert_eq!(lines(&h), ["Pat|Pat|c1|call: voice|"]);
 }
@@ -2905,7 +2961,7 @@ async fn only_an_offer_makes_a_call_line() {
         ended("c1", PN, "60"),
         notice,
     ] {
-        assert_eq!(ring(&session, call(PN, said)).await, []);
+        assert_eq!(marks(&h, ring(&session, call(PN, said))).await, []);
     }
 
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
@@ -2923,7 +2979,7 @@ async fn a_call_offered_while_brain_was_away_is_no_line() {
         Timestamp::from_secs(seconds()).unwrap(),
         MissedReason::Offline,
     ));
-    assert_eq!(ring(&session, missed).await, []);
+    assert_eq!(marks(&h, ring(&session, missed)).await, []);
 
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
 }
@@ -2950,7 +3006,7 @@ async fn a_call_with_no_time_is_no_line() {
         .build();
 
     let event = Event::IncomingCall(Box::new(untimed));
-    assert_eq!(ring(&session, event).await, []);
+    assert_eq!(marks(&h, ring(&session, event)).await, []);
 
     assert_eq!(h.count("wa_lines"), 0);
 }
@@ -2989,7 +3045,7 @@ async fn a_group_call_that_names_no_group_chat_is_no_line() {
         .attr("type", "group")
         .build();
     for said in [several("c2", OTHER, None), notice] {
-        assert_eq!(ring(&session, call(OTHER, said)).await, []);
+        assert_eq!(marks(&h, ring(&session, call(OTHER, said))).await, []);
     }
 
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
@@ -3007,7 +3063,7 @@ async fn my_own_call_is_no_line() {
         (PN, offer("c2", OWN_LID)),
         (OWN, group),
     ] {
-        assert_eq!(ring(&session, call(from, said)).await, []);
+        assert_eq!(marks(&h, ring(&session, call(from, said))).await, []);
     }
 
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
@@ -3032,19 +3088,28 @@ async fn any_hold_of_anyone_a_call_names_keeps_it_out() {
     let in_group = |id, creator| call(creator, several(id, creator, Some(GROUP)));
 
     h.set("+15550001111", HeldBy::Person, Delete::Now);
-    assert_eq!(ring(&session, call(PN, offer("c1", PN))).await, []);
+    assert_eq!(
+        marks(&h, ring(&session, call(PN, offer("c1", PN)))).await,
+        []
+    );
     // Held by the person themselves, the caller is kept out of a group's call too.
-    assert_eq!(ring(&session, in_group("c2", PN)).await, []);
+    assert_eq!(marks(&h, ring(&session, in_group("c2", PN))).await, []);
     // And so is one the company holds.
     h.set("+15550002222", HeldBy::Crm, Delete::Now);
-    assert_eq!(ring(&session, in_group("c3", OTHER)).await, []);
-    assert_eq!(ring(&session, call(OTHER, offer("c4", OTHER))).await, []);
+    assert_eq!(marks(&h, ring(&session, in_group("c3", OTHER))).await, []);
+    assert_eq!(
+        marks(&h, ring(&session, call(OTHER, offer("c4", OTHER)))).await,
+        []
+    );
     // Nor from the other address of a held chat, once the store knows whose it is.
     session
         .put_lid_mapping(&mapping("999000111", "15550001111"))
         .await
         .unwrap();
-    assert_eq!(ring(&session, call(LID, offer("c5", LID))).await, []);
+    assert_eq!(
+        marks(&h, ring(&session, call(LID, offer("c5", LID)))).await,
+        []
+    );
 
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
 }
@@ -3059,7 +3124,7 @@ async fn a_call_rung_by_a_held_person_into_anothers_call_is_no_line() {
     let offered = action("offer", "c1", PN)
         .attr("group-jid", jid(GROUP))
         .build();
-    assert_eq!(ring(&session, doing(rung, offered)).await, []);
+    assert_eq!(marks(&h, ring(&session, doing(rung, offered))).await, []);
 
     assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
 }
@@ -3102,7 +3167,7 @@ async fn a_call_that_names_a_held_address_anywhere_is_no_line() {
         let (h, session) = linked().await;
         h.set("+15550002222", HeldBy::Person, Delete::Now);
 
-        assert_eq!(ring(&session, event).await, [], "{place}");
+        assert_eq!(marks(&h, ring(&session, event)).await, [], "{place}");
 
         let kept = (h.count("wa_lines"), h.count("wa_chats"));
         assert_eq!(kept, (0, 0), "{place}");
@@ -3122,7 +3187,7 @@ async fn my_own_address_in_an_offer_holds_no_call() {
 
     let mine = user(OWN_LID).attr("user_pn", jid(OWN)).build();
     let rung = stanza(PN).attr("recipient", jid(OWN_LID));
-    let changed = ring(&session, doing(rung, listing(PN, mine))).await;
+    let changed = marks(&h, ring(&session, doing(rung, listing(PN, mine)))).await;
 
     assert_eq!(changed.len(), 1);
 }
@@ -3168,7 +3233,10 @@ async fn a_call_a_hold_waits_on_is_given_no_length() {
     h.set("+15550002222", HeldBy::Crm, Delete::OnAYes);
     h.set("120363000000000002", HeldBy::Person, Delete::OnAYes);
     for (from, id) in [(PN, "c1"), (OTHER, "c2"), (LID, "c3")] {
-        assert_eq!(ring(&session, call(from, ended(id, from, "60"))).await, []);
+        assert_eq!(
+            marks(&h, ring(&session, call(from, ended(id, from, "60")))).await,
+            []
+        );
     }
 
     assert_eq!(words_of(&h), ["c1|", "c2|", "c3|"]);
@@ -3193,7 +3261,7 @@ async fn a_length_reaches_only_the_call_it_ends() {
         ended("c9", PN, "60"),
         ended("m1", PN, "60"),
     ] {
-        assert_eq!(ring(&session, call(PN, said)).await, []);
+        assert_eq!(marks(&h, ring(&session, call(PN, said))).await, []);
     }
 
     assert_eq!(words_of(&h), ["c1|", "m1|"]);

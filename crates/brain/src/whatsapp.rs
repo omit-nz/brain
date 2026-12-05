@@ -977,7 +977,6 @@ pub(super) mod tests {
                     quote: None,
                     media_ref: None,
                 })
-                .map(drop)
             })
             .unwrap();
     }
@@ -1000,7 +999,6 @@ pub(super) mod tests {
                     },
                     1,
                 )
-                .map(drop)
             })
             .unwrap();
     }

@@ -92,7 +92,6 @@ fn keep(h: &Home, said: &Said) {
                     }),
                 media_ref: None,
             })
-            .map(drop)
         })
         .unwrap();
 }
@@ -106,9 +105,7 @@ fn change(h: &Home, time: &str, to: WaChange) {
         senders: [&one, &one],
         msg_id: &id,
     };
-    h.store()
-        .wa_write(|tx| tx.change(&of, to, 1).map(drop))
-        .unwrap();
+    h.store().wa_write(|tx| tx.change(&of, to, 1)).unwrap();
 }
 
 /// A mark brain adds is not another's words, so nothing escapes it.
@@ -180,7 +177,6 @@ fn a_call_is_a_line_that_names_the_caller_and_its_length() {
                     quote: None,
                     media_ref: None,
                 })
-                .map(drop)
             })
             .unwrap();
     }

@@ -689,9 +689,8 @@ impl WaTx<'_> {
 
     /// Keeps `line`. A chat, sender and message id are one line: what arrives again changes
     /// nothing, unless the line could not be read until now. A line edited before it arrived says
-    /// what the edit says, and one deleted before it arrived stays deleted. The line's day when
-    /// it changed something.
-    pub fn line(&self, line: &WaLine) -> anyhow::Result<Option<Date>> {
+    /// what the edit says, and one deleted before it arrived stays deleted.
+    pub fn line(&self, line: &WaLine) -> anyhow::Result<()> {
         // What it said before the edit is not stored at all.
         let parked: Option<(String, String, i64)> = self
             .0
@@ -717,8 +716,7 @@ impl WaTx<'_> {
             Some(quote) if !self.taken_back(quote)? => Some(quote),
             _ => None,
         };
-        let day: Option<String> = self
-            .0
+        self.0
             .prepare_cached(
                 "INSERT INTO wa_lines(chat, sender, msg_id, at, day, sender_name, kind, text,
                      quote, quote_chat, quote_author, quote_id, voice, media_ref, utc_offset,
@@ -731,33 +729,28 @@ impl WaTx<'_> {
                      quote_chat = excluded.quote_chat, quote_author = excluded.quote_author,
                      quote_id = excluded.quote_id, voice = excluded.voice,
                      media_ref = excluded.media_ref
-                 WHERE wa_lines.kind = ?14 AND excluded.kind <> ?14
-                 RETURNING day",
+                 WHERE wa_lines.kind = ?14 AND excluded.kind <> ?14",
             )?
-            .query_row(
-                params![
-                    line.chat,
-                    line.sender,
-                    line.msg_id,
-                    line.at.as_second(),
-                    line.day.to_string(),
-                    line.sender_name,
-                    kind,
-                    text,
-                    quote.map(|q| q.text),
-                    quote.map(|q| q.chats[0]),
-                    quote.map(|q| q.author),
-                    quote.map(|q| q.id),
-                    media_ref,
-                    UNREADABLE,
-                    line.utc_offset,
-                    state,
-                    edited_at,
-                ],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(day.map(|day| day.parse()).transpose()?)
+            .execute(params![
+                line.chat,
+                line.sender,
+                line.msg_id,
+                line.at.as_second(),
+                line.day.to_string(),
+                line.sender_name,
+                kind,
+                text,
+                quote.map(|q| q.text),
+                quote.map(|q| q.chats[0]),
+                quote.map(|q| q.author),
+                quote.map(|q| q.id),
+                media_ref,
+                UNREADABLE,
+                line.utc_offset,
+                state,
+                edited_at,
+            ])?;
+        Ok(())
     }
 
     /// Whether the message `quote` quotes has been taken back since it was said.
@@ -774,9 +767,8 @@ impl WaTx<'_> {
     /// Does `to`, made `at` that many milliseconds after the epoch, to the line `of` names,
     /// wherever the store has it. What the line said before leaves it and every quote of it. An
     /// edit does the same to one waiting for the line, and a delete turns that into the line,
-    /// deleted. An edit replaces no newer one, and nothing replaces a delete. The days that
-    /// changed.
-    pub fn change(&self, of: &WaNamed, to: WaChange, at: i64) -> anyhow::Result<Vec<(i64, Date)>> {
+    /// deleted. An edit replaces no newer one, and nothing replaces a delete.
+    pub fn change(&self, of: &WaNamed, to: WaChange, at: i64) -> anyhow::Result<()> {
         let [chat, other_chat] = of.chats;
         let [sender, other_sender] = of.senders;
         let named = params![of.msg_id, sender, other_sender, chat, other_chat];
@@ -848,8 +840,7 @@ impl WaTx<'_> {
             ),
             named,
         )?);
-        self.withdrawn(&days)?;
-        Ok(days)
+        self.withdrawn(&days)
     }
 
     /// The days `sql`, a write that returns the chat and the day of each row, changed.
@@ -878,13 +869,8 @@ impl WaTx<'_> {
     }
 
     /// Says `lasted` on the line of the call `call_id` that `caller` started, if it says no
-    /// length yet and no hold drops it: a hold stores nothing new. The days that changed.
-    pub fn call_lasted(
-        &self,
-        call_id: &str,
-        caller: &[u8],
-        lasted: &str,
-    ) -> anyhow::Result<Vec<(i64, Date)>> {
+    /// length yet and no hold drops it: a hold stores nothing new.
+    pub fn call_lasted(&self, call_id: &str, caller: &[u8], lasted: &str) -> anyhow::Result<()> {
         let found: Option<(i64, Vec<u8>)> = self
             .0
             .prepare_cached(
@@ -895,13 +881,15 @@ impl WaTx<'_> {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
-        match found {
-            Some((row, chat)) if !self.drops(&chat, caller)? => self.days(
-                "UPDATE wa_lines SET text = ?2 WHERE rowid = ?1 RETURNING chat, day",
+        if let Some((row, chat)) = found
+            && !self.drops(&chat, caller)?
+        {
+            self.0.execute(
+                "UPDATE wa_lines SET text = ?2 WHERE rowid = ?1",
                 params![row, lasted],
-            ),
-            _ => Ok(Vec::new()),
+            )?;
         }
+        Ok(())
     }
 
     /// Whether the store has the line `of` names.

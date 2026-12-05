@@ -5,7 +5,7 @@
 //! A line is kept under a person's number, whichever address the message used, and under their
 //! linked id until brain knows the number.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -14,7 +14,6 @@ use brain_index::whatsapp::{
     WaNamed, WaQuote, in_mark,
 };
 use jiff::Timestamp;
-use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use tokio::sync::mpsc::UnboundedSender;
 use whatsapp_rust::client::Client;
@@ -34,13 +33,6 @@ use crate::{Event, SessionStore, chat_hash, hold};
 
 /// How much of what a reply quotes its line carries, in characters.
 const QUOTED: usize = 80;
-
-/// A day of a chat whose lines changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct DayKey {
-    pub chat: i64,
-    pub day: Date,
-}
 
 /// A message as brain heard it, live or from history, or a call that came in.
 struct Heard<'a> {
@@ -428,9 +420,9 @@ impl<'a, 'b> Who<'a, 'b> {
     /// Does what `changed` says to the line it names, or sets that aside for the line when it
     /// has not arrived. A hold sets nothing new aside and stores no new words: only what was
     /// said before goes.
-    fn change(&self, changed: &Changed, zone: &TimeZone) -> anyhow::Result<Vec<DayKey>> {
+    fn change(&self, changed: &Changed, zone: &TimeZone) -> anyhow::Result<()> {
         if !read(&changed.chat) {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let chat = self.canonical(&changed.chat)?;
         let sender = match &self.own {
@@ -469,7 +461,7 @@ impl<'a, 'b> Who<'a, 'b> {
             msg_id: changed.id,
         };
         let at = changed.at.as_millisecond();
-        let days = wa.change(&of, to, at)?;
+        wa.change(&of, to, at)?;
         if !held && !wa.has_line(&of)? {
             let [chat_hash, sender_hash] = [&chat, &sender].map(|a| self.hash(a));
             let id = wa.chat(&chat_hash, &short(&chat), chat.server == Server::Group)?;
@@ -487,27 +479,20 @@ impl<'a, 'b> Who<'a, 'b> {
             };
             wa.set_aside(&missing, changed.id, to, at)?;
         }
-        Ok(days
-            .into_iter()
-            .map(|(chat, day)| DayKey { chat, day })
-            .collect())
+        Ok(())
     }
 
     /// Says on the line of the call `id` that `caller` started how long it lasted.
-    fn lasted(&self, id: &str, caller: &Jid, seconds: u32) -> anyhow::Result<Vec<DayKey>> {
+    fn lasted(&self, id: &str, caller: &Jid, seconds: u32) -> anyhow::Result<()> {
         let caller = self.hash(&self.canonical(caller)?);
         let lasted = length(Some(seconds));
-        let days = self.tx.wa.call_lasted(id, &caller, &lasted)?;
-        Ok(days
-            .into_iter()
-            .map(|(chat, day)| DayKey { chat, day })
-            .collect())
+        self.tx.wa.call_lasted(id, &caller, &lasted)
     }
 
-    /// Keeps `heard` as a line, unless a hold drops it or it says nothing. The day it changed.
-    fn line(&self, heard: &Heard, zone: &TimeZone) -> anyhow::Result<Option<DayKey>> {
+    /// Keeps `heard` as a line, unless a hold drops it or it says nothing.
+    fn line(&self, heard: &Heard, zone: &TimeZone) -> anyhow::Result<()> {
         if !read(&heard.chat) {
-            return Ok(None);
+            return Ok(());
         }
         let bare = |kind, text: &str| Content {
             kind,
@@ -522,7 +507,7 @@ impl<'a, 'b> Who<'a, 'b> {
             Said::Call { video: false, .. } => Some(bare(VOICE_CALL, "")),
         };
         let Some(said) = said else {
-            return Ok(None);
+            return Ok(());
         };
         let chat = self.canonical(&heard.chat)?;
         let sender = match &self.own {
@@ -531,12 +516,12 @@ impl<'a, 'b> Who<'a, 'b> {
         };
         // A call the person makes is none that came in.
         if matches!(heard.said, Said::Call { .. }) && self.own.as_ref() == Some(&sender) {
-            return Ok(None);
+            return Ok(());
         }
         // In the transaction that inserts, so a hold and an arriving message cannot pass each
         // other.
         if self.held(&chat, &sender)? {
-            return Ok(None);
+            return Ok(());
         }
         // A call names more people than its line does, and a hold of any of them, whoever
         // holds, keeps the whole call out. The account's own is in every call.
@@ -544,7 +529,7 @@ impl<'a, 'b> Who<'a, 'b> {
             for address in named(offer) {
                 let address = self.canonical(address)?;
                 if self.own.as_ref() != Some(&address) && self.held(&address, &address)? {
-                    return Ok(None);
+                    return Ok(());
                 }
             }
         }
@@ -595,7 +580,7 @@ impl<'a, 'b> Who<'a, 'b> {
             }
             None => None,
         };
-        let day = wa.line(&WaLine {
+        wa.line(&WaLine {
             chat: id,
             sender: &sender_hash,
             msg_id: heard.id,
@@ -612,17 +597,15 @@ impl<'a, 'b> Who<'a, 'b> {
                 id: &quote.id,
             }),
             media_ref: media_ref.as_deref(),
-        })?;
-        Ok(day.map(|day| DayKey { chat: id, day }))
+        })
     }
 }
 
 /// Keeps what was brought, in the transaction `tx`: what the pairs say first, so that holds and
 /// earlier lines follow a person to their number, then the names, then the edits and deletes,
-/// then the messages, which take what was set aside for them. Returns the days that changed, and
-/// whether words may have been taken out of the store: by an edit, a delete, or a hold a pair
-/// put on an address.
-fn apply(tx: &Tx, brought: &Brought, zone: &TimeZone) -> anyhow::Result<(Vec<DayKey>, bool)> {
+/// then the messages, which take what was set aside for them. Returns whether words may have
+/// been taken out of the store: by an edit, a delete, or a hold a pair put on an address.
+fn apply(tx: &Tx, brought: &Brought, zone: &TimeZone) -> anyhow::Result<bool> {
     let mut who = Who::of(tx)?;
     for (a, b) in &brought.pairs {
         let (a, b) = (a.to_user_jid(), b.to_user_jid());
@@ -652,14 +635,13 @@ fn apply(tx: &Tx, brought: &Brought, zone: &TimeZone) -> anyhow::Result<(Vec<Day
             tx.wa.name_contact(&hash, named.name, named.replace)?;
         }
     }
-    let mut days = BTreeSet::new();
     for changed in &brought.changed {
-        days.extend(who.change(changed, zone)?);
+        who.change(changed, zone)?;
     }
     for heard in &brought.heard {
-        days.extend(who.line(heard, zone)?);
+        who.line(heard, zone)?;
     }
-    Ok((days.into_iter().collect(), took))
+    Ok(took)
 }
 
 /// The author a delete in a group names, when its key does not say the line is the deleter's
@@ -987,33 +969,27 @@ impl SessionStore {
     /// store leaves the log too.
     async fn bring(
         &self,
-        work: impl FnOnce(&Tx) -> anyhow::Result<(Vec<DayKey>, bool)> + Send + 'static,
-    ) -> anyhow::Result<Vec<DayKey>> {
-        let (changed, took) = self.write(work).await?;
-        if took {
+        work: impl FnOnce(&Tx) -> anyhow::Result<bool> + Send + 'static,
+    ) -> anyhow::Result<()> {
+        if self.write(work).await? {
             self.empty_log().await?;
         }
-        Ok(changed)
+        Ok(())
     }
 
-    /// Keeps `messages` as lines, all of them or none, on their days in `zone`. Returns the days
-    /// that changed.
+    /// Keeps `messages` as lines, all of them or none, on their days in `zone`.
     pub async fn keep_messages(
         &self,
         messages: &[InboundMessage],
         zone: &TimeZone,
-    ) -> anyhow::Result<Vec<DayKey>> {
+    ) -> anyhow::Result<()> {
         let (messages, zone) = (messages.to_vec(), zone.clone());
         self.bring(move |tx| apply(tx, &live(&messages), &zone))
             .await
     }
 
     /// `keep_messages`, for one chunk of history as the phone sends it, compressed.
-    pub async fn keep_history(
-        &self,
-        compressed: &[u8],
-        zone: &TimeZone,
-    ) -> anyhow::Result<Vec<DayKey>> {
+    pub async fn keep_history(&self, compressed: &[u8], zone: &TimeZone) -> anyhow::Result<()> {
         let (compressed, zone) = (compressed.to_vec(), zone.clone());
         // Read before the store's write lock is taken.
         let chunk = tokio::task::spawn_blocking(move || parse(&compressed)).await??;
@@ -1023,11 +999,7 @@ impl SessionStore {
     /// Keeps what an event says that no hook was given: a message that could not be decrypted,
     /// one the port recovered without its hook, a call that came in and how long it lasted, a
     /// contact's name in the address book, and a group's new subject.
-    pub async fn keep_event(
-        &self,
-        event: &PortEvent,
-        zone: &TimeZone,
-    ) -> anyhow::Result<Vec<DayKey>> {
+    pub async fn keep_event(&self, event: &PortEvent, zone: &TimeZone) -> anyhow::Result<()> {
         match event {
             PortEvent::Messages(batch) if !batch.hook_committed => {
                 self.keep_messages(&batch.messages, zone).await
@@ -1037,7 +1009,7 @@ impl SessionStore {
                 if lost.decrypt_fail_mode == DecryptFailMode::Hide
                     || lost.info.category == MessageCategory::Peer
                 {
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
                 let (info, zone) = (lost.info.clone(), zone.clone());
                 self.bring(move |tx| apply(tx, &told(&info, None), &zone))
@@ -1052,8 +1024,8 @@ impl SessionStore {
                         duration: Some(seconds),
                         ..
                     } => {
-                        let days = Who::of(tx)?.lasted(call_id, call_creator, *seconds)?;
-                        Ok((days, false))
+                        Who::of(tx)?.lasted(call_id, call_creator, *seconds)?;
+                        Ok(false)
                     }
                     _ => apply(tx, &rung(&call), &zone),
                 })
@@ -1062,7 +1034,7 @@ impl SessionStore {
             PortEvent::GroupUpdate(update) => {
                 let GroupNotificationAction::Subject { subject, .. } = update.action.as_ref()
                 else {
-                    return Ok(Vec::new());
+                    return Ok(());
                 };
                 let (group, subject) = (update.group_jid.clone(), subject.clone());
                 self.bring(move |tx| {
@@ -1070,7 +1042,7 @@ impl SessionStore {
                         tx.wa
                             .rename_group(&chat_hash(tx.names(), &group), &subject)?;
                     }
-                    Ok((Vec::new(), false))
+                    Ok(false)
                 })
                 .await
             }
@@ -1096,7 +1068,7 @@ impl SessionStore {
                 })
                 .await
             }
-            _ => Ok(Vec::new()),
+            _ => Ok(()),
         }
     }
 
@@ -1112,8 +1084,7 @@ impl SessionStore {
             };
             apply(tx, &brought, &TimeZone::UTC)
         })
-        .await?;
-        Ok(())
+        .await
     }
 }
 
@@ -1125,7 +1096,7 @@ pub(crate) struct Hooks {
 }
 
 impl Hooks {
-    fn done(&self, kept: anyhow::Result<Vec<DayKey>>) -> HookResult {
+    fn done(&self, kept: anyhow::Result<()>) -> HookResult {
         if let Err(e) = &kept {
             let _ = self.events.send(Event::Failed(format!("{e:#}")));
         }
