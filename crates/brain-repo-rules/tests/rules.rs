@@ -698,7 +698,18 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
     .iter()
     .map(|page| root().join(page))
     .collect();
-    for (dir, ending) in [("docs", "md"), ("pkg/scripts", ""), ("scripts", "sh")] {
+    let mut docs = vec![root().join("docs")];
+    while let Some(dir) = docs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                docs.push(path);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                pages.push(path);
+            }
+        }
+    }
+    for (dir, ending) in [("pkg/scripts", ""), ("scripts", "sh")] {
         for entry in fs::read_dir(root().join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if ending.is_empty() || path.extension().is_some_and(|e| e == ending) {
@@ -710,6 +721,8 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         let text = fs::read_to_string(&path).unwrap();
         (path, text)
     }));
+    let nested = root().join("docs/omit/specs");
+    assert!(files.iter().any(|(path, _)| path.starts_with(&nested)));
     assert_eq!(holding(&files, bad), Vec::<String>::new());
     let strays = [
         (PathBuf::from("a"), "a \u{2014} b".to_string()),
@@ -910,7 +923,7 @@ fn a_release_published_without_notes_is_found() {
 }
 
 /// The limits in `readme` that no test pins: a bullet under `## Limits` naming none in its closing
-/// brackets, and a name there that is no `#[test]` in `sources`.
+/// brackets, and a name there that is no `#[test]` or `#[tokio::test]` in `sources`.
 fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
     let Some((_, rest)) = readme.split_once("\n## Limits\n") else {
         return vec!["no `## Limits` section".into()];
@@ -923,7 +936,7 @@ fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
         sources.iter().any(|text| {
             text.match_indices(&head).any(|(at, _)| {
                 let above = text[..at].rsplit("\n\n").next().unwrap_or_default();
-                above.contains("#[test]")
+                above.contains("#[test]") || above.contains("#[tokio::test")
             })
         })
     };
@@ -950,8 +963,11 @@ fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
 
 #[test]
 fn a_limit_without_its_test_is_found() {
-    let sources = ["#[test]\nfn kept() {}\n\nfn not_a_test() {}\n".to_string()];
-    let readme = "# x\n\n## Limits\n\n- One. (`kept`)\n- Two.\n- Three. (`gone`, `not_a_test`)\n\n## Next\n\n- Four.\n";
+    let sources = [
+        "#[test]\nfn kept() {}\n\nfn not_a_test() {}\n".to_string(),
+        "#[tokio::test(flavor = \"multi_thread\")]\nasync fn kept_async() {}\n".to_string(),
+    ];
+    let readme = "# x\n\n## Limits\n\n- One. (`kept`, `kept_async`)\n- Two.\n- Three. (`gone`, `not_a_test`)\n\n## Next\n\n- Four.\n";
     assert_eq!(
         unpinned(readme, &sources),
         [
@@ -1104,6 +1120,43 @@ fn brain_meet_names_no_network_client() {
     );
 }
 
+/// brain kills a `brain meet transcribe` that outlasts `HEARING`, and the run ends itself for when
+/// brain is no longer there to. Its own deadline has to be set before it waits on anything, and be
+/// the later one, or it cuts off a long note brain would still have heard.
+#[test]
+fn meet_ends_its_own_transcribe_run_after_brain_would() {
+    let read = |file| fs::read_to_string(root().join(file)).unwrap();
+    let own: u64 = read("plugins/meet/Sources/brain-meet/main.swift")
+        .lines()
+        .skip_while(|line| *line != "if mode == .transcribe {")
+        .take_while(|line| *line != "}" && !line.contains("await "))
+        .find_map(|line| {
+            let seconds = line.trim().strip_prefix("deadline(.seconds(")?;
+            seconds.strip_suffix(")) { _exit(1) }")?.parse().ok()
+        })
+        .expect("the transcribe branch sets no deadline of its own");
+    let brains: u64 = read("crates/brain-whatsapp/src/voice.rs")
+        .lines()
+        .find_map(|line| {
+            let seconds = line.strip_prefix("const HEARING: Duration = Duration::from_secs(")?;
+            seconds.strip_suffix(");")?.parse().ok()
+        })
+        .expect("HEARING in voice.rs");
+    assert!(own > brains, "meet ends at {own} s, brain at {brains} s");
+}
+
+/// The README says voice notes are written out as English: brain meet's transcribe run asks for
+/// that and takes no other language.
+#[test]
+fn a_voice_note_is_written_out_as_english() {
+    let main =
+        fs::read_to_string(root().join("plugins/meet/Sources/brain-meet/main.swift")).unwrap();
+    let (_, branch) = main.split_once("\nif mode == .transcribe {\n").unwrap();
+    let (branch, _) = branch.split_once("\n}\n").unwrap();
+    let asked = "AppleTranscriber().words(samples, locale: Locale(identifier: \"en_US\"))";
+    assert!(branch.contains(asked), "{branch}");
+}
+
 /// Help answers what the person is doing, and is not a list of commands.
 #[test]
 fn the_help_command_text_names_at_most_one_command() {
@@ -1203,6 +1256,7 @@ fn every_store_schema_has_a_fixture() {
 
 /// What a person told brain lives in these tables and columns of the store; no pass reads it again.
 const TOLD: &[&str] = &[
+    "wa_holds",
     "owner",
     "confirmed",
     "confirmed_hash",
@@ -1302,6 +1356,236 @@ fn a_migration_that_loses_what_was_told_is_caught() {
     ] {
         assert!(!removes_told(fine), "{fine}");
     }
+}
+
+/// Rust files that turn off the certificate check on WhatsApp's connection and
+/// are not a test. Only the fake server in a test may.
+fn skips_whatsapps_certificate(files: &[(PathBuf, String)]) -> Vec<&Path> {
+    files
+        .iter()
+        .filter(|(path, text)| {
+            text.contains("DangerSkipCertChainVerify")
+                && !path.components().any(|c| c.as_os_str() == "tests")
+        })
+        .map(|(path, _)| path.as_path())
+        .collect()
+}
+
+#[test]
+fn only_a_test_skips_whatsapps_certificate() {
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    assert_eq!(skips_whatsapps_certificate(&files), Vec::<&Path>::new());
+
+    let stray = [(
+        PathBuf::from("crates/brain-whatsapp/src/live.rs"),
+        "NoiseCertPolicy::DangerSkipCertChainVerify".to_owned(),
+    )];
+    assert_eq!(skips_whatsapps_certificate(&stray).len(), 1);
+}
+
+/// Rust files that name any of `names`.
+fn naming<'a>(files: &'a [(PathBuf, String)], names: &[&str]) -> Vec<&'a Path> {
+    files
+        .iter()
+        .filter(|(_, text)| names.iter().any(|name| text.contains(name)))
+        .map(|(path, _)| path.as_path())
+        .collect()
+}
+
+/// A test reaches the network if it builds WhatsApp's real transport or HTTP
+/// client, so one file of brain builds them and every test hands the client a
+/// fake. The names are spelled in two parts, so this file is not found.
+#[test]
+fn real_transport_is_built_in_one_file_only() {
+    let real = [
+        concat!("TokioWebSocket", "TransportFactory"),
+        concat!("Ureq", "HttpClient"),
+    ];
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = naming(&files, &real)
+        .into_iter()
+        .map(|path| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(found, [Path::new("crates/brain-whatsapp/src/live.rs")]);
+
+    for name in real {
+        let stray = [(
+            PathBuf::from("crates/brain/tests/it/stray.rs"),
+            format!("{name}::new()"),
+        )];
+        assert_eq!(naming(&stray, &real).len(), 1);
+    }
+}
+
+/// WhatsApp sends what history it chooses. The port can also ask a phone for
+/// older messages, and brain never calls that.
+#[test]
+fn brain_never_asks_whatsapp_for_history() {
+    let asking = [concat!("fetch_message_", "history")];
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    assert_eq!(naming(&files, &asking), Vec::<&Path>::new());
+
+    let stray = [(
+        PathBuf::from("crates/brain-whatsapp/src/client.rs"),
+        format!("client.{}_with_id(chat)", asking[0]),
+    )];
+    assert_eq!(naming(&stray, &asking).len(), 1);
+}
+
+/// How often each file that names `name` does, in path order.
+fn namings<'a>(files: &'a [(PathBuf, String)], name: &str) -> Vec<(&'a Path, usize)> {
+    let mut found: Vec<_> = files
+        .iter()
+        .map(|(path, text)| (path.as_path(), text.matches(name).count()))
+        .filter(|(_, times)| *times > 0)
+        .collect();
+    found.sort();
+    found
+}
+
+/// The live client dials WhatsApp and reads the real Keychain. Its name is its
+/// own, so no import or path spells it another way: it is defined, handed out
+/// and called once each, the call being the daemon's handle's. So no test calls
+/// it, not even one in that file.
+#[test]
+fn only_the_daemons_handle_runs_the_live_client() {
+    let live = concat!("run_", "live");
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = namings(&files, live)
+        .into_iter()
+        .map(|(path, times)| (path.strip_prefix(root()).unwrap(), times))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (Path::new("crates/brain/src/whatsapp.rs"), 1),
+            (Path::new("crates/brain-whatsapp/src/lib.rs"), 1),
+            (Path::new("crates/brain-whatsapp/src/live.rs"), 1),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain/tests/it/stray.rs"),
+        format!("brain_whatsapp::{live}(data, stop)"),
+    )];
+    assert_eq!(namings(&stray, live).len(), 1);
+}
+
+/// This computer's Keychain is taken from the live file by the daemon's link and by the doors of a
+/// hold, and by nothing else.
+#[test]
+fn only_the_whatsapp_doors_take_this_computers_keychain() {
+    let live = concat!("live_", "keychain");
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = namings(&files, live)
+        .into_iter()
+        .map(|(path, _)| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Path::new("crates/brain/src/whatsapp.rs"),
+            Path::new("crates/brain-whatsapp/src/lib.rs"),
+            Path::new("crates/brain-whatsapp/src/live.rs"),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain/tests/it/stray.rs"),
+        format!("{live}().get(item)"),
+    )];
+    assert_eq!(namings(&stray, live).len(), 1);
+}
+
+/// A window on this computer is a question to the person, so no test may open one: the daemon,
+/// for its own question, and the live client alone take the real ones.
+#[test]
+fn only_the_daemon_and_the_live_file_take_the_real_windows() {
+    let real = concat!("System", "Windows");
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = namings(&files, real)
+        .into_iter()
+        .map(|(path, _)| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Path::new("crates/brain/src/daemon.rs"),
+            Path::new("crates/brain-platform/src/dialog.rs"),
+            Path::new("crates/brain-whatsapp/src/live.rs"),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain-whatsapp/tests/it/stray.rs"),
+        format!("{real}.open(&ask)"),
+    )];
+    assert_eq!(namings(&stray, real).len(), 1);
+}
+
+/// A link starts from the yes in its window, which the supervisor alone hears: the store writes
+/// it, and no door can.
+#[test]
+fn only_the_supervisor_starts_a_link() {
+    let start = concat!("wa_start_", "linking");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    let found: Vec<_> = namings(&files, start)
+        .into_iter()
+        .map(|(path, _)| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Path::new("crates/brain-index/src/whatsapp.rs"),
+            Path::new("crates/brain-whatsapp/src/link.rs"),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain/src/mcp.rs"),
+        format!("store.{start}(now)?"),
+    )];
+    assert_eq!(namings(&stray, start).len(), 1);
+}
+
+/// A test that holds the real Keychain reads or writes the person's own items,
+/// so only the live client takes it. The platform crate defines it, and its one
+/// test of it is built only where there is no Keychain.
+#[test]
+fn only_the_live_file_takes_the_real_keychain() {
+    let real = concat!("Mac", "Keychain");
+    let mut files = Vec::new();
+    rust_files(&root().join("crates"), &mut files);
+    let found: Vec<_> = namings(&files, real)
+        .into_iter()
+        .map(|(path, _)| path.strip_prefix(root()).unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Path::new("crates/brain-platform/src/keychain.rs"),
+            Path::new("crates/brain-platform/tests/it/keychain.rs"),
+            Path::new("crates/brain-whatsapp/src/live.rs"),
+        ]
+    );
+
+    let stray = [(
+        PathBuf::from("crates/brain/tests/it/stray.rs"),
+        format!("{real}.get(item)"),
+    )];
+    assert_eq!(namings(&stray, real).len(), 1);
 }
 
 #[test]

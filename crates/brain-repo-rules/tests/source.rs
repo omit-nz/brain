@@ -12,6 +12,7 @@ const LAYERS: &[&str] = &[
     "brain-note",
     "brain-index",
     "brain-reflex",
+    "brain-whatsapp",
     "brain",
     "brain-usage",
 ];
@@ -594,6 +595,67 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
         manifest("brain-repo-rules", "[dev-dependencies]\ntoml = \"0.9\"\n"),
     ];
     assert_eq!(layers(&fine), Vec::<String>::new());
+}
+
+/// A store is checked to be no newer brain's when it is opened, and one a struct holds outlives
+/// that, so a struct holds a store only as `Kept`, which asks again.
+fn bare_stores(sources: &[Source]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources {
+        // The indent of the struct whose fields are being read.
+        let mut inside = None;
+        for (i, line) in s.text.lines().enumerate() {
+            let code = line.trim_start();
+            let indent = line.len() - code.len();
+            let head = code
+                .trim_start_matches("pub(crate) ")
+                .trim_start_matches("pub ")
+                .strip_prefix("struct ");
+            let held = match head {
+                Some(head) => {
+                    inside = code.ends_with('{').then_some(indent);
+                    head.split_once('(').map(|(_, fields)| fields)
+                }
+                None if inside == Some(indent) && code == "}" => {
+                    inside = None;
+                    None
+                }
+                None => (inside.is_some() && !code.starts_with("//")).then_some(code),
+            };
+            if held.is_some_and(|held| mentions(held, "Store") && !line.contains("Kept")) {
+                out.push(format!("{}:{}: a store held without Kept", s.path, i + 1));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_struct_holds_a_store_only_as_kept() {
+    assert_eq!(bare_stores(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn the_store_scan_catches_a_bare_store_held() {
+    let caught = [
+        "struct Tending {\n    store: Option<Store>,\n}",
+        "pub(crate) struct Link {\n    store: OnceCell<Rc<Store>>,\n}",
+        "pub struct Rows(Mutex<Store>);",
+        "    struct Client {\n        deps: Deps,\n        store: Arc<Mutex<Store>>,\n    }",
+    ];
+    for code in caught {
+        let fixture = [src("brain", "crates/brain/src/a.rs", code)];
+        let found = bare_stores(&fixture);
+        assert_eq!(found.len(), 1, "{code} passed the store scan");
+    }
+    let fine = [src(
+        "brain",
+        "crates/brain/src/a.rs",
+        "pub struct Kept<S = Store>(S);\nstruct A {\n    /// The Store.\n    \
+         store: Mutex<Kept>,\n    session: Arc<SessionStore>,\n}\n\
+         fn f(store: &Store) -> Rc<Store> {\n}",
+    )];
+    assert_eq!(bare_stores(&fine), Vec::<String>::new());
 }
 
 /// The folders `Layout` names, each compared only through its case-folding methods: macOS and

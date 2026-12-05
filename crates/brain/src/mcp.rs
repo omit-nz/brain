@@ -1,6 +1,6 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Fourteen tools: search my brain, search
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Fifteen tools: search my brain, search
 //! the company, capture, correct, due, confirm, share and share_off, room_post, room_new, room_read
-//! and room_list for the person's sessions to talk through a room, tutorial and setup. With no config it writes nothing and its tools say
+//! and room_list for the person's sessions to talk through a room, whatsapp, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
-use brain_index::store::{Lost, Updating};
+use brain_index::store::{Lost, Store, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
@@ -21,6 +21,7 @@ use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
+use brain_whatsapp::hold::{ChatRef, Delete, HeldBy};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -46,6 +47,7 @@ use crate::room::{self, Post};
 use crate::share;
 use crate::tutorial;
 use crate::usage;
+use crate::whatsapp;
 
 /// `brain mcp --hand-over`, the Claude Desktop extension's door: the extension's bundled copy hands
 /// the connection to the installed brain, so every door runs the one brain updates replace. The
@@ -626,6 +628,18 @@ struct ShareArgs {
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct ShareOffArgs {}
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct WhatsappArgs {
+    /// link, status, unlink, resume, hold or unhold.
+    action: whatsapp::Action,
+    /// For hold, unhold and resume: the chat's name as they say it, or its number with + and the
+    /// country code.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    chat: Option<String>,
+    /// For resume: the day of the note, as yyyy-mm-dd.
+    day: Option<String>,
+}
+
 #[derive(Clone)]
 struct Server {
     state: Arc<State>,
@@ -815,7 +829,12 @@ impl Server {
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            Ok(due_reply(&due, today, within, &open, &lost))
+            let mut reply = due_reply(&due, today, within, &open, &lost);
+            if let Some(told) = Store::open(&s.dirs.data)?.wa_tell()? {
+                reply.push('\n');
+                reply.push_str(&told);
+            }
+            Ok(reply)
         })
         .await
     }
@@ -966,6 +985,24 @@ impl Server {
             Config::load(&s.dirs)?;
             share::off(&s.dirs)?;
             Ok(share::OFF.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "This person's WhatsApp chats as a source of notes: link, status, unlink, resume, hold or unhold. brain reads them and never sends, replies or marks anything read. Before link, ask them in chat first, one yes or no; a window on their screen then asks them, and nothing is linked until they say yes there. hold keeps one chat out: when they ask for it, do it at once, with no question first; recording stops there and then, and a window on their screen asks before anything brain has is deleted. unhold asks them in a window. resume writes again, for a chat and a day, a note brain stopped writing because it was changed, moved or deleted: ask them first, and what stands in its place is archived. A hold or unhold that lists several chats has done nothing: ask which they mean. Before unlink, ask them in chat first, one yes or no. Never tell them to run a command."
+    )]
+    async fn whatsapp(&self, Parameters(a): Parameters<WhatsappArgs>) -> Result<String, String> {
+        self.blocking("whatsapp", a, |s, a| {
+            let chat = a.chat.as_deref().map(ChatRef::parse).transpose()?;
+            let chat = chat.map(|chat| (chat, HeldBy::Person));
+            let day = a
+                .day
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .context("a day is written as yyyy-mm-dd")?;
+            whatsapp::act(&s.dirs, a.action, chat, day, Delete::OnAYes, s.clock.now())
         })
         .await
     }

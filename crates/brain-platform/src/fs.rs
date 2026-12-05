@@ -98,6 +98,22 @@ pub fn replace_unchanged(
     bytes: &[u8],
     privacy: Privacy,
 ) -> io::Result<()> {
+    still(root, rel, unchanged)?;
+    write_atomic(root, rel, bytes, privacy)
+}
+
+/// `remove_within` of a file, but only when `unchanged` accepts it as it is now, as
+/// `replace_unchanged` writes.
+pub fn remove_unchanged(
+    root: &Path,
+    rel: &Path,
+    unchanged: impl FnOnce(Option<&[u8]>) -> bool,
+) -> io::Result<()> {
+    still(root, rel, unchanged)?;
+    remove_within(root, rel)
+}
+
+fn still(root: &Path, rel: &Path, unchanged: impl FnOnce(Option<&[u8]>) -> bool) -> io::Result<()> {
     let now = match fs::read(checked(root, rel)?) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -109,7 +125,7 @@ pub fn replace_unchanged(
             rel.display()
         )));
     }
-    write_atomic(root, rel, bytes, privacy)
+    Ok(())
 }
 
 pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
@@ -258,6 +274,15 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         _ => remove(path),
     }
+}
+
+/// `remove_any` of `rel` under `root`, refused where `rel` is `root` itself, leaves it, or passes
+/// through a link.
+pub fn remove_within(root: &Path, rel: &Path) -> io::Result<()> {
+    if rel.as_os_str().is_empty() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "no path to remove"));
+    }
+    remove_any(&checked(root, rel)?)
 }
 
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.

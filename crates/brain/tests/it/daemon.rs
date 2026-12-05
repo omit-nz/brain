@@ -359,6 +359,59 @@ fn a_second_daemon_waits_for_the_first() {
     wait_for_notes(&h, &second, 1);
 }
 
+/// A linked account with no session, so the client ends before it reads a key
+/// or reaches the network.
+#[test]
+fn the_daemon_starts_the_whatsapp_client_of_its_own_vault_only() {
+    let h = Home::new();
+    h.init();
+    let mut first = Daemon::start(&h);
+    first.wait_for_passes(1);
+    first.kill();
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store
+        .execute_batch(
+            "INSERT INTO wa_account(id, vault, state) SELECT 1, id, 'linked' FROM vaults",
+        )
+        .unwrap();
+    let said = "whatsapp: brain has no session for WhatsApp any more; link it again";
+    let mut linked = Daemon::start(&h);
+    until(
+        "the client's word",
+        || linked.stderr().contains(said),
+        || linked.stderr(),
+    );
+    linked.kill();
+
+    store
+        .execute_batch(
+            "INSERT INTO vaults(id, path, save_folder, made) VALUES ('other', '/other', 'inbox', 0);
+             UPDATE wa_account SET vault = 'other', state = 'linked'",
+        )
+        .unwrap();
+    let elsewhere = Daemon::start(&h);
+    elsewhere.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !elsewhere.stderr().contains("whatsapp"),
+        "{}",
+        elsewhere.stderr()
+    );
+    drop(elsewhere);
+
+    // An account that cannot be read is said, and the daemon keeps indexing.
+    store
+        .execute_batch("UPDATE wa_account SET ban_until = 'soon'")
+        .unwrap();
+    let unreadable = Daemon::start(&h);
+    unreadable.wait_for_passes(1);
+    assert!(
+        unreadable.stderr().contains("whatsapp: "),
+        "{}",
+        unreadable.stderr()
+    );
+}
+
 #[test]
 fn a_killed_daemon_leaves_no_lock_behind() {
     let h = Home::new();

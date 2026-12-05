@@ -11,6 +11,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
+use brain_whatsapp::hold::{ChatRef, Delete, HeldBy};
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use jiff::ToSpan;
 use serde_json::json;
@@ -36,6 +37,7 @@ use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::usage;
+use crate::whatsapp;
 
 #[derive(Parser)]
 #[command(
@@ -190,6 +192,21 @@ enum Command {
     Share {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
+    },
+    /// Your WhatsApp chats as a source of notes. brain reads and never sends. Linking asks you
+    /// in a window on your screen. `hold` keeps a chat out and deletes what brain has of it;
+    /// `unhold` asks you in a window. `resume` writes a chat's note again for a day brain stopped
+    /// writing.
+    Whatsapp {
+        #[arg(value_enum)]
+        action: whatsapp::Action,
+        /// For hold, unhold and resume: a chat's name, or its number with + and the country code.
+        chat: Option<String>,
+        /// For resume: the day of the note, as yyyy-mm-dd.
+        day: Option<jiff::civil::Date>,
+        /// For hold and unhold: a number your company's records keep out.
+        #[arg(long, conflicts_with = "chat")]
+        number: Option<String>,
     },
     /// What the index holds.
     Status {
@@ -535,6 +552,21 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
+        Command::Whatsapp {
+            action,
+            chat,
+            day,
+            number,
+        } => {
+            let chat = match (chat, number) {
+                (Some(chat), _) => Some((ChatRef::parse(&chat)?, HeldBy::Person)),
+                (None, Some(number)) => Some((ChatRef::number(&number)?, HeldBy::Crm)),
+                (None, None) => None,
+            };
+            let said = whatsapp::act(dirs, action, chat, day, Delete::Now, clock.now())?;
+            println!("{}", terminal(&said));
+            Ok(())
+        }
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -566,14 +598,16 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             from: ImportFrom::ClearReviewDates(args),
         } => clear_review_dates(dirs, clock.today(), args),
         Command::Inbox { action } => {
-            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let config = Config::load(dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            let idx = reader(dirs, &config)?;
             let (result, event) = match action {
-                None => return inbox::list(&vault),
+                None => return inbox::list(&vault, &idx),
                 Some(InboxAction::Keep { target, to }) => {
-                    (inbox::keep(&vault, &target, to), Event::CaptureKept)
+                    (inbox::keep(&vault, &idx, &target, to), Event::CaptureKept)
                 }
                 Some(InboxAction::Skip { target }) => {
-                    (inbox::skip(&vault, &target), Event::CaptureSkipped)
+                    (inbox::skip(&vault, &idx, &target), Event::CaptureSkipped)
                 }
             };
             result?;
@@ -1036,6 +1070,7 @@ fn due(
     let due = index.due(&config.me, by)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
+    let whatsapp = store::Store::open(&dirs.data)?.wa_tell()?;
     let shown = open.notes.iter().take(open::SHOWN);
     let more = open.notes.len().saturating_sub(open::SHOWN);
     if as_json {
@@ -1066,6 +1101,7 @@ fn due(
             "open": left,
             "open_more": more,
             "open_unread": open.unread,
+            "whatsapp": whatsapp,
         });
         println!("{}", serde_json::to_string_pretty(&all)?);
         return Ok(());
@@ -1101,6 +1137,9 @@ fn due(
     }
     if let Some(line) = open.unread_line() {
         println!("{line}");
+    }
+    if let Some(told) = whatsapp {
+        println!("{}", terminal(&told));
     }
     Ok(())
 }
@@ -1294,6 +1333,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
     let folder = idx.shared_folder()?;
+    // A store that cannot be read is named further down.
+    let whatsapp = whatsapp::status(dirs, now).ok().flatten();
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
@@ -1390,6 +1431,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             },
             "mark": mark,
             "shared_folder": folder,
+            "whatsapp": whatsapp,
             "notices": notices,
             "setup_unreadable": aside,
             "store_unreadable": aside_stores,
@@ -1413,6 +1455,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
+    lines.extend(whatsapp);
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.

@@ -1,0 +1,37 @@
+[package]
+name = "brain-whatsapp"
+description = "brain's WhatsApp source: a linked device that only reads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+anyhow.workspace = true
+async-trait = "0.1"
+brain-index = { path = "../brain-index" }
+brain-platform = { path = "../brain-platform" }
+bytes = "1"
+getrandom = "0.4"
+hmac = "0.13"
+jiff.workspace = true
+opus-pure = "0.2"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+whatsapp-rust = { version = "=0.8.0", default-features = false, features = ["tokio-runtime", "tokio-native", "tokio-transport", "ureq-client"] }
+
+# The tests' fake WhatsApp server and the fake sender behind it.
+[dev-dependencies]
+wacore-noise = { version = "=0.8.0", features = ["test-util"] }
+async-channel = "2"
+flate2.workspace = true
+log = "0.4"
+rand = "0.10"
+rusqlite.workspace = true
+tempfile.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

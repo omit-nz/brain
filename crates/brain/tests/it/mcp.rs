@@ -104,7 +104,7 @@ impl Mcp {
     }
 
     /// The whole response to one request: `result` or `error`.
-    fn request(&mut self, method: &str, params: Value) -> Value {
+    pub(crate) fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next;
         self.next += 1;
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
@@ -201,7 +201,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_fourteen_tools() {
+fn the_server_lists_the_fifteen_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -224,7 +224,8 @@ fn the_server_lists_the_fourteen_tools() {
             "setup",
             "share",
             "share_off",
-            "tutorial"
+            "tutorial",
+            "whatsapp"
         ]
     );
     for t in tools {
@@ -264,6 +265,22 @@ fn the_tool_list_has_share_and_share_off_and_no_other_way_to_grant() {
                 "{t}"
             );
         }
+    }
+}
+
+/// What an assistant reads says to ask in chat before a link, and that only the person's yes in
+/// the window links.
+#[test]
+fn the_tool_and_the_skill_say_a_window_decides_a_whatsapp_link() {
+    let h = indexed(&[]);
+    let r = Mcp::start(&h).request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "whatsapp").unwrap();
+    let skill = include_str!("../../../../plugin/SKILL.md");
+    for text in [tool["description"].as_str().unwrap(), skill] {
+        let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(said.contains("yes there"), "{said}");
+        assert!(!said.contains("not ready"), "{said}");
     }
 }
 
@@ -1525,6 +1542,8 @@ fn no_tool_can_flood_a_session() {
         ("room_new", json!({"as": huge})),
         ("share", json!({"folder": huge})),
         ("share_off", json!({})),
+        // It takes no text of anyone's.
+        ("whatsapp", json!({"action": "status"})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {

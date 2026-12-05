@@ -30,6 +30,10 @@ mod tutorial;
 mod update;
 mod usage;
 mod vault;
+mod whatsapp;
+mod whatsapp_hold;
+mod whatsapp_notes;
+mod whatsapp_recall;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,6 +64,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
+        // The Keychain is a folder: no test reaches the real one.
+        .env("BRAIN_TEST_KEYCHAIN", user.join("keychain"))
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"));
     c
