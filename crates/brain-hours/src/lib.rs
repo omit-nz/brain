@@ -6,4 +6,4 @@ mod directory;
 mod store;
 
 pub use directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
-pub use store::{Hours, Loosen, LoosenKind, LoosenRequest, Switch};
+pub use store::{FILE, Hours, Loosen, LoosenKind, LoosenRequest, Switch};

@@ -44,6 +44,22 @@ pub struct Config {
     pub review: ReviewConfig,
     #[serde(default, skip_serializing_if = "GuardsConfig::is_default")]
     pub guards: GuardsConfig,
+    #[serde(default, skip_serializing_if = "HoursConfig::is_default")]
+    pub hours: HoursConfig,
+}
+
+/// Where hours come from before brain's own capture runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HoursConfig {
+    /// The segment file of a screen capture already running on this computer, read only.
+    pub old_capture: Option<PathBuf>,
+}
+
+impl HoursConfig {
+    fn is_default(&self) -> bool {
+        *self == HoursConfig::default()
+    }
 }
 
 /// The checks of a written note that are off until asked for.
@@ -239,6 +255,7 @@ impl Config {
             meetings: MeetingsConfig::default(),
             review: ReviewConfig::default(),
             guards: GuardsConfig::default(),
+            hours: HoursConfig::default(),
         }
     }
 

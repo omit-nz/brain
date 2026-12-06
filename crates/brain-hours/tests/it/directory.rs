@@ -24,7 +24,8 @@ fn directory_round_trip() {
     h.domain_add("c1", "acme.example.test").unwrap();
     h.contact_add("c2", "ana@bolt.example.test").unwrap();
     h.project_add("p1", "c1", "Acme app").unwrap();
-    h.sign_add("p1", SignKind::Repo, "git.example.test/acme/app").unwrap();
+    h.sign_add("p1", SignKind::Repo, "git.example.test/acme/app")
+        .unwrap();
     h.sign_add("p1", SignKind::Branch, "acme-").unwrap();
 
     let dir = h.directory().unwrap();

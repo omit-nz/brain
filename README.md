@@ -110,6 +110,9 @@ A room lets your AI sessions leave each other messages on this computer, even se
 - `brain import learning-loop`: copy another brain's notes in. A copy gets no review date until you say it is still true: then brain asks again in 90 days, or `[review] days` in `config.toml` (7 to 365).
 - `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`. A date you confirmed stays.
 - `brain room post`, `brain room new`, `brain room read`, `brain room list`: leave and read messages between sessions.
+- `brain clients`, `brain clients add`, `brain clients domain`, `brain clients contact`, `brain clients project`, `brain clients sign`, `brain clients list`: the clients hours are placed on, and how their work is told apart.
+- `brain clients mark`, `brain clients unmark`, `brain clients remove`: keep a client from AI models; loosening that asks you in a window.
+- `brain hours on`, `brain hours off`: whether hours are kept; on asks you in a window.
 - `brain usage`, `brain usage on`, `brain usage off`: see and set what omit is sent.
 - `brain setup reminders`: turn brain's reminder to run setup off or on.
 

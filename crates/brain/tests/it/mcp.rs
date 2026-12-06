@@ -201,7 +201,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_fifteen_tools() {
+fn the_server_lists_the_sixteen_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -212,6 +212,7 @@ fn the_server_lists_the_fifteen_tools() {
         names,
         vec![
             "capture",
+            "clients",
             "confirm",
             "correct",
             "due",
@@ -1700,6 +1701,11 @@ fn no_tool_can_flood_a_session() {
         ("share", json!({"folder": huge})),
         ("share_off", json!({})),
         ("turn_updating_on", json!({"agreed": false})),
+        (
+            "clients",
+            json!({"action": "add", "client": "c1", "name": huge}),
+        ),
+        ("clients", json!({"action": "list"})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {

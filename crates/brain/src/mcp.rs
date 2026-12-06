@@ -1,6 +1,7 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Fourteen tools: search my brain, search
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Sixteen tools: search my brain, search
 //! the company, capture, correct, due, confirm, share and share_off, room_post, room_new, room_read
-//! and room_list for the person's sessions to talk through a room, tutorial and setup. With no config it writes nothing and its tools say
+//! and room_list for the person's sessions to talk through a room, clients for the client list
+//! hours are placed on, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
@@ -661,6 +662,26 @@ struct RoomReadArgs {
 struct RoomListArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct ClientsArgs {
+    /// add, domain, contact, mark, unmark, remove, project, sign or list.
+    action: String,
+    /// The client's id: for add, the id their own records give it.
+    client: Option<String>,
+    /// The client's or the project's name, for add and project.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    name: Option<String>,
+    /// The project's id, for project and sign.
+    project: Option<String>,
+    /// For sign: repo, url, word or branch.
+    kind: Option<String>,
+    /// The domain, the contact, or the sign's value.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    value: Option<String>,
+    /// For add: keep this client's screens and name from any AI model.
+    no_ai: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct SetupArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1073,6 +1094,59 @@ impl Server {
                 config.setup.ran.is_some()
             });
             Ok(if ran { offer::SET_UP } else { offer::OFFER }.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The clients this person's hours are placed on: add one, its domains, contacts, projects and signs (repo, url, word, branch), mark it no-ai, or list them. Unmarking or removing a no-ai client asks the person in a window."
+    )]
+    async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
+        self.blocking("clients", a, |s, a| {
+            use crate::clients_cmd::Action;
+            let need = |v: Option<String>, what: &str| {
+                v.with_context(|| format!("{} needs {what}", a.action))
+            };
+            let action = match a.action.as_str() {
+                "add" => Action::Add {
+                    id: need(a.client.clone(), "client")?,
+                    name: need(a.name.clone(), "name")?,
+                    no_ai: a.no_ai.unwrap_or(false),
+                },
+                "domain" => Action::Domain {
+                    client: need(a.client.clone(), "client")?,
+                    domain: need(a.value.clone(), "value")?,
+                },
+                "contact" => Action::Contact {
+                    client: need(a.client.clone(), "client")?,
+                    contact: need(a.value.clone(), "value")?,
+                },
+                "mark" => Action::Mark {
+                    client: need(a.client.clone(), "client")?,
+                },
+                "unmark" => Action::Unmark {
+                    client: need(a.client.clone(), "client")?,
+                },
+                "remove" => Action::Remove {
+                    client: need(a.client.clone(), "client")?,
+                },
+                "project" => Action::Project {
+                    id: need(a.project.clone(), "project")?,
+                    client: need(a.client.clone(), "client")?,
+                    name: need(a.name.clone(), "name")?,
+                },
+                "sign" => Action::Sign {
+                    project: need(a.project.clone(), "project")?,
+                    kind: need(a.kind.clone(), "kind")?,
+                    value: need(a.value.clone(), "value")?,
+                },
+                "list" => Action::List,
+                other => anyhow::bail!(
+                    "{other} is not an action: add, domain, contact, mark, unmark, remove, project, sign or list"
+                ),
+            };
+            let hours = brain_hours::Hours::open(&s.dirs.data)?;
+            crate::clients_cmd::apply(&hours, action, s.clock.now().as_millisecond())
         })
         .await
     }

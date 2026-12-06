@@ -139,7 +139,8 @@ impl Hours {
         if self.known_client(id)? {
             return self.ask(id, LoosenKind::Remove, now_ms);
         }
-        self.conn.execute("DELETE FROM clients WHERE id = ?1", [id])?;
+        self.conn
+            .execute("DELETE FROM clients WHERE id = ?1", [id])?;
         Ok(Loosen::Done)
     }
 
@@ -155,27 +156,29 @@ impl Hours {
 
     /// The oldest request still waiting for an answer, about a client still there.
     pub fn loosen_waiting(&self) -> anyhow::Result<Option<LoosenRequest>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT r.id, r.client_id, c.name, r.kind FROM loosen_requests r
-                 JOIN clients c ON c.id = r.client_id
-                 WHERE r.answer IS NULL ORDER BY r.id LIMIT 1",
-                [],
-                |r| {
-                    Ok(LoosenRequest {
-                        id: r.get(0)?,
-                        client_id: r.get(1)?,
-                        name: r.get(2)?,
-                        kind: if r.get::<_, String>(3)? == "remove" {
-                            LoosenKind::Remove
-                        } else {
-                            LoosenKind::Unmark
-                        },
-                    })
+        Ok(self.loosen_all_waiting()?.into_iter().next())
+    }
+
+    /// Every request still waiting for an answer, about a client still there, oldest first.
+    pub fn loosen_all_waiting(&self) -> anyhow::Result<Vec<LoosenRequest>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id, r.client_id, c.name, r.kind FROM loosen_requests r
+             JOIN clients c ON c.id = r.client_id
+             WHERE r.answer IS NULL ORDER BY r.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(LoosenRequest {
+                id: r.get(0)?,
+                client_id: r.get(1)?,
+                name: r.get(2)?,
+                kind: if r.get::<_, String>(3)? == "remove" {
+                    LoosenKind::Remove
+                } else {
+                    LoosenKind::Unmark
                 },
-            )
-            .optional()?)
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The person's answer to a request: only a yes carries it out.

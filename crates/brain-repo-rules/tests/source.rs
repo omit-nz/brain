@@ -704,3 +704,70 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
     ];
     assert_eq!(folder_compares(&fine), Vec::<String>::new());
 }
+
+const USAGE_RS: &str = "crates/brain/src/usage.rs";
+
+/// No code calls a model: no API host or endpoint, no `claude` run to print an answer, and no
+/// HTTP client but the usage report's. A model stage comes only with the person's yes in a
+/// window, so the first one fails here until its own spec moves this rule.
+fn model_doors(sources: &[Source]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources {
+        for door in ["api.anthropic.com", "/v1/messages"] {
+            if s.text.contains(door) {
+                out.push(format!("{}: names {door}", s.path));
+            }
+        }
+        if s.text.contains("Command::new(\"claude\")")
+            && ["\"-p\"", "\"--print\""].iter().any(|f| s.text.contains(f))
+        {
+            out.push(format!("{}: runs claude to print an answer", s.path));
+        }
+        if s.path != USAGE_RS && s.text.contains("reqwest") {
+            out.push(format!("{}: an HTTP client outside {USAGE_RS}", s.path));
+        }
+    }
+    out
+}
+
+#[test]
+fn no_model_endpoint_in_sources() {
+    assert_eq!(model_doors(&repo_sources()), Vec::<String>::new());
+    let planted = [
+        src(
+            "brain",
+            "crates/brain/src/a.rs",
+            "\"https://api.anthropic.com\"",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/b.rs",
+            "url.push_str(\"/v1/messages\")",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/c.rs",
+            "Command::new(\"claude\").args([\"-p\", q])",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/d.rs",
+            "Command::new(\"claude\").arg(\"--print\")",
+        ),
+        src(
+            "brain-hours",
+            "crates/brain-hours/src/e.rs",
+            "reqwest::blocking::Client::new()",
+        ),
+    ];
+    assert_eq!(model_doors(&planted).len(), 5);
+    let kept = [
+        src(
+            "brain",
+            "crates/brain/src/connect.rs",
+            "Command::new(\"claude\").args([\"mcp\", \"add\"])",
+        ),
+        src("brain", USAGE_RS, "reqwest::blocking::Client::builder()"),
+    ];
+    assert_eq!(model_doors(&kept), Vec::<String>::new());
+}

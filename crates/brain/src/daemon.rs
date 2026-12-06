@@ -37,7 +37,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, plugin, usage};
+use crate::{gaps, hours_cmd, plugin, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -538,6 +538,8 @@ fn serve(
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
     let mut trim_said = None;
+    let mut hours = hours_cmd::Turn::default();
+    let mut hours_said = None;
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
@@ -703,12 +705,20 @@ fn serve(
             }
             follow_said = said;
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some())
+                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
             trim_said = said;
+            let said = hours
+                .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                .err()
+                .map(|e| format!("{e:#}"));
+            if said.is_some() && said != hours_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            hours_said = said;
         }
         if polled {
             last_request = Some(Instant::now());

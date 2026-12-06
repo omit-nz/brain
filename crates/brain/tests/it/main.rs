@@ -1,6 +1,7 @@
 mod brief;
 mod calls;
 mod capture;
+mod clients;
 mod confirm;
 // The doors run on macOS; their stubs are shell scripts.
 #[cfg(unix)]
