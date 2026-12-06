@@ -7,6 +7,7 @@ pub mod gate;
 pub mod guard;
 mod links;
 pub mod mark;
+pub mod memory_trim;
 mod no_ai;
 mod note;
 mod prose;

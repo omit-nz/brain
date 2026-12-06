@@ -27,6 +27,7 @@ use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
 use crate::meetings;
+use crate::memory_trim;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -334,6 +335,21 @@ enum MemoryAction {
     Unfollow,
     /// One pass now; the daemon makes one every minute.
     Run,
+    /// Keep each followed memory index under what Claude Code loads.
+    Trim {
+        #[command(subcommand)]
+        action: TrimAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum TrimAction {
+    /// Move older lines into files beside the index, from now on.
+    On,
+    /// Move nothing more, and do not ask again.
+    Off,
+    /// Put every moved line back in its index, and turn trimming off.
+    Undo,
 }
 
 #[derive(Subcommand)]
@@ -429,7 +445,10 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     match command(cli, dirs) {
         // Not a failure: brain answers once a writer has made its record.
         Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
-            println!("{}", crate::out::updating(dirs));
+            println!(
+                "{}",
+                crate::out::updating(dirs, crate::out::make_the_record)
+            );
             Ok(())
         }
         done => done,
@@ -596,6 +615,15 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             Config::edit(dirs, |config| config.memory.on(Some(found)))?
         }
         MemoryAction::Run => Config::load(dirs)?,
+        MemoryAction::Trim { action } => {
+            let said = match action {
+                TrimAction::On => memory_trim::on(dirs, clock)?,
+                TrimAction::Off => memory_trim::off(dirs)?,
+                TrimAction::Undo => memory_trim::undo(dirs)?,
+            };
+            println!("{}", terminal(&said));
+            return Ok(());
+        }
     };
     let Some(followed) = &config.memory.projects else {
         anyhow::bail!("brain follows no auto-memory; run `brain memory follow <projects folder>`");
@@ -1248,7 +1276,9 @@ fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Resu
     if let Some(failed) = share::last_failure(dirs)? {
         println!("{}", terminal(&failed));
     }
-    share::ask(dirs, &Vault::open(&config.vault)?, folder, now)?;
+    share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
+        "brain is not running; start it with `brain start`, then ask again".into()
+    })?;
     println!("{}", share::ASKED);
     Ok(())
 }

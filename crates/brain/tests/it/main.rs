@@ -17,6 +17,7 @@ mod import;
 mod mcp;
 #[cfg(unix)]
 mod meetings;
+mod memory_trim;
 mod offer;
 mod post_write;
 mod record;

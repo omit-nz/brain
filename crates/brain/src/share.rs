@@ -9,11 +9,11 @@ use anyhow::{Context, bail, ensure};
 use brain_index::store::Store;
 use brain_note::sharing::named_private;
 use brain_note::{Vault, under};
+use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{
     Privacy, file_id, is_link, remove, remove_any, rename_within, write_atomic,
 };
-use brain_platform::{dialog, service};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -114,8 +114,15 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
     Ok(brain_note::rel_key(&spelled))
 }
 
-/// Leaves a request for the daemon to ask the person about, replacing any older one.
-pub fn ask(dirs: &Dirs, vault: &Vault, typed: &str, now: Timestamp) -> anyhow::Result<()> {
+/// Leaves a request for the daemon to ask the person about, replacing any older one. With no
+/// daemon to show the window it fails with `no_daemon`, which is worded for whoever asked.
+pub fn ask(
+    dirs: &Dirs,
+    vault: &Vault,
+    typed: &str,
+    now: Timestamp,
+    no_daemon: impl FnOnce() -> String,
+) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
     let save = match store.vault_id(&vault.root)? {
         Some(id) => store.save_folder(&id)?,
@@ -127,10 +134,7 @@ pub fn ask(dirs: &Dirs, vault: &Vault, typed: &str, now: Timestamp) -> anyhow::R
         "windows are macOS only at first, so nothing can be shared here yet"
     );
     if !daemon::running(dirs) {
-        if service::SUPPORTED {
-            bail!("brain is not running; start it with `brain start`, then ask again");
-        }
-        bail!("brain is not running");
+        bail!(no_daemon());
     }
     let request = serde_json::to_vec(&Request {
         vault: vault.root.clone(),

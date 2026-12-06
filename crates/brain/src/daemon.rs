@@ -31,6 +31,7 @@ use notify_debouncer_full::{DebounceEventResult, NoCache};
 use crate::config::Config;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
+use crate::memory_trim::Trimmer;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
@@ -471,6 +472,8 @@ fn serve(
     let mut last_update: Option<Instant> = None;
     let mut last_follow: Option<Instant> = None;
     let mut follow_said = None;
+    let mut trimmer = Trimmer::default();
+    let mut trim_said = None;
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
@@ -624,6 +627,13 @@ fn serve(
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
             follow_said = said;
+            let said = trimmer
+                .turn(dirs, clock.now(), asking.is_some())
+                .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
+            if said.is_some() && said != trim_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            trim_said = said;
         }
         if polled {
             last_request = Some(Instant::now());
