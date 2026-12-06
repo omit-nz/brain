@@ -1,0 +1,231 @@
+//! Which client a closed segment of screen time was for, by rules over its metadata and what
+//! the person's sessions recorded at the time. Nothing here reads a store: the caller hands the
+//! signals in.
+
+use std::path::Path;
+
+use brain_index::sessions::Typed;
+use brain_platform::screen::{domain_rule_matches, normalise_host, split_web_url};
+
+use crate::directory::{Directory, Project, SignKind};
+use crate::fold::fold;
+use crate::repo::{remote_form, resolve};
+use crate::spans::{AppType, Put, Rule, Source, Span};
+use crate::store::Hours;
+
+/// How far back a typed turn still says where the person is working.
+pub const SIGNAL_WINDOW_MS: i64 = 600_000;
+
+/// Segments are cut where the clock shows a multiple of five minutes; a day starts on one.
+pub const BLOCK_MS: i64 = 300_000;
+
+/// A stretch one window was in front, as a capture closed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub uid: String,
+    pub bundle_id: String,
+    pub title: String,
+    pub url: String,
+    pub started_at_ms: i64,
+    pub ended_at_ms: i64,
+    pub private: bool,
+    pub app_type: AppType,
+}
+
+/// What was recorded elsewhere around one moment.
+#[derive(Debug, Clone, Default)]
+pub struct Signals {
+    /// Where the person last typed into a session.
+    pub typed: Option<Typed>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Decision {
+    pub client_id: Option<String>,
+    pub project_id: Option<String>,
+    pub rule: Option<Rule>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Recorded {
+    /// Spans written, one per piece of the segment.
+    pub pieces: u32,
+    /// Those placed on a client.
+    pub placed: u32,
+}
+
+/// One thing in the directory that fits, and how much of it did.
+struct Fit<'a> {
+    len: usize,
+    client: &'a str,
+    project: Option<&'a str>,
+}
+
+/// The client the longest fits name, when they name one client.
+fn longest(fits: Vec<Fit>, rule: Rule) -> Option<Decision> {
+    let len = fits.iter().map(|f| f.len).max()?;
+    let mut best = fits.iter().filter(|f| f.len == len);
+    let first = best.next()?;
+    best.all(|f| f.client == first.client).then(|| Decision {
+        client_id: Some(first.client.to_string()),
+        project_id: fits
+            .iter()
+            .find(|f| f.len == len && f.project.is_some())
+            .and_then(|f| f.project.map(String::from)),
+        rule: Some(rule),
+    })
+}
+
+/// The projects still worked on, of clients still worked for.
+fn projects(dir: &Directory) -> impl Iterator<Item = &Project> {
+    let live = |p: &&Project| p.active && dir.client(&p.client_id).is_some_and(|c| c.active);
+    dir.projects.iter().filter(live)
+}
+
+/// Every sign of `kind`, with the project it is a sign of.
+fn signs(dir: &Directory, kind: SignKind) -> impl Iterator<Item = (&Project, &str)> {
+    projects(dir).flat_map(move |p| {
+        let of_kind = p.signs.iter().filter(move |s| s.kind == kind);
+        of_kind.map(move |s| (p, s.value.as_str()))
+    })
+}
+
+fn fit<'a>(len: usize, project: &'a Project) -> Fit<'a> {
+    Fit {
+        len,
+        client: &project.client_id,
+        project: Some(&project.id),
+    }
+}
+
+/// The clients and projects folded `text` names by a whole word: a client's name, or a
+/// project's word sign.
+fn named<'a>(text: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
+    // A name of punctuation alone folds to one space, which every text holds.
+    let holds = |name: &str| {
+        let name = fold(name);
+        name.len() > 1 && text.contains(&name)
+    };
+    let clients = dir.clients.iter().filter(|c| c.active && holds(&c.name));
+    let clients = clients.map(|c| Fit {
+        len: 0,
+        client: &c.id,
+        project: None,
+    });
+    let words = signs(dir, SignKind::Word).filter(|(_, word)| holds(word));
+    clients.chain(words.map(|(p, _)| fit(0, p))).collect()
+}
+
+fn repository<'a>(typed: &Typed, dir: &'a Directory) -> Vec<Fit<'a>> {
+    let Some(cwd) = typed.cwd.as_deref().map(Path::new) else {
+        return Vec::new();
+    };
+    let repo = resolve(cwd);
+    // A worktree deleted since is still under the folder its repository is kept in.
+    let top = repo.as_ref().map_or(cwd, |r| r.top.as_path());
+    let remote = repo.as_ref().and_then(|r| r.remote.as_deref());
+    let fits = |sign: &str| match Path::new(sign).is_absolute() {
+        true => top.starts_with(sign),
+        false => remote == Some(remote_form(sign).as_str()),
+    };
+    let signs = signs(dir, SignKind::Repo).filter(|(_, sign)| fits(sign));
+    signs.map(|(p, sign)| fit(sign.len(), p)).collect()
+}
+
+fn branch<'a>(typed: &Typed, dir: &'a Directory) -> Vec<Fit<'a>> {
+    let branch = typed.branch.as_deref().unwrap_or_default();
+    let signs = signs(dir, SignKind::Branch);
+    let signs = signs.filter(|(_, prefix)| !prefix.is_empty() && branch.starts_with(prefix));
+    signs.map(|(p, prefix)| fit(prefix.len(), p)).collect()
+}
+
+fn web<'a>(url: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
+    let Some((host, path)) = split_web_url(url) else {
+        return Vec::new();
+    };
+    let path = path.trim_start_matches('/').to_ascii_lowercase();
+    // How much of the page's address a host rule with a path under it covers.
+    let covered = |rule: &str| {
+        let (rule_host, prefix) = rule.split_once('/').unwrap_or((rule, ""));
+        let prefix = prefix.trim_matches('/').to_ascii_lowercase();
+        let under = path
+            .strip_prefix(&prefix)
+            .is_some_and(|rest| rest.is_empty() || prefix.is_empty() || rest.starts_with('/'));
+        (domain_rule_matches(rule_host, &host) && under)
+            .then(|| normalise_host(rule_host).len() + prefix.len())
+    };
+    let clients = dir.clients.iter().filter(|c| c.active);
+    let domains = clients.flat_map(|c| {
+        let lens = c.domains.iter().filter_map(|d| covered(d));
+        lens.map(|len| Fit {
+            len,
+            client: &c.id,
+            project: None,
+        })
+    });
+    let signs = signs(dir, SignKind::Url);
+    let signs = signs.filter_map(|(p, sign)| covered(sign).map(|len| fit(len, p)));
+    domains.chain(signs).collect()
+}
+
+/// The client `seg` was for, by the first rule that decides: the repository the person typed
+/// into, that session's branch, the page's address, the window title's words. What was typed
+/// into a session places only a terminal or an editor.
+pub fn classify(seg: &Segment, dir: &Directory, signals: &Signals) -> Decision {
+    if seg.private {
+        return Decision::default();
+    }
+    let at_keys = matches!(seg.app_type, AppType::Terminal | AppType::Editor);
+    let typed = signals.typed.as_ref().filter(|_| at_keys);
+    None.or_else(|| longest(repository(typed?, dir), Rule::Repository))
+        .or_else(|| longest(branch(typed?, dir), Rule::Branch))
+        .or_else(|| longest(web(&seg.url, dir), Rule::Web))
+        .or_else(|| longest(named(&fold(&seg.title), dir), Rule::Title))
+        .unwrap_or_default()
+}
+
+/// Writes `seg` as spans, one per five-minute block it reaches into, each placed by the signals
+/// at its own end; a span's key is `<key_prefix>:<uid>:<its start>`, so the same segment again
+/// replaces them. A private segment is not counted. A failure of `signals` is returned with that
+/// piece unwritten, never written as unassigned.
+pub fn record(
+    seg: &Segment,
+    key_prefix: &str,
+    dir: &Directory,
+    hours: &Hours,
+    now_ms: i64,
+    signals: impl Fn(i64) -> anyhow::Result<Signals>,
+) -> anyhow::Result<Recorded> {
+    let mut out = Recorded::default();
+    let mut start = seg.started_at_ms;
+    while !seg.private && start < seg.ended_at_ms {
+        let end = seg
+            .ended_at_ms
+            .min((start.div_euclid(BLOCK_MS) + 1) * BLOCK_MS);
+        let piece = Segment {
+            started_at_ms: start,
+            ended_at_ms: end,
+            ..seg.clone()
+        };
+        let decision = classify(&piece, dir, &signals(end)?);
+        let placed = decision.client_id.is_some();
+        let put = hours.put_span(&Span {
+            key: format!("{key_prefix}:{}:{start}", seg.uid),
+            start_ms: start,
+            end_ms: end,
+            client_id: decision.client_id,
+            project_id: decision.project_id,
+            out: false,
+            app_type: seg.app_type,
+            source: Source::Rules,
+            rule: decision.rule,
+            written_at_ms: now_ms,
+        })?;
+        if matches!(put, Put::Written | Put::Replaced) {
+            out.pieces += 1;
+            out.placed += u32::from(placed);
+        }
+        start = end;
+    }
+    Ok(out)
+}
