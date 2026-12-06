@@ -54,6 +54,16 @@ pub struct Posted {
     pub title: String,
 }
 
+/// Whether `text` names `name`: the name in any case, with no letter or digit against either end.
+pub fn names(text: &str, name: &str) -> bool {
+    let (text, name) = (text.to_lowercase(), name.to_lowercase());
+    text.match_indices(&name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
 /// The text's first non-empty line without its control characters, trimmed and cut at 80
 /// characters.
 fn first_line(text: &str) -> String {
@@ -136,11 +146,11 @@ pub fn post(
     unreachable!("a name is always free")
 }
 
-fn folder(room: &str) -> PathBuf {
+pub(crate) fn folder(room: &str) -> PathBuf {
     Path::new(ROOMS).join(room)
 }
 
-fn refuse_link(vault: &Vault, rel: &Path) -> anyhow::Result<()> {
+pub(crate) fn refuse_link(vault: &Vault, rel: &Path) -> anyhow::Result<()> {
     let at = vault.root.join(rel);
     anyhow::ensure!(
         !is_link(&at),
@@ -436,6 +446,15 @@ mod tests {
     }
 
     #[test]
+    fn names_matches_whole_words_only() {
+        assert!(names("ask Ana now", "ana"));
+        assert!(names("chief of staff: go", "Chief of Staff"));
+        assert!(names("Ana", "ana"));
+        assert!(!names("banana", "ana"));
+        assert!(!names("anagram", "ana"));
+    }
+
+    #[test]
     fn a_skipped_post_stays_unseen() {
         let (_d, v) = vault();
         let data = tempfile::tempdir().unwrap();
@@ -465,10 +484,8 @@ mod tests {
     #[test]
     fn a_tenth_post_in_one_second_sorts_after_the_second() {
         let (_d, v) = vault();
-        let dir = v.root.join(folder("r"));
-        fs::create_dir_all(&dir).unwrap();
         for name in ["T-x-10.md", "T-x.md", "T-x-2.md"] {
-            fs::write(dir.join(name), "a").unwrap();
+            create_new(&v.root, &folder("r").join(name), b"a", Privacy::Normal).unwrap();
         }
         assert_eq!(
             post_names(&v, "r").unwrap(),

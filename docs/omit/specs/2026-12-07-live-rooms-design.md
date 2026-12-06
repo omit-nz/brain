@@ -48,7 +48,7 @@ These figures come from `scripts/room-wake.py poll` on a scratch brain, running 
 
 Results:
 - Post-to-wake: median 22.437 s, worst 29.016 s (20 posts, 7 Dec 09:25 to 09:49, load 10 to 15).
-- Idle hour: BEFORE_PROCS `brain` processes started by a timer (each with a `grep`), using 1.36 CPU seconds.
+- Idle hour: 240 processes started by a timer (120 `brain`, each with a `grep`), counted over 10 idle minutes, using 1.36 to 1.73 CPU seconds across two runs.
 - Every wake costs a full agent turn.
 
 ## Part 1: live on one machine

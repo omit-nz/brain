@@ -19,6 +19,7 @@ mod open;
 mod plugin;
 mod post_write;
 mod room;
+mod room_watch;
 mod runtime;
 mod sessions;
 mod setup;
