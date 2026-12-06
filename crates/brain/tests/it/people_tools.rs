@@ -9,7 +9,9 @@ use brain_platform::clock::{Clock, SystemClock};
 
 use crate::Home;
 use crate::mcp::Mcp;
-use crate::share::{aged, asking, daemon_lock, requests, two, window};
+use crate::share::{aged, daemon_lock, requests, two};
+#[cfg(unix)]
+use crate::share::{asking, window};
 
 /// `two()`, with `extra` notes written and indexed as well.
 fn two_with(extra: &[(&str, &str)]) -> Home {
@@ -162,6 +164,7 @@ fn a_lift_request_holds_no_name_and_waits_for_the_daemon() {
     assert!(said.contains("A lift is still waiting"), "{said}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_lift_asked_by_the_tool_is_lifted_only_by_the_windows_yes() {
     for (answer, then) in [("exit 1", 1), ("exit 0", 0)] {

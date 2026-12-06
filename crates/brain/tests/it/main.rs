@@ -21,6 +21,7 @@ mod memory_trim;
 mod offer;
 mod people_cli;
 mod people_copy;
+#[cfg(unix)]
 mod people_lift;
 mod people_tools;
 mod post_write;
