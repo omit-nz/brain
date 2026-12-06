@@ -4,6 +4,7 @@ mod embed;
 mod identity;
 mod latest;
 mod people_consent;
+mod people_lift;
 mod people_store;
 mod pool;
 mod search;

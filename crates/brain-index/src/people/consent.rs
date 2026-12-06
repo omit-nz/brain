@@ -24,7 +24,7 @@ macro_rules! words {
         }
 
         impl $name {
-            fn word(self) -> &'static str {
+            pub fn word(self) -> &'static str {
                 match self {
                     $($name::$variant => $word),+
                 }
@@ -143,6 +143,32 @@ fn stands_declined(conn: &Connection, person: &str, scope: Scope) -> rusqlite::R
     Ok(!lifted && latest.into_values().any(|declined| declined))
 }
 
+/// Every person going by `name` on whom a no for `scope` stands, with the newest fact held on
+/// them: what a lift is asked on.
+pub fn standing(
+    store: &Store,
+    name: &Name,
+    scope: Scope,
+) -> anyhow::Result<Vec<(String, Option<i64>)>> {
+    let mut found = Vec::new();
+    for person in people_named(&store.conn, name)? {
+        if stands_declined(&store.conn, &person, scope)? {
+            let newest = newest(&store.conn, &person)?;
+            found.push((person, newest));
+        }
+    }
+    Ok(found)
+}
+
+/// The highest row of the facts held on `person`: arrival order, which `at` is not.
+pub(super) fn newest(conn: &Connection, person: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT max(rowid) FROM person_facts WHERE person = ?1",
+        [person],
+        |r| r.get(0),
+    )
+}
+
 /// Writes that someone going by `names` said no, on every person of each name, making one when
 /// there is none, all in one transaction. Saying it again while it stands writes nothing.
 pub fn note_decline(
@@ -153,13 +179,35 @@ pub fn note_decline(
     evidence: &str,
     now: Timestamp,
 ) -> anyhow::Result<()> {
+    decline(store, names, scope, source, evidence, now, "source")
+}
+
+/// What the person using brain tells it: the same no, from `told`, on a person they made.
+pub fn tell_decline(
+    store: &Store,
+    names: &[Name],
+    scope: Scope,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    decline(store, names, scope, Source::Told, "", now, "user")
+}
+
+fn decline(
+    store: &Store,
+    names: &[Name],
+    scope: Scope,
+    source: Source,
+    evidence: &str,
+    now: Timestamp,
+    made_by: &str,
+) -> anyhow::Result<()> {
     let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
     let now = now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let mut people = Vec::new();
     for name in names {
         let found = people_named(&tx, name)?;
         if found.is_empty() {
-            people.push(make(&tx, name, &now)?);
+            people.push(make(&tx, name, &now, made_by)?);
         }
         people.extend(found);
     }
@@ -199,12 +247,12 @@ pub fn note_decline(
 }
 
 /// A person a source named, new to brain.
-fn make(tx: &Transaction, name: &Name, now: &str) -> rusqlite::Result<String> {
+fn make(tx: &Transaction, name: &Name, now: &str, made_by: &str) -> rusqlite::Result<String> {
     let id = Uuid::now_v7().to_string();
     tx.execute(
         "INSERT INTO people(id, display_name, kind, made_by, created_at)
-         VALUES (?1, ?2, 'person', 'source', ?3)",
-        [&id, name.text(), now],
+         VALUES (?1, ?2, 'person', ?4, ?3)",
+        [&id, name.text(), now, made_by],
     )?;
     tx.execute(
         "INSERT INTO person_names(id, person, name, folded, origin)

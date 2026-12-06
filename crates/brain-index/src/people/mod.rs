@@ -2,7 +2,11 @@
 //! store only.
 
 mod consent;
+mod lift;
 mod name;
 
-pub use consent::{Scope, Source, Unknown, Verdict, may_record, note_decline};
+pub use consent::{
+    Scope, Source, Unknown, Verdict, may_record, note_decline, standing, tell_decline,
+};
+pub use lift::{Lifted, display_name, lift};
 pub use name::Name;
