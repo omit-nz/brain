@@ -41,6 +41,12 @@ fn doubt_about_tags_keeps_a_note_from_ai() {
         "---\ntags: [no-ai/private]\n---\nx\n",
         "---\ntags: no-ai/private\n---\nx\n",
         "body #no-ai/private\n",
+        "a #a/no-ai b\n",
+        "---\ntags: [x]\n---\n#work/no-ai\n",
+        "---\n{topics: [#client],\n#a: \"\ntags: no-ai,\ny: \"}\n---\nx\n",
+        "---\n{topics: [#client],\n#a: '\ntags: [client, no-ai],\ny: '}\n---\nx\n",
+        "---\n{topics: [#client],\n#a: [\ntags: no-ai,\n]}\n---\nx\n",
+        "---\n{topics: [#client],\n#a: {\ntags: no-ai,\n}}\n---\nx\n",
         "---\ntags:\n- client\n# note: kept apart\nsource: a: b\n---\nx\n",
     ] {
         assert!(kept(raw), "{raw:?}");
@@ -94,6 +100,9 @@ fn other_words_do_not_keep_a_note_from_ai() {
         "---\ntitle: x\n---\nbody\n",
         "---\ntags: [client, 2026]\n---\nx\n",
         "- a root sequence\n",
+        "---\ntags: [work/no-ai-policy]\n---\nx\n",
+        "a #work/no-ai-policy b\n",
+        "---\ntags: [a]\n...\ntags: [b]\n---\nx\n",
         "---\n- tags\n- no-ai\n---\nx\n",
         "---\ntags:\n---\nx\n",
         "---\ntags: [#client, #work/notes]\n---\nx\n",

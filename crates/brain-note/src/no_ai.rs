@@ -25,8 +25,8 @@ pub fn kept_from_ai(split: &Split<'_>) -> bool {
     tagged
         || split
             .body
-            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_')))
-            .any(|word| word.strip_prefix('#').is_some_and(is_tag))
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
+            .any(|word| word.strip_prefix('#').is_some_and(names_tag))
 }
 
 /// Whether a comment in the block names the tag. YAML drops `tags: #no-ai`, `[client] # no-ai`
@@ -49,14 +49,25 @@ fn yaml_keeps(text: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// `text` without the `#` that open a word: a `#` before anything else may open a comment YAML
-/// reads, and taking it out would change what the block says.
+/// `text` without the `#` of a tag list written `[#a, #b]`, which YAML takes for a comment and
+/// cannot read. Any other mark may open a comment that hides what follows it, so it stays.
 fn unmarked(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let word = |c: &char| c.is_alphanumeric() || matches!(c, '/' | '-' | '_');
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '#' || !chars.peek().is_some_and(|next| next.is_alphanumeric()) {
+    let mut last = ' ';
+    for (at, &c) in chars.iter().enumerate() {
+        let a_tag = c == '#' && matches!(last, '[' | ',') && {
+            let after = &chars[at + 1..];
+            let ends = after.iter().position(|c| !word(c)).unwrap_or(after.len());
+            let closes = after[ends..].iter().find(|c| !c.is_whitespace());
+            ends > 0 && matches!(closes, Some(',' | ']'))
+        };
+        if !a_tag {
             out.push(c);
+        }
+        if !c.is_whitespace() {
+            last = c;
         }
     }
     out

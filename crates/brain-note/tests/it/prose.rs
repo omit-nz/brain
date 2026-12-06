@@ -80,3 +80,9 @@ fn a_block_after_a_list_has_ended_runs_to_the_end_of_the_note() {
     let seen: Vec<&str> = brain_note::prose("- a\n\n```\nx\n\n# Title\n").collect();
     assert_eq!(seen, ["- a", ""]);
 }
+
+#[test]
+fn an_empty_item_holds_only_what_is_two_columns_in() {
+    let seen: Vec<&str> = brain_note::prose("-\n ```\n x\n\ntext\n# Title\n").collect();
+    assert!(!seen.contains(&"# Title"), "{seen:?}");
+}
