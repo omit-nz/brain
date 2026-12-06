@@ -182,7 +182,18 @@ fn build_store(
         kept += usize::from(own.is_some());
         let id = own.unwrap_or_else(Uuid::now_v7);
         let file = (r.size, r.mtime_ns, r.file);
-        insert(&tx, source, id, &r.path, &r.note, file, today, &at)?;
+        let made = insert(
+            &tx,
+            ("store", "pass"),
+            source,
+            id,
+            &r.path,
+            &r.note,
+            file,
+            today,
+            &at,
+        )?;
+        anyhow::ensure!(made, "two records for {}", r.path);
         abort_at(&format!("store-records:{}", i + 1));
     }
     let silent = notes.iter().filter(|r| r.note.silent).count();

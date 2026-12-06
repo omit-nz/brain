@@ -18,6 +18,6 @@ pub use disclosure::{
 };
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
-pub use note::{Kind, Lines, Note, owner, rel_key};
+pub use note::{Kind, Lines, Note, Status, owner, rel_key};
 pub use prose::{prose, prose_lines};
 pub use vault::{Entry, Layout, MAX_NOTE_BYTES, Skip, Vault, Walk, under};

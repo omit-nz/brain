@@ -15,6 +15,7 @@ mod search;
 pub mod sessions;
 mod sharing;
 pub mod store;
+mod told;
 pub mod upgrade;
 pub mod vaults;
 
@@ -27,8 +28,10 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder};
 pub use reindex::Reindexed;
+pub use reindex::words_hash;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
+pub use told::{Link, Made, Sorted};
 
 pub struct Index {
     conn: Connection,
