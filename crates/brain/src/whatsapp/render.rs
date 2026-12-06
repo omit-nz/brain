@@ -12,8 +12,8 @@ use anyhow::{Context, anyhow, ensure};
 use brain_index::Index;
 use brain_index::store::Store;
 use brain_index::whatsapp::{
-    DELETED, REMOVED, VIDEO_CALL, VOICE_CALL, WaLeft, WaNoted, WaPart, WaShown, WaTx, folder_mark,
-    in_mark,
+    DELETED, MARKER, REMOVED, VIDEO_CALL, VOICE_CALL, WaLeft, WaNoted, WaPart, WaShown, WaTx,
+    folder_mark, in_mark,
 };
 use brain_note::{Vault, rel_key};
 use brain_platform::fs::{
@@ -37,9 +37,6 @@ const PACE: SignedDuration = SignedDuration::from_secs(1);
 const TURN: usize = 50;
 /// The folder of the save folder that day notes are written in and that is kept out of git.
 pub const FOLDER: &str = "whatsapp";
-/// The file in a chat's folder that says brain made it, and for which chat. The walk of notes
-/// passes over its dot, and the folder's ignore rule keeps it out of git.
-const MARKER: &str = ".brain-chat";
 
 /// The daemon's writing of day notes.
 #[derive(Default)]
@@ -353,7 +350,7 @@ fn write(
     let dir = match had {
         Some(dir) => dir,
         None => {
-            // Where a hold of the chat deletes its folder, whole.
+            // What stands there already is not brain's: nothing is written beside it.
             let archived = vault.layout.archive.join(&chats);
             let places = [root.join(&chats), root.join(archived)];
             let dir = new_folder(&noted, &tx.dirs(&noted.vault)?, &places)?;

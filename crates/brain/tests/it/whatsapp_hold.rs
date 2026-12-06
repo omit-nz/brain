@@ -40,6 +40,11 @@ fn stored(h: &Home, table: &str) -> i64 {
     count(&h.store_db(), &format!("SELECT count(*) FROM {table}"))
 }
 
+/// What a hold queued that the daemon has not yet deleted: files, and folders after them.
+fn owed(h: &Home) -> i64 {
+    stored(h, "wa_purge") + stored(h, "wa_purge_dirs")
+}
+
 /// Notes of one chat, rendered, indexed with their vectors, beside a note of the person's own.
 fn home() -> Home {
     let h = indexed(&[
@@ -136,8 +141,9 @@ fn hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_p
     let source = format!("note:{note}");
     assert!(!on_disk(&h, &source).is_empty(), "no trace names the note");
     assert_eq!(count(&h.index_db(), "SELECT count(*) FROM vectors"), 2);
-    // A file the person put there goes with the folder.
-    h.put(&format!("{FOLDER}/mine.txt"), SECRET);
+    // What brain wrote goes with the chat: the file that marks its folder and the day's copy in
+    // the archive too, and the folders once nothing else is in them.
+    h.put(&format!("{FOLDER}/.brain-chat"), "mark");
     h.put(&format!("_archive/{DAY}"), SECRET);
 
     let daemon = Daemon::start_with(
@@ -151,11 +157,7 @@ fn hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_p
     );
     let said = h.run(&["whatsapp", "hold", "Zebra Person"]);
     assert!(said.contains("keeps that chat out"), "{said}");
-    until(
-        "the deleting",
-        || stored(&h, "wa_purge") == 0,
-        || daemon.stderr(),
-    );
+    until("the deleting", || owed(&h) == 0, || daemon.stderr());
 
     assert!(!h.vault.path().join(FOLDER).exists());
     assert!(!h.vault.path().join("_archive").join(FOLDER).exists());
@@ -189,6 +191,54 @@ fn hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_p
         assert_eq!(on_disk(&h, words), Vec::<String>::new(), "{words}");
     }
     assert!(!daemon.stderr().contains("zebra"), "{}", daemon.stderr());
+}
+
+/// A hold takes what brain wrote and nothing else: a file the person put in the chat's folder, or
+/// in its place in the archive, stays, with the folders around it, and is found like any note.
+#[test]
+fn a_hold_leaves_the_files_the_person_put_in_the_chats_folder() {
+    let h = home();
+    h.put(&format!("{FOLDER}/.brain-chat"), "mark");
+    h.put(&format!("{FOLDER}/mine.md"), "walrus kept beside it\n");
+    h.put(&format!("_archive/{DAY}"), SECRET);
+    h.put(&format!("_archive/{FOLDER}/mine.txt"), "mine too");
+
+    let daemon = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_DIALOG", "false"),
+        ],
+    );
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+    until("the deleting", || owed(&h) == 0, || daemon.stderr());
+    daemon.wait_for_passes(1);
+
+    let root = h.vault.path();
+    for gone in [
+        DAY,
+        &format!("{FOLDER}/.brain-chat"),
+        &format!("_archive/{DAY}"),
+    ] {
+        assert!(!root.join(gone).exists(), "{gone}");
+    }
+    let kept = [
+        (format!("{FOLDER}/mine.md"), "walrus kept beside it\n"),
+        (format!("_archive/{FOLDER}/mine.txt"), "mine too"),
+    ];
+    for (path, words) in kept {
+        assert_eq!(
+            fs::read_to_string(root.join(&path)).unwrap(),
+            words,
+            "{path}"
+        );
+    }
+    let found = Mcp::start(&h)
+        .text("search_my_brain", json!({"query": "walrus"}))
+        .0;
+    assert!(found.contains("walrus"), "{found}");
+    assert!(!search(&h).contains(SECRET));
 }
 
 /// A day the daemon could not delete is compared again before it does.
@@ -273,11 +323,7 @@ fn what_the_daemon_cannot_delete_is_said_once() {
     // The second is taken by a later poll than the first, which has then said all it will.
     for clean in ["nothing-at-all", "nothing-at-all-again"] {
         queue(clean);
-        until(
-            "a clean try",
-            || stored(&h, "wa_purge") == 0,
-            || daemon.stderr(),
-        );
+        until("a clean try", || owed(&h) == 0, || daemon.stderr());
     }
     let log = daemon.stderr();
     assert!(log.lines().all(|line| !line.is_empty()), "{log}");
@@ -452,7 +498,7 @@ fn held_chat_leaves_search_before_any_yes_and_stays_out_after_a_no() {
 
     assert!(h.vault.path().join(DAY).exists());
     assert_eq!((stored(&h, "wa_lines"), stored(&h, "wa_holds")), (1, 1));
-    assert_eq!(stored(&h, "wa_purge"), 0);
+    assert_eq!(owed(&h), 0);
     assert!(!search(&h).contains(SECRET));
 }
 
@@ -472,7 +518,7 @@ fn a_yes_in_the_window_has_the_daemon_delete() {
 
     until(
         "the deleting",
-        || !h.vault.path().join(FOLDER).exists() && stored(&h, "wa_purge") == 0,
+        || !h.vault.path().join(FOLDER).exists() && owed(&h) == 0,
         || daemon.stderr(),
     );
     assert_eq!(stored(&h, "wa_lines"), 0);
@@ -561,7 +607,7 @@ fn a_hold_leaves_what_a_past_session_quoted() {
     let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
     until(
         "the deleting",
-        || !h.vault.path().join(FOLDER).exists() && stored(&h, "wa_purge") == 0,
+        || !h.vault.path().join(FOLDER).exists() && owed(&h) == 0,
         || daemon.stderr(),
     );
 

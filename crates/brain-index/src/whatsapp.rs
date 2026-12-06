@@ -23,6 +23,10 @@ pub const WAIT: Duration = Duration::from_secs(30);
 /// How long an edit waits for the message it changes.
 const PARKED_FOR: SignedDuration = SignedDuration::from_hours(7 * 24);
 
+/// The file in a chat's folder that says brain made it, and for which chat. The walk of notes
+/// passes over its dot, and the folder's ignore rule keeps it out of git.
+pub const MARKER: &str = ".brain-chat";
+
 /// What a chat's folder says of whose it is: a digest of the chat's keyed hash, so that the hash
 /// itself stays in the store.
 pub fn folder_mark(jid_hash: &[u8]) -> [u8; 32] {
@@ -494,9 +498,12 @@ impl WaTx<'_> {
     }
 
     /// Deletes what the store has of the held chat `jid_hash`, what quotes it included, and
-    /// queues its folder and notes for the daemon. A number the company's records hold loses its
-    /// lines in groups too, and what quotes them. A day with such words may have been edited
-    /// since brain wrote it, so the daemon judges it by its file before anything of it goes.
+    /// queues for the daemon what brain recorded writing of it: its day files and their copies in
+    /// the archive, and the mark of each folder it made, then those folders for removal once
+    /// nothing is left in them. Whatever else stands in a folder is not brain's and is not
+    /// queued. A number the company's records hold loses its lines in groups too, and what quotes
+    /// them. A day with such words may have been edited since brain wrote it, so the daemon
+    /// judges it by its file before anything of it goes.
     fn forget(&self, jid_hash: &[u8], now: Timestamp) -> anyhow::Result<()> {
         let crm = self.held_by_company(jid_hash)?;
         self.0.execute(
@@ -511,7 +518,7 @@ impl WaTx<'_> {
                 "INSERT OR IGNORE INTO wa_kept(note)
                  SELECT p.note FROM wa_days d JOIN wa_chats c ON c.id = d.chat
                      JOIN {PATHS} p ON p.path = d.note_path AND p.vault = c.vault
-                 WHERE c.jid_hash = ?1"
+                 WHERE c.jid_hash = ?1 AND {WROTE}"
             ),
             [jid_hash],
         )?;
@@ -519,18 +526,27 @@ impl WaTx<'_> {
             &format!(
                 "INSERT INTO wa_purge(vault, path, queued_at)
                  SELECT vault, path, ?2 FROM (
-                     SELECT f.vault AS vault, under || {FOLDER} AS path
-                     FROM (SELECT '' AS under UNION ALL SELECT ?3),
-                         wa_folders f JOIN vaults v ON v.id = f.vault
+                     SELECT f.vault AS vault, {FOLDER} || '/{MARKER}' AS path
+                     FROM wa_folders f JOIN vaults v ON v.id = f.vault
                      WHERE f.jid_hash = ?1
                      UNION
                      SELECT c.vault, under || d.note_path
                      FROM (SELECT '' AS under UNION ALL SELECT ?3),
                          wa_days d JOIN wa_chats c ON c.id = d.chat
-                     WHERE d.note_path <> '' AND c.jid_hash = ?1)
+                     WHERE d.note_path <> '' AND {WROTE} AND c.jid_hash = ?1)
                  WHERE path IS NOT NULL"
             ),
             params![jid_hash, now.to_string(), archived()],
+        )?;
+        self.0.execute(
+            &format!(
+                "INSERT INTO wa_purge_dirs(vault, path)
+                 SELECT f.vault, under || {FOLDER}
+                 FROM (SELECT '' AS under UNION ALL SELECT ?2),
+                     wa_folders f JOIN vaults v ON v.id = f.vault
+                 WHERE f.jid_hash = ?1 AND {FOLDER} IS NOT NULL"
+            ),
+            params![jid_hash, archived()],
         )?;
         // The queue above takes the chat's notes out of the index and the traces whole.
         for table in ["wa_days", "wa_withdrawn"] {
@@ -1223,11 +1239,12 @@ impl WaTx<'_> {
         Ok(())
     }
 
-    /// The paths of the vault `vault` that a hold queued for deleting.
+    /// The paths of the vault `vault` that a hold queued for deleting, its folders too.
     pub fn queued(&self, vault: &str) -> anyhow::Result<Vec<String>> {
-        let mut st = self
-            .0
-            .prepare("SELECT path FROM wa_purge WHERE vault = ?1")?;
+        let mut st = self.0.prepare(
+            "SELECT path FROM wa_purge WHERE vault = ?1
+             UNION ALL SELECT path FROM wa_purge_dirs WHERE vault = ?1",
+        )?;
         let rows = st.query_map([vault], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -1780,6 +1797,11 @@ const FOLDER: &str = "CASE WHEN f.dir NOT IN ('', '.', '..') \
     THEN CASE v.save_folder WHEN '' THEN '' ELSE v.save_folder || '/' END \
     || 'whatsapp/' || f.dir END";
 
+/// SQL for: brain wrote the file of the day `d`, or said it was about to. A day whose record
+/// only says a file of the person's stood where brain would have written has neither: that file
+/// was never brain's.
+const WROTE: &str = "(length(d.wrote_hash) > 0 OR length(d.claim_hash) > 0)";
+
 /// Where the archive keeps a vault's path, as a prefix of it.
 fn archived() -> String {
     format!("{}/", Layout::default().archive.display())
@@ -1791,9 +1813,10 @@ fn at_or_under(path: &str, root: &str) -> String {
     format!("({path} = {root} OR {path} >= {root} || '/' AND {path} < {root} || '0')")
 }
 
-/// `readable`: the index's notes without those of a held chat, those still to be deleted, and day
-/// notes with words of a sender the company's records hold; such day notes and a held chat's
-/// wherever they were moved. Every answer reads notes through it, so a hold takes them out before
+/// `readable`: the index's notes without the day notes brain wrote of a held chat, those still to
+/// be deleted, and day notes with words of a sender the company's records hold; such day notes and
+/// a held chat's wherever they were moved. A file of the person's beside them is a note like any
+/// other. Every answer reads notes through it, so a hold takes them out before
 /// any file goes. Its lists start from what is held, and each is made once a statement, so that
 /// reading it costs what is held and not what brain has of other chats.
 pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
@@ -1803,17 +1826,12 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&format!(
         "CREATE TEMP VIEW held_days(note_path) AS
              SELECT d.note_path FROM {held} CROSS JOIN store.wa_days d ON d.chat = c.id
-             WHERE c.vault = {mine}
+             WHERE c.vault = {mine} AND {WROTE}
              UNION ALL
              SELECT d.note_path FROM store.wa_days d CROSS JOIN store.wa_chats c ON c.id = d.chat
              WHERE d.held_words = 1 AND c.vault = {mine};
          CREATE TEMP VIEW withheld(path) AS
              SELECT path FROM store.wa_purge WHERE vault = {mine}
-             UNION ALL
-             SELECT {FOLDER} FROM store.wa_holds o
-             CROSS JOIN store.wa_folders f ON f.jid_hash = o.jid_hash
-             JOIN store.vaults v ON v.id = f.vault
-             WHERE f.vault = {mine}
              UNION ALL
              SELECT note_path FROM held_days;
          CREATE TEMP VIEW readable AS
@@ -2435,8 +2453,8 @@ impl Store {
         Ok(())
     }
 
-    /// The files and folders of the vault `vault` that a hold queued for deleting, each with the
-    /// id of its place in the queue and whether the file is deleted already.
+    /// The files of the vault `vault` that a hold queued for deleting, each with the id of its
+    /// place in the queue and whether the file is deleted already.
     pub fn wa_purges(&self, vault: &str) -> anyhow::Result<Vec<(i64, String, bool)>> {
         let mut st = self
             .conn
@@ -2449,6 +2467,25 @@ impl Store {
         self.wa_destroy(|tx| {
             for id in ids {
                 tx.0.execute("DELETE FROM wa_purge WHERE id = ?1", [id])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The folders of the vault `vault` that a hold queued for removing once nothing is left in
+    /// them, each with the id of its place in the queue.
+    pub fn wa_purge_dirs(&self, vault: &str) -> anyhow::Result<Vec<(i64, String)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, path FROM wa_purge_dirs WHERE vault = ?1 ORDER BY id")?;
+        let rows = st.query_map([vault], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn wa_purged_dirs(&self, ids: &[i64]) -> anyhow::Result<()> {
+        self.wa_destroy(|tx| {
+            for id in ids {
+                tx.0.execute("DELETE FROM wa_purge_dirs WHERE id = ?1", [id])?;
             }
             Ok(())
         })

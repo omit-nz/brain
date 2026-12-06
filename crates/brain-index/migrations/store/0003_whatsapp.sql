@@ -160,8 +160,8 @@ CREATE TABLE wa_backoff (
     last_up_at TEXT
 );
 
--- Files and folders a hold took, which the daemon still owes deleting, with what it holds of them
--- in the index, the log and the traces.
+-- Files a hold took, which the daemon still owes deleting, with what it holds of them in the
+-- index, the log and the traces.
 CREATE TABLE wa_purge (
     id INTEGER PRIMARY KEY,
     vault TEXT NOT NULL REFERENCES vaults(id),
@@ -170,6 +170,14 @@ CREATE TABLE wa_purge (
     -- The file is deleted already and only what brain holds of it is owed: nothing that stands at
     -- the path since is deleted.
     removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1))
+);
+
+-- Folders a hold left to be removed, each once nothing is in it: a chat's, and its place in the
+-- archive. What else stands there is the person's, and the folder stays with it.
+CREATE TABLE wa_purge_dirs (
+    id INTEGER PRIMARY KEY,
+    vault TEXT NOT NULL REFERENCES vaults(id),
+    path TEXT NOT NULL
 );
 
 -- Records of day notes with held words whose day brain forgot with its group. They stay out of

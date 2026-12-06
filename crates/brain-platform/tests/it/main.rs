@@ -6,8 +6,8 @@ use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, remove, remove_within, rename_within, replace_file, replace_unchanged, stable_ids,
-    write_atomic,
+    file_id, remove, remove_empty_within, remove_plain_within, remove_within, rename_within,
+    replace_file, replace_unchanged, stable_ids, write_atomic,
 };
 
 #[test]
@@ -315,6 +315,68 @@ fn remove_within_stays_inside_its_root_and_follows_no_link() {
         "a link inside is not followed"
     );
     remove_within(&inner, Path::new("never/there.md")).unwrap();
+}
+
+#[test]
+fn remove_plain_within_takes_a_file_and_nothing_a_folder_has_and_follows_no_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = dir.path().join("vault");
+    let outside = dir.path().join("outside");
+    for folder in [&inner, &outside] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(outside.join("x.md"), b"theirs").unwrap();
+    link_dir(&outside, &inner.join("linked"));
+    for rel in ["", ".", "../outside", "linked", "linked/x.md"] {
+        let e = remove_plain_within(&inner, Path::new(rel)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{rel:?}");
+    }
+    assert_eq!(fs::read(outside.join("x.md")).unwrap(), b"theirs");
+
+    write_atomic(&inner, Path::new("chat/a.md"), b"a", Privacy::Normal).unwrap();
+    write_atomic(&inner, Path::new("chat/b.md"), b"b", Privacy::Normal).unwrap();
+    remove_plain_within(&inner, Path::new("chat/a.md")).unwrap();
+    assert!(!inner.join("chat/a.md").exists());
+    assert_eq!(fs::read(inner.join("chat/b.md")).unwrap(), b"b");
+
+    // A folder where a file was is not what brain wrote, and goes with nothing in it.
+    fs::create_dir_all(inner.join("chat/c.md")).unwrap();
+    fs::write(inner.join("chat/c.md/d.md"), b"theirs").unwrap();
+    remove_plain_within(&inner, Path::new("chat/c.md")).unwrap();
+    assert_eq!(fs::read(inner.join("chat/c.md/d.md")).unwrap(), b"theirs");
+    remove_plain_within(&inner, Path::new("never/there.md")).unwrap();
+}
+
+#[test]
+fn remove_empty_within_takes_a_folder_only_when_nothing_is_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = dir.path().join("vault");
+    let outside = dir.path().join("outside");
+    for folder in [&inner, &outside] {
+        fs::create_dir(folder).unwrap();
+    }
+    link_dir(&outside, &inner.join("linked"));
+    for rel in ["", ".", "../outside", "linked"] {
+        let e = remove_empty_within(&inner, Path::new(rel)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{rel:?}");
+    }
+    assert!(outside.exists());
+
+    fs::create_dir_all(inner.join("empty")).unwrap();
+    remove_empty_within(&inner, Path::new("empty")).unwrap();
+    assert!(!inner.join("empty").exists());
+
+    // A file in it, or a folder with a file, keeps it, and is no error: it is not left to retry.
+    write_atomic(&inner, Path::new("full/deeper/a.md"), b"a", Privacy::Normal).unwrap();
+    remove_empty_within(&inner, Path::new("full/deeper")).unwrap();
+    remove_empty_within(&inner, Path::new("full")).unwrap();
+    assert_eq!(fs::read(inner.join("full/deeper/a.md")).unwrap(), b"a");
+
+    // A file where a folder was is left, and so is nothing at all.
+    fs::write(inner.join("file.md"), b"mine").unwrap();
+    remove_empty_within(&inner, Path::new("file.md")).unwrap();
+    assert_eq!(fs::read(inner.join("file.md")).unwrap(), b"mine");
+    remove_empty_within(&inner, Path::new("never/there")).unwrap();
 }
 
 #[test]

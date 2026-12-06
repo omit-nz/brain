@@ -16,7 +16,7 @@ use brain_index::whatsapp::{WAIT, WaChat, WaRequest, WaState, WaStopped};
 use brain_note::Vault;
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{is_folder, remove_within};
+use brain_platform::fs::{is_folder, remove_empty_within, remove_plain_within, remove_within};
 use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, HoldOutcome, Meant, Unheld};
 use brain_whatsapp::{Stop, live_keychain, quoted};
 use jiff::Timestamp;
@@ -233,9 +233,10 @@ fn candidates(chats: &[WaChat]) -> String {
 }
 
 /// Deletes what holds queued for the notes folder `vault`: the files, then what brain keeps of
-/// them in the index and its log, in the traces, and their paths in its history. A day note with
-/// held words goes first, if it is still as brain wrote it. What could not be deleted is tried
-/// again.
+/// them in the index and its log, in the traces, and their paths in its history, then the
+/// folders that nothing is left in. A folder with a file of the person's in it stays. A day note
+/// with held words goes first, if it is still as brain wrote it. What could not be deleted is
+/// tried again.
 pub fn purge(
     dirs: &Dirs,
     store: &Store,
@@ -248,7 +249,8 @@ pub fn purge(
         return Ok(());
     };
     let days = store.wa_days_to_judge(&id)?;
-    if days.is_empty() && store.wa_purges(&id)?.is_empty() {
+    let folders = store.wa_purge_dirs(&id)?;
+    if days.is_empty() && folders.is_empty() && store.wa_purges(&id)?.is_empty() {
         return Ok(());
     }
     // A folder that is away has its files still, wherever it is.
@@ -304,7 +306,7 @@ pub fn purge(
     for (at, path, removed) in queued {
         let gone_now = match removed {
             true => Ok(()),
-            false => remove_within(&vault.root, Path::new(&path)),
+            false => remove_plain_within(&vault.root, Path::new(&path)),
         };
         match gone_now {
             Ok(()) => {
@@ -323,6 +325,17 @@ pub fn purge(
         store.hash_paths_under(&id, &gone)?;
         idx.forget_deleted()?;
         store.wa_purged(&done)?;
+    }
+    // A folder is only empty once its files are gone, so none is tried while one is owed.
+    if !failed {
+        let mut gone = Vec::new();
+        for (at, path) in folders {
+            match remove_empty_within(&vault.root, Path::new(&path)) {
+                Ok(()) => gone.push(at),
+                Err(_) => failed = true,
+            }
+        }
+        store.wa_purged_dirs(&gone)?;
     }
     // No path and no name: this goes to the daemon's log.
     ensure!(
@@ -1376,7 +1389,7 @@ pub(super) mod tests {
         let h = home();
         let mut idx = h.index();
         h.put("chat/day.md");
-        h.queue("chat");
+        h.queue("chat/day.md");
         let root = h.vault.root.clone();
         let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
         let away = name.with_extension("away");
@@ -1388,10 +1401,10 @@ pub(super) mod tests {
 
         let said = format!("{:#}", waited.unwrap_err());
         assert!(said.contains("to be back"), "{said}");
-        assert_eq!(owed, ["chat"]);
+        assert_eq!(owed, ["chat/day.md"]);
         assert!(root.join("chat/day.md").exists());
         h.purge(&mut idx).unwrap();
-        assert!(!root.join("chat").exists());
+        assert!(!root.join("chat/day.md").exists());
         assert!(h.queued().is_empty());
     }
 
@@ -1975,7 +1988,7 @@ pub(super) mod tests {
         let mut idx = h.index();
         h.put("chat/day.md");
         h.put("mine.md");
-        for path in ["", "../elsewhere/kept.md", "chat"] {
+        for path in ["", "../elsewhere/kept.md", "chat/day.md"] {
             h.queue(path);
         }
 
@@ -1985,7 +1998,35 @@ pub(super) mod tests {
         assert!(!said.contains("kept.md"), "{said}");
         assert!(said.contains("it tries again"), "{said}");
         assert!(h.vault.root.join("mine.md").exists());
-        assert!(!h.vault.root.join("chat").exists());
+        assert!(!h.vault.root.join("chat/day.md").exists());
         assert_eq!(h.queued(), ["", "../elsewhere/kept.md"]);
+    }
+
+    /// A folder is never taken with what is in it: where a queued file was, a folder is not brain's
+    /// to delete, and a folder queued for removal goes only when it is empty.
+    #[test]
+    fn a_purge_takes_no_folder_with_what_is_in_it() {
+        let h = home();
+        let mut idx = h.index();
+        h.put("chat/day.md/mine.md");
+        h.put("chat/theirs.md");
+        h.queue("chat/day.md");
+        h.sql()
+            .execute(
+                "INSERT INTO wa_purge_dirs(vault, path) VALUES (?1, 'chat')",
+                [h.vault_id().as_str()],
+            )
+            .unwrap();
+
+        h.purge(&mut idx).unwrap();
+
+        assert!(h.vault.root.join("chat/day.md/mine.md").exists());
+        assert!(h.vault.root.join("chat/theirs.md").exists());
+        assert!(h.queued().is_empty());
+        let owed: i64 = h
+            .sql()
+            .query_row("SELECT count(*) FROM wa_purge_dirs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(owed, 0, "a folder with something in it is not owed again");
     }
 }

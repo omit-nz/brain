@@ -285,6 +285,40 @@ pub fn remove_within(root: &Path, rel: &Path) -> io::Result<()> {
     remove_any(&checked(root, rel)?)
 }
 
+/// Removes the file `rel` under `root`, refused where `rel` is `root` itself, leaves it, or
+/// passes through a link. What is gone already, and a folder standing where a file was, are left
+/// as they are: a folder is never taken with what is in it.
+pub fn remove_plain_within(root: &Path, rel: &Path) -> io::Result<()> {
+    if rel.as_os_str().is_empty() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "no path to remove"));
+    }
+    let path = checked(root, rel)?;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        _ => remove(&path),
+    }
+}
+
+/// Removes the folder `rel` under `root` when nothing is in it, refused as `remove_plain_within`
+/// is. A folder with anything in it, a file where a folder was, and what is gone already are
+/// left as they are, with no error: there is nothing to try again.
+pub fn remove_empty_within(root: &Path, rel: &Path) -> io::Result<()> {
+    if rel.as_os_str().is_empty() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "no path to remove"));
+    }
+    let path = checked(root, rel)?;
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if !meta.is_dir() => return Ok(()),
+        found => found?,
+    };
+    match fs::remove_dir(&path) {
+        // Whichever error a file system gives for a folder with something in it.
+        Err(_) if fs::read_dir(&path)?.next().is_some() => Ok(()),
+        done => done,
+    }
+}
+
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.
 /// Returns the new path relative to `root`.
 pub fn archive(root: &Path, rel: &Path, archive_dir: &Path) -> io::Result<PathBuf> {

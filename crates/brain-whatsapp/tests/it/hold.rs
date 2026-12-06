@@ -292,7 +292,7 @@ fn held_chat_has_only_jid_and_held_by() {
 }
 
 #[test]
-fn the_files_and_folders_of_a_held_chat_are_queued_for_the_daemon() {
+fn the_files_brain_wrote_of_a_held_chat_are_queued_for_the_daemon_and_its_folders_after_them() {
     let h = home();
     h.chat(1, PN, "Ada", "words");
     // A day with no path must not queue the folder every note is in.
@@ -303,23 +303,69 @@ fn the_files_and_folders_of_a_held_chat_are_queued_for_the_daemon() {
 
     h.set("Ada", HeldBy::Person, Delete::Now);
 
+    // The day, its copy in the archive, and the file that says whose the folder is.
     assert_eq!(
         h.text("SELECT path FROM wa_purge WHERE vault = 'v' ORDER BY path"),
         [
-            "_archive/inbox/whatsapp/dir-1",
             "_archive/inbox/whatsapp/dir-1/2026-12-04.md",
-            "inbox/whatsapp/dir-1",
+            "inbox/whatsapp/dir-1/.brain-chat",
             "inbox/whatsapp/dir-1/2026-12-04.md",
         ]
     );
+    // The folders go only if nothing else is left in them.
+    assert_eq!(
+        h.text("SELECT path FROM wa_purge_dirs WHERE vault = 'v' ORDER BY path"),
+        ["_archive/inbox/whatsapp/dir-1", "inbox/whatsapp/dir-1"]
+    );
 
     // Notes saved at the top of the vault.
-    h.run("UPDATE vaults SET save_folder = ''; DELETE FROM wa_purge; DELETE FROM wa_holds");
+    h.run(
+        "UPDATE vaults SET save_folder = '';
+         DELETE FROM wa_purge; DELETE FROM wa_purge_dirs; DELETE FROM wa_holds",
+    );
     h.chat(2, OTHER, "Bo", "words");
     h.set("Bo", HeldBy::Person, Delete::Now);
     assert_eq!(
-        h.text("SELECT path FROM wa_purge WHERE path LIKE '%dir-2' ORDER BY path"),
+        h.text("SELECT path FROM wa_purge_dirs WHERE path LIKE '%dir-2' ORDER BY path"),
         ["_archive/whatsapp/dir-2", "whatsapp/dir-2"]
+    );
+    assert_eq!(
+        h.text("SELECT path FROM wa_purge WHERE path LIKE '%.brain-chat'"),
+        ["whatsapp/dir-2/.brain-chat"]
+    );
+}
+
+/// A day is queued when brain wrote it, or said it was about to, and not when its record only
+/// says a file of the person's stood where it would have written.
+#[test]
+fn a_file_brain_never_wrote_is_not_queued() {
+    let h = home();
+    h.chat(1, PN, "Ada", "words");
+    h.run(
+        "DELETE FROM wa_days;
+         INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, claim_hash, stopped,
+                             rendered_at) VALUES
+            (1, '2026-12-01', 1, 'inbox/whatsapp/dir-1/theirs.md', X'', NULL, 1, 'x'),
+            (1, '2026-12-02', 1, 'inbox/whatsapp/dir-1/about-to-write.md', X'', X'AA', 0, 'x'),
+            (1, '2026-12-03', 1, 'inbox/whatsapp/dir-1/written.md', X'01', NULL, 0, 'x'),
+            (1, '2026-12-04', 1, 'inbox/whatsapp/dir-1/edited.md', X'02', NULL, 1, 'x'),
+            (1, '2026-12-05', 1, 'inbox/whatsapp/dir-1/about-to-remove.md', X'03', X'', 0, 'x')",
+    );
+
+    h.set("Ada", HeldBy::Person, Delete::Now);
+
+    let queued = h.text(
+        "SELECT path FROM wa_purge WHERE vault = 'v' AND path NOT LIKE '_archive/%'
+         AND path NOT LIKE '%.brain-chat' ORDER BY path",
+    );
+    assert_eq!(
+        queued,
+        [
+            "inbox/whatsapp/dir-1/about-to-remove.md",
+            "inbox/whatsapp/dir-1/about-to-write.md",
+            "inbox/whatsapp/dir-1/edited.md",
+            "inbox/whatsapp/dir-1/written.md",
+        ]
     );
 }
 
@@ -1091,9 +1137,10 @@ fn a_day_with_no_file_queues_nothing_of_its_own() {
     h.set("Ada", HeldBy::Person, Delete::Now);
 
     assert_eq!(h.count("wa_days"), 0);
-    // The chat's folder, and its place in the archive.
-    assert_eq!(h.count("wa_purge"), 2);
-    assert_eq!(h.count("wa_purge WHERE path IN ('', '_archive/')"), 0);
+    // The file that marks the chat's folder, and the folder with its place in the archive.
+    assert_eq!(h.count("wa_purge"), 1);
+    assert_eq!(h.count("wa_purge_dirs"), 2);
+    assert_eq!(h.count("wa_purge_dirs WHERE path IN ('', '_archive/')"), 0);
 }
 
 /// A Keychain that says whether the store could be written while it was being read.
@@ -1272,7 +1319,8 @@ fn unhold_does_not_bring_the_past_back() {
     for table in ["wa_chats", "wa_lines", "wa_pending", "wa_days", "wa_holds"] {
         assert_eq!(h.count(table), 0, "{table}");
     }
-    assert_eq!(h.count("wa_purge"), 4, "what was deleted stays owed");
+    assert_eq!(h.count("wa_purge"), 3, "what was deleted stays owed");
+    assert_eq!(h.count("wa_purge_dirs"), 2, "and so do the folders");
 }
 
 #[test]

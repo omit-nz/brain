@@ -1148,9 +1148,11 @@ fn written_then_lost() -> Home {
 }
 
 /// The folder brain made is the chat's again, so its days are not written a second time beside
-/// it and a hold reaches what was written before the loss.
+/// it and a hold reaches what brain has on record of it. What the lost store knew of the old days
+/// is gone: a hold takes the mark, which brain knows it wrote, and no day brain cannot tell from
+/// a note of the person's.
 #[test]
-fn a_lost_store_finds_the_chats_folder_again_and_a_hold_reaches_its_old_notes() {
+fn a_lost_store_finds_the_chats_folder_again_and_a_hold_takes_its_mark_and_no_old_note() {
     let h = written_then_lost();
     let before = read(&h, ANA);
     let ana = chat(&h, 1, "Ana");
@@ -1165,22 +1167,55 @@ fn a_lost_store_finds_the_chats_folder_again_and_a_hold_reaches_its_old_notes() 
     assert!(read(&h, NEXT).contains("tomorrow"));
 
     hold(&h, 1, HeldBy::Person, Delete::Now);
-    assert!(!found(&h, ANA), "a held chat's old note is still found");
     purge(&h);
+
+    // The day written since the loss is on record and goes. The old one is the person's as far
+    // as brain can tell, and is found like any note.
+    assert!(!there(&h, MARK));
+    assert!(!there(&h, NEXT));
+    assert_eq!(read(&h, ANA), before);
+    assert!(found(&h, ANA));
+}
+
+/// brain's record of what it wrote is in the store, which is lost. A hold then takes the file that
+/// says whose the folder is, and the folder when that leaves it empty. A day written before the
+/// loss, or any file beside it, stays, and is found like any note. (A README limit.)
+#[test]
+fn after_a_lost_store_a_hold_takes_only_the_mark_and_an_empty_folder() {
+    let h = written_then_lost();
+    h.put("0-inbox/whatsapp/Ana/mine.md");
+    look(&h);
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+
+    assert!(!there(&h, MARK));
+    assert_eq!(read(&h, "0-inbox/whatsapp/Ana/mine.md"), "words");
+    assert!(there(&h, ANA));
+    assert!(found(&h, ANA) && found(&h, "0-inbox/whatsapp/Ana/mine.md"));
+
+    // With nothing else in the folder, the mark was all of it.
+    let h = written_then_lost();
+    remove(&h.vault.root.join(ANA)).unwrap();
+    look(&h);
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+
     assert!(!there(&h, "0-inbox/whatsapp/Ana"));
 }
 
 /// A number can be held before brain has seen its chat again.
 #[test]
-fn a_hold_before_the_chat_is_seen_again_reaches_its_old_notes() {
+fn a_hold_before_the_chat_is_seen_again_takes_the_mark_of_its_folder() {
     let h = written_then_lost();
     look(&h);
 
     hold(&h, 1, HeldBy::Person, Delete::Now);
 
-    assert!(!found(&h, ANA), "a held chat's old note is still found");
     look(&h);
-    assert!(!there(&h, "0-inbox/whatsapp/Ana"));
+    assert!(!there(&h, MARK));
+    assert!(there(&h, ANA));
 }
 
 /// Where an AI tool's hold finds nothing but the folder, deleting it still waits for the yes.
@@ -1192,8 +1227,7 @@ fn old_notes_of_a_chat_brain_has_no_row_of_wait_for_a_yes() {
     hold(&h, 1, HeldBy::Person, Delete::OnAYes);
     look(&h);
 
-    assert!(there(&h, ANA), "deleted without a yes");
-    assert!(!found(&h, ANA), "a held chat's old note is still found");
+    assert!(there(&h, MARK), "deleted without a yes");
     let store = h.store();
     let asked = store.wa_deletes_asked().unwrap();
     let hashes: Vec<Vec<u8>> = asked.into_iter().map(|(_, hash)| hash).collect();
@@ -1202,7 +1236,8 @@ fn old_notes_of_a_chat_brain_has_no_row_of_wait_for_a_yes() {
         .wa_answer_delete(&hashes, true, Timestamp::UNIX_EPOCH)
         .unwrap();
     look(&h);
-    assert!(!there(&h, "0-inbox/whatsapp/Ana"));
+    assert!(!there(&h, MARK));
+    assert!(there(&h, ANA));
 }
 
 /// A hold taken before brain has found the folder has had no say over it, so it is asked.
@@ -1213,8 +1248,7 @@ fn a_folder_found_after_its_chat_was_held_waits_for_a_yes() {
 
     look(&h);
 
-    assert!(there(&h, ANA), "deleted without a yes");
-    assert!(!found(&h, ANA), "a held chat's old note is still found");
+    assert!(there(&h, MARK), "deleted without a yes");
     assert_eq!(h.store().wa_deletes_asked().unwrap().len(), 1);
 }
 
@@ -1349,11 +1383,10 @@ fn a_copy_of_a_chats_folder_is_left_alone() {
     hold(&h, 1, HeldBy::Person, Delete::Now);
     look(&h);
 
-    assert!(
-        there(&h, &format!("{copy}/2026-12-04.md")),
-        "a copy was deleted"
-    );
-    assert!(!there(&h, "0-inbox/whatsapp/Ana"));
+    for file in [".brain-chat", "2026-12-04.md"] {
+        assert!(there(&h, &format!("{copy}/{file}")), "a copy lost {file}");
+    }
+    assert!(!there(&h, MARK));
 }
 
 /// What a hold has queued is on its way out, and is not taken on record again.
@@ -1370,6 +1403,120 @@ fn a_folder_queued_for_deleting_is_not_taken_back() {
 
     let known = store.wa_read(|tx| tx.dirs(&h.vault_id())).unwrap();
     assert!(known.is_empty(), "{known:?}");
+}
+
+/// What brain wrote goes with a hold: its days, their copies in the archive, the chat's mark, and
+/// then the folders, as nothing is left in them.
+#[test]
+fn a_hold_takes_what_brain_wrote_and_then_the_empty_folders() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    let archived = format!("_archive/{ANA}");
+    h.put(&archived);
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    purge(&h);
+
+    for gone in [ANA, MARK, &archived] {
+        assert!(!there(&h, gone), "{gone}");
+    }
+    for folder in ["0-inbox/whatsapp/Ana", "_archive/0-inbox/whatsapp/Ana"] {
+        assert!(!there(&h, folder), "{folder}");
+    }
+    assert!(there(&h, "0-inbox/whatsapp"));
+    assert_eq!(
+        texts(&h, "SELECT path FROM wa_purge_dirs"),
+        Vec::<String>::new()
+    );
+}
+
+/// A file the person put in the chat's folder, or in its place in the archive, is theirs: the
+/// folder stays with it, and the index keeps it like any note. What the person edited of brain's
+/// own is still brain's day.
+#[test]
+fn a_hold_leaves_a_file_the_person_put_in_the_chats_folder() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    line(&h, ana, "07:01", "two");
+    write(&h, ana);
+    let (mine, in_archive) = (
+        "0-inbox/whatsapp/Ana/mine.md",
+        "_archive/0-inbox/whatsapp/Ana/mine.md",
+    );
+    for file in [mine, in_archive, &format!("_archive/{ANA}")] {
+        h.put(file);
+    }
+    let edited = b"what I made of it\n";
+    write_atomic(&h.vault.root, Path::new(ANA), edited, Privacy::Normal).unwrap();
+    assert!(found(&h, mine));
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    purge(&h);
+
+    assert_eq!(read(&h, mine), "words");
+    assert_eq!(read(&h, in_archive), "words");
+    assert!(
+        found(&h, mine),
+        "a note of the person's is out of every answer"
+    );
+    for gone in [ANA, MARK, &format!("_archive/{ANA}")] {
+        assert!(!there(&h, gone), "{gone}");
+    }
+}
+
+/// A day whose file was the person's before brain would have written it is recorded and stopped,
+/// and brain never wrote it: a hold does not delete it.
+#[test]
+fn a_file_brain_stopped_over_is_not_brains_to_delete() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    // The person's own file stands where the day would go, in a folder brain made for the chat.
+    own(&h, ana, "Ana");
+    h.put(ANA);
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    assert_eq!(texts(&h, "SELECT '' || stopped FROM wa_days"), ["1"]);
+    assert!(found(&h, ANA));
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    purge(&h);
+
+    assert_eq!(read(&h, ANA), "words");
+    assert!(
+        found(&h, ANA),
+        "the person's own note is out of every answer"
+    );
+}
+
+/// A folder is removed only after its files: while one could not be deleted, the folder waits,
+/// and goes once it is.
+#[test]
+fn a_folder_waits_for_the_files_that_could_not_be_deleted() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    h.queue("../outside");
+    let mut idx = h.index();
+    let (store, now) = (h.store(), Timestamp::UNIX_EPOCH);
+    let purge = |idx: &mut Index| crate::whatsapp::purge(&h.dirs, &store, &h.vault, idx, now);
+
+    purge(&mut idx).unwrap_err();
+
+    assert!(!there(&h, ANA));
+    assert!(
+        there(&h, "0-inbox/whatsapp/Ana"),
+        "its folder went before its files"
+    );
+    assert_eq!(texts(&h, "SELECT '' || count(*) FROM wa_purge_dirs"), ["2"]);
+    h.run("DELETE FROM wa_purge");
+    purge(&mut idx).unwrap();
+    assert!(!there(&h, "0-inbox/whatsapp/Ana"));
+    assert_eq!(texts(&h, "SELECT '' || count(*) FROM wa_purge_dirs"), ["0"]);
 }
 
 /// A folder on record under its name in another case, as a person renaming it leaves it, is not
@@ -1489,9 +1636,9 @@ fn a_hold_reaches_a_folder_with_an_unread_mark_only_once_it_is_read() {
     look_failing();
     assert!(found(&h, ANA));
 
+    assert_eq!(h.store().wa_deletes_asked().unwrap().len(), 0);
     unbar_the_mark(&h);
     look(&h);
-    assert!(!found(&h, ANA), "a held chat's old note is still found");
     assert_eq!(h.store().wa_deletes_asked().unwrap().len(), 1);
 }
 
@@ -1574,23 +1721,28 @@ fn after_a_lost_store_a_hold_reaches_only_the_chats_own_folder() {
     assert!(found(&h, "0-inbox/whatsapp/Club/2026-12-04.md"));
 }
 
-/// The archive's folders carry no mark, so with a chat's own folder gone, nothing says after a
-/// loss whose its archived notes are.
+/// The archive's folders carry no mark, and a lost store takes the record of what was archived:
+/// nothing says after a loss whose its archived notes are, with the chat's own folder standing or
+/// gone.
 #[test]
 fn after_a_lost_store_the_archive_alone_is_no_chats() {
-    let h = written_then_lost();
-    let root = &h.vault.root;
-    let old = "_archive/0-inbox/whatsapp/Ana/old.md";
-    create_dir_private(root.join(old).parent().unwrap()).unwrap();
-    write_atomic(root, Path::new(old), b"quokka", Privacy::Normal).unwrap();
-    remove_any(&root.join("0-inbox/whatsapp/Ana")).unwrap();
-    look(&h);
+    for folder_stands in [false, true] {
+        let h = written_then_lost();
+        let root = &h.vault.root;
+        let old = "_archive/0-inbox/whatsapp/Ana/old.md";
+        create_dir_private(root.join(old).parent().unwrap()).unwrap();
+        write_atomic(root, Path::new(old), b"quokka", Privacy::Normal).unwrap();
+        if !folder_stands {
+            remove_any(&root.join("0-inbox/whatsapp/Ana")).unwrap();
+        }
+        look(&h);
 
-    hold(&h, 1, HeldBy::Person, Delete::Now);
-    look(&h);
+        hold(&h, 1, HeldBy::Person, Delete::Now);
+        look(&h);
 
-    assert_eq!(read(&h, old), "quokka");
-    assert!(!found(&h, old));
+        assert_eq!(read(&h, old), "quokka", "{folder_stands}");
+        assert!(!found(&h, old), "{folder_stands}");
+    }
 }
 
 #[test]
