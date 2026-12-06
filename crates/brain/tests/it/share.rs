@@ -71,7 +71,7 @@ fn a_daemon_waiting_for_a_writer_is_running() {
 }
 
 /// Holds the daemon's lock, as a running daemon does.
-fn daemon_lock(h: &Home) -> Lock {
+pub(crate) fn daemon_lock(h: &Home) -> Lock {
     Lock::acquire(
         &h.home
             .path()

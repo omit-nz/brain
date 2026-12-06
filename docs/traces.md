@@ -16,7 +16,7 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   tool, the door it came by, when it was answered, what it asked, how long the reply was, whether
   it failed, and the ids of the notes the reply named. The folder a `share` call names is kept as asked,
   as every argument is. No reply is kept. A capture, a correction,
-  a room post, their titles, the note a correction names and the room and session names of a call
+  a room post, their titles, the name a `person` or `person_tell` call asks about, the note a correction names and the room and session names of a call
   that failed are kept as their length, and so is anything over 2,000 characters. A question is kept as asked, so it holds whatever words were put
   in it. A call refused before it reaches its tool is not recorded, nor is one brain fails inside,
   and one can be missed when the store stays busy or brain is ended. `brain calls` reads them

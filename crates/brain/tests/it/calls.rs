@@ -481,3 +481,22 @@ fn a_note_named_twice_in_one_reply_is_one_note() {
     assert_eq!(said.matches(ID).count(), 2, "{said}");
     assert_eq!(calls(&h)[0]["notes"], json!([ID]));
 }
+
+/// A guest's name stays in brain's people, not in the traces of a call that asked about it.
+#[test]
+fn a_persons_name_is_kept_as_its_length() {
+    let h = one_note();
+    let mut m = Mcp::start(&h);
+    let (said, err) = m.text("person", json!({"name": "Quentin Marmoset"}));
+    assert!(!err, "{said}");
+    let (said, err) = m.text(
+        "person_tell",
+        json!({"name": "Quentin Marmoset", "action": "declined"}),
+    );
+    assert!(!err, "{said}");
+    drop(m);
+    let held = calls(&h);
+    assert_eq!(held[0]["args"]["name"], "16 characters");
+    assert_eq!(held[1]["args"]["name"], "16 characters");
+    assert!(!kept(&h).contains("Marmoset"));
+}

@@ -160,6 +160,61 @@ pub fn standing(
     Ok(found)
 }
 
+/// One thing a person said, as it is written: the words are kept as they are, so one this release
+/// does not know is shown, never dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact {
+    pub scope: String,
+    pub source: String,
+    pub declined: bool,
+    pub at: String,
+}
+
+/// A person, and what they said yes or no to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub id: String,
+    pub display_name: String,
+    pub facts: Vec<Fact>,
+    /// Their words are not for a hosted model: they are left out of what an AI is shown.
+    pub ai_declined: bool,
+}
+
+/// Every person going by `name`, with their facts, oldest first. The user is not among them.
+pub fn card(store: &Store, name: &Name) -> anyhow::Result<Vec<Card>> {
+    let conn = &store.conn;
+    let mut cards = Vec::new();
+    for id in people_named(conn, name)? {
+        let display_name = conn.query_row(
+            "SELECT display_name FROM people WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )?;
+        let facts = conn
+            .prepare_cached(
+                "SELECT scope, source, state = 'declined', at FROM person_facts
+                 WHERE person = ?1 ORDER BY at, state = 'declined', id",
+            )?
+            .query_map([&id], |r| {
+                Ok(Fact {
+                    scope: r.get(0)?,
+                    source: r.get(1)?,
+                    declined: r.get(2)?,
+                    at: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let ai_declined = stands_declined(conn, &id, Scope::Ai)?;
+        cards.push(Card {
+            id,
+            display_name,
+            facts,
+            ai_declined,
+        });
+    }
+    Ok(cards)
+}
+
 /// The highest row of the facts held on `person`: arrival order, which `at` is not.
 pub(super) fn newest(conn: &Connection, person: &str) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
