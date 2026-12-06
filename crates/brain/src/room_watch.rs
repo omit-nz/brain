@@ -183,7 +183,11 @@ pub fn watch(
                 }
                 written.push(file);
             }
-            room::mark_seen(vault, data, name, reader, &written)?;
+            // A post whose mark Windows denied while the room is deleted is shown again: at least once.
+            match room::mark_seen(vault, data, name, reader, &written) {
+                Err(e) if !denied(&e) => return Err(e),
+                _ => {}
+            }
             if lost {
                 gave_way();
             }

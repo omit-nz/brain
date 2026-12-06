@@ -335,6 +335,9 @@ pub fn mark_seen(
     reader: &str,
     files: &[&String],
 ) -> anyhow::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
     let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
     let seen = read_seen(data, room, reader)?;
     let names = post_names(vault, room)?;
