@@ -409,6 +409,20 @@ fn a_command_before_setup_writes_nothing() {
         vec!["usage", "off"],
         vec!["memory", "unfollow"],
         vec!["memory", "follow", followed],
+        vec![
+            "misses",
+            "report",
+            "--query",
+            "q",
+            "--kind",
+            "missing",
+            "--expected",
+            "e",
+            "--truth",
+            "t",
+            "--source",
+            "s",
+        ],
     ] {
         let out = h.brain().args(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{args:?}");

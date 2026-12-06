@@ -159,6 +159,34 @@ fn a_reported_miss_is_kept_and_listed_newest_first() {
 }
 
 #[test]
+fn an_activity_store_from_before_misses_gains_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.db");
+    let day = date(2026, 12, 6);
+    {
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(include_str!("../../migrations/activity/0001_activity.sql"))
+            .unwrap();
+        old.execute_batch(include_str!("../../migrations/activity/0002_sends.sql"))
+            .unwrap();
+        old.execute_batch(
+            "INSERT INTO meta(key, value) VALUES ('schema_version', '2');
+             INSERT INTO counts(day, kind, door, n) VALUES ('2026-12-06', 'question', 'cli', 3);",
+        )
+        .unwrap();
+    }
+    let a = Activity::open(&path).unwrap();
+    assert_eq!(
+        a.day(day).unwrap(),
+        vec![(Event::Question, Some(Door::Cli), 3)]
+    );
+    let at: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    a.report_miss(at, Door::Cli, &reported("kept", None))
+        .unwrap();
+    assert_eq!(a.misses().unwrap()[0].query, "kept");
+}
+
+#[test]
 fn each_store_names_itself_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("activity.db");

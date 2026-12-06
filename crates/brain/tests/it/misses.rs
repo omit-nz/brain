@@ -48,8 +48,10 @@ fn lines(path: &std::path::Path) -> Vec<Value> {
 fn a_report_is_listed_and_the_vault_is_untouched() {
     let h = indexed(&[("a.md", "orchard pruning plan\n")]);
     let before = snapshot(h.vault.path());
+    let usage = h.run(&["usage"]);
     assert_eq!(report(&h, "a.md", None).trim(), "miss 1");
     assert_eq!(snapshot(h.vault.path()), before);
+    assert_eq!(h.run(&["usage"]), usage, "a report counts nothing");
     let listed = h.json(&["misses", "--json"]);
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 1);
@@ -63,21 +65,21 @@ fn a_report_is_listed_and_the_vault_is_untouched() {
 #[test]
 fn a_report_whose_source_is_a_note_becomes_a_measured_case() {
     let h = indexed(&[
-        ("a.md", "orchard pruning plan\n"),
+        ("notes/a.md", "orchard pruning plan\n"),
         ("old.md", "pruning in winter\n"),
     ]);
     let id = h.json(&["search", "--json", "orchard"])["hits"][0]["id"]
         .as_str()
         .unwrap()
         .to_string();
-    let absolute = h.vault.path().join("a.md");
-    report(&h, "a.md", Some("old.md"));
+    let absolute = h.vault.path().join("notes/a.md");
+    report(&h, "notes/a.md", Some("old.md"));
     report(&h, &id, None);
     report(&h, absolute.to_str().unwrap(), None);
     let made = cases(&h);
     assert_eq!(made.len(), 3);
     for case in &made {
-        assert_eq!(case["expect"], json!(["a.md"]), "{case}");
+        assert_eq!(case["expect"], json!(["notes/a.md"]), "{case}");
         assert!(case.get("status").is_none(), "{case}");
         assert_eq!(case["question"], "pruning plan");
         assert_eq!(case["kind"], "missing");
@@ -98,6 +100,7 @@ fn a_report_whose_source_is_a_note_becomes_a_measured_case() {
         .to_string();
     for (n, case) in made.iter().enumerate() {
         assert_eq!(case["report"], format!("{store}/{}", n + 1));
+        assert_eq!(case["id"], n + 1);
     }
 }
 
