@@ -804,10 +804,7 @@ fn a_gap_reply_opens_with_the_gap_line() {
     let mut m = Mcp::start(&h);
     let (text, err) = m.text("search_my_brain", json!({"query": "zeppelin"}));
     assert!(!err);
-    let body = text
-        .lines()
-        .find(|l| !l.starts_with("brain's daemon is not running"))
-        .unwrap();
+    let body = text.lines().find(|l| *l != NO_DAEMON).unwrap();
     assert_eq!(
         body,
         "Nothing in your brain answers this yet; it is logged as a gap."
@@ -1076,11 +1073,12 @@ fn the_mcp_server_never_writes_the_index() {
     assert_eq!(h.json(&["status", "--json"])["notes"], 2);
 }
 
-/// The notice names a command that runs on this platform: `brain start` refuses outside macOS.
+/// The command is for a person who asks, and runs on this platform: `brain start` refuses outside
+/// macOS.
 #[cfg(target_os = "macos")]
-const NO_DAEMON: &str = "brain's daemon is not running, so notes changed since the last index are missing; run brain start.";
+const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can run brain start.";
 #[cfg(not(target_os = "macos"))]
-const NO_DAEMON: &str = "brain's daemon is not running, so notes changed since the last index are missing; run brain daemon in a terminal.";
+const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can run brain daemon in a terminal.";
 
 /// The server loads its embedder when it starts, not at the first search, so the runtime library
 /// it loads is the one its own release shipped even if an update replaces the install later.
