@@ -112,6 +112,7 @@ pub fn watch(
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
 
     let mut printed = false;
+    let mut said_denied = false;
     loop {
         // Set when a post was left for the rest of its write, so the watch reads again once it
         // has had time to settle rather than at the next re-read.
@@ -122,7 +123,7 @@ pub fn watch(
                 return Ok(());
             }
             // Each post's file and its line; a post of the reader's own has none.
-            let (lines, more) = room::read_new(
+            let read = room::read_new(
                 vault,
                 data,
                 name,
@@ -144,7 +145,27 @@ pub fn watch(
                         .collect();
                     ((lines, page.more), 0)
                 },
-            )?;
+            );
+            let denied = |e: &anyhow::Error| {
+                e.chain().any(|c| {
+                    c.downcast_ref::<io::Error>()
+                        .is_some_and(|io| io.kind() == io::ErrorKind::PermissionDenied)
+                })
+            };
+            let (lines, more) = match read {
+                Ok(read) => read,
+                // Windows denies a folder while it is being deleted: read it again once that
+                // has had time to settle, saying so once in case it never does.
+                Err(e) if denied(&e) => {
+                    if !said_denied {
+                        let _ = writeln!(io::stderr(), "{e:#}; reading it again shortly");
+                        said_denied = true;
+                    }
+                    unsettled.set(true);
+                    (Vec::new(), 0)
+                }
+                Err(e) => return Err(e),
+            };
             let mut written = Vec::new();
             let mut gone = false;
             let mut lost = false;
