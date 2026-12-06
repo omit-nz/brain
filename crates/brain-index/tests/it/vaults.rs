@@ -360,7 +360,10 @@ fn a_pass_that_must_ask_changes_nothing() {
     fs::remove_dir_all(m.at("old")).unwrap();
     let failed = m.try_pass("copy").unwrap_err();
     let said = format!("{failed:#}");
-    assert!(said.contains("holding 75% of its notes"), "{said}");
+    assert!(
+        said.contains("holding notes your vault already has"),
+        "{said}"
+    );
     // A typed error, so the daemon can hand the question to a session.
     assert_eq!(failed.downcast_ref::<Doubted>().unwrap().0, said);
     assert_eq!((m.vaults(), m.kept(), m.f.fts("note").len()), before);

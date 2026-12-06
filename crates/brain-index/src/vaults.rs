@@ -277,26 +277,18 @@ impl std::fmt::Display for Doubted {
 impl std::error::Error for Doubted {}
 
 /// What a pass says when it cannot tell whether the folder at `root` is a vault brain knows.
-pub(crate) fn question(
-    conn: &Connection,
-    store: &str,
-    root: &Path,
-    doubt: &Doubt,
-) -> anyhow::Result<String> {
+pub(crate) fn question(root: &Path, doubt: &Doubt) -> String {
     let here = root.display();
-    Ok(match doubt {
+    match doubt {
         Doubt::TwoFolders { recorded } => format!(
             "brain cannot tell which folder is your vault, {recorded} or {here}; run `brain init` \
              in the one you mean"
         ),
-        Doubt::Overlap { vault, .. } => {
-            let percent = (overlap(conn, store, vault, &hashes(root))? * 100.0) as u32;
-            format!(
-                "{here} looks like your vault moved, holding {percent}% of its notes; run `brain \
-                 init` there to say so"
-            )
-        }
-    })
+        Doubt::Overlap { .. } => format!(
+            "{here} looks like your vault moved, holding notes your vault already has; run `brain \
+             init` there to say so"
+        ),
+    }
 }
 
 /// Points the vault `vault` at `root`, keeping where it was. One vault is at one path: another

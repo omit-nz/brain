@@ -1812,6 +1812,42 @@ fn unmarked_copy_named_by_the_config(h: &Home, root: &std::path::Path) {
 }
 
 #[test]
+fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_by_status_once() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let d = Daemon::start(&h);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    let said = h.run(&["status"]);
+    assert_eq!(
+        said.matches("looks like your vault moved").count(),
+        1,
+        "{said}"
+    );
+    // Two retries later, each failing the same way, it is not said again.
+    std::thread::sleep(Duration::from_secs(14));
+    assert!(!h.run(&["status"]).contains("looks like your vault moved"));
+}
+
+/// What a session is given at its start, with its folder at `cwd`.
+fn doubt_session_start(h: &Home, cwd: &std::path::Path) -> String {
+    let payload =
+        json!({ "session_id": "s-1", "cwd": cwd, "transcript_path": cwd.join("t.jsonl") });
+    let out = h
+        .brain()
+        .args(["hook", "session-start"])
+        .write_stdin(payload.to_string())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
 fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_to_the_next_session_once() {
     let (h, root) = movable();
     h.run(&["index"]);
@@ -1822,15 +1858,35 @@ fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_to_the_next_session_o
         || d.stderr().contains("looks like your vault moved"),
         || d.stderr(),
     );
-    // Several retries later it is still one notice, not one a pass.
-    std::thread::sleep(Duration::from_secs(14));
-    let said = h.run(&["status"]);
-    assert_eq!(
-        said.matches("looks like your vault moved").count(),
-        1,
-        "{said}"
+    let said = doubt_session_start(&h, &root);
+    assert!(said.contains("looks like your vault moved"), "{said}");
+    assert!(!doubt_session_start(&h, &root).contains("looks like your vault moved"));
+}
+
+#[test]
+fn a_doubt_left_by_an_earlier_daemon_is_taken_back_by_the_first_pass_that_goes_through() {
+    let (h, _) = movable();
+    h.run(&["index"]);
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .raise(
+            brain_index::store::DOUBT,
+            "the copy looks like your vault moved",
+        )
+        .unwrap();
+    let d = Daemon::start(&h);
+    until(
+        "a pass that went through",
+        || {
+            d.stderr().contains(
+                "
+pass ",
+            )
+        },
+        || d.stderr(),
     );
-    assert!(!h.run(&["status"]).contains("looks like your vault moved"));
+    let said = h.run(&["status"]);
+    assert!(!said.contains("looks like your vault moved"), "{said}");
 }
 
 #[test]

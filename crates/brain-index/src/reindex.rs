@@ -589,7 +589,7 @@ impl Index {
                 vault
             }
             Recognised::Ask(doubt) => {
-                return Err(vaults::Doubted(vaults::question(&tx, "store", root, &doubt)?).into());
+                return Err(vaults::Doubted(vaults::question(root, &doubt)).into());
             }
         };
         vaults::refresh(&tx, "store", &vault, root)?;

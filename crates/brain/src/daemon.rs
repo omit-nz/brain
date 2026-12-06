@@ -490,7 +490,8 @@ fn serve(
     let mut owed = Vec::new();
     let retries_every = test_ms("BRAIN_TEST_RETRIES_EVERY_MS").unwrap_or(BACKSTOP);
     let mut rekeyed = false;
-    let mut doubted = false;
+    // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
+    let mut doubted = true;
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
