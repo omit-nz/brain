@@ -22,6 +22,8 @@ Note text, titles, search or prompt text, names, email addresses, file paths, ap
 
 A question no note answered is kept as a gap, with its words, so brain can tell you when a note answers it later. Gaps stay in `activity.db` on your machine; no report reads them.
 
+When an AI session finds that brain missed, buried or misdated something, its `report_miss` call keeps a miss in `activity.db` too: the search, what the session expected, what was true and where the truth lives, in the session's words. Misses stay on your machine, no report reads them, and they change no note. `brain misses` lists them, and `brain misses cases` turns them into search test cases.
+
 ## Seeing the counts and switching sending off
 
 `brain usage` says whether sending is on and where to, then today's counts, one `kind  door  n` line each, then every report sent: its day, when it was made and what came of it, the report exactly as it left, and its signature.
