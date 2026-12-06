@@ -329,11 +329,7 @@ impl Store {
     pub fn set_metas(&self, pairs: &[(&str, &str)]) -> anyhow::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for (key, value) in pairs {
-            tx.execute(
-                "INSERT INTO meta(key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [key, value],
-            )?;
+            self.set_meta(key, value)?;
         }
         tx.commit()?;
         Ok(())
