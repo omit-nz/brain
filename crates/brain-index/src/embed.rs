@@ -40,7 +40,8 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
 
 /// The bge-small provider over the ONNX Runtime brain ships. A debug build given
 /// `BRAIN_TEST_EMBEDDER` gets the hash embedder instead, so a test can drive the commands that
-/// embed without a model download; release builds never read it.
+/// embed without a model download, and one that always fails when it says `fails`; release builds
+/// never read it.
 pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
     load_with_threads(None)
 }
@@ -48,9 +49,12 @@ pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
 /// `load`, with ONNX Runtime held to `threads` cores (`None`: every core), so a process that
 /// searches beside others (an AI tool's `brain mcp`) does not take the whole machine.
 pub fn load_with_threads(threads: Option<usize>) -> anyhow::Result<Box<dyn EmbeddingProvider>> {
-    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some() {
+    if cfg!(debug_assertions)
+        && let Some(asked) = std::env::var_os("BRAIN_TEST_EMBEDDER")
+    {
         // Wide enough that unrelated texts land far apart, as a real model's do.
-        return Ok(Box::new(HashEmbedder::new(256)));
+        let dim = if asked == "fails" { 0 } else { 256 };
+        return Ok(Box::new(HashEmbedder::new(dim)));
     }
     runtime()?;
     let (model, tokenizer) = ensure_model()?;
@@ -88,6 +92,7 @@ impl HashEmbedder {
 
 impl EmbeddingProvider for HashEmbedder {
     fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        anyhow::ensure!(self.dim > 0, "an embedder of no dimensions");
         Ok(texts
             .iter()
             .map(|t| {

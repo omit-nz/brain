@@ -124,7 +124,7 @@ impl fmt::Display for Report {
         section(f, "the same note in the inbox and kept", &self.ghosts)?;
         write!(
             f,
-            "visibility: {} shared, {} listed, {} private",
+            "visibility in the files: {} say shared, {} listed, {} private",
             self.shared, self.listed, self.private
         )
     }

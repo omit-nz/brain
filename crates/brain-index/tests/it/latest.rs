@@ -37,6 +37,14 @@ fn search(f: &Fixture, q: &Query<'_>) -> Found {
     idx.search(q, None).unwrap()
 }
 
+/// `search` with the whole vault chosen as the shared folder.
+fn company_search(f: &Fixture, q: &Query<'_>) -> Found {
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    idx.search(q, None).unwrap()
+}
+
 fn ask(f: &Fixture, text: &str) -> Found {
     search(f, &query(text))
 }
@@ -391,7 +399,7 @@ fn a_private_overtaker_is_not_shown_to_search_company() {
         rerank: false,
         ..query("quince")
     };
-    let found = search(&f, &q);
+    let found = company_search(&f, &q);
     assert_eq!(paths(&found), ["old.md"]);
     assert_eq!(found.hits[0].overtaken_by, None);
 }
@@ -478,7 +486,7 @@ fn a_name_two_views_disagree_on_marks_nothing_in_either() {
         rerank: false,
         ..query("quince")
     };
-    let found = search(&f, &company);
+    let found = company_search(&f, &company);
     assert!(
         found.hits.iter().all(|h| h.overtaken_by.is_none()),
         "{:?}",
@@ -573,6 +581,7 @@ fn a_framed_question_finds_its_topic() {
     let found = ask(&f, "what was the latest decision we made on hall rental");
     assert!(!is_gap(&found));
     assert_eq!(paths(&found), ["fees.md"]);
+    assert!(found.near.is_empty(), "answered, so nothing is only close");
 }
 
 #[test]

@@ -16,6 +16,7 @@ use brain_reflex::{Env, Point, REGISTRY, TRACE_WAIT, fire};
 
 use crate::brief;
 use crate::config::Config;
+use crate::daemon::test_ms;
 use crate::offer;
 use crate::out::terminal;
 use crate::post_write;
@@ -23,15 +24,9 @@ use crate::post_write;
 /// What a hook may add to a prompt.
 pub const BUDGET: Duration = Duration::from_millis(250);
 
-/// The budget a test asked for instead, in a debug build only, so a slow runner is not a failed
-/// test.
+/// The budget a test asked for instead, so a slow runner is not a failed test.
 fn widened() -> Option<Duration> {
-    let asked = cfg!(debug_assertions)
-        .then(|| std::env::var("BRAIN_TEST_HOOK_BUDGET_MS").ok())
-        .flatten();
-    asked
-        .and_then(|ms| ms.parse().ok())
-        .map(Duration::from_millis)
+    test_ms("BRAIN_TEST_HOOK_BUDGET_MS")
 }
 
 pub fn main(word: Option<String>) -> ExitCode {

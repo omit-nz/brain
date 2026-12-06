@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,9 +21,32 @@ use super::mcp::Mcp;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
+/// A child that ends with whoever holds it, so a test that fails leaves no daemon watching.
+struct Reaped(Child);
+
+impl std::ops::Deref for Reaped {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Reaped {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A running `brain daemon`, killed when dropped, with everything it printed to stderr.
 pub(crate) struct Daemon {
-    child: Child,
+    child: Reaped,
     stderr: Arc<Mutex<String>>,
 }
 
@@ -31,12 +55,20 @@ impl Daemon {
         Daemon::start_with(h, &[])
     }
 
+    /// A daemon that hears of a save from its watcher or not at all, within a test's wait.
+    fn watching(h: &Home) -> Daemon {
+        Daemon::start_with(h, &[("BRAIN_TEST_BACKSTOP_MS", "600000")])
+    }
+
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
         let mut child = crate::confined(&crate::built(), h.user.path())
             .arg("daemon")
+            // A watch can be dead from the start, so a test that is not about the watcher
+            // does not wait on it alone.
+            .env("BRAIN_TEST_BACKSTOP_MS", "2000")
+            .env_remove("ORT_DYLIB_PATH")
             .envs(env.iter().copied())
             .env("BRAIN_HOME", h.home.path())
-            .env_remove("ORT_DYLIB_PATH")
             .env_remove("LL_MODELS_DIR")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -52,7 +84,10 @@ impl Daemon {
                 s.push('\n');
             }
         });
-        Daemon { child, stderr }
+        Daemon {
+            child: Reaped(child),
+            stderr,
+        }
     }
 
     pub(crate) fn stderr(&self) -> String {
@@ -87,12 +122,6 @@ impl Daemon {
     fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        self.kill();
     }
 }
 
@@ -142,6 +171,13 @@ fn wait_for_notes(h: &Home, d: &Daemon, n: u64) {
 
 fn note_with_id(n: usize, body: &str) -> String {
     format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\n---\n{body}\n")
+}
+
+/// Turns the note into bytes that are not text, in one step, so no pass sees it half written.
+fn make_unreadable(h: &Home, rel: &str) {
+    let bad = h.home.path().join("unreadable");
+    std::fs::write(&bad, [0xff, 0xfe, 0x00]).unwrap();
+    std::fs::rename(bad, h.vault.path().join(rel)).unwrap();
 }
 
 /// Paths of a search's hits, sorted.
@@ -194,7 +230,7 @@ fn recheck_runs_at_most_hourly() {
 fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
     let h = Home::new();
     h.init();
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     d.wait_for_passes(1);
     for n in 0..500 {
         h.put(&format!("x/n{n:03}.md"), &note_with_id(n, "burst note"));
@@ -243,7 +279,7 @@ fn hidden_folders_do_not_wake_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "seeded"));
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     let settled = d.settled();
     for n in 0..50 {
         h.put(&format!(".obsidian/w{n}.md"), "workspace");
@@ -269,7 +305,7 @@ fn the_watcher_does_not_walk_a_linked_folder() {
     }
     link_dir(elsewhere.path(), &h.vault.path().join("linked"));
     let started = Instant::now();
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     d.wait_for_passes(1);
     assert!(
         started.elapsed() < Duration::from_secs(5),
@@ -411,7 +447,7 @@ fn import_leaves_indexing_to_a_running_daemon() {
 fn a_folder_of_notes_moved_in_is_indexed() {
     let h = Home::new();
     h.init();
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     d.wait_for_passes(1);
     let outside = h.vault.path().with_extension("outside");
     fs::create_dir_all(&outside).unwrap();
@@ -424,6 +460,124 @@ fn a_folder_of_notes_moved_in_is_indexed() {
     }
     fs::rename(&outside, h.vault.path().join("moved")).unwrap();
     wait_for_notes(&h, &d, 3);
+}
+
+/// A watch can be dead from the moment it starts (macOS says the history is replayed, then
+/// sends nothing), so a save is found by the routine pass too, which comes in about a minute.
+#[test]
+fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
+    until(
+        "the watcher's silence to be said",
+        || d.stderr().contains("before the watcher reported"),
+        || d.stderr(),
+    );
+    // A routine pass that finds nothing says nothing.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(d.passes() <= 3, "{}", d.stderr());
+}
+
+/// Routine passes come sooner than the old one did; what each pass tries again does not.
+#[test]
+fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
+    let h = Home::new();
+    h.init();
+    std::fs::write(h.home.path().join("data/follow-archive.json"), "not json").unwrap();
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+            ("BRAIN_TEST_EMBEDDER", "fails"),
+        ],
+    );
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(3));
+    let said = d.stderr().matches("no trace was purged").count();
+    assert!((1..=2).contains(&said), "{}", d.stderr());
+    let stopped = d.stderr().matches("embedding stopped").count();
+    // A save reported late wakes one pass more, as `settled` says.
+    assert!((1..=2).contains(&stopped), "{}", d.stderr());
+}
+
+/// A note that stops being readable counts as nothing found, and is owed a purge all the same.
+#[test]
+fn a_routine_pass_purges_what_it_newly_owes_without_waiting() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    std::fs::write(h.home.path().join("data/follow-archive.json"), "not json").unwrap();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.share_all();
+    let asked = || d.stderr().matches("no trace was purged").count();
+    std::thread::sleep(Duration::from_secs(2));
+    let before = asked();
+    make_unreadable(&h, "a.md");
+    until("the owed purge", || asked() > before, || d.stderr());
+    // It fails, so it is still owed, and is not asked again on every pass.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(asked(), before + 1, "{}", d.stderr());
+}
+
+#[test]
+fn a_purge_that_was_done_asks_for_nothing_again() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    h.put("b.md", &note_with_id(2, "a note about herons"));
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+            ("BRAIN_TEST_EMBEDDER", "fails"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.share_all();
+    let stopped = || d.stderr().matches("embedding stopped").count();
+    std::thread::sleep(Duration::from_secs(2));
+    let before = stopped();
+    make_unreadable(&h, "a.md");
+    until("the owed purge", || stopped() > before, || d.stderr());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(stopped(), before + 1, "{}", d.stderr());
+}
+
+/// However long passes make the routine wait, one comes when the retries fall due.
+#[test]
+fn a_pass_comes_when_the_retries_fall_due() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+            ("BRAIN_TEST_RETRIES_EVERY_MS", "2000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
 }
 
 /// The daemon embeds a batch a turn and keeps turning while notes are pending, without waiting
@@ -453,9 +607,9 @@ fn the_daemon_follows_its_vault_away_and_back() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "before"));
-    let d = Daemon::start(&h);
+    let d = Daemon::watching(&h);
     wait_for_notes(&h, &d, 1);
-    let away = h.vault.path().with_extension("away");
+    let away = trash(&h).join("away");
     fs::rename(h.vault.path(), &away).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     fs::rename(&away, h.vault.path()).unwrap();
@@ -510,16 +664,35 @@ fn updating_daemon(
     exe: &std::path::Path,
     releases: &std::path::Path,
     hex: &str,
-) -> std::process::Child {
-    crate::confined(exe, h.user.path())
+) -> Reaped {
+    let child = crate::confined(exe, h.user.path())
         .args(["daemon", "--from-dir", releases.to_str().unwrap()])
         .env("BRAIN_HOME", h.home.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
+        .env("BRAIN_TEST_BACKSTOP_MS", "2000")
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
         .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap())
         .spawn()
-        .unwrap()
+        .unwrap();
+    Reaped(child)
+}
+
+/// A test that panics drops its daemon without reaching its own kill.
+#[cfg(unix)]
+#[test]
+fn a_dropped_updating_daemon_is_ended() {
+    let (h, _) = installed_home();
+    let (dir, hex) = releases(7);
+    let d = updating_daemon(&h, &crate::built(), dir.path(), &hex);
+    let pid = d.id().to_string();
+    drop(d);
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "daemon {pid} outlived its test");
 }
 
 /// Waits up to 60 s for `line` in the daemon's stderr, and returns all of it.
@@ -549,7 +722,7 @@ fn the_daemon_installs_a_newer_release_and_runs_it_in_its_place() {
 /// Waits for the daemon `d` to install 9.9.9 from `releases` and become it, in the same process
 /// and with the same arguments.
 #[cfg(unix)]
-fn assert_runs_9_9_9(h: &Home, mut d: std::process::Child, releases: &std::path::Path) {
+fn assert_runs_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let status = loop {
         if let Some(s) = d.try_wait().unwrap() {
@@ -579,8 +752,7 @@ fn the_daemon_refuses_an_unsigned_release_and_keeps_running() {
     assert!(err.to_lowercase().contains("signature"), "{err}");
     std::thread::sleep(std::time::Duration::from_millis(500));
     let alive = d.try_wait().unwrap().is_none();
-    let _ = d.kill();
-    let _ = d.wait();
+    drop(d);
     assert!(alive, "the daemon keeps running the old version");
     assert!(
         std::fs::read(&exe).unwrap() == before,
@@ -597,8 +769,7 @@ fn a_daemon_outside_the_install_never_updates() {
     stderr_with(&h, "not run from its install, so it never updates itself");
     std::thread::sleep(std::time::Duration::from_millis(500));
     let alive = d.try_wait().unwrap().is_none();
-    let _ = d.kill();
-    let _ = d.wait();
+    drop(d);
     assert!(alive);
     assert!(std::fs::read(&exe).unwrap() == before);
 }
@@ -613,13 +784,12 @@ fn wake_pass(h: &Home, n: u32) {
 fn a_failed_update_is_counted_and_tried_once_a_day_not_once_a_pass() {
     let (h, exe) = installed_home();
     let (dir, hex) = releases(8);
-    let mut d = updating_daemon(&h, &exe, dir.path(), &hex);
+    let d = updating_daemon(&h, &exe, dir.path(), &hex);
     stderr_with(&h, "update failed");
     wake_pass(&h, 2);
     wake_pass(&h, 3);
     let err = std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap();
-    let _ = d.kill();
-    let _ = d.wait();
+    drop(d);
     assert_eq!(err.matches("update failed").count(), 1, "{err}");
     let usage = h.run(&["usage"]);
     assert!(
@@ -634,12 +804,11 @@ fn a_failed_update_is_counted_and_tried_once_a_day_not_once_a_pass() {
 fn a_daemon_outside_the_install_says_so_once() {
     let (h, _) = installed_home();
     let (dir, hex) = releases(7);
-    let mut d = updating_daemon(&h, &crate::built(), dir.path(), &hex);
+    let d = updating_daemon(&h, &crate::built(), dir.path(), &hex);
     stderr_with(&h, "never updates itself");
     wake_pass(&h, 2);
     let err = std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap();
-    let _ = d.kill();
-    let _ = d.wait();
+    drop(d);
     assert_eq!(err.matches("never updates itself").count(), 1, "{err}");
 }
 
@@ -662,7 +831,7 @@ fn a_daemon_started_before_its_vault_waits_for_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "waited"));
-    let away = h.vault.path().with_extension("away");
+    let away = trash(&h).join("away");
     fs::rename(h.vault.path(), &away).unwrap();
     let mut d = Daemon::start(&h);
     until(
@@ -720,6 +889,99 @@ fn the_daemon_fills_a_gap_a_note_answers() {
     let open = &h.json(&["gaps", "--json"])["open"];
     assert_eq!(open.as_array().unwrap().len(), 1, "{open}");
     assert_eq!(open[0]["query"], "zeppelins", "{open}");
+}
+
+const TOAST: &str = "French toast: bread soaked in eggs and milk, a breakfast in France.";
+const PACKING: &str = "Packing for France: passport, plug adapter and a phrasebook.";
+const PARIS: &str = "Paris is the capital and largest city of France.";
+
+/// A daemon with one open gap that rechecks after every change, with the cross-encoder.
+fn reranking_rechecks(h: &Home) -> Daemon {
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    h.init();
+    h.run(&["search", "what is the capital of France"]);
+    let d = Daemon::start_with(
+        h,
+        &[
+            ("ORT_DYLIB_PATH", &ort),
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_RECHECK_EVERY_MS", "0"),
+        ],
+    );
+    d.wait_for_passes(1);
+    d
+}
+
+/// Saves the note in one step, so no pass reads half of it, and returns what the recheck that
+/// follows says.
+fn recheck_after_saving(h: &Home, d: &Daemon, rel: &str, text: String) -> String {
+    let rechecks = || {
+        let log = d.stderr();
+        let lines = log.lines().filter(|l| l.starts_with("recheck"));
+        lines.map(str::to_string).collect::<Vec<_>>()
+    };
+    let before = rechecks().len();
+    let draft = h.home.path().join("draft");
+    fs::write(&draft, text).unwrap();
+    fs::rename(draft, h.vault.path().join(rel)).unwrap();
+    until(
+        "the next recheck",
+        || rechecks().len() > before,
+        || d.stderr(),
+    );
+    rechecks()[before].clone()
+}
+
+/// The daemon remembers what the cross-encoder scored from one recheck to the next: only a pair
+/// of question and note text the last recheck did not ask for goes to the model.
+#[test]
+fn a_recheck_scores_only_what_the_last_one_did_not() {
+    let h = Home::new();
+    let d = reranking_rechecks(&h);
+    let save = |rel, text| recheck_after_saving(&h, &d, rel, text);
+
+    let said = save("a.md", note_with_id(1, TOAST));
+    assert_eq!(said, "recheck: 0 gaps filled, 1 pairs scored");
+    // The note changed and its words did not.
+    let marked = note_with_id(1, TOAST).replacen("---\n", "---\ncolour: red\n", 1);
+    let said = save("a.md", marked);
+    assert_eq!(said, "recheck: 0 gaps filled, 0 pairs scored");
+    let said = save("a.md", note_with_id(1, PACKING));
+    assert_eq!(said, "recheck: 0 gaps filled, 1 pairs scored");
+    // The recheck before did not ask for these words, so they were forgotten.
+    let said = save("a.md", note_with_id(1, TOAST));
+    assert_eq!(said, "recheck: 0 gaps filled, 1 pairs scored");
+    let said = save("b.md", note_with_id(2, PARIS));
+    assert_eq!(said, "recheck: 1 gaps filled, 1 pairs scored");
+}
+
+/// A recheck that fails each time at the same gap still lets old scores go.
+#[test]
+fn failed_rechecks_forget_what_they_no_longer_ask_for() {
+    let h = Home::new();
+    let d = reranking_rechecks(&h);
+    let save = |rel, text| recheck_after_saving(&h, &d, rel, text);
+    let activity = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    activity
+        .execute_batch(
+            "CREATE TRIGGER stuck BEFORE UPDATE ON gaps BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+        )
+        .unwrap();
+
+    // The answer is there, so each recheck scores the notes and then cannot fill the gap.
+    for (rel, text) in [
+        ("b.md", note_with_id(2, PARIS)),
+        ("a.md", note_with_id(1, TOAST)),
+        ("a.md", note_with_id(1, PACKING)),
+    ] {
+        let said = save(rel, text);
+        assert!(said.starts_with("recheck failed: stuck"), "{said}");
+    }
+    activity.execute_batch("DROP TRIGGER stuck").unwrap();
+    // The last recheck did not ask for these words; the answer's score is still held.
+    let said = save("a.md", note_with_id(1, TOAST));
+    assert_eq!(said, "recheck: 1 gaps filled, 1 pairs scored");
 }
 
 /// A gap is judged once the notes that might answer it have their vectors, so the recheck waits
@@ -933,6 +1195,7 @@ fn a_purge_is_done_once_and_later_traces_stay() {
         h.put("due.md", &shared);
         let d = Daemon::start(&h);
         wait_for_notes(&h, &d, 1);
+        h.share_all();
         session_start(&h);
         assert_eq!(traced(&h), 1, "{leave}");
         if leave == "private" {
@@ -1117,4 +1380,411 @@ fn an_update_alone_follows_nothing() {
     assert_eq!(fs::read_to_string(&config).unwrap(), before);
     let copies = h.vault.path().join("working-memory");
     assert!(!copies.exists() || fs::read_dir(copies).unwrap().next().is_none());
+}
+
+// A notes folder that moved while brain runs, or while it did not.
+
+/// A Trash of the home's own, which brain never follows a folder into.
+fn trash(h: &Home) -> PathBuf {
+    let trash = h.user.path().join(".Trash");
+    fs::create_dir_all(&trash).unwrap();
+    trash
+}
+
+/// brain set up over `old` inside a folder of its own, so it can be renamed there, holding fifty
+/// notes.
+fn movable() -> (Home, PathBuf) {
+    let h = Home::new();
+    let root = h.vault.path().canonicalize().unwrap();
+    h.init_at(&root.join("old"));
+    h.set_up();
+    for n in 0..50 {
+        let text = format!("pelican note number {n}\n");
+        fs::write(root.join("old").join(format!("note{n}.md")), text).unwrap();
+    }
+    (h, root)
+}
+
+/// The notes folder the config names.
+fn configured(h: &Home) -> PathBuf {
+    let text = fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
+    let line = text.lines().find(|l| l.starts_with("vault = ")).unwrap();
+    PathBuf::from(line["vault = ".len()..].trim_matches(['"', '\'']))
+}
+
+#[cfg(target_os = "macos")]
+fn rows(h: &Home, sql: &str) -> Vec<String> {
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = store.prepare(sql).unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn ids(h: &Home) -> Vec<String> {
+    rows(h, "SELECT id || ' ' || path FROM notes ORDER BY path")
+}
+
+#[cfg(target_os = "macos")]
+fn vault_paths(h: &Home) -> Vec<String> {
+    rows(h, "SELECT path FROM vaults")
+}
+
+/// A running daemon over `old`, with all fifty notes in.
+fn watching(h: &Home) -> Daemon {
+    let d = Daemon::start(h);
+    d.wait_for_passes(1);
+    wait_for_notes(h, &d, 50);
+    d
+}
+
+#[cfg(target_os = "macos")]
+/// Waits for the daemon to follow its folder to `to` and pass over it there.
+fn wait_followed(h: &Home, d: &Daemon, to: &std::path::Path) {
+    until(
+        "a pass on the folder where it went",
+        || {
+            let said = d.stderr();
+            said.split_once("brain followed it")
+                .is_some_and(|(_, after)| after.contains("\npass "))
+        },
+        || d.stderr(),
+    );
+    assert_eq!(configured(h), to);
+    assert_eq!(vault_paths(h), [to.to_str().unwrap()]);
+}
+
+fn said_waiting(d: &Daemon) {
+    until(
+        "the waiting line",
+        || d.stderr().contains("waiting for it"),
+        || d.stderr(),
+    );
+    // More looks, each a chance to follow it after all or to say it again.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        d.stderr().matches("waiting for it").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_renamed_folder_is_followed_with_no_rebuild() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    let before = ids(&h);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    wait_followed(&h, &d, &root.join("new"));
+    let said = d.stderr();
+    let after = said.split_once("brain followed it").unwrap().1;
+    let pass = after.lines().find(|l| l.starts_with("pass ")).unwrap();
+    assert!(
+        pass.ends_with("0 added, 0 changed, 0 moved, 0 removed, 0 skipped"),
+        "{said}"
+    );
+    assert_eq!(ids(&h), before);
+    assert_eq!(found(&h, "pelican").len(), 50);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_moved_folder_marks_nothing_gone_before_it_is_found() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    wait_followed(&h, &d, &root.join("new"));
+    let gone = rows(
+        &h,
+        "SELECT path FROM notes WHERE missed = 1 OR gone_at IS NOT NULL OR here = 0",
+    );
+    assert_eq!(gone, Vec::<String>::new());
+}
+
+#[test]
+fn a_folder_moved_into_the_trash_is_not_followed() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
+    said_waiting(&d);
+    assert_eq!(configured(&h), root.join("old"));
+    // Past two retries: a folder that is away is waited for, not passed over and failed.
+    std::thread::sleep(Duration::from_secs(10));
+    assert!(!d.stderr().contains("failed"), "{}", d.stderr());
+    #[cfg(target_os = "macos")]
+    assert!(d.stderr().contains("is in the Trash"), "{}", d.stderr());
+    // Back, and gone again: it is said again.
+    let good = || {
+        d.stderr()
+            .lines()
+            .filter(|l| l.starts_with("pass ") && !l.contains("failed"))
+            .count()
+    };
+    let seen = good();
+    fs::rename(trash(&h).join("x"), root.join("old")).unwrap();
+    until("a pass on it back", || good() > seen, || d.stderr());
+    fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
+    until(
+        "the waiting line again",
+        || d.stderr().matches("waiting for it").count() == 2,
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn a_daemon_waiting_for_its_folder_takes_a_new_one() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let d = Daemon::start(&h);
+    said_waiting(&d);
+    h.init_at(&root.join("other"));
+    fs::write(root.join("other/new.md"), "a note about egrets\n").unwrap();
+    until(
+        "the new vault indexed",
+        || {
+            let out = h
+                .brain()
+                .args(["search", "--json", "egrets"])
+                .output()
+                .unwrap();
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("new.md")
+        },
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn a_daemon_with_no_record_yet_waits_for_its_folder() {
+    let (h, root) = movable();
+    fs::remove_file(h.store_db()).unwrap();
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let d = Daemon::start(&h);
+    said_waiting(&d);
+}
+
+/// What macOS answers for a folder that left its volume is what it answers for a deleted one.
+#[test]
+fn a_folder_moved_to_another_volume_says_what_to_do() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let d = Daemon::start(&h);
+    said_waiting(&d);
+    assert!(
+        d.stderr().contains("run `brain init` in the new place"),
+        "{}",
+        d.stderr()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_whose_mark_names_another_vault_is_not_followed() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let other = brain_note::mark::Mark {
+        id: uuid::Uuid::now_v7(),
+        made: false,
+    };
+    brain_note::mark::write(&root.join("new"), &other).unwrap();
+    let d = Daemon::start(&h);
+    until(
+        "the refusal",
+        || d.stderr().contains("names another vault"),
+        || d.stderr(),
+    );
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(
+        d.stderr().matches("names another vault").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+    assert_eq!(configured(&h), root.join("old"));
+    assert_eq!(vault_paths(&h), [root.join("old").to_str().unwrap()]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_renamed_folder_with_no_mark_is_followed_and_rebound() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    let before = ids(&h);
+    fs::remove_file(root.join("old/.brain")).unwrap();
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    wait_followed(&h, &d, &root.join("new"));
+    assert_eq!(ids(&h), before);
+    until(
+        "the mark written back",
+        || root.join("new/.brain").is_file(),
+        || d.stderr(),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_move_is_said_once() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    for (from, to) in [("old", "new"), ("new", "newer")] {
+        let seen = d.stderr().len();
+        fs::rename(root.join(from), root.join(to)).unwrap();
+        until(
+            "a pass on the folder where it went",
+            || {
+                d.stderr()[seen..]
+                    .split_once("brain followed it")
+                    .is_some_and(|(_, after)| after.contains("\npass "))
+            },
+            || d.stderr(),
+        );
+        let notice = format!(
+            "your notes folder moved from {:?} to {:?}; brain followed it",
+            root.join(from),
+            root.join(to)
+        );
+        let first = h.run(&["status"]);
+        assert!(first.contains(&notice), "{first}");
+        assert!(!h.run(&["status"]).contains("brain followed it"));
+        let session = || {
+            let out = h
+                .brain()
+                .args(["hook", "session-start"])
+                .write_stdin("{}")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let first = session();
+        assert!(first.contains("brain followed it"), "{first}");
+        assert!(!session().contains("brain followed it"));
+        let printed = d.stderr()[seen..].matches("brain followed it").count();
+        assert_eq!(printed, 1, "{}", d.stderr());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_renamed_while_the_daemon_was_stopped_is_followed_at_start() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let before = ids(&h);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let d = Daemon::start(&h);
+    wait_followed(&h, &d, &root.join("new"));
+    assert_eq!(ids(&h), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_crash_between_rebind_and_config_is_followed_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    let id = store.vault_id(&root.join("old")).unwrap().unwrap();
+    store.move_vault(&id, &root.join("new")).unwrap();
+    drop(store);
+    let d = Daemon::start(&h);
+    wait_followed(&h, &d, &root.join("new"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_config_update_is_not_fatal() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, root) = movable();
+    let mut d = watching(&h);
+    let config = h.home.path().join("config");
+    let mode = |m| fs::set_permissions(&config, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    let failed = "could not write the new folder to its config";
+    until("the failure", || d.stderr().contains(failed), || d.stderr());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(d.stderr().matches(failed).count(), 1, "{}", d.stderr());
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+    assert_eq!(configured(&h), root.join("old"));
+    mode(0o700);
+    wait_followed(&h, &d, &root.join("new"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_moved_with_a_link_left_behind_is_followed() {
+    let (h, root) = movable();
+    let d = watching(&h);
+    let before = ids(&h);
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+    wait_followed(&h, &d, &root.join("cloud/notes"));
+    assert_eq!(ids(&h), before);
+    let identity = rows(&h, "SELECT ifnull(fs_identity, '') FROM vaults");
+    assert!(identity[0].starts_with("m:"), "{identity:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_renamed_while_the_daemon_starts_is_followed_and_not_made_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let before = ids(&h);
+    fs::remove_file(root.join("old/.brain")).unwrap();
+    let gate = h.user.path().join("start-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_GATE", gate.to_str().unwrap())]);
+    until("the held start", || waiting.exists(), || d.stderr());
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    wait_followed(&h, &d, &root.join("new"));
+    assert!(!root.join("old").exists(), "{}", d.stderr());
+    assert_eq!(ids(&h), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_started_over_the_link_its_folder_left_follows_it() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let before = ids(&h);
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+    let d = Daemon::start(&h);
+    wait_followed(&h, &d, &root.join("cloud/notes"));
+    assert_eq!(ids(&h), before);
+}
+
+#[test]
+fn a_daemon_started_over_a_link_it_cannot_follow_says_so_and_exits() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    fs::remove_dir_all(root.join("old")).unwrap();
+    fs::create_dir(root.join("elsewhere")).unwrap();
+    link_dir(&root.join("elsewhere"), &root.join("old"));
+    let mut d = Daemon::start(&h);
+    let deadline = Instant::now() + LIMIT;
+    let status = loop {
+        if let Some(status) = d.child.try_wait().unwrap() {
+            break status;
+        }
+        let said = d.stderr();
+        let tail: String = said.chars().take(2000).collect();
+        assert!(Instant::now() < deadline, "still running:\n{tail}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!status.success());
+    until(
+        "the refusal",
+        || d.stderr().contains("is a link"),
+        || d.stderr(),
+    );
 }

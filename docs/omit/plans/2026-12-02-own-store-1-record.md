@@ -21,12 +21,12 @@ Serves, from `VISION.md` (draft PR omit-nz/brain#53):
 
 Bends ruled by Robin and recorded in the spec's done lines, which this plan holds to:
 
-- **Rename tracking is a 0.7.0 must** (spec done line 10). 0.5.2 gave it up for a note with no id; this plan brings it back, and 0.7.0 does not ship without it.
+- **Rename tracking is a 0.8.0 must** (spec done line 10). 0.5.2 gave it up for a note with no id; this plan brings it back, and 0.8.0 does not ship without it.
 - **`share`, `close` and `link` are done only with their normal path** (spec done line 9: the window the daemon opens, and agent tools behind one plain permission question). None of the three is in this plan; plans 2 and 3 carry them, and this plan's store only holds their columns.
 
-## The four plans of 0.7.0
+## The four plans of 0.8.0
 
-0.7.0 is one release built by four plans, run in this order, each walked and reviewed on its own. The release is tagged only after plan 4.
+0.8.0 is one release built by four plans, run in this order, each walked and reviewed on its own. The release is tagged only after plan 4.
 
 1. **The record** (this plan): the store, who a note is, history, dates, the upgrade, readers joining the two. Spec done lines 2, 5, 10; line 1 for passes and the upgrade.
 2. **Privacy and the vault's identity:** the shared folder and its window, `share off`, the upgrade notice, `.brain`, rebinding a moved folder, keying the follow ledger on the vault id. Done lines 3, 4 and `share` in 9.
@@ -85,7 +85,7 @@ Bends ruled by Robin and recorded in the spec's done lines, which this plan hold
   - Every write to a file brain makes beside its databases (a migration's copy, a daily copy, a store or index being built) goes to a temporary name, is made owner-only, and is put in place by `db::seal` (a database) or `replace_file` (a copy). Prevents: a half file read as whole, a stale `-wal` read as the new database's, and `VACUUM INTO` refusing a leftover. Binds: T1, T6, T7.
   - The store is the truth and the index follows it: the store commits first, and every pass begins by deleting index rows the store does not back (P4). Prevents: a process killed between the two files leaving them disagreeing for good. Binds: T4, T6, T7.
 - Registry classes: `hostile-path` (the walk never follows a link, `Vault::read` refuses one; the new file identity read uses `symlink_metadata`, never `metadata`) binds T3, T4. From `CODING_STANDARDS.md`: "A config or state change is safe while the last released daemon still runs" binds T5, T6: a running 0.6.0 process reads `index.db`, never `index-2.db` or `store.db`, so it cannot misread them; what it does once a writer removes `index.db` (a 0.6.0 `brain mcp` that opens again makes an empty `index.db`, which the next writer removes) is shown by the recorded run in Live check 2, and the release notes tell people to restart their AI sessions. "A derived copy names every later change of its source" binds T5 (vectors copied from the old index: the copy is keyed by text, so an edit, removal or return of the note is a different text or the same one, and needs no tracking).
-- Docs that move with the code: `ARCHITECTURE.md` (Layers: `brain-index`'s index is no longer the only record; Processes: the pass writes the store; the new files), `docs/release.md` (the 0.7.0 notes, T9), the spec's Today section and step 3 (T9), `crates/brain/src/mcp.rs` `INSTRUCTIONS` (`file_changed` becomes `changed` and `first_seen`).
+- Docs that move with the code: `ARCHITECTURE.md` (Layers: `brain-index`'s index is no longer the only record; Processes: the pass writes the store; the new files), `docs/release.md` (the 0.8.0 notes, T9), the spec's Today section and step 3 (T9), `crates/brain/src/mcp.rs` `INSTRUCTIONS` (`file_changed` becomes `changed` and `first_seen`).
 
 ## Review Focus
 
@@ -102,7 +102,7 @@ none
 ## Not Built
 
 - `items` (gists of connector items): the spec puts gists in "later"; a later migration adds the table, which "Migrations only add" allows.
-- Sources other than `home` (`folder`, `memory`, `rooms`, `served`) and the `<source>:<path>` names for them: 0.8.0 in the spec's Releases; the `sources` table and its `kind` check ship now, with one `home` row per vault.
+- Sources other than `home` (`folder`, `memory`, `rooms`, `served`) and the `<source>:<path>` names for them: 0.9.0 in the spec's Releases; the `sources` table and its `kind` check ship now, with one `home` row per vault.
 - The shared folder's effect on sharing, `.brain`, rebinding, the follow ledger's key: plan 2. The store's `vaults` row carries `shared_folder` (always NULL until plan 2) and `fs_identity`.
 - `confirm`, `close`, `update`, `link`, made-by-brain hashes and `copy_of`: plan 3. This plan writes `owner`, `confirmed`, `review` and `status` into the record only from file lines, as the spec's "A file's lines are input to it".
 - The full fingerprint (status change time, the volume's own id for change detection), cloud-only files, embedding batches, the search stat check, the benchmark: plan 4. This plan's file identity (volume, file id, birth time) is what matching steps 3 and 4 need and nothing more.
@@ -548,7 +548,7 @@ git commit -m "feat: say when brain saw a note change and first saw it, never a 
   - `a_gone_note_with_nothing_told_has_its_path_hashed_when_purged` (in `crates/brain-index/tests/it/store.rs`).
   - `a_hashed_record_returns_by_its_bytes`: the gone note's file put back under another name: the record returns (`returned` history), with its path set again.
 - [ ] **Step 2: Run them to see them fail.** Run: `cargo nextest run -p brain-index -p brain` Expected: FAIL.
-- [ ] **Step 3: Implement**, then update the docs: `ARCHITECTURE.md` Layers (`brain-index` holds the store beside the index; the index is still a cache and is rebuilt from the vault and the store) and Processes (a pass writes the record first; the upgrade runs under `writer.lock` before the first pass); the spec's Today bullet on `ensure_id`, and its step 3 (spec:74) gains the chief's ruling (a record follows the note's file identity; bytes decide only where the file system keeps no stable id); `docs/release.md` gains the 0.7.0 notes paragraph to paste: restart every open AI session after updating, since one started before the update reads the old index (Live check 2 records what it does); going back costs what the spec's Going back says; on FAT, exFAT and network shares a renamed and edited note is matched by its bytes.
+- [ ] **Step 3: Implement**, then update the docs: `ARCHITECTURE.md` Layers (`brain-index` holds the store beside the index; the index is still a cache and is rebuilt from the vault and the store) and Processes (a pass writes the record first; the upgrade runs under `writer.lock` before the first pass); the spec's Today bullet on `ensure_id`, and its step 3 (spec:74) gains the chief's ruling (a record follows the note's file identity; bytes decide only where the file system keeps no stable id); `docs/release.md` gains the 0.8.0 notes paragraph to paste: restart every open AI session after updating, since one started before the update reads the old index (Live check 2 records what it does); going back costs what the spec's Going back says; on FAT, exFAT and network shares a renamed and edited note is matched by its bytes.
 - [ ] **Step 4: Run them to see them pass.** Run: `cargo nextest run --workspace` Expected: PASS.
 - [ ] **Step 5: Commit.**
 

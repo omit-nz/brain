@@ -13,6 +13,7 @@ mod import;
 mod inbox;
 mod mcp;
 mod meetings;
+mod memory_trim;
 mod offer;
 mod open;
 mod plugin;
@@ -21,6 +22,7 @@ mod room;
 mod runtime;
 mod sessions;
 mod setup;
+mod share;
 mod tutorial;
 mod usage;
 

@@ -2,6 +2,8 @@ mod dates;
 mod exemptions;
 mod gate;
 mod guard;
+mod mark;
+mod memory_trim;
 mod prose;
 mod vault;
 
@@ -1030,3 +1032,4 @@ fn a_title_from_the_file_name_is_not_the_notes_own() {
         "Watering"
     );
 }
+mod sharing;

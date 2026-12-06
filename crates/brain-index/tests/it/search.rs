@@ -1,4 +1,4 @@
-use brain_index::{Found, Hit, Index, Query, Scope, is_gap};
+use brain_index::{Found, Hit, Index, Query, Scope, Scores, is_gap};
 use brain_note::{Kind, Place};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 
@@ -171,6 +171,46 @@ fn a_reranked_search_keeps_only_what_answers() {
     assert!(!is_gap(&found));
 }
 
+/// A remembered score is the model's own: the same question over the same notes asks the model
+/// nothing and finds what a plain search finds, while another question is scored afresh.
+#[test]
+fn a_remembered_search_scores_each_pair_once() {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    let f = Fixture::new();
+    f.put(
+        "pruning.md",
+        "Prune the orchard in July, while the trees are dormant.\n",
+    );
+    f.put(
+        "spraying.md",
+        "Spray the orchard after the blossom has fallen.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let mut scores = Scores::default();
+    let mut ask = |text: &str| {
+        let mut q = query(text);
+        q.rerank = true;
+        let found = idx.search_remembering(&q, None, &mut scores).unwrap();
+        let ranked = |hits: &[Hit]| {
+            hits.iter()
+                .map(|h| (h.path.clone(), h.score))
+                .collect::<Vec<_>>()
+        };
+        let plain = idx.search(&q, None).unwrap();
+        assert_eq!(ranked(&found.hits), ranked(&plain.hits), "{text}");
+        assert_eq!(ranked(&found.near), ranked(&plain.near), "{text}");
+        scores.pairs_scored()
+    };
+    // Both notes hold "orchard", so both are judged on each question.
+    assert_eq!(ask("when is the orchard pruned"), 2);
+    assert_eq!(ask("when is the orchard pruned"), 2);
+    assert_eq!(ask("when is the orchard sprayed"), 4);
+}
+
 /// With no note that answers, a reranked search keeps nothing, and that is a gap, though the
 /// question's words matched.
 #[test]
@@ -279,16 +319,20 @@ fn a_short_shared_only_search_never_keeps_a_private_note() {
         "private.md",
         "---\nvisibility: private\n---\n# Meeting notes with the plumber\n\nThey asked for a meeting next Thursday.\n",
     );
+    f.put(
+        "open.md",
+        "# Meeting notes with the sparky\n\nThey asked for a meeting next Friday.\n",
+    );
     let mut idx = f.index();
     f.pass(&mut idx);
-    assert_eq!(paths(&judged(&idx, "meeting").hits), vec!["private.md"]);
+    f.share_all();
+    let mut mine = paths(&judged(&idx, "meeting").hits).join(" ");
+    assert!(mine.contains("private.md"), "{mine}");
     let mut q = query("meeting");
     q.rerank = true;
     q.scope = Scope::SharedOnly;
-    assert_eq!(
-        paths(&idx.search(&q, None).unwrap().hits),
-        Vec::<&str>::new()
-    );
+    mine = paths(&idx.search(&q, None).unwrap().hits).join(" ");
+    assert_eq!(mine, "open.md");
 }
 
 /// A word such as "the" or "our" says nothing about the topic, so a note need not hold it.
@@ -366,6 +410,7 @@ fn shared_only_never_shows_private_or_inbox_notes() {
     }
     let mut idx = f.index();
     f.pass(&mut idx);
+    f.share_all();
     let p = Concepts::new();
     idx.embed_pending(&p, 50, crate::today()).unwrap();
     let mut q = query("meridian");
@@ -463,6 +508,7 @@ fn a_hit_carries_its_body_and_place() {
 fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     let found = |words, reranked| Found {
         hits: Vec::new(),
+        near: Vec::new(),
         words,
         reranked,
     };
@@ -472,6 +518,89 @@ fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     );
     assert!(is_gap(&found(false, false)));
     assert!(!is_gap(&found(true, false)));
+}
+
+/// Invented notes for a keyword search no note answers: one on the subject, one on something else
+/// that shares a word with it.
+fn orchard() -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put(
+        "pruning.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    );
+    f.put(
+        "dentist.md",
+        "Book the dentist and write the date in my diary.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    (f, idx)
+}
+
+const BARELY: &str = "orchard pruning frost spray diary harvest";
+
+/// A search the floor leaves empty is still a gap, and says which notes came closest, apart from
+/// the hits, so nothing reads them as an answer.
+#[test]
+fn a_gap_names_the_closest_notes_apart_from_the_hits() {
+    let (_f, idx) = orchard();
+    let found = judged(&idx, BARELY);
+    assert_eq!(paths(&found.hits), Vec::<&str>::new());
+    assert!(is_gap(&found));
+    assert_eq!(paths(&found.near), vec!["pruning.md"]);
+}
+
+#[test]
+fn an_answered_search_names_no_closest_notes() {
+    let (_f, idx) = orchard();
+    let found = judged(&idx, "when are the apple trees pruned");
+    assert_eq!(paths(&found.hits), vec!["pruning.md"]);
+    assert_eq!(paths(&found.near), Vec::<&str>::new());
+}
+
+/// A close note another note has replaced is shown under its replacement, as a hit would be.
+#[test]
+fn a_close_note_lists_what_overtakes_it_above_it() {
+    let (f, mut idx) = orchard();
+    f.put("fix.md", "---\ncorrects: pruning.md\n---\nAugust now.\n");
+    f.pass(&mut idx);
+    let found = judged(&idx, BARELY);
+    assert_eq!(paths(&found.near), vec!["fix.md", "pruning.md"]);
+    assert_eq!(found.near[1].overtaken_by.as_deref(), Some("fix.md"));
+}
+
+#[test]
+fn only_the_three_closest_are_named() {
+    let (f, mut idx) = orchard();
+    for n in 1..5 {
+        f.put(
+            &format!("block{n}.md"),
+            &format!("# Orchard pruning\n\nPrune block {n} of the apple trees in July.\n"),
+        );
+    }
+    f.pass(&mut idx);
+    assert_eq!(judged(&idx, BARELY).near.len(), 3);
+}
+
+/// A shared-only search draws its close notes, and what overtakes them, from what is shared.
+#[test]
+fn a_shared_search_names_no_private_note_as_close() {
+    let (f, mut idx) = orchard();
+    f.put(
+        "mine.md",
+        "---\nvisibility: private\n---\n# Orchard pruning\n\nPrune the pear trees in July.\n",
+    );
+    f.put(
+        "fix.md",
+        "---\nvisibility: private\ncorrects: pruning.md\n---\nAugust now.\n",
+    );
+    f.pass(&mut idx);
+    f.share_all();
+    let mut q = query(BARELY);
+    q.rerank = true;
+    q.scope = Scope::SharedOnly;
+    let found = idx.search(&q, None).unwrap();
+    assert_eq!(paths(&found.near), vec!["pruning.md"]);
 }
 
 #[test]
@@ -532,4 +661,193 @@ fn every_reader_reads_the_record_not_the_line() {
     assert_eq!(written, [("a.md", a_said)], "written since");
     let hits = idx.search(&query("alpha"), None).unwrap().hits;
     assert_eq!(hits[0].said, Some(a_said), "a hit");
+}
+
+/// Forty notes one note links all score the same: a search keeps them in path order, whichever
+/// scope reads them and whatever order they were indexed in.
+#[test]
+fn notes_tied_by_links_go_by_path_in_either_scope() {
+    let f = Fixture::new();
+    let links: String = (0..40).map(|i| format!("[[s{i:02}]] ")).collect();
+    f.put("hub.md", &format!("gamma {links}\n"));
+    for i in 20..40 {
+        f.put(&format!("s{i:02}.md"), "a spoke\n");
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    for i in 0..20 {
+        f.put(&format!("s{i:02}.md"), "a spoke\n");
+    }
+    f.pass(&mut idx);
+    let want: Vec<String> = std::iter::once("hub.md".into())
+        .chain((0..30).map(|i| format!("s{i:02}.md")))
+        .collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let mut q = query("gamma");
+        q.limit = 50;
+        q.scope = scope;
+        assert_eq!(
+            paths(&idx.search(&q, None).unwrap().hits),
+            want,
+            "{scope:?}"
+        );
+    }
+}
+
+/// Copies of one text under one heading share a vector: of more than the 200 a lane keeps, the
+/// first by path are kept, whichever scope reads them and whatever order they were indexed in.
+#[test]
+fn notes_tied_by_vector_go_by_path_in_either_scope() {
+    let f = Fixture::new();
+    let text = "# Service\n\nthe automobile needs a service\n";
+    let put = |i: usize| f.put(&format!("s{i:03}.md"), text);
+    (200..260).for_each(put);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    (0..200).for_each(put);
+    f.pass(&mut idx);
+    f.share_all();
+    let p = Concepts::new();
+    idx.embed_pending(&p, 300, crate::today()).unwrap();
+    let want: Vec<String> = (0..200).map(|i| format!("s{i:03}.md")).collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let mut q = query("car");
+        q.limit = 300;
+        q.scope = scope;
+        assert_eq!(
+            paths(&idx.search(&q, Some(&p)).unwrap().hits),
+            want,
+            "{scope:?}"
+        );
+    }
+}
+
+/// Copies of one text score the same on words too: of more than the 200 a lane keeps, the first by
+/// path are kept.
+#[test]
+fn notes_tied_by_words_go_by_path_in_either_scope() {
+    let f = Fixture::new();
+    let put = |i: usize| f.put(&format!("s{i:03}.md"), "the automobile needs a service\n");
+    (200..260).for_each(put);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    (0..200).for_each(put);
+    f.pass(&mut idx);
+    f.share_all();
+    let want: Vec<String> = (0..200).map(|i| format!("s{i:03}.md")).collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let mut q = query("automobile");
+        q.limit = 300;
+        q.scope = scope;
+        assert_eq!(
+            paths(&idx.search(&q, None).unwrap().hits),
+            want,
+            "{scope:?}"
+        );
+    }
+}
+
+/// Copies tying below the cut go by path too.
+#[test]
+fn two_copies_tied_by_words_go_by_path() {
+    let f = Fixture::new();
+    f.put("b.md", "the automobile needs a service\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.put("a.md", "the automobile needs a service\n");
+    f.pass(&mut idx);
+    let hits = idx.search(&query("automobile"), None).unwrap().hits;
+    assert_eq!(paths(&hits), ["a.md", "b.md"]);
+}
+
+/// The tie that matters is the one at the cut, whatever scores better above it.
+#[test]
+fn a_tie_across_the_cut_under_better_notes_goes_by_path() {
+    let f = Fixture::new();
+    for i in 0..199 {
+        f.put(
+            &format!("b{i:03}.md"),
+            "the automobile needs a automobile\n",
+        );
+    }
+    f.put("s2.md", "the automobile needs a service\n");
+    f.put("s1.md", "the automobile needs a service\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.put("s0.md", "the automobile needs a service\n");
+    f.pass(&mut idx);
+    let mut q = query("automobile");
+    q.limit = 300;
+    let hits = idx.search(&q, None).unwrap().hits;
+    assert_eq!(hits.len(), 200);
+    assert_eq!(paths(&hits)[199], "s0.md");
+}
+
+/// Reading every match after a tie stays in the scope asked: private copies take none of the 200.
+#[test]
+fn a_shared_search_rereads_a_tie_in_its_own_scope() {
+    let f = Fixture::new();
+    let put = |i: usize| f.put(&format!("s{i:03}.md"), "the automobile needs a service\n");
+    (10..270).for_each(put);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    for i in 0..10 {
+        f.put(
+            &format!("s{i:03}.md"),
+            "---\nvisibility: private\n---\nthe automobile needs a service\n",
+        );
+    }
+    f.pass(&mut idx);
+    let mut q = query("automobile");
+    q.limit = 300;
+    q.scope = Scope::SharedOnly;
+    let want: Vec<String> = (10..210).map(|i| format!("s{i:03}.md")).collect();
+    assert_eq!(paths(&idx.search(&q, None).unwrap().hits), want);
+}
+
+/// A tie across the cut reads every match, and the word lane still votes for 200 of them only.
+#[test]
+fn a_note_past_the_word_cut_gets_no_word_vote() {
+    let f = Fixture::new();
+    for i in 0..259 {
+        f.put(
+            &format!("s{i:03}.md"),
+            "# Service\n\nthe automobile needs a service\n",
+        );
+    }
+    f.put("s259.md", "# Service\n\nthe automobile needs a car\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let p = Concepts::new();
+    idx.embed_pending(&p, 300, crate::today()).unwrap();
+    let mut q = query("automobile");
+    q.limit = 300;
+    let hits = idx.search(&q, Some(&p)).unwrap().hits;
+    // First by vector alone: one share of the vector weight, and nothing from words.
+    let last = hits.iter().find(|h| h.path == "s259.md").unwrap();
+    assert!((last.score - 1.0 / 6.0).abs() < 1e-9, "{}", last.score);
+}
+
+/// A link reaches the last by path of the notes that answer to its name, and a note linking
+/// itself weighs as if it did not.
+#[test]
+fn a_walk_follows_one_note_of_a_name_and_no_link_to_itself() {
+    let f = Fixture::new();
+    f.put("x.md", "gamma [[x]] [[x]] [[a]]\n");
+    f.put("y.md", "gamma [[b]]\n");
+    f.put("z.md", "delta [[dup]]\n");
+    f.put("a.md", "linked\n");
+    f.put("b.md", "linked\n");
+    f.put("one/dup.md", "linked\n");
+    f.put("two/dup.md", "linked\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let found = |word| idx.search(&query(word), None).unwrap().hits;
+    // x and y weigh the same, so what they link ties and goes by path.
+    assert_eq!(paths(&found("gamma"))[2..], ["a.md", "b.md"]);
+    assert_eq!(paths(&found("delta")), ["z.md", "two/dup.md"]);
 }

@@ -103,6 +103,7 @@ struct Surfaces {
 
 fn surfaces(h: &Home) -> Surfaces {
     h.run(&["index"]);
+    h.share_all();
     let mut m = Mcp::start(h);
     let query = json!({"query": "quokkaphrase"});
     let mine = m.text("search_my_brain", query.clone()).0;

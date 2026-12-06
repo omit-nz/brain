@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -5,8 +6,8 @@ use std::path::Path;
 use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
-    Lock, Privacy, archive, create_dir_private, create_new, ensure_private_file, file_id, remove,
-    rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
+    DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
+    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
 };
 
 #[test]
@@ -78,6 +79,41 @@ fn a_replace_refuses_a_file_changed_since_it_was_read() {
         fs::read_to_string(root.path().join(fresh)).unwrap(),
         "first\n"
     );
+}
+
+/// The flush is the slow part of a write, so a save made during it must still be seen.
+#[test]
+fn a_replace_compares_again_once_the_new_bytes_are_written() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("n.md");
+    fs::write(root.path().join(rel), "read\n").unwrap();
+    let held = || {
+        let mut held: Vec<String> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        held.sort();
+        held
+    };
+    let during = RefCell::new(Vec::new());
+    // Accepts until the new bytes are beside the file.
+    let refuse = |_: Option<&[u8]>| {
+        during.replace(held());
+        during.borrow().len() < 2
+    };
+    replace_unchanged(root.path(), rel, refuse, b"new\n", Privacy::Normal).unwrap_err();
+    assert_eq!(*during.borrow(), ["new\n", "read\n"]);
+    assert_eq!(held(), ["read\n"], "a refused write leaves nothing behind");
+}
+
+#[test]
+fn a_refused_replace_does_not_bring_back_a_moved_folder() {
+    let root = tempfile::tempdir().unwrap();
+    // Read from `clients`, which was renamed before the write.
+    let was = |now: Option<&[u8]>| now == Some(b"read\n".as_slice());
+    let rel = Path::new("clients/n.md");
+    replace_unchanged(root.path(), rel, was, b"new\n", Privacy::Normal).unwrap_err();
+    assert!(!root.path().join("clients").exists());
 }
 
 #[test]
@@ -242,6 +278,7 @@ fn a_write_to_a_linked_final_component_is_refused() {
 fn paths_that_leave_the_root_are_refused() {
     let root = tempfile::tempdir().unwrap();
     let inner = root.path().join("vault");
+    fs::create_dir(&inner).unwrap();
     write_atomic(&inner, Path::new("a.md"), b"a", Privacy::Normal).unwrap();
     let escapes = [Path::new("../x.md"), Path::new("a/../../x.md"), root.path()];
     for rel in escapes {
@@ -724,4 +761,142 @@ fn file_systems_without_stable_ids_fall_back_to_bytes() {
     for name in ["apfs", "ext4", "NTFS", "ReFS"] {
         assert!(stable_ids(name), "{name}");
     }
+}
+
+mod dialog;
+
+#[test]
+fn dir_id_text_round_trips() {
+    for id in [
+        DirId::Mac {
+            fsid: [0x0100_000e, 26],
+            inode: 7,
+            birth_ns: 1_700_000_000_000_000_001,
+        },
+        DirId::Windows {
+            volume: u64::MAX,
+            file: u128::MAX,
+        },
+        DirId::Linux {
+            volume: 0xfd01,
+            inode: 2,
+            birth_ns: -5,
+        },
+    ] {
+        assert_eq!(id.to_string().parse::<DirId>().unwrap(), id, "{id}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir_id(dir.path())
+        .unwrap()
+        .expect("the main disk keeps folder ids");
+    assert_eq!(held.to_string().parse::<DirId>().unwrap(), held);
+    for bad in ["", "m:1:2:3", "w:1:2", "x:1:2:3", "l:1:2:3:4"] {
+        assert!(bad.parse::<DirId>().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_negative_fsid_word_round_trips() {
+    let id = DirId::Mac {
+        fsid: [-1, 26],
+        inode: 7,
+        birth_ns: 3,
+    };
+    assert_eq!(id.to_string(), "m:ffffffff:1a:7:3");
+    assert_eq!(id.to_string().parse::<DirId>().unwrap(), id);
+}
+
+#[test]
+fn a_folders_identity_survives_a_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    let before = dir_id(&a).unwrap().expect("the main disk keeps folder ids");
+    std::fs::rename(&a, &b).unwrap();
+    assert_eq!(dir_id(&b).unwrap(), Some(before));
+    std::fs::create_dir(&a).unwrap();
+    assert_ne!(dir_id(&a).unwrap(), Some(before));
+    std::fs::write(dir.path().join("f"), "x").unwrap();
+    assert_eq!(dir_id(&dir.path().join("f")).unwrap(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_is_found_after_it_moved_while_nothing_held_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, into) = (dir.path().join("a"), dir.path().join("into"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&into).unwrap();
+    let id: DirId = dir_id(&a)
+        .unwrap()
+        .expect("the main disk keeps folder ids")
+        .to_string()
+        .parse()
+        .unwrap();
+    let moved = into.join("b");
+    std::fs::rename(&a, &moved).unwrap();
+    let found = id.resolve().expect("found where it went");
+    assert_eq!(found, moved.canonicalize().unwrap());
+    assert_eq!(dir_id(&found).unwrap().unwrap(), id);
+    std::fs::remove_dir(&moved).unwrap();
+    assert_eq!(id.resolve(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_directory_that_took_the_inode_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir_id(dir.path())
+        .unwrap()
+        .expect("the main disk keeps folder ids");
+    let DirId::Mac {
+        fsid,
+        inode,
+        birth_ns,
+    } = held
+    else {
+        panic!("{held}")
+    };
+    assert!(held.resolve().is_some());
+    let other = DirId::Mac {
+        fsid,
+        inode,
+        birth_ns: birth_ns + 1,
+    };
+    assert_eq!(other.resolve(), None);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn resolve_is_none_off_macos() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir_id(dir.path())
+        .unwrap()
+        .expect("the main disk keeps folder ids");
+    assert_eq!(held.resolve(), None);
+}
+
+#[test]
+fn a_file_system_without_stable_ids_has_no_dir_id() {
+    for name in ["exfat", "smbfs", "nfs"] {
+        assert!(!stable_ids(name), "{name}");
+    }
+}
+
+#[test]
+fn a_write_under_a_folder_that_is_gone_makes_nothing() {
+    use brain_platform::fs::{Privacy, create_new, ensure_private_file, write_atomic};
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("gone");
+    for rel in [".brain", "working-memory/p/a.md"] {
+        let rel = std::path::Path::new(rel);
+        assert!(write_atomic(&gone, rel, b"words\n", Privacy::Normal).is_err());
+        assert!(create_new(&gone, rel, b"words\n", Privacy::Normal).is_err());
+        assert!(ensure_private_file(&gone, rel).is_err());
+        assert!(!gone.exists(), "{}", rel.display());
+    }
+    // Folders under a root that is there are made as ever.
+    let rel = std::path::Path::new("a/b/c.md");
+    write_atomic(dir.path(), rel, b"words\n", Privacy::Normal).unwrap();
+    assert!(dir.path().join(rel).is_file());
 }

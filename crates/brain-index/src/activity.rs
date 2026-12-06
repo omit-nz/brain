@@ -192,11 +192,33 @@ impl Activity {
         door: Door,
         query: &str,
         area: Option<&str>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<i64> {
         self.conn.execute(
             "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)",
             params![at.to_string(), door.as_str(), query, area],
         )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Takes back a gap still open, and its count on `day`: it was no miss. Its row stays, so its
+    /// id never passes to a later gap while a recheck holds it, with an empty filled time that is
+    /// neither open nor ever counted as filled.
+    pub fn withdraw_gap(&self, id: i64, day: Date, door: Door) -> anyhow::Result<()> {
+        let gone = self.conn.execute(
+            "UPDATE gaps SET filled_at = '' WHERE id = ?1 AND filled_at IS NULL",
+            [id],
+        )?;
+        if gone > 0 {
+            let of = params![day.to_string(), Event::GapLogged.as_str(), door.as_str()];
+            self.conn.execute(
+                "UPDATE counts SET n = n - 1 WHERE day = ?1 AND kind = ?2 AND door = ?3",
+                of,
+            )?;
+            self.conn.execute(
+                "DELETE FROM counts WHERE day = ?1 AND kind = ?2 AND door = ?3 AND n <= 0",
+                of,
+            )?;
+        }
         Ok(())
     }
 
@@ -229,13 +251,14 @@ impl Activity {
         Ok(out)
     }
 
-    /// Marks a gap filled at `at`; a gap already filled keeps its first time.
-    pub fn fill_gap(&self, id: i64, at: Timestamp) -> anyhow::Result<()> {
-        self.conn.execute(
+    /// Marks a gap filled at `at`; a gap already filled keeps its first time. Says whether it
+    /// was open.
+    pub fn fill_gap(&self, id: i64, at: Timestamp) -> anyhow::Result<bool> {
+        let filled = self.conn.execute(
             "UPDATE gaps SET filled_at = ?2 WHERE id = ?1 AND filled_at IS NULL",
             params![id, at.to_string()],
         )?;
-        Ok(())
+        Ok(filled > 0)
     }
 
     /// How many gaps were filled at or after `since`.

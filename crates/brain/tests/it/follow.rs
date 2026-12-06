@@ -12,6 +12,7 @@ use super::Home;
 mod accepts;
 mod clearing;
 mod dated;
+mod moved;
 mod restore;
 
 /// Claude Code's projects folder, with one project's memory.

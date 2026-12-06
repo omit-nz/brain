@@ -1,5 +1,5 @@
-//! New notes: a capture lands in the inbox and a correction is a rule note that names the note it
-//! corrects. The CLI and the MCP server both write through here.
+//! New notes: a capture lands in the inbox and a correction is a note that names the note it
+//! corrects, under that note's title and kind. The CLI and the MCP server both write through here.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use brain_index::{Index, Noted};
-use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Place, Split, Vault, owner, rel_key};
+use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
 use jiff::ToSpan;
@@ -47,6 +47,8 @@ pub struct Written {
     pub rel: String,
     pub id: uuid::Uuid,
     pub title: String,
+    /// The title and body as the index will read them.
+    pub indexed: (String, String),
 }
 
 /// Writes `c` as a new inbox note owned by `me`. Its name is the slug of its title (or text),
@@ -92,7 +94,12 @@ pub fn write(
         note.len() as u64 <= MAX_NOTE_BYTES,
         "a capture is at most 2 MiB"
     );
-    let base = slug(c.title.unwrap_or(c.text));
+    // A correction shares its target's title, so its file says which of the two it is.
+    let named = c.title.unwrap_or(c.text);
+    let base = match c.corrects {
+        Some(_) => slug(&format!("correction {named}")),
+        None => slug(named),
+    };
     let inbox = &vault.layout.inbox;
     for n in 0.. {
         let name = match n {
@@ -102,7 +109,9 @@ pub fn write(
         let rel = inbox.join(name);
         match create_new(&vault.root, &rel, note.as_bytes(), Privacy::Normal) {
             Ok(()) => {
+                let title = Note::parse(&rel, &note, Place::Inbox).title;
                 return Ok(Written {
+                    indexed: (title, body.clone()),
                     rel: rel_key(&rel),
                     id,
                     title: c.title.unwrap_or_default().to_string(),
@@ -115,7 +124,7 @@ pub fn write(
     unreachable!("a name is always free")
 }
 
-/// Writes a rule note correcting the indexed note `target` (an id or a vault path) with `text`;
+/// Writes a note correcting the indexed note `target` (an id or a vault path) with `text`;
 /// the target itself is never edited.
 pub fn correct(
     vault: &Vault,
@@ -136,7 +145,8 @@ pub fn correct(
     let corrects = noted
         .frontmatter_id
         .map_or_else(|| noted.path.clone(), |u| u.to_string());
-    let title = format!("Correction: {}", noted.title);
+    // Earlier releases began a correction's title with this.
+    let title = noted.title.trim_start_matches("Correction: ");
     let written = write(
         vault,
         me,
@@ -144,8 +154,8 @@ pub fn correct(
         days,
         &Capture {
             text: &format!("{}\n\nCorrects [[{stem}]].", text.trim_end()),
-            title: Some(&title),
-            kind: Some(Kind::Rule),
+            title: Some(title),
+            kind: Some(noted.kind),
             corrects: Some(&corrects),
         },
     )?;

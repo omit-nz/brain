@@ -436,6 +436,7 @@ fn a_post_is_found_by_search_but_never_shared() {
         &["post", "the zanzibar deploy is green", "--title", "Deploy"],
     );
     h.run(&["index"]);
+    h.share_all();
     let mine = h.json(&["search", "--json", "zanzibar"]);
     let paths: Vec<&str> = mine["hits"]
         .as_array()

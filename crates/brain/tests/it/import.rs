@@ -969,7 +969,29 @@ fn an_import_reports_only_on_its_own_notes() {
     assert!(!out.contains("[[target]]"), "{out}");
     assert!(out.contains("brought.md -> [[no-such-note]]"), "{out}");
     assert!(
-        out.contains("visibility: 0 shared, 0 listed, 1 private"),
+        out.contains("visibility in the files: 0 say shared, 0 listed, 1 private"),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_report_does_not_say_notes_are_shared() {
+    let h = Home::new();
+    h.init();
+    let from = tempfile::tempdir().unwrap();
+    fs::write(
+        from.path().join("brought.md"),
+        "---\nsource: me\n---\nwords\n",
+    )
+    .unwrap();
+    let out = h.run(&[
+        "import",
+        "learning-loop",
+        "--from",
+        from.path().to_str().unwrap(),
+    ]);
+    assert!(
+        out.contains("visibility in the files: 0 say shared, 0 listed, 1 private"),
         "{out}"
     );
 }
@@ -1115,4 +1137,40 @@ fn a_long_open_search_sees_the_ledger_as_it_is_now() {
     assert!(search().contains("source_newer"));
     i.import(&[]);
     assert!(!search().contains("source_newer"), "the copy was updated");
+}
+
+#[test]
+fn a_moved_vaults_copies_still_say_their_source_moved_on() {
+    let (i, note, memory) = imported_birds();
+    let aside = tempfile::tempdir().unwrap();
+    let renamed = aside.path().join("renamed");
+    fs::rename(i.h.vault.path(), &renamed).unwrap();
+    // Every `brain` of a test runs from the old folder, so an empty one stays there.
+    fs::create_dir(i.h.vault.path()).unwrap();
+    i.h.run(&[
+        "init",
+        "--me",
+        "robin",
+        "--vault",
+        renamed.to_str().unwrap(),
+    ]);
+    i.h.run(&["index"]);
+    fs::write(&note, "the heron plan, revised\n").unwrap();
+    fs::write(&memory, "the egret plan, revised\n").unwrap();
+    assert!(flagged(&i.h, "heron"));
+    assert!(flagged(&i.h, "egret"));
+    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 2);
+}
+
+#[test]
+fn an_unreadable_follow_archive_does_not_fail_a_finished_import() {
+    let i = Import::new();
+    fs::write(
+        i.src.path().join("3-permanent/heron.md"),
+        "the heron plan\n",
+    )
+    .unwrap();
+    fs::write(i.h.home.path().join("data/follow-archive.json"), "not json").unwrap();
+    let said = i.import(&[]);
+    assert!(said.contains("new"), "{said}");
 }
