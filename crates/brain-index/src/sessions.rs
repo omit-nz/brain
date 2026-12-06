@@ -10,11 +10,11 @@ use brain_note::holds_secret;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
+use ll_core::rerank::rerank;
 use ll_core::scoring::fts_escape_or;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::db::Newer;
-use crate::embed::rerank;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
 

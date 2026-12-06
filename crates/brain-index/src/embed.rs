@@ -9,7 +9,6 @@ use anyhow::{Context, bail};
 use jiff::civil::Date;
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};
-use ll_core::rerank::RerankResult;
 use ort::environment::GlobalThreadPoolOptions;
 use rusqlite::params;
 
@@ -17,7 +16,8 @@ use crate::Index;
 
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
 /// forever on a file it cannot load, so a truncated, foreign or non-library file is refused here,
-/// by name. Never downloads a runtime.
+/// by name. Never downloads a runtime. The process's one thread pool is given here, before any
+/// model can load, so no caller can reach a model without it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
     let ort = PathBuf::from(
         std::env::var_os("ORT_DYLIB_PATH")
@@ -37,6 +37,7 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
             ort.display()
         )
     })?;
+    share_threads()?;
     Ok(ort)
 }
 
@@ -54,7 +55,6 @@ pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
     }
     runtime()?;
     let (model, tokenizer) = ensure_model()?;
-    share_threads()?;
     Ok(Box::new(BgeSmallProvider::from_files(&model, &tokenizer)?))
 }
 
@@ -64,8 +64,7 @@ const THREADS: usize = 4;
 
 /// Gives this process one ONNX Runtime pool of `THREADS`, whose idle threads sleep. Left to
 /// itself a model gets a thread a core, spinning between pieces of work, which cost a search
-/// several times the CPU and made it no quicker. Counts only before the first model loads, and
-/// needs a runtime that loads.
+/// several times the CPU and made it no quicker. Counts only before the first model loads.
 fn share_threads() -> anyhow::Result<()> {
     let pool = GlobalThreadPoolOptions::default()
         .with_intra_threads(THREADS)?
@@ -73,16 +72,6 @@ fn share_threads() -> anyhow::Result<()> {
     // `false` is a later call, with the pool already given.
     ort::init().with_global_thread_pool(pool).commit();
     Ok(())
-}
-
-/// The cross-encoder's judgement of `documents` for `query`, best first.
-pub(crate) fn rerank(query: &str, documents: &[(String, String)], top: usize) -> Vec<RerankResult> {
-    if runtime().is_ok()
-        && let Err(e) = share_threads()
-    {
-        eprintln!("brain: the reranker takes every core: {e:#}");
-    }
-    ll_core::rerank::rerank(query, documents, top)
 }
 
 /// A text every working embedder takes, used to tell a failing embedder from failing notes.

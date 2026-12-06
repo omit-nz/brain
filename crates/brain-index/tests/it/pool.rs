@@ -1,15 +1,14 @@
 //! What a reranked search costs the machine.
 
-use std::time::Instant;
-
 use brain_index::Query;
-use cpu_time::ProcessTime;
+use cpu_time::{ProcessTime, ThreadTime};
 
 use super::Fixture;
 
 /// Left to its defaults, ONNX Runtime spins a thread on every spare core between pieces of work,
 /// so a search cost several times the work in it. Short notes leave those threads mostly idle,
-/// where spinning is nearly all they cost.
+/// where spinning is nearly all they cost. The searching thread's own time is the measure of the
+/// work, so the ratio of the process's CPU to it does not move with how loaded the machine is.
 #[test]
 fn a_reranked_search_leaves_idle_threads_asleep() {
     assert!(
@@ -32,13 +31,13 @@ fn a_reranked_search_leaves_idle_threads_asleep() {
     };
     // The first search loads the model, which is not what is measured.
     idx.search(&q, None).unwrap();
-    let (cpu, from) = (ProcessTime::now(), Instant::now());
+    let (cpu, work) = (ProcessTime::now(), ThreadTime::now());
     for _ in 0..20 {
         idx.search(&q, None).unwrap();
     }
-    let (spent, wall) = (cpu.elapsed().as_secs_f64(), from.elapsed().as_secs_f64());
+    let (spent, worked) = (cpu.elapsed().as_secs_f64(), work.elapsed().as_secs_f64());
     assert!(
-        spent < 1.7 * wall,
-        "20 searches took {wall:.2} s and cost {spent:.2} CPU seconds"
+        spent < 2.5 * worked,
+        "20 searches took {worked:.2} s of the searching thread and cost {spent:.2} CPU seconds"
     );
 }
