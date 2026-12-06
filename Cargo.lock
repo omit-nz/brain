@@ -368,6 +368,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-serve"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "brain-index",
+ "brain-note",
+ "brain-platform",
+ "brain-release",
+ "ed25519-dalek",
+ "jiff",
+ "ll-core",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "brain-usage"
 version = "0.6.0"
 dependencies = [

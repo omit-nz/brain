@@ -1,0 +1,158 @@
+use brain_serve::{Refused, build};
+
+use crate::{at, models, release, today};
+
+const CAPITAL: &str = "# France\n\nParis is the capital and largest city of France.\n";
+
+fn long_note() -> String {
+    format!(
+        "# Filler\n\n{}\n",
+        "Sentence number 0 says nothing of capitals, only of filler words and more filler. Sentence number 1 says nothing of capitals, only of filler words and more filler. Sentence number 2 says nothing of capitals, only of filler words and more filler. Sentence number 3 says nothing of capitals, only of filler words and more filler. Sentence number 4 says nothing of capitals, only of filler words and more filler. Sentence number 5 says nothing of capitals, only of filler words and more filler. Sentence number 6 says nothing of capitals, only of filler words and more filler. Sentence number 7 says nothing of capitals, only of filler words and more filler. Sentence number 8 says nothing of capitals, only of filler words and more filler. Sentence number 9 says nothing of capitals, only of filler words and more filler. Sentence number 10 says nothing of capitals, only of filler words and more filler. Sentence number 11 says nothing of capitals, only of filler words and more filler. Sentence number 12 says nothing of capitals, only of filler words and more filler. Sentence number 13 says nothing of capitals, only of filler words and more filler. Sentence number 14 says nothing of capitals, only of filler words and more filler. Sentence number 15 says nothing of capitals, only of filler words and more filler. Sentence number 16 says nothing of capitals, only of filler words and more filler. Sentence number 17 says nothing of capitals, only of filler words and more filler. Sentence number 18 says nothing of capitals, only of filler words and more filler. Sentence number 19 says nothing of capitals, only of filler words and more filler. Sentence number 20 says nothing of capitals, only of filler words and more filler. Sentence number 21 says nothing of capitals, only of filler words and more filler. Sentence number 22 says nothing of capitals, only of filler words and more filler. Sentence number 23 says nothing of capitals, only of filler words and more filler. Sentence number 24 says nothing of capitals, only of filler words and more filler. Sentence number 25 says nothing of capitals, only of filler words and more filler. Sentence number 26 says nothing of capitals, only of filler words and more filler. Sentence number 27 says nothing of capitals, only of filler words and more filler. Sentence number 28 says nothing of capitals, only of filler words and more filler. Sentence number 29 says nothing of capitals, only of filler words and more filler. Sentence number 30 says nothing of capitals, only of filler words and more filler. Sentence number 31 says nothing of capitals, only of filler words and more filler. Sentence number 32 says nothing of capitals, only of filler words and more filler. Sentence number 33 says nothing of capitals, only of filler words and more filler. Sentence number 34 says nothing of capitals, only of filler words and more filler. Sentence number 35 says nothing of capitals, only of filler words and more filler. Sentence number 36 says nothing of capitals, only of filler words and more filler. Sentence number 37 says nothing of capitals, only of filler words and more filler. Sentence number 38 says nothing of capitals, only of filler words and more filler. Sentence number 39 says nothing of capitals, only of filler words and more filler. Sentence number 40 says nothing of capitals, only of filler words and more filler. Sentence number 41 says nothing of capitals, only of filler words and more filler. Sentence number 42 says nothing of capitals, only of filler words and more filler. Sentence number 43 says nothing of capitals, only of filler words and more filler. Sentence number 44 says nothing of capitals, only of filler words and more filler. Sentence number 45 says nothing of capitals, only of filler words and more filler. Sentence number 46 says nothing of capitals, only of filler words and more filler. Sentence number 47 says nothing of capitals, only of filler words and more filler. Sentence number 48 says nothing of capitals, only of filler words and more filler. Sentence number 49 says nothing of capitals, only of filler words and more filler. Sentence number 50 says nothing of capitals, only of filler words and more filler. Sentence number 51 says nothing of capitals, only of filler words and more filler. Sentence number 52 says nothing of capitals, only of filler words and more filler. Sentence number 53 says nothing of capitals, only of filler words and more filler. Sentence number 54 says nothing of capitals, only of filler words and more filler. Sentence number 55 says nothing of capitals, only of filler words and more filler. Sentence number 56 says nothing of capitals, only of filler words and more filler. Sentence number 57 says nothing of capitals, only of filler words and more filler. Sentence number 58 says nothing of capitals, only of filler words and more filler. Sentence number 59 says nothing of capitals, only of filler words and more filler."
+    )
+}
+
+#[test]
+fn a_taken_release_answers_with_its_own_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = long_note();
+    let release = release(&[("capital.md", CAPITAL), ("long.md", &long)]);
+    let models = models();
+    let built = build(dir.path(), &release, &models, None, at(2000)).unwrap();
+    let answer = built
+        .ask(&models, "what is the capital of France", 5, today())
+        .unwrap();
+    assert!(answer.answered);
+    let first = &answer.passages[0];
+    assert_eq!(first.note, "capital.md");
+    assert!(CAPITAL.contains(first.text.as_str()));
+    assert_eq!(first.approved_at, at(1000));
+    assert_eq!(answer.number, 1);
+    for p in &answer.passages {
+        let headline = format!("{}\n{}", p.title, p.text);
+        assert!((models.tokens)(&headline) <= brain_release::PASSAGE_TOKENS);
+    }
+}
+
+#[test]
+fn a_question_nothing_answers_is_not_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = release(&[("capital.md", CAPITAL)]);
+    let models = models();
+    let built = build(dir.path(), &release, &models, None, at(2000)).unwrap();
+    let answer = built
+        .ask(&models, "how long do I bake sourdough bread", 5, today())
+        .unwrap();
+    assert!(!answer.answered);
+    assert!(answer.passages.is_empty());
+}
+
+#[test]
+fn a_headline_with_a_colon_and_quotes_comes_back_as_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = "# Animals\n\n## Say \"no\": when\n\nWombats make cube shaped droppings.\n";
+    let release = release(&[("animals.md", note)]);
+    let models = models();
+    let built = build(dir.path(), &release, &models, None, at(2000)).unwrap();
+    let answer = built
+        .ask(&models, "what shape are wombat droppings", 5, today())
+        .unwrap();
+    assert_eq!(answer.passages[0].heading, "Say \"no\": when");
+}
+
+#[test]
+fn two_notes_of_the_same_words_each_keep_their_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = release(&[("a.md", CAPITAL), ("b.md", CAPITAL)]);
+    let models = models();
+    let built = build(dir.path(), &release, &models, None, at(2000)).unwrap();
+    let answer = built
+        .ask(&models, "what is the capital of France", 5, today())
+        .unwrap();
+    let mut notes: Vec<&str> = answer.passages.iter().map(|p| p.note.as_str()).collect();
+    notes.sort();
+    assert_eq!(notes, ["a.md", "b.md"]);
+}
+
+#[test]
+fn a_question_or_limit_out_of_range_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = release(&[("capital.md", CAPITAL)]);
+    let models = models();
+    let built = build(dir.path(), &release, &models, None, at(2000)).unwrap();
+    let words = |n: usize| vec!["capital"; n].join(" ");
+    // Each word is two tokens here, so 60 words are 120 tokens.
+    assert!(matches!(
+        built.ask(&models, &words(61), 5, today()),
+        Err(Refused::Question)
+    ));
+    assert!(built.ask(&models, &words(60), 5, today()).is_ok());
+    assert!(matches!(
+        built.ask(&models, "  ", 5, today()),
+        Err(Refused::Question)
+    ));
+    assert!(matches!(
+        built.ask(&models, "capital", 0, today()),
+        Err(Refused::Limit)
+    ));
+    assert!(matches!(
+        built.ask(&models, "capital", 11, today()),
+        Err(Refused::Limit)
+    ));
+    assert!(built.ask(&models, "capital", 1, today()).is_ok());
+    assert!(built.ask(&models, "capital", 10, today()).is_ok());
+}
+
+#[test]
+fn ask_order_and_notes_match_the_index_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = release(&[("capital.md", CAPITAL), ("long.md", &long_note())]);
+    let models = models();
+    let built = build(dir.path(), &release, &models, None, at(2000)).unwrap();
+    let question = "what is the capital of France";
+    let answer = built.ask(&models, question, 5, today()).unwrap();
+    let index = brain_index::Index::open(built.data()).unwrap();
+    let query = brain_index::Query {
+        text: question,
+        limit: 5,
+        kinds: None,
+        scope: brain_index::Scope::Mine,
+        rerank: true,
+        today: today(),
+    };
+    let found = index.search(&query, Some(&*models.embedder)).unwrap();
+    assert_eq!(found.hits.len(), answer.passages.len());
+    for (hit, passage) in found.hits.iter().zip(&answer.passages) {
+        assert!(hit.body.contains(passage.text.trim()), "{}", hit.path);
+    }
+}
+
+/// The cross-encoder reads a question of 120 tokens and a passage of 380 beside it whole: an
+/// answer in the passage's last words still moves the score, so nothing is cut at the window.
+#[test]
+fn the_cross_encoder_reads_a_full_passage_beside_a_full_question() {
+    let count = brain_index::embed::tokens().unwrap();
+    let mut question = String::from("what is the capital of France");
+    while count(&question) < brain_serve::QUESTION_TOKENS {
+        question.push_str(" and");
+    }
+    assert_eq!(count(&question), brain_serve::QUESTION_TOKENS);
+    let passage = |tail: &str| {
+        let mut text = String::from("France\n");
+        while count(&format!("{text} the {tail}")) < brain_release::PASSAGE_TOKENS {
+            text.push_str(" the");
+        }
+        format!("{text} {tail}")
+    };
+    let score = |text: String| {
+        assert!(
+            count(&text) <= brain_release::PASSAGE_TOKENS + 2,
+            "{}",
+            count(&text)
+        );
+        ll_core::rerank::rerank(&question, &[("p.md".to_string(), text)], 1)[0].score
+    };
+    let answering = score(passage("Paris is the capital of France."));
+    let silent = score(passage("Tulips are the flowers of a spring."));
+    eprintln!("SCORES {answering} {silent}");
+    assert!(answering > silent + 1.0, "{answering} {silent}");
+}
