@@ -8,6 +8,7 @@ use std::path::Path;
 use brain_report::{Door, Event};
 use jiff::Timestamp;
 use jiff::civil::Date;
+use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db;
@@ -15,6 +16,7 @@ use crate::db;
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/activity/0001_activity.sql"),
     include_str!("../migrations/activity/0002_sends.sql"),
+    include_str!("../migrations/activity/0003_misses.sql"),
 ];
 
 pub struct Activity {
@@ -29,6 +31,30 @@ pub struct Gap {
     pub door: Door,
     pub query: String,
     pub area: Option<String>,
+}
+
+/// What a session said brain missed, as it said it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Miss {
+    pub id: i64,
+    pub at: Timestamp,
+    pub door: Door,
+    pub kind: String,
+    pub query: String,
+    pub expected: String,
+    pub truth: String,
+    pub source: String,
+    pub shown: Option<String>,
+}
+
+/// A miss as it is reported.
+pub struct Reported<'a> {
+    pub kind: &'a str,
+    pub query: &'a str,
+    pub expected: &'a str,
+    pub truth: &'a str,
+    pub source: &'a str,
+    pub shown: Option<&'a str>,
 }
 
 /// A day's report as ledgered: the bytes sent, their signature and what came of sending them.
@@ -259,6 +285,63 @@ impl Activity {
             params![id, at.to_string()],
         )?;
         Ok(filled > 0)
+    }
+
+    pub fn report_miss(&self, at: Timestamp, door: Door, r: &Reported) -> anyhow::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO misses(at, door, kind, query, expected, truth, source, shown)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                at.to_string(),
+                door.as_str(),
+                r.kind,
+                r.query,
+                r.expected,
+                r.truth,
+                r.source,
+                r.shown
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Every reported miss, newest first.
+    pub fn misses(&self) -> anyhow::Result<Vec<Miss>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, at, door, kind, query, expected, truth, source, shown FROM misses
+             ORDER BY at DESC, id DESC",
+        )?;
+        let rows = st.query_map([], |r| {
+            let at: String = r.get(1)?;
+            Ok(Miss {
+                id: r.get(0)?,
+                at: at.parse().map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(e))
+                })?,
+                door: Door::parse(&r.get::<_, String>(2)?).unwrap_or(Door::Other),
+                kind: r.get(3)?,
+                query: r.get(4)?,
+                expected: r.get(5)?,
+                truth: r.get(6)?,
+                source: r.get(7)?,
+                shown: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// This store's own name, made the first time it is asked for, so a miss is told apart from
+    /// one with the same number in another store.
+    pub fn store_id(&self) -> anyhow::Result<String> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('store', ?1)",
+            [uuid::Uuid::now_v7().to_string()],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'store'", [], |r| {
+                r.get(0)
+            })?)
     }
 
     /// How many gaps were filled at or after `since`.
