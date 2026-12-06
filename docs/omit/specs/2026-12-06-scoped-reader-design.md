@@ -1,6 +1,6 @@
 # A scoped reader: a session that reads part of brain and posts only to its own room
 
-Status: designed, not built. 6 December 2026. Written against `origin/main` at `f320ca9`.
+Status: designed, not built. 6 December 2026. Written against `origin/main` at `f320ca9`. One cold review, folded.
 
 ## Questions for the person
 
@@ -25,7 +25,7 @@ The numbers are the principles of `VISION.md`.
 ## Done means
 
 - A session started from a seat the person named as a reader can search only the notes in its folders, read only its rooms, and post only to the rooms it may post to, under its own name.
-- Through brain, that session cannot write a note, a correction or a confirmation, cannot share or stop sharing, and is shown no past session text, no due notes and no memory index.
+- Through brain, that session cannot write a note, a correction or a confirmation, cannot share or stop sharing, and is shown no past session text, no due notes and no memory index. The only files it adds to the notes folder are its own posts.
 - A note tagged `no-ai`, a note in an inbox or a `private` folder, and a note brain withholds for a credential are never shown to a reader, wherever they sit.
 - A refused call says in one sentence that this session reads part of brain. A search that finds nothing says it searched part of brain, so the session never concludes that the person has no such note.
 - A session that is not a reader behaves exactly as it does today.
@@ -61,7 +61,7 @@ What does not hold:
 - `--as` on `brain mcp` only sets the default name for posts and for what is new. A call can pass another name (`mcp.rs:865`, `mcp.rs:890`).
 - Every session can call `capture`, `correct`, `confirm`, `share` and `share_off`. `confirm` rewrites the note's own file, and `share_off` writes brain's record at once with no question (`crates/brain/src/capture.rs:210`, `crates/brain/src/share.rs:225`).
 - The tool list is fixed when brain is built. Every server lists all fourteen (`crates/brain/tests/it/mcp.rs:204`).
-- The session start hook shows up to five due notes and the text of each configured memory index, unfiltered (`crates/brain/src/brief.rs:42`).
+- The session start hook shows up to five due notes and the text of each configured memory index, unfiltered (`crates/brain/src/brief.rs:24`).
 - The command line is unfiltered: `brain search`, `brain show <any path in the vault>`, `brain due`, `brain inbox`, `brain transcripts search`, `brain room`.
 - No rule reads a `no-ai` tag. `VISION.md` states it as a principle; the function is planned in `docs/omit/plans/2026-12-06-knowledge-service-1-release.md`, Task 1, with no caller in search.
 - The index holds no company or client for a note, and no frontmatter key beyond the ones it parses. Tags are stored and searched as words, and nothing filters on them.
@@ -79,7 +79,7 @@ One fact the design rests on: a server Claude Code starts carries its seat's fol
 
 ### Ruling 1: a reader is a seat the person named, and the reader passes nothing
 
-A scope lives in brain's own `config.toml`, which no tool can change:
+A scope lives in brain's own `config.toml`, which no brain tool changes for a reader:
 
 ```toml
 [readers.books]
@@ -88,21 +88,25 @@ read = ["4-projects/acme", "rooms/books", "rooms/deals"]
 post = ["books"]
 ```
 
-When any brain process starts (the server, a hook, a command), it reads `CLAUDE_CONFIG_DIR`. If that folder, resolved, is a reader's `seat`, the process is that reader for its whole life. It is decided once, at start, and no tool argument, flag or later config change in that process widens it. A scope that names more is picked up at the next start.
+`readers` is a field of the config brain reads and writes, so a save by setup, connect or sharing keeps every entry as it was. An entry dropped by a save would turn a reader into a full session, so a test holds it.
+
+When any brain process starts (the server, a hook at any of its points, a command), it reads `CLAUDE_CONFIG_DIR`. If that folder, resolved, is a reader's `seat`, the process is that reader for its whole life. It is decided once, at start, and no tool argument, flag or later config change in that process widens it. A scope that names more is picked up at the next start.
 
 There is no `--reader` flag and no tool argument that names a reader. A session cannot ask to be a different reader or to be none.
 
 A seat with no entry is a full session, as today. That is the one place this fails open, and it is on purpose: the person's ordinary sessions must not need an entry. A reader must therefore have a seat of its own. Two sessions that share a seat share a scope.
 
-Doubt shows nothing. A reader whose entry cannot be read, whose `seat` is named by two entries, whose `read` holds a path that leaves the notes folder, or whose `post` names a room that is not a room name, makes every brain process from that seat refuse every call with one sentence that names the config fault. It never runs as a full session and never runs with part of a scope.
+Doubt shows nothing, for anyone. A fault in any reader's entry is a fault in the config, and brain treats it as it treats a config it cannot read today: every brain process, from every seat, refuses with one sentence that names the fault, until it is mended. A fault cannot be pinned to one seat, because the fault may be the seat's name itself. The faults: an entry that cannot be read; a `seat` that is not a full path to a folder that exists; a `seat` that is Claude Code's default folder, since a session from there carries no variable and could not be told from the person's own terminal; one `seat` named by two entries; a `read` folder that leaves the notes folder, or is itself an inbox or a folder named `private`; a `post` that is not a room name. The entry is written by brain after the same checks (below), so a fault means a hand edit, and the person sees it in their own next session.
 
-`brain connect claude-code`, run from a reader's seat, registers the same server line as today. The name the reader posts under is its config name (`books`); `--as` is refused for a reader.
+A reader is connected from a full session, never from its own seat: `brain connect claude-code --seat <folder>` registers today's server line in that seat by running `claude` with the seat's folder in its environment. The process that runs it is the person's own, so it is not a reader. From a reader's seat `connect` is refused like every other command (Ruling 6). The name a reader posts and reads rooms under is its config name (`books`); `--as` with `--seat` of a reader is refused.
+
+The plan's first task proves the one thing not yet seen: that a hook, at each of its points, carries `CLAUDE_CONFIG_DIR` as the server and the shell do. It prints the environment from a hook in a named seat. If a hook does not carry it, the build stops and this ruling comes back to the person; no second way of naming a reader is added quietly.
 
 ### Ruling 2: in or out is a folder, and a room is a folder
 
 `read` is a list of folders inside the notes folder. A note is in scope when all of these hold:
 
-- its path is under one of the `read` folders, compared exactly as `share` compares its folder;
+- its path is under one of the `read` folders, compared exactly as `share` compares its folder, whole folder names only, so `rooms/book` does not grant `rooms/books`;
 - it is not in an inbox or under a folder named `private`, at any depth (`named_private`, the rule sharing already uses);
 - it is not tagged `no-ai`, by the one rule `kept_from_ai` (a tag in frontmatter, any case, with or without `#`, or a `#no-ai` word in the body; frontmatter that cannot be read counts as tagged);
 - it has a row at all, so a note withheld for a credential is out.
@@ -115,9 +119,13 @@ Why folders and not tags: a folder grant is one the person can see whole, it is 
 
 The `no-ai` answer is stored when a note is indexed, as a new column, so a search does not read files. This changes what a note parses to, so the rules version goes up and the index rereads every note once.
 
+Order with the knowledge service work, which also needs the rule: its plan's Task 1 owns the function `kept_from_ai`, its tests and its section of `docs/visibility.md`, and adds no column. This spec owns the column and the one rise of the rules version. If Task 1 has not merged when this is built, this build carries Task 1 exactly as that plan writes it and that plan drops it; the function is never written twice.
+
 ### Ruling 3: the scope narrows the notes themselves, not each tool
 
 A reader's connection to the index sees only the in-scope rows, at the lowest level: the same way `shared_notes` narrows a shared search today, applied to the base every query reads. Words, vectors, links, the reranker's pool, the close notes, the lookup of a note by id or path, and the "overtaken by" marks all inherit it. No query written later needs to remember it.
+
+The plan names every table a query can reach a note through and shows each is reached only by way of the narrowed set: the notes, their text and word index, their vectors, their links, the record joined to them, and the marks of what overtakes what. Today's shared view narrows the notes alone and every other table is joined to it by id; a reader's base is built the same way, and the first test below is what proves no table was missed.
 
 A note out of scope does not exist for a reader. An in-scope note overtaken by an out-of-scope one shows no mark, as a shared search already does when the views disagree.
 
@@ -129,12 +137,14 @@ Built as an allow list, so a tool added to brain later is not a reader's until s
 |---|---|
 | `search_my_brain` | searches the in-scope notes; never adds past session text |
 | `room_list` | lists only rooms under a `read` folder |
-| `room_read`, `room_new` | read a room under a `read` folder; any other is refused |
+| `room_read`, `room_new` | read a room under a `read` folder; any other is refused. What is new is kept under the reader's own name; an `as` that is not its name is refused |
 | `room_post` | posts to a room in `post`, as the reader's own name; any other room, or an `as` that is not its name, is refused |
 
 `capture`, `correct`, `confirm`, `due`, `share`, `share_off`, `tutorial`, `setup` and `search_company` are not listed and not callable. `search_company` is left out because its rule is about colleagues, and a reader that saw two searches with two meanings of "part" would read both wrongly.
 
 `post` and `read` are separate on purpose. A reader may post to a room it cannot read (a drop box), and read a room it cannot post to.
+
+Outside the notes folder a reader writes what any session's calls write in brain's data folder: its own list of posts it has been shown, the record of its calls (names and sizes, never reply text) and the gap log. It cannot touch another name's list, because it cannot give another name.
 
 A reader that learns something worth keeping posts it to its room. A full session, or the person, saves it from there. That is the only path from a reader into the notes, and it passes a session that may write.
 
@@ -148,7 +158,7 @@ One sentence, the same shape everywhere, naming the reader and never what lies o
 - a post to a room it may not post to: `This session reads brain as books, and may post only to: books.`
 - an `as` that is not its name: `This session posts as books.`
 - a command it may not run: `This session reads brain as books; that command is not open to it.`
-- a config fault: `brain cannot tell what this session may read (<fault>), so it shows nothing.`
+- a config fault, to every session: `brain cannot tell what each session may read (<fault>), so it shows nothing until that is mended.`
 
 A refused room and a room that does not exist give the same sentence, so a refusal confirms nothing.
 
@@ -156,9 +166,9 @@ A search with no answer says: `Nothing in the part of brain this session reads a
 
 ### Ruling 6: hooks and commands follow the same rule
 
-- The session start hook says nothing to a reader: no due notes, no memory index, no setup offer. Index notices are for the person and are not shown.
+- A hook says nothing to a reader at any of its points (session start, prompt, stop, session end): no due notes, no memory index, no setup offer, and no reflex runs, since a reflex added later may read notes. Index notices are for the person and are not shown.
 - The post-write hook is unchanged. It speaks only of the file the session itself just wrote.
-- From a reader's shell, `brain search` and `brain room` run with the reader's scope and rules. `brain mcp`, `brain hook`, `brain --version` and `brain --help` run. Every other command is refused with the sentence above. This too is an allow list.
+- From a reader's shell, `brain search` and `brain room` run with the reader's scope and rules. `brain mcp`, `brain hook`, `brain --version` and `brain --help` run. Every other command, `connect` included, is refused with the sentence above. This too is an allow list.
 
 ### Ruling 7: rooms gain permissions by this, and only this
 
@@ -179,8 +189,9 @@ Not held by brain, and not claimable by any design inside brain:
 - The notes are plain files owned by the same user. A reader with a shell can open the notes folder, brain's data folder (the index holds every note's text) or the call records directly.
 - A reader with a shell can start `brain` with `CLAUDE_CONFIG_DIR` unset and be a full session.
 - A reader that can edit its own seat's files can change which server its next session starts.
+- A reader whose file tools can write brain's `config.toml` can widen or remove its own entry.
 
-All three close only outside brain, in the seat's sandbox: no read of the notes folder or brain's data and config folders, no write to the seat's own server entry and settings. The server Claude Code starts is not inside the shell's sandbox, so it still reads the notes while the shell cannot, and `brain search` from that shell then fails closed for lack of the files. Whether Claude Code's sandbox holds those refusals on a given computer is for the seat's own probe to show. Until it does, a reader is a guard against reaching too far through brain, and brain's own words (the README, the reader's instructions) say exactly that.
+All three close only outside brain, in the seat's sandbox: no read or write of the notes folder or brain's data and config folders, no write to the seat's own server entry and settings. The server Claude Code starts is not inside the shell's sandbox, so it still reads the notes while the shell cannot, and `brain search` from that shell then fails closed for lack of the files. Whether Claude Code's sandbox holds those refusals on a given computer is for the seat's own probe to show. Until it does, a reader is a guard against reaching too far through brain, and brain's own words (the README, the reader's instructions) say exactly that.
 
 ## Code
 
@@ -188,7 +199,7 @@ All three close only outside brain, in the seat's sandbox: no read of the notes 
 |---|---|
 | `brain-note` | `kept_from_ai` (from the knowledge service plan, Task 1; whichever lands first carries it); a `Scope` of folders with one `holds(rel)` beside `Sharing::effective`; the rules version goes up |
 | `brain-index` | a `no_ai` column, filled at reindex; the reader's narrowed base and its tests beside the shared-only ones |
-| `brain` | `[readers.<name>]` in `Config`, with the checks of Ruling 1; the reader decided once in `main` and handed to the server, the hook and the commands; the five-tool router; the reader's instructions; the refusal sentences in one place |
+| `brain` | `[readers.<name>]` as a field of `Config` that every save keeps, with the checks of Ruling 1; `connect --seat`; the reader decided once in `main` and handed to the server, the hook and the commands; the five-tool router; the reader's instructions; the refusal sentences in one place |
 | `docs/visibility.md` | a section "Readers" with "What holds, and what does not" in full |
 
 Left to the builder: how the narrowed base is made in SQLite (a view over `notes` is the pattern in the code), the names of types and columns, and how the gap log carries a reader's name.
@@ -205,15 +216,15 @@ All notes and names are made up.
 
 **A reader cannot see what is outside.** Through the real server, started with a reader's seat in its environment, over a vault that holds one word in six notes: one in scope, one outside every `read` folder, one in scope tagged `no-ai` in each spelling the rule knows, one in scope under `private/`, one in scope in an inbox, and one out-of-scope note that an in-scope note links to and that overtakes it. With a vector embedder and the reranker on. The search returns the first note only, in its hits and in its close notes, with no overtaken mark and no session text. The same vault through a full session returns what it returns today.
 
-**A reader cannot write a shared note.** The server's tool list is exactly the five. Each of the nine other names is called and fails as unknown. Then every listed tool is called with every argument set, including rooms outside `post`, an `as` that is not its name, and a room name that tries to leave `rooms/`. The notes folder is walked before and after: the only new files are under the `post` rooms, each with the reader's name as author, and no existing file has changed by a byte. brain's record of sharing is unchanged.
+**A reader cannot write a shared note.** The server's tool list is exactly the five. Each of the nine other names is called and fails as unknown. Then every listed tool is called with every argument set, including rooms outside `post`, an `as` that is not its name, and a room name that tries to leave `rooms/`. The notes folder is walked before and after: the only new files are under the `post` rooms, each with the reader's name as author, and no existing file has changed by a byte. brain's record of sharing is unchanged, and so is the list of shown posts kept under any other name.
 
 **A new tool is not a reader's.** A test lists every tool the full server offers and fails when one is neither in the reader's five nor in a written list of tools a reader does not get, so adding a tool forces the choice.
 
 **Rooms.** `room_list` shows only in-scope rooms. `room_read` and `room_new` on a room outside scope, and on a room that does not exist, give the same sentence. A reader with `post` but not `read` on a room posts and cannot read it back.
 
-**Doubt shows nothing.** Each config fault of Ruling 1, one test each: every tool and both commands refuse with the fault's sentence, and a search returns no note.
+**Doubt shows nothing.** Each config fault of Ruling 1, one test each: every tool and both commands refuse with the fault's sentence, from the reader's seat and from a full session, and a search returns no note. A config with two readers is saved by setup, by connect and by a share, and both entries read back unchanged.
 
-**Hooks and commands.** The session start hook from a reader's seat prints nothing where a full session's prints a due note and a memory index. `brain search` from a reader's environment matches the server's answer. `brain show`, `due`, `inbox`, `transcripts search`, `add`, `correct`, `share` and `calls` are refused.
+**Hooks and commands.** Each hook point from a reader's seat prints nothing, where a full session's session start prints a due note and a memory index. `brain search` from a reader's environment matches the server's answer. `brain show`, `due`, `inbox`, `transcripts search`, `add`, `correct`, `share`, `calls` and `connect` are refused. `connect --seat` from a full session leaves the seat with the server line and the full session's own entry untouched.
 
 **Nothing moved for a full session.** The search test set, unchanged, with the same answers. The fourteen-tool test, unchanged.
 
