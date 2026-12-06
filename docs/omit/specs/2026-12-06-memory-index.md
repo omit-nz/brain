@@ -55,7 +55,7 @@ In order: copy each file the pass will change into `memory-trim/` in brain's dat
 
 Left alone, whole project: a linked project, memory folder, index or brain file; one that is not UTF-8; one that looks like it holds a key or password, so no copy ever holds one.
 
-Copies are owner only. One is taken only when the bytes differ from the newest copy; the first and the newest 19 of each file are kept. They are not searched or sent. Moved files keep their permissions.
+Copies are owner only. One is taken only when the bytes differ from the newest copy; the first and the newest 19 of each file are kept. They are not searched or sent. A file brain rewrites keeps its permissions.
 
 ## Consent
 
@@ -79,7 +79,7 @@ This is a duty of the daemon, not a `brain-reflex` reflex: those decide at a hoo
 
 ## Changes elsewhere
 
-`ARCHITECTURE.md`, `docs/traces.md`, `docs/usage.md`, and at release the README with a limit.
+`ARCHITECTURE.md`, `docs/traces.md`, and at release the README with a limit.
 
 ## Limits
 

@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use brain_note::memory_trim::{Facts, Group};
 use brain_note::{
     Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, WITHHELD, holds_secret, text_of,
 };
@@ -109,6 +110,29 @@ fn kind_of(t: &str) -> Kind {
     }
 }
 
+/// What a memory says under `key`, at the top or under `metadata`.
+fn said(fm: &Frontmatter, key: &str) -> Option<String> {
+    text(fm.get(key)).or_else(|| text(fm.get_path(&["metadata", key])))
+}
+
+/// What the index trim asks of a memory file: its kind, by its `type` and without one by the
+/// start of its name, its own day, and whether it says its line stays.
+pub fn trim_facts(raw: &str, name: &str) -> Facts {
+    let split = Split::parse(raw);
+    let fm = split.fm.as_ref().ok().and_then(Option::as_ref);
+    let kind = fm.and_then(|f| said(f, "type"));
+    let kind = kind
+        .as_deref()
+        .unwrap_or_else(|| name.split(['_', '-']).next().unwrap_or_default());
+    Facts {
+        group: Group::parse(kind),
+        day: modified(raw).and_then(|day| day.parse().ok()),
+        pinned: fm
+            .and_then(|f| said(f, "pinned"))
+            .is_some_and(|p| p == "true"),
+    }
+}
+
 fn text(v: Option<Value>) -> Option<String> {
     text_of(v)
         .map(|t| t.trim().to_string())
@@ -125,8 +149,8 @@ pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> 
     let split = Split::parse(&s.raw);
     let fm = split.fm.as_ref().ok().and_then(Option::as_ref);
     let get = |k: &str| fm.and_then(|f| text(f.get(k)));
-    let kind = get("type")
-        .or_else(|| fm.and_then(|f| text(f.get_path(&["metadata", "type"]))))
+    let kind = fm
+        .and_then(|f| said(f, "type"))
         .map_or(Kind::Knowledge, |t| kind_of(&t));
     let title = get("name").unwrap_or_else(|| stem(s));
     // One line about the memory leads every copy, so its own first line is always the next: the
@@ -155,7 +179,7 @@ pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> 
 pub(super) fn modified(raw: &str) -> Option<String> {
     let split = Split::parse(raw);
     let fm = split.fm.as_ref().ok()?.as_ref()?;
-    let said = text(fm.get("modified")).or_else(|| text(fm.get_path(&["metadata", "modified"])))?;
+    let said = said(fm, "modified")?;
     let day = said.get(..10)?;
     day.parse::<jiff::civil::Date>().ok()?;
     Some(day.to_string())
