@@ -1181,6 +1181,93 @@ fn the_pin_moves_with_the_rule_and_with_rules() {
     assert_eq!(rule_pin(&source.replace('\n', "\r\n")), pin);
 }
 
+/// Specs dated on or after this day say how they serve VISION.md. Earlier ones predate it.
+const VISION_FROM: &str = "2026-12-02";
+
+/// The specs in `dir` whose file name starts with a date on or after `VISION_FROM` and that have
+/// no `## Vision` heading with a line of text under it before the next heading.
+fn specs_without_vision(dir: &Path) -> Vec<String> {
+    let mut missing = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let dated = name.len() > 11
+            && name.is_char_boundary(10)
+            && name.as_bytes()[10] == b'-'
+            && name[..10].bytes().enumerate().all(|(i, b)| {
+                if i == 4 || i == 7 {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit()
+                }
+            });
+        if !dated || !name.ends_with(".md") || &name[..10] < VISION_FROM {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let mut in_vision = false;
+        let mut said_something = false;
+        for line in text.lines() {
+            if line.starts_with('#') {
+                in_vision = line.trim_end() == "## Vision";
+            } else if in_vision && !line.trim().is_empty() {
+                said_something = true;
+            }
+        }
+        if !said_something {
+            missing.push(name);
+        }
+    }
+    missing.sort();
+    missing
+}
+
+#[test]
+fn a_dated_spec_without_a_vision_section_is_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+    write("2026-12-02-none.md", "# A\n\n## Intent\n\nx\n");
+    write("2026-12-03-empty.md", "# A\n\n## Vision\n\n## Next\n\nx\n");
+    write("2027-01-04-blank-at-end.md", "# A\n\n## Vision\n\n\n");
+    write(
+        "2026-12-05-ok.md",
+        "# A\n\n## Vision\n\nServes: no commands.\n\n## Next\n",
+    );
+    write(
+        "2026-12-06-ok-at-end.md",
+        "# A\n\n## Vision\nServes: local first.",
+    );
+    write(
+        "2026-12-07-crlf.md",
+        "# A\r\n\r\n## Vision\r\n\r\nServes it.\r\n",
+    );
+    write("2026-11-30-old.md", "# A\n");
+    write("undated.md", "# A\n");
+    write("2026-12-09-notes.txt", "not a spec\n");
+    assert_eq!(
+        specs_without_vision(dir.path()),
+        [
+            "2026-12-02-none.md",
+            "2026-12-03-empty.md",
+            "2027-01-04-blank-at-end.md"
+        ]
+    );
+}
+
+#[test]
+fn every_spec_from_the_vision_date_says_how_it_serves_the_vision() {
+    let missing: Vec<String> = ["docs/specs", "docs/omit/specs"]
+        .iter()
+        .flat_map(|dir| specs_without_vision(&root().join(dir)))
+        .collect();
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "each spec dated {VISION_FROM} or later needs a `## Vision` section: the VISION.md \
+         principles it serves, and any it bends with why"
+    );
+}
+
 #[test]
 fn every_store_schema_has_a_fixture() {
     let source = fs::read_to_string(root().join("crates/brain-index/src/store.rs")).unwrap();
