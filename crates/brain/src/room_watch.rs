@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use brain_note::Vault;
-use brain_platform::fs::{Privacy, create_dir_private, create_dirs, write_atomic};
+use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 use notify::{EventKindMask, RecursiveMode, Watcher};
 
 use crate::daemon::test_ms;
@@ -70,7 +70,6 @@ pub fn watch(
     let dir = room::folder(name);
     room::refuse_link(vault, Path::new(room::ROOMS))?;
     room::refuse_link(vault, &dir)?;
-    create_dirs(&vault.root, &dir).with_context(|| format!("making the room {name}"))?;
     // The newest watch under a name wins: each read and each line first checks this still holds
     // its own mark.
     let mark = uuid::Uuid::now_v7().to_string();
@@ -92,17 +91,18 @@ pub fn watch(
             .with_event_kinds(EventKindMask::CORE)
             .with_follow_symlinks(false),
     )?;
-    // The rooms folder too, so a room removed, or moved away, and made again is heard: inotify
-    // watches a folder, not a path, and the room is never made again here, since a person who
-    // removed it meant it.
+    // The room never made here, since a person who removed it meant it: the rooms folder is
+    // watched for the room to come, and the vault for the rooms folder. inotify watches a folder,
+    // not a path, so each is watched again whenever one of them comes or goes.
     let rooms = vault.root.join(room::ROOMS);
     let root = vault.root.join(&dir);
     let arm = |w: &mut notify::RecommendedWatcher| -> notify::Result<()> {
-        for at in [&rooms, &root] {
+        for at in [&vault.root, &rooms, &root] {
             let _ = w.unwatch(at);
-            if at.is_dir() {
-                w.watch(at, RecursiveMode::NonRecursive)?;
-            }
+        }
+        watch_if_there(w, &root)?;
+        if !watch_if_there(w, &rooms)? {
+            w.watch(&vault.root, RecursiveMode::NonRecursive)?;
         }
         Ok(())
     };
@@ -185,11 +185,20 @@ pub fn watch(
         loop {
             match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(Ok(event)) => {
-                    let hidden = |p: &std::path::PathBuf| {
-                        p.file_name()
-                            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                    // The room, a post in it not starting with `.`, or the rooms folder itself:
+                    // a post in another room, or a note in the vault, wakes nothing.
+                    let touches = |p: &std::path::PathBuf| {
+                        p == &rooms
+                            || (p.starts_with(&root)
+                                && !p
+                                    .file_name()
+                                    .is_some_and(|n| n.to_string_lossy().starts_with('.')))
                     };
-                    if deaf || (!event.paths.is_empty() && event.paths.iter().all(hidden)) {
+                    if deaf
+                        || (!event.need_rescan()
+                            && !event.paths.is_empty()
+                            && !event.paths.iter().any(touches))
+                    {
                         continue;
                     }
                     if event.need_rescan() || event.paths.iter().any(|p| p == &root || p == &rooms)
@@ -209,6 +218,21 @@ pub fn watch(
         if brain_platform::process::reader_gone(io::stdout()) {
             return Ok(());
         }
+    }
+}
+
+/// Watches `at` if it is there, and says whether it was: a folder removed between a look and a
+/// watch is simply not there.
+fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path) -> notify::Result<bool> {
+    match w.watch(at, RecursiveMode::NonRecursive) {
+        Ok(()) => Ok(true),
+        Err(e)
+            if matches!(&e.kind, notify::ErrorKind::PathNotFound)
+                || matches!(&e.kind, notify::ErrorKind::Io(io) if io.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
     }
 }
 

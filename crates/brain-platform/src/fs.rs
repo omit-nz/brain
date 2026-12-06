@@ -55,32 +55,23 @@ fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     Ok(at)
 }
 
-/// Makes the folder `rel` under `root`, a level at a time, refusing a path that leaves `root` or
-/// passes through a link.
-pub fn create_dirs(root: &Path, rel: &Path) -> io::Result<()> {
-    checked(root, rel)?;
-    make_each(root, rel)
-}
-
-/// Each folder of `rel` below `root` that is not there yet, a level at a time.
-fn make_each(root: &Path, rel: &Path) -> io::Result<()> {
+/// The folder `path` goes in, made a level at a time below `root`. `root` itself is never made: a
+/// notes folder moved away a moment ago must stay away, not come back empty.
+fn parent_dirs<'a>(root: &Path, path: &'a Path) -> io::Result<&'a Path> {
+    let outside = || io::Error::new(ErrorKind::InvalidInput, "no folder under its root");
+    let parent = path.parent().ok_or_else(outside)?;
     let mut at = root.to_path_buf();
-    for part in rel.components() {
+    for part in parent
+        .strip_prefix(root)
+        .map_err(|_| outside())?
+        .components()
+    {
         at.push(part);
         match fs::create_dir(&at) {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
     }
-    Ok(())
-}
-
-/// The folder `path` goes in, made a level at a time below `root`. `root` itself is never made: a
-/// notes folder moved away a moment ago must stay away, not come back empty.
-fn parent_dirs<'a>(root: &Path, path: &'a Path) -> io::Result<&'a Path> {
-    let outside = || io::Error::new(ErrorKind::InvalidInput, "no folder under its root");
-    let parent = path.parent().ok_or_else(outside)?;
-    make_each(root, parent.strip_prefix(root).map_err(|_| outside())?)?;
     Ok(parent)
 }
 

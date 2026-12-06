@@ -6,23 +6,9 @@ use std::path::Path;
 use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
-    DirId, Lock, Privacy, archive, create_dir_private, create_dirs, create_new, dir_id,
-    ensure_private_file, file_id, remove, rename_within, replace_file, replace_unchanged,
-    stable_ids, write_atomic,
+    DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
+    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
 };
-
-#[test]
-fn create_dirs_makes_each_part_and_refuses_a_link() {
-    let root = tempfile::tempdir().unwrap();
-    create_dirs(root.path(), Path::new("a/b")).unwrap();
-    assert!(root.path().join("a/b").is_dir());
-    create_dirs(root.path(), Path::new("a/b")).unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
-    link_dir(elsewhere.path(), &root.path().join("linked"));
-    assert!(create_dirs(root.path(), Path::new("linked/c")).is_err());
-    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
-    assert!(create_dirs(root.path(), Path::new("../out")).is_err());
-}
 
 #[cfg(unix)]
 #[test]

@@ -273,6 +273,7 @@ fn a_reader_gone_while_idle_ends_the_watch() {
 #[test]
 fn a_removed_room_stays_removed() {
     let h = home();
+    post(&h, "writer", "makes the room");
     let _w = Watch::start(&h, &["--as", "reader"], &[]);
     let room = h.vault.path().join("rooms/squads");
     fs::remove_dir_all(&room).unwrap();
@@ -281,8 +282,51 @@ fn a_removed_room_stays_removed() {
 }
 
 #[test]
+fn a_restarted_watch_leaves_a_removed_room_removed() {
+    let h = home();
+    post(&h, "writer", "one");
+    let room = h.vault.path().join("rooms/squads");
+    fs::remove_dir_all(&room).unwrap();
+    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!room.exists(), "the watch made the room again");
+    post(&h, "writer", "two");
+    assert!(w.next(BOUND).unwrap().contains(">two</post>"));
+}
+
+#[test]
+fn a_room_removed_and_made_over_and_over_keeps_its_watch() {
+    let h = home();
+    let mut w = Watch::start(&h, &["--as", "reader"], &[("BRAIN_TEST_REREAD_MS", "50")]);
+    let room = h.vault.path().join("rooms/squads");
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < end {
+        let _ = fs::create_dir_all(&room);
+        let _ = fs::remove_dir_all(&room);
+    }
+    assert!(
+        w.exits_within(Duration::from_millis(100)).is_none(),
+        "the watch ended"
+    );
+    post(&h, "writer", "still here");
+    assert!(w.next(BOUND).unwrap().contains(">still here</post>"));
+}
+
+#[test]
+fn a_rooms_folder_made_again_is_still_heard() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    post(&h, "writer", "one");
+    assert!(w.next(BOUND).unwrap().contains(">one</post>"));
+    fs::remove_dir_all(h.vault.path().join("rooms")).unwrap();
+    post(&h, "writer", "two");
+    assert!(w.next(BOUND).unwrap().contains(">two</post>"));
+}
+
+#[test]
 fn a_room_moved_away_and_made_again_is_still_heard() {
     let h = home();
+    post(&h, "writer", "makes the room");
     let w = Watch::start(&h, &["--as", "reader"], &[]);
     let room = h.vault.path().join("rooms/squads");
     fs::rename(&room, h.vault.path().join("rooms/old")).unwrap();
@@ -318,7 +362,8 @@ fn a_watch_taken_over_mid_drain_stops_printing() {
     std::thread::sleep(Duration::from_secs(1));
     let _new = Watch::start(&h, &["--as", "reader"], &[]);
     let printed = BufReader::new(full).lines().count();
-    assert!(printed < 60, "the older watch printed all {printed}");
+    // Under a page of 50: the line check stops it, not only the read check.
+    assert!(printed < 50, "the older watch printed {printed}");
     assert!(old.wait().unwrap().success());
 }
 
