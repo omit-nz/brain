@@ -18,8 +18,9 @@ One counts as an expected note only on a case with "close": true, one a gap is a
 so an answer that turns into a gap still fails.
 
 A case `brain misses cases` folded from a session's report carries `report`, which no two cases
-share. When a note it names has moved since, it is not measured and the gate goes on; a hand-written
-case naming a missing note still stops it.
+share. When its expected note has moved since, it is not measured and the gate goes on; a must-not
+note that moved is dropped from it alone. A hand-written or required case naming a missing note
+still stops the gate.
 
 A case whose real_path.brain_calls holds a call of `due` is asked as that call, not as a search: the
 expected notes must each be among the oldest 20 due or the notes listed as left open, and no
@@ -145,10 +146,15 @@ def check(cases, vault):
         if case.get("required_for") and not measured(case):
             sys.exit(f"case {n}: required, and expects no note")
         if not all((vault / path).is_file() for path in named):
-            # A reported case names the note as it was then; a hand-written one is kept current.
-            if "report" not in case:
+            # A reported case names the note as it was then; a hand-written or required one is
+            # kept current.
+            if "report" not in case or case.get("required_for"):
                 sys.exit(f"case {n}: names a note that is not in the vault")
-            case.update(expect=[], must_not_present_as_current=[], status="its note has moved")
+            gone = [p for p in case["must_not_present_as_current"] if not (vault / p).is_file()]
+            case["must_not_present_as_current"] = [
+                p for p in case["must_not_present_as_current"] if p not in gone]
+            if not all((vault / path).is_file() for path in case["expect"]):
+                case.update(expect=[], must_not_present_as_current=[], status="its note has moved")
     if not any(measured(case) for case in cases):
         sys.exit("no case can be measured")
 
