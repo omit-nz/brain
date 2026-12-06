@@ -265,6 +265,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-hours"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "brain-index",
+ "brain-platform",
+ "jiff",
+ "rusqlite",
+ "tempfile",
+]
+
+[[package]]
 name = "brain-index"
 version = "0.6.0"
 dependencies = [
