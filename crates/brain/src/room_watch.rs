@@ -100,8 +100,8 @@ pub fn watch(
         for at in [&vault.root, &rooms, &root] {
             let _ = w.unwatch(at);
         }
-        watch_if_there(w, &root)?;
-        if !watch_if_there(w, &rooms)? {
+        watch_if_there(w, &root);
+        if !watch_if_there(w, &rooms) {
             w.watch(&vault.root, RecursiveMode::NonRecursive)?;
         }
         Ok(())
@@ -226,19 +226,26 @@ pub fn watch(
     }
 }
 
-/// Watches `at` if it is there, and says whether it was: a folder removed, or going, as it is
+/// Watches `at` if it can, and says whether it does: a folder removed, or going, as it is
 /// watched is simply not there, whatever the platform calls the failure.
-fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path) -> notify::Result<bool> {
+fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path) -> bool {
     match w.watch(at, RecursiveMode::NonRecursive) {
-        Ok(()) => Ok(true),
-        Err(e)
-            if matches!(&e.kind, notify::ErrorKind::PathNotFound)
+        Ok(()) => true,
+        Err(e) => {
+            let gone = matches!(&e.kind, notify::ErrorKind::PathNotFound)
                 || matches!(&e.kind, notify::ErrorKind::Io(io) if io.kind() == io::ErrorKind::NotFound)
-                || !at.is_dir() =>
-        {
-            Ok(false)
+                || !at.is_dir();
+            // Windows denies a folder that is being deleted. Whatever else stops a watch, the
+            // folder above it and the minute's re-read still hear the room.
+            if !gone {
+                let _ = writeln!(
+                    io::stderr(),
+                    "could not watch {}, so it is read again within a minute: {e}",
+                    at.display()
+                );
+            }
+            false
         }
-        Err(e) => Err(e),
     }
 }
 
