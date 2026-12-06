@@ -121,6 +121,9 @@ fn a_blank_name_is_no_name() {
     assert!(Name::new(" \t ").is_none());
     assert!(Name::new("\u{301}").is_none());
     assert!(Name::new("\u{200b}\u{feff}\u{ad}").is_none());
+    assert!(Name::new("\u{3164}\u{2bc}").is_none());
+    // A name of symbols only has nothing to match on, so the recorder gets no answer.
+    assert!(Name::new("\u{1f642}").is_none());
 }
 
 #[test]
@@ -153,6 +156,13 @@ fn spellings_a_guest_types_for_one_name_fold_together() {
         ("Jean-Luc Example", "Jean Luc Example"),
         ("Jean\u{2010}Luc Example", "Jean-Luc Example"),
         ("Example, Ana", "Example Ana"),
+        ("Ka\u{2bb}ana Example", "Ka'ana Example"),
+        ("Ka\u{2bc}ana Example", "Kaana Example"),
+        ("Ana\u{3164}Example", "Ana Example"),
+        ("Ana\u{115f}Example", "Ana Example"),
+        ("Ana\u{ffa0}Example", "Ana Example"),
+        ("\u{391}\u{3c3} \u{392}", "\u{391}\u{3c3}\u{392}"),
+        ("\u{391}\u{3c2} \u{392}", "\u{391}\u{3c3}\u{392}"),
     ] {
         assert_eq!(named(declared).folded(), named(typed).folded(), "{typed}");
     }

@@ -1,10 +1,12 @@
+use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 /// A name a source gave, matched by its folded form: compatibility decomposed, case folded, the
 /// letters that carry their own stroke written plain, and everything but letters and digits
-/// dropped (marks, spaces, hyphens, apostrophes, characters that show as nothing). A match only
-/// ever denies, so folding errs wide.
+/// dropped (marks, spaces, hyphens, apostrophes, modifier letters, characters that show as
+/// nothing). A match only ever denies, so folding errs wide; it does not transliterate, so
+/// `Müller` and `Mueller` stay apart.
 #[derive(Debug, Clone)]
 pub struct Name {
     text: String,
@@ -29,7 +31,8 @@ impl Name {
                 'ħ' => folded.push('h'),
                 'ŧ' => folded.push('t'),
                 'ı' => folded.push('i'),
-                c if c.is_alphanumeric() => folded.push(c),
+                'ς' => folded.push('σ'),
+                c if is_name_char(c) => folded.push(c),
                 _ => {}
             }
         }
@@ -46,4 +49,21 @@ impl Name {
     pub fn folded(&self) -> &str {
         &self.folded
     }
+}
+
+/// A letter that is not a modifier (an okina is an apostrophe to the person typing it), or a
+/// digit. The Hangul fillers are letters that show as nothing.
+fn is_name_char(c: char) -> bool {
+    use GeneralCategory::*;
+    !matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+        && matches!(
+            get_general_category(c),
+            UppercaseLetter
+                | LowercaseLetter
+                | TitlecaseLetter
+                | OtherLetter
+                | DecimalNumber
+                | LetterNumber
+                | OtherNumber
+        )
 }
