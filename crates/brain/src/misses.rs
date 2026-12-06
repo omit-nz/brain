@@ -2,12 +2,13 @@
 //! never in a note, and folded into a search test set as cases `scripts/eval-search.py` asks.
 
 use std::collections::HashSet;
-use std::io::Write;
 use std::path::Path;
 
+use anyhow::Context;
 use brain_index::Index;
 use brain_index::activity::{Activity, Miss};
 use brain_note::Vault;
+use brain_platform::fs::{self, Privacy};
 use jiff::tz::TimeZone;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -109,20 +110,23 @@ fn case(m: &Miss, id: u64, report: String, expect: Option<String>, shown: Option
     case
 }
 
-/// Appends `cases` to the file at `path`, one JSON line each.
+/// Writes `held` with `cases` after it, one JSON line each, over the file at `path`, unless the file
+/// changed since `held` was read from it.
 pub fn append(path: &Path, held: &str, cases: &[Value]) -> anyhow::Result<()> {
-    let mut text = String::new();
-    if !held.is_empty() && !held.ends_with('\n') {
+    let mut text = held.to_string();
+    if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
     for case in cases {
         text.push_str(&serde_json::to_string(case)?);
         text.push('\n');
     }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    file.write_all(text.as_bytes())?;
+    let root = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = Path::new(path.file_name().context("the cases file names no file")?);
+    let unchanged = |now: Option<&[u8]>| now.unwrap_or_default() == held.as_bytes();
+    fs::replace_unchanged(root, name, unchanged, text.as_bytes(), Privacy::Normal)?;
     Ok(())
 }
