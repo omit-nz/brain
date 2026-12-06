@@ -92,7 +92,7 @@ fn memory_run_moves_nothing_even_after_a_yes() {
 #[test]
 fn an_index_still_long_after_a_move_is_said() {
     let mut claude = Claude::new(10);
-    claude.hold(195);
+    claude.hold(205);
     let h = claude.followed();
     let said = h.run(&["memory", "trim", "on"]);
     assert!(said.contains("10 moved"), "{said}");
