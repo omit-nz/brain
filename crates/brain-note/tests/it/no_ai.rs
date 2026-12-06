@@ -1,0 +1,199 @@
+fn kept(raw: &str) -> bool {
+    brain_note::kept_from_ai(&brain_note::Split::parse(raw))
+}
+
+#[test]
+fn every_spelling_of_the_tag_keeps_a_note_from_ai() {
+    for raw in [
+        "---\ntags: [no-ai]\n---\nx\n",
+        "---\ntags:\n  - client\n  - No-AI\n---\nx\n",
+        "---\ntags: client, no-ai\n---\nx\n",
+        "---\ntags: client no-ai\n---\nx\n",
+        "---\ntags: \"#no-ai\"\n---\nx\n",
+        "---\ntags: #no-ai\n---\nx\n",
+        "---\ntags: [client] # no-ai\n---\nx\n",
+        "---\ntags:\n- client\n- #no-ai\n---\nx\n",
+        "text with #no-ai in it\n",
+        "ends with #NO-AI.\n",
+    ] {
+        assert!(kept(raw), "{raw:?}");
+    }
+}
+
+#[test]
+fn doubt_about_tags_keeps_a_note_from_ai() {
+    for raw in [
+        "---\ntags: [a]\ntags: [b]\n---\nx\n",
+        "---\ntags: |\n  no\n---\nx\n",
+        "---\n  tags: [no-ai]\n---\nx\n",
+        "---\nTags: [a]\n---\nx\n",
+        "---\nnever closed\n",
+        "---\ntitle: a: b\ntags: [client]\n---\nx\n",
+        "---\ntags: [a]\ntitle: *bold* text\n---\nx\n",
+        "---\ntopics: [#client]\n#--- |\ntags: no-ai\n---\nx\n",
+        "---\ntopics: [#client]\n#--- >\ntags: [client, no-ai]\n---\nx\n",
+        "---\n{topics: [#client],\n#a, \"\ntags: no-ai,\ny: \"}\n---\nx\n",
+        "---\n{topics: [#client],\n#a, '\ntags: no-ai,\ny: '}\n---\nx\n",
+        "---\n{topics: [#client],\n#a, [\ntags: no-ai,\n]}\n---\nx\n",
+        "---\n{topics: [#client],\n#a, {\ntags: no-ai,\n}}\n---\nx\n",
+        "---\ntags: {a: b}\n---\nx\n",
+        "---\ntags: [#client, #work/notes]\n---\nx\n",
+        "---\ntitle: x\n...\ntags: [a]\ntags: [b]\n---\nx\n",
+        "---\n<<: {tags: no-ai}\n---\nx\n",
+        "---\n<<: [{tags: [no-ai]}]\n---\nx\n",
+        "---\n<<:\n  tags: no-ai\n---\nx\n",
+        "---\n\u{feff}tags: no-ai\n---\nx\n",
+        "---\ntags: [no-ai/private]\n---\nx\n",
+        "---\ntags: no-ai/private\n---\nx\n",
+        "body #no-ai/private\n",
+        "a #a/no-ai b\n",
+        "---\ntags: [x]\n---\n#work/no-ai\n",
+        "---\n{topics: [#client],\n#a: \"\ntags: no-ai,\ny: \"}\n---\nx\n",
+        "---\n{topics: [#client],\n#a: '\ntags: [client, no-ai],\ny: '}\n---\nx\n",
+        "---\n{topics: [#client],\n#a: [\ntags: no-ai,\n]}\n---\nx\n",
+        "---\n{topics: [#client],\n#a: {\ntags: no-ai,\n}}\n---\nx\n",
+        "---\ntags:\n- client\n# note: kept apart\nsource: a: b\n---\nx\n",
+    ] {
+        assert!(kept(raw), "{raw:?}");
+    }
+}
+
+#[test]
+fn tags_that_yaml_reads_another_way_keep_a_note_from_ai() {
+    for raw in [
+        "---\nx: &t [no-ai]\ntags: *t\n---\nx\n",
+        "---\ntags: !!set {no-ai}\n---\nx\n",
+        "---\nx: &t no-ai\ntags: [client, *t]\n---\nx\n",
+        "---\nx: &t no-ai\ntags:\n  - *t\n---\nx\n",
+        "---\ntags: \"no\\x2dai\"\n---\nx\n",
+        "---\ntags:\n  - \"no\\u002dai\"\n---\nx\n",
+        "---\ntags: [client,\nno-ai]\n---\nx\n",
+        "---\ntags: [\nno-ai\n]\n---\nx\n",
+        "---\ntags: \"client,\nno-ai\"\n---\nx\n",
+        "---\ntags: client,\nno-ai\n---\nx\n",
+        "---\ntags:\n[no-ai]\n---\nx\n",
+        "---\ntags: [#client, \"no\\x2dai\"]\n---\nx\n",
+    ] {
+        assert!(kept(raw), "{raw:?}");
+    }
+}
+
+#[test]
+fn the_singular_tag_key_is_read_too() {
+    for raw in [
+        "---\ntag: no-ai\n---\nx\n",
+        "---\ntag: [client, no-ai]\n---\nx\n",
+        "---\ntag:\n  - no-ai\n---\nx\n",
+        "---\nx: &t no-ai\ntag: *t\n---\nx\n",
+    ] {
+        assert!(kept(raw), "{raw:?}");
+    }
+    for raw in [
+        "---\ntag: v1\n---\nx\n",
+        "---\nrelease:\n  tag: v1\n---\nx\n",
+    ] {
+        assert!(!kept(raw), "{raw:?}");
+    }
+}
+
+#[test]
+fn other_words_do_not_keep_a_note_from_ai() {
+    for raw in [
+        "plain\n",
+        "---\ntags: [no-air, ai]\n---\nx\n",
+        "we say no-ai without the mark, and #no-airline\n",
+        "---\ntitle: x\n---\nbody\n",
+        "---\ntags: [client, 2026]\n---\nx\n",
+        "- a root sequence\n",
+        "---\ntags: [a]\n? [no-ai]\n: c\n---\nx\n",
+        "---\ntags: [work/no-ai-policy]\n---\nx\n",
+        "a #work/no-ai-policy b\n",
+        "---\ntags: [a]\n...\ntags: [b]\n---\nx\n",
+        "---\n- tags\n- no-ai\n---\nx\n",
+        "---\ntags:\n---\nx\n",
+    ] {
+        assert!(!kept(raw), "{raw:?}");
+    }
+}
+
+#[test]
+fn a_key_spelled_any_way_yaml_reads_it_keeps_a_note_from_ai() {
+    for raw in [
+        "---\n\"tag\": no-ai\n---\nx\n",
+        "---\n\"tag\": no-ai\ntitle: a: b\n---\nx\n",
+        "---\n'tag': no-ai\n---\nx\n",
+        "---\ntag : no-ai\n---\nx\n",
+        "---\n{tag: no-ai}\n---\nx\n",
+        "---\n  tag: no-ai\n  title: x\n---\nx\n",
+        "---\n? tag\n: no-ai\n---\nx\n",
+        "---\n!!set tags: no-ai\n---\nx\n",
+        "---\n&a tags: no-ai\n---\nx\n",
+        "---\n\"ta\\x67s\": no-ai\n---\nx\n",
+        "---\ntags:\n- client\n-\t\"a: b\"\n- no-ai\n---\nx\n",
+        "---\n&a tags: no-ai\ntitle: a: b\n---\nx\n",
+        "---\n!!set tags: no-ai\ntitle: a: b\n---\nx\n",
+        "---\n\"ta\\x67s\": no-ai\ntitle: a: b\n---\nx\n",
+        "---\n&a tag: no-ai\ntitle: a: b\n---\nx\n",
+        "---\ntitle: \"unclosed\n&a tags: no-ai\n---\nx\n",
+        "---\ntitle: x\n...\n&a tags: no-ai\n---\nx\n",
+    ] {
+        assert!(kept(raw), "{raw:?}");
+    }
+}
+
+#[test]
+fn an_alias_chain_is_doubt_and_never_expanded() {
+    let mut fm = String::from("tags: [&a0 [x, x, x, x, x, x, x, x, x, x]");
+    for level in 1..12 {
+        let before = level - 1;
+        fm += &format!(
+            ", &a{level} [{}]",
+            vec![format!("*a{before}"); 10].join(", ")
+        );
+    }
+    fm += "]";
+    let raw = format!("---\n{fm}\n---\nx\n");
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(kept(&raw)));
+    assert_eq!(
+        answer.recv_timeout(std::time::Duration::from_secs(10)),
+        Ok(true)
+    );
+}
+
+/// Runs on a 2 MB stack, as a worker thread has, and must finish at once.
+fn kept_on_a_small_stack(raw: String) -> bool {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || kept(&raw))
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn deep_nesting_is_doubt_and_costs_no_stack() {
+    let started = std::time::Instant::now();
+    for fm in [
+        format!("foo:\n{}", "? ".repeat(5000)),
+        format!("tags:\n{}", "- ".repeat(5000)),
+        format!("other: {}", "[".repeat(5000)),
+    ] {
+        assert!(kept_on_a_small_stack(format!("---\n{fm}\n---\nx\n")));
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn nesting_within_reach_reads_as_written() {
+    assert!(!kept("---\ntags: [a, [b, [c]]]\nx: {y: {z: 1}}\n---\nx\n"));
+    assert!(kept("---\ntags: [a, [b, [no-ai]]]\n---\nx\n"));
+}
+
+#[test]
+fn a_long_line_of_comment_marks_costs_no_time() {
+    let started = std::time::Instant::now();
+    let raw = format!("---\ntitle: x{}\n---\nx\n", " #".repeat(100_000));
+    assert!(!kept(&raw));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}

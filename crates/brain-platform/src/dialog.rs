@@ -98,8 +98,8 @@ pub enum Ask<'a> {
     },
 }
 
-#[derive(PartialEq, Eq)]
-enum Answer {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
     Yes,
     /// Not now, a close, or the 300 second give-up.
     No,
@@ -132,15 +132,25 @@ pub fn supported() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// The program that opens `ask`, what it is given, and whether it is a test's stub: a debug build
-/// with `BRAIN_TEST_DIALOG=<program>` runs that program with the window's words instead.
-fn command(ask: &Ask<'_>) -> io::Result<(PathBuf, Vec<String>, bool)> {
-    let mut args = osascript_args(ask);
-    if let Some(stub) = cfg!(debug_assertions)
+/// The program a debug build with `BRAIN_TEST_DIALOG=<program>` runs in the window's place.
+fn stand_in() -> Option<PathBuf> {
+    cfg!(debug_assertions)
         .then(|| std::env::var_os("BRAIN_TEST_DIALOG"))
         .flatten()
-    {
-        return Ok((PathBuf::from(stub), args.split_off(2), true));
+        .map(PathBuf::from)
+}
+
+/// Whether `ask` has anything to open: a window, or the program in its place.
+pub fn can_ask() -> bool {
+    supported() || stand_in().is_some()
+}
+
+/// The program that opens `ask`, what it is given, and whether it is a test's stub: the program in
+/// a window's place is given the window's words only.
+fn command(ask: &Ask<'_>) -> io::Result<(PathBuf, Vec<String>, bool)> {
+    let mut args = osascript_args(ask);
+    if let Some(stub) = stand_in() {
+        return Ok((stub, args.split_off(2), true));
     }
     if !supported() {
         return Err(io::Error::new(
@@ -149,6 +159,23 @@ fn command(ask: &Ask<'_>) -> io::Result<(PathBuf, Vec<String>, bool)> {
         ));
     }
     Ok((PathBuf::from(OSASCRIPT), args, false))
+}
+
+/// Opens the window and waits for the answer.
+pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
+    let (program, args, stub) = command(ask)?;
+    run(&program, &args, stub)
+}
+
+/// Runs a program that answers by exit status and waits for it, as `answered` reads it.
+pub fn run(program: &Path, args: &[String], stub: bool) -> io::Result<Answer> {
+    let out = Command::new(program).args(args).output()?;
+    answered(
+        program,
+        out.status,
+        &String::from_utf8_lossy(&out.stderr),
+        stub,
+    )
 }
 
 /// What `osascript` is given for `ask`.

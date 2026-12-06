@@ -1116,7 +1116,10 @@ pub(super) mod tests {
             tend(&h.dirs, &h.vault, &mut idx, &mut kept, now)
         };
         look().unwrap();
-        h.run("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
+        let behind = MIGRATIONS.len() - 1;
+        h.run(&format!(
+            "UPDATE meta SET value = '{behind}' WHERE key = 'schema_version'"
+        ));
         assert!(Store::open(&h.dirs.data).is_err());
 
         look().expect("the store was opened again");
@@ -1150,9 +1153,10 @@ pub(super) mod tests {
         let there = h.vault.root.join(file).exists();
         assert!(there, "a file a newer brain's store listed was deleted");
         let said = format!("{:#}", said.unwrap_err());
-        let why = "newer than this brain's 3; update brain";
-        assert!(said.contains(why), "{said}");
-        version("3");
+        let ours = MIGRATIONS.len().to_string();
+        let why = format!("newer than this brain's {ours}; update brain");
+        assert!(said.contains(&why), "{said}");
+        version(&ours);
         assert_eq!(h.queued(), ["whatsapp/Ana"]);
     }
 

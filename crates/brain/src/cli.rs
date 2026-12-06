@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_index::activity::Activity;
+use brain_index::activity::{Activity, Reported};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
 use brain_note::{Kind, Vault};
@@ -28,6 +28,8 @@ use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
 use crate::meetings;
+use crate::memory_trim;
+use crate::misses;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -81,6 +83,15 @@ enum Command {
     Gaps {
         #[arg(long)]
         json: bool,
+    },
+    /// What sessions reported brain missed, buried or showed wrong, newest first; or report one, or
+    /// fold them into a search test set.
+    #[command(args_conflicts_with_subcommands = true)]
+    Misses {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<MissesAction>,
     },
     /// Your recorded meetings, newest first: when, and how long.
     Meetings {
@@ -351,6 +362,51 @@ enum MemoryAction {
     Unfollow,
     /// One pass now; the daemon makes one every minute.
     Run,
+    /// Keep each followed memory index under what Claude Code loads.
+    Trim {
+        #[command(subcommand)]
+        action: TrimAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum TrimAction {
+    /// Move older lines into files beside the index, from now on.
+    On,
+    /// Move nothing more, and do not ask again.
+    Off,
+    /// Put every moved line back in its index, and turn trimming off.
+    Undo,
+}
+
+#[derive(Subcommand)]
+enum MissesAction {
+    /// Report a search that missed, buried, misdated or got wrong what was true.
+    Report {
+        /// The search, as asked.
+        #[arg(long)]
+        query: String,
+        #[arg(long, value_enum)]
+        kind: misses::Kind,
+        /// What the search should have given.
+        #[arg(long)]
+        expected: String,
+        /// What was true.
+        #[arg(long)]
+        truth: String,
+        /// Where the truth lives: a note's id or path, a file or a link.
+        #[arg(long)]
+        source: String,
+        /// A note the search showed that was out of date or wrong.
+        #[arg(long)]
+        shown: Option<String>,
+    },
+    /// Every report as a search test case, one JSON line each; with --into, append those the
+    /// file does not have yet.
+    Cases {
+        #[arg(long)]
+        into: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -446,7 +502,10 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     match command(cli, dirs) {
         // Not a failure: brain answers once a writer has made its record.
         Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
-            println!("{}", crate::out::updating(dirs));
+            println!(
+                "{}",
+                crate::out::updating(dirs, crate::out::make_the_record)
+            );
             Ok(())
         }
         done => done,
@@ -466,6 +525,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s),
         Command::Gaps { json } => list_gaps(dirs, &*clock, json),
         Command::Calls { last, json } => list_calls(dirs, last, json),
+        Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action),
         Command::Meetings { action } => {
             let config = Config::load(dirs)?;
             match action {
@@ -572,7 +632,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
         },
-        Command::Start => start(dirs),
+        Command::Start => {
+            println!("{}", terminal(&started(&start(dirs)?)));
+            Ok(())
+        }
         Command::Stop => {
             launchctl()?.stop()?;
             println!("brain's daemon is stopped and will not start at login");
@@ -630,6 +693,15 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             Config::edit(dirs, |config| config.memory.on(Some(found)))?
         }
         MemoryAction::Run => Config::load(dirs)?,
+        MemoryAction::Trim { action } => {
+            let said = match action {
+                TrimAction::On => memory_trim::on(dirs, clock)?,
+                TrimAction::Off => memory_trim::off(dirs)?,
+                TrimAction::Undo => memory_trim::undo(dirs)?,
+            };
+            println!("{}", terminal(&said));
+            return Ok(());
+        }
     };
     let Some(followed) = &config.memory.projects else {
         anyhow::bail!("brain follows no auto-memory; run `brain memory follow <projects folder>`");
@@ -666,11 +738,12 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
 /// person, so a dev build never registers a launch agent.
 pub(crate) fn start_daemon(dirs: &Dirs) {
     if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
-        if let Err(e) = start(dirs) {
-            eprintln!(
+        match start(dirs) {
+            Ok(log) => println!("{}", terminal(&started(&log))),
+            Err(e) => eprintln!(
                 "{}",
                 terminal(&format!("brain's daemon did not start: {e:#}"))
-            );
+            ),
         }
     } else {
         println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
@@ -790,6 +863,94 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
 
 pub fn activity(dirs: &Dirs) -> anyhow::Result<Activity> {
     Activity::open(&dirs.data.join("activity.db"))
+}
+
+fn misses_cmd(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    as_json: bool,
+    action: Option<MissesAction>,
+) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    let a = activity(dirs)?;
+    match action {
+        None => {
+            let misses = a.misses()?;
+            if as_json {
+                let rows: Vec<_> = misses
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "id": m.id,
+                            "at": m.at.to_string(),
+                            "door": m.door.as_str(),
+                            "kind": m.kind,
+                            "query": m.query,
+                            "expected": m.expected,
+                            "truth": m.truth,
+                            "source": m.source,
+                            "shown": m.shown,
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
+            let mut lines: Vec<String> = misses
+                .iter()
+                .map(|m| {
+                    let day = m.at.to_zoned(jiff::tz::TimeZone::system()).date();
+                    format!("{day}  {}  {}  {}", m.door.as_str(), m.kind, m.query)
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push("no misses reported".into());
+            }
+            println!("{}", terminal(&lines.join("\n")));
+        }
+        Some(MissesAction::Report {
+            query,
+            kind,
+            expected,
+            truth,
+            source,
+            shown,
+        }) => {
+            let r = Reported {
+                kind: kind.as_str(),
+                query: &query,
+                expected: &expected,
+                truth: &truth,
+                source: &source,
+                shown: shown.as_deref(),
+            };
+            println!("miss {}", a.report_miss(clock.now(), Door::Cli, &r)?);
+        }
+        Some(MissesAction::Cases { into }) => {
+            let vault = Vault::open(&config.vault)?;
+            let index = reader(dirs, &config)?;
+            let held = match &into {
+                Some(path) => match std::fs::read_to_string(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    read => read?,
+                },
+                None => String::new(),
+            };
+            let cases = misses::cases(&a, &vault, &index, &held)?;
+            match into {
+                Some(path) => {
+                    misses::append(&path, &held, &cases)?;
+                    println!("added {} cases to {}", cases.len(), path.display());
+                }
+                None => {
+                    for case in cases {
+                        println!("{case}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool) -> anyhow::Result<()> {
@@ -1171,8 +1332,9 @@ fn launchctl() -> anyhow::Result<Launchctl> {
 }
 
 /// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
-/// handed a daemon that exits at once and restarts every ten seconds.
-fn start(dirs: &Dirs) -> anyhow::Result<()> {
+/// handed a daemon that exits at once and restarts every ten seconds. Returns its log and prints
+/// nothing, for the caller to say: the MCP server's standard output is its protocol.
+pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(
         service::SUPPORTED,
         "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
@@ -1193,14 +1355,15 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
     let agent = launchctl()?;
     let log = agent.home.join("Library/Logs/brain/daemon.log");
     agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
-    println!(
-        "{}",
-        terminal(&format!(
-            "brain's daemon is running and starts at every login; its log is {}",
-            log.display()
-        ))
-    );
-    Ok(())
+    offer::updating_started(&dirs.data);
+    Ok(log)
+}
+
+fn started(log: &Path) -> String {
+    format!(
+        "brain's daemon is running and starts at every login; its log is {}",
+        log.display()
+    )
 }
 
 /// Only the new release holds the new plugin files, so it is the one that writes them.
@@ -1287,7 +1450,9 @@ fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Resu
     if let Some(failed) = share::last_failure(dirs)? {
         println!("{}", terminal(&failed));
     }
-    share::ask(dirs, &Vault::open(&config.vault)?, folder, now)?;
+    share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
+        "brain is not running; start it with `brain start`, then ask again".into()
+    })?;
     println!("{}", share::ASKED);
     Ok(())
 }
@@ -1351,8 +1516,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
-        for (kind, _) in &unsaid {
-            if let Err(e) = idx.said(kind, store::Door::Status) {
+        for (kind, text) in &unsaid {
+            if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
             }
         }
@@ -1393,6 +1558,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             let v = json!({
                 "daemon": daemon,
                 "index": why,
+                "notices": notices,
                 "setup_unreadable": aside,
                 "store_unreadable": aside_stores,
                 "vault": config.vault,
@@ -1405,10 +1571,12 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 config.vault.display(),
                 if daemon { "running" } else { "not running" }
             )];
+            lines.extend(notices.iter().map(|n| n.to_string()));
             lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
         }
+        said();
         return Ok(());
     }
     if as_json {

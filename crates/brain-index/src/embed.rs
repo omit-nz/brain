@@ -3,19 +3,22 @@
 //! known-good text, the embedder is blamed and nothing is marked, so the queue resumes once it
 //! works again.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use jiff::civil::Date;
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};
+use ort::environment::GlobalThreadPoolOptions;
 use rusqlite::params;
 
-use crate::Index;
+use crate::{Index, db, files};
 
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
-/// forever on a file it cannot load, so a truncated, foreign or non-library file is refused here,
-/// by name. Never downloads a runtime.
+/// forever on a file it cannot load, or on a runtime older than it takes, so a truncated, foreign
+/// or non-library file and an old runtime are refused here, by name. Never downloads a runtime.
+/// The process's one thread pool is given here, before any model loads, so a caller that checks
+/// the runtime first has it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
     let ort = PathBuf::from(
         std::env::var_os("ORT_DYLIB_PATH")
@@ -29,12 +32,41 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
     }
     // SAFETY: loading runs the library's initialisers, which the ort crate runs anyway when it
     // loads the same file; this only learns whether it loads at all.
-    unsafe { libloading::Library::new(&ort) }.with_context(|| {
+    let lib = unsafe { libloading::Library::new(&ort) }.with_context(|| {
         format!(
             "ORT_DYLIB_PATH names {}, which cannot be loaded as ONNX Runtime",
             ort.display()
         )
     })?;
+    // SAFETY: `OrtGetApiBase` and `GetVersionString` are the two C entry points every ONNX Runtime
+    // has, which the ort crate calls the same way.
+    let version = unsafe {
+        let base = lib
+            .get::<unsafe extern "C" fn() -> *const ort::sys::OrtApiBase>(b"OrtGetApiBase")
+            .ok()
+            .map(|get| get())
+            .filter(|base| !base.is_null())
+            .with_context(|| {
+                format!(
+                    "ORT_DYLIB_PATH names {}, which is not ONNX Runtime",
+                    ort.display()
+                )
+            })?;
+        std::ffi::CStr::from_ptr(((*base).GetVersionString)()).to_string_lossy()
+    };
+    // As the ort crate reads it: a runtime older than it takes makes it wait forever.
+    let minor = version
+        .split('.')
+        .nth(1)
+        .and_then(|m| m.parse::<u32>().ok());
+    if !minor.is_some_and(|minor| minor >= ort::MINOR_VERSION) {
+        bail!(
+            "ORT_DYLIB_PATH names {}, which reports ONNX Runtime version {version:?}; brain needs 1.{} or newer",
+            ort.display(),
+            ort::MINOR_VERSION
+        );
+    }
+    share_threads()?;
     Ok(ort)
 }
 
@@ -43,12 +75,6 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
 /// embed without a model download, and one that always fails when it says `fails`; release builds
 /// never read it.
 pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
-    load_with_threads(None)
-}
-
-/// `load`, with ONNX Runtime held to `threads` cores (`None`: every core), so a process that
-/// searches beside others (an AI tool's `brain mcp`) does not take the whole machine.
-pub fn load_with_threads(threads: Option<usize>) -> anyhow::Result<Box<dyn EmbeddingProvider>> {
     if cfg!(debug_assertions)
         && let Some(asked) = std::env::var_os("BRAIN_TEST_EMBEDDER")
     {
@@ -58,9 +84,23 @@ pub fn load_with_threads(threads: Option<usize>) -> anyhow::Result<Box<dyn Embed
     }
     runtime()?;
     let (model, tokenizer) = ensure_model()?;
-    Ok(Box::new(BgeSmallProvider::from_files_with_threads(
-        &model, &tokenizer, threads,
-    )?))
+    Ok(Box::new(BgeSmallProvider::from_files(&model, &tokenizer)?))
+}
+
+/// The ONNX Runtime threads all of a process's models share, so a process that searches beside
+/// others does not take the whole machine.
+const THREADS: usize = 4;
+
+/// Gives this process one ONNX Runtime pool of `THREADS`, whose idle threads sleep. Left to
+/// itself a model gets a thread a core, spinning between pieces of work, which cost a search
+/// several times the CPU and made it no quicker. Counts only before the first model loads.
+fn share_threads() -> anyhow::Result<()> {
+    let pool = GlobalThreadPoolOptions::default()
+        .with_intra_threads(THREADS)?
+        .with_spin_control(false)?;
+    // `false` is a later call, with the pool already given.
+    ort::init().with_global_thread_pool(pool).commit();
+    Ok(())
 }
 
 /// A text every working embedder takes, used to tell a failing embedder from failing notes.
@@ -142,6 +182,30 @@ fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<V
     Ok(vecs)
 }
 
+/// How many tokens `text` is to the embedding model's tokenizer, without the special tokens and
+/// with the file's own truncation off, so a long text counts in full.
+pub type TokenCount = Box<dyn Fn(&str) -> usize + Send + Sync>;
+
+pub fn token_counter(tokenizer: &Path) -> anyhow::Result<TokenCount> {
+    let mut tokenizer = tokenizers::Tokenizer::from_file(tokenizer)
+        .map_err(|e| anyhow::anyhow!("reading the tokenizer: {e}"))?;
+    tokenizer
+        .with_truncation(None)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .with_padding(None);
+    // A text the tokenizer refuses counts as too long to serve.
+    Ok(Box::new(move |text| {
+        tokenizer
+            .encode(text, false)
+            .map_or(usize::MAX, |e| e.get_ids().len())
+    }))
+}
+
+/// `token_counter` over the embedding model's own tokenizer file.
+pub fn tokens() -> anyhow::Result<TokenCount> {
+    token_counter(&ensure_model()?.1)
+}
+
 impl Index {
     /// Deletes every vector whose text no note has any more, and empties the index's log, so what
     /// was deleted leaves its files.
@@ -152,6 +216,45 @@ impl Index {
             [],
         )?;
         crate::db::forget_wal(&self.conn, "main")
+    }
+
+    /// After a pass, takes over the vectors of `model` that the index in the data folder `data`
+    /// holds for text some note here holds, so what did not change is not embedded again. A
+    /// vector for text no note holds is left behind. Returns how many it took.
+    pub fn take_vectors(&mut self, data: &Path, model: &str) -> anyhow::Result<usize> {
+        let Some(from) = db::open_read_only(&data.join(files::INDEX))? else {
+            return Ok(0);
+        };
+        let rows: Vec<(Vec<u8>, Vec<u8>, String)> = from
+            .prepare("SELECT text_hash, data, used FROM vectors WHERE model = ?1 AND recipe = ?2")?
+            .query_map(params![model, RECIPE], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let tx = self.conn.transaction()?;
+        let mut taken = 0;
+        for (hash, vector, used) in rows {
+            taken += tx.execute(
+                "INSERT INTO vectors(model, recipe, text_hash, data, used)
+                 SELECT ?1, ?2, ?3, ?4, ?5
+                 WHERE EXISTS (SELECT 1 FROM notes WHERE text_hash = ?3)
+                 ON CONFLICT DO NOTHING",
+                params![model, RECIPE, hash, vector, used],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES ('model', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [model],
+        )?;
+        tx.execute(
+            "UPDATE notes SET embedded = 1 WHERE EXISTS (
+                 SELECT 1 FROM vectors v
+                 WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash)",
+            params![model, RECIPE],
+        )?;
+        tx.commit()?;
+        Ok(taken)
     }
 
     /// Embeds every pending note, the newest first (one with no mtime was saved moments ago).

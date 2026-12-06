@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
 use brain_platform::clock::{Clock, SystemClock};
@@ -77,6 +77,30 @@ pub fn open_existing(
         return Ok(None);
     }
     open(path, migrations, durability).map(Some)
+}
+
+/// Opens the database at `path` read and write as it is: it is never made, migrated or switched
+/// to WAL. A missing one or one behind `migrations` is `Updating`, one from a newer brain is
+/// `Newer`, and a lock held past `busy` is an error.
+pub fn open_current(
+    path: &Path,
+    migrations: &[&str],
+    busy: Duration,
+) -> anyhow::Result<Connection> {
+    if !path.is_file() {
+        return Err(crate::store::Updating.into());
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)
+        .with_context(|| format!("opening {}", path.display()))?;
+    conn.busy_timeout(busy)?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    if version(&conn, migrations)? < migrations.len() {
+        return Err(crate::store::Updating.into());
+    }
+    Ok(conn)
 }
 
 /// Attaches the database at `path` to `conn` as `schema`, read and written with full sync. It is

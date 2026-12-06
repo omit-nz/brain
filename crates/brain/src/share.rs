@@ -17,7 +17,7 @@ use brain_platform::fs::{
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::daemon::must_be_running;
+use crate::daemon;
 use crate::import::wait_at_gate;
 
 pub const REQUESTS: &str = "requests";
@@ -114,8 +114,15 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
     Ok(brain_note::rel_key(&spelled))
 }
 
-/// Leaves a request for the daemon to ask the person about, replacing any older one.
-pub fn ask(dirs: &Dirs, vault: &Vault, typed: &str, now: Timestamp) -> anyhow::Result<()> {
+/// Leaves a request for the daemon to ask the person about, replacing any older one. With no
+/// daemon to show the window it fails with `no_daemon`, which is worded for whoever asked.
+pub fn ask(
+    dirs: &Dirs,
+    vault: &Vault,
+    typed: &str,
+    now: Timestamp,
+    no_daemon: impl FnOnce() -> String,
+) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
     let save = match store.vault_id(&vault.root)? {
         Some(id) => store.save_folder(&id)?,
@@ -126,7 +133,9 @@ pub fn ask(dirs: &Dirs, vault: &Vault, typed: &str, now: Timestamp) -> anyhow::R
         dialog::supported(),
         "windows are macOS only at first, so nothing can be shared here yet"
     );
-    must_be_running(dirs)?;
+    if !daemon::running(dirs) {
+        bail!(no_daemon());
+    }
     let request = serde_json::to_vec(&Request {
         vault: vault.root.clone(),
         folder,
@@ -146,8 +155,9 @@ pub fn waiting(dirs: &Dirs) -> bool {
         .any(|name| fs::symlink_metadata(folder.join(name)).is_ok())
 }
 
-/// The waiting request, moved aside before it is read, so one left meanwhile is a new file, and
-/// gone once read. An error is a request that opens no window.
+/// The waiting request, moved aside before it is read, so one left meanwhile is a new file. It
+/// stays moved aside until `done`, so a stop before the window is on record is said next serve as a
+/// request lost. An error is a request that opens no window, and is gone.
 pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
     let folder = dirs.data.join(REQUESTS);
     let taken = folder.join(TAKING);
@@ -162,20 +172,46 @@ pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
     }
     wait_at_gate("BRAIN_TEST_SHARE_GATE");
     let read = fs::read(&taken);
-    remove(&taken)?;
-    let request: Request =
-        serde_json::from_slice(&read?).context("a share request could not be read")?;
-    ensure!(
-        request.at <= now,
-        "a share request from the future ({}) was dropped",
-        request.at
-    );
-    ensure!(
-        now.duration_since(request.at) <= STALE,
-        "a share request from {} was too old to ask about",
-        request.at
-    );
-    Ok(Some(request))
+    let request = read.map_err(Into::into).and_then(|read| {
+        let request: Request =
+            serde_json::from_slice(&read).context("a share request could not be read")?;
+        ensure!(
+            request.at <= now,
+            "a share request from the future ({}) was dropped",
+            request.at
+        );
+        ensure!(
+            now.duration_since(request.at) <= STALE,
+            "a share request from {} was too old to ask about",
+            request.at
+        );
+        Ok(request)
+    });
+    // Why it was dropped is what the person is told, even when clearing it away fails too.
+    if request.is_err() {
+        let _ = remove(&taken);
+    }
+    request.map(Some)
+}
+
+/// What `RESULT` keeps of a window that came to `outcome` at `now`.
+pub fn result(outcome: &str, now: Timestamp) -> String {
+    format!("{outcome} ({now})")
+}
+
+/// What closing a window writes: its result, and that none waits for an answer any more.
+pub fn closed(result: &str) -> [(&str, &str); 2] {
+    [(RESULT, result), (OPEN, "")]
+}
+
+/// Whether a request is kept taken, which `take` says was lost if no window was put on record.
+pub fn taken(dirs: &Dirs) -> bool {
+    fs::symlink_metadata(dirs.data.join(REQUESTS).join(TAKING)).is_ok()
+}
+
+/// Lets go of the request `take` kept, once what came of it is on record.
+pub fn done(dirs: &Dirs) -> anyhow::Result<()> {
+    Ok(remove(&dirs.data.join(REQUESTS).join(TAKING))?)
 }
 
 /// The title, text and button of the window asking to share `count` notes in `folder`.

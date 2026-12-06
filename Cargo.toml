@@ -11,7 +11,9 @@ repository = "https://github.com/omit-nz/brain"
 
 [workspace.dependencies]
 ll-core = { version = "=0.2.3", features = ["bge"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-24"] }
 rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 jiff = { version = "0.2", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }

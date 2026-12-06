@@ -461,11 +461,34 @@ fn the_window_names_the_whole_notes_folder_and_one_note() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_share_asked_with_no_daemon_leaves_an_earlier_grant() {
+    let h = two();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    leave(&h, "work", SystemClock.now());
+    wait_result(&h, &d, "yes");
+    drop(d);
+    let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "other"}));
+    assert!(err, "{reply}");
+    assert!(reply.contains("what is shared has not changed"), "{reply}");
+    assert_eq!(shared_folder(&h).as_deref(), Some("work"));
+    assert!(company(&h).contains("work/a.md"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_session_cannot_grant_a_share() {
     let h = two();
+    h.install();
     let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
     assert!(err, "{reply}");
-    assert!(reply.contains("brain is not running"), "{reply}");
+    assert_eq!(
+        reply,
+        format!(
+            "brain's background updating is not running, so it cannot ask them on their screen, \
+             and what is shared has not changed. Say so in plain words. {}",
+            super::record::stopped_tail()
+        )
+    );
     assert_eq!(request(&h), None);
     let d = asking(&h, &window(&h, "exit 1"), &[]);
     d.wait_for_passes(1);
@@ -690,6 +713,83 @@ fn a_request_half_taken_when_brain_stopped_is_cleared_and_said() {
     leave(&h, "work", SystemClock.now());
     wait_result(&h, &d, "no");
     assert_eq!(shown(&h).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_taken_and_open_when_brain_stopped_is_said_lost_once() {
+    let h = two();
+    let gate = h.home.path().join("open-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let stub = window(&h, "exit 1");
+    let d = asking(
+        &h,
+        &stub,
+        &[("BRAIN_TEST_SHARE_OPEN_GATE", gate.to_str().unwrap())],
+    );
+    leave(&h, "work", SystemClock.now());
+    // The window is on record as open and the request is still taken: stop here.
+    until("the held open", || waiting.exists(), || d.stderr());
+    drop(d);
+    let d = asking(&h, &stub, &[]);
+    wait_said(&d, "was lost when brain stopped");
+    d.wait_for_passes(1);
+    assert!(!d.stderr().contains("left unanswered"), "{}", d.stderr());
+    assert!(shown(&h).is_empty(), "{:?}", shown(&h));
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    assert_eq!(store.meta("share.open").unwrap().unwrap_or_default(), "");
+    assert!(result(&h).starts_with("failed: "), "{}", result(&h));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dropped_request_says_why_even_when_it_cannot_be_cleared_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = two();
+    let gate = h.home.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = asking(
+        &h,
+        &window(&h, "exit 1"),
+        &[("BRAIN_TEST_SHARE_GATE", gate.to_str().unwrap())],
+    );
+    let old = SystemClock.now() - jiff::SignedDuration::from_hours(48);
+    leave(&h, "work", old);
+    until("the held read", || waiting.exists(), || d.stderr());
+    // Taken already, so only clearing it away is refused.
+    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    wait_said(&d, "too old");
+    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_that_cannot_be_released_after_its_window_opened_is_said_twice() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = two();
+    let gate = h.home.path().join("open-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let stub = window(&h, "exit 1");
+    let d = asking(
+        &h,
+        &stub,
+        &[("BRAIN_TEST_SHARE_OPEN_GATE", gate.to_str().unwrap())],
+    );
+    leave(&h, "work", SystemClock.now());
+    until("the held open", || waiting.exists(), || d.stderr());
+    // Decided: the failure to release is said now and the request is said lost next serve, two
+    // true messages, since saying it once would take a state of its own.
+    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    wait_said(&d, "Permission denied");
+    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o755)).unwrap();
+    drop(d);
+    let d = asking(&h, &stub, &[]);
+    wait_said(&d, "was lost when brain stopped");
 }
 
 #[cfg(unix)]

@@ -589,7 +589,7 @@ impl Index {
                 vault
             }
             Recognised::Ask(doubt) => {
-                anyhow::bail!(vaults::question(&tx, "store", root, &doubt)?)
+                return Err(vaults::Doubted(vaults::question(root, &doubt)).into());
             }
         };
         vaults::refresh(&tx, "store", &vault, root)?;
@@ -919,7 +919,8 @@ fn update(
             id
         ],
     )?;
-    if rec.words_hash != words {
+    // The same bytes read into other words are another brain's reading, not a change.
+    if rec.words_hash != words && rec.file_hash != n.hash {
         tx.execute(
             "UPDATE store.notes SET changed = ?1, changed_file_ns = ?2 WHERE id = ?3",
             params![today.to_string(), mtime_ns, id],

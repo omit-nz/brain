@@ -1188,7 +1188,7 @@ fn the_help_command_text_names_at_most_one_command() {
 
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
-    12,
+    13,
     "0fd5c27308e2680db1ed68523962877043b3bf70215647c396b903766cc76ec8",
 );
 
@@ -1234,6 +1234,93 @@ fn the_pin_moves_with_the_rule_and_with_rules() {
     assert_eq!(rule_pin(&source.replace('\n', "\r\n")), pin);
 }
 
+/// Specs dated on or after this day say how they serve VISION.md. Earlier ones predate it.
+const VISION_FROM: &str = "2026-12-02";
+
+/// The specs in `dir` whose file name starts with a date on or after `VISION_FROM` and that have
+/// no `## Vision` heading with a line of text under it before the next heading.
+fn specs_without_vision(dir: &Path) -> Vec<String> {
+    let mut missing = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let dated = name.len() > 11
+            && name.is_char_boundary(10)
+            && name.as_bytes()[10] == b'-'
+            && name[..10].bytes().enumerate().all(|(i, b)| {
+                if i == 4 || i == 7 {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit()
+                }
+            });
+        if !dated || !name.ends_with(".md") || &name[..10] < VISION_FROM {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let mut in_vision = false;
+        let mut said_something = false;
+        for line in text.lines() {
+            if line.starts_with('#') {
+                in_vision = line.trim_end() == "## Vision";
+            } else if in_vision && !line.trim().is_empty() {
+                said_something = true;
+            }
+        }
+        if !said_something {
+            missing.push(name);
+        }
+    }
+    missing.sort();
+    missing
+}
+
+#[test]
+fn a_dated_spec_without_a_vision_section_is_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+    write("2026-12-02-none.md", "# A\n\n## Intent\n\nx\n");
+    write("2026-12-03-empty.md", "# A\n\n## Vision\n\n## Next\n\nx\n");
+    write("2027-01-04-blank-at-end.md", "# A\n\n## Vision\n\n\n");
+    write(
+        "2026-12-05-ok.md",
+        "# A\n\n## Vision\n\nServes: no commands.\n\n## Next\n",
+    );
+    write(
+        "2026-12-06-ok-at-end.md",
+        "# A\n\n## Vision\nServes: local first.",
+    );
+    write(
+        "2026-12-07-crlf.md",
+        "# A\r\n\r\n## Vision\r\n\r\nServes it.\r\n",
+    );
+    write("2026-11-30-old.md", "# A\n");
+    write("undated.md", "# A\n");
+    write("2026-12-09-notes.txt", "not a spec\n");
+    assert_eq!(
+        specs_without_vision(dir.path()),
+        [
+            "2026-12-02-none.md",
+            "2026-12-03-empty.md",
+            "2027-01-04-blank-at-end.md"
+        ]
+    );
+}
+
+#[test]
+fn every_spec_from_the_vision_date_says_how_it_serves_the_vision() {
+    let missing: Vec<String> = ["docs/specs", "docs/omit/specs"]
+        .iter()
+        .flat_map(|dir| specs_without_vision(&root().join(dir)))
+        .collect();
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "each spec dated {VISION_FROM} or later needs a `## Vision` section: the VISION.md \
+         principles it serves, and any it bends with why"
+    );
+}
+
 #[test]
 fn every_store_schema_has_a_fixture() {
     let source = fs::read_to_string(root().join("crates/brain-index/src/store.rs")).unwrap();
@@ -1269,6 +1356,9 @@ const TOLD: &[&str] = &[
     "history",
     "confirmed_words",
     "supersessions",
+    "people",
+    "person_names",
+    "person_facts",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -1341,6 +1431,9 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "CREATE TRIGGER t AFTER INSERT ON notes BEGIN DELETE FROM history; END;",
         "UPDATE OR REPLACE notes SET path = 'a.md', here = 1, missed = 0;",
         "ALTER TABLE notes RENAME COLUMN owner TO add;",
+        "UPDATE person_facts SET state = 'granted';",
+        "UPDATE people SET kind = 'self';",
+        "UPDATE person_names SET folded = '';",
     ] {
         assert!(removes_told(planted), "{planted}");
     }
@@ -1593,4 +1686,74 @@ fn visibility_doc_names_the_shared_folder() {
     let doc = fs::read_to_string(root().join("docs/visibility.md")).unwrap();
     assert!(doc.contains("shared folder"), "no shared folder named");
     assert!(!doc.contains("shared by default"));
+}
+
+/// What answers whether brain may record is a local read: no file of it names a way to the
+/// network, to a model or to another program.
+fn reaches_out(code: &str) -> Option<&'static str> {
+    [
+        "std::net",
+        "std::os::unix::net",
+        "UnixStream",
+        "UnixListener",
+        "TcpStream",
+        "TcpListener",
+        "UdpSocket",
+        "reqwest",
+        "ureq",
+        "hyper",
+        "self_update",
+        "Command::",
+        "embed",
+        "rerank",
+    ]
+    .into_iter()
+    .find(|word| code.contains(word))
+}
+
+#[test]
+fn people_reach_no_model_or_network() {
+    let mut files = Vec::new();
+    rust_files(&root().join("crates/brain-index/src/people"), &mut files);
+    assert!(!files.is_empty());
+    let binary = root().join("crates/brain/src/people.rs");
+    files.push((binary.clone(), fs::read_to_string(&binary).unwrap()));
+    for (path, code) in files {
+        assert_eq!(reaches_out(&code), None, "{}", path.display());
+    }
+    for planted in [
+        "let c = std::process::Command::new(\"x\");",
+        "use std::net::{TcpStream};",
+        "use std::os::unix::net::UnixStream;",
+        "let s = UdpSocket::bind(a);",
+        "let l = UnixListener::bind(a);",
+        "let a = ureq::get(u);",
+        "let c = hyper::Client::new();",
+        "self_update::backends::github::Update::configure();",
+        "let v = embedder.embed(text);",
+        "let r = reranker.rerank(q);",
+        "reqwest::blocking::get(u);",
+    ] {
+        assert!(reaches_out(planted).is_some(), "{planted}");
+    }
+    assert_eq!(reaches_out("fn may_record() {}"), None);
+}
+
+/// The recorder's questions about people are taken in `main` before `runtime::prepare`, which
+/// loads ONNX Runtime and can fail: a question must never wait on a model or die for one.
+fn people_before_prepare(main: &str) -> bool {
+    matches!(
+        (main.find("people::main"), main.find("runtime::prepare")),
+        (Some(people), Some(prepare)) if people < prepare
+    )
+}
+
+#[test]
+fn people_are_asked_before_a_model_loads() {
+    let main = fs::read_to_string(root().join("crates/brain/src/main.rs")).unwrap();
+    assert!(people_before_prepare(&main));
+    assert!(!people_before_prepare(
+        "runtime::prepare(&dirs)?; people::main(a)"
+    ));
+    assert!(!people_before_prepare("runtime::prepare(&dirs)?;"));
 }

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use brain_index::people::{Name, Verdict};
 use brain_index::whatsapp::{
     DELETED, REMOVED, UNREAD, UNREADABLE, VIDEO_CALL, VOICE_CALL, WaChange, WaLine, WaMissing,
     WaNamed, WaQuote, in_mark,
@@ -370,6 +371,32 @@ impl<'a, 'b> Who<'a, 'b> {
         hold::is_held_in(self.tx.wa, self.tx.names(), chat, sender)
     }
 
+    /// Whether someone a line records said no to being recorded: its author, and in a direct
+    /// chat the person on the other side, whose chat keeps nothing. The account's own address is
+    /// never asked about. Only a yes from the record lets a line in, so a record that cannot be
+    /// read keeps it out as a no does. `push` is the name the author writes under, when the
+    /// message says it.
+    fn declined(&self, chat: &Jid, sender: &Jid, push: Option<&str>) -> anyhow::Result<bool> {
+        let peer = direct(chat)
+            .then_some((chat, None))
+            .filter(|(peer, _)| *peer != sender);
+        for (person, push) in std::iter::once((sender, push)).chain(peer) {
+            if self.own.as_ref() == Some(person) {
+                continue;
+            }
+            let called = self.tx.wa.contact(&self.hash(person))?;
+            let names: Vec<Name> = [called.as_deref(), push, Some(&short(person))]
+                .into_iter()
+                .flatten()
+                .filter_map(Name::new)
+                .collect();
+            if self.tx.wa.may_record(&names) != Verdict::Allow {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn hash(&self, address: &Jid) -> [u8; 32] {
         chat_hash(self.tx.names(), address)
     }
@@ -399,7 +426,7 @@ impl<'a, 'b> Who<'a, 'b> {
             return Ok(None);
         };
         let [from, author] = [self.canonical(&from)?, self.canonical(&author)?];
-        if self.held(&from, &author)? {
+        if self.held(&from, &author)? || self.declined(&from, &author, None)? {
             return Ok(None);
         }
         Ok(Some(Quoted {
@@ -429,7 +456,7 @@ impl<'a, 'b> Who<'a, 'b> {
             Some(own) if changed.from_me => own.clone(),
             _ => self.canonical(&changed.sender)?,
         };
-        let held = self.held(&chat, &sender)?;
+        let held = self.held(&chat, &sender)? || self.declined(&chat, &sender, None)?;
         // A delete that names its sender by their other address is their own.
         let by = changed
             .by
@@ -520,7 +547,7 @@ impl<'a, 'b> Who<'a, 'b> {
         }
         // In the transaction that inserts, so a hold and an arriving message cannot pass each
         // other.
-        if self.held(&chat, &sender)? {
+        if self.held(&chat, &sender)? || self.declined(&chat, &sender, Some(heard.push_name))? {
             return Ok(());
         }
         // A call names more people than its line does, and a hold of any of them, whoever
@@ -528,7 +555,10 @@ impl<'a, 'b> Who<'a, 'b> {
         if let Said::Call { offer, .. } = heard.said {
             for address in named(offer) {
                 let address = self.canonical(address)?;
-                if self.own.as_ref() != Some(&address) && self.held(&address, &address)? {
+                if self.own.as_ref() != Some(&address)
+                    && (self.held(&address, &address)?
+                        || self.declined(&address, &address, None)?)
+                {
                     return Ok(());
                 }
             }

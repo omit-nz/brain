@@ -292,6 +292,21 @@ fn snippet(body: &str) -> String {
     }
 }
 
+/// Moves a room's posts after its best one below every other hit, in order: a room is one
+/// conversation, and its talk about a thing must not bury the note that records it.
+fn one_post_per_room(hits: &mut Vec<Hit>) {
+    let mut rooms = HashSet::new();
+    let (first, rest): (Vec<Hit>, Vec<Hit>) = std::mem::take(hits).into_iter().partition(|h| {
+        let room = h
+            .path
+            .strip_prefix("rooms/")
+            .and_then(|p| p.split_once('/'));
+        room.is_none_or(|(room, _)| rooms.insert(room.to_owned()))
+    });
+    *hits = first;
+    hits.extend(rest);
+}
+
 fn stem(path: &str) -> String {
     Path::new(path)
         .file_stem()
@@ -361,6 +376,7 @@ impl Index {
             found.near.clear();
             &mut found.hits
         };
+        one_post_per_room(shown);
         self.mark_overtaken(shown, q)?;
         shown.truncate(q.limit);
         Ok(found)
@@ -389,7 +405,15 @@ impl Index {
         let weights = FusionWeights::default();
         let mut fused = HashMap::new();
 
-        let bm25 = try_fts_bm25_query(&self.conn, text, POOL, config)?;
+        let mut bm25 = try_fts_bm25_query(&self.conn, text, POOL + 1, config)?;
+        // A tie across the cut is cut in row order, so every match is read then, and only then:
+        // a loose search matches most of a vault.
+        if bm25.len() > POOL && bm25[POOL - 1].2 == bm25[POOL].2 {
+            bm25 = try_fts_bm25_query(&self.conn, text, i64::MAX as usize, config)?;
+        }
+        // Equal word scores arrive in row order; a rank lane goes by path as the fused one does.
+        bm25.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.1.cmp(&b.1)));
+        bm25.truncate(POOL);
         found.words = !bm25.is_empty();
         add_weighted_rrf(
             &mut fused,
@@ -415,7 +439,8 @@ impl Index {
                     Ok((r.get(0)?, dot_product(&qv, &v)))
                 })?
                 .collect::<Result<_, _>>()?;
-            scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+            // Copies of a text tie here too, and go by path like every other tie.
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             scored.truncate(POOL);
             add_weighted_rrf(
                 &mut fused,

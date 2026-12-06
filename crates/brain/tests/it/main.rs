@@ -17,7 +17,10 @@ mod import;
 mod mcp;
 #[cfg(unix)]
 mod meetings;
+mod memory_trim;
+mod misses;
 mod offer;
+mod people_cli;
 mod post_write;
 mod record;
 mod room;
@@ -85,6 +88,14 @@ impl Home {
             vault: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
         }
+    }
+
+    /// A binary where brain's install folder is, so a stopped reply may offer to turn updating
+    /// on: that is only offered where it can work.
+    fn install(&self) {
+        let current = self.home.path().join("data/bin/brain-current");
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join(brain::update::exe_name()), "binary").unwrap();
     }
 
     fn brain(&self) -> Command {
@@ -405,6 +416,20 @@ fn a_command_before_setup_writes_nothing() {
         vec!["usage", "off"],
         vec!["memory", "unfollow"],
         vec!["memory", "follow", followed],
+        vec![
+            "misses",
+            "report",
+            "--query",
+            "q",
+            "--kind",
+            "missing",
+            "--expected",
+            "e",
+            "--truth",
+            "t",
+            "--source",
+            "s",
+        ],
     ] {
         let out = h.brain().args(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{args:?}");

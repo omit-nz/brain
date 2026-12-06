@@ -118,7 +118,7 @@ Done 4 December: the crate exists and the port builds on this Mac with `tokio-ru
 ### Task 2: The store tables and the Keychain
 
 **Files:**
-- Create: store migration `0003` and its `store/3.sql` fixture, the whole DDL written here once: `wa_account` (vault, state of `linking|linked|unlinked|attention`, request and when asked, number_tail, reviewed, told, ban code and expiry), `wa_session`, `wa_chats` (the group flag is `is_group`; `group` is a SQL keyword), `wa_folders`, `wa_holds` (jid_hash, held_by, delete_pending), `wa_lines` (chat, sender, msg_id, media_ref encrypted), `wa_pending`, `wa_days`, `wa_pending_lids`, `wa_backoff`, `wa_purge`, `crates/brain-platform/src/keychain.rs`
+- Create: store migration `0004` and its `store/4.sql` fixture, the whole DDL written here once: `wa_account` (vault, state of `linking|linked|unlinked|attention`, request and when asked, number_tail, reviewed, told, ban code and expiry), `wa_session`, `wa_chats` (the group flag is `is_group`; `group` is a SQL keyword), `wa_folders`, `wa_holds` (jid_hash, held_by, delete_pending), `wa_lines` (chat, sender, msg_id, media_ref encrypted), `wa_pending`, `wa_days`, `wa_pending_lids`, `wa_backoff`, `wa_purge`, `crates/brain-platform/src/keychain.rs`
 - Modify: the store module of brain-index (own-store plan 1 creates it) (methods), `crates/brain-platform/src/lib.rs`, `crates/brain-platform/Cargo.toml`
 
 **Interfaces:**

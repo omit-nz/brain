@@ -7,6 +7,7 @@ use crate::dates::candidates;
 use crate::disclosure::{Disclosure, Place, disclosure, silent};
 use crate::frontmatter::{Split, Value, text_of};
 use crate::links::wikilinks;
+use crate::prose::prose;
 use crate::sharing::named_private;
 use crate::vault::Layout;
 
@@ -131,9 +132,7 @@ impl Note {
             Some(Value::Text(t)) if !t.is_empty() => vec![t],
             _ => Vec::new(),
         };
-        let heading = split
-            .body
-            .lines()
+        let heading = prose(split.body)
             .find_map(|l| l.strip_prefix("# "))
             .map(|h| h.trim().to_string());
         let stem = rel

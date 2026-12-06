@@ -11,6 +11,7 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+use crate::people::{self, Name, Scope, Verdict};
 use crate::store::{PATHS, Store, found};
 use crate::{Index, db};
 
@@ -346,6 +347,12 @@ pub struct WaMissing<'a> {
 pub struct WaTx<'a>(&'a Connection);
 
 impl WaTx<'_> {
+    /// Whether brain may record people going by `names`, read in the transaction a line is stored
+    /// in, so that a no cannot slip in between.
+    pub fn may_record(&self, names: &[Name]) -> Verdict {
+        people::may_record_on(self.0, names, Scope::Record)
+    }
+
     pub fn get(&self, key: &[u8]) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(self
             .0

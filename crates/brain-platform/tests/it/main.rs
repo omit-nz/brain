@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -79,6 +80,41 @@ fn a_replace_refuses_a_file_changed_since_it_was_read() {
         fs::read_to_string(root.path().join(fresh)).unwrap(),
         "first\n"
     );
+}
+
+/// The flush is the slow part of a write, so a save made during it must still be seen.
+#[test]
+fn a_replace_compares_again_once_the_new_bytes_are_written() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("n.md");
+    fs::write(root.path().join(rel), "read\n").unwrap();
+    let held = || {
+        let mut held: Vec<String> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        held.sort();
+        held
+    };
+    let during = RefCell::new(Vec::new());
+    // Accepts until the new bytes are beside the file.
+    let refuse = |_: Option<&[u8]>| {
+        during.replace(held());
+        during.borrow().len() < 2
+    };
+    replace_unchanged(root.path(), rel, refuse, b"new\n", Privacy::Normal).unwrap_err();
+    assert_eq!(*during.borrow(), ["new\n", "read\n"]);
+    assert_eq!(held(), ["read\n"], "a refused write leaves nothing behind");
+}
+
+#[test]
+fn a_refused_replace_does_not_bring_back_a_moved_folder() {
+    let root = tempfile::tempdir().unwrap();
+    // Read from `clients`, which was renamed before the write.
+    let was = |now: Option<&[u8]>| now == Some(b"read\n".as_slice());
+    let rel = Path::new("clients/n.md");
+    replace_unchanged(root.path(), rel, was, b"new\n", Privacy::Normal).unwrap_err();
+    assert!(!root.path().join("clients").exists());
 }
 
 #[test]

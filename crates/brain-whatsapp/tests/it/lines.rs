@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
+use brain_index::people::{Name, Scope, Source, note_decline};
 use brain_whatsapp::SessionStore;
 use brain_whatsapp::hold::{Delete, HeldBy};
 use flate2::Compression;
@@ -3293,4 +3294,142 @@ async fn a_length_said_under_the_callers_other_address_reaches_the_line() {
     ring(&session, call(LID, ended("c1", LID, "60"))).await;
 
     assert_eq!(words_of(&h), ["c1|1:00"]);
+}
+
+/// Records that whoever goes by `name` said no to being recorded.
+fn decline(h: &Home, name: &str) {
+    note_decline(
+        &h.store(),
+        &[Name::new(name).unwrap()],
+        Scope::Record,
+        Source::Meet,
+        "a-room-id",
+        "2026-12-01T00:00:00Z".parse().unwrap(),
+    )
+    .unwrap();
+}
+
+/// Someone who said no is recorded no more, by the name they write under or by their number, and
+/// what brain kept before the no stays.
+#[tokio::test]
+async fn an_author_who_said_no_to_being_recorded_has_no_new_line() {
+    let (h, session) = linked().await;
+    keep(
+        &session,
+        info(GROUP, OTHER, "g1", "Ana Example"),
+        words("before"),
+    )
+    .await;
+    keep(&session, info(GROUP, PN, "g2", "Pat"), words("pat, before")).await;
+    decline(&h, "Ana Example");
+    decline(&h, "+15550001111");
+
+    keep(
+        &session,
+        info(GROUP, OTHER, "g3", "Ana Example"),
+        words("after"),
+    )
+    .await;
+    keep(&session, info(GROUP, PN, "g4", ""), words("by number")).await;
+    keep(
+        &session,
+        info(GROUP, LID, "g5", "Lee"),
+        words("someone else"),
+    )
+    .await;
+
+    assert_eq!(
+        words_of(&h),
+        ["g1|before", "g2|pat, before", "g5|someone else"]
+    );
+}
+
+/// A direct chat with someone who said no keeps nothing, of either side.
+#[tokio::test]
+async fn a_direct_chat_with_someone_who_said_no_keeps_nothing() {
+    let (h, session) = linked().await;
+    decline(&h, "+15550001111");
+
+    keep(&session, info(PN, PN, "m1", "Pat"), words("theirs")).await;
+    keep(&session, mine(PN, "m2"), words("mine")).await;
+
+    assert_eq!((h.count("wa_lines"), h.count("wa_chats")), (0, 0));
+}
+
+/// The account's own words are never asked about, whoever shares their name.
+#[tokio::test]
+async fn the_persons_own_lines_are_not_asked_about() {
+    let (h, session) = linked().await;
+    decline(&h, "Own Push");
+    decline(&h, "+15550009999");
+
+    keep(&session, mine(GROUP, "o1"), words("mine")).await;
+
+    assert_eq!(words_of(&h), ["o1|mine"]);
+}
+
+/// What an author who said no writes in an edit is new words too, set aside or not. An edit
+/// names no one, so they are known by their number.
+#[tokio::test]
+async fn an_edit_by_someone_who_said_no_keeps_none_of_its_words() {
+    let (h, session) = linked().await;
+    said(&session, "m1", "quokka-first").await;
+    decline(&h, "+15550001111");
+
+    edit(&session, "m1", "quokka-edited", 5).await;
+    edit(&session, "m2", "quokka-parked", 5).await;
+
+    assert_eq!(parked(&h), Vec::<String>::new());
+    assert!(!h.on_disk("quokka-edited"));
+    assert!(!h.on_disk("quokka-parked"));
+}
+
+/// A reply carries no words of someone who said no.
+#[tokio::test]
+async fn a_quote_of_someone_who_said_no_is_left_off() {
+    let (h, session) = linked().await;
+    decline(&h, "+15550002222");
+
+    let quoting = |who| reply(words("quokka-quoted"), who, None);
+    keep(&session, info(GROUP, PN, "r1", "Pat"), quoting(OTHER)).await;
+    keep(
+        &session,
+        info(GROUP, PN, "r2", "Pat"),
+        quoting("15550004444@s.whatsapp.net"),
+    )
+    .await;
+
+    assert_eq!(quotes(&h), ["r1|none", "r2|quokka-quoted"]);
+}
+
+/// A call names more people than its line does, and one who said no keeps the whole call out.
+#[tokio::test]
+async fn a_call_that_names_someone_who_said_no_is_no_line() {
+    for (place, event) in [
+        ("from", call(OTHER, offer("c1", OTHER))),
+        ("a listed jid", call(PN, listing(PN, user(OTHER).build()))),
+    ] {
+        let (h, session) = linked().await;
+        decline(&h, "+15550002222");
+
+        ring(&session, event).await;
+
+        assert_eq!(
+            (h.count("wa_lines"), h.count("wa_chats")),
+            (0, 0),
+            "{place}"
+        );
+    }
+}
+
+/// A record brain cannot read is no answer, and no answer is no.
+#[tokio::test]
+async fn nothing_is_recorded_while_the_record_of_people_cannot_be_read() {
+    let (h, session) = linked().await;
+    h.run("DROP TABLE person_names");
+
+    said(&session, "m1", "quokka-words").await;
+
+    assert_eq!(h.count("wa_lines"), 0);
+    assert!(!h.on_disk("quokka-words"));
 }

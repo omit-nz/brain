@@ -1,4 +1,6 @@
-use brain_platform::dialog::{Ask, osascript_args, supported};
+#[cfg(not(target_os = "macos"))]
+use brain_platform::dialog::ask;
+use brain_platform::dialog::{Ask, can_ask, osascript_args, supported};
 
 #[test]
 fn the_script_does_not_depend_on_the_text() {
@@ -19,6 +21,23 @@ fn the_script_does_not_depend_on_the_text() {
         b[b.len() - 3..],
         ["two\" & do shell script \"x", "second", "Go"]
     );
+}
+
+#[test]
+fn with_no_stand_in_there_is_something_to_ask_only_where_windows_open() {
+    assert_eq!(can_ask(), cfg!(target_os = "macos"));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn outside_macos_a_window_is_unsupported() {
+    let err = ask(&Ask::Confirm {
+        title: "t",
+        text: "x",
+        yes: "y",
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
 }
 
 /// Every word of every window arrives as `argv`, and a list's things are numbered, one to a
@@ -266,5 +285,23 @@ mod stubbed {
         drop(window);
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert!(!answered_anyway.exists(), "the window stayed open");
+    }
+
+    /// `run` waits for a program that answers by exit status, as a window that is open does.
+    #[test]
+    fn a_program_run_to_the_end_answers_by_its_exit() {
+        use brain_platform::dialog::{Answer, run};
+        let dir = tempfile::tempdir().unwrap();
+        let answer = |body: &str, stubbed| run(&stub(dir.path(), body), &[], stubbed);
+        assert_eq!(answer("exit 0", false).unwrap(), Answer::Yes);
+        assert_eq!(
+            answer("echo '(-128)' >&2; exit 1", false).unwrap(),
+            Answer::No
+        );
+        assert_eq!(answer("exit 1", true).unwrap(), Answer::No);
+        assert!(answer("exit 1", false).is_err());
+        let err = answer("echo boom >&2; exit 2", true).unwrap_err();
+        assert!(err.to_string().contains("boom"), "{err}");
+        assert!(run(Path::new("/nonexistent/program"), &[], true).is_err());
     }
 }

@@ -1,4 +1,4 @@
-use brain_index::activity::Activity;
+use brain_index::activity::{Activity, Reported};
 use brain_report::{Door, Event};
 use jiff::civil::date;
 
@@ -114,4 +114,84 @@ fn a_withdrawn_gap_is_neither_open_nor_filled_and_keeps_its_id() {
     a.withdraw_gap(second, day, door).unwrap();
     assert_eq!(a.filled_since(jiff::Timestamp::UNIX_EPOCH).unwrap(), 1);
     assert_eq!(a.day(day).unwrap().len(), 1);
+}
+
+fn reported<'a>(query: &'a str, shown: Option<&'a str>) -> Reported<'a> {
+    Reported {
+        kind: "missing",
+        query,
+        expected: "the step it already has",
+        truth: "it shipped",
+        source: "notes/step.md",
+        shown,
+    }
+}
+
+#[test]
+fn a_reported_miss_is_kept_and_listed_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.db");
+    let a = Activity::open(&path).unwrap();
+    let first: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let later: jiff::Timestamp = "2026-12-07T02:00:00Z".parse().unwrap();
+    let one = a
+        .report_miss(first, Door::Cli, &reported("older", None))
+        .unwrap();
+    let two = a
+        .report_miss(later, Door::ClaudeCode, &reported("newer", Some("old.md")))
+        .unwrap();
+    drop(a);
+    let a = Activity::open(&path).unwrap();
+    let misses = a.misses().unwrap();
+    assert_eq!(misses.len(), 2);
+    let (newer, older) = (&misses[0], &misses[1]);
+    assert_eq!((newer.id, older.id), (two, one));
+    assert_eq!(newer.at, later);
+    assert_eq!(newer.door, Door::ClaudeCode);
+    assert_eq!(newer.query, "newer");
+    assert_eq!(newer.shown.as_deref(), Some("old.md"));
+    assert_eq!(older.at, first);
+    assert_eq!(older.kind, "missing");
+    assert_eq!(older.expected, "the step it already has");
+    assert_eq!(older.truth, "it shipped");
+    assert_eq!(older.source, "notes/step.md");
+    assert_eq!(older.shown, None);
+}
+
+#[test]
+fn an_activity_store_from_before_misses_gains_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.db");
+    let day = date(2026, 12, 6);
+    {
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(include_str!("../../migrations/activity/0001_activity.sql"))
+            .unwrap();
+        old.execute_batch(include_str!("../../migrations/activity/0002_sends.sql"))
+            .unwrap();
+        old.execute_batch(
+            "INSERT INTO meta(key, value) VALUES ('schema_version', '2');
+             INSERT INTO counts(day, kind, door, n) VALUES ('2026-12-06', 'question', 'cli', 3);",
+        )
+        .unwrap();
+    }
+    let a = Activity::open(&path).unwrap();
+    assert_eq!(
+        a.day(day).unwrap(),
+        vec![(Event::Question, Some(Door::Cli), 3)]
+    );
+    let at: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    a.report_miss(at, Door::Cli, &reported("kept", None))
+        .unwrap();
+    assert_eq!(a.misses().unwrap()[0].query, "kept");
+}
+
+#[test]
+fn each_store_names_itself_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.db");
+    let named = Activity::open(&path).unwrap().store_id().unwrap();
+    assert_eq!(Activity::open(&path).unwrap().store_id().unwrap(), named);
+    let (_other, b) = store();
+    assert_ne!(b.store_id().unwrap(), named);
 }
