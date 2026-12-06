@@ -12,6 +12,15 @@
 
 Builds on `origin/menu-bar-1a-store:docs/plans/2026-12-02-brain-menu-bar.md` on `origin/menu-bar-1a-store` ("menu bar plan"). Its global constraints, codebase care and review focus hold here unless a line below amends them.
 
+## Order of work
+
+Chief of staff, 7 December 09:58 (on Robin's word via the cfo): hours is the top brain priority, and the bridge goes first, rules only, no model, back to the oldest old-capture segment (26 October), as soon as Robin says yes to it. So the tasks run in this order, on one branch `worktree-brain-hours-bridge` from `origin/main`:
+
+1. H2.T1, H2.T2, H2.T3 (the classifier takes `brain_hours::Segment`; wiring it into the Capturer moves to H1.T1).
+2. H4.T0 and H4.T1 (the opener, the client list import, the bridge with its backfill). Tests use tempdir copies only; the first run on the real file waits for Robin's yes.
+3. H3.T2 (`brain hours` and the `hours` tool), so the cfo can read counts.
+4. Then H1 (the port, on its own branch rebased onto the bridge's merge), H2.T4, H3.T1, H3.T3.
+
 ## Global Constraints
 
 - "Every other door stays as the menu bar spec built it: no MCP tool, hook, reflex or command reads the screen store, and its one-door rule and canary proof stand unchanged." (spec:12)
@@ -89,10 +98,10 @@ Branch `worktree-brain-hours-1` from `origin/menu-bar-1a-store`, rebased onto `o
 - Test: in-crate test modules of `brain-screen`
 
 **Interfaces:**
-- Produces: the migration without `screen_text`, `screen_links`, `clients`, `client_domains`, `client_contacts`, and `screen_segments` without `company_id`. `Store::company_seconds` and `Attributor` deleted with every caller and test. `Capturer::new(probe, store)` keeps its other methods; a closed segment is handed to `Capturer::on_close: Option<Box<dyn FnMut(&ClosedSegment)>>` (set by `with_on_close`), where `ClosedSegment { uid: String, bundle_id: String, title: String, url: String, started_at: i64, ended_at: i64, private: bool }`.
+- Produces: the migration without `screen_text`, `screen_links`, `clients`, `client_domains`, `client_contacts`, and `screen_segments` without `company_id`. `Store::company_seconds` and `Attributor` deleted with every caller and test. `Capturer::new(probe, store)` keeps its other methods; a closed segment is handed to `Capturer::on_close: Option<Box<dyn FnMut(&brain_hours::Segment)>>` (set by `with_on_close`; `Segment` is defined in H2.T3), and the hook calls H2.T3's classifier and `put_span`.
 
 - [ ] **Step 1:** Rebase onto `origin/main`; resolve; `cargo nextest run --workspace --locked` green before any change. Record conflicts in the commit body.
-- [ ] **Step 2:** Failing tests: `screen_schema_has_no_text_table`, `capturer_reads_no_window_text`, `closed_segment_is_handed_over_once` (two key changes, three ticks: two `ClosedSegment`s, in order, none for the open one).
+- [ ] **Step 2:** Failing tests: `screen_schema_has_no_text_table`, `capturer_reads_no_window_text`, `closed_segment_is_handed_over_once` and `capture_close_writes_a_span` (the closed segment of a seeded client domain lands as a `rules` span) (two key changes, three ticks: two `Segment`s, in order, none for the open one).
 - [ ] **Step 3:** Remove the tables, readers, `Attributor` and text reads; add `on_close`. Grep `company_id`, `Attributor`, `company_seconds`, `screen_text`, `screen_links` across tracked files: each hit removed or, in the menu bar spec, amended with "see the brain hours spec".
 - [ ] **Step 4:** Green, clippy `-D warnings`; commit `feat: the screen store keeps no text and no clients; closed segments are handed over`.
 
@@ -144,13 +153,14 @@ Menu bar plan tasks S1a.T6 and S1a.T7, with: no `clients`, `client_*` or `hours`
 - Modify: `crates/brain-index/src/sessions.rs` (one query), `origin/menu-bar-1a-store:crates/brain/src/screen_cmd.rs` or the place the Capturer is built (wires `on_close`), `origin/menu-bar-1a-store:crates/brain/tests/it/screen_leak.rs`
 
 **Interfaces:**
-- Consumes: `ClosedSegment` (H1.T1), `Directory` (H2.T1), `put_span` (H2.T2).
-- Produces: `Sessions::typed_cwd_before(at: i64, within_secs: i64) -> anyhow::Result<Option<String>>` (newest `exchanges` row with `agent = 0` and `at` in `[at - within, at]`); `repo::resolve(cwd: &Path) -> Option<Repo { top: PathBuf, remote: Option<String> }>` reading `.git` as a folder or a `gitdir:` file and its `commondir`, then `config`'s `remote "origin"` url, no subprocess; `classify(seg: &ClosedSegment, dir: &Directory, sessions: Option<&Sessions>, app_type: AppType) -> Decision { client_id: Option<String>, project_id: Option<String>, rule: u8 }`; rule 2 window `REPO_WINDOW_SECS: i64 = 600`.
+- Consumes: `Directory` (H2.T1), `put_span` (H2.T2).
+- Produces: `pub struct Segment { uid: String, bundle_id: String, title: String, url: String, started_at: i64, ended_at: i64, private: bool, app_type: AppType }` in `brain_hours`, the one shape both the Capturer (H1.T1) and the bridge (H4.T1) hand over; `AppType` is `brain_hours`' own small enum (`Terminal`, `Editor`, `Browser`, `Other`), mapped from the catalogue by the caller.
+- Produces: `Sessions::typed_cwd_before(at: i64, within_secs: i64) -> anyhow::Result<Option<String>>` (newest `exchanges` row with `agent = 0` and `at` in `[at - within, at]`); `repo::resolve(cwd: &Path) -> Option<Repo { top: PathBuf, remote: Option<String> }>` reading `.git` as a folder or a `gitdir:` file and its `commondir`, then `config`'s `remote "origin"` url, no subprocess; `classify(seg: &Segment, dir: &Directory, sessions: Option<&Sessions>) -> Decision { client_id: Option<String>, project_id: Option<String>, rule: u8 }`; rule 2 window `REPO_WINDOW_SECS: i64 = 600`.
 - Title folding: one `fold(s: &str) -> String` (lowercase, accents folded, `&` as " and ", punctuation as space, spaces collapsed, padded with a space each side); a match needs the folded name padded too.
 
 - [ ] **Step 1 (spike):** Read field names and `turn_origin` values (counts only) from the person's session files; confirm person-typed exchanges are stored with `agent = 0` and hook, room-watcher and peer turns are not; save a redacted sample with its Claude Code version as the fixture. Write the result in the commit body. If peer turns land as `agent = 0`, stop and tell the chief.
-- [ ] **Step 2:** Failing tests: `private_is_not_counted`, `rule2_takes_the_newest_typed_session`, `rule2_off_when_sessions_off`, `rule2_ignores_agent_turns`, `repo_resolution_shapes` (worktree, submodule, no git, dangling gitdir), `web_longest_match_wins`, `title_word_needs_exactly_one`, `undecided_is_unassigned`, and in `screen_leak.rs` the `hours.db` canary assertion.
-- [ ] **Step 3:** Implement; the closed-segment hook writes one span per segment cut at block and day boundaries, key `seg:<uid>:<block start>`; green; commit `feat: classify closed segments by repository, site and title into hours`.
+- [ ] **Step 2:** Failing tests: `private_is_not_counted`, `rule2_takes_the_newest_typed_session`, `rule2_off_when_sessions_off`, `rule2_ignores_agent_turns`, `repo_resolution_shapes` (worktree, submodule, no git, dangling gitdir), `web_longest_match_wins`, `title_word_needs_exactly_one`, `undecided_is_unassigned`. (The `hours.db` canary assertion lands with H1.T3.)
+- [ ] **Step 3:** Implement `record(seg: &Segment, hours: &mut Hours, sessions) -> anyhow::Result<()>`, which classifies and writes one span per segment cut at block and day boundaries, key `seg:<uid>:<block start>`; green; commit `feat: classify closed segments by repository, site and title into hours`.
 
 ### Task H2.T4: recompute on directory change, and the no-model scan
 
@@ -206,17 +216,29 @@ Menu bar plan tasks S1a.T6 and S1a.T7, with: no `clients`, `client_*` or `hours`
 
 ---
 
-# H4: the bridge (spec slice 3), only on Robin's go
+# H4: the bridge (spec slice 3), first in order, real run only on Robin's yes
+
+### Task H4.T0: a read-only opener, and the client list from the old capture
+
+**Files:**
+- Create: `crates/brain/src/hours_bridge.rs`, `crates/brain/tests/it/hours_bridge.rs`
+- Modify: `crates/brain-index/src/db.rs`, `crates/brain-repo-rules/tests/source.rs` (`one_connection_opener` names the new opener), `crates/brain/src/clients_cmd.rs`
+
+**Interfaces:**
+- Produces: `db::open_readonly(path: &Path) -> anyhow::Result<Connection>`: `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI` on `file:<path>?mode=ro`; a missing file is an error and nothing is created; a file with a `-wal` but no `-shm` is an error (a read would create one). A read-only open of the old capture's live WAL file while it writes worked with `sqlite3 "file:...?mode=ro"` on 7 December. On rebase, menu bar S1a.T1's opener of the same name is replaced by this one.
+- Produces: `brain clients import-old <crm file>`: reads the old CRM cache's `entries` row keyed `match-index:5` (JSON with `companies`, `domains`, `contacts`, `noAi` or `nda`), and adds each company with its domains, contacts and no-ai mark, keeping the company ids; a run again adds only what is missing and never loosens a mark. A missing `noAi` and `nda` imports nothing and says the list cannot be checked.
+
+- [ ] **Step 1:** Failing tests: `readonly_open_creates_nothing`, `readonly_open_refuses_wal_without_shm`, `readonly_open_reads_a_live_wal_file` (a writer connection in the test holds an open write transaction's committed rows in the WAL), `import_old_clients_round_trip`, `import_old_never_loosens`, `import_old_without_no_ai_list_imports_nothing`.
+- [ ] **Step 2:** Implement; green; commit `feat: a read-only opener, and the client list from the old capture`.
 
 ### Task H4.T1: classify the old capture's segments
 
 **Files:**
-- Create: `crates/brain/src/hours_bridge.rs`, `crates/brain/tests/it/hours_bridge.rs`
-- Modify: `crates/brain/src/daemon.rs` (the bridge opens the old file through `db::open_readonly`, never `brain_screen::Store`, so `screen_store_has_one_door` is unchanged)
+- Modify: `crates/brain/src/hours_bridge.rs`, `crates/brain/tests/it/hours_bridge.rs`, `crates/brain/src/daemon.rs` (the bridge opens the old file through `db::open_readonly`, never `brain_screen::Store`, so `screen_store_has_one_door` is unchanged)
 
 **Interfaces:**
 - Consumes: `classify`, `put_span`, `db::open_readonly`.
-- Produces: `bridge_pass(old: &Path, since: i64, hours: &mut Hours, sessions) -> BridgeOutcome { segments: u32, gap: Option<GapReason> }`, run hourly from the daemon while the old capture's app runs and brain's own capture has not started; reads `screen_segments` columns `uid, bundle_id, title, url, started_at, ended_at, private` only; key `seg:old:<uid>:<block>`; a missing, locked, zero-byte or unknown-schema file gives `gap` and writes nothing; `brain hours` shows a gap for that hour, never zero.
+- Produces: `bridge_pass(old: &Path, since: i64, hours: &mut Hours, sessions) -> BridgeOutcome { segments: u32, gap: Option<GapReason> }`, run hourly from the daemon while hours is on and brain's own capture has not started; the first pass starts from the oldest segment, so history back to the first capture is classified; reads `screen_segments` columns `uid, bundle_id, title, url, started_at, ended_at, private` only; key `seg:old:<uid>:<block>`; a missing, locked, zero-byte or unknown-schema file gives `gap` and writes nothing; `brain hours` shows a gap for that hour, never zero.
 
-- [ ] **Step 1:** Failing tests against tempdir copies only: `bridge_reads_no_text_table` (a `screen_text` table with a canary exists; the query plan and output never touch it), `bridge_is_idempotent`, `bridge_gap_on_bad_file` (one case each), `bridge_never_opens_a_real_path`, `bridge_stops_at_switch`.
+- [ ] **Step 1:** Failing tests against tempdir copies only: `bridge_reads_no_text_table` (a `screen_text` table with a canary exists; the query plan and output never touch it), `bridge_is_idempotent`, `bridge_gap_on_bad_file` (one case each), `bridge_never_opens_a_real_path`, `bridge_stops_at_switch`, `bridge_backfills_from_the_oldest`.
 - [ ] **Step 2:** Implement; green; cold review of the reader (sonnet `omit:adversarial-reviewer`); PR; the live counts run waits on the chief.
