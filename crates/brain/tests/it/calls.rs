@@ -517,3 +517,17 @@ fn a_lift_notes_name_is_kept_as_its_length() {
     assert_eq!(held[0]["args"]["note"], "28 characters");
     assert!(!kept(&h).contains("Marmoset"));
 }
+
+#[test]
+fn an_action_that_is_a_name_is_kept_as_its_length() {
+    let h = one_note();
+    let mut m = Mcp::start(&h);
+    let (said, err) = m.text(
+        "person_tell",
+        json!({"name": "Quentin Marmoset", "action": "Quentin Marmoset"}),
+    );
+    assert!(err, "{said}");
+    drop(m);
+    assert_eq!(calls(&h)[0]["args"]["action"], "16 characters");
+    assert!(!kept(&h).contains("Marmoset"));
+}

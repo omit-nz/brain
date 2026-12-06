@@ -272,6 +272,8 @@ mod window {
         h.put("work/a.md", "quokka alpha\n");
         h.run(&["index"]);
         let (gate, stub) = held_window(&h);
+        // Waiting when the daemon starts, so the trim window opens in the turn it is asked in.
+        leave(&h, "work", SystemClock.now());
         let d = Daemon::start_with(
             &h,
             &[
@@ -281,7 +283,6 @@ mod window {
             ],
         );
         until("the trim window", || shown(&h).len() == 1, || d.stderr());
-        leave(&h, "work", SystemClock.now());
         a_while();
         assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
         fs::write(gate, "").unwrap();

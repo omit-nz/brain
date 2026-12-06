@@ -131,11 +131,12 @@ fn person_name(typed: &str) -> anyhow::Result<brain_index::people::Name> {
     brain_index::people::Name::new(typed).context(NO_NAME)
 }
 
-/// What to say first of the last lift window, once: what it did, or why it did not work.
-fn last_lift(dirs: &Dirs) -> anyhow::Result<String> {
-    Ok(lift::said(dirs)?
-        .map(|said| cut(&said, ERROR_BYTES) + "\n")
-        .unwrap_or_default())
+/// What to say first of the last lift window: what it did, or why it did not work. It is said
+/// once: `lift::forget` it once the reply holding it is made.
+fn told(said: &Option<lift::Said>) -> String {
+    said.as_ref()
+        .map(|said| cut(&said.text, ERROR_BYTES) + "\n")
+        .unwrap_or_default()
 }
 const GAP: &str = "Nothing in your brain answers this yet; it is logged as a gap.";
 const MAX_QUERY: usize = 2_000;
@@ -1058,7 +1059,8 @@ impl Server {
         self.blocking("person", a, |s, a| {
             let name = person_name(&a.name)?;
             let store = brain_index::store::Store::open(&s.dirs.data)?;
-            let mut reply = last_lift(&s.dirs)?;
+            let said = lift::said(&s.dirs)?;
+            let mut reply = told(&said);
             if lift::unread(&s.dirs) {
                 reply.push_str(
                     "A lift is still waiting: brain's background updating has not read it.\n",
@@ -1068,9 +1070,10 @@ impl Server {
             // A person whose words are not for an AI is not shown, and nothing says one is held.
             let shown: Vec<_> = cards.iter().filter(|c| !c.ai_declined).collect();
             if shown.is_empty() {
-                return Ok(reply + "brain holds nobody by that name.");
+                reply.push_str("brain holds nobody by that name.");
+            } else {
+                reply.push_str(PERSON_DATA);
             }
-            reply.push_str(PERSON_DATA);
             for card in shown {
                 reply.push_str(&format!(
                     "\n<person id=\"{}\">{}</person>",
@@ -1090,6 +1093,7 @@ impl Server {
                     ));
                 }
             }
+            lift::forget(&s.dirs, said.as_ref())?;
             Ok(reply)
         })
         .await
@@ -1114,15 +1118,16 @@ impl Server {
             match a.action.as_str() {
                 "declined" => {
                     let shown = escape(name.text());
+                    let said = lift::said(&s.dirs)?;
                     brain_index::people::tell_decline(&store, &[name], scope, s.clock.now())?;
                     let stops = match scope {
                         brain_index::people::Scope::Record => "being recorded",
                         brain_index::people::Scope::Ai => "their words reaching a hosted AI model",
                     };
+                    lift::forget(&s.dirs, said.as_ref())?;
                     Ok(format!(
-                        "{}{PERSON_DATA}\nRecorded: <person>{}</person> said no to {stops}; it stands until they lift it.",
-                        last_lift(&s.dirs)?,
-                        shown
+                        "{}{PERSON_DATA}\nRecorded: <person>{shown}</person> said no to {stops}; it stands until they lift it.",
+                        told(&said)
                     ))
                 }
                 "granted" => {
@@ -1138,7 +1143,7 @@ impl Server {
                     lift::evidence(&vault, &noted.path, s.clock.now())?;
                     let held = brain_index::people::standing(&store, &name, scope)?;
                     anyhow::ensure!(!held.is_empty(), NO_NO);
-                    let said = last_lift(&s.dirs)?;
+                    let said = lift::said(&s.dirs)?;
                     lift::ask(
                         &s.dirs,
                         &lift::Request {
@@ -1152,7 +1157,8 @@ impl Server {
                         },
                         || left_stopped(NO_LIFT_WINDOW),
                     )?;
-                    Ok(said + lift::ASKED)
+                    lift::forget(&s.dirs, said.as_ref())?;
+                    Ok(told(&said) + lift::ASKED)
                 }
                 _ => anyhow::bail!("the action is declined or granted"),
             }

@@ -40,9 +40,10 @@ pub const WAITING_AFTER: std::time::Duration = std::time::Duration::from_secs(60
 /// not.
 const EVIDENCE_AGE: SignedDuration = SignedDuration::from_mins(1);
 
-/// Refuses a note that cannot be the evidence of a lift: one that is not kept, a post in a room or
-/// a copy of an AI tool's memory (both written by AI tools), or one written in the last minute.
-/// Only a note the person kept, and left alone, says a guest lifted their no.
+/// Refuses a note that cannot be the evidence of a lift: one that is not kept, a link, a post in a
+/// room or a copy of an AI tool's memory (both written by AI tools), or one written in the last
+/// minute. It stops brain's own tools and a hurried mistake; the person's yes in the window is
+/// what lifts.
 pub fn evidence(vault: &Vault, path: &str, now: Timestamp) -> anyhow::Result<()> {
     let rel = Path::new(path);
     ensure!(
@@ -53,9 +54,13 @@ pub fn evidence(vault: &Vault, path: &str, now: Timestamp) -> anyhow::Result<()>
         !vault.layout.is_memory(rel) && !under(rel, Path::new(ROOMS)),
         "{path} is a post or a memory copy, which an AI tool writes: it is not their word"
     );
-    let written = fs::metadata(vault.root.join(rel))
-        .and_then(|m| m.modified())
+    let meta = fs::symlink_metadata(vault.root.join(rel))
         .with_context(|| format!("{path} could not be read"))?;
+    ensure!(
+        !meta.is_symlink(),
+        "{path} is a link, not a note they wrote"
+    );
+    let written = meta.modified()?;
     ensure!(
         now.duration_since(Timestamp::try_from(written)?) >= EVIDENCE_AGE,
         "{path} was written a moment ago: a note brain's tools just wrote is not their word"
@@ -63,27 +68,44 @@ pub fn evidence(vault: &Vault, path: &str, now: Timestamp) -> anyhow::Result<()>
     Ok(())
 }
 
-/// What the last window did, said once: it is cleared as it is read.
-pub fn said(dirs: &Dirs) -> anyhow::Result<Option<String>> {
-    let failed = share::last_failure(dirs, RESULT)?;
-    let store = Store::open(&dirs.data)?;
-    let Some(held) = store.meta(RESULT)?.filter(|held| !held.is_empty()) else {
+/// What the last window did, as it was kept and as it is said.
+pub struct Said {
+    pub text: String,
+    kept: String,
+}
+
+/// What the last window did, to be said once: `forget` it after the reply that says it is built.
+pub fn said(dirs: &Dirs) -> anyhow::Result<Option<Said>> {
+    let Some(kept) = Store::open(&dirs.data)?
+        .meta(RESULT)?
+        .filter(|kept| !kept.is_empty())
+    else {
         return Ok(None);
     };
-    store.set_meta(RESULT, "")?;
     // What was kept ends in the time it was written, in brackets.
-    let outcome = held
+    let outcome = kept
         .rsplit_once(" (")
-        .map_or(held.as_str(), |(done, _)| done);
-    Ok(Some(match (failed, outcome) {
-        (Some(failed), _) => failed,
-        (None, "yes") => "the last window was answered yes: the no is lifted".into(),
-        (None, "no") => "the last window was answered no: nothing was lifted".into(),
-        (None, other) => format!(
-            "the last window lifted nothing: {}",
-            other.strip_prefix("no: ").unwrap_or(other)
-        ),
-    }))
+        .map_or(kept.as_str(), |(done, _)| done);
+    let text = match share::last_failure(dirs, RESULT)? {
+        Some(failed) => failed,
+        None => match outcome {
+            "yes" => "the last window was answered yes: the no is lifted".into(),
+            "no" => "the last window was answered no: nothing was lifted".into(),
+            other => format!(
+                "the last window lifted nothing: {}",
+                other.strip_prefix("no: ").unwrap_or(other)
+            ),
+        },
+    };
+    Ok(Some(Said { text, kept }))
+}
+
+/// Clears what `said` returned, unless a window has written a newer result since.
+pub fn forget(dirs: &Dirs, said: Option<&Said>) -> anyhow::Result<()> {
+    match said {
+        Some(said) => Store::open(&dirs.data)?.clear_meta_if(RESULT, &said.kept),
+        None => Ok(()),
+    }
 }
 
 /// A person asked about, and the newest row of their facts when they were read.

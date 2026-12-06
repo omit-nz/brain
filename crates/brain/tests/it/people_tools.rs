@@ -9,13 +9,17 @@ use brain_platform::clock::{Clock, SystemClock};
 
 use crate::Home;
 use crate::mcp::Mcp;
-use crate::share::{asking, daemon_lock, requests, two, window};
+use crate::share::{aged, asking, daemon_lock, requests, two, window};
 
 /// `two()`, with `extra` notes written and indexed as well.
 fn two_with(extra: &[(&str, &str)]) -> Home {
     let h = two();
     for (path, text) in extra {
         h.put(path, text);
+        // Each is refused for what it is, not for being new, except the one that is new.
+        if !path.contains("fresh") {
+            aged(&h, path);
+        }
     }
     h.run(&["index"]);
     h
@@ -359,4 +363,37 @@ fn a_name_over_the_cap_is_refused_not_cut() {
         .query_row("SELECT count(*) FROM person_facts", [], |r| r.get(0))
         .unwrap();
     assert_eq!(held, 0);
+}
+
+#[test]
+fn a_note_replaced_by_a_link_is_refused() {
+    let h = two_with(&[("work/b.md", "Ana Example said it is fine now.\n")]);
+    let b = h.vault.path().join("work/b.md");
+    fs::remove_file(&b).unwrap();
+    std::os::unix::fs::symlink(h.vault.path().join("work/a.md"), &b).unwrap();
+    let _daemon = daemon_lock(&h);
+    let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_DIALOG", "/bin/true")]);
+    told_no(&mut m, NAME, "record");
+    let (said, err) = m.text(
+        "person_tell",
+        json!({"name": NAME, "action": "granted", "note": "work/b.md"}),
+    );
+    assert!(err && said.contains("not a note they wrote"), "{said}");
+    assert!(!requests(&h).join("lift.json").exists());
+}
+
+#[test]
+fn a_lift_outcome_is_kept_when_the_reply_that_would_say_it_fails() {
+    let h = two();
+    let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_DIALOG", "/bin/true")]);
+    told_no(&mut m, NAME, "record");
+    set_result(&h, "yes (2026-12-06T00:00:00Z)");
+    // No daemon: the ask fails, and the reply is only that.
+    let (said, err) = m.text(
+        "person_tell",
+        json!({"name": NAME, "action": "granted", "note": "work/a.md"}),
+    );
+    assert!(err && !said.contains("answered yes"), "{said}");
+    let (said, _) = m.text("person", json!({"name": NAME}));
+    assert!(said.contains("answered yes"), "{said}");
 }

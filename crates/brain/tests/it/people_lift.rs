@@ -145,6 +145,9 @@ fn declined_home_with(extra: &[(&str, &str)], stub: impl Fn(&Home) -> String) ->
     let h = two();
     for (path, text) in extra {
         h.put(path, text);
+        if !path.contains("fresh") {
+            crate::share::aged(&h, path);
+        }
     }
     h.run(&["index"]);
     declined(&h, "room-one");
@@ -363,15 +366,12 @@ fn a_lift_is_not_dated_before_what_is_held() {
 #[test]
 fn a_meet_yes_writes_nothing() {
     let (h, _d) = declined_home(|h| window(h, "exit 0"));
-    let before = held(&h);
-    // A recorder can only tell a no; there is no command for a yes.
-    let out = h
-        .brain()
-        .args(["people", "note-grant"])
-        .write_stdin("{}")
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert_eq!(held(&h), before);
+    // A recorder can tell a no and ask; no command of the recorder's writes a yes.
+    let out = h.brain().args(["people", "help"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        said.contains("brain people may-record|note-decline,"),
+        "{said}"
+    );
     assert_eq!(may_record(&h), 1);
 }

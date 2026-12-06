@@ -325,6 +325,15 @@ impl Store {
             .optional()?)
     }
 
+    /// Empties `key` only if it still holds `value`, so what was written since is kept.
+    pub fn clear_meta_if(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE meta SET value = '' WHERE key = ?1 AND value = ?2",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)

@@ -310,7 +310,7 @@ fn open_lift(
     held.sort_unstable();
     ensure!(
         asked == held,
-        "a lift request that names other people than the one shown was dropped"
+        "a lift request that names other people than the one shown was dropped; ask again with the name as it is shown"
     );
     let (title, text, yes) = lift::window(&name, scope);
     store.set_meta(lift::OPEN, "yes")?;

@@ -123,3 +123,16 @@ fn an_open_reads_through_a_held_write() {
 fn the_store_stays_at_schema_3() {
     assert_eq!(MIGRATIONS.len(), 3);
 }
+
+#[test]
+fn a_meta_cleared_only_if_unchanged_keeps_what_was_written_since() {
+    let data = tempfile::tempdir().unwrap();
+    drop(current(data.path()));
+    let store = Store::open_current(data.path(), BRIEF).unwrap();
+    store.set_meta("k", "one").unwrap();
+    store.set_meta("k", "two").unwrap();
+    store.clear_meta_if("k", "one").unwrap();
+    assert_eq!(store.meta("k").unwrap().as_deref(), Some("two"));
+    store.clear_meta_if("k", "two").unwrap();
+    assert_eq!(store.meta("k").unwrap().as_deref(), Some(""));
+}

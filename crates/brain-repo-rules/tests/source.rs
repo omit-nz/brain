@@ -1023,17 +1023,32 @@ fn main_passes_people_to_the_recorder() {
     assert!(call.contains("people: BrainPeople("), "{call}");
 }
 
-/// Whether `text` calls something named `lift`, on any path or receiver: a bare name, a path
-/// ending in it or a method. Its own definition is not a call.
-fn calls_lift(text: &str) -> bool {
-    text.match_indices("lift(").any(|(at, _)| {
-        let before = &text[..at];
-        let word = before
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_');
-        !word && !before.ends_with("fn ")
-    })
+/// `text` as code, lowercased with its whitespace collapsed: comment lines are not code.
+fn code(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    lines
+        .join(" ")
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether `code` calls or renames something named `lift`, on any path or receiver. Its own
+/// definition is not a call.
+fn calls_lift(code: &str) -> bool {
+    code.contains("lift as ")
+        || code.match_indices("lift(").any(|(at, _)| {
+            let before = &code[..at];
+            let word = before
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !word && !before.ends_with("fn ")
+        })
 }
 
 /// The production files that write a grant fact or call the lift outside the files that may: only
@@ -1045,12 +1060,13 @@ fn lifting(sources: &[Source]) -> Vec<String> {
     sources
         .iter()
         .filter(|s| {
-            let calls = calls_lift(&s.text);
-            // Whatever a statement that adds a fact goes on to say, up to its end.
-            let inserts: Vec<&str> = s
-                .text
-                .match_indices("INSERT INTO person_facts")
-                .map(|(at, _)| s.text[at..].split(';').next().unwrap_or_default())
+            let text = code(&s.text);
+            let calls = calls_lift(&text);
+            // Whatever a statement that adds a fact (insert, insert or ignore, replace) goes on
+            // to say, up to its end.
+            let inserts: Vec<&str> = text
+                .match_indices("into person_facts")
+                .map(|(at, _)| text[at..].split(';').next().unwrap_or_default())
                 .collect();
             let writes = inserts
                 .iter()
@@ -1093,7 +1109,27 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/room.rs",
             "conn.execute(\"INSERT INTO person_facts(person, source, state) VALUES (?1, ?2, ?3)\", params![p, \"told\", \"granted\"]);",
         ),
+        src(
+            "brain",
+            "crates/brain/src/a.rs",
+            "conn.execute(\"INSERT OR IGNORE INTO person_facts(person) VALUES (?1)\", p);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/b.rs",
+            "conn.execute(\"replace into person_facts(person) VALUES (?1)\", p);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/c.rs",
+            "use brain_index::people::lift as grant; fn f() { grant(&s); }",
+        ),
         src("brain", "crates/brain/src/ok.rs", "fn lift(x: u8) {}"),
+        src(
+            "brain",
+            "crates/brain/src/note.rs",
+            "// then people::lift(&store, p) runs in the daemon\nfn f() {}",
+        ),
     ];
     assert_eq!(
         lifting(&planted),
@@ -1101,7 +1137,10 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/mcp.rs",
             "crates/brain/src/cli.rs",
             "crates/brain/src/share.rs",
-            "crates/brain/src/room.rs"
+            "crates/brain/src/room.rs",
+            "crates/brain/src/a.rs",
+            "crates/brain/src/b.rs",
+            "crates/brain/src/c.rs"
         ]
     );
 }
@@ -1126,18 +1165,24 @@ fn nothing_writes_a_meet_grant() {
     );
 }
 
-/// What a shipped source folder holds that is code in a language this scan does not read.
+/// Code in a language the scan does not read, which a crate's `src` may not hold.
 const FOREIGN: &[&str] = &[
     "ts",
     "tsx",
+    "mts",
+    "cts",
     "js",
     "jsx",
     "mjs",
     "cjs",
     "py",
     "sh",
+    "bash",
+    "zsh",
+    "fish",
     "go",
     "kt",
+    "kts",
     "java",
     "rb",
     "c",
@@ -1156,32 +1201,48 @@ const FOREIGN: &[&str] = &[
     "scpt",
 ];
 
+/// What a plugin may hold outside its `Tests` and the build folder: Swift, and the files that
+/// describe a Swift package. Anything else is code, or a file to list.
+const PLUGIN_FILES: &[&str] = &["swift", "plist", "resolved"];
+
 fn foreign_files(root: &Path) -> Vec<String> {
-    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+    fn walk(dir: &Path, root: &Path, foreign: &dyn Fn(&Path) -> bool, out: &mut Vec<String>) {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
             if path.is_dir() {
-                walk(&path, root, out);
-            } else if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| FOREIGN.contains(&e.to_ascii_lowercase().as_str()))
-            {
+                if name != "Tests" && name != ".build" {
+                    walk(&path, root, foreign, out);
+                }
+            } else if !name.starts_with('.') && foreign(&path) {
                 let rel = path.strip_prefix(root).unwrap();
                 let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
                 out.push(rel.join("/"));
             }
         }
     }
+    let ext = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
     let mut out = Vec::new();
-    for (group, inside) in [("plugins", "Sources"), ("crates", "src")] {
-        for member in fs::read_dir(root.join(group))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            walk(&member.path().join(inside), root, &mut out);
-        }
+    for member in fs::read_dir(root.join("plugins"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let not_swift = |p: &Path| !PLUGIN_FILES.contains(&ext(p).as_str());
+        walk(&member.path(), root, &not_swift, &mut out);
+    }
+    for member in fs::read_dir(root.join("crates"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let code = |p: &Path| FOREIGN.contains(&ext(p).as_str());
+        walk(&member.path().join("src"), root, &code, &mut out);
     }
     out.sort();
     out
@@ -1195,19 +1256,34 @@ fn no_shipped_source_is_in_a_language_the_scan_does_not_read() {
 #[test]
 fn a_plugin_in_another_language_is_caught() {
     let dir = tempfile::tempdir().unwrap();
-    let src = dir.path().join("plugins/whatsapp/Sources/app");
-    fs::create_dir_all(&src).unwrap();
-    fs::write(src.join("index.ts"), "").unwrap();
-    fs::write(src.join("notes.md"), "").unwrap();
-    let rs = dir.path().join("crates/x/src");
-    fs::create_dir_all(&rs).unwrap();
-    fs::write(rs.join("helper.PY"), "").unwrap();
-    fs::write(rs.join("lib.rs"), "").unwrap();
+    let put = |rel: &str| {
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    };
+    for rel in [
+        "plugins/whatsapp/src/index.ts",
+        "plugins/whatsapp/index.py",
+        "plugins/x/Sources/a.mts",
+        "plugins/x/Sources/run",
+        "plugins/x/Tests/ok.js",
+        "plugins/x/.build/ok.js",
+        "plugins/x/Sources/ok.swift",
+        "plugins/x/.gitignore",
+        "crates/x/src/helper.PY",
+        "crates/x/src/lib.rs",
+        "crates/x/src/keys/release.pub",
+    ] {
+        put(rel);
+    }
     assert_eq!(
         foreign_files(dir.path()),
         [
             "crates/x/src/helper.PY",
-            "plugins/whatsapp/Sources/app/index.ts"
+            "plugins/whatsapp/index.py",
+            "plugins/whatsapp/src/index.ts",
+            "plugins/x/Sources/a.mts",
+            "plugins/x/Sources/run"
         ]
     );
 }

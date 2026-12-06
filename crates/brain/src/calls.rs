@@ -36,6 +36,16 @@ const LAST_WAIT: Duration = Duration::from_secs(6);
 const LONGEST: usize = 2_000;
 
 /// What is kept of words that are or become a note: how many there were.
+/// Whether `text` is one of the few words a person tool's `action` or `scope` takes: the only
+/// arguments of a person tool a trace keeps as they were given.
+fn closed(key: &str, text: &str) -> bool {
+    match key {
+        "action" => matches!(text, "declined" | "granted"),
+        "scope" => matches!(text, "record" | "ai"),
+        _ => false,
+    }
+}
+
 fn count(text: &str) -> String {
     format!("{} characters", text.chars().count())
 }
@@ -104,9 +114,9 @@ impl Records {
             let refused = failed && matches!(key.as_str(), "room" | "as");
             // What a guest typed, a name or the note that names them, stays in brain's people, not
             // in a trace of asking about it: of the person tools only these two words are kept.
-            let person = tool.starts_with("person") && !matches!(key.as_str(), "action" | "scope");
+            let person = tool.starts_with("person");
             if let Value::String(text) = value
-                && (refused || person || text.chars().count() > LONGEST)
+                && (refused || (person && !closed(key, text)) || text.chars().count() > LONGEST)
             {
                 *value = count(text).into();
             }
