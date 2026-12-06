@@ -1406,6 +1406,41 @@ fn a_lost_or_changed_names_key_never_reads_as_no_holds() {
     assert_eq!(h.count("wa_holds"), 1);
 }
 
+/// A store lost and made again holds what the file beside it says, and with it the print of the
+/// Names key they were taken under, so no other key, and none made, reads them as no holds.
+#[test]
+fn a_store_made_again_keeps_its_holds_and_refuses_another_names_key() {
+    let h = home();
+    h.chat(1, PN, "Quokka Person", "quokka-secret-words");
+    h.set("Quokka Person", HeldBy::Person, Delete::Now);
+    let path = h.data.path().join(files::STORE);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", path.display()));
+    }
+    drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
+    let other = ChatRef::parse("+15550002222").unwrap();
+    let held = Held {
+        by: HeldBy::Person,
+        delete: Delete::Now,
+    };
+
+    for key in [None, Some([0x33; 32])] {
+        h.chain.set(Item::Names, key);
+        let set = hold::set(h.store(), &h.chain, &other, held, at(1)).unwrap_err();
+        assert!(set.is::<NamesLost>(), "{set:#}");
+        assert_eq!(h.chain.read(Item::Names).ok(), key.map(Vec::from));
+    }
+
+    h.chain.set(Item::Names, Some(*names().bytes()));
+    assert!(h.drops(PN, OTHER));
+    assert_eq!(h.held_by(PN), [("person".to_string(), false)]);
+    assert_eq!(
+        h.set("+15550002222", HeldBy::Person, Delete::Now),
+        done(false)
+    );
+    assert_eq!(h.count("wa_holds"), 2);
+}
+
 #[test]
 fn a_hold_before_any_link_makes_the_names_key_once() {
     let h = home();

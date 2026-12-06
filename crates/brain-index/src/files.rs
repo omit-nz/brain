@@ -8,6 +8,9 @@ pub const INDEX: &str = "index-2.db";
 pub const OLD_INDEX: &str = "index.db";
 /// The store's daily copies.
 pub const COPIES: &str = "store-copies";
+/// The holds on WhatsApp chats, kept beside the store and outside its copies, so that a store
+/// restored, replaced or lost does not lose them.
+pub const HOLDS: &str = "whatsapp-holds";
 /// Says a store was made here once, so a missing one is restored from its copies, not built anew.
 pub const MADE: &str = "store.made";
 /// Held by the one process that writes the store and the index.

@@ -69,9 +69,9 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
         let (records, ids_kept) = build_store(data, vault, old, now)?;
         let u = up.get_or_insert_with(Upgraded::default);
         (u.records, u.ids_kept) = (records, ids_kept);
-    } else {
-        drop(store::Store::open(data)?);
     }
+    // Opened here, so a store made again holds what the file says before anything reads it.
+    drop(store::Store::open(data)?);
     // U3.
     if !at(files::INDEX).is_file() {
         up.get_or_insert_with(Upgraded::default).vectors_kept = build_index(data, vault, now)?;

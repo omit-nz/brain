@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 use crate::store::{PATHS, Store, found};
 use crate::{Index, db};
 
+mod holds_file;
+
 /// How long a write waits for other writers, retrying, before it fails: a message not stored is
 /// not acknowledged, so waiting beats failing.
 pub const WAIT: Duration = Duration::from_secs(30);
@@ -63,6 +65,9 @@ impl WaRequest {
         }
     }
 }
+
+/// The `meta` key of the print of the Names key the holds are hashed under.
+pub const NAMES_PRINT: &str = "whatsapp.names";
 
 /// The `meta` key of what last went wrong with the link, as a person is told it.
 const SAID: &str = "whatsapp.said";
@@ -399,11 +404,6 @@ impl WaTx<'_> {
         now: Timestamp,
         name_hash: &dyn Fn(&str) -> [u8; 32],
     ) -> anyhow::Result<bool> {
-        self.claim_folders(jid_hash)?;
-        self.0.execute(
-            "INSERT INTO wa_holds(jid_hash, held_by) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-            params![jid_hash, by.name()],
-        )?;
         let name: Option<String> = self
             .0
             .query_row(
@@ -412,12 +412,36 @@ impl WaTx<'_> {
                 |r| r.get(0),
             )
             .optional()?;
+        let named = name.map(|name| name_hash(&name));
+        self.place_named(
+            jid_hash,
+            by,
+            delete,
+            now,
+            named.as_ref().map(<[u8; 32]>::as_slice),
+        )
+    }
+
+    /// `place`, for a chat that is called what hashes to `named`, when it is called anything.
+    fn place_named(
+        &self,
+        jid_hash: &[u8],
+        by: HeldBy,
+        delete: Delete,
+        now: Timestamp,
+        named: Option<&[u8]>,
+    ) -> anyhow::Result<bool> {
+        self.claim_folders(jid_hash)?;
+        self.0.execute(
+            "INSERT INTO wa_holds(jid_hash, held_by) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            params![jid_hash, by.name()],
+        )?;
         // Once the chat is gone, a second holder takes the name from the first.
         self.0.execute(
             "UPDATE wa_holds SET name_hash = coalesce(?2, (SELECT name_hash
                  FROM wa_holds WHERE jid_hash = ?1 AND name_hash IS NOT NULL))
              WHERE jid_hash = ?1",
-            params![jid_hash, name.map(|name| name_hash(&name))],
+            params![jid_hash, named],
         )?;
         let waits = delete == Delete::OnAYes && self.has_of(jid_hash)?;
         if waits {
@@ -1836,7 +1860,10 @@ impl Store {
     pub fn wa_write<T>(&self, f: impl FnOnce(&WaTx) -> anyhow::Result<T>) -> anyhow::Result<T> {
         self.conn.busy_timeout(WAIT)?;
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let done = f(&WaTx(&tx))?;
+        let wa = WaTx(&tx);
+        let done = f(&wa)?;
+        // A hold is not promised until the file has it, so before the commit that makes it.
+        wa.keep_holds(&self.data)?;
         tx.commit()?;
         Ok(done)
     }

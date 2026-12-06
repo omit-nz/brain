@@ -15,12 +15,10 @@ use brain_platform::keychain::{Item, Key, KeyError, Keychain};
 use jiff::Timestamp;
 use whatsapp_rust::{Jid, Server};
 
+use brain_index::whatsapp::NAMES_PRINT;
 pub use brain_index::whatsapp::{Delete, HeldBy};
 
 use crate::{chat_hash, session};
-
-/// The store's record of which Names key the holds are hashed under.
-const NAMES_PRINT: &str = "whatsapp.names";
 
 /// The Names key is gone, or is another than the one the holds were taken under. They would match
 /// nothing, which must not read as there being none.

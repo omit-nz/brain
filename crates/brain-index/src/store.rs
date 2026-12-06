@@ -151,6 +151,8 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
 
 pub struct Store {
     pub(crate) conn: Connection,
+    /// The data folder the store is in, where the file of holds is kept.
+    pub(crate) data: PathBuf,
 }
 
 /// A store held from one look to the next. A newer brain may migrate it under the connection, so
@@ -176,8 +178,18 @@ impl Store {
     pub fn open(data: &Path) -> anyhow::Result<Store> {
         let conn = db::open_existing(&data.join(files::STORE), MIGRATIONS, Durability::Full)?
             .ok_or(Updating)?;
+        let store = Store::with(conn, data)?;
+        store.mend_holds()?;
+        Ok(store)
+    }
+
+    /// The store `conn` is a connection to, in the data folder `data`.
+    fn with(conn: Connection, data: &Path) -> anyhow::Result<Store> {
         whatsapp::watch(&conn)?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            data: data.to_owned(),
+        })
     }
 
     /// The id of the vault row whose path is `root`, and whether brain made the folder.
@@ -622,7 +634,10 @@ pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![RESTORED_GAP, format!("{} {today}", copy.day)],
         )?;
-        db::seal(conn, &built, &data.join(files::STORE))?;
+        // Held before the store is in place, so no reader finds a held chat's notes unheld.
+        let store = Store::with(conn, data)?;
+        store.mend_holds()?;
+        db::seal(store.conn, &built, &data.join(files::STORE))?;
         let migrated = format!("{}.v", files::building(files::STORE));
         for entry in fs::read_dir(data)? {
             let entry = entry?;

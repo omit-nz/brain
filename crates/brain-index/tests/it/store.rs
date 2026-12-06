@@ -5,10 +5,10 @@ use std::time::{Duration, SystemTime};
 
 use brain_index::db::{self, Durability};
 use brain_index::store::{self, MIGRATIONS, Store, Updating};
-use brain_index::whatsapp::folder_mark;
 use brain_index::whatsapp::{
     DELETED, Delete, HeldBy, WaAccount, WaChange, WaChat, WaLine, WaNamed, WaRequest, WaState, WaTx,
 };
+use brain_index::whatsapp::{NAMES_PRINT, folder_mark};
 use brain_index::{Index, files};
 use brain_note::Vault;
 use brain_platform::fs::FileId;
@@ -3365,36 +3365,74 @@ fn unreadable_lines_are_counted_but_a_held_chats_are_not() {
     assert_eq!(store.wa_unreadable().unwrap(), 1);
 }
 
-/// A limit: a hold made since the copy is not in it, and a chat brain had nothing of is in no
-/// list to be ticked again.
-#[test]
-fn a_hold_made_since_the_copy_is_gone_after_a_restore() {
-    let f = Fixture::new();
+/// The holds on record, as the store's own file says them.
+fn holds_of(data: &Path) -> Vec<(Vec<u8>, String)> {
+    let conn = Connection::open(data.join(files::STORE)).unwrap();
+    let mut st = conn
+        .prepare("SELECT jid_hash, held_by FROM wa_holds ORDER BY jid_hash, held_by")
+        .unwrap();
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+/// The person holds `hash`, under a name hash of `[7; 32]` when brain has a chat of that name.
+fn hold_as_asked(store: &Store, hash: &[u8], by: HeldBy) {
+    store
+        .wa_destroy(|tx| tx.hold(hash, by, Delete::OnAYes, at(1), &|_| [7; 32]))
+        .unwrap();
+}
+
+/// A store with a linked account and Ana's chat, a note of hers written, and a copy of that.
+fn ana_copied(f: &Fixture) {
     f.put("a.md", "alpha\n");
-    pass(&f);
+    pass(f);
     execute(
         f.data.path(),
         "INSERT INTO wa_account(id, vault, state, reviewed) SELECT 1, id, 'linked', 1 FROM vaults;
          INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
-             SELECT 1, id, X'0A', 'Ana', 0 FROM vaults;",
+             SELECT 1, id, X'0A', 'Ana', 0 FROM vaults;
+         INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, rendered_at)
+             VALUES (1, '2026-12-04', 1, 'a.md', X'00', 'x');",
     );
     store::copy_today(f.data.path(), day(0)).unwrap();
-    // Held since: the chat brain has, and one it has nothing of.
-    execute(
-        f.data.path(),
-        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person'), (X'0B', 'person')",
-    );
+}
+
+/// A hold made since the copy is in the file beside the store, so the copy brings back the chat
+/// and the hold on it, and one on a chat brain had nothing of. What the copy has of Ana waits for a
+/// yes, as it does when brain finds a held chat's folder; nothing of the other is asked.
+#[test]
+fn a_hold_made_since_the_copy_is_kept_after_a_restore() {
+    let f = Fixture::new();
+    ana_copied(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    hold_as_asked(&store, &[0x0a], HeldBy::Person);
+    hold_as_asked(&store, &[0x0b], HeldBy::Crm);
+    drop(store);
     lose_store(&f);
 
     store::restore(f.data.path(), day(9)).unwrap();
 
+    // Held before anyone opens the store, so no reader finds the chat's notes unheld.
+    let held = vec![
+        (vec![0x0a], "person".to_string()),
+        (vec![0x0b], "crm".to_string()),
+    ];
+    assert_eq!(holds_of(f.data.path()), held);
     let store = Store::open(f.data.path()).unwrap();
-    for held in [0x0a, 0x0b] {
-        assert!(!store.wa_read(|tx| tx.held(&[held])).unwrap(), "{held}");
-    }
-    let listed = store.wa_chats().unwrap();
-    let listed: Vec<&str> = listed.iter().map(|chat| chat.name.as_str()).collect();
-    assert_eq!(listed, ["Ana"]);
+    assert_eq!(
+        chats_of(f.data.path()),
+        [(1, vec![0x0a], "Ana".to_string())]
+    );
+    assert!(store.wa_chats().unwrap().is_empty());
+    let asked = store.wa_deletes_asked().unwrap();
+    let asked: Vec<(Option<&str>, &[u8])> = asked
+        .iter()
+        .map(|(chat, hash)| (chat.as_ref().map(|c| c.name.as_str()), hash.as_slice()))
+        .collect();
+    assert_eq!(asked, [(Some("Ana"), &[0x0a][..])]);
+    // The hash of its name came back with it, so an unhold can name it.
+    let named = store.wa_read(|tx| tx.held_named(&[7; 32])).unwrap();
+    assert_eq!(named, [vec![0x0a]]);
 }
 
 /// A folder found by its mark is claimed once, so a delete the person said no to is not asked
@@ -3432,23 +3470,302 @@ fn a_found_folder_is_claimed_once() {
     assert_eq!(folders, 2);
 }
 
-/// With no copy to bring back, the store brain starts has no hold in it.
+/// With no copy to bring back, or with no sign a store was ever made, the store brain starts holds
+/// what the file beside the old one says, and the print of the Names key they were taken under.
 #[test]
-fn a_fresh_store_has_no_hold() {
+fn a_fresh_store_holds_what_the_file_says() {
+    for marked in [true, false] {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        pass(&f);
+        let store = Store::open(f.data.path()).unwrap();
+        store.set_meta(NAMES_PRINT, "a print").unwrap();
+        hold_as_asked(&store, &[0x0a], HeldBy::Person);
+        hold_as_asked(&store, &[0x0b], HeldBy::Crm);
+        drop(store);
+        let made = f.data.path().join(files::MADE);
+        match marked {
+            true => fs::write(made, "").unwrap(),
+            false => drop(fs::remove_file(made)),
+        }
+        lose_store(&f);
+
+        brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+
+        let held = vec![
+            (vec![0x0a], "person".to_string()),
+            (vec![0x0b], "crm".to_string()),
+        ];
+        assert_eq!(holds_of(f.data.path()), held, "marked {marked}");
+        let store = Store::open(f.data.path()).unwrap();
+        assert_eq!(
+            store.meta(NAMES_PRINT).unwrap().as_deref(),
+            Some("a print"),
+            "marked {marked}"
+        );
+    }
+}
+
+/// An unhold takes the entry out of the file, so a store lost after it holds nothing of that chat.
+#[test]
+fn an_unhold_takes_its_hold_out_of_the_file() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    hold_as_asked(&store, &[0x0a], HeldBy::Person);
+    hold_as_asked(&store, &[0x0b], HeldBy::Person);
+    let file = || fs::read_to_string(f.data.path().join(files::HOLDS)).unwrap();
+    assert!(file().contains("\nhold 0a person"), "{}", file());
+    store
+        .wa_write(|tx| tx.ask_lift(&[vec![0x0a]], HeldBy::Person, None, at(2)))
+        .unwrap();
+    let lifts = store.wa_lifts(at(0)).unwrap();
+    store.wa_answer_lift(&lifts, true).unwrap();
+    assert!(!file().contains("\nhold 0a person"), "{}", file());
+    assert!(file().contains("\nhold 0b person"), "{}", file());
+    store
+        .wa_write(|tx| tx.ask_lift(&[vec![0x0b]], HeldBy::Person, None, at(3)))
+        .unwrap();
+    let lifts = store.wa_lifts(at(0)).unwrap();
+    store.wa_answer_lift(&lifts, true).unwrap();
+    // The last one too: the file says none.
+    assert_eq!(file(), "");
+    drop(store);
+    lose_store(&f);
+
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+
+    assert_eq!(holds_of(f.data.path()), []);
+}
+
+/// A limit: with the file gone as well as the store, nothing says what was held.
+#[test]
+fn a_store_and_its_file_both_lost_hold_nothing() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    hold_as_asked(&store, &[0x0a], HeldBy::Person);
+    drop(store);
+    fs::remove_file(f.data.path().join(files::HOLDS)).unwrap();
+    lose_store(&f);
+
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+
+    assert_eq!(holds_of(f.data.path()), []);
+}
+
+/// A limit: a copy made while a chat was held brings the hold back, though it was lifted since.
+#[test]
+fn a_hold_lifted_since_the_copy_is_held_again_after_a_restore() {
+    let f = Fixture::new();
+    ana_copied(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    hold_as_asked(&store, &[0x0a], HeldBy::Person);
+    store::copy_today(f.data.path(), day(1)).unwrap();
+    store
+        .wa_write(|tx| tx.ask_lift(&[vec![0x0a]], HeldBy::Person, None, at(2)))
+        .unwrap();
+    let lifts = store.wa_lifts(at(0)).unwrap();
+    store.wa_answer_lift(&lifts, true).unwrap();
+    assert_eq!(holds_of(f.data.path()), []);
+    drop(store);
+    lose_store(&f);
+
+    store::restore(f.data.path(), day(9)).unwrap();
+
+    assert_eq!(
+        holds_of(f.data.path()),
+        [(vec![0x0a], "person".to_string())]
+    );
+}
+
+/// What the file holds that the store lacks is held, and asked about; a hold the store has, whose
+/// delete the person said no to, is not asked about again at the next open.
+#[test]
+fn a_no_to_a_delete_is_not_asked_again_at_the_next_open() {
+    let f = Fixture::new();
+    ana_copied(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    hold_as_asked(&store, &[0x0a], HeldBy::Person);
+    hold_as_asked(&store, &[0x0b], HeldBy::Person);
+    store.wa_answer_delete(&[vec![0x0a]], false, at(2)).unwrap();
+    assert_eq!(store.wa_deletes_asked().unwrap().len(), 0);
+    // The store lacks the other, as it does after a restore.
+    execute(f.data.path(), "DELETE FROM wa_holds WHERE jid_hash = X'0B'");
+    drop(store);
+
+    let store = Store::open(f.data.path()).unwrap();
+
+    assert_eq!(holds_of(f.data.path()).len(), 2);
+    assert_eq!(store.wa_deletes_asked().unwrap().len(), 0);
+}
+
+/// What the store had of a chat the file brings a hold back on, with nothing waiting for a yes,
+/// goes at once, and from the log too.
+#[test]
+fn a_hold_brought_back_for_a_chat_with_nothing_to_delete_takes_its_name_at_once() {
     let f = Fixture::new();
     f.put("a.md", "alpha\n");
     pass(&f);
     execute(
         f.data.path(),
-        "INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0A', 'person')",
+        "INSERT INTO wa_account(id, vault, state, reviewed) SELECT 1, id, 'linked', 1 FROM vaults;
+         INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+             SELECT 1, id, X'0A', 'quokka-private', 0 FROM vaults;",
     );
-    fs::write(f.data.path().join(files::MADE), "").unwrap();
-    lose_store(&f);
-
-    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
-
     let store = Store::open(f.data.path()).unwrap();
-    assert!(!store.wa_read(|tx| tx.held(&[0x0a])).unwrap());
+    hold_as_asked(&store, &[0x0a], HeldBy::Person);
+    drop(store);
+    execute(
+        f.data.path(),
+        "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+             SELECT 2, id, X'0A', 'quokka-private', 0 FROM vaults;
+         DELETE FROM wa_holds;",
+    );
+    assert!(on_disk(f.data.path(), "quokka-private"));
+
+    // Held open, so the log is the one the open left.
+    let _store = Store::open(f.data.path()).unwrap();
+
+    assert_eq!(holds_of(f.data.path()).len(), 1);
+    assert_eq!(chats_of(f.data.path()), []);
+    assert!(!on_disk(f.data.path(), "quokka-private"));
+}
+
+/// A write that changes no hold leaves the file as it is.
+#[test]
+fn a_write_that_changes_no_hold_leaves_the_file_alone() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    hold_as_asked(&store, &[0x0a], HeldBy::Person);
+    let long_ago = std::time::UNIX_EPOCH;
+    brain_platform::fs::set_modified(f.data.path(), Path::new(files::HOLDS), long_ago).unwrap();
+
+    store.wa_write(|_| Ok(())).unwrap();
+    Store::open(f.data.path()).unwrap();
+
+    let file = f.data.path().join(files::HOLDS);
+    assert_eq!(fs::metadata(file).unwrap().modified().unwrap(), long_ago);
+}
+
+/// A hold is not made, and so not promised, while the file cannot take it.
+#[test]
+fn a_hold_the_file_cannot_take_is_not_made() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    // A folder where the file goes: nothing can be put there.
+    fs::create_dir(f.data.path().join(files::HOLDS)).unwrap();
+
+    let err = store
+        .wa_destroy(|tx| tx.hold(&[0x0a], HeldBy::Person, Delete::Now, at(1), &|_| [7; 32]))
+        .unwrap_err();
+
+    assert!(!format!("{err:#}").is_empty());
+    assert_eq!(holds_of(f.data.path()), []);
+}
+
+/// The file says what the store keeps for a hold and no more: hashes, who holds, and the print of
+/// the Names key. Owner-only, beside the store and outside its copies.
+#[test]
+fn the_file_holds_hashes_and_who_held_and_is_private() {
+    let f = Fixture::new();
+    ana_copied(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    store.set_meta(NAMES_PRINT, "fe01").unwrap();
+    store
+        .wa_destroy(|tx| tx.hold(&[0x0a], HeldBy::Person, Delete::Now, at(1), &|_| [0x5c; 32]))
+        .unwrap();
+    hold_as_asked(&store, &[0x0b], HeldBy::Crm);
+
+    let file = f.data.path().join(files::HOLDS);
+    let text = fs::read_to_string(&file).unwrap();
+
+    let name = "5c".repeat(32);
+    assert_eq!(
+        text,
+        format!("brain whatsapp holds\nnames fe01\nhold 0a person {name}\nhold 0b crm -\n")
+    );
+    assert!(!text.contains("Ana"));
+    assert_eq!(file.parent(), Some(f.data.path()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let copies = f.data.path().join(files::COPIES);
+    let in_copies = fs::read_dir(copies).unwrap().any(|e| {
+        let name = e.unwrap().file_name();
+        name.to_string_lossy().contains("holds")
+    });
+    assert!(!in_copies);
+}
+
+/// The store and the file may disagree, a hold lifted in the store only by a restore, or one made
+/// whose file was lost, and the held side wins both ways at the next open.
+#[test]
+fn a_hold_either_side_lacks_is_put_back_at_the_next_open() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    hold_as_asked(&store, &[0x0a], HeldBy::Person);
+    let file = f.data.path().join(files::HOLDS);
+    let kept = fs::read(&file).unwrap();
+
+    // The store lacks it.
+    execute(f.data.path(), "DELETE FROM wa_holds");
+    Store::open(f.data.path()).unwrap();
+    assert_eq!(
+        holds_of(f.data.path()),
+        [(vec![0x0a], "person".to_string())]
+    );
+
+    // The file lacks it.
+    fs::remove_file(&file).unwrap();
+    Store::open(f.data.path()).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), kept);
+
+    // Neither is told of the other when they agree: opening waits for no writer.
+    let writer = Connection::open(f.data.path().join(files::STORE)).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    Store::open(f.data.path()).unwrap();
+}
+
+/// A file that cannot be read is no empty one: brain says so and goes no further.
+#[test]
+fn a_file_that_is_not_the_holds_is_an_error_and_is_left_as_it_is() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    let file = f.data.path().join(files::HOLDS);
+    let head = "brain whatsapp holds\n";
+    for bad in [
+        "hold 0a person -\n".to_string(),
+        format!("{head}hold zz person -\n"),
+        format!("{head}hold +f person -\n"),
+        format!("{head}hold 0a person 5\n"),
+        format!("{head}hold 0a nobody -\n"),
+        format!("{head}hold 0a person\n"),
+        format!("{head}something else\n"),
+    ] {
+        fs::write(&file, &bad).unwrap();
+
+        let err = Store::open(f.data.path())
+            .err()
+            .expect("an unreadable file");
+
+        assert!(format!("{err:#}").contains(files::HOLDS), "{bad}: {err:#}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+    }
 }
 
 /// What a copy holds of the session, of what was said and of the ids still to be looked up is not

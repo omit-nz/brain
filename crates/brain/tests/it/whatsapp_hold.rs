@@ -418,6 +418,13 @@ fn key_and_session_bytes_appear_nowhere_in_the_trace() {
     for secret in &secrets {
         assert!(!shows(&said, secret), "a secret is in what brain wrote");
     }
+    // The file the holds are kept in beside the store says who is held by hash, and no number.
+    let kept = fs::read(data_file(&h, brain_index::files::HOLDS)).unwrap();
+    assert!(shows(&kept, b"\nhold "), "the hold was not kept");
+    let number = [&b"15550002222"[..], b"5550002222"];
+    for secret in secrets.iter().map(Vec::as_slice).chain(number) {
+        assert!(!shows(&kept, secret), "a secret is in the file of holds");
+    }
 }
 
 #[cfg(unix)]

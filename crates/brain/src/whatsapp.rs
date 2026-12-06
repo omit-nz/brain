@@ -848,6 +848,32 @@ pub(super) mod tests {
             self.sql().execute_batch(sql).unwrap();
         }
 
+        /// The person's yes to unholding everyone held, as a window gives it: a hold goes from
+        /// the file beside the store only that way.
+        pub(super) fn lift_holds(&self) {
+            let hashes: Vec<Vec<u8>> = {
+                let conn = self.sql();
+                let mut st = conn
+                    .prepare("SELECT DISTINCT jid_hash FROM wa_holds")
+                    .unwrap();
+                let rows = st.query_map([], |r| r.get(0)).unwrap();
+                rows.map(Result::unwrap).collect()
+            };
+            let store = self.store();
+            let at = Timestamp::UNIX_EPOCH;
+            store
+                .wa_write(|tx| {
+                    for by in [HeldBy::Person, HeldBy::Crm] {
+                        tx.ask_lift(&hashes, by, None, at)?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            store
+                .wa_answer_lift(&store.wa_lifts(at).unwrap(), true)
+                .unwrap();
+        }
+
         pub(super) fn queue(&self, path: &str) {
             self.sql()
                 .execute(
@@ -899,7 +925,7 @@ pub(super) mod tests {
         assert_eq!(first.matches("no longer writes").count(), 1, "{first}");
         assert!(!said().contains("no longer writes"));
         // A hold lifted, its day is told of then.
-        h.run("DELETE FROM wa_holds");
+        h.lift_holds();
         assert!(said().contains("the note of \"Zebra\" for 2026-12-04"));
     }
 
@@ -1228,7 +1254,7 @@ pub(super) mod tests {
                  SELECT jid_hash, 'person' FROM wa_chats",
             );
             assert!(!said().contains(still), "{}", said());
-            h.run("DELETE FROM wa_holds");
+            h.lift_holds();
 
             h.store().wa_ask_resume(1, day).unwrap();
             tend(&mut idx);
@@ -1315,7 +1341,7 @@ pub(super) mod tests {
 
         assert!(!named());
         assert_eq!(count(&h, "wa_withdrawn"), 1);
-        h.run("DELETE FROM wa_holds");
+        h.lift_holds();
         look(&h, &mut idx, SignedDuration::ZERO).unwrap();
         assert_eq!(count(&h, "wa_withdrawn"), 0);
     }
