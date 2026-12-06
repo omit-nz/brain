@@ -6,6 +6,10 @@ Status: Ruling 9 built; Part 1 built and held on branch `hold/brain-first-record
 
 An agent session is told to search brain before it answers about someone's work and to offer to keep what a conversation settles. Both are instructions followed by hand. A busy session writes about a person without searching, and leaves a call recap or a decision in a scratch folder brain never reads.
 
+## Vision
+
+Serves never in the way (2: a hook never blocks a write and searches nothing), no commands (3: the advice reaches the session on its own and the save is an agent tool), consent (6: nothing is saved without a yes, held meeting notes and withheld memories are never read) and local first (5: nothing is sent anywhere or moved). Bends none.
+
 ## Done means
 
 1. A Claude Code session that creates a Markdown file Ruling 2 reads as a record, outside the notes folder and not in a quiet place, is told so at once: search brain, then offer to save it with `capture`. The write is never blocked.

@@ -383,7 +383,15 @@ impl Index {
         let weights = FusionWeights::default();
         let mut fused = HashMap::new();
 
-        let bm25 = try_fts_bm25_query(&self.conn, text, POOL, config)?;
+        let mut bm25 = try_fts_bm25_query(&self.conn, text, POOL + 1, config)?;
+        // A tie across the cut is cut in row order, so every match is read then, and only then:
+        // a loose search matches most of a vault.
+        if bm25.len() > POOL && bm25[POOL - 1].2 == bm25[POOL].2 {
+            bm25 = try_fts_bm25_query(&self.conn, text, i64::MAX as usize, config)?;
+        }
+        // Equal word scores arrive in row order; a rank lane goes by path as the fused one does.
+        bm25.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.1.cmp(&b.1)));
+        bm25.truncate(POOL);
         found.words = !bm25.is_empty();
         add_weighted_rrf(
             &mut fused,
@@ -409,7 +417,8 @@ impl Index {
                     Ok((r.get(0)?, dot_product(&qv, &v)))
                 })?
                 .collect::<Result<_, _>>()?;
-            scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+            // Copies of a text tie here too, and go by path like every other tie.
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             scored.truncate(POOL);
             add_weighted_rrf(
                 &mut fused,
