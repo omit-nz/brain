@@ -1,0 +1,133 @@
+# needs in brain: what needs Robin is a brain note that closes itself or expires
+
+Status: design, not built. 6 December 2026. Written against `origin/main` at `42a9a6d`. Spec only: nothing is built until Robin walks it.
+
+## Why
+
+Robin's needs list lives in `~/.omit/needs/needs.json`, written by `omit needs add` and shown by `omit needs watch` in a Rex pane. On 6 December it held 72 items. Robin: "the current needs list is very outdated ... i don't find myself using it often."
+
+What the file showed that night, counted from `needs.json` before the cull:
+
+- 0 of 72 items had a `doneWhen`. The omit tool already takes `--done-when "shell line"` and has `omit needs sweep`, which runs every check and closes on exit 0 (`plugins/omit/lib/commands/needs.mjs`). Nothing made a writer give a check, so the sweep had nothing to run.
+- 64 had a `by` time and 8 had none. A `by` time marks an item late but never closes it.
+- 59 were written by the chief of staff, 49 carried a `run` line to paste. Most were walks, calls and yes or no questions: things only a person's answer can settle, and the answer was recorded nowhere the list looked.
+- A haiku "needs keeper" passed every 30 minutes from 13:41 to 19:41 and closed nothing. A model over items that carry no check cannot tell what is true. The fault is in the write, not the reader.
+- The chief of staff keeps a second list of what is pending in brain's room `chief-pending` (`chief-state.mjs need|done`, 695 posts), so one fact lives in two stores.
+- The chief culled 49 stale items by hand that night (snapshot `~/.claude-bot/reports/2026-12-06-needs-snapshot-before-cull.json`). Cleaning by hand is what fails to repeat.
+
+The surface is the other fault. The Rex pane is a place Robin does not look. He asks Claude things all day, and brain's `due` tool is already what a session calls when he asks what needs his attention.
+
+## Vision
+
+Serves never in the way (2: a daemon pass does the closing and expiring, nothing waits on a hook, and a session is shown one need, not the list), no commands (3: the normal path is an agent tool; Robin types nothing), a recall regression is a top bug (7: needs add a section to `due` only when one is open, so every existing `due` reply is byte for byte what it was), and make it work then right then fast (4: deterministic checks first, the model step only after the real list shows how many needs they leave). Local first (5): brain writes only files it made, in a folder of its own, and a file check reads whether a path exists and never its contents. Consent (6): nothing leaves the machine, and a close is said and undone, never silent. Bends nothing in the Vision.
+
+## Done means
+
+1. A need cannot be written without an end. `need` refuses a call with no `by` time and no check, and a need whose check is `owner` or absent expires at most 30 days out (7 unless said). There is no way to write a need that never expires.
+2. On a Mac with brain set up, a session that asks "what needs me?" calls `due` and gets the top open need in full, then how many more. Within one daemon pass of a need's check passing or its time passing, `due` no longer lists it.
+3. Every close is named: who closed it, by which check or which answer, and the day. `need` with `reopen` undoes any close, and an expired need reopens with a new time.
+4. The 30 live items of `needs.json` are imported once; afterwards `omit needs add|done|list|sweep|watch` call brain, `needs.json` is no longer written, the Rex needs pane is retired, and the chief's Robin-facing entries in `chief-pending` go through `need`.
+5. On a copy of the 6 December `needs.json`, the import leaves no need without an end, and the daemon pass, run on a clock set to 8 December, expires every item whose time and check have both passed.
+
+## What a need is
+
+A Markdown file brain makes in `needs/` in the vault, beside `rooms/` and `0-inbox/`. The file name is the key. Its frontmatter:
+
+```
+id: <uuid v7>
+need: cfo-gst-two-calls
+title: GST from 1 Dec: two calls on old documents
+owner: <me>
+asked_by: chief of staff
+said: 2026-12-04
+review: 2026-12-11        # the end: the day it expires unless re-asserted
+by: 2026-12-10 18:00      # optional, when Robin should have done it; ranks it
+check: pr merged omit-nz/omit-monorepo#1198
+visibility: private
+```
+
+The body is the detail, and the `run` line when there is one, as the first fenced line.
+
+Why a file in the vault and not a new kind. `Kind` is `knowledge | rule | history` with a CHECK in `index2` (`brain-note/src/note.rs:12-48`, `0001_index.sql:16`); a fourth kind is a migration and a change to the pinned tool list for no reader's benefit. `status` (`open | done`) is already parsed and held in the record with `status_at` (`note.rs:183-186`, `store.notes.status`), and nothing reads it yet. A need is a note that lives under `needs/` and has `status`. The record, not the file, holds the close, as the own-store spec's `close` does, so a close writes no file and reopening restores it (`docs/specs/2026-11-30-own-store.md:188`, still an open call there; this spec takes the narrow part it needs, status on brain's own files).
+
+`review` is the end. `Index::due` already selects `told_review <= today + within` (`brain-index/src/lib.rs:294-322`), so a need that reaches its end shows up in the existing "Due for review" count with no new query. The new part is the open-needs list above it.
+
+Needs are found by search like room posts, kept out of the recent lists as `rooms/` is (`lib.rs:360`), and private: never shared, never synced to a colleague.
+
+## The checks
+
+A check is one line, one of four kinds. brain runs two itself; the writer's side runs the other two.
+
+| check | closes when | run by |
+| --- | --- | --- |
+| `date <day>` | the day has passed (this is `review`; every need has it) | the daemon |
+| `file <path>` | the path exists (home or vault paths only; existence only, contents never read) | the daemon |
+| `answer` | the session that asked records Robin's answer through `need` | that session |
+| `owner <shell line>` | the owner's own sweep says so: the line is stored, never run by brain | the writer's sweep |
+
+PR state (merged, head moved) and any `gh` question are `owner` checks. brain makes no network call for them: its only network use is updates and the usage report (`crates/brain/Cargo.toml:33`), and a PR check is the writer's business. What brain adds is the rule the omit sweep lacks: an `owner` need that its sweep has not re-asserted by its end expires. So a sweep that stops running does not leave a list true by accident; it leaves a list that empties.
+
+`answer`: when a session settles a need Robin just answered ("yes, walked, go"), it calls `need` with `done` and the answer as the note. The instruction text that brain sends every session gets one line saying so, next to the line about `due`. This is the one place the design leans on a session's behaviour, so the plan rehearses it (headless, several runs) before it ships: a need Robin answers in chat must be closed in at least 9 of 10 runs, or the line is reworded and run again.
+
+## The tool
+
+One new MCP tool, `need`, so the pinned list of fifteen becomes sixteen:
+
+- open or re-assert: `key`, `title`, `by` or `check` (at least one end), optional `detail`, `run`, `from`. Re-asserting a key keeps its first `said` and moves its end.
+- close: `key`, `done: true`, `note` (the answer or the reason). Closing a need that is not open is refused.
+- undo: `key`, `reopen: true`.
+
+All three answer in plain words and say what changed. The CLI `brain need` exists for the omit plugin and tests, not for Robin (Vision 3).
+
+`due` changes in one place: when open needs exist, its reply begins with the top need and the count of the rest, before "Due for review". With none open the reply is unchanged, so every `due` test in `crates/brain/tests/it/mcp.rs` and `due.rs` keeps passing as written. The session-start brief that already reads `due` (`brief.rs:47-66`) shows the same top need.
+
+## One ask at a time
+
+Open needs are ordered by `by`, earliest first, a need with no `by` after all that have one, then by `said`. The first is shown in full: title, detail, the `run` line, who asked and when. The rest are one count: "and 6 more; ask for them". Robin can say "next" and the session calls `due` with a `skip`. The order is a plain sort, not a score, so it can be explained and tested; a ranking judgement waits for the real list.
+
+## The daemon pass
+
+A new `NEEDS_EVERY` of 60 seconds, in the loop beside `follow_memory`, copying the existing pattern (`daemon.rs:52-59, 682-684`). For each open need: if its `file` check passes or its `review` day has passed, set `status: done` in the record with the closer ("check: file" or "expired") and the day. It reads no model, makes no network call, and adds nothing to a hook. The daemon is the only writer, so the `need` tool's writes go through the same lock as a capture's.
+
+## The model step (a call for Robin, below)
+
+What the deterministic pass cannot settle is a need with an `answer` check that nobody answered, or an `owner` check whose writer has gone. Robin asked for a haiku reflex. brain has no model call today: `REGISTRY` in `brain-reflex` is empty (`lib.rs:127`), and no crate names a vendor. A model that closes needs means an AI vendor reads need text, which VISION 5 allows only where the person said yes and never for no-ai content.
+
+The recommendation is to ship the deterministic design first and add the reflex only if the real list needs it. After a week, count what the pass leaves open past its end plus what sessions closed by `answer`; if the share still stuck is large, the reflex judges those only, in the daemon, behind its own yes, from evidence it cites in the close note, and every close is a normal close that `reopen` undoes. The needs keeper failed because of what it was given, so give it nothing it cannot decide.
+
+## Retiring the old stores
+
+- `needs.json`: one import, then `omit needs add|done|list|sweep|watch` become thin calls to `need`. The sweep keeps running `owner` checks and calls `need` to close or re-assert. The file stops being written and is archived, not deleted.
+- The Rex needs pane (`omit-run needs watch`): retired. No pane is open on the Mac now (35 blocks, none named needs).
+- `chief-pending`: the entries that ask something of Robin go through `need`. The chief's own watches (`[watch-prs]`, read by `chief-sweep.sh:64`) are the chief's working state, not asks, and stay (a call below).
+- The import takes the 30 open items. An item with `doneWhen` imports as an `owner` check; one with `by` and nothing else keeps that `by` as its end; one with neither ends 7 days after the import. Nothing closed is imported.
+
+The omit side is a separate plan in `omit-monorepo` (the plugin paths are protected): this spec covers brain's half and names the contract.
+
+## Not goals
+
+- No phone surface. brain reaches no phone today (README lines 20-27 list sync as planned). Needs are notes, so they travel when sync does, and no public line claims it before then (Vision 8).
+- No model in v1 (above).
+- No ranking beyond the sort.
+- No edit to any note brain did not make, and no network call for a check.
+- No change to `Kind`, `index2` or any existing `due` reply.
+
+## Tests the plan carries
+
+Each ships red first, then green.
+
+- `need` with no `by` and no check is refused; the same with `check: owner` and no `by` ends in at most 30 days.
+- Re-asserting keeps `said` and moves the end; closing a closed need is refused.
+- A `file` check closes on the pass after the file appears, and a file outside home and the vault is refused as a check.
+- A need past its `review` is closed as expired by the pass, named so, and `reopen` restores it with a new end.
+- `due` with no needs is byte for byte the old reply (the existing tests, unchanged); with needs, the top one leads and the rest are counted.
+- Ordering: earlier `by` first, no-`by` last, ties by `said`.
+- Needs never appear in a colleague's search or a share (`--shared-only` finds none), and never in the recent lists.
+- The import of a copy of the 6 December `needs.json`: every item has an end and no closed item comes across.
+- The rehearsal above: a need answered in chat is closed in 9 of 10 headless runs.
+
+## Calls for Robin, recommendation first
+
+1. Reflex timing. Recommend: deterministic first, the reflex only after a week of real counts, behind its own yes. Alternative: build the reflex now beside the checks.
+2. Default end. Recommend 7 days for a need with no other end, at most 30 for an `owner` check, then re-assert. Alternative: 14 and 60.
+3. The chief's own pending list. Recommend: only asks of Robin move to needs; the chief's watches stay in `chief-pending`. Alternative: everything moves and the room retires.
