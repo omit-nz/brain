@@ -107,11 +107,11 @@ pub fn watch(
         Ok(())
     };
     arm(&mut watcher)?;
-    eprintln!("watching {name} as {reader}");
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
 
     let mut printed = false;
+    let mut said_watching = false;
     let mut said_denied = false;
     loop {
         // Set when a post was left for the rest of its write, so the watch reads again once it
@@ -146,6 +146,12 @@ pub fn watch(
                     ((lines, page.more), 0)
                 },
             );
+            // Said once the first read is done, so a post made after it is never half-read by
+            // that read and left for a settle the caller did not ask for.
+            if !said_watching {
+                eprintln!("watching {name} as {reader}");
+                said_watching = true;
+            }
             let denied = |e: &anyhow::Error| {
                 e.chain().any(|c| {
                     c.downcast_ref::<io::Error>()

@@ -80,7 +80,7 @@ Agents that use Bash background commands instead of Monitor get the same wake wi
 brain room watch [--room R] [--as NAME] [--named] [--once]
 ```
 
-- **What it shows.** On start and on every wake, it shows every unseen post in R that it keeps, oldest first, page after page until none is left.
+- **What it shows.** On start and on every wake, it shows every unseen post in R that it keeps, oldest first, page after page until none is left. It says "watching R as NAME" on stderr once its first read is done, so a post made after that line is never caught half-written by the read it starts with.
   - **Own posts.** A post whose author is NAME is marked seen and never printed: nothing is news to its own writer, and a watch that left them unseen would read them again on every wake, forever. So a `room_new` under the same name no longer shows a post its watch already passed over. That changes only for a name that watches.
   - **`--named`.** It also skips any post that does not name NAME (a case-insensitive whole-word match in the title or body).
   - **Posts `--named` skips stay unseen.** `room_new` still shows them later.

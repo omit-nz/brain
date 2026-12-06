@@ -121,6 +121,47 @@ fn a_deaf_watch_hears_nothing_until_its_reread() {
     assert!(got[1].contains(">two</post>"), "{got:?}");
 }
 
+/// A post made once a watch says it is watching is never caught mid-write by the read it starts
+/// with, so the watch has nothing half-read to come back for.
+#[test]
+fn a_watch_says_it_is_watching_once_it_has_read_the_room() {
+    let h = home();
+    new_titles(&h, "reader");
+    let readers = h.home.path().join("data/room-readers");
+    let lock = fs::read_dir(&readers)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "lock"))
+        .expect("the reader's lock");
+    let held = brain_platform::fs::Lock::acquire(&lock).unwrap();
+    let mut child = h
+        .command()
+        .args(["room", "watch", "--as", "reader"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let err = BufReader::new(child.stderr.take().unwrap());
+    let (tx, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for l in err.lines() {
+            if tx.send(l.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    assert_eq!(
+        said.recv_timeout(Duration::from_secs(2)).ok(),
+        None,
+        "it said it was watching before it read"
+    );
+    drop(held);
+    let first = said.recv_timeout(BOUND).expect("it never said");
+    assert!(first.starts_with("watching "), "{first:?}");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[test]
 fn a_watched_post_is_one_fenced_line() {
     let h = home();
