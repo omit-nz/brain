@@ -327,7 +327,6 @@ fn new_reply(name: &str, page: &room::Page, budget: usize) -> (String, usize) {
     (out, shown)
 }
 
-/// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
 /// This binary's path as Linux names it once the file was replaced under a running server: the
 /// replacement sits at the same path, so the command still runs brain.
 fn undeleted(exe: PathBuf) -> PathBuf {
@@ -337,6 +336,7 @@ fn undeleted(exe: PathBuf) -> PathBuf {
     }
 }
 
+/// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }

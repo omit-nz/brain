@@ -250,6 +250,7 @@ fn a_stuck_watch_holds_up_no_newer_one() {
     assert!(heard, "the newer watch waited on the stuck one");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_reader_gone_while_idle_ends_the_watch() {
     let h = home();
@@ -267,6 +268,58 @@ fn a_reader_gone_while_idle_ends_the_watch() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.expect("it kept watching").success());
+}
+
+#[test]
+fn a_removed_room_stays_removed() {
+    let h = home();
+    let _w = Watch::start(&h, &["--as", "reader"], &[]);
+    let room = h.vault.path().join("rooms/squads");
+    fs::remove_dir_all(&room).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!room.exists(), "the watch made the room again");
+}
+
+#[test]
+fn a_room_moved_away_and_made_again_is_still_heard() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    let room = h.vault.path().join("rooms/squads");
+    fs::rename(&room, h.vault.path().join("rooms/old")).unwrap();
+    post(&h, "writer", "after the move");
+    assert!(w.next(BOUND).unwrap().contains(">after the move</post>"));
+}
+
+#[test]
+fn an_unreadable_post_dated_ahead_is_still_named() {
+    let h = home();
+    put(&h, "20260101T000000Z-bad.md", &[0xff, 0xfe]);
+    let now = brain_platform::clock::Clock::now(&brain_platform::clock::SystemClock);
+    let ahead = std::time::SystemTime::from(now) + Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(h.vault.path().join("rooms/squads/20260101T000000Z-bad.md"))
+        .unwrap()
+        .set_modified(ahead)
+        .unwrap();
+    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    assert!(w.next(BOUND).unwrap().contains("unreadable="));
+}
+
+#[test]
+fn a_watch_taken_over_mid_drain_stops_printing() {
+    let h = home();
+    let big = "x".repeat(3000);
+    for i in 0..60 {
+        put(&h, &format!("20260101T0000{i:02}Z-big.md"), big.as_bytes());
+    }
+    // Its pipe fills a few posts in, and it waits there until the newer watch has its mark.
+    let (mut old, full) = unread(&h, &["--as", "reader"], &[]);
+    std::thread::sleep(Duration::from_secs(1));
+    let _new = Watch::start(&h, &["--as", "reader"], &[]);
+    let printed = BufReader::new(full).lines().count();
+    assert!(printed < 60, "the older watch printed all {printed}");
+    assert!(old.wait().unwrap().success());
 }
 
 #[test]
@@ -346,8 +399,7 @@ fn a_burst_prints_every_post_once_in_order() {
 fn an_unreadable_post_is_fenced_and_the_watch_goes_on() {
     let h = home();
     put(&h, "20260101T000000Z-bad.md", &[0xff, 0xfe]);
-    // Named once it has stood long enough that no write is still under way.
-    let w = Watch::start(&h, &["--as", "reader"], &[("BRAIN_TEST_REREAD_MS", "300")]);
+    let w = Watch::start(&h, &["--as", "reader"], &[]);
     assert!(w.next(BOUND).unwrap().contains("unreadable="));
     post(&h, "writer", "after");
     assert!(w.next(BOUND).unwrap().contains(">after</post>"));

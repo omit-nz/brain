@@ -42,12 +42,13 @@ pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
     }
 }
 
-/// Whether a post read cleanly, or has stood unread long enough that its write is done.
+/// Whether a post read cleanly, or has stood unread long enough that its write is done. A file
+/// with no time, or one dated ahead, has nothing to wait for.
 fn settled(vault: &Vault, p: &Post) -> bool {
     p.read.is_ok()
         || fs::metadata(vault.root.join(&p.rel))
             .and_then(|m| m.modified())
-            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= SETTLE))
+            .map_or(true, |t| t.elapsed().map_or(true, |age| age >= SETTLE))
 }
 
 /// Writes each unseen post `keep` takes to `out` as one line, then again on every change to the
@@ -70,11 +71,19 @@ pub fn watch(
     room::refuse_link(vault, Path::new(room::ROOMS))?;
     room::refuse_link(vault, &dir)?;
     create_dirs(&vault.root, &dir).with_context(|| format!("making the room {name}"))?;
-    // The newest watch under a name wins: each read first checks this still holds its own mark.
+    // The newest watch under a name wins: each read and each line first checks this still holds
+    // its own mark.
     let mark = uuid::Uuid::now_v7().to_string();
     let marked = room::reader_file(name, reader, "watch");
     create_dir_private(data)?;
     write_atomic(data, &marked, mark.as_bytes(), Privacy::Private)?;
+    let ours = || fs::read(data.join(&marked)).ok().as_deref() == Some(mark.as_bytes());
+    let gave_way = || {
+        let _ = writeln!(
+            io::stderr(),
+            "a newer watch for {reader} in {name} took over"
+        );
+    };
 
     let (tx, rx) = mpsc::channel();
     let mut watcher = notify::RecommendedWatcher::new(
@@ -83,29 +92,46 @@ pub fn watch(
             .with_event_kinds(EventKindMask::CORE)
             .with_follow_symlinks(false),
     )?;
+    // The rooms folder too, so a room removed, or moved away, and made again is heard: inotify
+    // watches a folder, not a path, and the room is never made again here, since a person who
+    // removed it meant it.
+    let rooms = vault.root.join(room::ROOMS);
     let root = vault.root.join(&dir);
-    watcher.watch(&root, RecursiveMode::NonRecursive)?;
+    let arm = |w: &mut notify::RecommendedWatcher| -> notify::Result<()> {
+        for at in [&rooms, &root] {
+            let _ = w.unwatch(at);
+            if at.is_dir() {
+                w.watch(at, RecursiveMode::NonRecursive)?;
+            }
+        }
+        Ok(())
+    };
+    arm(&mut watcher)?;
     eprintln!("watching {name} as {reader}");
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
 
     let mut printed = false;
     loop {
-        if fs::read(data.join(&marked)).ok().as_deref() != Some(mark.as_bytes()) {
-            let _ = writeln!(
-                io::stderr(),
-                "a newer watch for {reader} in {name} took over"
-            );
-            return Ok(());
-        }
+        // Set when a post was left for the rest of its write, so the watch reads again once it
+        // has had time to settle rather than at the next re-read.
+        let unsettled = std::cell::Cell::new(false);
         loop {
+            if !ours() {
+                gave_way();
+                return Ok(());
+            }
             // Each post's file and its line; a post of the reader's own has none.
             let (lines, more) = room::read_new(
                 vault,
                 data,
                 name,
                 reader,
-                |p| keep(p, reader, named) && settled(vault, p),
+                |p| {
+                    let wait = !settled(vault, p);
+                    unsettled.set(unsettled.get() || wait);
+                    !wait && keep(p, reader, named)
+                },
                 |page| {
                     let lines: Vec<(String, Option<String>)> = page
                         .posts
@@ -121,8 +147,13 @@ pub fn watch(
             )?;
             let mut written = Vec::new();
             let mut gone = false;
+            let mut lost = false;
             for (file, line) in &lines {
                 if let Some(line) = line {
+                    if !ours() {
+                        lost = true;
+                        break;
+                    }
                     if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
                         gone = true;
                         break;
@@ -132,7 +163,10 @@ pub fn watch(
                 written.push(file);
             }
             room::mark_seen(vault, data, name, reader, &written)?;
-            if gone {
+            if lost {
+                gave_way();
+            }
+            if gone || lost {
                 return Ok(());
             }
             if more == 0 {
@@ -142,7 +176,12 @@ pub fn watch(
         if once && printed {
             return Ok(());
         }
-        let until = Instant::now() + reread;
+        let until = Instant::now()
+            + if unsettled.get() {
+                reread.min(SETTLE)
+            } else {
+                reread
+            };
         loop {
             match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(Ok(event)) => {
@@ -153,20 +192,17 @@ pub fn watch(
                     if deaf || (!event.paths.is_empty() && event.paths.iter().all(hidden)) {
                         continue;
                     }
-                    // A room removed and made again is a new folder, which inotify no longer
-                    // watches; FSEvents and Windows follow the path, and watching again is harmless.
-                    if event.need_rescan()
-                        || (event.kind.is_remove() && event.paths.contains(&root))
+                    if event.need_rescan() || event.paths.iter().any(|p| p == &root || p == &rooms)
                     {
-                        create_dirs(&vault.root, &dir)
-                            .with_context(|| format!("making the room {name}"))?;
-                        let _ = watcher.unwatch(&root);
-                        watcher.watch(&root, RecursiveMode::NonRecursive)?;
+                        arm(&mut watcher)?;
                     }
                     break;
                 }
                 Ok(Err(e)) => return Err(e).context("watching the room"),
-                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    arm(&mut watcher)?;
+                    break;
+                }
                 Err(RecvTimeoutError::Disconnected) => bail!("the room's watch stopped"),
             }
         }
