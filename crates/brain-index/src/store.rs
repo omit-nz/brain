@@ -325,6 +325,20 @@ impl Store {
         Ok(())
     }
 
+    /// Sets several keys in one commit, so a stop leaves all of them or none.
+    pub fn set_metas(&self, pairs: &[(&str, &str)]) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (key, value) in pairs {
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [key, value],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Records that the traces of these notes were purged, so no later pass asks again.
     pub fn mark_purged(&self, ids: &[Uuid]) -> anyhow::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
