@@ -19,11 +19,16 @@ pub fn lost(name: &str, l: &brain_index::store::Lost) -> String {
 }
 
 /// What a reader says while brain has no record of the notes to answer from: a writer holding
-/// `writer.lock` is making it, or none is running to make it.
-pub fn updating(dirs: &Dirs) -> String {
+/// `writer.lock` is making it, or none is running to make it and `idle` says what then.
+pub fn updating(dirs: &Dirs, idle: impl FnOnce() -> String) -> String {
     if Lock::is_held(&dirs.data.join(brain_index::files::WRITER_LOCK)) {
         return "brain is updating its record of your notes; ask again in a moment".into();
     }
+    idle()
+}
+
+/// What a person at a terminal is told to do when no writer is making the record.
+pub fn make_the_record() -> String {
     let how = if brain_platform::service::SUPPORTED {
         "start brain with `brain start`, or run `brain index`"
     } else {

@@ -68,11 +68,29 @@ fn search_before_the_upgrade_says_brain_is_updating() {
     let h = old_home();
     let mut m = Mcp::start(&h);
     let (text, error) = m.text("search_my_brain", json!({"query": "quince"}));
-    assert!(
-        text.contains("brain needs to update its record of your notes"),
-        "{text}"
+    let how = if brain_platform::service::SUPPORTED {
+        "run brain start"
+    } else {
+        "run brain daemon in a terminal"
+    };
+    assert_eq!(
+        text,
+        format!(
+            "brain needs to update its record of your notes before it can answer, and its \
+             background updating is not running. Say so in plain words. Do not start it yourself, \
+             and give no command unless the person asks how to turn it back on; then they can {how}."
+        )
     );
     assert!(!error, "the answer is not an error");
+    // A writer at work is waited for.
+    let _writer =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data").join(files::WRITER_LOCK))
+            .unwrap();
+    let (text, _) = m.text("search_my_brain", json!({"query": "quince"}));
+    assert_eq!(
+        text,
+        "brain is updating its record of your notes; ask again in a moment"
+    );
 }
 
 #[test]

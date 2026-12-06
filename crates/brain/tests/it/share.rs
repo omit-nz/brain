@@ -465,7 +465,12 @@ fn a_session_cannot_grant_a_share() {
     let h = two();
     let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
     assert!(err, "{reply}");
-    assert!(reply.contains("brain is not running"), "{reply}");
+    assert_eq!(
+        reply,
+        "brain's background updating is not running, so it cannot ask them on their screen, and \
+         nothing is shared. Say so in plain words. Do not start it yourself, and give no command \
+         unless the person asks how to turn it back on; then they can run brain start."
+    );
     assert_eq!(request(&h), None);
     let d = asking(&h, &window(&h, "exit 1"), &[]);
     d.wait_for_passes(1);
