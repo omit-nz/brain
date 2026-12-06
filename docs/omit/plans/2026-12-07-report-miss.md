@@ -27,7 +27,7 @@ Added: the note in the tests lives in a subfolder (`notes/a.md`) so a separator 
 
 ## Task 5: the proof script and docs
 
-- `scripts/miss-e2e.py` (first written as `miss-e2e.sh`; the second review moved it onto the gate's own `home()`, with a test in CI) with the spec's interface (`--cases`, `--query`, `--source` required; `--expected`, `--truth`, `--vault`, `--binary`). The query and note are passed on the command line and stay out of the repo and the PR. A throwaway `HOME` and `BRAIN_HOME` for the `brain` steps only; config written by hand; data seeded by SQLite backups of the installed index; eval-search run with the person's own `HOME`. No CI test (it needs a real vault, its index and ONNX Runtime); `bash -n` and shellcheck only.
+- `scripts/miss-e2e.py` (first written as `miss-e2e.sh`; the second review moved it onto `eval-search.py`'s own `home()`, `runtime()` and `DATA`) with the spec's interface (`--cases`, `--query`, `--source` required). The query and note are passed on the command line and stay out of the repo and the PR. `scripts/miss-e2e.test.py` runs it in CI against a stand-in brain.
 - Run once on this Mac on the first case, with `shasum` of the vault's files and the installed data's db files taken before and after: equal, or the script is wrong.
 - `docs/usage.md`: reports stay in `activity.db`, beside gaps, and no report reads them (keep the line `rules.rs` checks). `docs/traces.md`: `report_miss`'s text is kept as its length. `docs/release.md` step 2: fold reports with `brain misses cases --into` before the gate.
 

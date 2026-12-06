@@ -46,6 +46,7 @@ ASKED = 10
 # As many review rows as the `due` tool's reply lists; `due --json` prints them all.
 DUE_SHOWN = 20
 HOME = pathlib.Path.home()
+DATA = HOME / "Library/Application Support/nz.omit.brain"
 
 
 def run(binary, env, *args):
@@ -194,8 +195,17 @@ def answers(binary, env, cases):
     return out
 
 
+def runtime(data):
+    """The ONNX Runtime embeddings need: the one named, else the installed brain's."""
+    found = os.environ.get("ORT_DYLIB_PATH") or next(
+        (str(p) for p in data.glob("bin/brain-current/lib/*onnxruntime*")), None)
+    if not found:
+        sys.exit("no ONNX Runtime: install brain or set ORT_DYLIB_PATH")
+    return found
+
+
 def main():
-    data = HOME / "Library/Application Support/nz.omit.brain"
+    data = DATA
     args = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     args.add_argument("cases", type=pathlib.Path)
     args.add_argument("--candidate", required=True, help="the binary to be released")
@@ -206,10 +216,7 @@ def main():
     cases = [json.loads(line) for line in args.cases.read_text().splitlines() if line.strip()]
     check(cases, args.vault)
     candidate = str(pathlib.Path(args.candidate).resolve())
-    runtime = os.environ.get("ORT_DYLIB_PATH") or next(
-        (str(p) for p in args.data.glob("bin/brain-current/lib/*onnxruntime*")), None)
-    if not runtime:
-        sys.exit("no ONNX Runtime: install brain or set ORT_DYLIB_PATH")
+    found = runtime(args.data)
     with tempfile.TemporaryDirectory(prefix="brain-eval-") as tmp:
         root = pathlib.Path(tmp).resolve()
         last = args.last
@@ -220,7 +227,7 @@ def main():
         versions, results = {}, {}
         for name, binary in (("last", last), ("candidate", candidate)):
             versions[name] = run(binary, scratch_env(root / "tool"), "--version").split()[1]
-            env = home(binary, root / name, args.vault, args.data, runtime)
+            env = home(binary, root / name, args.vault, args.data, found)
             results[name] = answers(binary, env, cases)
     version = versions["candidate"]
     blocked = 0
