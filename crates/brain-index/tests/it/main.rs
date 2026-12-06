@@ -3,6 +3,7 @@ mod edges;
 mod embed;
 mod identity;
 mod latest;
+mod pool;
 mod search;
 mod sessions;
 mod sharing;

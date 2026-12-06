@@ -9,7 +9,6 @@ use anyhow::Context;
 use brain_note::{Disclosure, Kind, Place};
 use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
-use ll_core::rerank::rerank;
 use ll_core::scoring::{
     FtsConfig, FusionWeights, add_weighted_rrf, dot_product, fts_escape_or, try_fts_bm25_query,
 };
@@ -17,6 +16,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::Index;
 use crate::embed::RECIPE;
+use crate::embed::rerank;
 use crate::links::Links;
 use crate::recent::{self, Named};
 use crate::reindex::sha256;
