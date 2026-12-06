@@ -9,6 +9,7 @@ pub mod embed;
 pub mod files;
 pub mod identity;
 mod links;
+pub mod people;
 mod recent;
 mod reindex;
 mod search;

@@ -19,6 +19,7 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod offer;
+mod people_cli;
 mod post_write;
 mod record;
 mod room;

@@ -1448,6 +1448,9 @@ const TOLD: &[&str] = &[
     "history",
     "confirmed_words",
     "supersessions",
+    "people",
+    "person_names",
+    "person_facts",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -1520,6 +1523,9 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "CREATE TRIGGER t AFTER INSERT ON notes BEGIN DELETE FROM history; END;",
         "UPDATE OR REPLACE notes SET path = 'a.md', here = 1, missed = 0;",
         "ALTER TABLE notes RENAME COLUMN owner TO add;",
+        "UPDATE person_facts SET state = 'granted';",
+        "UPDATE people SET kind = 'self';",
+        "UPDATE person_names SET folded = '';",
     ] {
         assert!(removes_told(planted), "{planted}");
     }
@@ -1542,4 +1548,74 @@ fn visibility_doc_names_the_shared_folder() {
     let doc = fs::read_to_string(root().join("docs/visibility.md")).unwrap();
     assert!(doc.contains("shared folder"), "no shared folder named");
     assert!(!doc.contains("shared by default"));
+}
+
+/// What answers whether brain may record is a local read: no file of it names a way to the
+/// network, to a model or to another program.
+fn reaches_out(code: &str) -> Option<&'static str> {
+    [
+        "std::net",
+        "std::os::unix::net",
+        "UnixStream",
+        "UnixListener",
+        "TcpStream",
+        "TcpListener",
+        "UdpSocket",
+        "reqwest",
+        "ureq",
+        "hyper",
+        "self_update",
+        "Command::",
+        "embed",
+        "rerank",
+    ]
+    .into_iter()
+    .find(|word| code.contains(word))
+}
+
+#[test]
+fn people_reach_no_model_or_network() {
+    let mut files = Vec::new();
+    rust_files(&root().join("crates/brain-index/src/people"), &mut files);
+    assert!(!files.is_empty());
+    let binary = root().join("crates/brain/src/people.rs");
+    files.push((binary.clone(), fs::read_to_string(&binary).unwrap()));
+    for (path, code) in files {
+        assert_eq!(reaches_out(&code), None, "{}", path.display());
+    }
+    for planted in [
+        "let c = std::process::Command::new(\"x\");",
+        "use std::net::{TcpStream};",
+        "use std::os::unix::net::UnixStream;",
+        "let s = UdpSocket::bind(a);",
+        "let l = UnixListener::bind(a);",
+        "let a = ureq::get(u);",
+        "let c = hyper::Client::new();",
+        "self_update::backends::github::Update::configure();",
+        "let v = embedder.embed(text);",
+        "let r = reranker.rerank(q);",
+        "reqwest::blocking::get(u);",
+    ] {
+        assert!(reaches_out(planted).is_some(), "{planted}");
+    }
+    assert_eq!(reaches_out("fn may_record() {}"), None);
+}
+
+/// The recorder's questions about people are taken in `main` before `runtime::prepare`, which
+/// loads ONNX Runtime and can fail: a question must never wait on a model or die for one.
+fn people_before_prepare(main: &str) -> bool {
+    matches!(
+        (main.find("people::main"), main.find("runtime::prepare")),
+        (Some(people), Some(prepare)) if people < prepare
+    )
+}
+
+#[test]
+fn people_are_asked_before_a_model_loads() {
+    let main = fs::read_to_string(root().join("crates/brain/src/main.rs")).unwrap();
+    assert!(people_before_prepare(&main));
+    assert!(!people_before_prepare(
+        "runtime::prepare(&dirs)?; people::main(a)"
+    ));
+    assert!(!people_before_prepare("runtime::prepare(&dirs)?;"));
 }
