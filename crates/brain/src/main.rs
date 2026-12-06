@@ -13,6 +13,7 @@ mod import;
 mod inbox;
 mod mcp;
 mod meetings;
+mod memory_trim;
 mod offer;
 mod open;
 mod people;
