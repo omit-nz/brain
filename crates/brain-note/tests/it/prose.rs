@@ -35,3 +35,23 @@ fn what_opens_no_block_hides_nothing() {
         assert!(read(body), "{body:?}");
     }
 }
+
+#[test]
+fn a_heading_inside_code_is_not_the_title() {
+    let title = |raw: &str| {
+        brain_note::Note::parse(
+            std::path::Path::new("dir/setup guide.md"),
+            raw,
+            brain_note::Place::Kept,
+        )
+        .title
+    };
+    assert_eq!(
+        title("intro\n\n```sh\n# install deps\n```\n"),
+        "setup guide"
+    );
+    assert_eq!(
+        title("~~~\n# install it\n~~~\n\n# Real title\n\nbody\n"),
+        "Real title"
+    );
+}

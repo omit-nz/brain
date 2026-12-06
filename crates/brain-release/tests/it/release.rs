@@ -168,6 +168,9 @@ fn replayed_older_and_skipped_numbers_are_refused() {
         m.previous = Some(one.hash().to_string())
     });
     assert_eq!(refused(wrong_parent, Some(&two)), Refused::Order);
+
+    let leapt = changed(&next(Some(&two), &[("a.md", "two")], 3), |m| m.number = 5);
+    assert_eq!(refused(leapt, Some(&two)), Refused::Order);
 }
 
 #[test]
@@ -215,6 +218,11 @@ fn a_new_service_id_takes_any_number_and_keeps_the_times() {
     };
     assert_eq!(v.manifest().number, 2);
     assert_eq!(approved(&v, "a.md"), t(1));
+    let fresh = sign(None, "b", notes(&[("a.md", "x")]), t(9), &key(1));
+    assert!(matches!(
+        accept(fresh, &public(1), "b", Some(&one)),
+        Ok(Accepted::Next(_))
+    ));
     assert_eq!(
         accept(old, &public(1), "b", None).err(),
         Some(Refused::Service)

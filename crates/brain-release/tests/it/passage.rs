@@ -96,7 +96,7 @@ fn a_word_too_long_stops_the_cut_and_names_the_line() {
     let raw = format!("short\n\n{}\n", "x".repeat(500));
     assert_eq!(
         cut("a.md", &raw, &str::len).err(),
-        Some(TooLong {
+        Some(TooLong::Word {
             path: "a.md".into(),
             line: 3
         })
@@ -107,4 +107,68 @@ fn a_word_too_long_stops_the_cut_and_names_the_line() {
 fn a_note_with_no_body_yields_nothing() {
     assert!(cut_by_words("---\ntitle: t\n---\n").is_empty());
     assert!(cut_by_words("# Only\n\n## Headings\n").is_empty());
+}
+
+#[test]
+fn the_title_is_never_taken_from_inside_code() {
+    let raw = "Intro text\n\n```bash\n# install deps\n```\n\n## One\n\nbody\n";
+    let passages = cut("dir/setup guide.md", raw, &words).unwrap();
+    assert_eq!(passages[0].headline(), "setup guide");
+    assert_eq!(passages[1].headline(), "setup guide: One");
+}
+
+#[test]
+fn backticks_inside_a_sentence_or_far_indented_open_no_block() {
+    for raw in [
+        "```inline``` code\n\n## Later\n\nlater text\n",
+        "    ```\n\n## Later\n\nlater text\n",
+    ] {
+        let passages = cut_by_words(raw);
+        assert_eq!(passages.last().unwrap().heading, "Later", "{raw:?}");
+    }
+}
+
+#[test]
+fn a_block_closes_only_on_its_own_bare_marks() {
+    for raw in ["```\n# a\n```sh\n# b\n```\n", "```\n~~~\n# a\n```\n"] {
+        let passages = cut_by_words(raw);
+        assert_eq!(passages.len(), 1, "{raw:?}");
+        assert_eq!(passages[0].heading, "", "{raw:?}");
+    }
+}
+
+#[test]
+fn only_a_top_heading_repeats_the_title_and_seven_marks_are_none() {
+    let passages = cut("T.md", "## T\n\n####### x\n", &words).unwrap();
+    assert_eq!(
+        (passages[0].heading.as_str(), passages[0].text),
+        ("T", "####### x")
+    );
+}
+
+#[test]
+fn headings_that_leave_no_room_are_named_as_the_trouble() {
+    let raw = format!("## {}\n\nshort words here\n", "h ".repeat(400));
+    let refused = cut("a.md", &raw, &words).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "a.md line 3: the title and headings above it leave no room to serve it"
+    );
+}
+
+#[test]
+fn text_written_without_spaces_is_cut_between_its_characters() {
+    let characters = |s: &str| s.chars().filter(|c| !c.is_whitespace()).count();
+    let cut_whole = |raw: &str| {
+        let passages = cut("a.md", raw, &characters).unwrap();
+        assert!(passages.len() > 1);
+        for p in &passages {
+            assert!(characters(&format!("{}\n{}", p.headline(), p.text)) <= PASSAGE_TOKENS);
+        }
+        let served: String = passages.iter().map(|p| p.text).collect();
+        assert_eq!(served, raw);
+        passages[0].text.chars().last()
+    };
+    assert_eq!(cut_whole(&"これは文です。".repeat(200)), Some('。'));
+    cut_whole(&"これは文です、".repeat(200));
 }

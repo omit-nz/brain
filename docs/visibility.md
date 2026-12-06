@@ -58,6 +58,6 @@ What was said in past sessions is not a note. It is held apart, private to the p
 
 ## The `no-ai` tag
 
-A note tagged `no-ai` is one its writer marked as reaching no model (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`) and from `#no-ai` anywhere in the body. Doubt keeps the note back: frontmatter that does not close, `tags` written twice, indented, quoted, in another case, or in a shape that is not words or a list.
+A note tagged `no-ai` is one its writer marked as reaching no model (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags`, or the older `tag` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`), both as the lines are written and as YAML reads them, and from `#no-ai` anywhere in the body. Doubt keeps the note back: frontmatter that does not close; `tags` written twice, indented, quoted or in another case; a value that is not words or a list; or tag lines YAML cannot read by themselves, an alias to another key included.
 
 Nothing reads this rule yet; publishing to a knowledge service, which is designed and not built, will. Search and the other ways in are unchanged by it.

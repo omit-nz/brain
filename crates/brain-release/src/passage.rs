@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::path::Path;
 
-use brain_note::{Note, Place, Split};
+use brain_note::{Note, Place, Split, prose_lines};
 
 /// The most tokens a passage may be, its headline included, so the models read all of it with a
 /// question beside it.
@@ -27,20 +27,18 @@ impl Passage<'_> {
     }
 }
 
+/// Why a note cannot be cut, at the line of the first word that fits in no passage.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{path} line {line} has a word too long to serve")]
-pub struct TooLong {
-    pub path: String,
-    pub line: usize,
+pub enum TooLong {
+    #[error("{path} line {line} has a word too long to serve")]
+    Word { path: String, line: usize },
+    #[error("{path} line {line}: the title and headings above it leave no room to serve it")]
+    Headings { path: String, line: usize },
 }
 
 /// Where a section too long to be one passage is parted, tried in this order.
-const BREAKS: [fn(&str) -> Vec<usize>; 4] = [
-    after_blank_lines,
-    after_lines,
-    after_sentences,
-    after_spaces,
-];
+const BREAKS: [fn(&str) -> Vec<usize>; 4] =
+    [after_blank_lines, after_lines, after_sentences, after_words];
 
 /// The passages of the note `raw` at `path`, `tokens` counting as the models do.
 pub fn cut<'a>(
@@ -63,9 +61,13 @@ pub fn cut<'a>(
             &fits,
             &mut parts,
         )
-        .map_err(|at| TooLong {
-            path: path.to_string(),
-            line: 1 + raw[..at].matches('\n').count(),
+        .map_err(|word| {
+            let path = path.to_string();
+            let line = 1 + raw[..word.start].matches('\n').count();
+            match tokens(&raw[word]) <= PASSAGE_TOKENS {
+                true => TooLong::Headings { path, line },
+                false => TooLong::Word { path, line },
+            }
         })?;
         passages.extend(parts.into_iter().map(|text| Passage {
             title: title.clone(),
@@ -83,12 +85,12 @@ fn headline(title: &str, heading: &str) -> String {
     }
 }
 
-/// Each run of lines between headings, with the path of headings above it. A line in a code fence
+/// Each run of lines between headings, with the path of headings above it. A line in a code block
 /// is never a heading, and a top heading that only repeats the title is left out of the path.
 fn sections(body: &str, title: &str) -> Vec<(String, Range<usize>)> {
     let mut out = Vec::new();
     let mut open: Vec<(usize, &str)> = Vec::new();
-    let mut fence: Option<(char, usize)> = None;
+    let mut outside = prose_lines(body).map(|(line, _)| line).peekable();
     let (mut from, mut at) = (0, 0);
     let path = |open: &[(usize, &str)]| {
         let named: Vec<&str> = open
@@ -98,35 +100,20 @@ fn sections(body: &str, title: &str) -> Vec<(String, Range<usize>)> {
             .collect();
         named.join(" > ")
     };
-    for line in body.split_inclusive('\n') {
+    for (number, line) in body.split_inclusive('\n').enumerate() {
         let end = at + line.len();
-        let marker = fence_marker(line);
-        match (fence, marker) {
-            (None, Some(opened)) => fence = Some((opened.0, opened.1)),
-            (Some((c, n)), Some((d, m, true))) if c == d && m >= n => fence = None,
-            (None, None) => {
-                if let Some((level, text)) = heading(line) {
-                    out.push((path(&open), from..at));
-                    open.retain(|(above, _)| *above < level);
-                    open.push((level, text));
-                    from = end;
-                }
-            }
-            _ => {}
+        if outside.next_if_eq(&number).is_some()
+            && let Some((level, text)) = heading(line)
+        {
+            out.push((path(&open), from..at));
+            open.retain(|(above, _)| *above < level);
+            open.push((level, text));
+            from = end;
         }
         at = end;
     }
     out.push((path(&open), from..at));
     out
-}
-
-/// A line that opens or closes a code fence: its mark, how many, and whether nothing follows, as
-/// a closing fence needs.
-fn fence_marker(line: &str) -> Option<(char, usize, bool)> {
-    let line = line.trim();
-    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let run = line.chars().take_while(|c| *c == mark).count();
-    (run >= 3).then_some((mark, run, line.len() == run))
 }
 
 fn heading(line: &str) -> Option<(usize, &str)> {
@@ -136,14 +123,14 @@ fn heading(line: &str) -> Option<(usize, &str)> {
 }
 
 /// Puts `span` of `raw` into `out` as passages that fit, packing neighbouring pieces while they
-/// do. `Err` holds where a piece starts that no break can make fit.
+/// do. `Err` holds a piece that no break can make fit.
 fn part<'a>(
     raw: &'a str,
     span: Range<usize>,
     breaks: &[fn(&str) -> Vec<usize>],
     fits: &dyn Fn(&str) -> bool,
     out: &mut Vec<&'a str>,
-) -> Result<(), usize> {
+) -> Result<(), Range<usize>> {
     let whole = trimmed(&raw[span.clone()]);
     if whole.is_empty() {
         return Ok(());
@@ -153,7 +140,8 @@ fn part<'a>(
         return Ok(());
     }
     let Some((first, rest)) = breaks.split_first() else {
-        return Err(span.start + (raw[span.clone()].len() - raw[span].trim_start().len()));
+        let start = span.end - raw[span].trim_start().len();
+        return Err(start..start + whole.len());
     };
     let mut ends = first(&raw[span.clone()]);
     ends.push(span.len());
@@ -203,7 +191,7 @@ fn after_lines(text: &str) -> Vec<usize> {
 }
 
 fn after_sentences(text: &str) -> Vec<usize> {
-    let mut ends: Vec<usize> = [". ", "? ", "! "]
+    let mut ends: Vec<usize> = [". ", "? ", "! ", "。", "？", "！"]
         .iter()
         .flat_map(|mark| text.match_indices(mark).map(|(i, m)| i + m.len()))
         .collect();
@@ -211,9 +199,15 @@ fn after_sentences(text: &str) -> Vec<usize> {
     ends
 }
 
-fn after_spaces(text: &str) -> Vec<usize> {
+/// After a space, or after any character of a script written without them.
+fn after_words(text: &str) -> Vec<usize> {
     text.char_indices()
-        .filter(|(_, c)| c.is_whitespace())
+        .filter(|(_, c)| c.is_whitespace() || unspaced(*c))
         .map(|(i, c)| i + c.len_utf8())
         .collect()
+}
+
+/// Chinese and Japanese: their ideographs, kana and punctuation.
+fn unspaced(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ff65}' | '\u{20000}'..='\u{3ffff}')
 }
