@@ -165,13 +165,14 @@ def main():
             [brain, "room", "new", "--room", ROOM, "--as", READER],
             env=env, cwd=vault, check=True, stdout=subprocess.DEVNULL,
         )
-        lat = latencies(brain, env, vault, a.mode, a.posts)
+        lat = latencies(brain, env, vault, a.mode, a.posts) if a.posts else []
         idle = idle_cost(brain, env, vault, a.mode, a.idle) if a.idle else None
     if digest(PLIST) != plist:
         sys.exit(f"the login item {PLIST} changed during the run")
     lat.sort()
     print(f"\n{a.mode}, {len(lat)} posts, {brain}")
-    print(f"post-to-wake median {statistics.median(lat):.3f} s, worst {lat[-1]:.3f} s")
+    if lat:
+        print(f"post-to-wake median {statistics.median(lat):.3f} s, worst {lat[-1]:.3f} s")
     if idle is not None:
         cpu, procs = idle
         print(f"idle hour: {cpu:.2f} CPU seconds, {procs:.0f} processes started by a timer")

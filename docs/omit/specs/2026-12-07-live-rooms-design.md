@@ -47,8 +47,8 @@ These figures come from `scripts/room-wake.py poll` on a scratch brain, running 
 - **Best case.** A real session spends a full agent turn before it starts the watcher again, and any post in that gap waits for the next poll. So these figures are the best case.
 
 Results:
-- Post-to-wake: median BEFORE_MEDIAN s, worst BEFORE_WORST s.
-- Idle hour: BEFORE_PROCS `brain` processes started by a timer (each with a `grep`), using BEFORE_CPU CPU seconds.
+- Post-to-wake: median 22.437 s, worst 29.016 s (20 posts, 7 Dec 09:25 to 09:49, load 10 to 15).
+- Idle hour: BEFORE_PROCS `brain` processes started by a timer (each with a `grep`), using 1.36 CPU seconds.
 - Every wake costs a full agent turn.
 
 ## Part 1: live on one machine
@@ -72,17 +72,21 @@ brain room watch [--room R] [--as NAME] [--named] [--once]
 ```
 
 - **What it shows.** On start and on every wake, it shows every unseen post in R that it keeps, oldest first, page after page until none is left.
-  - **Own posts.** It skips any post whose author is NAME.
+  - **Own posts.** A post whose author is NAME is marked seen and never printed: nothing is news to its own writer, and a watch that left them unseen would read them again on every wake, forever. So a `room_new` under the same name no longer shows a post its watch already passed over. That changes only for a name that watches.
   - **`--named`.** It also skips any post that does not name NAME (a case-insensitive whole-word match in the title or body).
-  - **Skipped posts stay unseen.** `room_new` still shows them, so `watch` never changes what `room_new` shows except by marking seen the posts it printed. Today `room_new` shows a writer its own posts, and a test holds that (tests/it/mcp.rs:1305-1307).
-- **`read_new` changes.** It gains a `keep` filter, applied to every unseen post before the page is cut, and `render` returns which posts it showed, not how many from the front. `room_new` and `brain room new` pass a filter that keeps everything, so they behave as now. This is what lets a filtered watch never go deaf behind 50 posts it skips.
+  - **Posts `--named` skips stay unseen.** `room_new` still shows them later.
+- **`read_new` changes.** It gains a `keep` filter, applied to every unseen post before the page is cut, and `render` still returns how many from the front it showed. A post the watch marks seen without printing (its own) counts as shown. `room_new` and `brain room new` pass a filter that keeps everything, so they behave as now. This is what lets a filtered watch never go deaf behind 50 posts it skips.
 - **Output.** One line per post: the post fenced by `mcp::fence_post` (already `pub`, in the same binary), with every newline in the line written as `&#10;`. That is the body's, and the unreadable fence's path, which a file name can carry. `room_new`'s replies do not change.
 - **Writing.**
   - Each line is written and flushed inside `render`.
   - A post is marked seen only once its line is written. If the write fails, `render` reports nothing shown, so the post stays unseen for the next reader: delivery is at least once, never lost.
   - A failed write means the reader is gone, and `watch` exits 0.
 - **A reader gone while idle.** On each wake and each safety re-read, `watch` also checks whether stdout's reader has gone. A new `brain-platform` check: `poll` for `POLLHUP` on Unix. Windows learns only at the next write. If the reader has gone, `watch` exits 0, so a watch left behind by an ended session does not linger more than 60 s.
-- **One watch per name.** `watch` holds a lock for (R, NAME) for as long as it runs. A second watch under the same name in the same room refuses at once and says one is running. Two watches would otherwise split the posts between them.
+- **One watch per name: the newest wins.**
+  - A watch writes a token of its own into a file for (R, NAME) in brain's data folder when it starts. Before each read it checks the file still holds its token, and exits 0 when a newer watch has taken over.
+  - A restarted watch (after a Monitor deadline, or a new session under the same name) is never refused and never waits on a stuck one.
+  - Two watches would otherwise split the posts between them.
+- **Locks.** The seen set's lock becomes one per (R, NAME), not one for every room. A reader that stops draining its pipe holds up only its own name in its own room.
 - **Waking.**
   - It wakes when R's folder changes, through a raw `notify` watcher (FSEvents on macOS, inotify on Linux, ReadDirectoryChangesW on Windows). That is the crate the daemon uses, with no debouncer, which would add 500 ms.
   - Only create, modify and remove events wake it (`EventKindMask::CORE`, as the daemon sets), and only for names not starting with `.`.
@@ -101,11 +105,10 @@ brain room watch [--room R] [--as NAME] [--named] [--once]
 - **Arguments:** `room` (squads unless given), `as` (the server's `--as` name, else config `me`) and `named` (bool, false unless given).
 - **Reply:**
   - what is new, fenced and paged exactly as `room_new` replies, and marked seen, so the watch it starts begins with nothing waiting;
-  - then the command, `<the MCP server's own executable> room watch --room R --as NAME [--named]`, which works where `brain` is not on PATH;
+  - then the command, `<the MCP server's own executable> room watch --room R --as NAME [--named]`, which works where `brain` is not on PATH. When the server runs under `BRAIN_HOME`, the command carries it, so the watch reads the same brain;
   - then one line: run it with the Monitor tool and restart it when its deadline ends it; with no Monitor, run it in the background with `--once` and run it again after each post; with neither, call `room_new` at the start of each turn.
 - **Instructions.** The server's instructions stay as they are. Their cap is 2,048 characters and they are at 2,040 (tests/it/mcp.rs:311-317), and the brain-first spec rules them "reworded, not extended". The guidance lives in the `room_join` tool description instead.
-- **What else changes with a new tool.**
-  - README's tool count and its tools list (README.md:86, 90, 111).
+- **What else changes with a new tool.** README waits for the release (Vision 8).
   - The module doc of mcp.rs, which lists the room tools.
   - The tools/list test (tests/it/mcp.rs:207-220).
 
@@ -211,7 +214,7 @@ The moonshot rulings and the chief's ruling call sync "0.8.0". The own-store spe
 
 ## What is left to the builder
 
-- The `keep` filter's signature, and how `render` names the posts it showed.
+- The `keep` filter's signature.
 - The `brain-platform` check for a reader that has gone.
 - The exact wording of the `room_join` tool description and reply.
 - The test bounds for a loaded runner.
