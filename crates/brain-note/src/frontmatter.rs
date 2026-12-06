@@ -396,6 +396,10 @@ fn scalar_under(text: &str, key: &str) -> Option<String> {
                 depth += 1;
                 if depth == 2 && key_turn {
                     asked = false;
+                } else if depth == 2 && asked {
+                    // `get` misses a quoted or spaced key, so the same key can be written again
+                    // as a collection.
+                    found = None;
                 }
             }
             Event::MappingEnd | Event::SequenceEnd => {

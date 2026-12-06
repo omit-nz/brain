@@ -65,6 +65,6 @@ fn a_complex_key_after_the_key_does_not_take_its_value() {
 
 #[test]
 fn a_collection_written_after_a_plain_value_is_no_words() {
-    let raw = "---\ndescription: one\ndescription:\n  - a\n---\nx\n";
+    let raw = "---\n\"description\": one\ndescription:\n  - a\n---\nx\n";
     assert_eq!(words(raw, "description"), None);
 }
