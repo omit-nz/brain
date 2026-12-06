@@ -30,8 +30,11 @@ pub(crate) const RESTORED_GAP: &str = "restored.gap";
 pub const SILENT_SHARED: &str = "silent_shared";
 /// The notice that the daemon followed the notes folder to a new place.
 pub const MOVED: &str = "moved";
+/// The notice that a pass cannot tell which folder is the vault, so no note is read until a
+/// person says.
+pub const DOUBT: &str = "doubt";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 2] = [SILENT_SHARED, MOVED];
+pub const NOTICES: [&str; 3] = [SILENT_SHARED, MOVED, DOUBT];
 
 /// A place a notice is said, once at each.
 #[derive(Debug, Clone, Copy)]
@@ -213,6 +216,28 @@ impl Store {
         )?;
         self.set_meta(&notice_key(kind), text)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Leaves the notice `kind` unless it already says `text`, so a pass that fails the same way
+    /// every few seconds is said once.
+    pub fn raise(&self, kind: &str, text: &str) -> anyhow::Result<()> {
+        if self.meta(&notice_key(kind))?.as_deref() == Some(text) {
+            return Ok(());
+        }
+        self.notify(kind, text)
+    }
+
+    /// Takes the notice `kind` back, said or not: what it told no longer holds.
+    pub fn withdraw(&self, kind: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE key IN (?1, ?2, ?3)",
+            [
+                notice_key(kind),
+                said_key(kind, Door::Status),
+                said_key(kind, Door::Session),
+            ],
+        )?;
         Ok(())
     }
 

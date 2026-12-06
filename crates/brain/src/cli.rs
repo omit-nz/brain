@@ -1346,8 +1346,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
-        for (kind, _) in &unsaid {
-            if let Err(e) = idx.said(kind, store::Door::Status) {
+        for (kind, text) in &unsaid {
+            if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
             }
         }
@@ -1388,6 +1388,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             let v = json!({
                 "daemon": daemon,
                 "index": why,
+                "notices": notices,
                 "setup_unreadable": aside,
                 "store_unreadable": aside_stores,
                 "vault": config.vault,
@@ -1400,10 +1401,12 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 config.vault.display(),
                 if daemon { "running" } else { "not running" }
             )];
+            lines.extend(notices.iter().map(|n| n.to_string()));
             lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
         }
+        said();
         return Ok(());
     }
     if as_json {
