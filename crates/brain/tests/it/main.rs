@@ -18,6 +18,7 @@ mod mcp;
 #[cfg(unix)]
 mod meetings;
 mod offer;
+mod people_cli;
 mod post_write;
 mod record;
 mod room;

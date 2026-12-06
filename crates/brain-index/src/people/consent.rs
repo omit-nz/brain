@@ -125,12 +125,9 @@ fn stands_declined(conn: &Connection, person: &str, scope: Scope) -> rusqlite::R
     while let Some(row) = rows.next()? {
         let (about, source, declined): (String, String, bool) =
             (row.get(0)?, row.get(1)?, row.get(2)?);
-        if about.parse::<Scope>().is_err() {
-            // A newer release's no about something this one cannot name: no yes here lifts it.
-            if declined {
-                return Ok(true);
-            }
-            continue;
+        // A newer release's no about something this one cannot name: no yes here lifts it.
+        if declined && about.parse::<Scope>().is_err() {
+            return Ok(true);
         }
         if about != scope.word() || (!declined && source.parse::<Source>().is_err()) {
             continue;

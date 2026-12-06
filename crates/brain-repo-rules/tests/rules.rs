@@ -1409,9 +1409,16 @@ fn visibility_doc_names_the_shared_folder() {
 fn reaches_out(code: &str) -> Option<&'static str> {
     [
         "std::net",
+        "std::os::unix::net",
         "UnixStream",
+        "UnixListener",
         "TcpStream",
+        "TcpListener",
+        "UdpSocket",
         "reqwest",
+        "ureq",
+        "hyper",
+        "self_update",
         "Command::",
         "embed",
         "rerank",
@@ -1426,15 +1433,43 @@ fn people_reach_no_model_or_network() {
     rust_files(&root().join("crates/brain-index/src/people"), &mut files);
     assert!(!files.is_empty());
     let binary = root().join("crates/brain/src/people.rs");
-    if let Ok(code) = fs::read_to_string(&binary) {
-        files.push((binary, code));
-    }
+    files.push((binary.clone(), fs::read_to_string(&binary).unwrap()));
     for (path, code) in files {
         assert_eq!(reaches_out(&code), None, "{}", path.display());
     }
-    assert_eq!(
-        reaches_out("let c = std::process::Command::new(\"x\");"),
-        Some("Command::")
-    );
+    for planted in [
+        "let c = std::process::Command::new(\"x\");",
+        "use std::net::{TcpStream};",
+        "use std::os::unix::net::UnixStream;",
+        "let s = UdpSocket::bind(a);",
+        "let l = UnixListener::bind(a);",
+        "let a = ureq::get(u);",
+        "let c = hyper::Client::new();",
+        "self_update::backends::github::Update::configure();",
+        "let v = embedder.embed(text);",
+        "let r = reranker.rerank(q);",
+        "reqwest::blocking::get(u);",
+    ] {
+        assert!(reaches_out(planted).is_some(), "{planted}");
+    }
     assert_eq!(reaches_out("fn may_record() {}"), None);
+}
+
+/// The recorder's questions about people are taken in `main` before `runtime::prepare`, which
+/// loads ONNX Runtime and can fail: a question must never wait on a model or die for one.
+fn people_before_prepare(main: &str) -> bool {
+    matches!(
+        (main.find("people::main"), main.find("runtime::prepare")),
+        (Some(people), Some(prepare)) if people < prepare
+    )
+}
+
+#[test]
+fn people_are_asked_before_a_model_loads() {
+    let main = fs::read_to_string(root().join("crates/brain/src/main.rs")).unwrap();
+    assert!(people_before_prepare(&main));
+    assert!(!people_before_prepare(
+        "runtime::prepare(&dirs)?; people::main(a)"
+    ));
+    assert!(!people_before_prepare("runtime::prepare(&dirs)?;"));
 }

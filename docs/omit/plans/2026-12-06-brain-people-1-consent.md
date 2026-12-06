@@ -17,7 +17,7 @@
 - "`may_record` is read only and the one way a decision reads facts. It touches no model and no network." (spec Q3). Guard: tests `may_record_writes_nothing`, `people_reach_no_model_or_network`.
 - "A name match is used only to deny. It never grants" (spec Q2). Guard: test `a_yes_for_one_ana_never_lifts_anothers_no`.
 - "Both read one JSON object on stdin, so a name never shows in a process list, and both refuse any argument or unknown field." (spec Q3). Guard: tests `an_argument_is_refused_and_not_echoed`, `a_bad_question_is_refused_without_echoing_it`.
-- "Neither starts a process of its own. Neither loads a model or migrates the store." (spec Q3). Guard: tests `people_reach_no_model_or_network`, `the_commands_load_no_model`, `a_store_behind_is_not_migrated`.
+- "Neither starts a process of its own. Neither loads a model or migrates the store." (spec Q3). Guard: tests `people_reach_no_model_or_network`, `people_are_asked_before_a_model_loads`, `a_store_behind_is_not_migrated`.
 - Store migrations only add (`store_migrations_only_add`); every released schema has a fixture (`every_store_schema_has_a_fixture`); one connection opener (`one_connection_opener`).
 - No clock reads outside `brain_platform::clock` (`clippy.toml`).
 - Public repo: names in tests are invented (`Ana Example`). No client, price, personal data or local path. No em or en dashes, no emojis.
@@ -93,7 +93,7 @@ Each gets its own plan when it starts. No release is cut between 1 and 2: alone,
 - Consumes: Task 1's `Store::open_current`, Task 2.
 - Produces: `brain people may-record` and `brain people note-decline`, the contract in spec Q3. Busy timeout 300 ms. Exit 0 allow or written, 1 deny, 2 usage, 3 no answer. Failures print one fixed line that holds nothing the caller sent.
 
-- [ ] **Step 1: Write the failing tests**, with the contract bodies written out: `the_recorders_question_about_a_stranger_is_allowed`, `a_declined_guest_is_denied_by_pid`, `a_no_told_by_note_decline_denies_the_next_question`, `a_batch_names_only_the_declined`, `a_denied_name_with_no_pid_still_denies`, `no_answer_is_a_deny` (missing store, bad JSON, unknown field, unknown scope or source, a name that folds to nothing: exit 3, no `verdict`), `an_unreadable_store_exits_3_with_no_verdict`, `a_bad_question_is_refused_without_echoing_it`, `an_argument_is_refused_and_not_echoed`, `a_question_with_a_bad_entry_writes_nothing`, `the_commands_load_no_model` (`ORT_DYLIB_PATH` set to a file that is no library: still exit 0), `a_locked_store_is_no_answer_within_a_second`, `a_store_behind_is_no_answer_and_stays_behind`, `an_extension_named_people_is_not_run`.
+- [ ] **Step 1: Write the failing tests**, with the contract bodies written out: `the_recorders_question_about_a_stranger_is_allowed`, `a_declined_guest_is_denied_by_pid`, `a_no_told_by_note_decline_denies_the_next_question`, `a_batch_names_only_the_declined`, `a_denied_name_with_no_pid_still_denies`, `no_answer_is_a_deny` (missing store, bad JSON, unknown field, unknown scope or source, a name that folds to nothing: exit 3, no `verdict`), `an_unreadable_store_exits_3_with_no_verdict`, `a_bad_question_is_refused_without_echoing_it`, `an_argument_is_refused_and_not_echoed`, `a_question_with_a_bad_entry_writes_nothing`, `a_locked_store_is_no_answer_within_a_second`, `a_store_behind_is_no_answer_and_stays_behind`, `an_extension_named_people_is_not_run`.
 - [ ] **Step 2: Run them.** `cargo nextest run -p brain people_cli`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `scripts/test.sh`. Expected: PASS.

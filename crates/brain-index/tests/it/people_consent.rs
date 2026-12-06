@@ -120,6 +120,26 @@ fn a_name_folds_case_marks_and_spaces() {
 fn a_blank_name_is_no_name() {
     assert!(Name::new(" \t ").is_none());
     assert!(Name::new("\u{301}").is_none());
+    assert!(Name::new("\u{200b}\u{feff}\u{ad}").is_none());
+}
+
+#[test]
+fn invisible_marks_do_not_hide_a_name() {
+    let plain = named("Ana Example").folded().to_owned();
+    for hidden in [
+        "\u{200b}", "\u{200e}", "\u{ad}", "\u{feff}", "\u{2060}", "\u{202e}",
+    ] {
+        let pasted = format!("Ana{hidden} Exam{hidden}ple");
+        assert_eq!(named(&pasted).folded(), plain, "{hidden:?}");
+    }
+}
+
+#[test]
+fn every_spelling_of_a_sharp_s_folds_together() {
+    let folded = named("STRASSE").folded().to_owned();
+    for spelling in ["Stra\u{df}e", "STRA\u{1e9e}E", "stra\u{df}e"] {
+        assert_eq!(named(spelling).folded(), folded, "{spelling}");
+    }
 }
 
 #[test]
@@ -243,6 +263,14 @@ fn a_decline_with_an_unknown_scope_denies() {
 }
 
 #[test]
+fn a_yes_in_an_unknown_scope_denies_nothing() {
+    let f = Fixture::new();
+    f.person("a", "Ana Example", "person");
+    f.fact("1", "a", "voice", "told", "granted", NOON);
+    assert_eq!(f.ask("Ana Example", Scope::Record), Verdict::Allow);
+}
+
+#[test]
 fn a_record_decline_does_not_deny_ai() {
     let f = Fixture::new();
     f.decline("Ana Example", Source::Meet, "room", NOON);
@@ -289,6 +317,27 @@ fn an_unreadable_row_is_no_answer() {
 }
 
 #[test]
+fn an_unreadable_row_after_a_no_is_still_no_answer() {
+    let f = Fixture::new();
+    f.person("a", "Ana Example", "person");
+    f.person("b", "Ben Example", "person");
+    f.fact("1", "a", "record", "meet", "declined", NOON);
+    // A row of a kind SQLite lets in and this release cannot read.
+    f.sql()
+        .execute(
+            "INSERT INTO person_facts(id, person, scope, source, state, at)
+             VALUES ('2', 'b', X'00', 'meet', 'declined', ?1)",
+            [NOON],
+        )
+        .unwrap();
+    let both = [named("Ana Example"), named("Ben Example")];
+    assert_eq!(
+        may_record(&f.store(), &both, Scope::Record),
+        Verdict::Unreadable
+    );
+}
+
+#[test]
 fn may_record_writes_nothing() {
     let f = Fixture::new();
     f.decline("Ana Example", Source::Meet, "room", NOON);
@@ -322,6 +371,42 @@ fn a_decline_after_a_lifting_grant_lands() {
     // The same guest in the same room says no again.
     f.decline("Ana Example", Source::Meet, "room", "2026-11-04T12:00:00Z");
     assert_eq!(f.ask("Ana Example", Scope::Record), Verdict::Declined);
+}
+
+#[test]
+fn a_decline_after_the_same_sources_retraction_lands() {
+    let f = Fixture::new();
+    f.decline("Ana Example", Source::Crm, "list", NOON);
+    let person: String = f
+        .sql()
+        .query_row("SELECT id FROM people", [], |r| r.get(0))
+        .unwrap();
+    // The source takes its no back, naming the same list.
+    f.sql()
+        .execute(
+            "INSERT INTO person_facts(id, person, scope, source, state, at, evidence_key)
+             VALUES ('back', ?1, 'record', 'crm', 'granted', ?2, 'list')",
+            [&person, LATER],
+        )
+        .unwrap();
+    assert_eq!(f.ask("Ana Example", Scope::Record), Verdict::Allow);
+    f.decline("Ana Example", Source::Crm, "list", "2026-11-04T12:00:00Z");
+    assert_eq!(f.ask("Ana Example", Scope::Record), Verdict::Declined);
+}
+
+#[test]
+fn another_sources_decline_with_the_same_words_is_its_own() {
+    let f = Fixture::new();
+    f.person("a", "Ana Example", "person");
+    f.sql()
+        .execute(
+            "INSERT INTO person_facts(id, person, scope, source, state, at, evidence_key)
+             VALUES ('1', 'a', 'record', 'told', 'declined', ?1, 'room')",
+            [NOON],
+        )
+        .unwrap();
+    f.decline("Ana Example", Source::Meet, "room", LATER);
+    assert_eq!(f.count("person_facts"), 2);
 }
 
 #[test]
