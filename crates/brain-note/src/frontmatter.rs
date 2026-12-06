@@ -396,8 +396,6 @@ fn scalar_under(text: &str, key: &str) -> Option<String> {
                 depth += 1;
                 if depth == 2 && key_turn {
                     asked = false;
-                } else if depth == 2 && asked {
-                    found = None;
                 }
             }
             Event::MappingEnd | Event::SequenceEnd => {

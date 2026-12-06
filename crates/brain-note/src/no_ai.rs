@@ -40,37 +40,10 @@ fn commented(text: &str) -> bool {
     })
 }
 
-/// Whether YAML reads the block as naming the tag. `[#a, #b]` is a spelling of tags that YAML
-/// takes for a comment and cannot read; without the marks it reads every word that was there.
+/// Whether YAML reads the block as naming the tag. A block YAML cannot read, `tags: [#a, #b]`
+/// among them, is doubt: no rewrite of it is read in its place.
 fn yaml_keeps(text: &str) -> bool {
-    let text = text.trim_start_matches('\u{feff}');
-    walk(text)
-        .or_else(|_| walk(&unmarked(text)))
-        .unwrap_or(true)
-}
-
-/// `text` without the `#` of a tag list written `[#a, #b]`, which YAML takes for a comment and
-/// cannot read. Any other mark may open a comment that hides what follows it, so it stays.
-fn unmarked(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let word = |c: &char| c.is_alphanumeric() || matches!(c, '/' | '-' | '_');
-    let mut out = String::with_capacity(text.len());
-    let mut last = ' ';
-    for (at, &c) in chars.iter().enumerate() {
-        let a_tag = c == '#' && matches!(last, '[' | ',') && {
-            let after = &chars[at + 1..];
-            let ends = after.iter().position(|c| !word(c)).unwrap_or(after.len());
-            let closes = after[ends..].iter().find(|c| !c.is_whitespace());
-            ends > 0 && matches!(closes, Some(',' | ']'))
-        };
-        if !a_tag {
-            out.push(c);
-        }
-        if !c.is_whitespace() {
-            last = c;
-        }
-    }
-    out
+    walk(text.trim_start_matches('\u{feff}')).unwrap_or(true)
 }
 
 /// One pass over the parser's events, so a deep note costs no stack and an alias is never
