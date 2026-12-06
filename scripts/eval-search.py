@@ -17,6 +17,10 @@ The notes a gap names as close count as shown, below the hits: the reader of the
 One counts as an expected note only on a case with "close": true, one a gap is an honest reply to,
 so an answer that turns into a gap still fails.
 
+A case `brain misses cases` folded from a session's report carries `report`, which no two cases
+share. When a note it names has moved since, it is not measured and the gate goes on; a hand-written
+case naming a missing note still stops it.
+
 A case whose real_path.brain_calls holds a call of `due` is asked as that call, not as a search: the
 expected notes must each be among the oldest 20 due or the notes listed as left open, and no
 must_not_present_as_current note may be there.
@@ -131,14 +135,20 @@ def measured(case):
 def check(cases, vault):
     """Exits on cases that would let the gate pass having measured nothing or the wrong thing."""
     ids = [case["id"] for case in cases]
+    reports = [case["report"] for case in cases if "report" in case]
     for case in cases:
         n, named = case["id"], case["expect"] + case["must_not_present_as_current"]
         if ids.count(n) > 1:
             sys.exit(f"case {n}: id used twice")
+        if reports.count(case.get("report")) > 1:
+            sys.exit(f"case {n}: report used twice")
         if case.get("required_for") and not measured(case):
             sys.exit(f"case {n}: required, and expects no note")
         if not all((vault / path).is_file() for path in named):
-            sys.exit(f"case {n}: names a note that is not in the vault")
+            # A reported case names the note as it was then; a hand-written one is kept current.
+            if "report" not in case:
+                sys.exit(f"case {n}: names a note that is not in the vault")
+            case.update(expect=[], must_not_present_as_current=[], status="its note has moved")
     if not any(measured(case) for case in cases):
         sys.exit("no case can be measured")
 
