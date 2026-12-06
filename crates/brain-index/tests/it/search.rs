@@ -695,25 +695,26 @@ fn notes_tied_by_links_go_by_path_in_either_scope() {
     }
 }
 
-/// Copies of one text share a vector: a search keeps them in path order, whichever scope reads
-/// them and whatever order they were indexed in.
+/// Copies of one text under one heading share a vector: of more than the 200 a lane keeps, the
+/// first by path are kept, whichever scope reads them and whatever order they were indexed in.
 #[test]
 fn notes_tied_by_vector_go_by_path_in_either_scope() {
     let f = Fixture::new();
-    let put = |i: usize| f.put(&format!("s{i:02}.md"), "the automobile needs a service\n");
-    (20..40).for_each(put);
+    let text = "# Service\n\nthe automobile needs a service\n";
+    let put = |i: usize| f.put(&format!("s{i:03}.md"), text);
+    (200..260).for_each(put);
     let mut idx = f.index();
     f.pass(&mut idx);
     f.share_all();
-    (0..20).for_each(put);
+    (0..200).for_each(put);
     f.pass(&mut idx);
     f.share_all();
     let p = Concepts::new();
-    idx.embed_pending(&p, 100, crate::today()).unwrap();
-    let want: Vec<String> = (0..40).map(|i| format!("s{i:02}.md")).collect();
+    idx.embed_pending(&p, 300, crate::today()).unwrap();
+    let want: Vec<String> = (0..200).map(|i| format!("s{i:03}.md")).collect();
     for scope in [Scope::Mine, Scope::SharedOnly] {
         let mut q = query("car");
-        q.limit = 50;
+        q.limit = 300;
         q.scope = scope;
         assert_eq!(
             paths(&idx.search(&q, Some(&p)).unwrap().hits),
