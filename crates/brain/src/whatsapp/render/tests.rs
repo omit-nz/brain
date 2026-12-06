@@ -1461,6 +1461,7 @@ fn a_hold_takes_what_brain_wrote_and_then_the_empty_folders() {
         Vec::<String>::new()
     );
     // With the folder gone, brain keeps no record of its name, which is the chat's.
+    look(&h);
     assert_eq!(
         texts(&h, "SELECT dir FROM wa_folders"),
         Vec::<String>::new()
@@ -1501,6 +1502,120 @@ fn a_hold_leaves_a_file_the_person_put_in_the_chats_folder() {
     assert!(found(&h, mine));
     for gone in [ANA, MARK, &format!("_archive/{ANA}")] {
         assert!(!there(&h, gone), "{gone}");
+    }
+}
+
+/// A held chat's folder stays on record while a file of the person's stands in it, and so does
+/// its name; once the person has taken the file and the folder away, the next look drops it, so
+/// no name outlives its folder. A folder of a chat that is not held is none of its business.
+#[test]
+fn a_held_chats_folder_is_not_on_record_once_the_folder_is_gone() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    let bea = chat(&h, 2, "Bea");
+    for (chat, line_at) in [(ana, "07:00"), (bea, "07:01")] {
+        line(&h, chat, line_at, "one");
+        write(&h, chat);
+    }
+    let (mine, folder) = ("0-inbox/whatsapp/Ana/mine.md", "0-inbox/whatsapp/Ana");
+    h.put(mine);
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders ORDER BY dir"),
+        ["Ana", "Bea"]
+    );
+    assert!(there(&h, mine));
+
+    look(&h);
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders ORDER BY dir"),
+        ["Ana", "Bea"]
+    );
+    // A file of the person's where the folder was is no folder, and a chat that is not held keeps
+    // its folder on record whether it stands or not.
+    remove_any(&h.vault.root.join(folder)).unwrap();
+    h.put(folder);
+    remove_any(&h.vault.root.join("0-inbox/whatsapp/Bea")).unwrap();
+    look(&h);
+
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Bea"]);
+}
+
+/// The name leaves the log with the row, and a look that drops nothing leaves the log alone. A
+/// folder's place under a file, as the person may leave it, is gone too.
+#[test]
+fn a_folder_dropped_from_the_record_leaves_the_log_and_one_not_dropped_leaves_it_be() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    h.put("0-inbox/whatsapp/Ana/mine.md");
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    let store = h.store();
+    // A write that is no deleting leaves something in the log.
+    chat(&h, 2, "Bea");
+    let log = || {
+        let log = h.dirs.data.join(format!("{}-wal", files::STORE));
+        fs::metadata(log).map_or(0, |m| m.len())
+    };
+    assert_ne!(log(), 0, "nothing was left in the log to keep");
+
+    crate::whatsapp::forget_gone_folders(&store, &h.vault).unwrap();
+    assert_ne!(log(), 0, "a look that dropped nothing emptied the log");
+
+    let chats = h.vault.root.join("0-inbox/whatsapp");
+    remove_any(&chats).unwrap();
+    write_atomic(
+        &h.vault.root,
+        Path::new("0-inbox/whatsapp"),
+        b"mine",
+        Privacy::Normal,
+    )
+    .unwrap();
+    crate::whatsapp::forget_gone_folders(&store, &h.vault).unwrap();
+
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders"),
+        Vec::<String>::new()
+    );
+    assert_eq!(log(), 0, "the dropped name stays in the log");
+}
+
+/// Nothing says a folder is gone while the notes folder is away, or while a look at it fails: the
+/// name stays on record and the failure is said without a path or a name.
+#[test]
+fn a_folder_that_cannot_be_looked_for_is_not_dropped() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    h.put("0-inbox/whatsapp/Ana/mine.md");
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    let dirs = || texts(&h, "SELECT dir FROM wa_folders");
+    let root = h.vault.root.clone();
+    let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
+    let away = name.with_extension("away");
+
+    rename_within(parent, name, &away).unwrap();
+    crate::whatsapp::forget_gone_folders(&h.store(), &h.vault).unwrap();
+    rename_within(parent, &away, name).unwrap();
+    assert_eq!(dirs(), ["Ana"], "the notes folder was away");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let chats = root.join("0-inbox/whatsapp");
+        let mode = |mode| fs::set_permissions(&chats, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let said = crate::whatsapp::forget_gone_folders(&h.store(), &h.vault);
+        mode(0o755);
+        let said = format!("{:#}", said.unwrap_err());
+        assert_eq!(
+            said,
+            "brain could not look for the folder of a held chat; it tries again"
+        );
+        assert_eq!(dirs(), ["Ana"], "the look failed");
     }
 }
 

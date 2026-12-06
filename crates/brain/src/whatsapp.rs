@@ -331,7 +331,7 @@ pub fn purge(
         let mut done = Vec::new();
         for (at, path) in folders {
             match remove_empty_within(&vault.root, Path::new(&path)) {
-                Ok(()) => done.push((at, !is_folder(&vault.root.join(&path)))),
+                Ok(()) => done.push(at),
                 Err(_) => failed = true,
             }
         }
@@ -374,15 +374,51 @@ pub fn tend(
     let purged = purge(dirs, store, vault, idx, now);
     let resumed = resume_asked(store, vault, idx, now);
     let written = kept.renderer.turn(store, vault, now);
+    let gone = forget_gone_folders(store, vault);
     let forgotten = forget_withdrawn(dirs, store, vault, idx, now);
     let quoted = forget_quoted(dirs, store, now);
     // Each failure is said: one that stays, as an unread mark does, hides no other.
-    let failed: Vec<String> = [expired, found, purged, resumed, written, forgotten, quoted]
-        .into_iter()
-        .filter_map(Result::err)
-        .map(|e| format!("{e:#}"))
-        .collect();
+    let failed: Vec<String> = [
+        expired, found, purged, resumed, written, gone, forgotten, quoted,
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .map(|e| format!("{e:#}"))
+    .collect();
     ensure!(failed.is_empty(), "{}", failed.join("\nwhatsapp: "));
+    Ok(())
+}
+
+/// Drops from the record the folder of each held chat that is gone, a folder that stood on after a
+/// hold, for a file of the person's, included: its name is the chat's, and none outlives it.
+fn forget_gone_folders(store: &Store, vault: &Vault) -> anyhow::Result<()> {
+    // A notes folder that is away has its folders still.
+    if !is_folder(&vault.root) {
+        return Ok(());
+    }
+    let Some(id) = store.vault_here(&vault.root)? else {
+        return Ok(());
+    };
+    let (mut gone, mut failed) = (Vec::new(), false);
+    for (dir, path) in store.wa_held_folders(&id)? {
+        match std::fs::symlink_metadata(vault.root.join(path)) {
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => gone.push(dir),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                gone.push(dir);
+            }
+            Err(_) => failed = true,
+        }
+    }
+    // Each look comes here, and a deleting transaction empties the log.
+    if !gone.is_empty() {
+        store.wa_folders_gone(&id, &gone)?;
+    }
+    // No path and no name: this goes to the daemon's log.
+    ensure!(
+        !failed,
+        "brain could not look for the folder of a held chat; it tries again"
+    );
     Ok(())
 }
 
