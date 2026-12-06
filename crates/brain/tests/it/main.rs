@@ -86,6 +86,14 @@ impl Home {
         }
     }
 
+    /// A binary where brain's install folder is, so a stopped reply may offer to turn updating
+    /// on: that is only offered where it can work.
+    fn install(&self) {
+        let current = self.home.path().join("data/bin/brain-current");
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join(brain::update::exe_name()), "binary").unwrap();
+    }
+
     fn brain(&self) -> Command {
         Command::from_std(self.command())
     }

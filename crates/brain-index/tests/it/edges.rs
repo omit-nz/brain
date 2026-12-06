@@ -219,6 +219,33 @@ fn an_index_from_older_rules_rereads_every_note() {
     assert_eq!(disclosure(), "shared");
 }
 
+/// Another brain may read other words out of the same bytes, a title for one. The note did not
+/// change, so nothing says it did.
+#[test]
+fn a_reread_under_new_rules_never_dates_an_unchanged_file() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.store()
+        .execute("UPDATE notes SET words_hash = zeroblob(32)", [])
+        .unwrap();
+    f.sql()
+        .execute("UPDATE meta SET value = '0' WHERE key = 'rules'", [])
+        .unwrap();
+    f.pass(&mut idx);
+    let (changed, reread): (Option<String>, bool) = f
+        .store()
+        .query_row(
+            "SELECT changed, words_hash != zeroblob(32) FROM notes",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(reread);
+    assert_eq!(changed, None);
+}
+
 /// A folder that is briefly unreadable is not a deleted one: its notes keep their rows, and
 /// their embeddings with them.
 #[cfg(unix)]

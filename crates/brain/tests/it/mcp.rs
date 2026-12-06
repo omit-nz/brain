@@ -201,7 +201,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_sixteen_tools() {
+fn the_server_lists_the_seventeen_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -226,6 +226,7 @@ fn the_server_lists_the_sixteen_tools() {
             "setup",
             "share",
             "share_off",
+            "turn_updating_on",
             "tutorial"
         ]
     );
@@ -803,6 +804,7 @@ fn a_long_body_is_cut_and_says_so() {
 #[test]
 fn a_gap_reply_opens_with_the_gap_line() {
     let h = indexed(&[("a.md", "orchard pruning\n")]);
+    h.install();
     let mut m = Mcp::start(&h);
     let (text, err) = m.text("search_my_brain", json!({"query": "zeppelin"}));
     assert!(!err);
@@ -884,6 +886,7 @@ fn a_reranked_gap_lists_the_closest_notes() {
 fn a_gap_with_close_hits_lists_them_after_the_gap_line() {
     let h = Home::new();
     h.init();
+    h.install();
     h.put("clients/acme.md", "the acme account renews in march\n");
     let out = h
         .brain()
@@ -1043,6 +1046,7 @@ fn a_punctuation_query_answers_without_an_error() {
 fn a_search_without_the_daemon_says_the_index_may_be_behind() {
     let notice = NO_DAEMON;
     let h = indexed(&[("a.md", "mailbox\n")]);
+    h.install();
     let mut m = Mcp::start(&h);
     // Another writer at work is no daemon.
     let writer =
@@ -1075,12 +1079,184 @@ fn the_mcp_server_never_writes_the_index() {
     assert_eq!(h.json(&["status", "--json"])["notes"], 2);
 }
 
-/// The command is for a person who asks, and runs on this platform: `brain start` refuses outside
-/// macOS.
+/// The offer is for a person, once, and runs on this platform: `brain start` refuses outside macOS.
 #[cfg(target_os = "macos")]
-const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can run brain start.";
+const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again.";
 #[cfg(not(target_os = "macos"))]
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can run brain daemon in a terminal.";
+
+/// A brain home whose install is in place and whose `launchctl` is a stub, so a server can turn
+/// updating on without reaching the real launchd.
+#[cfg(target_os = "macos")]
+fn installed(notes: &[(&str, &str)]) -> (Home, super::service::Stub) {
+    let h = indexed(notes);
+    h.install();
+    (h, super::service::Stub::new())
+}
+
+#[cfg(target_os = "macos")]
+fn with_stub(stub: &super::service::Stub) -> Vec<(&'static str, String)> {
+    vec![("BRAIN_LAUNCHCTL", stub.path().display().to_string())]
+}
+
+#[cfg(target_os = "macos")]
+fn server(h: &Home, env: &[(&'static str, String)]) -> Mcp {
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    Mcp::start_with(h, &env)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_yes_turns_updating_back_on() {
+    let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(!err, "{text}");
+    assert!(text.contains("background updating is running"), "{text}");
+    assert!(!text.contains("daemon"), "{text}");
+    assert!(
+        stub.calls().iter().any(|c| c.starts_with("bootstrap ")),
+        "{:?}",
+        stub.calls()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_no_is_kept_and_the_offer_is_not_made_again() {
+    let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+    let env = with_stub(&stub);
+    {
+        let mut m = server(&h, &env);
+        let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+        assert!(said.contains("Ask the person once"), "{said}");
+        let (text, err) = m.text("turn_updating_on", json!({"agreed": false}));
+        assert!(!err, "{text}");
+        assert!(stub.calls().is_empty(), "{:?}", stub.calls());
+    }
+    // A later session, a new server: the no is kept.
+    let mut m = server(&h, &env);
+    let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+    assert!(said.contains("do not offer it again"), "{said}");
+    assert!(!said.contains("Ask the person once"), "{said}");
+    // They may still ask for it back.
+    let (text, _) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(text.contains("is running"), "{text}");
+    let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+    assert!(!said.contains("do not offer it again"), "{said}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_launchctl_refusal_is_said_and_not_retried() {
+    let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+    // Outside the desktop login launchctl answers 5 to a bootstrap.
+    fs::write(
+        stub.path(),
+        "#!/bin/sh\ncase \"$1\" in bootstrap) echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5 ;; esac\nexit 0\n",
+    )
+    .unwrap();
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(err, "{text}");
+    assert!(text.contains("do not try again"), "{text}");
+    // The person is not at a terminal: no command, no path.
+    assert!(!text.contains("brain start"), "{text}");
+    assert!(!text.contains(".plist"), "{text}");
+    // A refused yes leaves a no said before in place.
+    let (_, _) = m.text("turn_updating_on", json!({"agreed": false}));
+    let (_, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(err);
+    let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+    assert!(said.contains("do not offer it again"), "{said}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn turning_updating_on_answers_while_the_record_needs_updating() {
+    let h = super::record::old_home();
+    h.install();
+    let stub = super::service::Stub::new();
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let (said, _) = m.text("search_my_brain", json!({"query": "x"}));
+    assert!(said.contains("Ask the person once"), "{said}");
+    let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(!err, "{text}");
+    assert!(text.contains("is running"), "{text}");
+    // The yes made the record, so a search answers from the notes now.
+    let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+    assert!(said.contains("quince"), "{said}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_yes_while_it_already_runs_starts_nothing() {
+    let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+    let _held = brain_platform::fs::Lock::acquire(
+        &h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::DAEMON_LOCK),
+    )
+    .unwrap();
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(!err, "{text}");
+    assert!(text.contains("already running"), "{text}");
+    assert!(stub.calls().is_empty(), "{:?}", stub.calls());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_no_survives_an_unreadable_setup_file_and_a_yes_still_starts() {
+    let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let (text, _) = m.text("turn_updating_on", json!({"agreed": false}));
+    assert!(text.contains("Noted"), "{text}");
+    // A release without this field rewrites setup.json whole, and one that cannot be read is
+    // set aside: the no is in neither.
+    for rewritten in ["{}", "{not json"] {
+        fs::write(h.home.path().join("data/setup.json"), rewritten).unwrap();
+        let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+        assert!(said.contains("do not offer it again"), "{said}");
+    }
+    let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(!err, "{text}");
+    assert!(text.contains("is running"), "{text}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_yes_that_started_the_daemon_is_not_an_error_when_the_no_cannot_be_cleared() {
+    let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+    // A marker that cannot be removed as a file.
+    fs::create_dir(h.home.path().join("data/updating-declined")).unwrap();
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(!err, "{text}");
+    assert!(text.contains("is running"), "{text}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_stopped_reply_makes_no_offer_a_yes_could_not_keep() {
+    // Indexed, but brain is not installed, so a yes would only fail.
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let stub = super::service::Stub::new();
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+    assert!(!said.contains("turn_updating_on"), "{said}");
+    assert!(said.contains("Do not start it yourself"), "{said}");
+    assert!(said.contains("install brain from brain.pkg"), "{said}");
+    assert!(!said.contains("brain start"), "{said}");
+}
 
 /// The server loads its embedder when it starts, not at the first search, so the runtime library
 /// it loads is the one its own release shipped even if an update replaces the install later.
@@ -1527,6 +1703,7 @@ fn no_tool_can_flood_a_session() {
         ("share_off", json!({})),
         ("person", json!({"name": huge})),
         ("person_tell", json!({"name": huge, "action": "declined"})),
+        ("turn_updating_on", json!({"agreed": false})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -1573,7 +1750,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 15] {
+fn each_tool(word: &str) -> [(&'static str, Value); 16] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1590,6 +1767,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 15] {
         ("share_off", json!({})),
         ("person", json!({"name": word})),
         ("person_tell", json!({"name": word, "action": "declined"})),
+        ("turn_updating_on", json!({"agreed": false})),
     ]
 }
 
