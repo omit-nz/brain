@@ -702,3 +702,50 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
     ];
     assert_eq!(folder_compares(&fine), Vec::<String>::new());
 }
+
+/// Terminal commands answer a person who typed a command, so they may name another one. Nothing
+/// else brain says to a person does: not a notice, a session's reply, a window or the daemon's
+/// log.
+const TERMINAL_FILES: &[&str] = &["crates/brain/src/cli.rs", "crates/brain/src/setup.rs"];
+
+/// The lines of production code, outside `#[cfg(test)]`, whose text tells a person to run a brain
+/// command: a backticked `brain <word>` or a "run `" in a string.
+fn command_advice(sources: &[Source]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources
+        .iter()
+        .filter(|s| !TERMINAL_FILES.contains(&s.path.as_str()))
+    {
+        let code = s.text.split("#[cfg(test)]").next().unwrap_or_default();
+        for (n, line) in code.lines().enumerate() {
+            let text = line.trim_start();
+            if text.starts_with("//") {
+                continue;
+            }
+            if line.contains("`brain ") || line.contains("run `") {
+                out.push(format!("{}:{}: {}", s.path, n + 1, text));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn person_text_names_no_command_to_run() {
+    assert_eq!(command_advice(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn the_command_scan_catches_advice_and_leaves_terminal_files_and_tests() {
+    let advice = "\"it failed; run `brain index`\"";
+    let caught = [src("brain", "crates/brain/src/mcp.rs", advice)];
+    assert_eq!(command_advice(&caught).len(), 1);
+    let terminal = [src("brain", "crates/brain/src/cli.rs", advice)];
+    assert!(command_advice(&terminal).is_empty());
+    let test_only = [src(
+        "brain",
+        "crates/brain/src/mcp.rs",
+        &format!("fn a() {{}}\n#[cfg(test)]\nmod tests {{ const X: &str = {advice}; }}"),
+    )];
+    assert!(command_advice(&test_only).is_empty());
+}
