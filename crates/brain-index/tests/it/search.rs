@@ -695,6 +695,59 @@ fn notes_tied_by_links_go_by_path_in_either_scope() {
     }
 }
 
+/// Copies of one text share a vector: a search keeps them in path order, whichever scope reads
+/// them and whatever order they were indexed in.
+#[test]
+fn notes_tied_by_vector_go_by_path_in_either_scope() {
+    let f = Fixture::new();
+    let put = |i: usize| f.put(&format!("s{i:02}.md"), "the automobile needs a service\n");
+    (20..40).for_each(put);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    (0..20).for_each(put);
+    f.pass(&mut idx);
+    f.share_all();
+    let p = Concepts::new();
+    idx.embed_pending(&p, 100, crate::today()).unwrap();
+    let want: Vec<String> = (0..40).map(|i| format!("s{i:02}.md")).collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let mut q = query("car");
+        q.limit = 50;
+        q.scope = scope;
+        assert_eq!(
+            paths(&idx.search(&q, Some(&p)).unwrap().hits),
+            want,
+            "{scope:?}"
+        );
+    }
+}
+
+/// Copies of one text score the same on words too, and go by path as well.
+#[test]
+fn notes_tied_by_words_go_by_path_in_either_scope() {
+    let f = Fixture::new();
+    let put = |i: usize| f.put(&format!("s{i:02}.md"), "the automobile needs a service\n");
+    (20..40).for_each(put);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    (0..20).for_each(put);
+    f.pass(&mut idx);
+    f.share_all();
+    let want: Vec<String> = (0..40).map(|i| format!("s{i:02}.md")).collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let mut q = query("automobile");
+        q.limit = 50;
+        q.scope = scope;
+        assert_eq!(
+            paths(&idx.search(&q, None).unwrap().hits),
+            want,
+            "{scope:?}"
+        );
+    }
+}
+
 /// A link reaches the last by path of the notes that answer to its name, and a note linking
 /// itself weighs as if it did not.
 #[test]
