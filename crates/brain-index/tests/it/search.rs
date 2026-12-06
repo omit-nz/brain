@@ -750,6 +750,29 @@ fn notes_tied_by_words_go_by_path_in_either_scope() {
     }
 }
 
+/// A tie across the cut reads every match, and the word lane still votes for 200 of them only.
+#[test]
+fn a_note_past_the_word_cut_gets_no_word_vote() {
+    let f = Fixture::new();
+    for i in 0..259 {
+        f.put(
+            &format!("s{i:03}.md"),
+            "# Service\n\nthe automobile needs a service\n",
+        );
+    }
+    f.put("s259.md", "# Service\n\nthe automobile needs a car\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let p = Concepts::new();
+    idx.embed_pending(&p, 300, crate::today()).unwrap();
+    let mut q = query("automobile");
+    q.limit = 300;
+    let hits = idx.search(&q, Some(&p)).unwrap().hits;
+    // First by vector alone: one share of the vector weight, and nothing from words.
+    let last = hits.iter().find(|h| h.path == "s259.md").unwrap();
+    assert!((last.score - 1.0 / 6.0).abs() < 1e-9, "{}", last.score);
+}
+
 /// A link reaches the last by path of the notes that answer to its name, and a note linking
 /// itself weighs as if it did not.
 #[test]
