@@ -405,3 +405,32 @@ fn a_retired_vector_is_not_taken() {
         .unwrap();
     assert_eq!(held, 1);
 }
+
+#[test]
+fn a_counter_counts_past_the_models_window() {
+    use tokenizers::models::wordlevel::WordLevel;
+    use tokenizers::pre_tokenizers::whitespace::Whitespace;
+    use tokenizers::{Tokenizer, TruncationParams};
+
+    let vocab = (0..10).map(|i| (format!("w{i}"), i)).collect();
+    let model = WordLevel::builder()
+        .vocab(vocab)
+        .unk_token("w0".into())
+        .build()
+        .unwrap();
+    let mut tokenizer = Tokenizer::new(model);
+    tokenizer.with_pre_tokenizer(Some(Whitespace {}));
+    tokenizer
+        .with_truncation(Some(TruncationParams {
+            max_length: 4,
+            ..Default::default()
+        }))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tokenizer.json");
+    tokenizer.save(&path, false).unwrap();
+
+    let count = embed::token_counter(&path).unwrap();
+    assert_eq!(count("w1 w2 w3 w4 w5 w6 w7 w8 w9 w1"), 10);
+    assert_eq!(count(""), 0);
+}

@@ -153,6 +153,30 @@ fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<V
     Ok(vecs)
 }
 
+/// How many tokens `text` is to the embedding model's tokenizer, without the special tokens and
+/// with the file's own truncation off, so a long text counts in full.
+pub type TokenCount = Box<dyn Fn(&str) -> usize + Send + Sync>;
+
+pub fn token_counter(tokenizer: &Path) -> anyhow::Result<TokenCount> {
+    let mut tokenizer = tokenizers::Tokenizer::from_file(tokenizer)
+        .map_err(|e| anyhow::anyhow!("reading the tokenizer: {e}"))?;
+    tokenizer
+        .with_truncation(None)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .with_padding(None);
+    // A text the tokenizer refuses counts as too long to serve.
+    Ok(Box::new(move |text| {
+        tokenizer
+            .encode(text, false)
+            .map_or(usize::MAX, |e| e.get_ids().len())
+    }))
+}
+
+/// `token_counter` over the embedding model's own tokenizer file.
+pub fn tokens() -> anyhow::Result<TokenCount> {
+    token_counter(&ensure_model()?.1)
+}
+
 impl Index {
     /// After a pass, takes over the vectors of `model` that the index in the data folder `data`
     /// holds for text some note here holds, so what did not change is not embedded again. A
