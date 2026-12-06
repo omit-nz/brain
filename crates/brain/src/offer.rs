@@ -34,8 +34,6 @@ struct State {
     offered_at: Option<Timestamp>,
     snoozed_until: Option<Timestamp>,
     reminders_off: bool,
-    /// They said no to turning background updating back on, so no session asks again.
-    updating_declined: bool,
     /// The step of the guided first run last reached.
     tutorial: Option<u8>,
 }
@@ -177,20 +175,24 @@ pub fn set_reminders(data: &Path, clock: &dyn Clock, on: bool) -> anyhow::Result
     )
 }
 
-/// Whether they said no to turning background updating back on. A state that cannot be read
-/// says no, so nothing asks again on a guess.
+/// Kept apart from `setup.json`, which a release before this one rewrites without a field it
+/// does not know, and which can be unreadable: a no must survive both.
+const UPDATING_DECLINED: &str = "updating-declined";
+
+/// Whether they said no to turning background updating back on.
 pub fn updating_declined(data: &Path) -> bool {
-    read(data).map_or(true, |state| state.updating_declined)
+    data.join(UPDATING_DECLINED).exists()
 }
 
 /// Remembers their answer about turning background updating back on.
-pub fn decline_updating(data: &Path, clock: &dyn Clock, declined: bool) -> anyhow::Result<()> {
-    create_dir_private(data)?;
-    let held = Lock::acquire(&data.join(LOCK))?;
-    edit(data, clock, &held, |state| {
-        state.updating_declined = declined
-    })?
-    .context("brain could not read its setup file, so it set it aside; ask again")
+pub fn set_updating_declined(data: &Path, declined: bool) -> anyhow::Result<()> {
+    if declined {
+        create_dir_private(data)?;
+        write_atomic(data, Path::new(UPDATING_DECLINED), b"", Privacy::Private)?;
+    } else if let Err(e) = std::fs::remove_file(data.join(UPDATING_DECLINED)) {
+        anyhow::ensure!(e.kind() == ErrorKind::NotFound, e);
+    }
+    Ok(())
 }
 
 /// The names of the files set aside as unreadable.

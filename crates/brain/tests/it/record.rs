@@ -79,6 +79,7 @@ fn a_reader_before_the_migration_creates_no_store() {
 #[test]
 fn search_before_the_upgrade_says_brain_is_updating() {
     let h = old_home();
+    h.install();
     let mut m = Mcp::start(&h);
     let (text, error) = m.text("search_my_brain", json!({"query": "quince"}));
     let tail = stopped_tail();
@@ -245,6 +246,7 @@ fn status_says_a_store_was_set_aside() {
 fn a_session_over_another_folders_index_is_handed_no_command() {
     let h = Home::new();
     h.init();
+    h.install();
     h.put("a.md", "quokka\n");
     h.run(&["index"]);
     let config = h.home.path().join("config/config.toml");

@@ -110,7 +110,11 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
 /// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
 /// stopped stays stopped until they say yes, which they are asked once.
 fn left_stopped(dirs: &Dirs, what: &str) -> String {
-    if !service::SUPPORTED {
+    // The yes can only work where `cli::start` finds the install.
+    let installed = update::install_dir(&dirs.bin)
+        .join(update::exe_name())
+        .is_file();
+    if !service::SUPPORTED || !installed {
         return format!(
             "{what} Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can {}.",
             service::HOW_TO_START
@@ -1024,19 +1028,22 @@ impl Server {
         Parameters(a): Parameters<TurnUpdatingOnArgs>,
     ) -> Result<String, String> {
         self.blocking("turn_updating_on", a, |s, a| {
-            offer::decline_updating(&s.dirs.data, &*s.clock, !a.agreed)?;
+            offer::set_updating_declined(&s.dirs.data, !a.agreed)?;
             if !a.agreed {
                 return Ok("Noted: brain will not offer to turn its background updating on again. If they ask for it back, call this with agreed true.".into());
             }
             if daemon::running(&s.dirs) {
                 return Ok("brain's background updating is already running.".into());
             }
-            let said = crate::cli::start(&s.dirs).map_err(|e| {
+            // The error stays in the log: it names a command for a terminal, and the person
+            // here is not at one.
+            crate::cli::start(&s.dirs).map_err(|e| {
+                eprintln!("brain: turn_updating_on failed: {e:#}");
                 anyhow::anyhow!(
-                    "brain could not turn its background updating on from here: {e:#}. Say so in plain words; do not try again."
+                    "brain could not turn its background updating on from here. Say so in plain words, give no command, and do not try again."
                 )
             })?;
-            Ok(said.replace("brain's daemon is running", "brain's background updating is running"))
+            Ok("brain's background updating is running and starts at every login.".into())
         })
         .await
     }

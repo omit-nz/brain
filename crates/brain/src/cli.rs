@@ -560,7 +560,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             None => update(dirs, check, update::GitHub),
         },
         Command::Start => {
-            println!("{}", terminal(&start(dirs)?));
+            println!("{}", terminal(&started(&start(dirs)?)));
             Ok(())
         }
         Command::Stop => {
@@ -664,7 +664,7 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
 pub(crate) fn start_daemon(dirs: &Dirs) {
     if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
         match start(dirs) {
-            Ok(said) => println!("{}", terminal(&said)),
+            Ok(log) => println!("{}", terminal(&started(&log))),
             Err(e) => eprintln!(
                 "{}",
                 terminal(&format!("brain's daemon did not start: {e:#}"))
@@ -1164,9 +1164,9 @@ fn launchctl() -> anyhow::Result<Launchctl> {
 }
 
 /// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
-/// handed a daemon that exits at once and restarts every ten seconds. Says what it did, for the
-/// caller to show: the MCP server's standard output is its protocol.
-pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<String> {
+/// handed a daemon that exits at once and restarts every ten seconds. Returns its log and prints
+/// nothing, for the caller to say: the MCP server's standard output is its protocol.
+pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(
         service::SUPPORTED,
         "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
@@ -1187,10 +1187,14 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<String> {
     let agent = launchctl()?;
     let log = agent.home.join("Library/Logs/brain/daemon.log");
     agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
-    Ok(format!(
+    Ok(log)
+}
+
+fn started(log: &Path) -> String {
+    format!(
         "brain's daemon is running and starts at every login; its log is {}",
         log.display()
-    ))
+    )
 }
 
 /// Only the new release holds the new plugin files, so it is the one that writes them.

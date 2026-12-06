@@ -478,6 +478,7 @@ fn a_share_asked_with_no_daemon_leaves_an_earlier_grant() {
 #[test]
 fn a_session_cannot_grant_a_share() {
     let h = two();
+    h.install();
     let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
     assert!(err, "{reply}");
     assert_eq!(
