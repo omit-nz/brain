@@ -50,3 +50,31 @@ CREATE TABLE loosen_requests(
 );
 
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Time placed on a client, or left unassigned for the person's review. A key names where the
+-- span came from (a segment piece, an import's own id), so writing it again replaces it.
+CREATE TABLE hour_spans(
+    key           TEXT PRIMARY KEY,
+    start_ms      INTEGER NOT NULL,
+    end_ms        INTEGER NOT NULL,
+    client_id     TEXT,
+    project_id    TEXT,
+    -- Moved out of the count by the person.
+    out           INTEGER NOT NULL DEFAULT 0,
+    app_type      TEXT NOT NULL CHECK (app_type IN ('terminal', 'editor', 'browser', 'other')),
+    source        TEXT NOT NULL CHECK (source IN ('rules', 'model', 'person', 'import')),
+    -- The rule that placed a `rules` span.
+    rule          TEXT,
+    -- The client first placed, against which a week's moves are counted.
+    first_client  TEXT,
+    written_at_ms INTEGER NOT NULL,
+    CHECK (end_ms > start_ms)
+);
+CREATE INDEX hour_spans_start ON hour_spans(start_ms);
+
+-- A week by its Monday 04:00: when the person was asked about it, and when they said it was right.
+CREATE TABLE weeks(
+    start_ms     INTEGER PRIMARY KEY,
+    asked_at_ms  INTEGER,
+    locked_at_ms INTEGER
+);

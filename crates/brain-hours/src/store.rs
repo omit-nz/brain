@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::bail;
 use brain_index::db::{self, Durability};
+use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
@@ -14,6 +15,8 @@ pub const FILE: &str = "hours.db";
 
 pub struct Hours {
     pub(crate) conn: Connection,
+    /// Where days and weeks start: 04:00 and Monday 04:00 here.
+    pub(crate) tz: TimeZone,
 }
 
 /// What came of a change to a no-ai mark.
@@ -59,8 +62,14 @@ const SWITCH: &str = "hours";
 
 impl Hours {
     pub fn open(data: &Path) -> anyhow::Result<Hours> {
+        Hours::open_in(data, TimeZone::system())
+    }
+
+    /// `open`, with days and weeks counted in `tz`.
+    pub fn open_in(data: &Path, tz: TimeZone) -> anyhow::Result<Hours> {
         Ok(Hours {
             conn: db::open(&data.join(FILE), MIGRATIONS, Durability::Full)?,
+            tz,
         })
     }
 

@@ -3,7 +3,9 @@
 //! title, a URL or an app name. Times are milliseconds since 1970.
 
 mod directory;
+mod spans;
 mod store;
 
 pub use directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
+pub use spans::{AppType, ClientMinutes, Day, Put, Rule, Source, Span};
 pub use store::{FILE, Hours, Loosen, LoosenKind, LoosenRequest, Switch};
