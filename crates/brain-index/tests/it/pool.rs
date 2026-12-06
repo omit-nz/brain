@@ -8,7 +8,9 @@ use super::Fixture;
 /// Left to its defaults, ONNX Runtime spins a thread on every spare core between pieces of work,
 /// so a search cost several times the work in it. Short notes leave those threads mostly idle,
 /// where spinning is nearly all they cost. The searching thread's own time is the measure of the
-/// work, so the ratio of the process's CPU to it does not move with how loaded the machine is.
+/// work, so the ratio of the process's CPU to it does not move with how loaded the machine is, run
+/// as nextest runs it, one test to a process. A runner whose default pool is two or three threads
+/// cannot tell this from no pool.
 #[test]
 fn a_reranked_search_leaves_idle_threads_asleep() {
     assert!(

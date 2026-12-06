@@ -17,7 +17,7 @@ use crate::Index;
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
 /// forever on a file it cannot load, so a truncated, foreign or non-library file is refused here,
 /// by name. Never downloads a runtime. The process's one thread pool is given here, before any
-/// model can load, so no caller can reach a model without it.
+/// model loads, so a caller that checks the runtime first has it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
     let ort = PathBuf::from(
         std::env::var_os("ORT_DYLIB_PATH")
