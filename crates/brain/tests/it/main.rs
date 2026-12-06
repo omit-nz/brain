@@ -20,6 +20,7 @@ mod meetings;
 mod memory_trim;
 mod offer;
 mod people_cli;
+mod people_lift;
 mod post_write;
 mod record;
 mod room;

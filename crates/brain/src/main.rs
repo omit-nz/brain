@@ -11,6 +11,7 @@ mod gaps;
 mod hook;
 mod import;
 mod inbox;
+mod lift;
 mod mcp;
 mod meetings;
 mod memory_trim;

@@ -158,31 +158,60 @@ pub fn waiting(dirs: &Dirs) -> bool {
 /// The waiting request, moved aside before it is read, so one left meanwhile is a new file, and
 /// gone once read. An error is a request that opens no window.
 pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
+    take_file(
+        dirs,
+        now,
+        &File {
+            name: REQUEST,
+            taking: TAKING,
+            gate: "BRAIN_TEST_SHARE_GATE",
+            noun: "share",
+        },
+        |r: &Request| r.at,
+    )
+}
+
+/// A request file the daemon reads: where it is left, where it is moved to while read, the test
+/// gate, and what it is called in what is said.
+pub struct File {
+    pub name: &'static str,
+    pub taking: &'static str,
+    pub gate: &'static str,
+    pub noun: &'static str,
+}
+
+/// `take`, for any request file.
+pub fn take_file<T: serde::de::DeserializeOwned>(
+    dirs: &Dirs,
+    now: Timestamp,
+    file: &File,
+    at: impl Fn(&T) -> Timestamp,
+) -> anyhow::Result<Option<T>> {
     let folder = dirs.data.join(REQUESTS);
-    let taken = folder.join(TAKING);
+    let taken = folder.join(file.taking);
+    let noun = file.noun;
     // Only the daemon takes, one at a time, so one found here is from a daemon that stopped.
     if fs::symlink_metadata(&taken).is_ok() {
         remove_any(&taken)?;
-        bail!("a share request was lost when brain stopped; ask again");
+        bail!("a {noun} request was lost when brain stopped; ask again");
     }
-    match rename_within(&folder, Path::new(REQUEST), Path::new(TAKING)) {
+    match rename_within(&folder, Path::new(file.name), Path::new(file.taking)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         moved => moved?,
     }
-    wait_at_gate("BRAIN_TEST_SHARE_GATE");
+    wait_at_gate(file.gate);
     let read = fs::read(&taken);
     remove(&taken)?;
-    let request: Request =
-        serde_json::from_slice(&read?).context("a share request could not be read")?;
+    let request: T = serde_json::from_slice(&read?)
+        .with_context(|| format!("a {noun} request could not be read"))?;
+    let asked = at(&request);
     ensure!(
-        request.at <= now,
-        "a share request from the future ({}) was dropped",
-        request.at
+        asked <= now,
+        "a {noun} request from the future ({asked}) was dropped"
     );
     ensure!(
-        now.duration_since(request.at) <= STALE,
-        "a share request from {} was too old to ask about",
-        request.at
+        now.duration_since(asked) <= STALE,
+        "a {noun} request from {asked} was too old to ask about"
     );
     Ok(Some(request))
 }

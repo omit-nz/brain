@@ -13,7 +13,7 @@ use crate::daemon::{Daemon, until};
 use crate::mcp::Mcp;
 
 /// A home over a vault with a note in `work` and one in `other`, indexed, nothing shared.
-fn two() -> Home {
+pub(crate) fn two() -> Home {
     let h = Home::new();
     h.init();
     h.put("work/a.md", "quokka alpha\n");
@@ -29,7 +29,7 @@ fn shared_folder(h: &Home) -> Option<String> {
         .unwrap()
 }
 
-fn requests(h: &Home) -> std::path::PathBuf {
+pub(crate) fn requests(h: &Home) -> std::path::PathBuf {
     h.home.path().join("data").join("requests")
 }
 
@@ -311,7 +311,7 @@ fn status_and_the_next_ask_say_a_window_that_did_not_work() {
 /// A stand-in for the system window: it adds the title, text and button of each run to `shown`,
 /// on one line, then runs `then`.
 #[cfg(unix)]
-fn window(h: &Home, then: &str) -> String {
+pub(crate) fn window(h: &Home, then: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     let stub = h.home.path().join("window");
     let shown = h.home.path().join("shown");
@@ -327,7 +327,7 @@ fn window(h: &Home, then: &str) -> String {
 
 /// A window that says yes once the file returned is there, and waits half a minute for it at most.
 #[cfg(unix)]
-fn held_window(h: &Home) -> (std::path::PathBuf, String) {
+pub(crate) fn held_window(h: &Home) -> (std::path::PathBuf, String) {
     let gate = h.home.path().join("answer");
     let then = format!(
         "n=0; while [ ! -f '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; exit 0",
@@ -337,7 +337,7 @@ fn held_window(h: &Home) -> (std::path::PathBuf, String) {
 }
 
 #[cfg(unix)]
-fn shown(h: &Home) -> Vec<String> {
+pub(crate) fn shown(h: &Home) -> Vec<String> {
     fs::read_to_string(h.home.path().join("shown"))
         .unwrap_or_default()
         .lines()
@@ -346,7 +346,7 @@ fn shown(h: &Home) -> Vec<String> {
 }
 
 #[cfg(unix)]
-fn asking(h: &Home, stub: &str, more: &[(&str, &str)]) -> Daemon {
+pub(crate) fn asking(h: &Home, stub: &str, more: &[(&str, &str)]) -> Daemon {
     let mut env = vec![
         ("BRAIN_TEST_DIALOG", stub),
         ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
@@ -366,7 +366,7 @@ fn leave_raw(h: &Home, raw: &str) {
 
 /// A request as `brain share` writes it for this home's notes folder, asked at `at`.
 #[cfg(unix)]
-fn leave(h: &Home, folder: &str, at: jiff::Timestamp) {
+pub(crate) fn leave(h: &Home, folder: &str, at: jiff::Timestamp) {
     leave_for(h, h.vault.path(), folder, at);
 }
 

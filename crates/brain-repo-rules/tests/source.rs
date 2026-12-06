@@ -732,6 +732,7 @@ const SOURCES: &[(&str, Kind)] = &[
         "crates/brain-index/src/people/consent.rs",
         Not(BRAIN_INTERNAL),
     ),
+    ("crates/brain-index/src/people/lift.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/people/mod.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/people/name.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/recent.rs", Not(BRAIN_INTERNAL)),
@@ -796,6 +797,7 @@ const SOURCES: &[(&str, Kind)] = &[
     ("crates/brain/src/inbox.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/lib.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/main.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/lift.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/mcp.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/meetings.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/memory_trim.rs", Not(OWN_WORDS)),
@@ -1019,4 +1021,58 @@ fn main_passes_people_to_the_recorder() {
         .expect("main calls record");
     let call = call.lines().next().unwrap();
     assert!(call.contains("people: BrainPeople("), "{call}");
+}
+
+/// The production files that write a grant fact or call the lift outside the files that may: only
+/// the daemon lifts a no, and nothing writes a grant in a guest's name.
+fn lifting(sources: &[Source]) -> Vec<String> {
+    const DAEMON: &str = "crates/brain/src/daemon.rs";
+    const LIFT_RS: &str = "crates/brain-index/src/people/lift.rs";
+    sources
+        .iter()
+        .filter(|s| {
+            let calls = s.text.contains("people::lift(") || s.text.contains("lift(&store");
+            let writes = s.text.contains("'granted'") || s.text.contains("\"granted\"");
+            (calls && s.path != DAEMON && s.path != LIFT_RS)
+                || (writes && s.path != LIFT_RS && !s.path.ends_with("consent.rs"))
+        })
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+#[test]
+fn only_the_daemon_lifts_a_no() {
+    assert_eq!(lifting(&repo_sources()), Vec::<String>::new());
+    let planted = [
+        src(
+            "brain",
+            "crates/brain/src/mcp.rs",
+            "brain_index::people::lift(&store, p);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/cli.rs",
+            "INSERT INTO person_facts VALUES ('granted')",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/daemon.rs",
+            "people::lift(&store, p);",
+        ),
+    ];
+    assert_eq!(
+        lifting(&planted),
+        ["crates/brain/src/mcp.rs", "crates/brain/src/cli.rs"]
+    );
+}
+
+#[test]
+fn nothing_writes_a_meet_grant() {
+    let swift = shipped_files()
+        .into_iter()
+        .filter(|(path, _)| path.ends_with(".swift"))
+        .filter(|(_, text)| text.contains("granted"))
+        .map(|(path, _)| path)
+        .collect::<Vec<_>>();
+    assert_eq!(swift, Vec::<String>::new());
 }

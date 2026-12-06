@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
+use brain_index::people::{Lifted, Scope};
 use brain_index::store::{MOVED, Store, Updating};
 use brain_index::{Index, Reindexed, Scores, embed};
-use brain_note::{Vault, mark};
+use brain_note::{Place, Vault, mark};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -31,6 +32,7 @@ use notify_debouncer_full::{DebounceEventResult, NoCache};
 use crate::config::Config;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
+use crate::lift;
 use crate::memory_trim::Trimmer;
 use crate::out::terminal;
 use crate::sessions;
@@ -103,16 +105,55 @@ fn requests_every() -> Duration {
     test_ms("BRAIN_TEST_REQUEST_EVERY_MS").unwrap_or(REQUESTS_EVERY)
 }
 
-/// The window open about a share request.
+/// What a window was opened about.
+enum Kind {
+    Share {
+        vault: String,
+        folder: String,
+        /// How often sharing had been turned off when it was asked for.
+        offs: u64,
+    },
+    Lift {
+        people: Vec<(String, Option<i64>)>,
+        scope: Scope,
+        note: String,
+    },
+}
+
+/// The window open about a request. Only one window is ever open, whatever it is about.
 struct Asking {
-    vault: String,
-    folder: String,
-    /// How often sharing had been turned off when it was asked for.
-    offs: u64,
+    kind: Kind,
     answer: Receiver<io::Result<Answer>>,
 }
 
-/// One look at the share requests, which never waits: the open window's answer, or else the next
+/// The store keys that keep what a window did, and what it is called in what is said.
+struct Keys {
+    noun: &'static str,
+    result: &'static str,
+    open: &'static str,
+}
+
+const SHARE_KEYS: Keys = Keys {
+    noun: "share",
+    result: share::RESULT,
+    open: share::OPEN,
+};
+const LIFT_KEYS: Keys = Keys {
+    noun: "lift",
+    result: lift::RESULT,
+    open: lift::OPEN,
+};
+
+impl Kind {
+    fn keys(&self) -> &'static Keys {
+        match self {
+            Kind::Share { .. } => &SHARE_KEYS,
+            Kind::Lift { .. } => &LIFT_KEYS,
+        }
+    }
+}
+
+/// One look at the requests, which never waits: the open window's answer, or else the next
 /// request's window. What came of either is kept for the person to be told.
 fn share_turn(
     dirs: &Dirs,
@@ -121,62 +162,83 @@ fn share_turn(
     now: jiff::Timestamp,
     open: &mut Option<Asking>,
 ) {
-    let outcome = match open.take() {
+    let (keys, outcome) = match open.take() {
         Some(asking) => match asking.answer.try_recv() {
             Err(TryRecvError::Empty) => {
                 *open = Some(asking);
                 return;
             }
-            got => got
-                .context("the window's thread stopped")
-                .and_then(|answer| answered(dirs, &asking, answer?)),
+            got => (
+                asking.kind.keys(),
+                got.context("the window's thread stopped")
+                    .and_then(|answer| answered(dirs, &asking, answer?, now)),
+            ),
         },
         None => match open_window(dirs, vault, idx, now) {
             Ok(window) => {
                 *open = window;
                 return;
             }
-            Err(e) => Err(e),
+            Err((keys, e)) => (keys, Err(e)),
         },
     };
-    keep(dirs, outcome, now);
+    keep(dirs, keys, outcome, now);
 }
 
 /// Keeps what came of a request for the person to be told, with no window waiting any more.
-fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
+fn keep(dirs: &Dirs, keys: &Keys, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
+    let noun = keys.noun;
     let outcome = outcome.map_or_else(
         |e| {
-            eprintln!("{}", terminal(&format!("share: {e:#}")));
+            eprintln!("{}", terminal(&format!("{noun}: {e:#}")));
             share::failed(&e)
         },
         str::to_string,
     );
     let kept = Store::open(&dirs.data).and_then(|s| {
-        s.set_meta(share::RESULT, &format!("{outcome} ({now})"))?;
-        s.set_meta(share::OPEN, "")
+        s.set_meta(keys.result, &format!("{outcome} ({now})"))?;
+        s.set_meta(keys.open, "")
     });
     if let Err(e) = kept {
-        eprintln!("{}", terminal(&format!("share: {e:#}")));
+        eprintln!("{}", terminal(&format!("{noun}: {e:#}")));
     }
 }
 
 /// Says that a window open when an earlier serve ended was never answered: its request is gone,
 /// and nothing reads what it answers now.
 fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
-    match Store::open(&dirs.data).and_then(|s| s.meta(share::OPEN)) {
-        Ok(Some(open)) if !open.is_empty() => keep(
-            dirs,
-            Err(anyhow::anyhow!("it was left unanswered; ask again")),
-            now,
-        ),
-        Ok(_) => {}
-        Err(e) => eprintln!("{}", terminal(&format!("share: {e:#}"))),
+    for keys in [&SHARE_KEYS, &LIFT_KEYS] {
+        match Store::open(&dirs.data).and_then(|s| s.meta(keys.open)) {
+            Ok(Some(open)) if !open.is_empty() => keep(
+                dirs,
+                keys,
+                Err(anyhow::anyhow!("it was left unanswered; ask again")),
+                now,
+            ),
+            Ok(_) => {}
+            Err(e) => eprintln!("{}", terminal(&format!("{}: {e:#}", keys.noun))),
+        }
     }
 }
 
-/// The window for the waiting request, on a thread of its own. The folder is resolved again here,
-/// since anything may have written the request or moved the folder.
+/// The window for the waiting request, on a thread of its own: a share's first, else a lift's. A
+/// failure says which of the two it was.
 fn open_window(
+    dirs: &Dirs,
+    vault: &Vault,
+    idx: &Index,
+    now: jiff::Timestamp,
+) -> Result<Option<Asking>, (&'static Keys, anyhow::Error)> {
+    let shared = open_share(dirs, vault, idx, now).map_err(|e| (&SHARE_KEYS, e))?;
+    if shared.is_some() {
+        return Ok(shared);
+    }
+    open_lift(dirs, vault, idx, now).map_err(|e| (&LIFT_KEYS, e))
+}
+
+/// The share window. The folder is resolved again here, since anything may have written the
+/// request or moved the folder.
+fn open_share(
     dirs: &Dirs,
     vault: &Vault,
     idx: &Index,
@@ -202,26 +264,106 @@ fn open_window(
         let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
     });
     Ok(Some(Asking {
-        vault: id,
-        folder,
-        offs: request.offs,
+        kind: Kind::Share {
+            vault: id,
+            folder,
+            offs: request.offs,
+        },
         answer,
     }))
 }
 
-/// Acts on a window's answer: the one place a folder becomes shared.
-fn answered(dirs: &Dirs, asking: &Asking, answer: Answer) -> anyhow::Result<&'static str> {
-    if answer == Answer::No
-        || !Store::open(&dirs.data)?.grant_share(&asking.vault, &asking.folder, asking.offs)?
-    {
+/// The lift window. Nothing in the request is trusted: the people, the scope and the note are
+/// read again here, and the name shown is the one held on the first person.
+fn open_lift(
+    dirs: &Dirs,
+    vault: &Vault,
+    idx: &Index,
+    now: jiff::Timestamp,
+) -> anyhow::Result<Option<Asking>> {
+    let Some(request) = lift::take(dirs, now)? else {
+        return Ok(None);
+    };
+    let scope = request
+        .scope()
+        .context("a lift request about something this brain does not know was dropped")?;
+    ensure!(
+        !request.people.is_empty(),
+        "a lift request for nobody was dropped"
+    );
+    let noted = idx
+        .lookup(&request.note)?
+        .context("a lift request for a note brain does not hold was dropped")?;
+    ensure!(
+        vault.layout.place(Path::new(&noted.path)) == Place::Kept,
+        "a lift request for a note that is not a kept note was dropped"
+    );
+    let store = Store::open(&dirs.data)?;
+    let name = brain_index::people::display_name(&store, &request.people[0].person)?
+        .context("a lift request for a person brain does not hold was dropped")?;
+    let (title, text, yes) = lift::window(&name, scope);
+    store.set_meta(lift::OPEN, "yes")?;
+    let (tx, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(dialog::ask_private(title, &text, yes));
+    });
+    Ok(Some(Asking {
+        kind: Kind::Lift {
+            people: request
+                .people
+                .into_iter()
+                .map(|h| (h.person, h.newest))
+                .collect(),
+            scope,
+            note: noted.note.to_string(),
+        },
+        answer,
+    }))
+}
+
+/// Acts on a window's answer: the one place a folder becomes shared or a no is lifted.
+fn answered(
+    dirs: &Dirs,
+    asking: &Asking,
+    answer: Answer,
+    now: jiff::Timestamp,
+) -> anyhow::Result<&'static str> {
+    if answer == Answer::No {
         return Ok("no");
     }
-    let said = format!(
-        "share: sharing {:?}, as the window was answered",
-        asking.folder
-    );
-    eprintln!("{}", terminal(&said));
-    Ok("yes")
+    match &asking.kind {
+        Kind::Share {
+            vault,
+            folder,
+            offs,
+        } => {
+            if !Store::open(&dirs.data)?.grant_share(vault, folder, *offs)? {
+                return Ok("no");
+            }
+            let said = format!("share: sharing {folder:?}, as the window was answered");
+            eprintln!("{}", terminal(&said));
+            Ok("yes")
+        }
+        Kind::Lift {
+            people,
+            scope,
+            note,
+        } => {
+            let store = Store::open(&dirs.data)?;
+            Ok(
+                match brain_index::people::lift(&store, people, *scope, note, now)? {
+                    Lifted::Granted => {
+                        eprintln!("{}", terminal("lift: lifted, as the window was answered"));
+                        "yes"
+                    }
+                    Lifted::Newer => {
+                        "no: something newer was held about them, so nothing was lifted"
+                    }
+                    Lifted::NoPerson => "no: brain no longer holds them",
+                },
+            )
+        }
+    }
 }
 
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
@@ -513,7 +655,7 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        let request = polled && asking.is_none() && (share::waiting(dirs) || lift::waiting(dirs));
         due |= request;
         routine &= !request;
         if due {
