@@ -16,8 +16,9 @@ use crate::Index;
 
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
 /// forever on a file it cannot load, or on a runtime older than it takes, so a truncated, foreign
-/// or non-library file and an old runtime are refused here, by name. Never downloads a runtime. The process's one thread pool is given here, before any
-/// model loads, so a caller that checks the runtime first has it.
+/// or non-library file and an old runtime are refused here, by name. Never downloads a runtime.
+/// The process's one thread pool is given here, before any model loads, so a caller that checks
+/// the runtime first has it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
     let ort = PathBuf::from(
         std::env::var_os("ORT_DYLIB_PATH")
@@ -60,7 +61,7 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
         .and_then(|m| m.parse::<u32>().ok());
     if !minor.is_some_and(|minor| minor >= ort::MINOR_VERSION) {
         bail!(
-            "ORT_DYLIB_PATH names {}, ONNX Runtime {version}, older than the 1.{} brain needs",
+            "ORT_DYLIB_PATH names {}, which reports ONNX Runtime version {version:?}; brain needs 1.{} or newer",
             ort.display(),
             ort::MINOR_VERSION
         );

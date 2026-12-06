@@ -265,7 +265,12 @@ fn fake_runtime(dir: &std::path::Path, reported: Option<&str>) -> std::path::Pat
 #[test]
 fn a_runtime_the_ort_crate_cannot_take_is_named_not_waited_on() {
     let dir = tempfile::tempdir().unwrap();
-    for (reported, said) in [(Some("1.20.0"), "1.20.0"), (None, "not ONNX Runtime")] {
+    for (reported, said) in [
+        (Some("1.20.0"), "version \"1.20.0\""),
+        (Some("2.0.0"), "version \"2.0.0\""),
+        (Some(""), "version \"\""),
+        (None, "not ONNX Runtime"),
+    ] {
         let lib = fake_runtime(dir.path(), reported);
         // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
         unsafe { std::env::set_var("ORT_DYLIB_PATH", &lib) };
