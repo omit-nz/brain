@@ -88,16 +88,18 @@ const NO_DAEMON: &str = "brain's background updating is not running, so notes ad
 const NO_RECORD: &str = "brain needs to update its record of your notes before it can answer, and its background updating is not running. Say so in plain words.";
 const NO_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and what is shared has not changed. Say so in plain words.";
 
-/// The index still holds another vault's notes: a running daemon rebuilds it, and nothing else
-/// a session may do will.
+/// The index still holds another vault's notes, which only a writer rebuilds. A writer at work
+/// may also be failing every pass, so asking again is not all that is said.
 fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
     let what = format!(
         "brain's index still holds {}; it has to be rebuilt for {} before it can answer.",
         other.held,
         other.asked.display()
     );
-    if daemon::running(dirs) {
-        return format!("{what} Ask again in a moment.");
+    if crate::out::writer_at_work(dirs) {
+        return format!(
+            "{what} Ask again in a moment; if this stays the same, say that brain could not rebuild it."
+        );
     }
     left_stopped(&format!(
         "{what} brain's background updating is not running. Say so in plain words."

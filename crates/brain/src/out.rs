@@ -21,10 +21,15 @@ pub fn lost(name: &str, l: &brain_index::store::Lost) -> String {
 /// What a reader says while brain has no record of the notes to answer from: a writer holding
 /// `writer.lock` is making it, or none is running to make it and `idle` says what then.
 pub fn updating(dirs: &Dirs, idle: impl FnOnce() -> String) -> String {
-    if Lock::is_held(&dirs.data.join(brain_index::files::WRITER_LOCK)) {
+    if writer_at_work(dirs) {
         return "brain is updating its record of your notes; ask again in a moment".into();
     }
     idle()
+}
+
+/// A daemon, or another command that writes.
+pub fn writer_at_work(dirs: &Dirs) -> bool {
+    Lock::is_held(&dirs.data.join(brain_index::files::WRITER_LOCK))
 }
 
 /// What a person at a terminal is told to do when no writer is making the record.

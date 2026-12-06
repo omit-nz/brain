@@ -262,11 +262,16 @@ fn a_session_over_another_folders_index_is_handed_no_command() {
         "{text}"
     );
     assert!(!text.contains("brain index"), "{text}");
-    let _daemon =
-        brain_platform::fs::Lock::acquire(&h.home.path().join("data/daemon.lock")).unwrap();
+    // Any writer at work may be the rebuild, a daemon or `brain index`.
+    let _writer =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data").join(files::WRITER_LOCK))
+            .unwrap();
     let (text, _) = m.text("search_my_brain", json!({"query": "quokka"}));
     assert!(
-        text.ends_with("before it can answer. Ask again in a moment."),
+        text.ends_with(
+            "before it can answer. Ask again in a moment; if this stays the same, say that brain \
+             could not rebuild it."
+        ),
         "{text}"
     );
     // The command line keeps its command.
