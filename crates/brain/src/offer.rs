@@ -194,7 +194,7 @@ pub fn decline_updating(data: &Path) -> anyhow::Result<()> {
 /// Forgets that no once the daemon runs, however it was started. A marker that cannot be removed
 /// only leaves the offer unmade, so it never fails the start.
 pub fn updating_started(data: &Path) {
-    let _ = std::fs::remove_file(data.join(UPDATING_DECLINED));
+    let _ = brain_platform::fs::remove(&data.join(UPDATING_DECLINED));
 }
 
 /// The names of the files set aside as unreadable.
