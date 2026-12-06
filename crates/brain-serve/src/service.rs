@@ -121,22 +121,29 @@ impl Service {
         Ok(Claim(&self.building))
     }
 
+    /// What the served release makes of `release`: the one served, the next, or a refusal.
+    fn decide(&self, release: Release) -> Result<Accepted, TakeError> {
+        let active = lock(&self.active);
+        Ok(accept(
+            release,
+            &self.settings.key,
+            &self.settings.service,
+            active.as_ref().map(|a| &a.release),
+        )?)
+    }
+
     /// Accepts and saves a release, so a restart finishes it, then builds it and switches. The
-    /// claim comes first: what is decided about a release holds until it is switched.
+    /// served release and a refusal are answered whatever builds; a next release holds the claim
+    /// from before it is decided again, so what is decided about it holds until it is switched.
     pub fn take(&self, release: Release, now: Timestamp) -> Result<Taken, TakeError> {
+        if let Accepted::Current = self.decide(release.clone())? {
+            return Ok(Taken::Current);
+        }
         let _claim = self.claim(&release.manifest)?;
-        let next = {
-            let active = lock(&self.active);
-            match accept(
-                release,
-                &self.settings.key,
-                &self.settings.service,
-                active.as_ref().map(|a| &a.release),
-            )? {
-                Accepted::Current => return Ok(Taken::Current),
-                Accepted::Next(next) => *next,
-            }
+        let Accepted::Next(next) = self.decide(release)? else {
+            return Ok(Taken::Current);
         };
+        let next = *next;
         if !self.keeps_floor(&next)? {
             return Err(brain_release::Refused::Order.into());
         }
@@ -148,7 +155,7 @@ impl Service {
     }
 
     /// Builds and switches to a saved release not yet served, if there is one and no release is
-    /// being taken.
+    /// being taken. `None` is also what a take in progress answers: ask again once it is done.
     pub fn finish(&self, now: Timestamp) -> anyhow::Result<Option<u64>> {
         let path = self.settings.folder.join(NEXT);
         let Some(release) = read_release(&path) else {
@@ -157,8 +164,11 @@ impl Service {
         let Ok(_claim) = self.claim(&release.manifest) else {
             return Ok(None);
         };
-        let next = check(release, &self.settings.key, &self.settings.service).ok();
-        match next {
+        // A take may have saved another release between the read and the claim.
+        if read_release(&path).is_none_or(|again| again.manifest != release.manifest) {
+            return Ok(None);
+        }
+        match check(release, &self.settings.key, &self.settings.service).ok() {
             Some(next) if self.serving().is_none_or(|n| next.manifest().number > n) => {
                 self.switch(next, now).map(Some)
             }

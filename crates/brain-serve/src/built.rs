@@ -110,7 +110,7 @@ pub fn build(
         pass.added,
         passages.len()
     );
-    if let Some(from) = from.filter(|from| *from != data) {
+    if let Some(from) = from {
         // Only a saving: vectors that cannot be taken are embedded again.
         let _ = index.take_vectors(from, &models.embedder.config().model_id);
     }
@@ -223,6 +223,31 @@ mod tests {
             reranked: false,
         };
         assert!(matches!(judged(found), Err(Refused::Unjudged)));
+    }
+
+    #[test]
+    fn an_index_naming_no_passage_fails_the_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = [(
+            "a.md".to_string(),
+            "# A\n\nParis is the capital of France.\n".to_string(),
+        )];
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let at = |n| Timestamp::from_second(n).unwrap();
+        let signed = brain_release::sign(None, "svc", notes.into_iter().collect(), at(1000), &key);
+        let release = brain_release::check(signed, &key.verifying_key(), "svc").unwrap();
+        let models = Models {
+            embedder: Box::new(brain_index::HashEmbedder::new(64)),
+            tokens: Box::new(|text| text.split_whitespace().count()),
+        };
+        let mut built = build(dir.path(), &release, &models, None, at(2000)).unwrap();
+        built.passages.clear();
+        let asked = built.ask(&models, "capital of France", 5, Date::constant(2026, 12, 6));
+        assert!(
+            matches!(asked, Err(Refused::Failed(_))),
+            "{:?}",
+            asked.map(|a| a.answered)
+        );
     }
 
     #[test]

@@ -422,3 +422,68 @@ fn a_service_that_cannot_read_the_vectors_of_an_earlier_build_still_opens() {
     let service = Service::open(settings(dir.path()), models(), at(4000)).unwrap();
     assert!(words(&service).contains("largest city"));
 }
+
+/// Panics in an embedding while `panics` is set.
+struct Panicking(
+    brain_index::HashEmbedder,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+);
+
+impl ll_core::embed::EmbeddingProvider for Panicking {
+    fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        assert!(!self.1.load(Ordering::SeqCst), "the embedder fell over");
+        self.0.embed_batch(texts)
+    }
+
+    fn config(&self) -> &ll_core::embed::ModelConfig {
+        self.0.config()
+    }
+}
+
+#[test]
+fn a_panic_in_a_build_or_a_question_wedges_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let panics = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let models = brain_serve::Models {
+        embedder: Box::new(Panicking(
+            brain_index::HashEmbedder::new(64),
+            panics.clone(),
+        )),
+        tokens: Box::new(|text| 2 * text.split_whitespace().count()),
+    };
+    let service = Service::open(settings(dir.path()), models, at(1500)).unwrap();
+    let first = release(&[("france.md", OLD)]);
+    service.take(first.release().clone(), at(2000)).unwrap();
+    let second = follow(&first, &[("france.md", NEW)], 3000);
+    let caught = |f: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err();
+    panics.store(true, Ordering::SeqCst);
+    assert!(caught(&|| drop(service.take(second.clone(), at(3000)))));
+    assert!(caught(&|| drop(service.ask(ASK, 5, today()))));
+    panics.store(false, Ordering::SeqCst);
+    assert!(words(&service).contains("largest city"));
+    assert_eq!(service.take(second, at(3100)).unwrap(), Taken::Switched(2));
+}
+
+#[test]
+fn the_served_release_sent_again_is_current_while_another_builds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (watched, _, _, (hold, entered)) = Watching::gated();
+    let service = Service::open(settings(dir.path()), watched, at(1500)).unwrap();
+    let first = release(&[("france.md", OLD)]);
+    service.take(first.release().clone(), at(2000)).unwrap();
+    let second = follow(&first, &[("france.md", NEW)], 3000);
+    entered.store(false, Ordering::SeqCst);
+    hold.store(true, Ordering::SeqCst);
+    let service = &service;
+    std::thread::scope(|scope| {
+        let second = &second;
+        let taking = scope.spawn(move || service.take(second.clone(), at(3000)));
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        let again = service.take(first.release().clone(), at(3010));
+        hold.store(false, Ordering::SeqCst);
+        assert_eq!(again.unwrap(), Taken::Current);
+        taking.join().unwrap().unwrap();
+    });
+}
