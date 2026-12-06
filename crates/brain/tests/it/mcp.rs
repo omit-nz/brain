@@ -1163,6 +1163,12 @@ fn a_launchctl_refusal_is_said_and_not_retried() {
     // The person is not at a terminal: no command, no path.
     assert!(!text.contains("brain start"), "{text}");
     assert!(!text.contains(".plist"), "{text}");
+    // A refused yes leaves a no said before in place.
+    let (_, _) = m.text("turn_updating_on", json!({"agreed": false}));
+    let (_, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(err);
+    let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+    assert!(said.contains("do not offer it again"), "{said}");
 }
 
 #[cfg(target_os = "macos")]
@@ -1210,10 +1216,13 @@ fn a_no_survives_an_unreadable_setup_file_and_a_yes_still_starts() {
     let mut m = server(&h, &env);
     let (text, _) = m.text("turn_updating_on", json!({"agreed": false}));
     assert!(text.contains("Noted"), "{text}");
-    // A release without this field rewrites setup.json; one that cannot be read is set aside.
-    fs::write(h.home.path().join("data/setup.json"), "{not json").unwrap();
-    let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
-    assert!(said.contains("do not offer it again"), "{said}");
+    // A release without this field rewrites setup.json whole, and one that cannot be read is
+    // set aside: the no is in neither.
+    for rewritten in ["{}", "{not json"] {
+        fs::write(h.home.path().join("data/setup.json"), rewritten).unwrap();
+        let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+        assert!(said.contains("do not offer it again"), "{said}");
+    }
     let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
     assert!(!err, "{text}");
     assert!(text.contains("is running"), "{text}");
@@ -1230,6 +1239,8 @@ fn a_stopped_reply_makes_no_offer_a_yes_could_not_keep() {
     let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
     assert!(!said.contains("turn_updating_on"), "{said}");
     assert!(said.contains("Do not start it yourself"), "{said}");
+    assert!(said.contains("install brain from brain.pkg"), "{said}");
+    assert!(!said.contains("brain start"), "{said}");
 }
 
 /// The server loads its embedder when it starts, not at the first search, so the runtime library
