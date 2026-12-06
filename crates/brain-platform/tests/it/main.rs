@@ -25,7 +25,7 @@ fn create_new_never_replaces_a_file() {
     assert!(create_new(root.path(), Path::new("linked/n.md"), b"x", Privacy::Normal).is_err());
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
-use brain_platform::service::plist;
+use brain_platform::service::{meet_watch_plist, plist};
 
 #[test]
 fn a_replace_refuses_a_file_changed_since_it_was_read() {
@@ -564,6 +564,7 @@ fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
         plist_value(&p, "ProcessType"),
         "<string>Background</string>"
     );
+    assert!(!p.contains("ThrottleInterval"));
     for key in ["StandardErrorPath", "StandardOutPath"] {
         assert_eq!(
             plist_value(&p, key),
@@ -579,11 +580,16 @@ fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
         ),
         "{with_home}"
     );
-    #[cfg(target_os = "macos")]
-    for text in [&p, &with_home] {
+    lints(&p);
+    lints(&with_home);
+}
+
+/// A property list macOS itself reads.
+fn lints(plist: &str) {
+    if cfg!(target_os = "macos") {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("agent.plist");
-        fs::write(&file, text).unwrap();
+        fs::write(&file, plist).unwrap();
         let lint = std::process::Command::new("/usr/bin/plutil")
             .arg("-lint")
             .arg(&file)
@@ -595,6 +601,59 @@ fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
             String::from_utf8_lossy(&lint.stdout)
         );
     }
+}
+
+#[test]
+fn the_meet_watch_plist_has_its_own_label_the_brain_path_brain_home_and_a_throttle() {
+    let p = meet_watch_plist(
+        Path::new("/Users/r/brain-current/brain"),
+        Path::new("/Users/r/Library/Logs/brain/meet-watch.log"),
+        Some(Path::new("/h")),
+    );
+    assert_eq!(
+        plist_value(&p, "Label"),
+        "<string>nz.omit.brain.meet-watch</string>"
+    );
+    assert_eq!(
+        plist_value(&p, "ProgramArguments")
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        [
+            "<array>",
+            "<string>/Users/r/brain-current/brain</string>",
+            "<string>meet</string>",
+            "<string>watch</string>",
+            "</array>"
+        ]
+    );
+    assert_eq!(plist_value(&p, "RunAtLoad"), "<true/>");
+    let flat = p.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("<key>KeepAlive</key> <dict> <key>SuccessfulExit</key> <false/> </dict>"),
+        "{p}"
+    );
+    assert_eq!(plist_value(&p, "ThrottleInterval"), "<integer>30</integer>");
+    // launchd holds a background job to slow disk and CPU, which a recording cannot take.
+    assert_eq!(
+        plist_value(&p, "ProcessType"),
+        "<string>Interactive</string>"
+    );
+    for key in ["StandardErrorPath", "StandardOutPath"] {
+        assert_eq!(
+            plist_value(&p, key),
+            "<string>/Users/r/Library/Logs/brain/meet-watch.log</string>"
+        );
+    }
+    assert!(
+        flat.contains(
+            "<key>EnvironmentVariables</key> <dict> <key>BRAIN_HOME</key> <string>/h</string> </dict>"
+        ),
+        "{p}"
+    );
+    assert!(
+        !meet_watch_plist(Path::new("/b"), Path::new("/l"), None).contains("EnvironmentVariables")
+    );
+    lints(&p);
 }
 
 #[test]

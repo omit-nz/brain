@@ -123,6 +123,16 @@ pub struct MeetingsConfig {
     /// A meeting with no client on it is written into the vault, where the person's AI may read
     /// it. Off unless written: it is theirs to say.
     pub ai: bool,
+    /// Where `brain meet watch` asks whether a call may be recorded. There is no watching without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch: Option<WatchConfig>,
+}
+
+/// A consent source: its base https URL, and the file holding the token it is asked with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchConfig {
+    pub url: String,
+    pub token_file: PathBuf,
 }
 
 impl MeetingsConfig {

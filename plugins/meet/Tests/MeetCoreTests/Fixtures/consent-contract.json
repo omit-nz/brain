@@ -1,0 +1,86 @@
+{
+  "version": 2,
+  "live": {
+    "clean": {
+      "asOf": 1796300000000,
+      "presenceAt": 1796299998000,
+      "marginMs": 12000,
+      "room": "abcdefghijklmnopqrst",
+      "hold": false,
+      "clean": true,
+      "guests": [
+        { "pid": "0123456789abcdef0123456789abcdef", "ok": true, "here": true, "label": "Sam Example" },
+        { "pid": "fedcba9876543210fedcba9876543210", "ok": true, "here": false, "label": null }
+      ]
+    },
+    "clean_held": {
+      "asOf": 1796300000000,
+      "presenceAt": 1796299998000,
+      "marginMs": 12000,
+      "room": "abcdefghijklmnopqrst",
+      "hold": true,
+      "clean": true,
+      "guests": [
+        { "pid": "0123456789abcdef0123456789abcdef", "ok": true, "here": true, "label": "Sam Example" }
+      ]
+    },
+    "guest_declined": {
+      "asOf": 1796300000000,
+      "presenceAt": 1796299998000,
+      "marginMs": 12000,
+      "room": "abcdefghijklmnopqrst",
+      "hold": false,
+      "clean": false,
+      "why": "guest_declined",
+      "guests": [
+        { "pid": "0123456789abcdef0123456789abcdef", "ok": true, "here": true, "label": "Sam Example" },
+        { "pid": "00112233445566778899aabbccddeeff", "ok": false, "here": true, "label": "Lee Example" }
+      ]
+    },
+    "unknown": {
+      "asOf": 1796300000000,
+      "presenceAt": 1796299998000,
+      "marginMs": 12000,
+      "room": "abcdefghijklmnopqrst",
+      "hold": false,
+      "clean": false,
+      "why": "unknown",
+      "guests": [
+        { "pid": "0123456789abcdef0123456789abcdef", "ok": true, "here": true, "label": "Sam Example" },
+        { "pid": "ffeeddccbbaa99887766554433221100", "ok": false, "here": true, "label": null }
+      ]
+    },
+    "none_live": {
+      "asOf": 1796300000000,
+      "presenceAt": 1796300000000,
+      "marginMs": 12000,
+      "room": null,
+      "hold": false,
+      "clean": false,
+      "why": "none_live",
+      "guests": []
+    },
+    "multiple": {
+      "asOf": 1796300000000,
+      "presenceAt": 1796300000000,
+      "marginMs": 12000,
+      "room": null,
+      "hold": false,
+      "clean": false,
+      "why": "multiple",
+      "guests": []
+    }
+  },
+  "state": {
+    "idle": { "room": null, "state": "idle" },
+    "recording": { "room": "abcdefghijklmnopqrst", "state": "recording" },
+    "stopped_part": { "room": "abcdefghijklmnopqrst", "state": "stopped", "reason": "guest_declined", "kept": "part" },
+    "ended_all": { "room": "abcdefghijklmnopqrst", "state": "stopped", "reason": "ended", "kept": "all" }
+  },
+  "people": {
+    "may_record_in": { "scope": "record", "who": [{ "pid": "0123456789abcdef0123456789abcdef", "names": ["Sam Example"] }] },
+    "may_record_allow": { "verdict": "allow" },
+    "may_record_deny": { "verdict": "deny", "pids": ["0123456789abcdef0123456789abcdef"] },
+    "note_decline_in": { "scope": "record", "source": "meet", "evidence": "abcdefghijklmnopqrst", "who": [{ "names": ["Lee Example"] }] }
+  }
+}

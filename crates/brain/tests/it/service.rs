@@ -6,11 +6,14 @@ use std::path::{Path, PathBuf};
 
 use super::Home;
 #[cfg(unix)]
+use super::extension::install;
+#[cfg(unix)]
 use super::update::archive_of;
 use super::update::{archive, key, public};
 
-/// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
-/// and answers `print` as loaded until a `bootout` with no `bootstrap` after it.
+/// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`.
+/// `print` answers the daemon as loaded until a `bootout` with no `bootstrap` after it, and the
+/// meeting watch as loaded only once `watch_loaded` says so.
 struct Stub {
     dir: tempfile::TempDir,
 }
@@ -25,10 +28,12 @@ impl Stub {
                 "#!/bin/sh\necho \"$*\" >> '{calls}'\ncase \"$1\" in\n\
                  bootout) : > '{out}' ;;\n\
                  bootstrap) rm -f '{out}' ;;\n\
-                 print) [ ! -e '{out}' ] || exit 1 ;;\n\
+                 print) case \"$2\" in *meet-watch) [ -e '{watch}' ] || exit 1 ;; \
+                 *) [ ! -e '{out}' ] || exit 1 ;; esac ;;\n\
                  esac\nexit 0\n",
                 calls = dir.path().join("calls").display(),
-                out = dir.path().join("booted-out").display()
+                out = dir.path().join("booted-out").display(),
+                watch = dir.path().join("watch-loaded").display()
             ),
         )
         .unwrap();
@@ -42,6 +47,11 @@ impl Stub {
 
     fn path(&self) -> PathBuf {
         self.dir.path().join("launchctl")
+    }
+
+    #[cfg(target_os = "macos")]
+    fn watch_loaded(&self) {
+        fs::write(self.dir.path().join("watch-loaded"), "").unwrap();
     }
 
     fn calls(&self) -> Vec<String> {
@@ -149,10 +159,91 @@ fn stop_boots_out_and_disables() {
     assert_eq!(
         s.stub.calls(),
         vec![
+            format!("print gui/{uid}/nz.omit.brain.meet-watch"),
             format!("bootout gui/{uid}/nz.omit.brain"),
             format!("disable gui/{uid}/nz.omit.brain"),
         ]
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_boots_out_a_loaded_meeting_watch_too() {
+    let s = Setup::new(true);
+    s.h.init();
+    s.stub.watch_loaded();
+    let out = s.brain(&["stop"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("meet watch"),
+        "{out:?}"
+    );
+    let uid = uid();
+    assert_eq!(
+        s.stub.calls(),
+        vec![
+            format!("print gui/{uid}/nz.omit.brain.meet-watch"),
+            format!("bootout gui/{uid}/nz.omit.brain.meet-watch"),
+            format!("disable gui/{uid}/nz.omit.brain.meet-watch"),
+            format!("bootout gui/{uid}/nz.omit.brain"),
+            format!("disable gui/{uid}/nz.omit.brain"),
+        ]
+    );
+}
+
+/// A brain-meet that says where it was told to settle, and ends as `code`.
+#[cfg(target_os = "macos")]
+fn settling(h: &Home, code: u8) {
+    install(
+        h,
+        "meet",
+        &format!(
+            "#!/bin/sh\nprintf '%s %s' \"$*\" \"$BRAIN_WORK\" > \"$BRAIN_HOME/settled\"\necho 'usage: old'\necho 'usage: old' >&2\nexit {code}\n"
+        ),
+    );
+}
+
+/// No watch may start again, so what the one just stopped was recording is cut back now.
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_has_brain_meet_cut_back_what_its_watch_left() {
+    let s = Setup::new(true);
+    s.h.init();
+    settling(&s.h, 0);
+    let settled = s.h.home.path().join("settled");
+    assert!(s.brain(&["stop"]).status.success());
+    assert!(!settled.exists(), "no watch was loaded");
+    s.stub.watch_loaded();
+    assert!(s.brain(&["stop"]).status.success());
+    let work = s.h.home.path().join("data/plugins/meet/work");
+    assert_eq!(
+        std::fs::read_to_string(settled).unwrap(),
+        format!("settle {}", work.display())
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_brain_meet_that_cannot_settle_is_said_and_the_daemon_still_stops() {
+    let s = Setup::new(true);
+    s.h.init();
+    settling(&s.h, 2);
+    s.stub.watch_loaded();
+    let out = s.brain(&["stop"]);
+    assert!(out.status.success(), "{out:?}");
+    // One line of brain's own, and none of what an old brain meet prints for a word it lacks.
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(said.matches("could not cut back").count(), 1, "{said}");
+    assert!(!said.contains("usage"), "{said}");
+    let uid = uid();
+    for label in ["nz.omit.brain.meet-watch", "nz.omit.brain"] {
+        let bootout = format!("bootout gui/{uid}/{label}");
+        assert!(s.stub.calls().contains(&bootout), "{label}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -196,6 +287,137 @@ fn the_plist_is_not_written_through_a_link() {
     assert!(s.stub.calls().is_empty());
 }
 
+/// An extension that keeps what it was run with and the consent source it was given, and exits as
+/// `check-exit` says.
+#[cfg(unix)]
+const MARK: &str = "#!/bin/sh\necho \"$*\" >> \"$BRAIN_HOME/meet-ran\"\n\
+    printf '%s' \"$BRAIN_WATCH_URL\" > \"$BRAIN_HOME/meet-url\"\n\
+    exit \"$(cat \"$BRAIN_HOME/check-exit\" 2>/dev/null || echo 0)\"\n";
+
+/// `brain meet watch --install`, with a consent source in config when `watch` says so.
+#[cfg(unix)]
+fn install_watch(s: &Setup, watch: bool) -> std::process::Output {
+    s.h.init();
+    install(&s.h, "meet", MARK);
+    if watch {
+        super::meetings::watching(&s.h);
+    }
+    s.brain(&["meet", "watch", "--install"])
+}
+
+#[cfg(unix)]
+fn nothing_installed(s: &Setup, out: &std::process::Output, naming: &str) {
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(naming), "{said}");
+    assert!(!s.user.path().join("Library").exists());
+    assert!(s.stub.calls().is_empty());
+    assert!(!s.h.home.path().join("meet-ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_install_refuses_and_writes_nothing_without_meetings_watch() {
+    let s = Setup::new(true);
+    let out = install_watch(&s, false);
+    nothing_installed(&s, &out, "[meetings.watch]");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn watch_install_refuses_without_an_install() {
+    let s = Setup::new(false);
+    let out = install_watch(&s, true);
+    nothing_installed(&s, &out, "install brain from brain.pkg");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn watch_install_writes_its_own_agent_and_bootstraps_it() {
+    let s = Setup::new(true);
+    let out = install_watch(&s, true);
+    assert!(out.status.success(), "{out:?}");
+    let uid = uid();
+    let agents = s.user.path().join("Library/LaunchAgents");
+    let agent = agents.join("nz.omit.brain.meet-watch.plist");
+    assert_eq!(
+        s.stub.calls(),
+        vec![
+            format!("enable gui/{uid}/nz.omit.brain.meet-watch"),
+            format!("bootout gui/{uid}/nz.omit.brain.meet-watch"),
+            format!("bootstrap gui/{uid} {}", agent.display()),
+        ]
+    );
+    assert_eq!(
+        fs::read_dir(&agents).unwrap().count(),
+        1,
+        "only the watch's"
+    );
+    // brain meet is asked whether it can watch with these settings; launchd runs the watch.
+    let ran = fs::read_to_string(s.h.home.path().join("meet-ran")).unwrap();
+    assert_eq!(ran, "watch --check\n");
+    let url = fs::read_to_string(s.h.home.path().join("meet-url")).unwrap();
+    assert_eq!(url, "https://consent.example.test/meet");
+    let plist = fs::read_to_string(&agent).unwrap();
+    let exe = s.h.home.path().join("data/bin/brain-current/brain");
+    let log = s.user.path().join("Library/Logs/brain/meet-watch.log");
+    for path in [&exe, &log] {
+        assert!(
+            plist.contains(&format!("<string>{}</string>", path.display())),
+            "{plist}"
+        );
+    }
+    assert!(plist.contains(&format!("<string>{}</string>", s.h.home.path().display())));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn watch_install_installs_nothing_when_brain_meet_cannot_watch() {
+    let s = Setup::new(true);
+    fs::write(s.h.home.path().join("check-exit"), "1").unwrap();
+    let out = install_watch(&s, true);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("nothing was installed"), "{said}");
+    assert!(!s.user.path().join("Library").exists());
+    assert!(s.stub.calls().is_empty());
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn watch_install_outside_macos_says_so() {
+    let s = Setup::new(true);
+    let out = install_watch(&s, true);
+    nothing_installed(&s, &out, "run `brain meet watch` in a terminal");
+}
+
+#[cfg(unix)]
+#[test]
+fn another_extensions_watch_install_is_its_own() {
+    let s = Setup::new(true);
+    s.h.init();
+    super::meetings::watching(&s.h);
+    install(&s.h, "other", MARK);
+    let out = s.brain(&["other", "watch", "--install"]);
+    assert!(out.status.success(), "{out:?}");
+    let ran = fs::read_to_string(s.h.home.path().join("meet-ran")).unwrap();
+    assert_eq!(ran, "watch --install\n");
+    assert!(!s.user.path().join("Library").exists());
+    assert!(s.stub.calls().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn another_extensions_watch_runs_with_no_consent_source() {
+    let s = Setup::new(false);
+    s.h.init();
+    install(&s.h, "other", MARK);
+    let out = s.brain(&["other", "watch"]);
+    assert!(out.status.success(), "{out:?}");
+    let ran = fs::read_to_string(s.h.home.path().join("meet-ran")).unwrap();
+    assert_eq!(ran, "watch\n");
+}
+
 /// The login item of the person's own brain, the one with no `BRAIN_HOME`.
 #[cfg(target_os = "macos")]
 fn own_agent(s: &Setup) -> (PathBuf, String) {
@@ -211,6 +433,58 @@ fn own_agent(s: &Setup) -> (PathBuf, String) {
     );
     fs::write(&agent, &plist).unwrap();
     (agent, plist)
+}
+
+/// The watch's login item of the person's own brain, the one with no `BRAIN_HOME`.
+#[cfg(target_os = "macos")]
+fn own_watch_agent(s: &Setup) -> (PathBuf, String) {
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.meet-watch.plist");
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    let plist = brain_platform::service::meet_watch_plist(
+        Path::new("/Users/sam/brain"),
+        Path::new("/Users/sam/watch.log"),
+        None,
+    );
+    fs::write(&agent, &plist).unwrap();
+    (agent, plist)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brain_leaves_the_persons_watch_item_alone() {
+    let s = Setup::new(true);
+    let (agent, before) = own_watch_agent(&s);
+    let out = install_watch(&s, true);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("belongs to another brain"), "{said}");
+    assert!(said.contains("`brain meet watch` in a terminal"), "{said}");
+    assert_eq!(fs::read_to_string(&agent).unwrap(), before);
+    assert!(s.stub.calls().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brain_stops_no_watch_item_of_the_person() {
+    let s = Setup::new(true);
+    s.h.init();
+    let (agent, before) = own_watch_agent(&s);
+    s.stub.watch_loaded();
+    let out = s.brain(&["stop"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("belongs to another brain"), "{said}");
+    assert_eq!(fs::read_to_string(&agent).unwrap(), before);
+    let calls = s.stub.calls();
+    assert!(
+        calls
+            .iter()
+            .all(|c| !c.starts_with("bootout") && !c.starts_with("disable")),
+        "{calls:?}"
+    );
 }
 
 #[cfg(target_os = "macos")]

@@ -1,6 +1,37 @@
+import AVFoundation
 import Foundation
+import Testing
 
 @testable import MeetCore
+
+/// A real track as brain-meet writes one, `seconds` long, each sample rising with its position so
+/// a test can tell which part of it is left.
+func writeAudio(_ url: URL, seconds: Double) throws {
+    let settings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: TrackWriter.rate, AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+    ]
+    let file = try AVAudioFile(forWriting: url, settings: settings)
+    let frames = AVAudioFrameCount((seconds * TrackWriter.rate).rounded())
+    if frames > 0 {
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
+        buffer.frameLength = frames
+        for i in 0..<Int(frames) { buffer.floatChannelData![0][i] = Float(i) / 200_000 }
+        try file.write(from: buffer)
+    }
+    file.close()
+}
+
+/// The descriptor this process has `file` open by.
+func descriptor(of file: URL) throws -> Int32 {
+    // The system names a file by its real path.
+    let real = try #require(realpath(file.path, nil))
+    defer { free(real) }
+    return try #require((0..<getdtablesize()).first { descriptor in
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return fcntl(descriptor, F_GETPATH, &path) == 0 && strcmp(path, real) == 0
+    })
+}
 
 /// A clock a test moves by hand.
 final class Clock: @unchecked Sendable {
@@ -8,6 +39,15 @@ final class Clock: @unchecked Sendable {
     private var at = Date(timeIntervalSince1970: 1_796_000_000)
     func now() -> Date { lock.withLock { at } }
     func advance(_ seconds: TimeInterval) { lock.withLock { at += seconds } }
+}
+
+/// Waits for `done`, which something running on its own brings about. Only a hung run waits the
+/// minute out.
+@discardableResult
+func until(_ done: @Sendable () -> Bool) async -> Bool {
+    let latest = ContinuousClock.now + .seconds(60)
+    while !done() && ContinuousClock.now < latest { try? await Task.sleep(for: .milliseconds(2)) }
+    return done()
 }
 
 /// Scripted answers and keys, and every line brain meet put on the screen.
@@ -44,7 +84,11 @@ final class FakeTerminal: Terminal, @unchecked Sendable {
         onStatus?(line, self)
     }
 
+    /// Runs as brain meet begins to listen, with capture running.
+    var listening: (@Sendable () -> Void)?
+
     func keys() -> AsyncStream<Key> {
+        listening?()
         let (stream, continuation) = AsyncStream<Key>.makeStream()
         lock.withLock { self.continuation = continuation }
         if let key { continuation.yield(key) }
@@ -72,7 +116,7 @@ final class FakeCapture: Capture, @unchecked Sendable {
         var errorDescription: String? { "no microphone here" }
     }
 
-    func start(you: URL, them: URL, events send: @escaping @Sendable (CaptureEvent) -> Void) async throws {
+    func start(you: URL, them: URL, events send: @escaping @Sendable (CaptureEvent) -> Void) async throws -> TimeInterval {
         let folder = you.deletingLastPathComponent()
         let before = try? Session.read(folder)
         lock.withLock {
@@ -84,6 +128,7 @@ final class FakeCapture: Capture, @unchecked Sendable {
         try Data("synthetic".utf8).write(to: you)
         try Data("synthetic".utf8).write(to: them)
         for event in events { send(event) }
+        return 0
     }
 
     func stop() async {
@@ -126,11 +171,15 @@ struct Folders {
         for folder in [notes, work] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        env = Env(notes: notes, work: work, me: "robin")
+        var env = Env(notes: notes, work: work, me: "robin")
+        env.held = root.appendingPathComponent("held")
+        self.env = env
     }
 
+    /// What is in the work folder besides the recording lock and what a watch remembers.
     var sessions: [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: env.work.path)) ?? []).sorted()
+        ((try? FileManager.default.contentsOfDirectory(atPath: env.work.path)) ?? [])
+            .filter { !["recording", "watching", "watch-state.json"].contains($0) }.sorted()
     }
 
     /// A session left on disk, as a crash leaves one.

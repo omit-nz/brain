@@ -1029,8 +1029,12 @@ fn meet_sources() -> Vec<(PathBuf, String)> {
     files
 }
 
-/// Each source of brain-meet that could reach the network, or start another program anywhere but
-/// where it plays the sound `check` listens for.
+const TRANSPORT: &str = "plugins/meet/Sources/brain-meet/URLSessionTransport.swift";
+const PEOPLE: &str = "plugins/meet/Sources/brain-meet/PeopleProcess.swift";
+const MAIN: &str = "plugins/meet/Sources/brain-meet/main.swift";
+
+/// Each source of brain-meet that could reach the network anywhere but in its one transport, or
+/// start another program anywhere but in the two files that each start one.
 fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
     const NETWORK: [&str; 9] = [
         "URLSession",
@@ -1046,8 +1050,10 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in files {
         let name = path.file_name().unwrap().to_string_lossy();
+        let at = path.strip_prefix(root()).unwrap_or(path);
         for word in NETWORK {
-            if text.contains(word) {
+            // The exemption lifts one word from one file, which is still read for every other.
+            if text.contains(word) && !(word == "URLSession" && at == Path::new(TRANSPORT)) {
                 found.push(format!("{name}: {word}"));
             }
         }
@@ -1063,9 +1069,11 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
                 found.push(format!("{name}: {word}"));
             }
         }
-        // One program is started, by `main.swift`, to play the sound `check` listens for.
+        // `main.swift` starts afplay, to play the sound `check` listens for; the people file
+        // starts brain, to ask it about the people on a call.
         let started = text.matches("Process()").count();
-        let allowed = usize::from(name == "main.swift" && text.contains("\"/usr/bin/afplay\""));
+        let afplay = at == Path::new(MAIN) && text.contains("\"/usr/bin/afplay\"");
+        let allowed = usize::from(afplay || at == Path::new(PEOPLE));
         if started > allowed {
             found.push(format!("{name}: starts a program"));
         }
@@ -1074,7 +1082,13 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
 }
 
 /// What brain-meet fetches is the speaker models and Apple's speech assets, both through the
-/// libraries; its own code sends no audio and no text anywhere.
+/// libraries. Its own code reaches the network in one file, which can be handed only a
+/// `ConsentRequest`, and starts brain only from a `PeopleRun`: only the consent client's file and the
+/// people file make those, which the compiler holds. The requests are the two paths and four body
+/// keys of a consent source, as the Swift test `requests hit only the two paths with only the four
+/// body keys` pins. The address, the token and the value sent as the room are the caller's to give,
+/// and only review holds that they are the configured source's. The two programs it starts, afplay
+/// and brain, are on this computer.
 #[test]
 fn brain_meet_names_no_network_client() {
     assert_eq!(reaching_out(&meet_sources()), Vec::<String>::new());
@@ -1082,9 +1096,19 @@ fn brain_meet_names_no_network_client() {
         ("A.swift", "URLSession.shared.data(from: u)"),
         ("B.swift", "import Network"),
         ("C.swift", "let p = Process()"),
-        ("main.swift", "\"/usr/bin/afplay\" let p = Process()"),
-        ("main.swift", "\"/usr/bin/afplay\" Process() Process()"),
-        ("main.swift", "let p = Process()"),
+        (
+            "plugins/meet/Sources/brain-meet/main.swift",
+            "\"/usr/bin/afplay\" let p = Process()",
+        ),
+        (
+            "plugins/meet/Sources/brain-meet/main.swift",
+            "\"/usr/bin/afplay\" Process() Process()",
+        ),
+        (
+            "plugins/meet/Sources/brain-meet/main.swift",
+            "let p = Process()",
+        ),
+        ("Other/main.swift", "\"/usr/bin/afplay\" let p = Process()"),
         ("D.swift", "try Process.run(u, arguments: [])"),
         ("E.swift", "system(\"curl x\") posix_spawn"),
     ]
@@ -1097,10 +1121,132 @@ fn brain_meet_names_no_network_client() {
             "C.swift: starts a program",
             "main.swift: starts a program",
             "main.swift: starts a program",
+            "main.swift: starts a program",
             "D.swift: Process.run",
             "E.swift: posix_spawn",
             "E.swift: system(",
         ]
+    );
+}
+
+/// What the rule finds in files given by their place in the repository.
+fn found_in(files: &[(&str, &str)]) -> Vec<String> {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, text)| (root().join(path), text.to_string()))
+        .collect();
+    reaching_out(&files)
+}
+
+#[test]
+fn a_second_network_file_fails_the_rule() {
+    assert_eq!(
+        found_in(&[
+            (TRANSPORT, "URLSession"),
+            ("plugins/meet/Sources/brain-meet/Upload.swift", "URLSession"),
+        ]),
+        ["Upload.swift: URLSession"]
+    );
+}
+
+#[test]
+fn a_same_named_file_elsewhere_fails() {
+    assert_eq!(
+        found_in(&[
+            (
+                "plugins/meet/Sources/MeetCore/URLSessionTransport.swift",
+                "URLSession"
+            ),
+            (
+                "plugins/meet/Sources/MeetCore/PeopleProcess.swift",
+                "Process()"
+            ),
+        ]),
+        [
+            "URLSessionTransport.swift: URLSession",
+            "PeopleProcess.swift: starts a program"
+        ]
+    );
+}
+
+#[test]
+fn the_exempt_file_may_not_name_http_or_nwconnection() {
+    assert_eq!(
+        found_in(&[(
+            TRANSPORT,
+            "URLSession http:// https:// NWConnection import Network Process()"
+        )]),
+        [
+            "URLSessionTransport.swift: import Network",
+            "URLSessionTransport.swift: NWConnection",
+            "URLSessionTransport.swift: http://",
+            "URLSessionTransport.swift: https://",
+            "URLSessionTransport.swift: starts a program",
+        ]
+    );
+}
+
+#[test]
+fn the_people_file_starts_one_program_and_reaches_nothing() {
+    assert_eq!(found_in(&[(PEOPLE, "Process()")]), Vec::<String>::new());
+    assert_eq!(
+        found_in(&[(PEOPLE, "Process() Process() URLSession https:// system(")]),
+        [
+            "PeopleProcess.swift: URLSession",
+            "PeopleProcess.swift: https://",
+            "PeopleProcess.swift: system(",
+            "PeopleProcess.swift: starts a program",
+        ]
+    );
+}
+
+/// Each file that names the meeting host of whoever configured brain meet, which only their own
+/// config may name.
+fn naming_a_host(files: &[(PathBuf, String)]) -> Vec<String> {
+    let needle = ["meet.", "omit"].concat();
+    files
+        .iter()
+        .filter(|(_, text)| text.contains(&needle))
+        .map(|(path, _)| path.display().to_string())
+        .collect()
+}
+
+#[test]
+fn the_repo_names_no_omit_host() {
+    let mut files = Vec::new();
+    let mut dirs = vec![root().join("plugins/meet")];
+    while let Some(dir) = dirs.pop() {
+        for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            // What SwiftPM builds is not what the repo holds.
+            let hidden = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+            if hidden {
+                continue;
+            }
+            match path.is_dir() {
+                true => dirs.push(path),
+                false => files.push(path),
+            }
+        }
+    }
+    for file in ["meetings.rs", "extension.rs"] {
+        files.push(root().join("crates/brain/src").join(file));
+        files.push(root().join("crates/brain/tests/it").join(file));
+    }
+    assert!(files.iter().any(|p| p.ends_with("consent-contract.json")));
+    let files: Vec<(PathBuf, String)> = files
+        .into_iter()
+        .map(|p| {
+            let text = String::from_utf8_lossy(&fs::read(&p).unwrap()).into_owned();
+            (p, text)
+        })
+        .collect();
+    assert_eq!(naming_a_host(&files), Vec::<String>::new());
+    let stray = format!("url = \"https://meet.{}.example\"", "omit");
+    assert_eq!(
+        naming_a_host(&[(PathBuf::from("a.swift"), stray)]),
+        ["a.swift"]
     );
 }
 

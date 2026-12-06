@@ -41,24 +41,12 @@ private final class FakeDiariser: Diariser, @unchecked Sendable {
     }
 }
 
-/// A track of synthetic silence, `frames` long.
-private func track(_ url: URL, frames: AVAudioFrameCount) throws {
-    let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
-    let file = try AVAudioFile(forWriting: url, settings: settings)
-    if frames > 0 {
-        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
-        buffer.frameLength = frames
-        try file.write(from: buffer)
-    }
-    file.close()
-}
-
 private func folders() throws -> (Folders, URL) {
     let folders = try Folders()
     let session = folders.env.work.appendingPathComponent("s")
     try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
-    try track(session.appendingPathComponent("you.caf"), frames: 1600)
-    try track(session.appendingPathComponent("them.caf"), frames: 1600)
+    try writeAudio(session.appendingPathComponent("you.caf"), seconds: 0.1)
+    try writeAudio(session.appendingPathComponent("them.caf"), seconds: 0.1)
     return (folders, session)
 }
 
@@ -124,7 +112,7 @@ private func folders() throws -> (Folders, URL) {
 
 @Test func anEmptyTrackReachesNeitherEngine() async throws {
     let (folders, folder) = try folders()
-    try track(folder.appendingPathComponent("them.caf"), frames: 0)
+    try writeAudio(folder.appendingPathComponent("them.caf"), seconds: 0)
     try FileManager.default.removeItem(at: folder.appendingPathComponent("you.caf"))
     let transcriber = FakeTranscriber()
     let diariser = FakeDiariser()
@@ -162,4 +150,56 @@ private func folders() throws -> (Folders, URL) {
     #expect(await retry(env: folders.env, terminal: terminal, finisher: finisher) == 1)
     #expect(terminal.everything.contains("is gone"))
     #expect(folders.sessions == ["s"])
+}
+
+/// A call `brain meet watch` recorded, ended the way `stop` says.
+private func watchedSession(_ stop: Stop? = nil) -> Session {
+    var session = Session(started: started, consentAt: started, me: "robin", with: [], notes: "/n")
+    var watched = Watched(room: "roomzzz", cleanUntil: started + 32 * 60 + 3)
+    watched.firstSeen = ["pidaaa": started, "pidbbb": started + 60]
+    watched.halted = stop
+    session.watched = watched
+    session.ended = watched.keepUntil
+    return session
+}
+
+@Test func `watch note has source meet, no with names, the consent line and no asked line`() {
+    let text = note(watchedSession(), lines: [Line(speaker: "robin", start: 0, text: "hello")], timeZone: auckland)
+    #expect(text == """
+        ---
+        kind: history
+        visibility: private
+        source: meet
+        started: 2026-12-02T14:00:00+13:00
+        minutes: 32
+        consent: "every guest chose 'That's fine, join' before admission; checked every 2 seconds, last at 14:32:03"
+        guests: 2
+        with: []
+        speakers: 1
+        ---
+
+        # Meeting, 2 December 2026 14:00
+
+        **robin** (0:00): hello
+
+        """)
+}
+
+@Test func `a guest stop says a guest asked not to be recorded and never a name`() {
+    let text = note(watchedSession(.guestDeclined), lines: [], timeZone: auckland)
+    #expect(text.contains("\n# Meeting, 2 December 2026 14:00\n\nRecording stopped at 14:31 because a guest asked not to be recorded. What came before was kept.\n\nNothing was heard.\n"))
+    for secret in ["pidaaa", "pidbbb", "roomzzz"] { #expect(!text.contains(secret)) }
+}
+
+@Test func `an unreachable stop says the consent check could not be reached`() {
+    let wanted: [(Stop, String)] = [
+        (.unreachable, "because the consent check could not be reached."),
+        (.unknown, "because a guest could not be matched."),
+        (.multiple, "because two calls were live at once."),
+    ]
+    for (stop, why) in wanted {
+        let text = note(watchedSession(stop), lines: [], timeZone: auckland)
+        #expect(text.contains("Recording stopped at 14:31 \(why) What came before was kept.\n"), "\(stop)")
+    }
+    #expect(!note(watchedSession(), lines: [], timeZone: auckland).contains("Recording stopped"))
 }

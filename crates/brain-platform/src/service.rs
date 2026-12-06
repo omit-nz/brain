@@ -1,4 +1,4 @@
-//! The daemon as a launchd agent: macOS only in Phase 1. Elsewhere starting and stopping are
+//! The daemon and the meeting watch as launchd agents: macOS only in Phase 1. Elsewhere starting and stopping are
 //! unsupported, and an update finds no agent to restart.
 
 use std::io::{self, ErrorKind};
@@ -8,6 +8,7 @@ use std::process::Command;
 use crate::fs::{Privacy, create_dir_private, write_atomic};
 
 pub const LABEL: &str = "nz.omit.brain";
+pub const MEET_WATCH_LABEL: &str = "nz.omit.brain.meet-watch";
 
 /// Whether this system runs the daemon as a service.
 pub const SUPPORTED: bool = cfg!(target_os = "macos");
@@ -38,9 +39,36 @@ fn xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The agent's property list: runs `exe daemon` at login and again after a crash, never after a
-/// clean exit, with its output in `log`.
+/// The daemon's property list.
 pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
+    agent(LABEL, exe, &["daemon"], "Background", "", log, brain_home)
+}
+
+/// The meeting watch's property list. Interactive, since launchd slows a background job's disk and
+/// CPU and this one records. A crash is started again no more than every 30 seconds.
+pub fn meet_watch_plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
+    agent(
+        MEET_WATCH_LABEL,
+        exe,
+        &["meet", "watch"],
+        "Interactive",
+        "  <key>ThrottleInterval</key>\n  <integer>30</integer>\n",
+        log,
+        brain_home,
+    )
+}
+
+/// An agent's property list: runs `exe` with `args` at login and again after a crash, never after a
+/// clean exit, with its output in `log`.
+fn agent(
+    label: &str,
+    exe: &Path,
+    args: &[&str],
+    process_type: &str,
+    more: &str,
+    log: &Path,
+    brain_home: Option<&Path>,
+) -> String {
     let s = |p: &Path| xml(&p.to_string_lossy());
     let env = brain_home.map_or(String::new(), |h| {
         format!(
@@ -48,18 +76,21 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
             s(h)
         )
     });
+    let args: String = args
+        .iter()
+        .map(|a| format!("    <string>{a}</string>\n"))
+        .collect();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>{LABEL}</string>
+  <string>{label}</string>
   <key>ProgramArguments</key>
   <array>
     <string>{exe}</string>
-    <string>daemon</string>
-  </array>
+{args}  </array>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -68,12 +99,12 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     <false/>
   </dict>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>{process_type}</string>
   <key>StandardErrorPath</key>
   <string>{log}</string>
   <key>StandardOutPath</key>
   <string>{log}</string>
-{env}</dict>
+{more}{env}</dict>
 </plist>
 "#,
         exe = s(exe),
@@ -81,12 +112,12 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     )
 }
 
-fn agent() -> PathBuf {
-    Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
+fn agent_file(label: &str) -> PathBuf {
+    Path::new("Library/LaunchAgents").join(format!("{label}.plist"))
 }
 
-/// The person's one login item and the `launchctl` that loads it, named by the paths the caller
-/// passes, so a test can hand it a stub.
+/// The person's login items (the daemon's and the watch's) and the `launchctl` that loads them,
+/// named by the paths the caller passes, so a test can hand it a stub.
 pub struct Launchctl {
     pub program: PathBuf,
     pub home: PathBuf,
@@ -95,14 +126,14 @@ pub struct Launchctl {
 }
 
 impl Launchctl {
-    /// Refuses a brain run under `BRAIN_HOME` the login item of another: there is one per person,
-    /// so a scratch brain would otherwise become what starts at their next login. Their own brain,
-    /// with no `BRAIN_HOME`, may always take it back.
-    fn check_owner(&self) -> io::Result<()> {
+    /// Refuses a brain run under `BRAIN_HOME` the login item `label` of another: there is one of
+    /// each per person, so a scratch brain would otherwise become what starts at their next login. Their
+    /// own brain, with no `BRAIN_HOME`, may always take it back.
+    pub fn check_owner(&self, label: &str) -> io::Result<()> {
         let Some(brain_home) = &self.brain_home else {
             return Ok(());
         };
-        let path = self.home.join(agent());
+        let path = self.home.join(agent_file(label));
         let found = match std::fs::read_to_string(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             read => {
@@ -117,23 +148,28 @@ impl Launchctl {
         if theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)) {
             Ok(())
         } else {
+            let instead = if label == MEET_WATCH_LABEL {
+                "brain meet watch"
+            } else {
+                "brain daemon"
+            };
             Err(io::Error::other(format!(
-                "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
+                "the login item {} belongs to another brain, so it is left as it is; run `{instead}` in a terminal for this one",
                 path.display()
             )))
         }
     }
 
-    /// Writes the agent and loads it, replacing any agent loaded before, and lets it start at
+    /// Writes the agent `label` and loads it, replacing any loaded before, and lets it start at
     /// every login again.
-    pub fn start(&self, plist: &str) -> io::Result<()> {
+    pub fn start(&self, label: &str, plist: &str) -> io::Result<()> {
         unsupported()?;
-        self.check_owner()?;
+        self.check_owner(label)?;
         create_dir_private(&self.home.join("Library/Logs/brain"))?;
-        let rel = agent();
+        let rel = agent_file(label);
         write_atomic(&self.home, &rel, plist.as_bytes(), Privacy::Normal)?;
         let domain = domain()?;
-        let service = format!("{domain}/{LABEL}");
+        let service = format!("{domain}/{label}");
         self.run(&["enable", &service])?;
         let _ = self.run(&["bootout", &service]);
         self.run(&["bootstrap", &domain, &self.home.join(&rel).to_string_lossy()])
@@ -144,29 +180,44 @@ impl Launchctl {
             })
     }
 
-    /// Unloads the agent and keeps it from starting at the next login.
-    pub fn stop(&self) -> io::Result<()> {
+    /// Unloads the agent `label` and keeps it from starting at the next login.
+    pub fn stop(&self, label: &str) -> io::Result<()> {
         unsupported()?;
-        self.check_owner()?;
-        let service = format!("{}/{LABEL}", domain()?);
+        self.check_owner(label)?;
+        let service = format!("{}/{label}", domain()?);
         self.run(&["bootout", &service])?;
         self.run(&["disable", &service])
     }
 
-    /// Restarts the agent when one is loaded; `Ok(false)` when none is, or on a system without
+    /// Stops the agent `label` when one is loaded; `Ok(false)` when none is, or on a system
+    /// without agents.
+    pub fn stop_if_loaded(&self, label: &str) -> io::Result<bool> {
+        if self.loaded(label)?.is_none() {
+            return Ok(false);
+        }
+        self.stop(label)?;
+        Ok(true)
+    }
+
+    /// Restarts the daemon when one is loaded; `Ok(false)` when none is, or on a system without
     /// agents.
     pub fn restart_if_loaded(&self) -> io::Result<bool> {
-        if !SUPPORTED {
+        self.check_owner(LABEL)?;
+        let Some(service) = self.loaded(LABEL)? else {
             return Ok(false);
-        }
-        self.check_owner()?;
-        let service = format!("{}/{LABEL}", domain()?);
-        if self.run(&["print", &service]).is_err() {
-            return Ok(false);
-        }
+        };
         self.run(&["kickstart", "-k", &service])
             .map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))?;
         Ok(true)
+    }
+
+    /// The loaded agent `label`, as launchctl names it.
+    fn loaded(&self, label: &str) -> io::Result<Option<String>> {
+        if !SUPPORTED {
+            return Ok(None);
+        }
+        let service = format!("{}/{label}", domain()?);
+        Ok(self.run(&["print", &service]).is_ok().then_some(service))
     }
 
     fn run(&self, args: &[&str]) -> io::Result<()> {

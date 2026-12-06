@@ -12,13 +12,13 @@ let package = Package(
     ],
     targets: [
         .target(name: "MeetCore"),
-        // Everything that touches a microphone, a tap or a model lives here, where no test can build it.
+        // Everything that touches a microphone, a tap or a model lives here, where no test can drive it.
         .executableTarget(
             name: "brain-meet",
             dependencies: ["MeetCore", .product(name: "FluidAudio", package: "FluidAudio")],
             // macOS reads the purpose strings from the binary itself.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "Info.plist"])]
         ),
-        .testTarget(name: "MeetCoreTests", dependencies: ["MeetCore"]),
+        .testTarget(name: "MeetCoreTests", dependencies: ["MeetCore", "brain-meet"], exclude: ["Fixtures"]),
     ]
 )

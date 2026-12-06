@@ -208,7 +208,7 @@ enum Command {
     },
     /// Run the daemon at every login, and now (macOS).
     Start,
-    /// Stop the daemon, and keep it from starting at login.
+    /// Stop the daemon and the meeting watch, and keep them from starting at login.
     Stop,
     /// Check a release archive's signature against this build's release key.
     /// What Claude Code's hooks call. `main` takes it before this parser, so that nothing here
@@ -561,7 +561,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         },
         Command::Start => start(dirs),
         Command::Stop => {
-            launchctl()?.stop()?;
+            let agent = launchctl()?;
+            // A scratch brain is refused before anything is asked of launchd.
+            agent.check_owner(service::LABEL)?;
+            // The watch first, so a daemon that cannot be stopped never leaves a recorder running.
+            if agent.stop_if_loaded(service::MEET_WATCH_LABEL)? {
+                println!("brain meet watch is stopped and will not start at login");
+                meetings::settle(dirs);
+            }
+            agent.stop(service::LABEL)?;
             println!("brain's daemon is stopped and will not start at login");
             Ok(())
         }
@@ -1159,13 +1167,8 @@ fn launchctl() -> anyhow::Result<Launchctl> {
     })
 }
 
-/// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
-/// handed a daemon that exits at once and restarts every ten seconds.
-fn start(dirs: &Dirs) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        service::SUPPORTED,
-        "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
-    );
+/// The installed brain, which is what a launch agent runs.
+pub(crate) fn installed(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     anyhow::ensure!(
         exe.is_file(),
@@ -1173,15 +1176,39 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
         exe.display(),
         service::HOW_TO_INSTALL
     );
+    Ok(exe)
+}
+
+/// Writes and loads the launch agent `label`, whose property list `plist` makes from where its log
+/// goes and `BRAIN_HOME` as set here. Returns where the log goes.
+pub(crate) fn load_agent(
+    label: &str,
+    log: &str,
+    plist: impl FnOnce(&Path, Option<&Path>) -> String,
+) -> anyhow::Result<PathBuf> {
+    let agent = launchctl()?;
+    let log = agent.home.join("Library/Logs/brain").join(log);
+    agent.start(label, &plist(&log, agent.brain_home.as_deref()))?;
+    Ok(log)
+}
+
+/// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
+/// handed a daemon that exits at once and restarts every ten seconds.
+fn start(dirs: &Dirs) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        service::SUPPORTED,
+        "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
+    );
+    let exe = installed(dirs)?;
     let config = Config::load(dirs)?;
     // The daemon's first step, taken here so a failure is said now; a writer already running
     // has taken it.
     if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
-    let agent = launchctl()?;
-    let log = agent.home.join("Library/Logs/brain/daemon.log");
-    agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
+    let log = load_agent(service::LABEL, "daemon.log", |log, brain_home| {
+        service::plist(&exe, log, brain_home)
+    })?;
     println!(
         "{}",
         terminal(&format!(

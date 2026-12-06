@@ -45,6 +45,13 @@ pub fn run(
     mut args: Vec<OsString>,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
+    // Taking [meetings.watch] out is how the watch is turned off: launchd leaves a clean exit
+    // alone.
+    if name == meetings::NAME && args == ["watch"] && config.meetings.watch.is_none() {
+        meetings::settle(dirs);
+        println!("brain meet watch is off: config.toml has no [meetings.watch]");
+        return Ok(());
+    }
     let home = home(dirs, name);
     let notes = if name == meetings::NAME {
         meetings::notes_dir(dirs, &config, &mut args)?
@@ -55,14 +62,17 @@ pub fn run(
     for folder in [&notes, &work] {
         fs::create_dir_private(folder).with_context(|| format!("creating {}", folder.display()))?;
     }
-    let failed = process::replace_with(
-        &program,
-        &args,
-        &[
-            ("BRAIN_NOTES", notes.into()),
-            ("BRAIN_WORK", work.into()),
-            ("BRAIN_ME", config.me.into()),
-        ],
-    );
+    let mut env = vec![
+        ("BRAIN_NOTES", Some(notes.into())),
+        ("BRAIN_WORK", Some(work.into())),
+    ];
+    if name == meetings::NAME {
+        env.extend(meetings::env(dirs, &config)?);
+    }
+    env.push(("BRAIN_ME", Some(config.me.into())));
+    if name == meetings::NAME && args == ["watch", "--install"] {
+        return meetings::install(dirs, &program, &env);
+    }
+    let failed = process::replace_with(&program, &args, &env);
     Err(anyhow::Error::new(failed).context(format!("starting {}", program.display())))
 }
