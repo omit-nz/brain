@@ -356,6 +356,44 @@ fn a_trigger_out_of_reach_leaves_an_index_that_still_loads() {
 }
 
 #[test]
+fn bytes_at_the_reminder_are_not_under_it() {
+    let (moving, memories) = feedback(150);
+    let long = |pad: usize| {
+        let index = format!("{}\n{moving}", "x".repeat(pad));
+        plan(&index, &BrainFiles::new(), &memories.of())
+            .unwrap()
+            .index
+            .len()
+    };
+    // Padded so that the same move would end on 20,000 exactly.
+    let after = long(19_100 + 20_000 - long(19_100));
+    assert!(after < 20_000, "{after}");
+}
+
+#[test]
+fn bytes_out_of_reach_of_loading_come_as_low_as_all_out_brings_them() {
+    let (moving, memories) = feedback(20);
+    let index = format!("{}\n{moving}", "x".repeat(25_100));
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    assert_eq!(plan.moved, 20);
+}
+
+#[test]
+fn bytes_that_load_are_not_pushed_past_loading_for_the_lines() {
+    let mut memories = Memories::default();
+    for name in ["a.md", "b.md"] {
+        memories.add(name, Some(Group::Feedback), None);
+    }
+    // 201 lines and 24,940 bytes, and two entries shorter together than a pointer.
+    let prose = "p\n".repeat(198);
+    let entries = "- [a](a.md)\n- [b](b.md)\n";
+    let pad = "x".repeat(24_940 - prose.len() - entries.len() - 1);
+    let index = format!("{prose}{pad}\n{entries}");
+    assert_eq!((lines(&index), index.len()), (201, 24_940));
+    assert_eq!(plan(&index, &BrainFiles::new(), &memories.of()), None);
+}
+
+#[test]
 fn a_trigger_out_of_reach_moves_until_claude_code_stops_asking() {
     let (index, memories) = held_back(156, 44);
     let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
@@ -421,7 +459,7 @@ fn a_move_that_brings_neither_lines_nor_bytes_nearer_loading_is_not_made() {
 }
 
 #[test]
-fn a_lone_entry_of_another_kind_stays_where_its_pointer_gains_nothing() {
+fn the_newest_entry_stays_where_a_pointer_of_its_own_gains_nothing() {
     let (mut index, mut memories) = held_back(205, 5);
     memories.add("project_a.md", Some(Group::Project), None);
     index.push_str(&line("project_a"));
@@ -467,20 +505,21 @@ fn inline_code_in_three_backticks_opens_no_fence() {
 }
 
 #[test]
-fn a_comment_mark_inside_inline_code_opens_no_comment() {
+fn a_comment_closed_on_its_line_hides_nothing() {
     let (index, memories) = feedback(200);
-    for above in [
-        "strip `<!--` before parsing\n",
-        "- [html](feedback_h.md): the ``<!--`` mark\n",
-        "```<!--``` opens one\n",
-    ] {
-        let index = format!("{above}{index}");
-        let plan = plan(&index, &BrainFiles::new(), &memories.of());
-        assert!(plan.is_some_and(|p| p.moved > 0), "{above}");
-    }
-    // One outside the code still opens, whatever follows it on the line.
-    let index = format!("<!-- not `<!--` this\n{index}");
-    assert_eq!(plan(&index, &BrainFiles::new(), &memories.of()), None);
+    let index = format!("<!-- done -->\n{index}");
+    let plan = plan(&index, &BrainFiles::new(), &memories.of());
+    assert!(plan.is_some_and(|p| p.moved > 0));
+}
+
+#[test]
+fn a_line_that_closes_a_comment_and_opens_another_leaves_it_open() {
+    let (index, mut memories) = feedback(200);
+    memories.add("hidden.md", Some(Group::Feedback), Some(date(2020, 1, 1)));
+    let hidden = format!("<!--\nfirst\n--> and <!--\n{}-->\n", line("hidden"));
+    let index = format!("{hidden}{index}");
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    assert!(plan.index.contains(&hidden));
 }
 
 #[test]

@@ -144,13 +144,12 @@ fn fence(bare: &str) -> Option<&str> {
     (run >= 3 && !(mark == '`' && after.contains('`'))).then(|| &bare[..run])
 }
 
-/// Whether `line` leaves an HTML comment open: a `<!--` with no `-->` after it, outside code
-/// within the line, which an odd count of backtick runs before it marks.
-fn opens_comment(line: &str) -> bool {
-    line.match_indices("<!--").any(|(at, _)| {
-        let runs = line[..at].split(|c| c != '`').filter(|run| !run.is_empty());
-        runs.count() % 2 == 0 && !line[at..].contains("-->")
-    })
+/// Whether an HTML comment is open after `line`, given whether one was before it.
+fn comment_after(open: bool, line: &str) -> bool {
+    line.rfind("<!--")
+        .map_or(open && !line.contains("-->"), |at| {
+            !line[at..].contains("-->")
+        })
 }
 
 /// The entries of `lines`, none from inside a code fence or an HTML comment.
@@ -163,7 +162,7 @@ fn entries<'a>(lines: &[&'a str]) -> Vec<Entry<'a>> {
         let hidden = fenced.is_some() || comment;
         let bare = line.trim_start();
         match fenced {
-            _ if comment => comment = !line.contains("-->"),
+            _ if comment => comment = comment_after(true, line),
             // A fence closes on its own mark, at least as long, with nothing after it.
             Some(open) => {
                 let closes = fence(bare)
@@ -172,7 +171,7 @@ fn entries<'a>(lines: &[&'a str]) -> Vec<Entry<'a>> {
             }
             None => {
                 fenced = fence(bare);
-                comment = fenced.is_none() && opens_comment(line);
+                comment = fenced.is_none() && comment_after(false, line);
             }
         }
         if under && line.starts_with([' ', '\t']) && !bare.is_empty() {
@@ -325,20 +324,25 @@ pub fn plan(
         };
         // With none of the oldest out, with one, and so on to all of them.
         let sizes: Vec<(usize, usize)> = (0..=movable.len()).map(|n| size(&oldest(n))).collect();
-        let (all_lines, all_bytes) = sizes[movable.len()];
+        let (unmoved, all) = (sizes[0], sizes[movable.len()]);
+        // What is over what loads comes down to it, or as low as all out brings it; what loads
+        // stays loading.
+        let loading = |unmoved: usize, all: usize, load: usize| load.max(unmoved.min(all));
         let steps = [
             (TO_LINES, TO_BYTES),
             (MOST_LINES, MOST_BYTES),
             (REMINDER_LINES - 1, REMINDER_BYTES - 1),
             (LOAD_LINES, LOAD_BYTES),
-            // Whichever of the two cannot get within what loads comes as low as all out brings it.
-            (all_lines.max(LOAD_LINES), all_bytes.max(LOAD_BYTES)),
+            (
+                loading(unmoved.0, all.0, LOAD_LINES),
+                loading(unmoved.1, all.1, LOAD_BYTES),
+            ),
         ];
-        // As few as meet the first step any number of them meets; all out meets the last.
+        // As few as meet the first step any number of them meets, and none where none does.
         let out = steps
             .into_iter()
             .find_map(|(l, b)| sizes.iter().position(|&(n, s)| n <= l && s <= b))
-            .unwrap_or(movable.len());
+            .unwrap_or(0);
         moved = oldest(out);
     }
 

@@ -14,7 +14,7 @@ Serves never in the way (2: it runs in the daemon and adds nothing to a hook or 
 
 1. With a yes, every `MEMORY.md` in the followed projects folder that passes 155 lines or 19,000 bytes is brought to at most 135 lines and 16,500 bytes by the daemon's next pass. Where the rules below put those out of reach, it is brought only as far as the next step they allow (below). An index left over 155 lines or 19,000 bytes is named in the daemon's log.
 
-Two thresholds of Claude Code 2.1.337 set every number: from 160 lines or 20,000 it asks a session to compact the index, and it loads 200 lines or 25,000. The trigger is 5 lines or 1,000 bytes under the reminder, and the target 25 lines or 3,500 bytes under it.
+   Two thresholds of Claude Code 2.1.337 set every number: from 160 lines or 20,000 it asks a session to compact the index, and it loads 200 lines or 25,000. The trigger is 5 lines or 1,000 bytes under the reminder, and the target 25 lines or 3,500 bytes under it.
 2. Every line moved is in a file beside the index, byte for byte.
 3. Every file brain rewrites or removes has a copy in brain's data folder first.
 4. Without a yes nothing in the projects folder is written.
@@ -32,7 +32,7 @@ brain writes three files of its own in a memory folder: `_brain_feedback.md`, `_
 
 ## Which lines move
 
-An entry is a line starting `- [`, outside a code fence or an HTML comment, whose first link names a Markdown file in the same folder, with the indented lines under it. A fence closes only on its own mark, at least as long, with nothing after it; backticks with another backtick later on the line open none. A `<!--` inside code within a line opens no comment. An entry may move when:
+An entry is a line starting `- [`, outside a code fence or an HTML comment, whose first link names a Markdown file in the same folder, with the indented lines under it. A fence closes only on its own mark, at least as long, with nothing after it; backticks with another backtick later on the line open none. A comment is open after a `<!--` with no `-->` after it, in code within a line too, so what follows stays. An entry may move when:
 
 - that file exists and is a memory as the import names one: its name does not start with `_`;
 - it is not a link and can be read: otherwise it counts as there and its line stays;
@@ -41,7 +41,7 @@ An entry is a line starting `- [`, outside a code fence or an HTML comment, whos
 - the memory does not say `pinned: true`, at the top or under `metadata`;
 - no indented line under it is itself an entry, and its lines leave no code fence or HTML comment open.
 
-Entries move oldest first, whatever their kind, and only as many as meet the first of these steps that moving can meet, so a rule is not moved out for a step it cannot reach: the target, 135 lines and 16,500 bytes; the trigger, 155 and 19,000; under the reminder, 159 and 19,999; what loads, 200 and 25,000. The last step is what loads, except that whichever of lines or bytes cannot get there comes as low as moving every entry that may would bring it. An index brought to 159 lines has no room, and the next pass trims it again. Age is the memory's own day (`import::memory::modified`), never the file's time. Entries with none move after all that have one. Ties go in index order. Each goes to the end of brain's file for its kind.
+Entries move oldest first, whatever their kind, and only as many as meet the first of these steps that moving can meet, so a rule is not moved out for a step it cannot reach: the target, 135 lines and 16,500 bytes; the trigger, 155 and 19,000; under the reminder, 159 and 19,999; what loads, 200 and 25,000. The last step is for what is past loading and cannot get within it: whichever of lines or bytes that is comes as low as moving every entry that may would bring it, while the other stays loading. Where no number of entries meets any step, none moves. An index brought to 159 lines has no room: the next line a session adds puts it at 160, and the pass after that trims it. Age is the memory's own day (`import::memory::modified`), never the file's time. Entries with none move after all that have one. Ties go in index order. Each goes to the end of brain's file for its kind.
 
 The index gets one fixed pointer line for each of brain's files that holds an entry, above its first entry, saying what the file holds and to search it before related work. The targets count it.
 
