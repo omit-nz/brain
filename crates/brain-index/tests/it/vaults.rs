@@ -606,6 +606,24 @@ fn a_displaced_vault_is_asked_about_by_the_last_place_it_was() {
 }
 
 #[test]
+fn a_door_marks_the_words_it_said_so_words_raised_meanwhile_are_still_said() {
+    use brain_index::store::{DOUBT, Door};
+    let m = Moved::new(1);
+    let store = Store::open(m.f.data.path()).unwrap();
+    let idx = brain_index::Index::open(m.f.data.path()).unwrap();
+    store.raise(DOUBT, "which folder?").unwrap();
+    let unsaid = idx.notices(Door::Status).unwrap();
+    assert_eq!(unsaid, [(DOUBT, "which folder?".to_string())]);
+    // The daemon raises other words while the door is still printing the first.
+    store.raise(DOUBT, "which folder, now?").unwrap();
+    for (kind, text) in &unsaid {
+        idx.said(kind, Door::Status, text).unwrap();
+    }
+    let next = idx.notices(Door::Status).unwrap();
+    assert_eq!(next, [(DOUBT, "which folder, now?".to_string())]);
+}
+
+#[test]
 fn a_raised_notice_is_said_once_until_its_words_change_or_it_is_withdrawn() {
     use brain_index::store::{DOUBT, Door};
     let m = Moved::new(1);
@@ -613,8 +631,8 @@ fn a_raised_notice_is_said_once_until_its_words_change_or_it_is_withdrawn() {
     let said = || {
         let idx = brain_index::Index::open(m.f.data.path()).unwrap();
         let unsaid = idx.notices(Door::Session).unwrap();
-        for (kind, _) in &unsaid {
-            idx.said(kind, Door::Session).unwrap();
+        for (kind, text) in &unsaid {
+            idx.said(kind, Door::Session, text).unwrap();
         }
         unsaid.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
     };

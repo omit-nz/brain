@@ -1340,8 +1340,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
-        for (kind, _) in &unsaid {
-            if let Err(e) = idx.said(kind, store::Door::Status) {
+        for (kind, text) in &unsaid {
+            if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
             }
         }
