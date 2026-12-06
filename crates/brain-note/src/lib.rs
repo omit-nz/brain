@@ -7,6 +7,7 @@ pub mod gate;
 pub mod guard;
 mod links;
 pub mod mark;
+pub mod memory_trim;
 mod note;
 mod prose;
 pub mod sharing;

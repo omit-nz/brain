@@ -51,7 +51,7 @@ Each pass first drops from brain's files any entry whose memory file is gone, an
 
 ## Writing
 
-In order: copy each file the pass will change into `memory-trim/` in brain's data folder; write brain's files, adding no entry they already hold as a whole block; write `MEMORY.md` last. A write is skipped, and the pass stopped, when the file no longer holds what was read. A pass cut short leaves an entry in two places, and the next pass resolves it by the rule above. Before any write the plan is checked by count: every line read is in the planned files, but for the entries dropped by the rule above and brain's own header and pointer lines.
+In order: copy each file the pass will change into `memory-trim/` in brain's data folder; write brain's files; write `MEMORY.md` last. A write is skipped, and the pass stopped, when the file no longer holds what was read. A pass cut short leaves an entry in two places, and the next pass resolves it by the rule above. Before any write the plan is checked by count: every line read is in the planned files, but for the entries dropped by the rule above and brain's own header and pointer lines.
 
 Left alone, whole project: a linked project, memory folder, index or brain file; one that is not UTF-8; one that looks like it holds a key or password, so no copy ever holds one.
 
