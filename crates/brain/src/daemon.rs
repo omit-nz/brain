@@ -151,9 +151,12 @@ fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
         },
         str::to_string,
     );
+    // One commit: a stop between the two would be told next serve as a window left unanswered.
     let kept = Store::open(&dirs.data).and_then(|s| {
-        s.set_meta(share::RESULT, &format!("{outcome} ({now})"))?;
-        s.set_meta(share::OPEN, "")
+        s.set_metas(&[
+            (share::RESULT, &format!("{outcome} ({now})")),
+            (share::OPEN, ""),
+        ])
     });
     if let Err(e) = kept {
         eprintln!("{}", terminal(&format!("share: {e:#}")));
@@ -969,6 +972,30 @@ mod tests {
         let id = store.vault_id(&old).unwrap().unwrap();
         let identity = store.vault_identity(&id).unwrap().unwrap();
         (dirs, id, identity)
+    }
+
+    #[test]
+    fn a_window_result_is_kept_with_its_clearing_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (dirs, _, _) = recorded(&root);
+        let store = Store::open(&dirs.data).unwrap();
+        store.set_meta(share::OPEN, "yes").unwrap();
+        // A stop between the two writes, as a window that cannot clear.
+        brain_index::db::open(
+            &dirs.data.join(brain_index::files::STORE),
+            brain_index::store::MIGRATIONS,
+            brain_index::db::Durability::Full,
+        )
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stop BEFORE UPDATE ON meta WHEN NEW.key = 'share.open'
+                 BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+        )
+        .unwrap();
+        keep(&dirs, Ok("no"), SystemClock.now());
+        assert_eq!(store.meta(share::RESULT).unwrap(), None);
+        assert_eq!(store.meta(share::OPEN).unwrap().as_deref(), Some("yes"));
     }
 
     #[test]
