@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
+use brain_release::{Release, Verified, check};
 use brain_serve::{Refused, Service, Settings, TakeError, Taken};
 
 use crate::{SERVICE, Watching, at, follow, key, models, release, today};
@@ -210,7 +211,8 @@ fn a_release_that_cannot_be_cut_is_refused_and_not_saved() {
     let refused = service
         .take(release.release().clone(), at(2000))
         .unwrap_err();
-    assert!(matches!(refused, TakeError::Cut));
+    assert!(matches!(&refused, TakeError::Cut(_)));
+    assert!(refused.to_string().contains("t.md line 3"), "{refused}");
     assert!(!dir.path().join("next.json").exists());
 }
 
@@ -282,4 +284,141 @@ fn questions_across_a_switch_each_match_one_release() {
         service.take(second, at(3000)).unwrap();
         asker.join().unwrap();
     });
+}
+
+/// What a kill between the kept manifest and the served file leaves: the manifest and `next.json`
+/// of the second release, `served.json` still the first.
+fn killed_mid_switch(dir: &Path) -> (Verified, Release) {
+    let (service, first) = first(dir);
+    drop(service);
+    let second = follow(&first, &[("france.md", NEW)], 3000);
+    let kept = check(second.clone(), &key().verifying_key(), SERVICE).unwrap();
+    fs::write(
+        dir.join("manifests")
+            .join(format!("2-{}.json", kept.hash())),
+        &second.manifest,
+    )
+    .unwrap();
+    fs::write(dir.join("next.json"), serde_json::to_vec(&second).unwrap()).unwrap();
+    (first, second)
+}
+
+#[test]
+fn a_resend_after_a_kill_between_manifest_and_switch_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = killed_mid_switch(dir.path());
+    let service = Service::open(settings(dir.path()), models(), at(4000)).unwrap();
+    assert_eq!(service.take(second, at(4100)).unwrap(), Taken::Switched(2));
+    assert!(words(&service).contains("Gaul"));
+}
+
+#[test]
+fn another_release_of_a_kept_number_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, _) = killed_mid_switch(dir.path());
+    let service = Service::open(settings(dir.path()), models(), at(4000)).unwrap();
+    let sibling = follow(
+        &first,
+        &[("france.md", "# Other\n\nSomething else.\n")],
+        3100,
+    );
+    assert!(matches!(
+        service.take(sibling, at(4100)),
+        Err(TakeError::Refused(brain_release::Refused::Order))
+    ));
+}
+
+#[test]
+fn damaged_kept_manifests_still_hold_the_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, first) = first(dir.path());
+    let second = follow(&first, &[("france.md", NEW)], 3000);
+    service.take(second, at(3000)).unwrap();
+    drop(service);
+    for entry in fs::read_dir(dir.path().join("manifests")).unwrap() {
+        fs::write(entry.unwrap().path(), b"not json").unwrap();
+    }
+    fs::write(dir.path().join("served.json"), b"not json").unwrap();
+    let service = Service::open(settings(dir.path()), models(), at(4000)).unwrap();
+    assert!(matches!(
+        service.take(first.release().clone(), at(4100)),
+        Err(TakeError::Refused(brain_release::Refused::Order))
+    ));
+}
+
+#[test]
+fn finishing_while_a_release_is_taken_builds_nothing_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let (watched, _, _, (hold, entered)) = Watching::gated();
+    let service = Service::open(settings(dir.path()), watched, at(1500)).unwrap();
+    let first = release(&[("france.md", OLD)]);
+    service.take(first.release().clone(), at(2000)).unwrap();
+    let second = follow(&first, &[("france.md", NEW)], 3000);
+    entered.store(false, Ordering::SeqCst);
+    hold.store(true, Ordering::SeqCst);
+    let service = &service;
+    std::thread::scope(|scope| {
+        let second = &second;
+        let taking = scope.spawn(move || service.take(second.clone(), at(3000)));
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        let (told, heard) = std::sync::mpsc::channel();
+        let finishing = scope.spawn(move || {
+            let done = service.finish(at(3010));
+            told.send(()).unwrap();
+            done
+        });
+        let finished = heard
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok();
+        hold.store(false, Ordering::SeqCst);
+        assert!(finished, "finish waited on a build of its own");
+        assert_eq!(finishing.join().unwrap().unwrap(), None);
+        assert_eq!(taking.join().unwrap().unwrap(), Taken::Switched(2));
+    });
+}
+
+#[test]
+fn a_resend_while_the_release_is_being_switched_is_never_refused_as_old() {
+    let dir = tempfile::tempdir().unwrap();
+    let (watched, _, _, (hold, entered)) = Watching::gated();
+    let service = Service::open(settings(dir.path()), watched, at(1500)).unwrap();
+    let first = release(&[("france.md", OLD)]);
+    service.take(first.release().clone(), at(2000)).unwrap();
+    let second = follow(&first, &[("france.md", NEW)], 3000);
+    entered.store(false, Ordering::SeqCst);
+    hold.store(true, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let taking = scope.spawn(|| service.take(second.clone(), at(3000)));
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        // The manifest of the release being built is kept before it is served.
+        let kept = check(second.clone(), &key().verifying_key(), SERVICE).unwrap();
+        fs::write(
+            dir.path()
+                .join("manifests")
+                .join(format!("2-{}.json", kept.hash())),
+            &second.manifest,
+        )
+        .unwrap();
+        let again = service.take(second.clone(), at(3010)).unwrap_err();
+        hold.store(false, Ordering::SeqCst);
+        assert!(matches!(again, TakeError::Busy { same: true }), "{again:?}");
+        taking.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_service_that_cannot_read_the_vectors_of_an_earlier_build_still_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(first(dir.path()));
+    for build in fs::read_dir(dir.path().join("builds")).unwrap() {
+        for file in fs::read_dir(build.unwrap().path().join("data")).unwrap() {
+            fs::write(file.unwrap().path(), b"not a database").unwrap();
+        }
+    }
+    let service = Service::open(settings(dir.path()), models(), at(4000)).unwrap();
+    assert!(words(&service).contains("largest city"));
 }

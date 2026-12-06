@@ -57,6 +57,17 @@ fn a_headline_with_a_colon_and_quotes_comes_back_as_cut() {
         .ask(&models, "what shape are wombat droppings", 5, today())
         .unwrap();
     assert_eq!(answer.passages[0].heading, "Say \"no\": when");
+    let index = brain_index::Index::open(built.data()).unwrap();
+    let query = brain_index::Query {
+        text: "what shape are wombat droppings",
+        limit: 5,
+        kinds: None,
+        scope: brain_index::Scope::Mine,
+        rerank: false,
+        today: today(),
+    };
+    let found = index.search(&query, Some(&*models.embedder)).unwrap();
+    assert_eq!(found.hits[0].title, "Animals: Say \"no\": when");
 }
 
 #[test]
@@ -88,6 +99,10 @@ fn a_question_or_limit_out_of_range_is_refused() {
     assert!(built.ask(&models, &words(60), 5, today()).is_ok());
     assert!(matches!(
         built.ask(&models, "  ", 5, today()),
+        Err(Refused::Question)
+    ));
+    assert!(matches!(
+        built.ask(&models, "\0\0", 5, today()),
         Err(Refused::Question)
     ));
     assert!(matches!(

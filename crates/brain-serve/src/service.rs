@@ -1,15 +1,15 @@
 use std::fs::{read_dir, read_to_string};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context;
 use brain_platform::fs::{Privacy, create_dir_private, remove_any, replace_file, write_atomic};
-use brain_release::{Accepted, Manifest, Release, Verified, accept, check, cut};
+use brain_release::{Accepted, Manifest, Release, TooLong, Verified, accept, check, cut};
 use ed25519_dalek::VerifyingKey;
 use jiff::Timestamp;
 use jiff::civil::Date;
 
-use crate::built::{Answer, Built, Models, Refused, build};
+use crate::built::{Answer, Built, Models, Refused, build, data_of};
 
 pub struct Settings {
     pub folder: PathBuf,
@@ -30,8 +30,8 @@ pub enum Taken {
 pub enum TakeError {
     #[error(transparent)]
     Refused(#[from] brain_release::Refused),
-    #[error("a note of the release cannot be cut into passages that fit")]
-    Cut,
+    #[error("a note of the release cannot be cut into passages that fit: {0}")]
+    Cut(#[from] TooLong),
     #[error("a release is being built")]
     Busy { same: bool },
     #[error("the release could not be built")]
@@ -49,8 +49,23 @@ pub struct Service {
     settings: Settings,
     models: Models,
     active: Mutex<Option<Active>>,
-    /// The hash of the release being built; one build at a time.
+    /// The manifest of the release being taken; one at a time.
     building: Mutex<Option<String>>,
+}
+
+/// The claim on the build: held from the first look at a release until its switch is done or
+/// failed, and let go on a panic too.
+struct Claim<'a>(&'a Mutex<Option<String>>);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        *lock(self.0) = None;
+    }
+}
+
+/// The value is replaced whole under every lock here, so a panic elsewhere leaves nothing torn.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Service {
@@ -94,10 +109,24 @@ impl Service {
         })
     }
 
-    /// Accepts and saves a release, so a restart finishes it, then builds it and switches.
+    /// Claims the build for the release with this manifest, or says what holds it.
+    fn claim(&self, manifest: &str) -> Result<Claim<'_>, TakeError> {
+        let mut building = lock(&self.building);
+        if let Some(held) = building.as_ref() {
+            return Err(TakeError::Busy {
+                same: held == manifest,
+            });
+        }
+        *building = Some(manifest.to_string());
+        Ok(Claim(&self.building))
+    }
+
+    /// Accepts and saves a release, so a restart finishes it, then builds it and switches. The
+    /// claim comes first: what is decided about a release holds until it is switched.
     pub fn take(&self, release: Release, now: Timestamp) -> Result<Taken, TakeError> {
+        let _claim = self.claim(&release.manifest)?;
         let next = {
-            let active = self.active.lock().unwrap();
+            let active = lock(&self.active);
             match accept(
                 release,
                 &self.settings.key,
@@ -108,41 +137,30 @@ impl Service {
                 Accepted::Next(next) => *next,
             }
         };
-        if next.manifest().number <= self.highest_kept() {
+        if !self.keeps_floor(&next)? {
             return Err(brain_release::Refused::Order.into());
         }
         for (path, raw) in &next.release().notes {
-            cut(path, raw, &*self.models.tokens).map_err(|_| TakeError::Cut)?;
+            cut(path, raw, &*self.models.tokens)?;
         }
-        {
-            let mut building = self.building.lock().unwrap();
-            if let Some(hash) = building.as_ref() {
-                return Err(TakeError::Busy {
-                    same: hash == next.hash(),
-                });
-            }
-            *building = Some(next.hash().to_string());
-        }
-        let saved = save(&self.settings.folder.join(NEXT), next.release());
-        let switched = saved.and_then(|()| self.switch(next, now));
-        *self.building.lock().unwrap() = None;
-        Ok(Taken::Switched(switched?))
+        save(&self.settings.folder.join(NEXT), next.release())?;
+        Ok(Taken::Switched(self.switch(next, now)?))
     }
 
-    /// Builds and switches to a saved release not yet served, if there is one.
+    /// Builds and switches to a saved release not yet served, if there is one and no release is
+    /// being taken.
     pub fn finish(&self, now: Timestamp) -> anyhow::Result<Option<u64>> {
         let path = self.settings.folder.join(NEXT);
         let Some(release) = read_release(&path) else {
             return Ok(None);
         };
+        let Ok(_claim) = self.claim(&release.manifest) else {
+            return Ok(None);
+        };
         let next = check(release, &self.settings.key, &self.settings.service).ok();
-        let served = self.serving();
         match next {
-            Some(next) if served.is_none_or(|n| next.manifest().number > n) => {
-                *self.building.lock().unwrap() = Some(next.hash().to_string());
-                let switched = self.switch(next, now);
-                *self.building.lock().unwrap() = None;
-                switched.map(Some)
+            Some(next) if self.serving().is_none_or(|n| next.manifest().number > n) => {
+                self.switch(next, now).map(Some)
             }
             _ => {
                 remove_any(&path)?;
@@ -152,12 +170,13 @@ impl Service {
     }
 
     pub fn serving(&self) -> Option<u64> {
-        let active = self.active.lock().unwrap();
-        active.as_ref().map(|a| a.release.manifest().number)
+        lock(&self.active)
+            .as_ref()
+            .map(|a| a.release.manifest().number)
     }
 
     pub fn ask(&self, question: &str, limit: usize, today: Date) -> Result<Answer, Refused> {
-        let active = self.active.lock().unwrap();
+        let active = lock(&self.active);
         let active = active.as_ref().ok_or(Refused::NoRelease)?;
         active.built.ask(&self.models, question, limit, today)
     }
@@ -166,10 +185,7 @@ impl Service {
     /// served file, swaps what answers, and removes every other build.
     fn switch(&self, next: Verified, now: Timestamp) -> anyhow::Result<u64> {
         let dir = fresh_dir(&self.settings, &next, now);
-        let from = {
-            let active = self.active.lock().unwrap();
-            active.as_ref().map(|a| data_of(&a.dir))
-        };
+        let from = lock(&self.active).as_ref().map(|a| data_of(&a.dir));
         let built = match build(&dir, &next, &self.models, from.as_deref(), now) {
             Ok(built) => built,
             Err(e) => {
@@ -190,7 +206,7 @@ impl Service {
             &self.settings.folder.join(SERVED),
         )?;
         let number = manifest.number;
-        *self.active.lock().unwrap() = Some(Active {
+        *lock(&self.active) = Some(Active {
             release: next,
             built,
             dir: dir.clone(),
@@ -199,20 +215,30 @@ impl Service {
         Ok(number)
     }
 
-    /// The highest number among the manifests kept for this service: what a damaged served file
-    /// cannot be used to replay.
-    fn highest_kept(&self) -> u64 {
-        let Ok(entries) = read_dir(manifests(&self.settings)) else {
-            return 0;
-        };
-        entries
-            .flatten()
-            .filter_map(|e| read_to_string(e.path()).ok())
-            .filter_map(|text| serde_json::from_str::<Manifest>(&text).ok())
-            .filter(|m| m.service == self.settings.service)
-            .map(|m| m.number)
-            .max()
-            .unwrap_or(0)
+    /// Whether `next` may be taken against the manifests kept for this service: none of a higher
+    /// number, and none of its own number but another release. What a damaged served file cannot
+    /// be used to replay; the release a kill left kept but not served is still taken. A kept
+    /// manifest that cannot be read counts by its name, and a folder that cannot be listed refuses.
+    fn keeps_floor(&self, next: &Verified) -> anyhow::Result<bool> {
+        let number = next.manifest().number;
+        for entry in read_dir(manifests(&self.settings))?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((kept, hash)) = name
+                .strip_suffix(".json")
+                .and_then(|n| n.split_once('-'))
+                .and_then(|(n, hash)| Some((n.parse::<u64>().ok()?, hash)))
+            else {
+                continue;
+            };
+            let theirs = read_to_string(entry.path())
+                .ok()
+                .and_then(|text| serde_json::from_str::<Manifest>(&text).ok())
+                .is_none_or(|m| m.service == self.settings.service);
+            if theirs && (kept > number || (kept == number && hash != next.hash())) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -225,10 +251,6 @@ fn builds(settings: &Settings) -> PathBuf {
 
 fn manifests(settings: &Settings) -> PathBuf {
     settings.folder.join("manifests")
-}
-
-fn data_of(dir: &Path) -> PathBuf {
-    dir.join("data")
 }
 
 /// A folder no earlier build used, named by the release and the second it is built.

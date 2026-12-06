@@ -1,7 +1,8 @@
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use brain_index::{Found, Index, Query, Scope, upgrade};
+use brain_index::{Found, Index, Query, Scope, TokenCount, upgrade};
 use brain_note::Vault;
 use brain_platform::fs::{Privacy, create_dir_private, remove_any, write_atomic};
 use brain_release::Verified;
@@ -10,10 +11,11 @@ use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
 
 pub const QUESTION_TOKENS: usize = 120;
+pub const LIMITS: RangeInclusive<usize> = 1..=10;
 
 pub struct Models {
     pub embedder: Box<dyn EmbeddingProvider + Send + Sync>,
-    pub tokens: Box<dyn Fn(&str) -> usize + Send + Sync>,
+    pub tokens: TokenCount,
 }
 
 #[derive(Clone)]
@@ -39,7 +41,7 @@ pub enum Refused {
     NoRelease,
     #[error("the question is empty or too long")]
     Question,
-    #[error("the limit is from 1 to 10")]
+    #[error("the limit is from {} to {}", LIMITS.start(), LIMITS.end())]
     Limit,
     #[error("the search could not judge the question")]
     Unjudged,
@@ -85,7 +87,7 @@ pub fn build(
         }));
     }
     remove_any(folder)?;
-    let (notes, data) = (folder.join("notes"), folder.join("data"));
+    let (notes, data) = (folder.join("notes"), data_of(folder));
     for dir in [folder, &notes, &data] {
         create_dir_private(dir)?;
     }
@@ -108,8 +110,9 @@ pub fn build(
         pass.added,
         passages.len()
     );
-    if let Some(from) = from {
-        index.take_vectors(from, &models.embedder.config().model_id)?;
+    if let Some(from) = from.filter(|from| *from != data) {
+        // Only a saving: vectors that cannot be taken are embedded again.
+        let _ = index.take_vectors(from, &models.embedder.config().model_id);
     }
     let today = now.to_zoned(jiff::tz::TimeZone::UTC).date();
     let embedded = index.embed_pending(&*models.embedder, 32, today)?;
@@ -128,6 +131,11 @@ pub fn build(
         index,
         data,
     })
+}
+
+/// Where a build keeps its index and its vectors.
+pub fn data_of(folder: &Path) -> PathBuf {
+    folder.join("data")
 }
 
 /// The file the n-th passage is indexed as; the name and the place in the cut are one thing.
@@ -164,10 +172,14 @@ impl Built {
         limit: usize,
         today: Date,
     ) -> Result<Answer, Refused> {
-        if question.trim().is_empty() || (models.tokens)(question) > QUESTION_TOKENS {
+        if question
+            .split(|c: char| c.is_whitespace() || c == '\0')
+            .all(str::is_empty)
+            || (models.tokens)(question) > QUESTION_TOKENS
+        {
             return Err(Refused::Question);
         }
-        if !(1..=10).contains(&limit) {
+        if !LIMITS.contains(&limit) {
             return Err(Refused::Limit);
         }
         let query = Query {
@@ -179,12 +191,16 @@ impl Built {
             today,
         };
         let found = judged(self.index.search(&query, Some(&*models.embedder))?)?;
-        let passages: Vec<Served> = found
+        let passages = found
             .hits
             .iter()
-            .filter_map(|hit| self.passages.get(passage_of(&hit.path)?))
-            .map(Served::clone)
-            .collect();
+            .map(|hit| {
+                passage_of(&hit.path)
+                    .and_then(|n| self.passages.get(n))
+                    .cloned()
+                    .with_context(|| format!("the index named {}, which is no passage", hit.path))
+            })
+            .collect::<anyhow::Result<Vec<Served>>>()?;
         Ok(Answer {
             number: self.number,
             approved_at: self.approved_at,
