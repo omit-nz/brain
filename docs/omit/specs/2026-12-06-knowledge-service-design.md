@@ -91,7 +91,7 @@ A release is a manifest and the notes it names.
 - The service accepts a release whose signature verifies against its configured public key, that names its id, whose notes match their hashes with none extra or missing and no path leaving the folder, whose number is one more than the current one and whose previous hash is the current manifest's. A note whose bytes were in the current release must carry the same approved time; any other must carry this release's.
 - A service holding no release for its current id and key takes any number, previous hash and approved times. That is the only first release.
 - A rebuilt server gets a new id, so no earlier release can be replayed to it. The specialist's next publish, on a yes, fills it, carrying every approved time forward.
-- The public key reaches the server once: connecting shows it as one line for the specialist to send to omit. A lost or changed key means a new key and a new id; the server serves what it has until the first release under them.
+- The public key reaches the server once: connecting shows it as one line for the specialist to send to omit. A lost or changed key means a new key and a new id; a restart under them serves nothing, since the saved release does not verify under the new key and id, until the first release under them.
 
 omit holds the server, so omit could set another key or alter the server's disk. The specialist's computer reads the id, key fingerprint, number and manifest hash from `GET /v1/head` before a publish, and stops, saying so, when they are not what it left there. That shows a changed key or release. Alteration of the served index by someone with root on the server is not detected.
 
