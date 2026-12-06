@@ -285,7 +285,7 @@ pub(crate) fn question(root: &Path, doubt: &Doubt) -> String {
              in the one you mean"
         ),
         Doubt::Overlap { .. } => format!(
-            "{here} looks like your vault moved, holding notes your vault already has; run `brain \
+            "{here} looks like your vault moved, holding at least half of its notes; run `brain \
              init` there to say so"
         ),
     }

@@ -1875,16 +1875,7 @@ fn a_doubt_left_by_an_earlier_daemon_is_taken_back_by_the_first_pass_that_goes_t
         )
         .unwrap();
     let d = Daemon::start(&h);
-    until(
-        "a pass that went through",
-        || {
-            d.stderr().contains(
-                "
-pass ",
-            )
-        },
-        || d.stderr(),
-    );
+    d.wait_for_passes(1);
     let said = h.run(&["status"]);
     assert!(!said.contains("looks like your vault moved"), "{said}");
 }

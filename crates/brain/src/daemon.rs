@@ -573,12 +573,13 @@ fn serve(
                 }
                 Some(Err(e)) => {
                     passes += 1;
-                    eprintln!("{}", terminal(&format!("pass {passes} failed: {e:#}")));
-                    // A question only a person can answer goes to the next session as well.
+                    // A question only a person can answer goes to the next session as well, kept
+                    // before it is said here so whoever reads the line finds it.
                     if let Some(Doubted(question)) = e.downcast_ref() {
                         doubted = true;
                         report(Store::open(&dirs.data).and_then(|s| s.raise(DOUBT, question)));
                     }
+                    eprintln!("{}", terminal(&format!("pass {passes} failed: {e:#}")));
                     usage::count(&store, clock.today(), Event::ErrorIndex, None);
                     next = Instant::now() + RETRY;
                     routine = false;

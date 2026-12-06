@@ -361,7 +361,7 @@ fn a_pass_that_must_ask_changes_nothing() {
     let failed = m.try_pass("copy").unwrap_err();
     let said = format!("{failed:#}");
     assert!(
-        said.contains("holding notes your vault already has"),
+        said.contains("holding at least half of its notes"),
         "{said}"
     );
     // A typed error, so the daemon can hand the question to a session.
