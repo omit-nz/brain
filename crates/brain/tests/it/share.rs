@@ -461,6 +461,21 @@ fn the_window_names_the_whole_notes_folder_and_one_note() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_share_asked_with_no_daemon_leaves_an_earlier_grant() {
+    let h = two();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    leave(&h, "work", SystemClock.now());
+    wait_result(&h, &d, "yes");
+    drop(d);
+    let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "other"}));
+    assert!(err, "{reply}");
+    assert!(reply.contains("what is shared has not changed"), "{reply}");
+    assert_eq!(shared_folder(&h).as_deref(), Some("work"));
+    assert!(company(&h).contains("work/a.md"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_session_cannot_grant_a_share() {
     let h = two();
     let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
@@ -468,8 +483,8 @@ fn a_session_cannot_grant_a_share() {
     assert_eq!(
         reply,
         "brain's background updating is not running, so it cannot ask them on their screen, and \
-         nothing is shared. Say so in plain words. Do not start it yourself, and give no command \
-         unless the person asks how to turn it back on; then they can run brain start."
+         what is shared has not changed. Say so in plain words. Do not start it yourself, and give \
+         no command unless the person asks how to turn it back on; then they can run brain start."
     );
     assert_eq!(request(&h), None);
     let d = asking(&h, &window(&h, "exit 1"), &[]);

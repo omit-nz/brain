@@ -19,7 +19,8 @@ pub mod upgrade;
 pub mod vaults;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use brain_note::Kind;
@@ -29,6 +30,27 @@ pub use embed::{Embedded, HashEmbedder};
 pub use reindex::Reindexed;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
+
+/// The index holds another vault's notes than the one asked for, and only a writer rebuilds it.
+/// Displayed as a person at a terminal reads it.
+#[derive(Debug)]
+pub struct OtherVault {
+    pub held: String,
+    pub asked: PathBuf,
+}
+
+impl fmt::Display for OtherVault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "brain's index still holds {}; it is being rebuilt for {} (or run `brain index`)",
+            self.held,
+            self.asked.display()
+        )
+    }
+}
+
+impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
@@ -144,10 +166,11 @@ impl Index {
             .optional()?
             .filter(|path: &String| !path.is_empty())
             .unwrap_or_else(|| "another vault's notes".into());
-        anyhow::bail!(
-            "brain's index still holds {path}; it is being rebuilt for {} (or run `brain index`)",
-            vault.display()
-        )
+        Err(OtherVault {
+            held: path,
+            asked: vault,
+        }
+        .into())
     }
 
     /// What is wrong with the mark in `root`, the vault this index holds.

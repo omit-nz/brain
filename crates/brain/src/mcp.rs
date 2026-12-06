@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
+use brain_index::OtherVault;
 use brain_index::store::{Lost, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
@@ -85,7 +86,23 @@ A tool whose reply is only how to set brain up has no result until brain is set 
 
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer.";
 const NO_RECORD: &str = "brain needs to update its record of your notes before it can answer, and its background updating is not running. Say so in plain words.";
-const NO_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and nothing is shared. Say so in plain words.";
+const NO_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and what is shared has not changed. Say so in plain words.";
+
+/// The index still holds another vault's notes: a running daemon rebuilds it, and nothing else
+/// a session may do will.
+fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
+    let what = format!(
+        "brain's index still holds {}; it has to be rebuilt for {} before it can answer.",
+        other.held,
+        other.asked.display()
+    );
+    if daemon::running(dirs) {
+        return format!("{what} Ask again in a moment.");
+    }
+    left_stopped(&format!(
+        "{what} brain's background updating is not running. Say so in plain words."
+    ))
+}
 
 /// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
 /// stopped stays stopped.
@@ -656,7 +673,13 @@ impl Server {
             let args = json!(&asked);
             let set_up = open(&state);
             // An error can repeat what was asked, however long that was.
-            let failed_as = |e: anyhow::Error| cut(&format!("{e:#}"), ERROR_BYTES);
+            let failed_as = |e: anyhow::Error| {
+                let said = match e.downcast_ref::<OtherVault>() {
+                    Some(other) => rebuilding(&state.dirs, other),
+                    None => format!("{e:#}"),
+                };
+                cut(&said, ERROR_BYTES)
+            };
             let out = match &set_up {
                 // Not a failure: every tool answers once a writer has made brain's record.
                 Err(e) if e.downcast_ref::<Updating>().is_some() => {
