@@ -3,6 +3,7 @@ mod exemptions;
 mod gate;
 mod guard;
 mod mark;
+mod no_ai;
 mod prose;
 mod vault;
 

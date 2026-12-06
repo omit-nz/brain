@@ -55,3 +55,9 @@ Nothing sends a listed note yet. What builds its summary has to read the whole b
 ## Past sessions
 
 What was said in past sessions is not a note. It is held apart, private to the person: `search_my_brain` may answer from it, inside `<session>` tags, and `search_company` never does. It is never shared or sent.
+
+## The `no-ai` tag
+
+A note tagged `no-ai` is one its writer marked as reaching no model (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`) and from `#no-ai` anywhere in the body. Doubt keeps the note back: frontmatter that does not close, `tags` written twice, indented, quoted, in another case, or in a shape that is not words or a list.
+
+Nothing reads this rule yet; publishing to a knowledge service, which is designed and not built, will. Search and the other ways in are unchanged by it.
