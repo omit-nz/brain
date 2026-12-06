@@ -241,6 +241,66 @@ fn every_released_store_upgrades_with_what_it_was_told() {
     assert!(!kept, "a migration that clears owners is caught");
 }
 
+/// A database's schema as what a migration is judged by: its tables with their columns, and the
+/// name of each index, trigger and view. The text of the statements is not, so comments differ.
+fn schema_of(conn: &Connection) -> Vec<String> {
+    let mut st = conn
+        .prepare(
+            "SELECT m.type || ' ' || m.name || coalesce(' ' || (
+                 SELECT group_concat(p.name || ' ' || p.type || ' ' || p.\"notnull\" || ' '
+                     || coalesce(p.dflt_value, '') || ' ' || p.pk, ', ')
+                 FROM pragma_table_info(m.name) p WHERE m.type = 'table'), '')
+             FROM sqlite_master m WHERE m.name NOT LIKE 'sqlite_%' ORDER BY m.type, m.name",
+        )
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// The fixture of each release is the store that release made, so a table a migration adds is in
+/// the fixture of the release that has it, and a hold on that store finds it. The fixture `N.sql`
+/// is the schema of the first `N` migrations.
+#[test]
+fn every_released_stores_fixture_has_the_schema_its_migrations_make() {
+    for fixture in fixtures() {
+        let release: usize = fixture
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let made = data.path().join("made.db");
+        drop(db::open(&made, &MIGRATIONS[..release], Durability::Full).unwrap());
+        let loaded = Connection::open_in_memory().unwrap();
+        loaded
+            .execute_batch(&fs::read_to_string(&fixture).unwrap())
+            .unwrap();
+
+        let (migrated, fixed) = (
+            schema_of(&Connection::open(&made).unwrap()),
+            schema_of(&loaded),
+        );
+
+        let only_in = |these: &[String], those: &[String]| -> Vec<String> {
+            these
+                .iter()
+                .filter(|s| !those.contains(s))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            (only_in(&migrated, &fixed), only_in(&fixed, &migrated)),
+            (vec![], vec![]),
+            "{}: (made by the migrations only, in the fixture only)",
+            fixture.display()
+        );
+    }
+}
+
 #[test]
 fn the_store_refuses_to_open_when_missing() {
     let data = tempfile::tempdir().unwrap();
