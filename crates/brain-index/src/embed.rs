@@ -15,9 +15,10 @@ use rusqlite::params;
 use crate::Index;
 
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
-/// forever on a file it cannot load, so a truncated, foreign or non-library file is refused here,
-/// by name. Never downloads a runtime. The process's one thread pool is given here, before any
-/// model loads, so a caller that checks the runtime first has it.
+/// forever on a file it cannot load, or on a runtime older than it takes, so a truncated, foreign
+/// or non-library file and an old runtime are refused here, by name. Never downloads a runtime.
+/// The process's one thread pool is given here, before any model loads, so a caller that checks
+/// the runtime first has it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
     let ort = PathBuf::from(
         std::env::var_os("ORT_DYLIB_PATH")
@@ -31,12 +32,40 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
     }
     // SAFETY: loading runs the library's initialisers, which the ort crate runs anyway when it
     // loads the same file; this only learns whether it loads at all.
-    unsafe { libloading::Library::new(&ort) }.with_context(|| {
+    let lib = unsafe { libloading::Library::new(&ort) }.with_context(|| {
         format!(
             "ORT_DYLIB_PATH names {}, which cannot be loaded as ONNX Runtime",
             ort.display()
         )
     })?;
+    // SAFETY: `OrtGetApiBase` and `GetVersionString` are the two C entry points every ONNX Runtime
+    // has, which the ort crate calls the same way.
+    let version = unsafe {
+        let base = lib
+            .get::<unsafe extern "C" fn() -> *const ort::sys::OrtApiBase>(b"OrtGetApiBase")
+            .ok()
+            .map(|get| get())
+            .filter(|base| !base.is_null())
+            .with_context(|| {
+                format!(
+                    "ORT_DYLIB_PATH names {}, which is not ONNX Runtime",
+                    ort.display()
+                )
+            })?;
+        std::ffi::CStr::from_ptr(((*base).GetVersionString)()).to_string_lossy()
+    };
+    // As the ort crate reads it: a runtime older than it takes makes it wait forever.
+    let minor = version
+        .split('.')
+        .nth(1)
+        .and_then(|m| m.parse::<u32>().ok());
+    if !minor.is_some_and(|minor| minor >= ort::MINOR_VERSION) {
+        bail!(
+            "ORT_DYLIB_PATH names {}, which reports ONNX Runtime version {version:?}; brain needs 1.{} or newer",
+            ort.display(),
+            ort::MINOR_VERSION
+        );
+    }
     share_threads()?;
     Ok(ort)
 }
