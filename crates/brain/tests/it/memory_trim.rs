@@ -43,6 +43,18 @@ impl Claude {
         fs::read_to_string(self.dir().join(name)).ok()
     }
 
+    /// Adds `n` entries to the index that may not move.
+    fn hold(&mut self, n: usize) {
+        for i in 0..n {
+            let name = format!("user_{i:03}");
+            let memory = "---\nmetadata:\n  type: user\n---\nwho\n";
+            fs::write(self.dir().join(format!("{name}.md")), memory).unwrap();
+            self.index
+                .push_str(&format!("- [{name}]({name}.md): who {i}\n"));
+        }
+        fs::write(self.dir().join("MEMORY.md"), &self.index).unwrap();
+    }
+
     fn followed(&self) -> Home {
         let h = Home::new();
         h.init();
@@ -79,15 +91,8 @@ fn memory_run_moves_nothing_even_after_a_yes() {
 
 #[test]
 fn an_index_still_long_after_a_move_is_said() {
-    let claude = Claude::new(10);
-    let mut index = claude.index.clone();
-    for i in 0..160 {
-        let name = format!("user_{i:03}");
-        let memory = "---\nmetadata:\n  type: user\n---\nwho\n";
-        fs::write(claude.dir().join(format!("{name}.md")), memory).unwrap();
-        index.push_str(&format!("- [{name}]({name}.md): who {i}\n"));
-    }
-    fs::write(claude.dir().join("MEMORY.md"), &index).unwrap();
+    let mut claude = Claude::new(10);
+    claude.hold(195);
     let h = claude.followed();
     let said = h.run(&["memory", "trim", "on"]);
     assert!(said.contains("10 moved"), "{said}");
@@ -301,6 +306,16 @@ mod window {
     #[test]
     fn a_short_index_asks_nothing() {
         let claude = Claude::new(100);
+        let h = claude.followed();
+        let _d = daemon(&h, 0);
+        a_while();
+        assert_eq!(opened(&h), 0);
+    }
+
+    #[test]
+    fn a_long_index_a_yes_would_not_change_asks_nothing() {
+        let mut claude = Claude::new(10);
+        claude.hold(160);
         let h = claude.followed();
         let _d = daemon(&h, 0);
         a_while();

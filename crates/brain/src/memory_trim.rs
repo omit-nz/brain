@@ -96,7 +96,7 @@ impl Pass {
             ));
         }
         lines.extend(self.over.iter().map(|p| {
-            format!("memory trim: {p}: the index is still long, and brain may move no more of it")
+            format!("memory trim: {p}: the index is still long, and brain moves no more of it")
         }));
         lines.extend(
             self.skipped
@@ -299,9 +299,7 @@ fn pass(
 }
 
 fn trimmed(dirs: &Dirs, followed: &Path) -> anyhow::Result<Pass> {
-    pass(dirs, followed, |dir, index, files| {
-        trim::plan(index, files, &|name| facts(dir, name))
-    })
+    pass(dirs, followed, planned)
 }
 
 /// Records what changed as counts: no line and no file name.
@@ -325,11 +323,19 @@ fn record(dirs: &Dirs, changed: &[(String, usize, usize)]) {
     }
 }
 
-/// Whether any project's index is past the trigger.
-fn any_over(followed: &Path) -> anyhow::Result<bool> {
-    Ok(projects(followed)?
-        .iter()
-        .any(|(_, dir)| matches!(open(dir), Ok(Some((index, _))) if trim::over(&index))))
+/// What a pass would do in `dir`.
+fn planned(dir: &Path, index: &str, files: &BrainFiles) -> Option<Plan> {
+    trim::plan(index, files, &|name| facts(dir, name))
+}
+
+/// Whether a pass would move a line out of any project's index.
+fn any_to_move(followed: &Path) -> anyhow::Result<bool> {
+    Ok(projects(followed)?.iter().any(|(_, dir)| {
+        let Ok(Some((index, files))) = open(dir) else {
+            return false;
+        };
+        planned(dir, &index, &files).is_some_and(|plan| plan.moved > 0)
+    }))
 }
 
 /// The window open about trimming, and the followed folder it asks for.
@@ -394,7 +400,7 @@ impl Trimmer {
             && !self.no_window
             && !another_window
             && due
-            && any_over(&followed)?
+            && any_to_move(&followed)?
         {
             state.asked_at = Some(now);
             state.save(dirs)?;
@@ -523,7 +529,7 @@ mod tests {
     /// A pass during which a session saves `name`, after brain has read it and before it writes.
     fn pass_with_a_save(long: &Long, name: &str, saved: &str) -> Pass {
         pass(&long.dirs, &long.followed, |dir, index, files| {
-            let plan = trim::plan(index, files, &|memory| facts(dir, memory));
+            let plan = planned(dir, index, files);
             put(dir, name, saved);
             plan
         })

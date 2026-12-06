@@ -13,6 +13,9 @@ pub const MOST_BYTES: usize = 19_000;
 /// What a trimmed index is brought down to.
 const TO_LINES: usize = 135;
 const TO_BYTES: usize = 16_500;
+/// What Claude Code loads of an index.
+const LOAD_LINES: usize = 200;
+const LOAD_BYTES: usize = 25_000;
 
 /// A kind of memory brain moves, each to a file of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -130,11 +133,13 @@ fn target(line: &str) -> Option<&str> {
     (!target.contains(['/', '\\']) && markdown(target)).then_some(target)
 }
 
-/// The run of backticks or tildes `bare` starts with, when it is long enough to fence code.
+/// The run of backticks or tildes `bare` starts with, when it fences code: three or more, and
+/// after backticks no other, which would make it code within a line.
 fn fence(bare: &str) -> Option<&str> {
     let mark = bare.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let run = bare.len() - bare.trim_start_matches(mark).len();
-    (run >= 3).then(|| &bare[..run])
+    let after = bare.trim_start_matches(mark);
+    let run = bare.len() - after.len();
+    (run >= 3 && !(mark == '`' && after.contains('`'))).then(|| &bare[..run])
 }
 
 /// The entries of `lines`, none from inside a code fence or an HTML comment.
@@ -292,20 +297,24 @@ pub fn plan(
         // Oldest first; a memory with no day of its own counts as the newest.
         movable.sort_by_key(|&(day, at, _)| (day.is_none(), day, at));
 
-        // Takes the oldest out until the index is within `lines` and `bytes`; where it cannot be,
-        // all of them are out. Says which are, and whether it got there.
+        // Takes the oldest out until the index is within `lines` and `bytes`. Where it cannot be,
+        // the error is all of them out, or none when that leaves it no shorter and no smaller.
         let leave = |lines: usize, bytes: usize| {
             let (mut moved, mut next) = (Moved::new(), movable.iter());
             let (mut count, mut size) = (rows.len(), index.len());
+            let mut unmoved = None;
             loop {
                 let (add, remove) = pointers(&moved);
                 let added: usize = add.iter().map(|g| g.pointer().len() + eol.len()).sum();
                 let removed: usize = remove.iter().map(|&i| rows[i].len()).sum();
-                if count + add.len() - remove.len() <= lines && size + added - removed <= bytes {
-                    return (moved, true);
+                let now = (count + add.len() - remove.len(), size + added - removed);
+                if now.0 <= lines && now.1 <= bytes {
+                    return Ok(moved);
                 }
+                let before = *unmoved.get_or_insert(now);
                 let Some(&(_, at, group)) = next.next() else {
-                    return (moved, false);
+                    let gains = now.0 < before.0 || now.1 < before.1;
+                    return Err(if gains { moved } else { Moved::new() });
                 };
                 let range = found[at].lines.clone();
                 count -= range.len();
@@ -313,13 +322,12 @@ pub fn plan(
                 moved.entry(group).or_default().push(range);
             }
         };
-        let (aimed, there) = leave(TO_LINES, TO_BYTES);
-        // Targets out of reach take no more out than ends the index being over the trigger.
-        moved = if there {
-            aimed
-        } else {
-            leave(MOST_LINES, MOST_BYTES).0
-        };
+        // A target out of reach takes no more out than the next one asks: the end of being over
+        // the trigger, then all of the index loading.
+        moved = leave(TO_LINES, TO_BYTES)
+            .or_else(|_| leave(MOST_LINES, MOST_BYTES))
+            .or_else(|_| leave(LOAD_LINES, LOAD_BYTES))
+            .unwrap_or_else(|all| all);
     }
 
     let (add, remove) = pointers(&moved);

@@ -88,14 +88,14 @@ pub fn set_modified(root: &Path, rel: &Path, at: SystemTime) -> io::Result<()> {
     open.open(path)?.set_modified(at)
 }
 
-/// `write_atomic`, but only when `unchanged` accepts the file as it is once the new bytes are on
-/// disk (`None` when there is none), so brain never writes over a save made since it read the
-/// file. The check and the rename are two steps; the window between them is what a file system
-/// allows without a lock.
+/// `write_atomic`, but only when `unchanged` accepts the file as it is (`None` when there is
+/// none), both before anything is made and once the new bytes are on disk, so brain never writes
+/// over a save made since it read the file. The check and the rename are two steps; the window
+/// between them is what a file system allows without a lock.
 pub fn replace_unchanged(
     root: &Path,
     rel: &Path,
-    unchanged: impl FnOnce(Option<&[u8]>) -> bool,
+    unchanged: impl Fn(Option<&[u8]>) -> bool,
     bytes: &[u8],
     privacy: Privacy,
 ) -> io::Result<()> {
@@ -119,19 +119,21 @@ pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> 
     write_checked(root, rel, bytes, privacy, |_| Ok(()))
 }
 
-/// Writes `bytes` to a temporary file, flushes it, and renames it to `rel` if `check` then allows.
+/// Writes `bytes` to a temporary file, flushes it, and renames it to `rel`. `check` is asked
+/// before any folder is made and again before the rename.
 fn write_checked(
     root: &Path,
     rel: &Path,
     bytes: &[u8],
     privacy: Privacy,
-    check: impl FnOnce(&Path) -> io::Result<()>,
+    check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let path = checked(root, rel)?;
     let existing = match privacy {
         Privacy::Normal => fs::metadata(&path).ok().map(|m| m.permissions()),
         Privacy::Private => None,
     };
+    check(&path)?;
     let parent = parent_dirs(root, &path)?;
     let mut tmp = temp_in(parent, privacy)?;
     tmp.write_all(bytes)?;

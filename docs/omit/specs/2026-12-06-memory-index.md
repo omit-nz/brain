@@ -12,7 +12,7 @@ Serves never in the way (2: it runs in the daemon and adds nothing to a hook or 
 
 ## Done means
 
-1. With a yes, every `MEMORY.md` in the followed projects folder that passes 155 lines or 19,000 bytes is brought to at most 135 lines and 16,500 bytes by the daemon's next pass. Where the rules below put those out of reach, it is brought only to 155 lines and 19,000 bytes, or as close as they allow; an index left over either of those two is named in the daemon's log. All four numbers sit under Claude Code's own reminder.
+1. With a yes, every `MEMORY.md` in the followed projects folder that passes 155 lines or 19,000 bytes is brought to at most 135 lines and 16,500 bytes by the daemon's next pass. Where the rules below put those out of reach, it is brought only to 155 lines and 19,000 bytes, and where those are too, only to what Claude Code loads, 200 lines and 25,000 bytes, or as close as the rules allow. An index left over 155 lines or 19,000 bytes is named in the daemon's log. The first four numbers sit under Claude Code's own reminder.
 2. Every line moved is in a file beside the index, byte for byte.
 3. Every file brain rewrites or removes has a copy in brain's data folder first.
 4. Without a yes nothing in the projects folder is written.
@@ -30,7 +30,7 @@ brain writes three files of its own in a memory folder: `_brain_feedback.md`, `_
 
 ## Which lines move
 
-An entry is a line starting `- [`, outside a code fence or an HTML comment, whose first link names a Markdown file in the same folder, with the indented lines under it. A fence closes only on its own mark, at least as long, with nothing after it. An entry may move when:
+An entry is a line starting `- [`, outside a code fence or an HTML comment, whose first link names a Markdown file in the same folder, with the indented lines under it. A fence closes only on its own mark, at least as long, with nothing after it; backticks with another backtick later on the line open none. An entry may move when:
 
 - that file exists and is a memory as the import names one: its name does not start with `_`;
 - it is not a link and can be read: otherwise it counts as there and its line stays;
@@ -39,7 +39,7 @@ An entry is a line starting `- [`, outside a code fence or an HTML comment, whos
 - the memory does not say `pinned: true`, at the top or under `metadata`;
 - no indented line under it is itself an entry, and its lines leave no code fence or HTML comment open.
 
-Entries move oldest first, whatever their kind, until both targets are met. Where moving every entry that may would still not meet them, entries move only until the index is no longer over the trigger, and where that cannot be either, every entry that may move does. Age is the memory's own day (`import::memory::modified`), never the file's time. Entries with none move after all that have one. Ties go in index order. Each goes to the end of brain's file for its kind.
+Entries move oldest first, whatever their kind, until both targets are met. Where moving every entry that may would still not meet them, entries move only until the index is no longer over the trigger; where that cannot be either, only until it is within what Claude Code loads, so a rule that loads is not moved out for nothing. Where even that cannot be, every entry that may move does, unless the whole move would leave the index with neither fewer lines nor fewer bytes. Age is the memory's own day (`import::memory::modified`), never the file's time. Entries with none move after all that have one. Ties go in index order. Each goes to the end of brain's file for its kind.
 
 The index gets one fixed pointer line for each of brain's files that holds an entry, above its first entry, saying what the file holds and to search it before related work. The targets count it.
 
@@ -63,7 +63,7 @@ Nothing else removes a copy. A line or file edited or removed at its source, a p
 
 ## Consent
 
-Off until a yes. When memory is followed, a project's index is over the trigger and the question is due, the daemon opens one window, titled brain:
+Off until a yes. When memory is followed, a pass would move a line out of a project's index and the question is due, the daemon opens one window, titled brain:
 
 > Claude Code only loads the start of a project's memory index, and one of yours is near or past that point. May brain keep your indexes under it? Older lines move into files beside the index, which a session reads only when it looks. brain keeps a copy first.
 
@@ -89,7 +89,7 @@ This is a duty of the daemon, not a `brain-reflex` reflex: those decide at a hoo
 
 - Between the last read and the rename, a save by a session can be lost, as in every brain write.
 - Whether a session searches a file before the work a moved rule covers is not enforced.
-- An index that headings, prose, pinned and unmovable lines alone keep over the trigger stays over, and only the daemon's log says so.
+- An index that headings, prose, pinned and unmovable lines alone keep over the trigger stays over, and only the daemon's log says so, once a yes is given.
 
 ## How we know it works
 

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -94,14 +95,25 @@ fn a_replace_compares_only_once_the_new_bytes_are_written() {
         held.sort();
         held
     };
-    let mut during = Vec::new();
+    let during = RefCell::new(Vec::new());
+    // Accepts until the new bytes are beside the file.
     let refuse = |_: Option<&[u8]>| {
-        during = held();
-        false
+        during.replace(held());
+        during.borrow().len() < 2
     };
     replace_unchanged(root.path(), rel, refuse, b"new\n", Privacy::Normal).unwrap_err();
-    assert_eq!(during, ["new\n", "read\n"]);
+    assert_eq!(*during.borrow(), ["new\n", "read\n"]);
     assert_eq!(held(), ["read\n"], "a refused write leaves nothing behind");
+}
+
+#[test]
+fn a_refused_replace_does_not_bring_back_a_moved_folder() {
+    let root = tempfile::tempdir().unwrap();
+    // Read from `clients`, which was renamed before the write.
+    let was = |now: Option<&[u8]>| now == Some(b"read\n".as_slice());
+    let rel = Path::new("clients/n.md");
+    replace_unchanged(root.path(), rel, was, b"new\n", Privacy::Normal).unwrap_err();
+    assert!(!root.path().join("clients").exists());
 }
 
 #[test]

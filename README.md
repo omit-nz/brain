@@ -50,7 +50,7 @@ Archiving is undone when the source returns: the same file comes back under the 
 
 When a project's memory folder becomes a link to another project's, its copies move to the new name; where brain had already copied a memory under both, the copy under the old name is archived, or kept if you edited it. To move a project's memory yourself, run `brain memory unfollow`, move it, link the old name to it, and follow again; run no import in between.
 
-Claude Code loads only the start of a project's `MEMORY.md`. When a followed one grows past 155 lines or 19,000 bytes, the daemon asks once, in a window, whether it may keep it under that. After a yes it moves the oldest entries into `_brain_feedback.md`, `_brain_project.md` and `_brain_reference.md` beside the index, each behind one line that points to it, and keeps a copy of every file it rewrites in `memory-trim/` in its data folder. A memory that says `pinned: true` keeps its line. Windows are macOS only; elsewhere `brain memory trim on` is the yes.
+Claude Code loads only the start of a project's `MEMORY.md`. When a followed one grows past 155 lines or 19,000 bytes and brain could move lines out of it, the daemon asks in a window whether it may. Not now, a closed window or no answer is asked again after 30 days; `brain memory trim off` ends the asking. After a yes it moves the oldest entries into `_brain_feedback.md`, `_brain_project.md` and `_brain_reference.md` beside the index, each behind one line that points to it, and keeps a copy of every file it rewrites in `memory-trim/` in its data folder. A memory that says `pinned: true` keeps its line. The question's window is macOS only; elsewhere `brain memory trim on` is the yes.
 
 ## Past sessions
 
@@ -60,6 +60,7 @@ Claude Code loads only the start of a project's `MEMORY.md`. When a followed one
 
 ## Limits
 
+- A memory index that lines brain may not move (headings, prose, pinned and `user` entries) keep over 155 lines or 19,000 bytes stays over. brain then moves only what brings it within the 200 lines and 25,000 bytes Claude Code loads, and nothing when it is within them already. (`a_trigger_out_of_reach_leaves_an_index_that_still_loads`, `a_trigger_out_of_reach_moves_until_the_index_loads`)
 - brain writes no id into a note it finds: a note with no id in its frontmatter is known by its path, and one that repeats another note's id is too, so renaming or moving it reads as one note removed and another added. Notes that already carry an id keep it. (`a_pass_writes_nothing_into_a_note_with_no_id`, `a_duplicate_id_leaves_both_files_alone`)
 - Only a kept note of yours, or of nobody's, can be marked still true: not one in the inbox or under `private/`, which brain would never ask about again, and not a room post, and not one whose owner brain cannot read. (`confirm_refuses_what_is_not_the_persons_to_confirm`, `a_room_post_is_neither_offered_nor_confirmed`, `confirm_never_replaces_an_owner_it_cannot_read`, `an_owner_past_a_blank_or_comment_line_is_still_an_owner`)
 - A copy of a memory you marked still true loses that when the memory changes: the words are new. (`a_confirmed_copy_still_follows_its_source`)

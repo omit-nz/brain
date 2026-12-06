@@ -218,14 +218,17 @@ fn each_kind_has_its_own_file_and_pointer() {
 
 #[test]
 fn a_file_of_brains_name_that_brain_did_not_make_is_left_and_its_kind_stays() {
-    let (mut index, mut memories) = feedback(170);
-    memories.add("project_a.md", Some(Group::Project), Some(date(2020, 1, 1)));
-    index.push_str(&line("project_a"));
+    let (mut index, mut memories) = feedback(130);
+    for i in 0..45 {
+        let name = format!("project_{i:03}");
+        memories.add(&format!("{name}.md"), Some(Group::Project), None);
+        index.push_str(&line(&name));
+    }
     let files = BrainFiles::from([(Group::Feedback, "my own notes\n".to_string())]);
     let plan = plan(&index, &files, &memories.of()).unwrap();
     assert!(!plan.files.contains_key(&Group::Feedback));
     assert!(plan.files[&Group::Project].is_some());
-    assert!(plan.over);
+    assert!(!plan.over);
     assert!(plan.index.contains("(feedback_000.md)"));
 }
 
@@ -345,12 +348,47 @@ fn targets_out_of_reach_take_no_more_than_gets_under_the_trigger() {
 }
 
 #[test]
-fn a_trigger_out_of_reach_takes_all_that_may_move() {
-    let (index, memories) = held_back(160, 10);
+fn a_trigger_out_of_reach_leaves_an_index_that_still_loads() {
+    for moving in [1, 10, 39] {
+        let (index, memories) = held_back(160, moving);
+        assert_eq!(plan(&index, &BrainFiles::new(), &memories.of()), None);
+    }
+}
+
+#[test]
+fn a_trigger_out_of_reach_moves_until_the_index_loads() {
+    let (index, memories) = held_back(160, 45);
     let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
-    assert_eq!(plan.moved, 10);
-    assert_eq!(lines(&plan.index), 161);
+    // 205 lines and a pointer: 6 leave for the 200 a session loads.
+    assert_eq!((plan.moved, lines(&plan.index)), (6, 200));
     assert!(plan.over);
+}
+
+#[test]
+fn a_trigger_out_of_reach_moves_until_the_bytes_load() {
+    let (moving, memories) = feedback(20);
+    let index = format!("{}\n{moving}", "x".repeat(24_500));
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    assert!(
+        (24_900..=25_000).contains(&plan.index.len()),
+        "{}",
+        plan.index.len()
+    );
+    assert!(plan.moved < 20);
+}
+
+#[test]
+fn a_load_limit_out_of_reach_takes_all_that_may_move() {
+    let (index, memories) = held_back(205, 10);
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    assert_eq!((plan.moved, lines(&plan.index)), (10, 206));
+}
+
+#[test]
+fn a_move_that_lowers_neither_lines_nor_bytes_is_not_made() {
+    // One line out and a longer pointer in.
+    let (index, memories) = held_back(205, 1);
+    assert_eq!(plan(&index, &BrainFiles::new(), &memories.of()), None);
 }
 
 #[test]
@@ -374,6 +412,19 @@ fn a_fence_closes_only_on_its_own_mark() {
         assert!(plan.index.contains(kept), "{kept}");
     }
     assert!(!plan.index.contains("(after.md)"));
+}
+
+#[test]
+fn inline_code_in_three_backticks_opens_no_fence() {
+    let (index, memories) = feedback(200);
+    for above in [
+        "```cargo test``` runs the suite\n",
+        "```a``` first\n```b``` second\n",
+    ] {
+        let index = format!("{above}{index}");
+        let plan = plan(&index, &BrainFiles::new(), &memories.of());
+        assert!(plan.is_some_and(|p| p.moved > 0), "{above}");
+    }
 }
 
 #[test]
