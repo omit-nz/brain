@@ -695,6 +695,143 @@ fn notes_tied_by_links_go_by_path_in_either_scope() {
     }
 }
 
+/// Copies of one text under one heading share a vector: of more than the 200 a lane keeps, the
+/// first by path are kept, whichever scope reads them and whatever order they were indexed in.
+#[test]
+fn notes_tied_by_vector_go_by_path_in_either_scope() {
+    let f = Fixture::new();
+    let text = "# Service\n\nthe automobile needs a service\n";
+    let put = |i: usize| f.put(&format!("s{i:03}.md"), text);
+    (200..260).for_each(put);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    (0..200).for_each(put);
+    f.pass(&mut idx);
+    f.share_all();
+    let p = Concepts::new();
+    idx.embed_pending(&p, 300, crate::today()).unwrap();
+    let want: Vec<String> = (0..200).map(|i| format!("s{i:03}.md")).collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let mut q = query("car");
+        q.limit = 300;
+        q.scope = scope;
+        assert_eq!(
+            paths(&idx.search(&q, Some(&p)).unwrap().hits),
+            want,
+            "{scope:?}"
+        );
+    }
+}
+
+/// Copies of one text score the same on words too: of more than the 200 a lane keeps, the first by
+/// path are kept.
+#[test]
+fn notes_tied_by_words_go_by_path_in_either_scope() {
+    let f = Fixture::new();
+    let put = |i: usize| f.put(&format!("s{i:03}.md"), "the automobile needs a service\n");
+    (200..260).for_each(put);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    (0..200).for_each(put);
+    f.pass(&mut idx);
+    f.share_all();
+    let want: Vec<String> = (0..200).map(|i| format!("s{i:03}.md")).collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let mut q = query("automobile");
+        q.limit = 300;
+        q.scope = scope;
+        assert_eq!(
+            paths(&idx.search(&q, None).unwrap().hits),
+            want,
+            "{scope:?}"
+        );
+    }
+}
+
+/// Copies tying below the cut go by path too.
+#[test]
+fn two_copies_tied_by_words_go_by_path() {
+    let f = Fixture::new();
+    f.put("b.md", "the automobile needs a service\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.put("a.md", "the automobile needs a service\n");
+    f.pass(&mut idx);
+    let hits = idx.search(&query("automobile"), None).unwrap().hits;
+    assert_eq!(paths(&hits), ["a.md", "b.md"]);
+}
+
+/// The tie that matters is the one at the cut, whatever scores better above it.
+#[test]
+fn a_tie_across_the_cut_under_better_notes_goes_by_path() {
+    let f = Fixture::new();
+    for i in 0..199 {
+        f.put(
+            &format!("b{i:03}.md"),
+            "the automobile needs a automobile\n",
+        );
+    }
+    f.put("s2.md", "the automobile needs a service\n");
+    f.put("s1.md", "the automobile needs a service\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.put("s0.md", "the automobile needs a service\n");
+    f.pass(&mut idx);
+    let mut q = query("automobile");
+    q.limit = 300;
+    let hits = idx.search(&q, None).unwrap().hits;
+    assert_eq!(hits.len(), 200);
+    assert_eq!(paths(&hits)[199], "s0.md");
+}
+
+/// Reading every match after a tie stays in the scope asked: private copies take none of the 200.
+#[test]
+fn a_shared_search_rereads_a_tie_in_its_own_scope() {
+    let f = Fixture::new();
+    let put = |i: usize| f.put(&format!("s{i:03}.md"), "the automobile needs a service\n");
+    (10..270).for_each(put);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    for i in 0..10 {
+        f.put(
+            &format!("s{i:03}.md"),
+            "---\nvisibility: private\n---\nthe automobile needs a service\n",
+        );
+    }
+    f.pass(&mut idx);
+    let mut q = query("automobile");
+    q.limit = 300;
+    q.scope = Scope::SharedOnly;
+    let want: Vec<String> = (10..210).map(|i| format!("s{i:03}.md")).collect();
+    assert_eq!(paths(&idx.search(&q, None).unwrap().hits), want);
+}
+
+/// A tie across the cut reads every match, and the word lane still votes for 200 of them only.
+#[test]
+fn a_note_past_the_word_cut_gets_no_word_vote() {
+    let f = Fixture::new();
+    for i in 0..259 {
+        f.put(
+            &format!("s{i:03}.md"),
+            "# Service\n\nthe automobile needs a service\n",
+        );
+    }
+    f.put("s259.md", "# Service\n\nthe automobile needs a car\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let p = Concepts::new();
+    idx.embed_pending(&p, 300, crate::today()).unwrap();
+    let mut q = query("automobile");
+    q.limit = 300;
+    let hits = idx.search(&q, Some(&p)).unwrap().hits;
+    // First by vector alone: one share of the vector weight, and nothing from words.
+    let last = hits.iter().find(|h| h.path == "s259.md").unwrap();
+    assert!((last.score - 1.0 / 6.0).abs() < 1e-9, "{}", last.score);
+}
+
 /// A link reaches the last by path of the notes that answer to its name, and a note linking
 /// itself weighs as if it did not.
 #[test]
