@@ -120,28 +120,36 @@ def latencies(brain, env, vault, mode, posts):
     return out
 
 
+def cpu_of_children():
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+
+
 def idle_cost(brain, env, vault, mode, seconds):
     TURNS.write_bytes(b"")
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    before = cpu_of_children()
     p = subprocess.Popen(
         watcher_command(brain, mode), env=env, cwd=vault, stdout=subprocess.DEVNULL
     )
     # The watch's own children, sampled every second: a poll turn's are counted by the loop
-    # itself, since they live shorter than a sample.
+    # itself, since they live shorter than a sample. The sampler's pgrep runs are children too,
+    # so their CPU is taken back out.
     children = set()
+    sampling = 0.0
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         time.sleep(1)
+        start = cpu_of_children()
         found = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True)
+        sampling += cpu_of_children() - start
         children.update(found.stdout.split())
     if p.poll() is not None:
         sys.exit(f"the {mode} watcher exited during the idle window")
     p.terminate()
     p.wait()
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
-    # A poll turn starts brain and grep.
-    procs = len(TURNS.read_bytes()) * 2 if mode == "poll" else len(children)
+    cpu = cpu_of_children() - before - sampling
+    # A poll turn starts a subshell, brain, grep and sleep.
+    procs = len(TURNS.read_bytes()) * 4 if mode == "poll" else len(children)
     return cpu * 3600 / seconds, procs * 3600 / seconds
 
 

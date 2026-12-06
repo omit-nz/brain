@@ -48,7 +48,7 @@ These figures come from `scripts/room-wake.py poll` on a scratch brain, running 
 
 Results:
 - Post-to-wake: median 22.437 s, worst 29.016 s (20 posts, 7 Dec 09:25 to 09:49, load 10 to 15).
-- Idle hour: 240 processes started by a timer (120 `brain`, each with a `grep`), counted over 10 idle minutes, using 1.36 to 1.73 CPU seconds across two runs.
+- Idle hour: 120 poll turns, counted over 10 idle minutes. Each turn starts a subshell, `brain`, `grep` and `sleep`, so about 480 processes started by a timer. They used 1.36 to 1.73 CPU seconds across two runs.
 - Every wake costs a full agent turn.
 
 ## Part 1: live on one machine
@@ -78,22 +78,26 @@ brain room watch [--room R] [--as NAME] [--named] [--once]
 - **`read_new` changes.** It gains a `keep` filter, applied to every unseen post before the page is cut, and `render` still returns how many from the front it showed. A post the watch marks seen without printing (its own) counts as shown. `room_new` and `brain room new` pass a filter that keeps everything, so they behave as now. This is what lets a filtered watch never go deaf behind 50 posts it skips.
 - **Output.** One line per post: the post fenced by `mcp::fence_post` (already `pub`, in the same binary), with every newline in the line written as `&#10;`. That is the body's, and the unreadable fence's path, which a file name can carry. `room_new`'s replies do not change.
 - **Writing.**
-  - Each line is written and flushed inside `render`.
-  - A post is marked seen only once its line is written. If the write fails, `render` reports nothing shown, so the post stays unseen for the next reader: delivery is at least once, never lost.
+  - The page is read under the reader's lock, its lines are written and flushed with no lock held, and what was written is then marked seen under the lock (`room::mark_seen`). A reader that stops draining its pipe blocks only its own watch, never a newer watch or a `room_new` under the same name.
+  - A post is marked seen only once its line is written. If the write fails, the post stays unseen for the next reader.
+  - What that promises: a line counts as written once it is in the pipe's buffer. A reader stopped with a line still in the buffer has lost it for that name, and `room_read` still shows it. A `room_new` under the same name while lines are being written can show a post the watch also prints. So delivery is at least once to a reader that stays, and never lost from the room.
   - A failed write means the reader is gone, and `watch` exits 0.
 - **A reader gone while idle.** On each wake and each safety re-read, `watch` also checks whether stdout's reader has gone. A new `brain-platform` check: `poll` for `POLLHUP` on Unix. Windows learns only at the next write. If the reader has gone, `watch` exits 0, so a watch left behind by an ended session does not linger more than 60 s.
 - **One watch per name: the newest wins.**
-  - A watch writes a token of its own into a file for (R, NAME) in brain's data folder when it starts. Before each read it checks the file still holds its token, and exits 0 when a newer watch has taken over.
+  - A watch writes a token of its own into a file for (R, NAME) in brain's data folder when it starts. Before each read and each line it checks the file still holds its token, and exits 0 when a newer watch has taken over, so one that loses mid-page stops printing there. An idle watch that lost learns so at its next wake, within 60 s, and prints nothing meanwhile.
   - A restarted watch (after a Monitor deadline, or a new session under the same name) is never refused and never waits on a stuck one.
   - Two watches would otherwise split the posts between them.
-- **Locks.** The seen set's lock becomes one per (R, NAME), not one for every room. A reader that stops draining its pipe holds up only its own name in its own room.
+  - A watch that gives way says so on stderr ("a newer watch for NAME in R took over"), and `room_join` tells the agent not to start it again then, so two sessions under one name do not take turns stopping each other.
+- **Locks.** The seen set's lock becomes one per (R, NAME), not one for every room. Released 0.7.0 still takes the old `data/rooms.lock`, so a 0.7.0 `room_new` running beside a new reader under the same name can show a post twice. It never loses one, and it stops once no 0.7.0 process is left.
 - **Waking.**
   - It wakes when R's folder changes, through a raw `notify` watcher (FSEvents on macOS, inotify on Linux, ReadDirectoryChangesW on Windows). That is the crate the daemon uses, with no debouncer, which would add 500 ms.
   - Only create, modify and remove events wake it (`EventKindMask::CORE`, as the daemon sets), and only for names not starting with `.`.
   - Its own reads raise no event it hears, so it cannot wake itself.
 - **Where the room is.** The folder comes from the room module (`room::folder`), never spelled out in `watch`. When rooms leave the vault for brain's data folder, as the own-store spec rules (docs/specs/2026-11-30-own-store.md), `watch` moves with them.
-- **A room with no posts yet.** `watch` makes the room's folder, the same one `post` makes, so a watch can start before the first post. While rooms live in the vault, this is the only thing `watch` adds there, and it is what a first post would add anyway.
-- **Partly written files.** brain's own writers write a post whole, through a temp file and rename (`create_new`). A post file that reads empty (an editor that writes in place) is skipped this time and read again at the next event.
+- **A room with no posts yet.** `watch` makes the room's folder when it starts, the same one `post` makes, so a watch can start before the first post. While rooms live in the vault, this is the only thing `watch` adds there, and it is what a first post would add anyway. It never makes the folder again: a room someone removed stays removed.
+- **Partly written files.** brain's own writers write a post whole, through a temp file and rename (`create_new`). A post file that reads empty (an editor that writes in place) is skipped this time and read again at the next event. A post that does not read (its frontmatter cut short) is left unseen until its file has stood 2 s, then named as unreadable. The watch reads again 2 s later rather than at the next re-read. A file with no time, or one dated ahead, is named at once.
+  - Not covered: a body written in place in more than one go, whose first part reads as a whole post. Telling it apart would hold every post back, and brain, iCloud and Dropbox all write whole files.
+- **A room made again.** inotify watches a folder, not a path, so a room removed or moved away and made again would go unheard. `watch` also watches the rooms folder, and on any event naming R's folder or the rooms folder, on a rescan, and at each safety re-read, it watches whichever of the two exist again.
 - **Safety re-read.** Every 60 s it re-reads the folder: one directory listing in its own process, starting no process. That catches an event the operating system dropped. The daemon's history is why: "a watch can be dead from the start" (ARCHITECTURE.md, daemon section).
 - **Ending.**
   - With `--once`, it exits after the first wake that printed anything.
@@ -108,16 +112,17 @@ brain room watch [--room R] [--as NAME] [--named] [--once]
   - then the command, `<the MCP server's own executable> room watch --room R --as NAME [--named]`, which works where `brain` is not on PATH. When the server runs under `BRAIN_HOME`, the command carries it, so the watch reads the same brain;
   - then one line: run it with the Monitor tool and restart it when its deadline ends it; with no Monitor, run it in the background with `--once` and run it again after each post; with neither, call `room_new` at the start of each turn.
 - **Instructions.** The server's instructions stay as they are. Their cap is 2,048 characters and they are at 2,040 (tests/it/mcp.rs:311-317), and the brain-first spec rules them "reworded, not extended". The guidance lives in the `room_join` tool description instead.
-- **What else changes with a new tool.** README waits for the release (Vision 8).
+- **What else changes with a new tool.**
   - The module doc of mcp.rs, which lists the room tools.
   - The tools/list test (tests/it/mcp.rs:207-220).
+  - Not README: a public line says only what the published release does, so README moves with the release (Vision 8).
 
 ### Proof
 
 `scripts/room-wake.py` measures `poll` (today) and `watch` the same way.
 
 - **Latency.** Post-to-wake over 20 posts.
-- **Idle cost.** Over 10 minutes (`--idle 600`): CPU seconds, and the number of processes the watcher started, counted rather than computed.
+- **Idle cost.** Over 10 minutes (`--idle 600`): CPU seconds, without the script's own sampling, and the processes the watcher started. For `poll` that is its turns, counted, times the four processes each starts. For `watch` it is its children, sampled each second. `room_watch.rs` starts no process at all, which the sample confirms rather than proves.
 - **Self-checks.** The script fails if a `watch` process exits during the run, or is not alive when the idle window ends, so a crashing watch cannot pass.
 - **Bar.** Median and worst under 1 s on an unloaded Mac, and no process started by a timer.
 - **PR report.** The PR reports `poll` and `watch` from the same script on the same machine.
@@ -125,11 +130,14 @@ brain room watch [--room R] [--as NAME] [--named] [--once]
 An integration test holds the contract on every platform CI runs:
 
 - a post written while `watch` runs reaches stdout within a bound generous enough for a loaded runner;
-- own posts are skipped and stay unseen;
+- own posts are never printed, and are marked seen;
 - `--named` filters, leaves the rest unseen, and still prints a named post that comes after more than 50 skipped ones;
 - `--once` exits after printing;
-- a second watch under the same name refuses;
-- a closed reader ends the watch with status 0, and the post that met the closed pipe is still unseen afterwards.
+- a newer watch under the same name takes over, and the older one says so and exits 0;
+- a watch whose reader stopped draining holds up no newer watch under its name;
+- a closed reader ends the watch with status 0, after a post or while idle;
+- a post written in two parts arrives whole, and a file name holding a newline is passed over;
+- a room removed and made again is still heard.
 
 ### Not in part 1
 
