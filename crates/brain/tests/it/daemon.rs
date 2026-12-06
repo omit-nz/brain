@@ -1788,3 +1788,119 @@ fn a_daemon_started_over_a_link_it_cannot_follow_says_so_and_exits() {
         || d.stderr(),
     );
 }
+
+/// A copy of the notes with no mark, which a hand-edited config names after the recorded folder is
+/// gone: the pass cannot tell it from the vault moved, and only a person can say.
+fn unmarked_copy_named_by_the_config(h: &Home, root: &std::path::Path) {
+    fs::create_dir(root.join("copy")).unwrap();
+    for entry in fs::read_dir(root.join("old")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != ".brain" && entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), root.join("copy").join(entry.file_name())).unwrap();
+        }
+    }
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let config = h.home.path().join("config/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let old = root.join("old").to_str().unwrap().to_string();
+    assert!(text.contains(&old), "{text}");
+    fs::write(
+        &config,
+        text.replace(&old, root.join("copy").to_str().unwrap()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_by_status_once() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let d = Daemon::start(&h);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    let said = h.run(&["status"]);
+    assert_eq!(
+        said.matches("looks like your vault moved").count(),
+        1,
+        "{said}"
+    );
+    // Two retries later, each failing the same way, it is not said again.
+    std::thread::sleep(Duration::from_secs(14));
+    assert!(!h.run(&["status"]).contains("looks like your vault moved"));
+}
+
+/// What a session is given at its start, with its folder at `cwd`.
+fn doubt_session_start(h: &Home, cwd: &std::path::Path) -> String {
+    let payload =
+        json!({ "session_id": "s-1", "cwd": cwd, "transcript_path": cwd.join("t.jsonl") });
+    let out = h
+        .brain()
+        .args(["hook", "session-start"])
+        .write_stdin(payload.to_string())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_to_the_next_session_once() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let d = Daemon::start(&h);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    let said = doubt_session_start(&h, &root);
+    assert!(said.contains("looks like your vault moved"), "{said}");
+    assert!(!doubt_session_start(&h, &root).contains("looks like your vault moved"));
+}
+
+#[test]
+fn a_doubt_left_by_an_earlier_daemon_is_taken_back_by_the_first_pass_that_goes_through() {
+    let (h, _) = movable();
+    h.run(&["index"]);
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .raise(
+            brain_index::store::DOUBT,
+            "the copy looks like your vault moved",
+        )
+        .unwrap();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let said = h.run(&["status"]);
+    assert!(!said.contains("looks like your vault moved"), "{said}");
+}
+
+#[test]
+fn a_doubt_a_later_pass_settles_is_not_said_after() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let d = Daemon::start(&h);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    // The recorded folder is there again, so the copy is a vault of its own and a pass goes through.
+    fs::create_dir(root.join("old")).unwrap();
+    until(
+        "a pass that went through",
+        || d.stderr().contains("\npass ") && d.stderr().contains(" added"),
+        || d.stderr(),
+    );
+    assert!(
+        !h.run(&["status"]).contains("looks like your vault moved"),
+        "{}",
+        d.stderr()
+    );
+}

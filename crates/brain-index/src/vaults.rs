@@ -263,27 +263,32 @@ fn overlap(
     Ok(held as f64 / recorded.len().max(1) as f64)
 }
 
+/// What a pass fails with when it cannot tell whether the folder at `root` is a vault brain
+/// knows: the question only a person can answer.
+#[derive(Debug)]
+pub struct Doubted(pub String);
+
+impl std::fmt::Display for Doubted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Doubted {}
+
 /// What a pass says when it cannot tell whether the folder at `root` is a vault brain knows.
-pub(crate) fn question(
-    conn: &Connection,
-    store: &str,
-    root: &Path,
-    doubt: &Doubt,
-) -> anyhow::Result<String> {
+pub(crate) fn question(root: &Path, doubt: &Doubt) -> String {
     let here = root.display();
-    Ok(match doubt {
+    match doubt {
         Doubt::TwoFolders { recorded } => format!(
-            "brain cannot tell which folder is your vault, {recorded} or {here}; run `brain init` \
-             in the one you mean"
+            "brain cannot tell which folder is your vault, {recorded} or {here}, so it has left \
+             both as they were"
         ),
-        Doubt::Overlap { vault, .. } => {
-            let percent = (overlap(conn, store, vault, &hashes(root))? * 100.0) as u32;
-            format!(
-                "{here} looks like your vault moved, holding {percent}% of its notes; run `brain \
-                 init` there to say so"
-            )
-        }
-    })
+        Doubt::Overlap { .. } => format!(
+            "{here} looks like your vault moved, holding at least half of its notes, so brain has \
+             left everything as it was"
+        ),
+    }
 }
 
 /// Points the vault `vault` at `root`, keeping where it was. One vault is at one path: another

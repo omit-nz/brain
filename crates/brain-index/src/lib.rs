@@ -27,7 +27,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
-pub use embed::{Embedded, HashEmbedder};
+pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
@@ -102,26 +102,30 @@ impl Index {
         Ok(unsaid)
     }
 
-    /// The notice `kind`, unless `door` has said it.
+    /// The notice `kind`, unless `door` has said these very words (or, as an earlier release
+    /// marked it, said the kind).
     pub fn notice(&self, kind: &str, door: store::Door) -> anyhow::Result<Option<String>> {
         Ok(self
             .conn
             .query_row(
                 "SELECT value FROM store.meta WHERE key = ?1
-                 AND NOT EXISTS (SELECT 1 FROM store.meta WHERE key = ?2)",
+                 AND NOT EXISTS (SELECT 1 FROM store.meta s WHERE s.key = ?2
+                                 AND (s.value = 'yes' OR s.value = store.meta.value))",
                 [store::notice_key(kind), store::said_key(kind, door)],
                 |r| r.get(0),
             )
             .optional()?)
     }
 
-    /// Records that `door` has said the notice `kind`. A store another writer holds is given up
-    /// on at once, since a session start has five seconds in all; the notice is then said again.
-    pub fn said(&self, kind: &str, door: store::Door) -> anyhow::Result<()> {
+    /// Records that `door` has said the notice `kind` in these `text` words, so a notice raised
+    /// with other words meanwhile is still said. A store another writer holds is given up on at
+    /// once, since a session start has five seconds in all; the notice is then said again.
+    pub fn said(&self, kind: &str, door: store::Door, text: &str) -> anyhow::Result<()> {
         self.conn.busy_timeout(Duration::from_millis(100))?;
         let wrote = self.conn.execute(
-            "INSERT INTO store.meta(key, value) VALUES (?1, 'yes') ON CONFLICT DO NOTHING",
-            [store::said_key(kind, door)],
+            "INSERT INTO store.meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [store::said_key(kind, door), text.to_string()],
         );
         self.conn.busy_timeout(Duration::from_millis(db::BUSY_MS))?;
         wrote?;

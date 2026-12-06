@@ -91,7 +91,7 @@ A release is a manifest and the notes it names.
 - The service accepts a release whose signature verifies against its configured public key, that names its id, whose notes match their hashes with none extra or missing and no path leaving the folder, whose number is one more than the current one and whose previous hash is the current manifest's. A note whose bytes were in the current release must carry the same approved time; any other must carry this release's.
 - A service holding no release for its current id and key takes any number, previous hash and approved times. That is the only first release.
 - A rebuilt server gets a new id, so no earlier release can be replayed to it. The specialist's next publish, on a yes, fills it, carrying every approved time forward.
-- The public key reaches the server once: connecting shows it as one line for the specialist to send to omit. A lost or changed key means a new key and a new id; the server serves what it has until the first release under them.
+- The public key reaches the server once: connecting shows it as one line for the specialist to send to omit. A lost or changed key means a new key and a new id; a restart under them serves nothing, since the saved release does not verify under the new key and id, until the first release under them.
 
 omit holds the server, so omit could set another key or alter the server's disk. The specialist's computer reads the id, key fingerprint, number and manifest hash from `GET /v1/head` before a publish, and stops, saying so, when they are not what it left there. That shows a changed key or release. Alteration of the served index by someone with root on the server is not detected.
 
@@ -119,7 +119,7 @@ A note left out that the current release serves is therefore removed by the next
 
 ### Ruling 4: what is served is a passage, never rewritten
 
-Each note's body is cut into passages: at headings (outside code fences); a section too long at blank lines, then line ends, then sentence ends, then spaces. A passage with its title and heading is at most 380 tokens of the embedding model's tokenizer, and a question at most 120, so the two fit the 512 the models read. A test holds the cross-encoder to the same bound. A single word over the limit stops the publish and names the note. A passage's text is an exact slice of the approved note. Frontmatter is never served.
+Each note's body is cut into passages: at headings (outside code fences); a section too long at blank lines, then line ends, then sentence ends, then spaces (and in Chinese and Japanese, which write none, between characters). A passage with its title and heading is at most 380 tokens of the embedding model's tokenizer, and a question at most 120, so the two fit the 512 the models read. A test holds the cross-encoder to the same bound. A single word over the limit stops the publish and names the note. A passage's text is an exact slice of the approved note. Frontmatter is never served.
 
 The cut lives in `brain-release`, so the computer and the service cut alike. The service writes each release's passages into a folder of its own and indexes it with `brain_index`. Search, vectors, the cross-encoder and its floor are brain's. This is a rule for the service, not the long-notes spec brain still owes its own search. Both models are English.
 

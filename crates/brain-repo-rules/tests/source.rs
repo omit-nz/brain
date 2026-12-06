@@ -11,6 +11,8 @@ const LAYERS: &[&str] = &[
     "brain-platform",
     "brain-note",
     "brain-index",
+    "brain-release",
+    "brain-serve",
     "brain-reflex",
     "brain",
     "brain-usage",
