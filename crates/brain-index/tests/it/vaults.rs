@@ -352,6 +352,7 @@ fn a_pass_that_must_ask_changes_nothing() {
     let before = (m.vaults(), m.kept(), m.f.fts("note").len());
     let said = format!("{:#}", m.try_pass("copy").unwrap_err());
     assert!(said.contains("cannot tell which folder"), "{said}");
+    assert!(!said.contains('`'), "{said}");
     assert_eq!((m.vaults(), m.kept(), m.f.fts("note").len()), before);
 
     // The recorded folder gone, and most of its notes here with no mark.
@@ -621,6 +622,28 @@ fn a_door_marks_the_words_it_said_so_words_raised_meanwhile_are_still_said() {
     }
     let next = idx.notices(Door::Status).unwrap();
     assert_eq!(next, [(DOUBT, "which folder, now?".to_string())]);
+}
+
+#[test]
+fn a_said_mark_an_earlier_release_left_as_yes_still_counts_until_new_words() {
+    use brain_index::store::{DOUBT, Door};
+    let m = Moved::new(1);
+    let store = Store::open(m.f.data.path()).unwrap();
+    store.raise(DOUBT, "which folder?").unwrap();
+    Connection::open(m.f.store_db())
+        .unwrap()
+        .execute(
+            "INSERT INTO meta(key, value) VALUES ('notice.doubt.said.status', 'yes')",
+            [],
+        )
+        .unwrap();
+    let idx = brain_index::Index::open(m.f.data.path()).unwrap();
+    assert_eq!(idx.notice(DOUBT, Door::Status).unwrap(), None);
+    store.raise(DOUBT, "which folder, now?").unwrap();
+    assert_eq!(
+        idx.notice(DOUBT, Door::Status).unwrap().as_deref(),
+        Some("which folder, now?")
+    );
 }
 
 #[test]
