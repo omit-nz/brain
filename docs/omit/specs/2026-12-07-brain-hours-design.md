@@ -102,19 +102,21 @@ Filled once from the old capture's client list where there is one (menu bar call
 
 ### 4. Classifying: rules first
 
-**Rule order, amended 7 December 10:12 (chief of staff, on the person's word):** the person works mostly through agent sessions whose folder and window title name no client, so the records those sessions keep lead and screen titles are the weak signal. The order becomes: (1) a decision line quoting the person in a room post at that minute ("<name> HH:MM: ..."), mapped to the room or lane it names; (2) the lane's room and brief naming a client, through a `room` sign in the directory; (3) the repository or worktree of the session the person typed into (rule 2 below); (4) branch and PR names; (5) the web rule; (6) window title words. A typed turn is a human-origin turn that is not a session's first turn (a launch prompt) and not a watcher or agent message. Measured by hand on 09:00 to 10:00 that day: 32 typed turns, all into sessions whose folder named no client; room decision lines placed the hour (private note). The plan folds this before H2.T3 is built.
+**Rule order, amended 7 December 10:12 (chief of staff, on the person's word):** the person works mostly through agent sessions whose folder and window title name no client, so the records those sessions keep lead and screen titles are the weak signal. The order becomes: (1) a decision line quoting the person in a room post at that minute ("<name> HH:MM: ..."), mapped to the room or lane it names; (2) the lane's room and brief naming a client, through a `room` sign in the directory; (3) the repository or worktree of the session the person typed into (the repository rule below); (4) branch and PR names; (5) the web rule; (6) window title words. A typed turn is a human-origin turn that is not a session's first turn (a launch prompt) and not a watcher or agent message. Measured by hand on 09:00 to 10:00 that day: 32 typed turns, all into sessions whose folder named no client; room decision lines placed the hour (private note). Folded into the list below and the plan (H2.T3, H2.T3b).
 
-Each closed segment gets a client and maybe a project, or nothing, by the first rule that decides:
+Segments are cut into 5-minute wall-clock blocks and at 04:00. Each piece gets a client and maybe a project, or nothing, by the first rule that decides, with the signals at the piece's end:
 
-1. **Private or idle:** not counted.
-2. **Repository:** a terminal or editor in front, sessions switched on, and a session the person typed into within the last 10 minutes (person-typed exchanges, newest `at`): the session's `cwd`, resolved to its git top level and remote, matched against `repo` signs. Worktrees resolve to their main repository. The repository is looked up at classify time and never stored in clear; a keyed hash of it is kept so a directory change can re-run the rule. With sessions off, this rule does not decide.
-3. **Web:** the page's host and path against `url` signs and client domains, longest match.
-4. **Title words:** the folded window title (lowercase, accents folded, `&` as and, punctuation as space) contains exactly one client's name or one project's `word` sign.
-5. **Otherwise undecided.**
+- **Private or idle:** not counted.
+- **Line:** a terminal or editor in front, and lines quoting the person ("<name> HH:MM", their name from brain's setup) at the newest stamped minute within the last 10 minutes, in any room: the client a line's words name (exactly one client name or project `word` sign), else the client of its room's `room` sign. When lines relayed into several rooms disagree, this rule does not decide. Line text is held for the pass only.
+- **Repository:** a terminal or editor in front, sessions switched on, and a session the person typed into within the last 10 minutes (newest typed exchange): the session's `cwd`, resolved to its git top level and remote, matched against `repo` signs. Worktrees resolve to their main repository. A typed turn has human origin, is not an agent's and is not the session's launch prompt. With sessions off, this rule does not decide.
+- **Branch:** that typed exchange's branch against `branch` signs, longest prefix.
+- **Web:** the page's host and path against `url` signs and client domains, longest match.
+- **Title words:** the folded window title (lowercase, accents folded, `&` as and, punctuation as space) contains exactly one client's name or one project's `word` sign.
+- **Otherwise undecided.**
 
-Segments are cut into 5-minute wall-clock blocks. A block's undecided seconds stay unassigned unless the model stage takes them (section 6). My call on 10 minutes for rule 2: the person's prompts in a busy session are often minutes apart, and a longer window credits the last repository after they have moved on.
+Signals arrive late (a session is read once it has been quiet for 10 minutes, a quote is posted after the minute it cites), so each pass classifies again the segments of the last 24 hours. A piece's undecided seconds stay unassigned unless the model stage takes them (section 6). My call on 10 minutes: the person's prompts in a busy session are often minutes apart, and a longer window credits the last repository after they have moved on. Lane briefs, PR names, and a lane's room deciding without a line are not read (plan, Not Built).
 
-Rule 2 is spiked before it is built (slice 2): on fixtures shaped like real session records, check that person-typed turns are told apart from turns a hook, a room watcher or another session wrote, since many sessions run that the person never typed into, and measure how often two repositories were typed into within the same 10 minutes.
+The repository rule is spiked before it is built (slice 2): on fixtures shaped like real session records, check that person-typed turns are told apart from turns a hook, a room watcher, an SDK caller or another session wrote, since many sessions run that the person never typed into, and measure how often two repositories were typed into within the same 10 minutes.
 
 ### 5. The filter on the Mac
 
@@ -123,7 +125,7 @@ A block goes to a model only if every segment in it passes. A block with any of 
 - a private or gated segment (secure input, a private window, a disabled app or domain);
 - a password manager, a bank, payment or accounting app or site (additions to the catalogue's existing finance entries), a personal chat, a mail app or webmail, so no mail subject or body goes;
 - a no-ai client matched by the old filter's rules (company, domain, name, a contact's name or email in the title, URL or text), ported with their tests;
-- a folder the person names as private, matched on the cwd of the session rule 2 looked at and on window titles;
+- a folder the person names as private, matched on the cwd of the session the repository rule looked at and on window titles;
 - an unreadable hours store or directory: every block is held, never sent on a partial list.
 
 Text that does go is scrubbed by the port's secret, card, code, key and token scrubbing (strict for terminals and editors), then every contact name, email address and phone number in the directory is replaced by a placeholder. No-ai clients are left out of the directory sent.
@@ -152,14 +154,14 @@ Off until slice 6 and the person's yes.
 
 ### 8. Turning it on
 
-One window, after screen context is on: "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves? You check them once a week." Off by default. My call: separate from screen context's own question, since a person can want screen history without hours. Turning hours on does not switch sessions on; the window says rule 2 needs them when they are off.
+One window, after screen context is on: "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves? You check them once a week." Off by default. My call: separate from screen context's own question, since a person can want screen history without hours. Turning hours on does not switch sessions on; when they are off, the window says terminal work is then placed only from the person's decisions in rooms.
 
 ## Slices
 
 Each is one PR, tests first, synthetic fixtures only until a live run. Releases ask the chief. A new mechanism (the bridge reader, the model call path) gets a cold review before its PR is queued.
 
 1. **Take over #47.** Rebase onto main, credit it in the PR, finish menu bar slice 1a with the changes above: no text table, client tables out, `company_seconds` out, the one-door rule and canary proof (with the hours store added to the canary check).
-2. **Hours store, directory and rules.** `hours.db`, `projects`, `project_signs`, `brain clients`, the `clients` agent tool with the person-only loosening window, the four rules on fake segments and fixture session records (rule 2 spiked first), `hour_spans` with keys and overlaps, `brain hours`.
+2. **Hours store, directory and rules.** `hours.db`, `projects`, `project_signs`, `brain clients`, the `clients` agent tool with the person-only loosening window, the rules on fake segments, fixture session records and room posts (the repository rule spiked first), `hour_spans` with keys and overlaps, `brain hours`.
 3. **The bridge** (question 1). Every hour, a read-only open of the old capture's segment rows (never its text table), classified in memory by slice 2's rules into `hour_spans`, source `rules`, key the old segment's uid. Titles and URLs never leave memory. A missing, locked or unknown-schema file writes nothing that hour and shows as a gap in `brain hours`, never as zero. The bridge stops at the switch (slice 5): it covers time up to the switch, brain's capture covers time after. Its live run reads counts only.
 4. **Review.** The weekly window, the `hours` agent tool, locking and reopening, accuracy counts, `brain hours import`.
 5. **Capture on a Mac and the switch.** Menu bar slices 1b, 3 and 4 (Keychain, probe, permission, daemon thread, the menu, the switch from the old capture), with section 2's catalogue change, classification inside the capture module, and the hours question. A live run on the person's Mac reports counts only.
