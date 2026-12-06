@@ -80,6 +80,8 @@ struct Pass {
     /// Projects whose index stays over the trigger.
     over: Vec<String>,
     skipped: Vec<String>,
+    /// Files of brain's names that brain does not take back.
+    not_ours: Vec<String>,
 }
 
 impl Pass {
@@ -155,13 +157,14 @@ fn open(dir: &Path) -> Result<Option<(String, BrainFiles)>, String> {
     Ok(Some((index, files)))
 }
 
-/// What the memory `name` in `dir` says; `None` when it is gone. One that cannot be read is
-/// there, and its line stays.
+/// What the memory `name` in `dir` says; `None` when it is gone. One that is a link, which the
+/// import does not read either, or that cannot be read is there, and its line stays.
 fn facts(dir: &Path, name: &str) -> Option<Facts> {
-    match fs::read(dir.join(name)) {
-        Ok(bytes) => Some(trim_facts(&String::from_utf8_lossy(&bytes), name)),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(_) => Some(Facts {
+    let path = dir.join(name);
+    match (!is_link(&path)).then(|| fs::read(&path)) {
+        Some(Ok(bytes)) => Some(trim_facts(&String::from_utf8_lossy(&bytes), name)),
+        Some(Err(e)) if e.kind() == ErrorKind::NotFound => None,
+        _ => Some(Facts {
             group: None,
             day: None,
             pinned: true,
@@ -268,6 +271,12 @@ fn pass(
                 continue;
             }
         };
+        out.not_ours.extend(trim::not_ours(&files).map(|g| {
+            format!(
+                "{project}: {} does not begin with brain's first line",
+                g.file()
+            )
+        }));
         let Some(plan) = how(&dir, &index, &files) else {
             if trim::over(&index) {
                 out.over.push(project);
@@ -380,6 +389,7 @@ impl Trimmer {
             .asked_at
             .is_none_or(|at| now.duration_since(at) >= ASK_AGAIN);
         if state.on != Some(false)
+            && dialog::can_ask()
             && self.asking.is_none()
             && !self.no_window
             && !another_window
@@ -446,7 +456,7 @@ pub fn undo(dirs: &Dirs) -> anyhow::Result<String> {
     };
     let done = pass(dirs, &followed, |_, index, files| trim::undo(index, files))?;
     let mut said = format!("memory trim: off; {} lines put back", done.moved);
-    for left in &done.skipped {
+    for left in done.skipped.iter().chain(&done.not_ours) {
         said.push_str(&format!("\nmemory trim: left alone: {left}"));
     }
     Ok(said)
@@ -472,5 +482,152 @@ mod tests {
         kept.sort_unstable();
         let newest: Vec<u32> = std::iter::once(0).chain(11..30).collect();
         assert_eq!(kept, newest);
+    }
+
+    fn put(dir: &Path, name: &str, text: &str) {
+        write_atomic(dir, Path::new(name), text.as_bytes(), Privacy::Normal).unwrap();
+    }
+
+    fn read(dir: &Path, name: &str) -> String {
+        fs::read_to_string(dir.join(name)).unwrap()
+    }
+
+    /// A followed folder with one memory folder, whose index lists 200 feedback memories with no
+    /// day of their own.
+    struct Long {
+        _home: tempfile::TempDir,
+        dirs: Dirs,
+        followed: PathBuf,
+        memory: PathBuf,
+    }
+
+    fn long_index() -> Long {
+        let home = tempfile::tempdir().unwrap();
+        let followed = home.path().join("projects");
+        let memory = followed.join("p").join("memory");
+        let mut index = String::new();
+        for i in 0..200 {
+            let name = format!("feedback_{i:03}.md");
+            put(home.path(), &format!("projects/p/memory/{name}"), "rule\n");
+            index.push_str(&format!("- [{i}]({name}): rule {i}\n"));
+        }
+        put(&memory, INDEX, &index);
+        Long {
+            dirs: Dirs::from_home(home.path()),
+            _home: home,
+            followed,
+            memory,
+        }
+    }
+
+    /// A pass during which a session saves `name`, after brain has read it and before it writes.
+    fn pass_with_a_save(long: &Long, name: &str, saved: &str) -> Pass {
+        pass(&long.dirs, &long.followed, |dir, index, files| {
+            let plan = trim::plan(index, files, &|memory| facts(dir, memory));
+            put(dir, name, saved);
+            plan
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn an_index_saved_since_it_was_read_stops_the_pass() {
+        let long = long_index();
+        let done = pass_with_a_save(&long, INDEX, "a session's index\n");
+        assert_eq!((done.moved, done.changed.len()), (0, 0));
+        assert!(
+            done.skipped[0].contains("MEMORY.md changed since it was read"),
+            "{:?}",
+            done.skipped
+        );
+        assert_eq!(read(&long.memory, INDEX), "a session's index\n");
+    }
+
+    #[test]
+    fn a_file_of_brains_saved_since_it_was_read_is_not_written_over() {
+        let long = long_index();
+        trimmed(&long.dirs, &long.followed).unwrap();
+        let file = Group::Feedback.file();
+        // A moved memory is gone, so brain's file is due a rewrite.
+        remove(&long.memory.join("feedback_000.md")).unwrap();
+        let done = pass_with_a_save(&long, file, "a session's words\n");
+        assert!(
+            done.skipped[0].contains("changed since it was read"),
+            "{:?}",
+            done.skipped
+        );
+        assert_eq!(read(&long.memory, file), "a session's words\n");
+    }
+
+    #[test]
+    fn a_file_of_brains_saved_since_it_was_read_is_not_removed() {
+        let long = long_index();
+        trimmed(&long.dirs, &long.followed).unwrap();
+        let file = Group::Feedback.file();
+        for i in 0..200 {
+            remove(&long.memory.join(format!("feedback_{i:03}.md"))).unwrap();
+        }
+        let saved = format!("{}a session's line\n", read(&long.memory, file));
+        pass_with_a_save(&long, file, &saved);
+        // The pass got past the index, to the files that go.
+        assert!(!read(&long.memory, INDEX).contains(file));
+        assert_eq!(read(&long.memory, file), saved);
+    }
+
+    #[test]
+    fn a_memory_says_its_kind_and_whether_its_line_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = |name: &str, memory: &str| {
+            put(dir.path(), name, memory);
+            let facts = facts(dir.path(), name).unwrap();
+            (facts.group, facts.pinned)
+        };
+        let moves = |group| (Some(group), false);
+        let top = "---\ntype: reference\n---\n";
+        assert_eq!(said("a.md", top), moves(Group::Reference));
+        let under = "---\nmetadata:\n  type: project\n---\n";
+        assert_eq!(said("b.md", under), moves(Group::Project));
+        // The type is asked first, and the name only where there is none.
+        assert_eq!(
+            said("feedback_c.md", "---\ntype: user\n---\n"),
+            (None, false)
+        );
+        assert_eq!(said("feedback_d.md", "words\n"), moves(Group::Feedback));
+        let untyped = "---\nname: e\n---\n";
+        assert_eq!(said("project-e.md", untyped), moves(Group::Project));
+        assert_eq!(said("f.md", "words\n"), (None, false));
+        let pinned = (Some(Group::Feedback), true);
+        assert_eq!(said("feedback_g.md", "---\npinned: true\n---\n"), pinned);
+        let under = "---\nmetadata:\n  pinned: true\n---\n";
+        assert_eq!(said("feedback_h.md", under), pinned);
+    }
+
+    #[test]
+    fn a_memory_that_cannot_be_read_is_there_and_its_line_stays() {
+        let long = long_index();
+        // A folder under a memory's name is there, and reading it fails.
+        let unreadable = |name: &str| {
+            remove(&long.memory.join(name)).unwrap();
+            create_dir_private(&long.memory.join(name)).unwrap();
+        };
+        unreadable("feedback_000.md");
+        trimmed(&long.dirs, &long.followed).unwrap();
+        assert!(read(&long.memory, INDEX).contains("(feedback_000.md)"));
+        unreadable("feedback_001.md");
+        assert_eq!(trimmed(&long.dirs, &long.followed).unwrap().dropped, 0);
+        assert!(read(&long.memory, Group::Feedback.file()).contains("(feedback_001.md)"));
+    }
+
+    #[test]
+    fn a_file_set_aside_keeps_its_line_whatever_it_says() {
+        let long = long_index();
+        let area = "---\ntype: project\nmodified: 2020-01-01\n---\n";
+        put(&long.memory, "_index_project.md", area);
+        let line = "- [area](_index_project.md): a hand file\n";
+        let index = format!("{line}{}", read(&long.memory, INDEX));
+        put(&long.memory, INDEX, &index);
+        assert!(trimmed(&long.dirs, &long.followed).unwrap().moved > 0);
+        assert!(read(&long.memory, INDEX).contains(line));
+        assert!(!long.memory.join(Group::Project.file()).exists());
     }
 }

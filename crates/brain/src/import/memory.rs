@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use brain_note::memory_trim::{Facts, Group};
+use brain_note::memory_trim::{Facts, Group, is_memory};
 use brain_note::{
     Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, WITHHELD, holds_secret, text_of,
 };
@@ -19,13 +19,8 @@ pub fn any(root: &Path) -> bool {
     let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
     listed(root).any(|project| {
         listed(&project.path().join("memory"))
-            .any(|file| wanted(&file.file_name().to_string_lossy()))
+            .any(|file| is_memory(&file.file_name().to_string_lossy()))
     })
-}
-
-/// A memory's file name: Markdown, not the index and not one set aside.
-fn wanted(name: &str) -> bool {
-    name.ends_with(".md") && name != "MEMORY.md" && !name.starts_with(['_', '.'])
 }
 
 pub fn sources(
@@ -68,7 +63,7 @@ pub fn sources(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            if !wanted(&fname) || file.is_dir() {
+            if !is_memory(&fname) || file.is_dir() {
                 continue;
             }
             let key = format!("memory/{name}/{fname}");

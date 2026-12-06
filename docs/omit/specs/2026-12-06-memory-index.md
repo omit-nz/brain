@@ -1,6 +1,6 @@
 # memory trim: brain keeps Claude Code's memory index under its load limit
 
-Status: designed, not built. 6 December 2026. Written against `origin/main` at `9541ec7`. One cold review, its findings folded in; the folded text was not reviewed again.
+Status: built, not released. 6 December 2026. Written against `origin/main` at `9541ec7`. One cold review, its findings folded in; the folded text was not reviewed again.
 
 ## Why
 
@@ -12,7 +12,7 @@ Serves never in the way (2: it runs in the daemon and adds nothing to a hook or 
 
 ## Done means
 
-1. With a yes, every `MEMORY.md` in the followed projects folder that passes 155 lines or 19,000 bytes is brought to at most 135 lines and 16,500 bytes by the daemon's next pass, or as close as the rules below allow, which the daemon then logs. Both numbers sit under Claude Code's own reminder.
+1. With a yes, every `MEMORY.md` in the followed projects folder that passes 155 lines or 19,000 bytes is brought to at most 135 lines and 16,500 bytes by the daemon's next pass. Where the rules below put those out of reach, it is brought only to 155 lines and 19,000 bytes, or as close as they allow; an index left over either of those two is named in the daemon's log. All four numbers sit under Claude Code's own reminder.
 2. Every line moved is in a file beside the index, byte for byte.
 3. Every file brain rewrites or removes has a copy in brain's data folder first.
 4. Without a yes nothing in the projects folder is written.
@@ -30,14 +30,16 @@ brain writes three files of its own in a memory folder: `_brain_feedback.md`, `_
 
 ## Which lines move
 
-An entry is a line starting `- [`, outside a code fence or an HTML comment, whose first link names a Markdown file in the same folder, with the indented lines under it. It may move when:
+An entry is a line starting `- [`, outside a code fence or an HTML comment, whose first link names a Markdown file in the same folder, with the indented lines under it. A fence closes only on its own mark, at least as long, with nothing after it. An entry may move when:
 
-- that file exists and its name does not start with `_`;
+- that file exists and is a memory as the import names one: its name does not start with `_`;
+- it is not a link and can be read: otherwise it counts as there and its line stays;
+- the index lists it once: moved from one of two lines, the other would read as the newer one and the moved line would be dropped;
 - its kind is `feedback`, `project` or `reference`: its `type`, at the top or under `metadata` as the memory import reads it, and only when there is no `type`, the start of its file name up to `_` or `-`;
 - the memory does not say `pinned: true`, at the top or under `metadata`;
-- no indented line under it is itself an entry.
+- no indented line under it is itself an entry, and its lines leave no code fence or HTML comment open.
 
-Entries move oldest first, whatever their kind, until both targets are met. Age is the memory's own day (`import::memory::modified`), never the file's time. Entries with none move after all that have one. Ties go in index order. Each goes to the end of brain's file for its kind.
+Entries move oldest first, whatever their kind, until both targets are met. Where moving every entry that may would still not meet them, entries move only until the index is no longer over the trigger, and where that cannot be either, every entry that may move does. Age is the memory's own day (`import::memory::modified`), never the file's time. Entries with none move after all that have one. Ties go in index order. Each goes to the end of brain's file for its kind.
 
 The index gets one fixed pointer line for each of brain's files that holds an entry, above its first entry, saying what the file holds and to search it before related work. The targets count it.
 
@@ -51,11 +53,13 @@ Each pass first drops from brain's files any entry whose memory file is gone, an
 
 ## Writing
 
-In order: copy each file the pass will change into `memory-trim/` in brain's data folder; write brain's files; write `MEMORY.md` last. A write is skipped, and the pass stopped, when the file no longer holds what was read. A pass cut short leaves an entry in two places, and the next pass resolves it by the rule above. Before any write the plan is checked by count: every line read is in the planned files, but for the entries dropped by the rule above and brain's own header and pointer lines.
+In order: copy each file the pass will change into `memory-trim/` in brain's data folder; write brain's files; write `MEMORY.md` last. A write is skipped, and the pass stopped for that project, when the file no longer holds what was read; the new bytes are flushed to disk before that last look. A pass cut short leaves an entry in two places, and the next pass resolves it by the rule above. Before any write the plan is checked by count: every line read is in the planned files, but for the entries dropped by the rule above and brain's own header and pointer lines.
 
 Left alone, whole project: a linked project, memory folder, index or brain file; one that is not UTF-8; one that looks like it holds a key or password, so no copy ever holds one.
 
 Copies are owner only. One is taken only when the bytes differ from the newest copy; the first and the newest 19 of each file are kept. They are not searched or sent. A file brain rewrites keeps its permissions.
+
+Nothing else removes a copy. A line or file edited or removed at its source, a project renamed or removed, `off`, `undo`, `brain memory unfollow` and every purge of traces leave the copies, those of lines since removed included: they stay until the `memory-trim` folder in the data folder is deleted. A file that returns under the same name adds to its copies, and a renamed project starts its own. brain reads a copy only to tell whether the next one differs, so one a person edits stays as edited.
 
 ## Consent
 
@@ -63,9 +67,9 @@ Off until a yes. When memory is followed, a project's index is over the trigger 
 
 > Claude Code only loads the start of a project's memory index, and one of yours is near or past that point. May brain keep your indexes under it? Older lines move into files beside the index, which a session reads only when it looks. brain keeps a copy first.
 
-Buttons: Not now, Move older lines. Not now, a close, no answer or a daemon restart while it is open: asked again after 30 days. A window that cannot open is tried again when the daemon next starts. No window opens while a share window is open. A yes holds for the followed folder it was given for.
+Buttons: Not now, Move older lines. Not now, a close, no answer or a daemon restart while it is open: asked again after 30 days. A window that cannot open is tried again when the daemon next starts; where there are no windows the daemon tries none and logs nothing. No window opens while a share window is open. A yes holds for the followed folder it was given for.
 
-`brain memory trim on|off|undo` is for power users, tests and computers with no window (windows are macOS only). A typed `off` is never asked again. `undo` appends each entry in brain's files to the end of its index unless the index lists that memory, then removes brain's pointers and files, index first, with copies first, and sets off. A yes that arrives after `off` or `undo` is ignored.
+`brain memory trim on|off|undo` is for power users, tests and computers with no window (windows are macOS only). A typed `off` is never asked again. `undo` appends each entry in brain's files to the end of its index unless the index lists that memory, then removes brain's pointers and files, index first, with copies first, and sets off. A file of brain's name that no longer begins with brain's first line is not taken back: it stays, so does its pointer, and `undo` names it. A yes that arrives after `off` or `undo` is ignored.
 
 The answer is in `memory-trim.json` in the data folder, not `config.toml`: the last release does not read it and so changes no index. A file that cannot be read means off. The daemon's pass, the commands and the window's answer take `memory-trim.lock`. `brain memory run` moves nothing.
 
@@ -89,7 +93,7 @@ This is a duty of the daemon, not a `brain-reflex` reflex: those decide at a hoo
 
 ## How we know it works
 
-- Tests: one for each rule above, on the plan alone and through the daemon: every line kept, with CRLF and a file with no final newline; a second pass changes nothing; a cut-short pass resolves; a pinned entry stays; a deleted and a rewritten memory; a changed file stops the pass; someone else's file of brain's name; no write without a yes; each window outcome; undo.
+- Tests: one for each rule above, on the plan alone and through the daemon: every line kept, with CRLF and a file with no final newline; a second pass changes nothing; a cut-short pass resolves; a pinned, linked, unreadable, set aside or twice listed memory stays; targets and a trigger out of reach; a deleted and a rewritten memory; a changed file stops the pass; someone else's file of brain's name; no write without a yes; each window outcome; undo.
 - Proof: one pass over a scratch copy of the 6 December index and memories, kept outside this repo, counted before and after.
 - The last release beside `memory-trim.json`: a recorded run showing it changes no index.
 - Before release: the list the proof moved is read and rules that must stay loaded get `pinned: true` on the copy. Then five tasks that each need a moved rule, five headless runs each, beside the same with the rule loaded. The move ships only if the loaded runs follow their rule at least 20 times of 25 and the moved runs at least 7 for every 10 of those.

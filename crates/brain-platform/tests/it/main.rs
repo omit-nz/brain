@@ -80,6 +80,30 @@ fn a_replace_refuses_a_file_changed_since_it_was_read() {
     );
 }
 
+/// The flush is the slow part of a write, so a save made during it must still be seen.
+#[test]
+fn a_replace_compares_only_once_the_new_bytes_are_written() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("n.md");
+    fs::write(root.path().join(rel), "read\n").unwrap();
+    let held = || {
+        let mut held: Vec<String> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        held.sort();
+        held
+    };
+    let mut during = Vec::new();
+    let refuse = |_: Option<&[u8]>| {
+        during = held();
+        false
+    };
+    replace_unchanged(root.path(), rel, refuse, b"new\n", Privacy::Normal).unwrap_err();
+    assert_eq!(during, ["new\n", "read\n"]);
+    assert_eq!(held(), ["read\n"], "a refused write leaves nothing behind");
+}
+
 #[test]
 fn ensure_private_file_creates_once_and_tightens() {
     let root = tempfile::tempdir().unwrap();

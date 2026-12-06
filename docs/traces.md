@@ -28,6 +28,7 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   tool calls that named it, are purged at the next index pass, labelled verdicts too. That is tried once: what a pass that was cut short
   or a busy store misses ages out with the rest.
 - A pass of `brain memory trim` that changed an index records, for each project, how many lines it moved and dropped: no line and no file name.
+- Before `brain memory trim` or its `undo` changes a file it copies it into `memory-trim/` in brain's data folder, readable by you alone, never searched or sent: the first copy of each file and the newest 19. A copy is no trace and no purge reaches it. Copies stay, those of lines you have since removed included, through `trim off`, `trim undo` and `memory unfollow`, until you delete that folder.
 - A followed memory that `brain memory follow` archived is set aside, not removed: archiving purges
   nothing. brain tracks the file it would bring back, the latest one it archived for that project
   and file name, until a copy for them is in the vault again. Deleting a tracked file purges the

@@ -65,12 +65,90 @@ fn copy(h: &Home, n: u32) -> Option<String> {
 }
 
 #[test]
-fn nothing_moves_without_a_yes() {
+fn memory_run_moves_nothing_even_after_a_yes() {
     let claude = Claude::new(200);
     let h = claude.followed();
+    h.run(&["memory", "trim", "on"]);
+    let moved = claude.read("_brain_feedback.md").unwrap();
+    // A session writes the long index back.
+    fs::write(claude.dir().join("MEMORY.md"), &claude.index).unwrap();
     h.run(&["memory", "run"]);
     assert_eq!(claude.read("MEMORY.md").unwrap(), claude.index);
-    assert_eq!(claude.read("_brain_feedback.md"), None);
+    assert_eq!(claude.read("_brain_feedback.md").unwrap(), moved);
+}
+
+#[test]
+fn an_index_still_long_after_a_move_is_said() {
+    let claude = Claude::new(10);
+    let mut index = claude.index.clone();
+    for i in 0..160 {
+        let name = format!("user_{i:03}");
+        let memory = "---\nmetadata:\n  type: user\n---\nwho\n";
+        fs::write(claude.dir().join(format!("{name}.md")), memory).unwrap();
+        index.push_str(&format!("- [{name}]({name}.md): who {i}\n"));
+    }
+    fs::write(claude.dir().join("MEMORY.md"), &index).unwrap();
+    let h = claude.followed();
+    let said = h.run(&["memory", "trim", "on"]);
+    assert!(said.contains("10 moved"), "{said}");
+    let long = format!("{PROJECT}: the index is still long");
+    assert!(said.contains(&long), "{said}");
+}
+
+#[test]
+fn undo_leaves_a_file_that_lost_brains_first_line_and_says_so() {
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    h.run(&["memory", "trim", "on"]);
+    let moved = claude.read("_brain_feedback.md").unwrap();
+    let edited = moved.replacen('#', "# My", 1);
+    fs::write(claude.dir().join("_brain_feedback.md"), &edited).unwrap();
+    let said = h.run(&["memory", "trim", "undo"]);
+    assert!(
+        said.contains("left alone") && said.contains("_brain_feedback.md"),
+        "{said}"
+    );
+    assert_eq!(claude.read("_brain_feedback.md").unwrap(), edited);
+    let index = claude.read("MEMORY.md").unwrap();
+    assert!(index.contains("(_brain_feedback.md)"), "{index}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_memory_keeps_its_line() {
+    let claude = Claude::new(200);
+    // The oldest, so the first that would go.
+    let memory = claude.dir().join("feedback_000.md");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("feedback_000.md");
+    fs::rename(&memory, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &memory).unwrap();
+    let h = claude.followed();
+    h.run(&["memory", "trim", "on"]);
+    let index = claude.read("MEMORY.md").unwrap();
+    assert!(index.contains("(feedback_000.md)"), "{index}");
+    let moved = claude.read("_brain_feedback.md").unwrap();
+    assert!(moved.contains("(feedback_001.md)"), "{moved}");
+}
+
+#[cfg(not(target_os = "macos"))]
+mod windowless {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::daemon::Daemon;
+
+    #[test]
+    fn where_no_window_opens_the_daemon_tries_none_and_says_nothing() {
+        let claude = Claude::new(200);
+        let h = claude.followed();
+        let d = Daemon::start_with(&h, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+        d.wait_for_passes(1);
+        // Several looks, for what must not happen in them.
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!d.stderr().contains("memory trim"), "{}", d.stderr());
+        assert!(!h.home.path().join("data/memory-trim.json").exists());
+    }
 }
 
 #[test]

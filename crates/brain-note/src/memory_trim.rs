@@ -110,35 +110,63 @@ struct Entry<'a> {
     target: &'a str,
     /// An indented line under it is an entry too.
     nested: bool,
+    /// Its lines leave a code fence or an HTML comment open.
+    open: bool,
+}
+
+/// Markdown in a memory folder, but for the index and hidden files.
+fn markdown(name: &str) -> bool {
+    name.ends_with(".md") && name != "MEMORY.md" && !name.starts_with('.')
+}
+
+/// Whether a file of this name in a memory folder is a memory: not one set aside with `_`.
+pub fn is_memory(name: &str) -> bool {
+    markdown(name) && !name.starts_with('_')
 }
 
 fn target(line: &str) -> Option<&str> {
     let (_, link) = line.strip_prefix("- [")?.split_once("](")?;
     let (target, _) = link.split_once(')')?;
-    let beside = !target.contains(['/', '\\']) && !target.starts_with('.');
-    (beside && target.ends_with(".md") && target != "MEMORY.md").then_some(target)
+    (!target.contains(['/', '\\']) && markdown(target)).then_some(target)
+}
+
+/// The run of backticks or tildes `bare` starts with, when it is long enough to fence code.
+fn fence(bare: &str) -> Option<&str> {
+    let mark = bare.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let run = bare.len() - bare.trim_start_matches(mark).len();
+    (run >= 3).then(|| &bare[..run])
 }
 
 /// The entries of `lines`, none from inside a code fence or an HTML comment.
 fn entries<'a>(lines: &[&'a str]) -> Vec<Entry<'a>> {
     let mut out: Vec<Entry<'a>> = Vec::new();
-    let (mut fenced, mut comment, mut under) = (false, false, false);
+    // The mark of the code fence that is open.
+    let mut fenced: Option<&str> = None;
+    let (mut comment, mut under) = (false, false);
     for (i, &line) in lines.iter().enumerate() {
-        let hidden = fenced || comment;
+        let hidden = fenced.is_some() || comment;
         let bare = line.trim_start();
-        if comment {
-            comment = !line.contains("-->");
-        } else if bare.starts_with("```") || bare.starts_with("~~~") {
-            fenced = !fenced;
-        } else if !fenced {
-            comment = line
-                .rfind("<!--")
-                .is_some_and(|at| !line[at..].contains("-->"));
+        match fenced {
+            _ if comment => comment = !line.contains("-->"),
+            // A fence closes on its own mark, at least as long, with nothing after it.
+            Some(open) => {
+                let closes = fence(bare)
+                    .is_some_and(|m| m.starts_with(open) && bare[m.len()..].trim().is_empty());
+                fenced = fenced.filter(|_| !closes);
+            }
+            None => {
+                fenced = fence(bare);
+                comment = fenced.is_none()
+                    && line
+                        .rfind("<!--")
+                        .is_some_and(|at| !line[at..].contains("-->"));
+            }
         }
         if under && line.starts_with([' ', '\t']) && !bare.is_empty() {
             if let Some(entry) = out.last_mut() {
                 entry.lines.end = i + 1;
                 entry.nested |= bare.starts_with("- [");
+                entry.open = fenced.is_some() || comment;
             }
             continue;
         }
@@ -148,6 +176,7 @@ fn entries<'a>(lines: &[&'a str]) -> Vec<Entry<'a>> {
             lines: i..i + 1,
             target,
             nested: false,
+            open: false,
         }));
     }
     out
@@ -190,6 +219,9 @@ fn without(body: &str, drop: impl Fn(&str) -> bool) -> (String, Vec<String>) {
     (kept, gone.into_iter().map(|r| rows[r].concat()).collect())
 }
 
+/// The entries each of brain's files takes from the index, as the lines they are on.
+type Moved = BTreeMap<Group, Vec<Range<usize>>>;
+
 /// One pass over a memory folder's index: brain's files are brought true to the memories, and an
 /// index over the trigger gives up its oldest entries. `memory` answers `None` for a file that is
 /// not there. `None` when nothing is to change.
@@ -200,7 +232,11 @@ pub fn plan(
 ) -> Option<Plan> {
     let rows = lines(index);
     let found = entries(&rows);
-    let listed: BTreeSet<&str> = found.iter().map(|e| e.target).collect();
+    // How many entries list each memory.
+    let mut listed: BTreeMap<&str, usize> = BTreeMap::new();
+    for entry in &found {
+        *listed.entry(entry.target).or_default() += 1;
+    }
     let eol = eol_of(index);
 
     // Each of brain's files once what is no longer true has left it. A file of brain's name that
@@ -215,77 +251,90 @@ pub fn plan(
         let Some((first, rest)) = ours(group, text) else {
             continue;
         };
-        let (rest, gone) = without(rest, |t| listed.contains(t) || memory(t).is_none());
+        let (rest, gone) = without(rest, |t| listed.contains_key(t) || memory(t).is_none());
         dropped.extend(gone);
         bodies.insert(group, (first.to_string(), rest));
     }
 
-    let mut movable: Vec<(Option<Date>, usize, Group)> = found
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| !e.nested && !e.target.starts_with('_'))
-        .filter_map(|(at, e)| {
-            let facts = memory(e.target).filter(|f| !f.pinned)?;
-            let group = facts.group.filter(|g| bodies.contains_key(g))?;
-            Some((facts.day, at, group))
-        })
-        .collect();
-    // Oldest first; a memory with no day of its own counts as the newest.
-    movable.sort_by_key(|&(day, at, _)| (day.is_none(), day, at));
-
     let pointer_at = |group: Group| rows.iter().position(|l| l.trim_end() == group.pointer());
-    let mut moved: BTreeMap<Group, Vec<String>> = BTreeMap::new();
-    let filled = |group: Group, moved: &BTreeMap<Group, Vec<String>>| {
+    let filled = |group: Group, moved: &Moved| {
         let body = bodies.get(&group);
         moved.contains_key(&group) || body.is_some_and(|(_, rest)| !rest.trim().is_empty())
     };
-    let mut gone = BTreeSet::new();
-    if over(index) {
-        let (mut count, mut bytes) = (rows.len(), index.len());
-        for (_, at, group) in movable {
-            // What the pointers still to come add, and those about to leave take away.
-            let (mut more, mut weight, mut fewer, mut lighter) = (0, 0, 0, 0);
-            for &g in bodies.keys() {
-                match (filled(g, &moved), pointer_at(g)) {
-                    (true, None) => {
-                        more += 1;
-                        weight += g.pointer().len() + eol.len();
-                    }
-                    (false, Some(i)) => {
-                        fewer += 1;
-                        lighter += rows[i].len();
-                    }
-                    _ => {}
-                }
+    // The pointers the index lacks once `moved` has left it, and the rows of those that then lead
+    // nowhere.
+    let pointers = |moved: &Moved| {
+        let (mut add, mut remove) = (Vec::new(), Vec::new());
+        for &group in bodies.keys() {
+            match (filled(group, moved), pointer_at(group)) {
+                (true, None) => add.push(group),
+                (false, Some(i)) => remove.push(i),
+                _ => {}
             }
-            if count + more - fewer <= TO_LINES && bytes + weight - lighter <= TO_BYTES {
-                break;
-            }
-            let range = found[at].lines.clone();
-            let block = rows[range.clone()].concat();
-            count -= range.len();
-            bytes -= block.len();
-            gone.extend(range);
-            moved.entry(group).or_default().push(block);
         }
+        (add, remove)
+    };
+
+    let mut moved = Moved::new();
+    if over(index) {
+        // A memory listed twice stays: moved from one line, the other would read as the newer
+        // one and the moved line would be dropped.
+        let mut movable: Vec<(Option<Date>, usize, Group)> = found
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.nested && !e.open && is_memory(e.target) && listed[e.target] == 1)
+            .filter_map(|(at, e)| {
+                let facts = memory(e.target).filter(|f| !f.pinned)?;
+                let group = facts.group.filter(|g| bodies.contains_key(g))?;
+                Some((facts.day, at, group))
+            })
+            .collect();
+        // Oldest first; a memory with no day of its own counts as the newest.
+        movable.sort_by_key(|&(day, at, _)| (day.is_none(), day, at));
+
+        // Takes the oldest out until the index is within `lines` and `bytes`; where it cannot be,
+        // all of them are out. Says which are, and whether it got there.
+        let leave = |lines: usize, bytes: usize| {
+            let (mut moved, mut next) = (Moved::new(), movable.iter());
+            let (mut count, mut size) = (rows.len(), index.len());
+            loop {
+                let (add, remove) = pointers(&moved);
+                let added: usize = add.iter().map(|g| g.pointer().len() + eol.len()).sum();
+                let removed: usize = remove.iter().map(|&i| rows[i].len()).sum();
+                if count + add.len() - remove.len() <= lines && size + added - removed <= bytes {
+                    return (moved, true);
+                }
+                let Some(&(_, at, group)) = next.next() else {
+                    return (moved, false);
+                };
+                let range = found[at].lines.clone();
+                count -= range.len();
+                size -= rows[range.clone()].concat().len();
+                moved.entry(group).or_default().push(range);
+            }
+        };
+        let (aimed, there) = leave(TO_LINES, TO_BYTES);
+        // Targets out of reach take no more out than ends the index being over the trigger.
+        moved = if there {
+            aimed
+        } else {
+            leave(MOST_LINES, MOST_BYTES).0
+        };
     }
 
-    let mut pointers = String::new();
-    for &group in bodies.keys() {
-        match (filled(group, &moved), pointer_at(group)) {
-            (true, None) => append(&mut pointers, group.pointer(), eol),
-            (false, Some(i)) => {
-                gone.insert(i);
-            }
-            _ => {}
-        }
+    let (add, remove) = pointers(&moved);
+    let mut gone: BTreeSet<usize> = remove.into_iter().collect();
+    gone.extend(moved.values().flatten().cloned().flatten());
+    let mut new_pointers = String::new();
+    for group in add {
+        append(&mut new_pointers, group.pointer(), eol);
     }
     // New pointers go above the first entry, or at the end of an index with none.
     let first = found.first().map_or(rows.len(), |e| e.lines.start);
     let mut out = String::new();
     for i in 0..=rows.len() {
-        if i == first && !pointers.is_empty() {
-            append(&mut out, &pointers, eol);
+        if i == first && !new_pointers.is_empty() {
+            append(&mut out, &new_pointers, eol);
         }
         if let Some(row) = rows.get(i).filter(|_| !gone.contains(&i)) {
             out.push_str(row);
@@ -296,8 +345,8 @@ pub fn plan(
     for (&group, (header, rest)) in &bodies {
         let new = filled(group, &moved).then(|| {
             let mut text = format!("{header}{rest}");
-            for block in moved.get(&group).into_iter().flatten() {
-                append(&mut text, block, eol);
+            for range in moved.get(&group).into_iter().flatten() {
+                append(&mut text, &rows[range.clone()].concat(), eol);
             }
             text
         });
@@ -309,17 +358,29 @@ pub fn plan(
     finish(index, files, out, changed, moved, dropped)
 }
 
+/// The files of brain's names that do not begin with brain's line, which brain neither writes nor
+/// takes back.
+pub fn not_ours(files: &BrainFiles) -> impl Iterator<Item = Group> + '_ {
+    files
+        .iter()
+        .filter(|&(&group, text)| ours(group, text).is_none())
+        .map(|(&group, _)| group)
+}
+
 /// Puts what brain's files hold back at the end of the index, but for the memories it lists
-/// already, and takes brain's pointers and files away. `None` when brain has nothing here.
+/// already, and takes brain's pointers and files away. A file that is not brain's stays, and so
+/// does its pointer. `None` when brain has nothing here to take back.
 pub fn undo(index: &str, files: &BrainFiles) -> Option<Plan> {
     let rows = lines(index);
     let listed: BTreeSet<&str> = entries(&rows).iter().map(|e| e.target).collect();
     let eol = eol_of(index);
-    let mut out: String = rows
-        .iter()
-        .filter(|row| !Group::ALL.iter().any(|g| row.trim_end() == g.pointer()))
-        .copied()
-        .collect();
+    let stay: Vec<Group> = not_ours(files).collect();
+    let taken = |row: &str| {
+        Group::ALL
+            .iter()
+            .any(|g| !stay.contains(g) && row.trim_end() == g.pointer())
+    };
+    let mut out: String = rows.iter().filter(|row| !taken(row)).copied().collect();
     let (mut changed, mut dropped, mut moved) = (BTreeMap::new(), Vec::new(), 0);
     for (&group, text) in files {
         let Some((_, rest)) = ours(group, text) else {

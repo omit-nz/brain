@@ -1,6 +1,9 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 
-use brain_note::memory_trim::{BrainFiles, Facts, Group, MOST_BYTES, MOST_LINES, plan, undo};
+use brain_note::memory_trim::{
+    BrainFiles, Facts, Group, MOST_BYTES, MOST_LINES, is_memory, not_ours, plan, undo,
+};
 use jiff::civil::{Date, date};
 
 #[derive(Default)]
@@ -129,6 +132,11 @@ fn what_may_not_move_stays_and_undated_goes_last() {
     memories.add("nested.md", Some(Group::Feedback), Some(date(2020, 1, 1)));
     memories.add("fenced.md", Some(Group::Feedback), Some(date(2020, 1, 1)));
     memories.add("hidden.md", Some(Group::Feedback), Some(date(2020, 1, 1)));
+    memories.add(
+        "_index_project.md",
+        Some(Group::Project),
+        Some(date(2020, 1, 1)),
+    );
     let stay = [
         "# Rules\n",
         "- [me](user_me.md): who\n",
@@ -286,4 +294,143 @@ fn undo_leaves_the_newer_line_the_index_already_has() {
     let index = format!("{}- [again](feedback_000.md): reworded\n", first.index);
     let back = undo(&index, &files).unwrap();
     assert_eq!(back.index.matches("(feedback_000.md)").count(), 1);
+}
+
+#[test]
+fn no_memory_is_read_for_an_index_under_the_trigger() {
+    let (index, memories) = feedback(MOST_LINES);
+    let (of, read) = (memories.of(), Cell::new(0));
+    let counting = |name: &str| {
+        read.set(read.get() + 1);
+        of(name)
+    };
+    assert_eq!(plan(&index, &BrainFiles::new(), &counting), None);
+    assert_eq!(read.get(), 0);
+}
+
+#[test]
+fn a_memory_listed_twice_never_moves() {
+    let (mut index, mut memories) = feedback(155);
+    // With no day of their own, entries leave in index order: the second line would go last.
+    memories.0.values_mut().for_each(|f| f.day = None);
+    index.push_str("- [again](feedback_000.md): the part about tests\n");
+    let first = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    assert!(first.index.contains(&line("feedback_000")));
+    assert!(first.index.contains("the part about tests"));
+    let files = apply(&BrainFiles::new(), &first.files);
+    assert_eq!(plan(&first.index, &files, &memories.of()), None);
+}
+
+/// An index of `stay` entries that may not move, then `n` feedback entries.
+fn held_back(stay: usize, n: usize) -> (String, Memories) {
+    let (moving, mut memories) = feedback(n);
+    let mut index = String::new();
+    for i in 0..stay {
+        let name = format!("user_{i:03}");
+        memories.add(&format!("{name}.md"), None, None);
+        index.push_str(&line(&name));
+    }
+    (index + &moving, memories)
+}
+
+#[test]
+fn targets_out_of_reach_take_no_more_than_gets_under_the_trigger() {
+    let (index, memories) = held_back(150, 20);
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    // 170 lines and a pointer: 16 leave for 155, and 4 stay loaded.
+    assert_eq!(plan.moved, 16);
+    assert_eq!(lines(&plan.index), 155);
+    assert!(!plan.over);
+    assert!(plan.index.contains("(feedback_016.md)"));
+}
+
+#[test]
+fn a_trigger_out_of_reach_takes_all_that_may_move() {
+    let (index, memories) = held_back(160, 10);
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    assert_eq!(plan.moved, 10);
+    assert_eq!(lines(&plan.index), 161);
+    assert!(plan.over);
+}
+
+#[test]
+fn a_fence_closes_only_on_its_own_mark() {
+    let (index, mut memories) = feedback(170);
+    for name in ["tilde", "short", "worded", "after"] {
+        let name = format!("{name}.md");
+        memories.add(&name, Some(Group::Feedback), Some(date(2020, 1, 1)));
+    }
+    let stay = [
+        "```\n~~~\n- [tilde](tilde.md): another mark\n~~~\n```\n",
+        "````\n```\n- [short](short.md): a shorter run\n```\n````\n",
+        "~~~\n~~~text\n- [worded](worded.md): words after the mark\n~~~\n",
+    ];
+    // A longer run with only spaces after it closes, and neither a heading nor inline code opens
+    // another, so the entry under them is one.
+    let after = "```\ncode\n````  \n### rules\n`code` is no fence\n- [after](after.md): past\n";
+    let index = format!("{}{after}{index}", stay.concat());
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    for kept in stay {
+        assert!(plan.index.contains(kept), "{kept}");
+    }
+    assert!(!plan.index.contains("(after.md)"));
+}
+
+#[test]
+fn an_entry_that_leaves_a_comment_or_a_fence_open_stays() {
+    let (index, mut memories) = feedback(170);
+    for name in ["comment", "fence", "closed", "b"] {
+        let name = format!("{name}.md");
+        memories.add(&name, Some(Group::Feedback), Some(date(2020, 1, 1)));
+    }
+    let stay = [
+        "- [comment](comment.md): x\n  <!-- see below\n- [b](b.md): y\n-->\n",
+        "- [fence](fence.md): x\n  ```\n- [b](b.md): y\n```\n",
+    ];
+    // One opened and closed under its own entry leaves with it.
+    let closed = "- [closed](closed.md): x\n  <!--\n  aside\n  -->\n";
+    let index = format!("{}{closed}{index}", stay.concat());
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    for kept in stay {
+        assert!(plan.index.contains(kept), "{kept}");
+    }
+    assert!(
+        plan.files[&Group::Feedback]
+            .as_ref()
+            .unwrap()
+            .contains(closed)
+    );
+}
+
+#[test]
+fn undo_keeps_the_pointer_to_a_file_it_does_not_take_back() {
+    let (mut index, mut memories) = feedback(170);
+    memories.add("project_a.md", Some(Group::Project), Some(date(2020, 1, 1)));
+    index.push_str(&line("project_a"));
+    let first = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    let mut files = apply(&BrainFiles::new(), &first.files);
+    let edited = files[&Group::Feedback].replacen('#', "# My", 1);
+    files.insert(Group::Feedback, edited);
+    let back = undo(&first.index, &files).unwrap();
+    assert!(back.index.contains("(_brain_feedback.md)"));
+    assert!(!back.index.contains("(_brain_project.md)"));
+    assert!(!back.files.contains_key(&Group::Feedback));
+    assert_eq!(back.files[&Group::Project], None);
+    assert_eq!(not_ours(&files).collect::<Vec<_>>(), [Group::Feedback]);
+}
+
+#[test]
+fn a_memorys_name_is_markdown_but_not_the_index_a_hidden_file_or_one_set_aside() {
+    assert!(is_memory("feedback_a.md"));
+    for name in ["MEMORY.md", "_index_project.md", ".hidden.md", "notes.txt"] {
+        assert!(!is_memory(name), "{name}");
+    }
+}
+
+#[test]
+fn undo_takes_out_a_pointer_whose_file_is_gone() {
+    let (index, memories) = feedback(190);
+    let first = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    let back = undo(&first.index, &BrainFiles::new()).unwrap();
+    assert!(!back.index.contains("_brain_"));
 }
