@@ -379,6 +379,7 @@ dependencies = [
  "ed25519-dalek",
  "jiff",
  "ll-core",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
 ]
