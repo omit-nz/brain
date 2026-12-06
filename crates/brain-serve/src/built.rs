@@ -59,7 +59,7 @@ pub struct Built {
 }
 
 /// Clears `folder` and builds `release` in it: one note a passage in `notes/`, indexed in `data/`.
-/// `from` is the data folder of an earlier build whose vectors are taken over, never `folder`'s.
+/// `from` is the data folder of an earlier build whose vectors are taken over; `folder` is cleared first, so a `from` inside it gives nothing.
 pub fn build(
     folder: &Path,
     release: &Verified,

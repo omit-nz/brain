@@ -53,7 +53,7 @@ pub struct Service {
     building: Mutex<Option<String>>,
 }
 
-/// The claim on the build: held from the first look at a release until its switch is done or
+/// The claim on the build: held from before a next release is decided the second time until its switch is done or
 /// failed, and let go on a panic too.
 struct Claim<'a>(&'a Mutex<Option<String>>);
 
@@ -133,7 +133,7 @@ impl Service {
     }
 
     /// Accepts and saves a release, so a restart finishes it, then builds it and switches. The
-    /// served release and a refusal are answered whatever builds; a next release holds the claim
+    /// served release and a refusal of its signature or number are answered whatever builds; a next release holds the claim
     /// from before it is decided again, so what is decided about it holds until it is switched.
     pub fn take(&self, release: Release, now: Timestamp) -> Result<Taken, TakeError> {
         if let Accepted::Current = self.decide(release.clone())? {
