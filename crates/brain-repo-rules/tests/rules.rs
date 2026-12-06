@@ -1302,6 +1302,9 @@ const TOLD: &[&str] = &[
     "history",
     "confirmed_words",
     "supersessions",
+    "people",
+    "person_names",
+    "person_facts",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -1374,6 +1377,9 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "CREATE TRIGGER t AFTER INSERT ON notes BEGIN DELETE FROM history; END;",
         "UPDATE OR REPLACE notes SET path = 'a.md', here = 1, missed = 0;",
         "ALTER TABLE notes RENAME COLUMN owner TO add;",
+        "UPDATE person_facts SET state = 'granted';",
+        "UPDATE people SET kind = 'self';",
+        "UPDATE person_names SET folded = '';",
     ] {
         assert!(removes_told(planted), "{planted}");
     }
