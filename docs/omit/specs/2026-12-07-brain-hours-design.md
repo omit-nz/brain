@@ -5,7 +5,7 @@ Status: designed, not built. 7 December 2026. Written against brain `origin/main
 ## Questions for the chief
 
 1. Open question: **a bridge for the first weeks.** brain's own capture needs the port, the macOS probe, the menu and the switch before it may run (the menu bar spec: "No indicator, no capture", and its slice 4 runs on the person's go). The capture the port comes from is running today and keeps window metadata in its own file. Recommended: slice 3 classifies hours from a read-only open of that file's segment rows (app, title, URL, times; never its text table), so hours are logged from the first day they are needed. It reads the person's real screen metadata before the switch, so it needs their go, as the switch does. Without it, hours start with slice 5.
-2. Open question: **who turns the model stage on.** Recommended: it ships off; once one reviewed week of metadata-only hours is under 80 percent right, the chief says go and the person is asked the model question (section 5). If the person may be asked from the first day instead, slice 6 moves up and the measured week compares both.
+2. **Who turns the model stage on** (decided by the chief, 7 December, as recommended): it ships off, and comes on only after one reviewed week of metadata-only hours is under 80 percent right, on the chief's go and then the person's yes in a window (section 6).
 
 ## Rulings this spec holds to
 
@@ -161,7 +161,7 @@ Each is one PR, tests first, synthetic fixtures only until a live run. Releases 
 3. **The bridge** (question 1). Every hour, a read-only open of the old capture's segment rows (never its text table), classified in memory by slice 2's rules into `hour_spans`, source `rules`, key the old segment's uid. Titles and URLs never leave memory. A missing, locked or unknown-schema file writes nothing that hour and shows as a gap in `brain hours`, never as zero. The bridge stops at the switch (slice 5): it covers time up to the switch, brain's capture covers time after. Its live run reads counts only.
 4. **Review.** The weekly window, the `hours` agent tool, locking and reopening, accuracy counts, `brain hours import`.
 5. **Capture on a Mac and the switch.** Menu bar slices 1b, 3 and 4 (Keychain, probe, permission, daemon thread, the menu, the switch from the old capture), with section 2's catalogue change, classification inside the capture module, and the hours question. A live run on the person's Mac reports counts only.
-6. **The model stage** (question 2). The API client, the Keychain key, the filter, the block and window-change rules, the cap, cost counts, the question. A fixture set of at least 50 synthetic blocks with known clients, including filtered blocks that must never be sent, checked with the model call faked; one real call on a synthetic block.
+6. **The model stage** (question 2, decided). The API client, the Keychain key, the filter, the block and window-change rules, the cap, cost counts, the question. A fixture set of at least 50 synthetic blocks with known clients, including filtered blocks that must never be sent, checked with the model call faked; one real call on a synthetic block.
 
 Menu bar slices 2 (the read guard), 5 (calls) and 6 (release) stay with the menu bar plan.
 
