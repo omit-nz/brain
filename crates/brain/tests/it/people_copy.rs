@@ -158,7 +158,13 @@ fn a_copy_that_keeps_failing_is_said_once() {
     let folder = h.home.path().join("data").join("store-copies");
     let _ = fs::remove_dir_all(&folder);
     fs::write(&folder, "not a folder").unwrap();
-    let d = daemon(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DECLINE_LOOK_MS", "50"),
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+        ],
+    );
     d.wait_for_passes(1);
     decline(&h, "Ana Example", "room-one");
     until(
