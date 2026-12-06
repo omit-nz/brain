@@ -47,7 +47,7 @@ Arguments:
 
 The text arguments are recorded in the call trace as their length (`calls::counted`), as `capture` and `correct` are; `kind` is kept as given.
 
-Reply: "Recorded as miss <n>; it joins brain's search test set." Then, when `source` is not a note brain holds: "If the truth belongs in their notes, offer capture." When `shown` names a note: "If they agree it is out of date, offer correct on it." A `source` or `shown` that names no note is not an error: the report is kept as the session gave it.
+Reply: "Recorded as miss <n>; it joins brain's search test set." Then, when `source` is not a note brain holds: "If the truth belongs in their notes, offer capture." When `shown` names a note: "If they agree it is out of date or wrong, offer correct on it." A `source` or `shown` that names no note is not an error: the report is kept as the session gave it.
 
 ## The store
 
@@ -67,7 +67,7 @@ CREATE TABLE misses (
 );
 ```
 
-Each store names itself: the first report writes a random id under `meta` key `store`, so a report is `<store id>/<n>` wherever it is folded (several machines, a throwaway home). `activity.db` is kept when the index is rebuilt; nothing but `brain misses` reads `misses`, and the usage report gains no field. A report holds text a session wrote, which may quote a note: it stays on this machine, as a gap's question does. `docs/usage.md` and `docs/traces.md` say so.
+Each store names itself: the first report writes a random id under `meta` key `store`, so a report is `<store id>/<n>` wherever it is folded (several machines, a throwaway home). The migration moves `activity.db` to a version an older brain still running refuses, so its counts and gaps pause until it is restarted, as every migration does. `activity.db` is kept when the index is rebuilt; nothing but `brain misses` reads `misses`, and the usage report gains no field. A report holds text a session wrote, which may quote a note: it stays on this machine, as a gap's question does. `docs/usage.md` and `docs/traces.md` say so.
 
 ## Reports as cases
 
@@ -81,7 +81,7 @@ Each store names itself: the first report writes a random id under `meta` key `s
 
 - Notes are resolved when the cases are made, against the vault and index of the brain home `brain misses cases` runs in. `expect` is `[path]` when `source` names an indexed note there (an id, a vault path, or an absolute path inside the vault, written as the vault path), else `[]`. The MCP reply resolves the same way at report time, only to choose its advice.
 - `must_not_present_as_current` is `[path]` when `shown` resolves to a note, else `[]`.
-- Every case with `expect` empty carries `"status": "truth outside the notes"`, which `eval-search.py` prints beside "not measured"; it measures no case without an expected note unless it is `must_not_be_gap`.
+- Every case with `expect` empty carries `"status": "its source is no note brain holds"`, which `eval-search.py` prints beside "not measured"; it measures no case without an expected note unless it is `must_not_be_gap`.
 - `confirmed: false`: no person has checked the label. `eval-search.py` reads only the fields it knows.
 
 A note can move after its case is folded (an inbox note kept into a folder). `eval-search.py` today stops the whole gate when a case names a note that is not there. For a case with a `report`, it says "case <id>: not measured (its note has moved)" instead and goes on; a hand-written case still stops it, as now.

@@ -8,6 +8,7 @@ use std::path::Path;
 use brain_index::Index;
 use brain_index::activity::{Activity, Miss};
 use brain_note::Vault;
+use jiff::tz::TimeZone;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,12 +37,15 @@ impl Kind {
 /// The vault path of the indexed note `given` names: an id, a vault path, or an absolute path
 /// inside the vault. Anything else, a link say, names none.
 pub fn note(vault: &Vault, index: &Index, given: &str) -> anyhow::Result<Option<String>> {
-    let inside = std::fs::canonicalize(given).ok().and_then(|p| {
-        let root = std::fs::canonicalize(&vault.root).ok()?;
-        let rel = p.strip_prefix(root).ok()?;
-        let parts: Option<Vec<&str>> = rel.iter().map(|c| c.to_str()).collect();
-        Some(parts?.join("/"))
-    });
+    let absolute = Path::new(given).is_absolute().then_some(given);
+    let inside = absolute
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| {
+            let root = std::fs::canonicalize(&vault.root).ok()?;
+            let rel = p.strip_prefix(root).ok()?;
+            let parts: Option<Vec<&str>> = rel.iter().map(|c| c.to_str()).collect();
+            Some(parts?.join("/"))
+        });
     Ok(index
         .lookup(inside.as_deref().unwrap_or(given))?
         .map(|n| n.path))
@@ -87,7 +91,7 @@ pub fn cases(
 fn case(m: &Miss, id: u64, report: String, expect: Option<String>, shown: Option<String>) -> Value {
     let mut case = json!({
         "id": id,
-        "added": m.at.strftime("%Y-%m-%d").to_string(),
+        "added": m.at.to_zoned(TimeZone::system()).date().to_string(),
         "from": format!("report_miss, {}", m.door.as_str()),
         "report": report,
         "question": m.query,
@@ -100,7 +104,7 @@ fn case(m: &Miss, id: u64, report: String, expect: Option<String>, shown: Option
         "confirmed": false,
     });
     if expect.is_none() {
-        case["status"] = "truth outside the notes".into();
+        case["status"] = "its source is no note brain holds".into();
     }
     case
 }

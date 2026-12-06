@@ -111,7 +111,7 @@ fn a_report_whose_truth_is_outside_the_notes_is_kept_unmeasured() {
     let made = cases(&h);
     assert_eq!(made[0]["expect"], json!([]));
     assert_eq!(made[0]["source"], "https://example.com/pull/1");
-    assert_eq!(made[0]["status"], "truth outside the notes");
+    assert_eq!(made[0]["status"], "its source is no note brain holds");
 }
 
 #[test]
@@ -150,6 +150,71 @@ fn cases_into_a_file_add_each_report_once() {
     let held = lines(&set);
     assert_eq!(held.len(), 5);
     assert_eq!(held[4]["id"], 10);
+}
+
+/// A vault path is the vault's, wherever the command runs; a file it names need not exist yet.
+#[test]
+fn a_vault_path_is_read_from_the_vault_and_a_new_file_is_made() {
+    let h = indexed(&[("a.md", "orchard"), ("notes/a.md", "pruning plan")]);
+    report(&h, "a.md", None);
+    let set = h.user.path().join("new.jsonl");
+    let out = h
+        .brain()
+        .current_dir(h.vault.path().join("notes"))
+        .args(["misses", "cases", "--into", set.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let held = lines(&set);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0]["id"], 1);
+    assert_eq!(held[0]["expect"], json!(["a.md"]));
+}
+
+/// A case is dated the person's day, not UTC's: 20:00 UTC is the next morning in Auckland.
+#[test]
+fn a_case_is_added_on_the_local_day() {
+    let h = indexed(&[("a.md", "orchard pruning plan\n")]);
+    let out = h
+        .brain()
+        .env("TZ", "Pacific/Auckland")
+        .args([
+            "--now",
+            "2026-12-06T20:00:00Z",
+            "misses",
+            "report",
+            "--query",
+            "q",
+        ])
+        .args([
+            "--kind",
+            "missing",
+            "--expected",
+            "e",
+            "--truth",
+            "t",
+            "--source",
+            "a.md",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = h
+        .brain()
+        .env("TZ", "Pacific/Auckland")
+        .args(["misses", "cases"])
+        .output()
+        .unwrap();
+    let case: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(case["added"], "2026-12-07");
 }
 
 #[test]

@@ -730,8 +730,12 @@ impl Server {
                 cut(&said, ERROR_BYTES)
             };
             let out = match &set_up {
-                // Turning updating on is how a record that needs updating gets made.
-                Err(e) if tool == "turn_updating_on" && e.downcast_ref::<Updating>().is_some() => {
+                // Turning updating on is how a record that needs updating gets made, and a
+                // report needs only the activity store.
+                Err(e)
+                    if matches!(tool, "turn_updating_on" | "report_miss")
+                        && e.downcast_ref::<Updating>().is_some() =>
+                {
                     f(&state, asked).map_err(failed_as)
                 }
                 // Not a failure: every tool answers once a writer has made brain's record.
@@ -923,7 +927,9 @@ impl Server {
                     said.push_str(" If the truth belongs in their notes, offer capture.");
                 }
                 if shown {
-                    said.push_str(" If they agree it is out of date, offer correct on it.");
+                    said.push_str(
+                        " If they agree it is out of date or wrong, offer correct on it.",
+                    );
                 }
             }
             Ok(said)

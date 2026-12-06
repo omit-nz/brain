@@ -2329,7 +2329,7 @@ fn report_miss_records_a_report_and_changes_no_note() {
     );
     assert_eq!(
         said("notes/a.md", Some("notes/a.md")),
-        "Recorded as miss 3; it joins brain's search test set. If they agree it is out of date, offer correct on it."
+        "Recorded as miss 3; it joins brain's search test set. If they agree it is out of date or wrong, offer correct on it."
     );
     assert_eq!(
         said("notes/a.md", Some("gone.md")),
@@ -2343,4 +2343,22 @@ fn report_miss_records_a_report_and_changes_no_note() {
     assert_eq!(listed[0]["door"], "claude_code");
     assert_eq!(listed[0]["kind"], "stale");
     assert_eq!(listed[0]["shown"], "gone.md");
+}
+
+/// A report needs only the activity store, so one made while brain rebuilds its record is kept.
+#[test]
+fn a_miss_reported_while_the_record_is_rebuilt_is_kept() {
+    let h = indexed(&[("a.md", "orchard pruning plan\n")]);
+    fs::remove_file(h.index_db()).unwrap();
+    let mut m = Mcp::start(&h);
+    let args =
+        json!({"query": "q", "kind": "missing", "expected": "e", "truth": "t", "source": "a.md"});
+    let (said, failed) = m.text("report_miss", args);
+    assert!(!failed, "{said}");
+    assert_eq!(
+        said,
+        "Recorded as miss 1; it joins brain's search test set."
+    );
+    drop(m);
+    assert_eq!(h.json(&["misses", "--json"]).as_array().unwrap().len(), 1);
 }
