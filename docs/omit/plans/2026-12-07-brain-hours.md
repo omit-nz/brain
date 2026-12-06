@@ -21,6 +21,8 @@ Chief of staff, 7 December 09:58 (on Robin's word via the cfo): hours is the top
 3. H3.T2 (`brain hours` and the `hours` tool), so the cfo can read counts.
 4. Then H1 (the port, on its own branch rebased onto the bridge's merge), H2.T4, H3.T1, H3.T3.
 
+**Amended 7 December 10:12, fold before H2.T3:** spec section 4's new rule order (room decision lines, lane rooms and briefs as `room` signs, then repository, branch and PR, web, title). H2.T1 adds `room` and `branch` to `project_signs.kind`; H2.T3's `typed` flag excludes a session's first turn; a new task after H2.T3 reads room posts (brain's own `room::` reader, vault `rooms/<room>/`) for decision lines at a minute. The successor writes this task and runs one more cold review on H2 and it before building H2.T3.
+
 ## Global Constraints
 
 - "Every other door stays as the menu bar spec built it: no MCP tool, hook, reflex or command reads the screen store, and its one-door rule and canary proof stand unchanged." (spec:12)

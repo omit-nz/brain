@@ -102,6 +102,8 @@ Filled once from the old capture's client list where there is one (menu bar call
 
 ### 4. Classifying: rules first
 
+**Rule order, amended 7 December 10:12 (chief of staff, on the person's word):** the person works mostly through agent sessions whose folder and window title name no client, so the records those sessions keep lead and screen titles are the weak signal. The order becomes: (1) a decision line quoting the person in a room post at that minute ("<name> HH:MM: ..."), mapped to the room or lane it names; (2) the lane's room and brief naming a client, through a `room` sign in the directory; (3) the repository or worktree of the session the person typed into (rule 2 below); (4) branch and PR names; (5) the web rule; (6) window title words. A typed turn is a human-origin turn that is not a session's first turn (a launch prompt) and not a watcher or agent message. Measured by hand on 09:00 to 10:00 that day: 32 typed turns, all into sessions whose folder named no client; room decision lines placed the hour (private note). The plan folds this before H2.T3 is built.
+
 Each closed segment gets a client and maybe a project, or nothing, by the first rule that decides:
 
 1. **Private or idle:** not counted.
