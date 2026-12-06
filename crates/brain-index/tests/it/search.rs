@@ -750,7 +750,7 @@ fn notes_tied_by_words_go_by_path_in_either_scope() {
     }
 }
 
-/// Copies tying below the cut go by path too, with nothing read twice.
+/// Copies tying below the cut go by path too.
 #[test]
 fn two_copies_tied_by_words_go_by_path() {
     let f = Fixture::new();
@@ -784,6 +784,29 @@ fn a_tie_across_the_cut_under_better_notes_goes_by_path() {
     let hits = idx.search(&q, None).unwrap().hits;
     assert_eq!(hits.len(), 200);
     assert_eq!(paths(&hits)[199], "s0.md");
+}
+
+/// Reading every match after a tie stays in the scope asked: private copies take none of the 200.
+#[test]
+fn a_shared_search_rereads_a_tie_in_its_own_scope() {
+    let f = Fixture::new();
+    let put = |i: usize| f.put(&format!("s{i:03}.md"), "the automobile needs a service\n");
+    (10..270).for_each(put);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    for i in 0..10 {
+        f.put(
+            &format!("s{i:03}.md"),
+            "---\nvisibility: private\n---\nthe automobile needs a service\n",
+        );
+    }
+    f.pass(&mut idx);
+    let mut q = query("automobile");
+    q.limit = 300;
+    q.scope = Scope::SharedOnly;
+    let want: Vec<String> = (10..210).map(|i| format!("s{i:03}.md")).collect();
+    assert_eq!(paths(&idx.search(&q, None).unwrap().hits), want);
 }
 
 /// A tie across the cut reads every match, and the word lane still votes for 200 of them only.
