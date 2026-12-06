@@ -201,7 +201,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_fifteen_tools() {
+fn the_server_lists_the_sixteen_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -215,6 +215,7 @@ fn the_server_lists_the_fifteen_tools() {
             "confirm",
             "correct",
             "due",
+            "room_join",
             "room_list",
             "room_new",
             "room_post",
@@ -2285,4 +2286,59 @@ fn a_reply_says_changed_only_when_it_changed_something() {
         "{text}"
     );
     assert!(text.contains("still holds a dash"), "{text}");
+}
+
+/// The line of a `room_join` reply that holds the watch command.
+fn watch_line(text: &str) -> &str {
+    text.lines()
+        .find(|l| l.contains(" room watch "))
+        .unwrap_or_else(|| panic!("no watch command in {text}"))
+}
+
+#[test]
+fn room_join_gives_what_is_new_then_the_watch_command() {
+    let h = indexed(&[]);
+    let mut chief = Mcp::start_as(&h, "chief");
+    chief.text("room_post", json!({"text": "PR 9 is green"}));
+    let mut lane = Mcp::start(&h);
+    let (text, err) = lane.text("room_join", json!({"as": "lane"}));
+    assert!(!err, "{text}");
+    assert!(text.contains(">PR 9 is green</post>"), "{text}");
+    let line = watch_line(&text);
+    let home = format!("BRAIN_HOME='{}' '", h.home.path().display());
+    assert!(line.starts_with(&home), "{line}");
+    assert!(
+        line.ends_with(" room watch --room 'squads' --as 'lane'"),
+        "{line}"
+    );
+    assert!(text.contains("Monitor"), "{text}");
+    let (text, _) = lane.text("room_new", json!({"as": "lane"}));
+    assert_eq!(text, "Nothing new in squads.");
+}
+
+#[test]
+fn room_join_reads_as_the_server_name_by_default() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start_as(&h, "board");
+    let (text, _) = m.text("room_join", json!({"room": "board"}));
+    assert!(
+        watch_line(&text).ends_with(" room watch --room 'board' --as 'board'"),
+        "{text}"
+    );
+}
+
+#[test]
+fn room_join_quotes_a_name_with_a_quote() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let (text, _) = m.text("room_join", json!({"as": "o'brien"}));
+    assert!(watch_line(&text).contains(" --as 'o'\\''brien'"), "{text}");
+}
+
+#[test]
+fn room_join_named_adds_the_flag() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let (text, _) = m.text("room_join", json!({"as": "ana", "named": true}));
+    assert!(watch_line(&text).ends_with(" --as 'ana' --named"), "{text}");
 }

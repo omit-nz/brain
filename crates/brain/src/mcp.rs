@@ -1,6 +1,6 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Fourteen tools: search my brain, search
-//! the company, capture, correct, due, confirm, share and share_off, room_post, room_new, room_read
-//! and room_list for the person's sessions to talk through a room, tutorial and setup. With no config it writes nothing and its tools say
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Sixteen tools: search my brain, search
+//! the company, capture, correct, due, confirm, share and share_off, room_post, room_new, room_join, room_read
+//! and room_list for the person's sessions to talk through a room, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
@@ -299,6 +299,37 @@ fn fence_session(hit: &sessions::Hit, room: usize) -> Option<String> {
 /// A post's attribute, escaped and no longer than a title: a post written by hand may say anything.
 fn short(value: &str) -> String {
     escape(&value.chars().take(TITLE_CHARS).collect::<String>())
+}
+
+/// What `room_join` adds after what is new: the watch command and how to run it.
+const JOIN_BYTES: usize = 2_000;
+
+/// `room_new`'s reply: the page's posts fenced, as many as fit in `budget` bytes, and how many
+/// more wait.
+fn new_reply(name: &str, page: &room::Page, budget: usize) -> (String, usize) {
+    if page.posts.is_empty() {
+        return (format!("Nothing new in {}.", escape(name)), 0);
+    }
+    let mut out = format!("New in {}, oldest first:", escape(name));
+    let mut shown = 0;
+    for f in page.posts.iter().map(fence_post) {
+        if shown > 0 && out.len() + 1 + f.len() > budget - MORE_BYTES {
+            break;
+        }
+        out.push('\n');
+        out.push_str(&f);
+        shown += 1;
+    }
+    let left = page.posts.len() - shown + page.more;
+    if left > 0 {
+        out.push_str(&format!("\n{left} more not shown; call room_new again."));
+    }
+    (out, shown)
+}
+
+/// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// A room post, fenced and escaped as a note is; one that cannot be read is named with why.
@@ -650,6 +681,17 @@ struct RoomNewArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct RoomJoinArgs {
+    /// The room: squads unless given.
+    room: Option<String>,
+    /// Who is following, when this session reads under a name of its own.
+    #[serde(rename = "as")]
+    reader: Option<String>,
+    /// Only posts that name this session's name: false unless given.
+    named: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct RoomReadArgs {
     /// The room: squads unless given.
     room: Option<String>,
@@ -921,25 +963,40 @@ impl Server {
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             room::read_new(&vault, &s.data, name, reader, room::keep_all, |page| {
-                if page.posts.is_empty() {
-                    return (format!("Nothing new in {}.", escape(name)), 0);
-                }
-                let mut out = format!("New in {}, oldest first:", escape(name));
-                let mut shown = 0;
-                for f in page.posts.iter().map(fence_post) {
-                    if shown > 0 && out.len() + 1 + f.len() > REPLY_BYTES - MORE_BYTES {
-                        break;
-                    }
-                    out.push('\n');
-                    out.push_str(&f);
-                    shown += 1;
-                }
-                let left = page.posts.len() - shown + page.more;
-                if left > 0 {
-                    out.push_str(&format!("\n{left} more not shown; call room_new again."));
-                }
-                (out, shown)
+                new_reply(name, page, REPLY_BYTES)
             })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Join a room and hear its posts as they land: gives what is new, then the command that wakes this session on each new post. Use it when this session should follow a room."
+    )]
+    async fn room_join(&self, Parameters(a): Parameters<RoomJoinArgs>) -> Result<String, String> {
+        self.blocking("room_join", a, |s, a| {
+            let (vault, me) = s.current()?;
+            let name = a.room.as_deref().unwrap_or(room::DEFAULT_ROOM);
+            let reader = a
+                .reader
+                .as_deref()
+                .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
+            let new = room::read_new(&vault, &s.data, name, reader, room::keep_all, |page| {
+                new_reply(name, page, REPLY_BYTES - JOIN_BYTES)
+            })?;
+            let exe = std::env::current_exe()?;
+            let home = std::env::var_os("BRAIN_HOME")
+                .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
+                .unwrap_or_default();
+            let command = format!(
+                "{home}{} room watch --room {} --as {}{}",
+                quote(&exe.to_string_lossy()),
+                quote(name),
+                quote(reader),
+                if a.named == Some(true) { " --named" } else { "" }
+            );
+            Ok(format!(
+                "{new}\n\nHear it live: run this with your Monitor tool, and run it again when the Monitor's time runs out:\n{command}\nWith no Monitor tool, run it in the background with --once added and run it again after each post; with neither, call room_new at the start of each turn."
+            ))
         })
         .await
     }
