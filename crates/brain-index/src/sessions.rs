@@ -881,12 +881,35 @@ fn quoting(conn: &Connection, words: &[String]) -> anyhow::Result<BTreeSet<i64>>
         }
         let mut rows = st.query([fts_escape(&tokens.join(" "))])?;
         while let Some(row) = rows.next()? {
-            if flat(&row.get::<_, String>(1)?).contains(&line) {
+            if holds_whole(&flat(&row.get::<_, String>(1)?), &line) {
                 found.insert(row.get(0)?);
             }
         }
     }
     Ok(found)
+}
+
+/// Whether `text` holds `line` as words: where the line starts or ends with a letter or a digit,
+/// none stands next to it, so it is no quote when it is the end of one word or the start of
+/// another.
+fn holds_whole(text: &str, line: &str) -> bool {
+    let (first, last) = (line.chars().next(), line.chars().next_back());
+    let apart = |next: Option<char>, edge: Option<char>| {
+        !(next.is_some_and(char::is_alphanumeric) && edge.is_some_and(char::is_alphanumeric))
+    };
+    let step = first.map_or(1, char::len_utf8);
+    let mut from = 0;
+    // Every place it stands, those that overlap one another too.
+    while let Some(found) = text[from..].find(line) {
+        let at = from + found;
+        if apart(text[..at].chars().next_back(), first)
+            && apart(text[at + line.len()..].chars().next(), last)
+        {
+            return true;
+        }
+        from = at + step;
+    }
+    false
 }
 
 /// `text` as a quote of it is judged: lower case, one space between words. SQLite reads a NUL as

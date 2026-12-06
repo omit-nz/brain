@@ -424,6 +424,43 @@ fn deleting_words_takes_the_exchanges_that_quote_them_and_no_other() {
     assert!(t.holds("incorrect"));
 }
 
+/// A line is found as words, not as letters: inside a longer word it is no quote of the line, the
+/// index finding the word's stem or another word of the line elsewhere in the exchange.
+#[test]
+fn deleting_words_finds_a_line_only_as_whole_words() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            ex("u1", "s1", 20, "ok, see you at the meeting tomorrow"),
+            ex("u2", "s2", 20, "we will see you at the meetings later"),
+            ex("u3", "s3", 20, "bathe cat sat down with the dog"),
+            ex("u4", "s4", 20, "he said: The cat sat down."),
+            // The first place it stands is inside a word, and the second overlaps it.
+            ex("u5", "s5", 20, "xthe fox ran the fox ran the fox ran"),
+            // A line that ends in punctuation has its words whole whatever follows it.
+            ex("u6", "s6", 20, "she wrote wow, see you at nine (ok)thanks"),
+        ],
+    );
+
+    let gone =
+        t.s.delete(
+            &quoting(&[
+                "See you at the meeting",
+                "the cat sat down",
+                "the fox ran the fox ran",
+                "wow, see you at nine (ok)",
+            ]),
+            &Default::default(),
+            at(28),
+        )
+        .unwrap();
+
+    assert_eq!(gone.sessions, ["s1", "s4", "s5", "s6"]);
+    assert!(t.holds("meetings"));
+    assert!(t.holds("bathe"));
+}
+
 /// SQLite reads a NUL as the end of a string, so a line with one is looked for as two.
 #[test]
 fn a_nul_in_words_parts_them_as_a_space() {
