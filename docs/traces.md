@@ -47,4 +47,5 @@ that named a session it deletes.
 
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
 counts only and reads neither. To remove everything brain has recorded, delete the two files and
-their `-wal` and `-shm` neighbours.
+their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
+reported ([usage.md](usage.md)).

@@ -364,7 +364,7 @@ enum TrimAction {
 
 #[derive(Subcommand)]
 enum MissesAction {
-    /// Report a search that missed, buried or misdated what was true.
+    /// Report a search that missed, buried, misdated or got wrong what was true.
     Report {
         /// The search, as asked.
         #[arg(long)]
@@ -865,7 +865,7 @@ fn misses_cmd(
             let mut lines: Vec<String> = misses
                 .iter()
                 .map(|m| {
-                    let day = m.at.strftime("%Y-%m-%d");
+                    let day = m.at.to_zoned(jiff::tz::TimeZone::system()).date();
                     format!("{day}  {}  {}  {}", m.door.as_str(), m.kind, m.query)
                 })
                 .collect();

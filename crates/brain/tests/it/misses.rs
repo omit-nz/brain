@@ -215,6 +215,13 @@ fn a_case_is_added_on_the_local_day() {
         .unwrap();
     let case: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(case["added"], "2026-12-07");
+    let listed = h
+        .brain()
+        .env("TZ", "Pacific/Auckland")
+        .arg("misses")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&listed.stdout).starts_with("2026-12-07"));
 }
 
 #[test]

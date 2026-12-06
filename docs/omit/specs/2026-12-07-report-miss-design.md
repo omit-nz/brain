@@ -19,7 +19,7 @@ Serves principle 7 (a recall regression is a top bug, and every stale or wrong a
 3. `brain misses cases --into <cases.jsonl>` appends one case in `eval-search.py`'s format for every report not already in that file, and nothing else. Run twice, the second run appends nothing.
 4. A case whose truth lives in a note brain indexes is measured by `eval-search.py`: the note must be in the top 5. A case whose truth lives outside the notes is kept in the file and reported as not measured, with a status saying why.
 5. The server instructions tell every session to call `report_miss` when it learns brain missed, buried or misdated something.
-6. `scripts/miss-e2e.sh` reports a given miss into a throwaway brain home over a given vault, folds it into a scratch copy of a cases file, and runs `eval-search.py` on the copy with the built binary. Run on the first real case, the new case fails.
+6. `scripts/miss-e2e.py` reports a given miss into a throwaway brain home over a given vault, folds it into a scratch copy of a cases file, and runs `eval-search.py` on the copy with the built binary. Run on the first real case, the new case fails.
 
 ## Not goals
 
@@ -67,7 +67,7 @@ CREATE TABLE misses (
 );
 ```
 
-Each store names itself: the first report writes a random id under `meta` key `store`, so a report is `<store id>/<n>` wherever it is folded (several machines, a throwaway home). The migration moves `activity.db` to a version an older brain still running refuses, so its counts and gaps pause until it is restarted, as every migration does. `activity.db` is kept when the index is rebuilt; nothing but `brain misses` reads `misses`, and the usage report gains no field. A report holds text a session wrote, which may quote a note: it stays on this machine, as a gap's question does. `docs/usage.md` and `docs/traces.md` say so.
+Each store names itself: the first report writes a random id under `meta` key `store`, so a report is `<store id>/<n>` wherever it is folded (several machines, a throwaway home). The migration moves `activity.db` to a version an older brain still running refuses, so its counts and gaps pause until it is restarted, as every migration does. `activity.db` is kept when the index is rebuilt; nothing but `brain misses` reads `misses`, and the usage report gains no field. Reports stay until the person deletes `activity.db`, as gaps do (my call: a report is the person's own sessions' words about brain, kept on their machine; a note removed later leaves its path in a report, as a gap keeps its question). A report holds text a session wrote, which may quote a note: it stays on this machine, as a gap's question does. `docs/usage.md` and `docs/traces.md` say so.
 
 ## Reports as cases
 
@@ -84,13 +84,13 @@ Each store names itself: the first report writes a random id under `meta` key `s
 - Every case with `expect` empty carries `"status": "its source is no note brain holds"`, which `eval-search.py` prints beside "not measured"; it measures no case without an expected note unless it is `must_not_be_gap`.
 - `confirmed: false`: no person has checked the label. `eval-search.py` reads only the fields it knows.
 
-A note can move after its case is folded (an inbox note kept into a folder). `eval-search.py` today stops the whole gate when a case names a note that is not there. For a case with a `report`, it says "case <id>: not measured (its note has moved)" instead and goes on; a hand-written case still stops it, as now.
+A note can move after its case is folded (an inbox note kept into a folder). `eval-search.py` stops the whole gate when a case names a note that is not there. For a case with a `report` whose expected note has moved, it says "case <id>: not measured (its note has moved)" instead and goes on; a must-not note that moved is dropped from its case alone; a hand-written or required case still stops it, as now.
 
 The cases file stays private and outside the repository, as `docs/release.md` says.
 
 ## The proof script
 
-`scripts/miss-e2e.sh --cases <cases.jsonl> --query <q> --source <note> [--expected <e>] [--truth <t>] [--vault <dir>] [--binary <path>]`: builds `brain` unless given one, makes a throwaway folder holding a `HOME` and `BRAIN_HOME` used for the `brain` steps only, writes that home's config by hand naming the vault (never `brain init`), and seeds its data folder with read-only SQLite backups of the installed index (as `eval-search.py`'s `home()` does), so notes resolve with no index pass. It reports the miss, copies the cases file into the throwaway folder, folds the report into the copy with `brain misses cases --into`, prints the new case's id, then runs `eval-search.py` on the copy with the person's own `HOME` (so it finds its defaults), `--candidate` and `--last` both the built binary. It writes nothing outside the throwaway folder, which a trap removes. The query and source are arguments: the script holds no one's notes. It has no CI test, unlike its neighbours: it needs a real vault, its index and ONNX Runtime.
+`scripts/miss-e2e.py --cases <cases.jsonl> --query <q> --source <note> [--expected <e>] [--truth <t>] [--vault <dir>] [--data <dir>] [--binary <path>]`: builds `brain` unless given one and makes its throwaway brain with the gate's own `home()` from `eval-search.py` (a copy of the vault, a backup of the installed index), so the two never drift. A source given as a path into the real vault names the same note in the copy. It reports the miss, folds it into a copy of the cases file with `brain misses cases --into`, prints the new case's id, then runs `eval-search.py` on the copy, `--candidate` and `--last` both the built binary, so a red case shows as `fail` and blocks nothing; the script exits as the gate does. The query and source are arguments: the script holds no one's notes. Its test, `scripts/miss-e2e.test.py`, runs it against a stand-in brain in CI.
 
 ## The fix, a second pull request
 
