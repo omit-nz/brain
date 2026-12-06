@@ -83,7 +83,7 @@ fn a_replace_refuses_a_file_changed_since_it_was_read() {
 
 /// The flush is the slow part of a write, so a save made during it must still be seen.
 #[test]
-fn a_replace_compares_only_once_the_new_bytes_are_written() {
+fn a_replace_compares_again_once_the_new_bytes_are_written() {
     let root = tempfile::tempdir().unwrap();
     let rel = Path::new("n.md");
     fs::write(root.path().join(rel), "read\n").unwrap();

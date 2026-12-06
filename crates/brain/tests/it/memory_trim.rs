@@ -317,9 +317,24 @@ mod window {
         let mut claude = Claude::new(10);
         claude.hold(160);
         let h = claude.followed();
-        let _d = daemon(&h, 0);
+        let d = daemon(&h, 0);
+        d.wait_for_passes(1);
         a_while();
         assert_eq!(opened(&h), 0);
+    }
+
+    #[test]
+    fn a_pass_that_would_only_tidy_brains_file_asks_nothing() {
+        let claude = Claude::new(10);
+        let stale = "# Feedback lines brain moved out of MEMORY.md (brain made this file)\n\
+            - [gone](gone.md): was here\n";
+        fs::write(claude.dir().join("_brain_feedback.md"), stale).unwrap();
+        let h = claude.followed();
+        let d = daemon(&h, 0);
+        d.wait_for_passes(1);
+        a_while();
+        assert_eq!(opened(&h), 0);
+        assert_eq!(claude.read("_brain_feedback.md").unwrap(), stale);
     }
 
     #[test]

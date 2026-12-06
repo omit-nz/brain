@@ -356,6 +356,27 @@ fn a_trigger_out_of_reach_leaves_an_index_that_still_loads() {
 }
 
 #[test]
+fn a_trigger_out_of_reach_moves_until_claude_code_stops_asking() {
+    let (index, memories) = held_back(156, 44);
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    // 200 lines and a pointer: 42 leave for 159.
+    assert_eq!((plan.moved, lines(&plan.index)), (42, 159));
+}
+
+#[test]
+fn bytes_out_of_reach_of_the_trigger_move_until_claude_code_stops_asking() {
+    let (moving, memories) = feedback(150);
+    let index = format!("{}\n{moving}", "x".repeat(19_100));
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    assert!(
+        (19_900..20_000).contains(&plan.index.len()),
+        "{}",
+        plan.index.len()
+    );
+    assert!(plan.moved < 150);
+}
+
+#[test]
 fn a_trigger_out_of_reach_moves_until_the_index_loads() {
     let (index, memories) = held_back(160, 45);
     let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
@@ -385,10 +406,28 @@ fn a_load_limit_out_of_reach_takes_all_that_may_move() {
 }
 
 #[test]
-fn a_move_that_lowers_neither_lines_nor_bytes_is_not_made() {
+fn a_move_that_brings_neither_lines_nor_bytes_nearer_loading_is_not_made() {
     // One line out and a longer pointer in.
     let (index, memories) = held_back(205, 1);
     assert_eq!(plan(&index, &BrainFiles::new(), &memories.of()), None);
+    // Only the lines are over what loads, and one long line out makes them no fewer.
+    let (mut index, memories) = held_back(205, 1);
+    index = index.replace("what feedback_000 says", &"long ".repeat(80));
+    assert_eq!(plan(&index, &BrainFiles::new(), &memories.of()), None);
+    // Only the bytes are over, and a pointer is longer than the two lines it would stand for.
+    let (moving, memories) = feedback(2);
+    let index = format!("{}\n{moving}", "x".repeat(25_100));
+    assert_eq!(plan(&index, &BrainFiles::new(), &memories.of()), None);
+}
+
+#[test]
+fn a_lone_entry_of_another_kind_stays_where_its_pointer_gains_nothing() {
+    let (mut index, mut memories) = held_back(205, 5);
+    memories.add("project_a.md", Some(Group::Project), None);
+    index.push_str(&line("project_a"));
+    let plan = plan(&index, &BrainFiles::new(), &memories.of()).unwrap();
+    assert_eq!((plan.moved, lines(&plan.index)), (5, 207));
+    assert!(plan.index.contains("(project_a.md)"));
 }
 
 #[test]
@@ -425,6 +464,23 @@ fn inline_code_in_three_backticks_opens_no_fence() {
         let plan = plan(&index, &BrainFiles::new(), &memories.of());
         assert!(plan.is_some_and(|p| p.moved > 0), "{above}");
     }
+}
+
+#[test]
+fn a_comment_mark_inside_inline_code_opens_no_comment() {
+    let (index, memories) = feedback(200);
+    for above in [
+        "strip `<!--` before parsing\n",
+        "- [html](feedback_h.md): the ``<!--`` mark\n",
+        "```<!--``` opens one\n",
+    ] {
+        let index = format!("{above}{index}");
+        let plan = plan(&index, &BrainFiles::new(), &memories.of());
+        assert!(plan.is_some_and(|p| p.moved > 0), "{above}");
+    }
+    // One outside the code still opens, whatever follows it on the line.
+    let index = format!("<!-- not `<!--` this\n{index}");
+    assert_eq!(plan(&index, &BrainFiles::new(), &memories.of()), None);
 }
 
 #[test]

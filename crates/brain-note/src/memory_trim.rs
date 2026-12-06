@@ -6,16 +6,18 @@ use std::ops::Range;
 
 use jiff::civil::Date;
 
-/// An index over either of these is trimmed. Both sit under where Claude Code asks a session to
-/// compact it.
-pub const MOST_LINES: usize = 155;
-pub const MOST_BYTES: usize = 19_000;
-/// What a trimmed index is brought down to.
-const TO_LINES: usize = 135;
-const TO_BYTES: usize = 16_500;
-/// What Claude Code loads of an index.
+/// From these, Claude Code 2.1.337 asks a session writing an index to compact it.
+const REMINDER_LINES: usize = 160;
+const REMINDER_BYTES: usize = 20_000;
+/// What Claude Code 2.1.337 loads of an index.
 const LOAD_LINES: usize = 200;
 const LOAD_BYTES: usize = 25_000;
+/// An index over either of these is trimmed: soon enough that a session is not asked first.
+pub const MOST_LINES: usize = REMINDER_LINES - 5;
+pub const MOST_BYTES: usize = REMINDER_BYTES - 1_000;
+/// What a trimmed index is brought down to, with room to grow before the next trim.
+const TO_LINES: usize = REMINDER_LINES - 25;
+const TO_BYTES: usize = REMINDER_BYTES - 3_500;
 
 /// A kind of memory brain moves, each to a file of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -142,6 +144,15 @@ fn fence(bare: &str) -> Option<&str> {
     (run >= 3 && !(mark == '`' && after.contains('`'))).then(|| &bare[..run])
 }
 
+/// Whether `line` leaves an HTML comment open: a `<!--` with no `-->` after it, outside code
+/// within the line, which an odd count of backtick runs before it marks.
+fn opens_comment(line: &str) -> bool {
+    line.match_indices("<!--").any(|(at, _)| {
+        let runs = line[..at].split(|c| c != '`').filter(|run| !run.is_empty());
+        runs.count() % 2 == 0 && !line[at..].contains("-->")
+    })
+}
+
 /// The entries of `lines`, none from inside a code fence or an HTML comment.
 fn entries<'a>(lines: &[&'a str]) -> Vec<Entry<'a>> {
     let mut out: Vec<Entry<'a>> = Vec::new();
@@ -161,10 +172,7 @@ fn entries<'a>(lines: &[&'a str]) -> Vec<Entry<'a>> {
             }
             None => {
                 fenced = fence(bare);
-                comment = fenced.is_none()
-                    && line
-                        .rfind("<!--")
-                        .is_some_and(|at| !line[at..].contains("-->"));
+                comment = fenced.is_none() && opens_comment(line);
             }
         }
         if under && line.starts_with([' ', '\t']) && !bare.is_empty() {
@@ -297,37 +305,41 @@ pub fn plan(
         // Oldest first; a memory with no day of its own counts as the newest.
         movable.sort_by_key(|&(day, at, _)| (day.is_none(), day, at));
 
-        // Takes the oldest out until the index is within `lines` and `bytes`. Where it cannot be,
-        // the error is all of them out, or none when that leaves it no shorter and no smaller.
-        let leave = |lines: usize, bytes: usize| {
-            let (mut moved, mut next) = (Moved::new(), movable.iter());
-            let (mut count, mut size) = (rows.len(), index.len());
-            let mut unmoved = None;
-            loop {
-                let (add, remove) = pointers(&moved);
-                let added: usize = add.iter().map(|g| g.pointer().len() + eol.len()).sum();
-                let removed: usize = remove.iter().map(|&i| rows[i].len()).sum();
-                let now = (count + add.len() - remove.len(), size + added - removed);
-                if now.0 <= lines && now.1 <= bytes {
-                    return Ok(moved);
-                }
-                let before = *unmoved.get_or_insert(now);
-                let Some(&(_, at, group)) = next.next() else {
-                    let gains = now.0 < before.0 || now.1 < before.1;
-                    return Err(if gains { moved } else { Moved::new() });
-                };
-                let range = found[at].lines.clone();
-                count -= range.len();
-                size -= rows[range.clone()].concat().len();
-                moved.entry(group).or_default().push(range);
+        let oldest = |n: usize| {
+            let mut moved = Moved::new();
+            for &(_, at, group) in &movable[..n] {
+                moved
+                    .entry(group)
+                    .or_default()
+                    .push(found[at].lines.clone());
             }
+            moved
         };
-        // A target out of reach takes no more out than the next one asks: the end of being over
-        // the trigger, then all of the index loading.
-        moved = leave(TO_LINES, TO_BYTES)
-            .or_else(|_| leave(MOST_LINES, MOST_BYTES))
-            .or_else(|_| leave(LOAD_LINES, LOAD_BYTES))
-            .unwrap_or_else(|all| all);
+        // The index's lines and bytes with `moved` out of it.
+        let size = |moved: &Moved| {
+            let (add, remove) = pointers(moved);
+            let out = moved.values().flatten().cloned().flatten().chain(remove);
+            let (lines, bytes) = out.fold((0, 0), |(n, b), i| (n + 1, b + rows[i].len()));
+            let added: usize = add.iter().map(|g| g.pointer().len() + eol.len()).sum();
+            (rows.len() + add.len() - lines, index.len() + added - bytes)
+        };
+        // With none of the oldest out, with one, and so on to all of them.
+        let sizes: Vec<(usize, usize)> = (0..=movable.len()).map(|n| size(&oldest(n))).collect();
+        let (all_lines, all_bytes) = sizes[movable.len()];
+        let steps = [
+            (TO_LINES, TO_BYTES),
+            (MOST_LINES, MOST_BYTES),
+            (REMINDER_LINES - 1, REMINDER_BYTES - 1),
+            (LOAD_LINES, LOAD_BYTES),
+            // Whichever of the two cannot get within what loads comes as low as all out brings it.
+            (all_lines.max(LOAD_LINES), all_bytes.max(LOAD_BYTES)),
+        ];
+        // As few as meet the first step any number of them meets; all out meets the last.
+        let out = steps
+            .into_iter()
+            .find_map(|(l, b)| sizes.iter().position(|&(n, s)| n <= l && s <= b))
+            .unwrap_or(movable.len());
+        moved = oldest(out);
     }
 
     let (add, remove) = pointers(&moved);
