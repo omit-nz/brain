@@ -504,7 +504,8 @@ impl WaTx<'_> {
     /// queued; the folders stay on record as the chat's, which keeps all that stands in them out
     /// of search while the chat is held. A number the company's records hold loses its lines in groups too, and what quotes
     /// them. A day with such words may have been edited since brain wrote it, so the daemon
-    /// judges it by its file before anything of it goes.
+    /// judges it by its file before anything of it goes. The words of the lines it takes are
+    /// queued first, for the daemon to take out of past AI sessions.
     fn forget(&self, jid_hash: &[u8], now: Timestamp) -> anyhow::Result<()> {
         let crm = self.held_by_company(jid_hash)?;
         self.0.execute(
@@ -563,13 +564,16 @@ impl WaTx<'_> {
         // search, files of the person's too.
         self.0
             .execute("DELETE FROM wa_contacts WHERE jid_hash = ?1", [jid_hash])?;
+        let theirs =
+            "chat IN (SELECT id FROM wa_chats WHERE jid_hash = ?1) OR (?2 AND sender = ?1)";
+        self.queue_quoted(
+            theirs,
+            &format!("{theirs} OR quote_chat = ?1 OR (?2 AND quote_author = ?1)"),
+            params![jid_hash, crm],
+        )?;
         for table in ["wa_lines", "wa_pending"] {
             self.0.execute(
-                &format!(
-                    "DELETE FROM {table}
-                     WHERE chat IN (SELECT id FROM wa_chats WHERE jid_hash = ?1)
-                         OR (?2 AND sender = ?1)"
-                ),
+                &format!("DELETE FROM {table} WHERE {theirs}"),
                 params![jid_hash, crm],
             )?;
         }
@@ -819,11 +823,19 @@ impl WaTx<'_> {
     /// Does `to`, made `at` that many milliseconds after the epoch, to the line `of` names,
     /// wherever the store has it. What the line said before leaves it and every quote of it. An
     /// edit does the same to one waiting for the line, and a delete turns that into the line,
-    /// deleted. An edit replaces no newer one, and nothing replaces a delete.
+    /// deleted. An edit replaces no newer one, and nothing replaces a delete. The words a delete took are
+    /// queued for past AI sessions; those an edit replaced are not.
     pub fn change(&self, of: &WaNamed, to: WaChange, at: i64) -> anyhow::Result<()> {
         let [chat, other_chat] = of.chats;
         let [sender, other_sender] = of.senders;
         let named = params![of.msg_id, sender, other_sender, chat, other_chat];
+        if let WaChange::Delete { .. } = to {
+            self.queue_quoted(
+                NAMED,
+                "quote_id = ?1 AND quote_author IN (?2, ?3) AND quote_chat IN (?4, ?5)",
+                named,
+            )?;
+        }
         let mut days = match to {
             WaChange::Edit { kind, text, held } => {
                 let edit = params![
@@ -893,6 +905,27 @@ impl WaTx<'_> {
             named,
         )?);
         self.withdrawn(&days)
+    }
+
+    /// Queues for the daemon to take out of past AI sessions the words of the lines `lines` names,
+    /// and the quotes of those `quotes` names: what a person typed, and a quote unless it is a
+    /// bare mention of a photo, a voice note or a file, which reads the same in every chat.
+    fn queue_quoted(
+        &self,
+        lines: &str,
+        quotes: &str,
+        params: impl rusqlite::Params,
+    ) -> anyhow::Result<()> {
+        self.0.execute(
+            &format!(
+                "INSERT OR IGNORE INTO wa_quoted(words)
+                 SELECT text FROM wa_lines WHERE kind = 'text' AND text <> '' AND ({lines})
+                 UNION
+                 SELECT quote FROM wa_lines WHERE quote NOT LIKE '[%' AND ({quotes})"
+            ),
+            params,
+        )?;
+        Ok(())
     }
 
     /// The days `sql`, a write that returns the chat and the day of each row, changed.
@@ -2472,6 +2505,25 @@ impl Store {
         self.wa_destroy(|tx| {
             for id in ids {
                 tx.0.execute("DELETE FROM wa_purge WHERE id = ?1", [id])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The words a hold or a delete for everyone took, each with its place in the queue, which the
+    /// daemon takes out of what past AI sessions quoted.
+    pub fn wa_quoted(&self) -> anyhow::Result<Vec<(i64, String)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, words FROM wa_quoted ORDER BY id")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn wa_quoted_done(&self, ids: &[i64]) -> anyhow::Result<()> {
+        self.wa_destroy(|tx| {
+            for id in ids {
+                tx.0.execute("DELETE FROM wa_quoted WHERE id = ?1", [id])?;
             }
             Ok(())
         })

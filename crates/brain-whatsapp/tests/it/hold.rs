@@ -185,8 +185,18 @@ impl Home {
         rows.map(Result::unwrap).collect()
     }
 
-    /// Whether the store's database or its log holds `words`.
+    /// Whether the store's database or its log holds `words`, once the daemon has taken what past
+    /// sessions quoted: the words of what a hold or a delete took wait in the queue for that, which
+    /// a test of the queue looks at before it is emptied.
     pub(crate) fn on_disk(&self, words: &str) -> bool {
+        let owed: Vec<i64> = self
+            .store()
+            .wa_quoted()
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        self.store().wa_quoted_done(&owed).unwrap();
         [files::STORE.to_string(), format!("{}-wal", files::STORE)]
             .iter()
             .filter_map(|name| fs::read(self.data.path().join(name)).ok())

@@ -53,8 +53,8 @@ pub(crate) fn turn(
     format!("{asked}\n{said}\n")
 }
 
-/// How long ago `path` last changed, as the pass sees it.
-fn settle(path: &Path, seconds: u64) {
+/// Makes `path` look as if it last changed `seconds` ago, as the pass sees it.
+pub(crate) fn settle(path: &Path, seconds: u64) {
     let at: SystemTime = SystemClock
         .now()
         .checked_sub(jiff::SignedDuration::from_secs(seconds as i64))

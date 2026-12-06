@@ -197,3 +197,10 @@ CREATE TABLE wa_withdrawn (
     purged INTEGER NOT NULL DEFAULT 0 CHECK (purged IN (0, 1)),
     UNIQUE (chat, day, path)
 );
+
+-- Words a hold or a delete for everyone took out of the store, which the daemon still owes
+-- taking out of what brain kept of past AI sessions that quoted them. Gone with the last of them.
+CREATE TABLE wa_quoted (
+    id INTEGER PRIMARY KEY,
+    words TEXT NOT NULL UNIQUE
+);

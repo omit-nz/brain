@@ -20,6 +20,7 @@ use whatsapp_rust::waproto::whatsapp as wa;
 
 use crate::daemon::{Daemon, until};
 use crate::mcp::{Mcp, indexed};
+use crate::sessions::{ago, session, turn, work};
 use crate::whatsapp_hold::{Keys, on_disk};
 use crate::{Home, confined};
 
@@ -499,6 +500,16 @@ fn a_daily_copy_of_the_store_keeps_words_deleted_after_it() {
 
     delete_for_everyone(&h, "07:00");
 
+    // The words wait in the store only until the daemon has had them out of past sessions.
+    let store = Store::open(&data).unwrap();
+    assert_eq!(on_disk(&h, SECRET), ["store.db"]);
+    let owed: Vec<i64> = store
+        .wa_quoted()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    store.wa_quoted_done(&owed).unwrap();
     assert_eq!(on_disk(&h, SECRET), Vec::<String>::new());
     let copies = data.join(brain_index::files::COPIES);
     let copy = fs::read(copies.join(format!("1.{DAY}.db"))).unwrap();
@@ -576,6 +587,50 @@ fn delete_for_everyone_clears_store_note_index_vectors_and_traces() {
     assert!(
         found.contains("stays") && !found.contains(SECRET),
         "{found}"
+    );
+}
+
+/// What a sender takes back is taken out of what past sessions kept of a quote of it, and what
+/// they quoted of the words they left stands.
+#[test]
+fn delete_for_everyone_takes_what_a_past_session_quoted() {
+    const WORDS: &str = "the xylophonequokka invoice is wrong";
+    let h = linked();
+    say(&h, "07:00", WORDS);
+    say(&h, "07:01", "pelican stays on the shelf");
+    h.run(&["transcripts", "on"]);
+    for (name, said) in [("s1", WORDS), ("s2", "pelican stays on the shelf")] {
+        let kept = turn(
+            name,
+            name,
+            &work("kiln"),
+            ago(3600),
+            "what did Ana say",
+            &format!("Ana said {said}"),
+        );
+        session(&h, "-work-kiln", name, &kept);
+    }
+    h.run(&["transcripts", "run"]);
+    assert!(
+        h.run(&["transcripts", "search", "xylophonequokka"])
+            .contains(WORDS)
+    );
+    let daemon = daemon(&h);
+
+    delete_for_everyone(&h, "07:00");
+
+    until(
+        "the words to leave",
+        || count(&h, "wa_quoted") == 0 && on_disk(&h, "xylophonequokka").is_empty(),
+        || format!("{:?}\n{}", on_disk(&h, "xylophonequokka"), daemon.stderr()),
+    );
+    let kept = h.run(&["transcripts", "search", "Ana"]);
+    assert!(!kept.contains("xylophonequokka"), "{kept}");
+    assert!(kept.contains("pelican stays on the shelf"), "{kept}");
+    assert!(
+        !daemon.stderr().contains("xylophonequokka"),
+        "{}",
+        daemon.stderr()
     );
 }
 

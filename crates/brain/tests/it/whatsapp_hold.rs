@@ -15,7 +15,7 @@ use whatsapp_rust::wacore::store::traits::DeviceStore;
 use crate::Home;
 use crate::daemon::{Daemon, until};
 use crate::mcp::{Mcp, indexed};
-use crate::sessions::{ago, session, turn, work};
+use crate::sessions::{ago, session, settle, turn, work};
 
 const FOLDER: &str = "0-inbox/whatsapp/zebra-folder";
 const DAY: &str = "0-inbox/whatsapp/zebra-folder/2026-12-04.md";
@@ -40,9 +40,10 @@ fn stored(h: &Home, table: &str) -> i64 {
     count(&h.store_db(), &format!("SELECT count(*) FROM {table}"))
 }
 
-/// What a hold queued that the daemon has not yet deleted: files, and folders after them.
+/// What a hold queued that the daemon has not yet deleted: files, folders after them, and what
+/// past sessions quoted.
 fn owed(h: &Home) -> i64 {
-    stored(h, "wa_purge") + stored(h, "wa_purge_dirs")
+    stored(h, "wa_purge") + stored(h, "wa_purge_dirs") + stored(h, "wa_quoted")
 }
 
 /// Notes of one chat, rendered, indexed with their vectors, beside a note of the person's own.
@@ -117,6 +118,7 @@ pub(crate) fn on_disk(h: &Home, words: &str) -> Vec<String> {
     let files = [
         brain_index::files::STORE,
         brain_index::files::INDEX,
+        "transcripts.db",
         brain_reflex::TRACES,
         brain_reflex::VERDICTS,
     ];
@@ -532,7 +534,7 @@ fn the_command_holds_a_number_for_the_companys_records() {
     let said = h.run(&["whatsapp", "hold", "--number", "+1 555 000 1111"]);
 
     assert!(
-        said.contains("is deleted; its files go once brain is running."),
+        said.contains("is deleted; its files, and what your past AI sessions quoted of it, go once brain is running."),
         "{said}"
     );
     assert_eq!(stored(&h, "wa_holds WHERE held_by = 'crm'"), 1);
@@ -587,11 +589,8 @@ fn the_command_line_deletes_at_once_with_no_window() {
     assert_eq!(stored(&h, "wa_lines"), 0);
 }
 
-/// A limit: what a past session quoted from a chat is brain's record of that session, which a
-/// hold does not touch.
-#[test]
-fn a_hold_leaves_what_a_past_session_quoted() {
-    let h = home();
+/// Two past sessions, read: one where Claude quoted the held chat, one about something else.
+fn sessions_read(h: &Home) {
     h.run(&["transcripts", "on"]);
     let quoted = turn(
         "s1",
@@ -601,8 +600,56 @@ fn a_hold_leaves_what_a_past_session_quoted() {
         "what did Zebra say",
         &format!("Zebra said {SECRET}"),
     );
-    session(&h, "-work-kiln", "s1", &quoted);
+    session(h, "-work-kiln", "s1", &quoted);
+    let other = turn(
+        "s2",
+        "u2",
+        &work("loom"),
+        ago(3600),
+        "how is the loom",
+        "the loom is fine",
+    );
+    session(h, "-work-loom", "s2", &other);
     h.run(&["transcripts", "run"]);
+    let said = h.run(&["transcripts", "search", SECRET]);
+    assert!(said.contains(SECRET), "{said}");
+}
+
+/// What brain says it finds in past sessions.
+fn recalled(h: &Home, query: &str) -> String {
+    h.run(&["transcripts", "search", query])
+}
+
+/// Whether any file under the notes folder holds `words`.
+fn in_vault(h: &Home, words: &str) -> bool {
+    let mut folders = vec![h.vault.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if shows(&fs::read(path).unwrap(), words.as_bytes()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// What a hold takes of a past session: the exchange that quoted the chat leaves what brain kept,
+/// with its index and its log, and so do the calls that were answered from it. What is of another
+/// subject stays. Nothing of the chat is in a file or in the daemon's log once it is done.
+#[test]
+fn a_hold_takes_what_a_past_session_quoted() {
+    let h = home();
+    sessions_read(&h);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let found = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)])
+        .text("search_my_brain", json!({"query": "what did Zebra say"}))
+        .0;
+    assert!(found.contains(&format!("Zebra said {SECRET}")), "{found}");
+    assert!(!on_disk(&h, "session:s1").is_empty(), "no trace names s1");
 
     h.run(&["whatsapp", "hold", "Zebra Person"]);
     let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
@@ -612,11 +659,224 @@ fn a_hold_leaves_what_a_past_session_quoted() {
         || daemon.stderr(),
     );
 
-    let ort = std::env::var("ORT_DYLIB_PATH")
-        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    let mut asked = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
-    let (found, _) = asked.text("search_my_brain", json!({"query": "what did Zebra say"}));
-    assert!(found.contains(&format!("Zebra said {SECRET}")), "{found}");
+    assert!(!recalled(&h, SECRET).contains(SECRET));
+    assert!(recalled(&h, "loom").contains("the loom is fine"));
+    assert_eq!(on_disk(&h, SECRET), Vec::<String>::new());
+    assert_eq!(on_disk(&h, "session:s1"), Vec::<String>::new());
+    assert!(!in_vault(&h, SECRET));
+    let said = daemon.stderr();
+    assert!(!said.contains(SECRET) && !said.contains("Zebra"), "{said}");
+}
+
+/// A session still being written when the chat is held may already quote it, and is read only
+/// ten minutes after its last word: the hold reads it now, so that it is not read later with the
+/// words in it.
+#[test]
+fn a_session_still_open_when_the_chat_is_held_is_purged_too() {
+    let h = home();
+    h.run(&["transcripts", "on"]);
+    let open = turn(
+        "s1",
+        "u1",
+        &work("kiln"),
+        ago(30),
+        "what did Zebra say",
+        &format!("Zebra said {SECRET}"),
+    );
+    let file = session(&h, "-work-kiln", "s1", &open);
+    settle(&file, 30);
+    h.run(&["transcripts", "run"]);
+    assert!(!recalled(&h, SECRET).contains(SECRET), "not read yet");
+
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    until("the deleting", || owed(&h) == 0, || daemon.stderr());
+
+    // The session ends, and is read as it is: the exchange it quoted in is refused.
+    settle(&file, 3600);
+    h.run(&["transcripts", "run"]);
+    assert!(!recalled(&h, SECRET).contains(SECRET));
+    assert_eq!(on_disk(&h, SECRET), Vec::<String>::new());
+}
+
+/// The hold reads an open session early only for the words it owes: a daemon with none owed
+/// leaves it for when it is quiet, as it always did.
+#[test]
+fn a_session_still_open_is_not_read_early_when_nothing_is_owed() {
+    let h = home();
+    h.run(&["transcripts", "on"]);
+    let open = turn(
+        "s1",
+        "u1",
+        &work("kiln"),
+        ago(30),
+        "what did Zebra say",
+        &format!("Zebra said {SECRET}"),
+    );
+    let file = session(&h, "-work-kiln", "s1", &open);
+    settle(&file, 30);
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    daemon.wait_for_passes(1);
+
+    std::thread::sleep(std::time::Duration::from_secs(2));
+
+    assert!(!recalled(&h, SECRET).contains(SECRET));
+}
+
+/// A limit: with reading off when the chat is held, what was kept goes, and a session file brain
+/// had not read is read as it is once reading is on again.
+#[test]
+fn a_hold_while_reading_is_off_leaves_the_sessions_to_be_read_later() {
+    let h = home();
+    sessions_read(&h);
+    h.run(&["transcripts", "off"]);
+    let quoted = turn(
+        "s3",
+        "u3",
+        &work("kiln"),
+        ago(7200),
+        "what did Zebra say",
+        &format!("Zebra said {SECRET}"),
+    );
+    session(&h, "-work-kiln", "s3", &quoted);
+
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    until("the deleting", || owed(&h) == 0, || daemon.stderr());
+    assert!(!recalled(&h, SECRET).contains(SECRET));
+    h.run(&["transcripts", "on"]);
+    h.run(&["transcripts", "run"]);
+
+    assert!(recalled(&h, SECRET).contains(SECRET));
+}
+
+/// A store of sessions brain cannot read keeps what it owes it, says so without a word of the
+/// chat, and is done once the store is set aside.
+#[test]
+fn a_store_of_sessions_that_cannot_be_read_holds_the_queue_and_says_nothing_of_the_chat() {
+    let h = home();
+    fs::write(data_file(&h, "transcripts.db"), b"not a database at all").unwrap();
+
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    // The pass that reads sessions says so too, as sessions; this is the hold's own.
+    until(
+        "the complaint",
+        || {
+            let said = daemon.stderr();
+            said.lines()
+                .any(|l| l.starts_with("whatsapp: ") && l.contains("transcripts.db"))
+        },
+        || daemon.stderr(),
+    );
+    assert_eq!(stored(&h, "wa_quoted"), 1);
+    let said = daemon.stderr();
+    assert!(!said.contains(SECRET) && !said.contains("Zebra"), "{said}");
+
+    h.run(&["transcripts", "reset"]);
+    until(
+        "the queue",
+        || stored(&h, "wa_quoted") == 0,
+        || daemon.stderr(),
+    );
+}
+
+/// The calls are taken from the traces before the exchanges are taken, so that one that fails
+/// leaves the exchange to be found by the next try, and the words owed.
+#[test]
+fn what_could_not_be_purged_from_the_traces_is_tried_again_with_its_exchange_still_found() {
+    let h = home();
+    sessions_read(&h);
+    let traces = data_file(&h, brain_reflex::TRACES);
+    fs::write(&traces, b"not a database at all").unwrap();
+
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    until(
+        "the complaint",
+        || {
+            daemon
+                .stderr()
+                .contains("could not be purged from the traces")
+        },
+        || daemon.stderr(),
+    );
+    assert!(recalled(&h, SECRET).contains(SECRET));
+    assert_eq!(stored(&h, "wa_quoted"), 1);
+
+    fs::remove_file(&traces).unwrap();
+    until("the queue", || owed(&h) == 0, || daemon.stderr());
+    assert!(!recalled(&h, SECRET).contains(SECRET));
+}
+
+/// What is taken may stay in the log of a store another program holds open, so the words stay
+/// owed until it is let go.
+#[test]
+fn words_are_owed_while_another_program_holds_the_sessions_log() {
+    let h = home();
+    sessions_read(&h);
+    let other = rusqlite::Connection::open(data_file(&h, "transcripts.db")).unwrap();
+    other
+        .execute_batch("BEGIN; SELECT count(*) FROM exchanges")
+        .unwrap();
+
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    until(
+        "the exchange to go",
+        || !recalled(&h, SECRET).contains(SECRET),
+        || daemon.stderr(),
+    );
+    // A look waits as long as the store's busy time for the log, and then owes the words still.
+    std::thread::sleep(std::time::Duration::from_secs(7));
+    assert_eq!(stored(&h, "wa_quoted"), 1);
+
+    other.execute_batch("COMMIT").unwrap();
+    until(
+        "the queue",
+        || stored(&h, "wa_quoted") == 0,
+        || daemon.stderr(),
+    );
+}
+
+/// A yes in the window is the hold taking effect, and takes what sessions quoted; a no keeps it.
+#[cfg(unix)]
+#[test]
+fn what_a_session_quoted_goes_with_a_yes_and_stays_with_a_no() {
+    let h = home();
+    sessions_read(&h);
+    hold_by_tool(&h);
+    let no = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_DIALOG", "false"),
+        ],
+    );
+    until(
+        "the no",
+        || stored(&h, "wa_holds WHERE delete_pending = 1") == 0,
+        || no.stderr(),
+    );
+    no.wait_for_passes(1);
+    assert!(recalled(&h, SECRET).contains(SECRET));
+    drop(no);
+
+    hold_by_tool(&h);
+    let yes = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_DIALOG", "true"),
+        ],
+    );
+    until(
+        "the deleting",
+        || owed(&h) == 0 && stored(&h, "wa_lines") == 0,
+        || yes.stderr(),
+    );
+
+    assert!(!recalled(&h, SECRET).contains(SECRET));
 }
 
 #[test]

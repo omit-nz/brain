@@ -207,17 +207,19 @@ fn listed(projects: &Path, agents: bool, failed: &mut Vec<(PathBuf, String)>) ->
     files
 }
 
-/// The files due: in the window, quiet, and not as they were when last read; newest first.
+/// The files due: in the window, unchanged for `quiet`, and not as they were when last read;
+/// newest first.
 fn due(
     store: &Sessions,
     settings: &Settings,
     projects: &Path,
     now: Timestamp,
+    quiet: SignedDuration,
     failed: &mut Vec<(PathBuf, String)>,
 ) -> anyhow::Result<Vec<SessionFile>> {
     let window = SignedDuration::from_hours(24 * i64::from(settings.days));
     let oldest = now.checked_sub(window)?.as_nanosecond();
-    let quiet = now.checked_sub(QUIET)?.as_nanosecond();
+    let quiet = now.checked_sub(quiet)?.as_nanosecond();
     let mut files = Vec::new();
     for file in listed(projects, settings.agents, failed) {
         let changed = i128::from(file.state.1);
@@ -243,6 +245,17 @@ fn reading(settings: &Settings) -> &'static str {
 /// One pass: what is older than the window is dropped, and then, when reading is on, the files
 /// due are read whole until `budget` bytes are passed, always at least one.
 pub fn pass(dirs: &Dirs, projects: &Path, now: Timestamp, budget: u64) -> anyhow::Result<Passed> {
+    read(dirs, projects, now, QUIET, budget)
+}
+
+/// `pass`, with files due once they have been unchanged for `quiet`.
+fn read(
+    dirs: &Dirs,
+    projects: &Path,
+    now: Timestamp,
+    quiet: SignedDuration,
+    budget: u64,
+) -> anyhow::Result<Passed> {
     let mut store = open(dirs, now)?;
     store.prune(now)?;
     let settings = store.settings()?;
@@ -252,7 +265,7 @@ pub fn pass(dirs: &Dirs, projects: &Path, now: Timestamp, budget: u64) -> anyhow
     if reading(&settings) != "on" {
         return Ok(out);
     }
-    let files = due(&store, &settings, projects, now, &mut out.failed)?;
+    let files = due(&store, &settings, projects, now, quiet, &mut out.failed)?;
     let total = files.len();
     let mut bytes = 0;
     for (tried, file) in files.into_iter().enumerate() {
@@ -355,6 +368,8 @@ fn gone(projects: &Path, which: &Which) -> anyhow::Result<Gone> {
                 };
                 ids_in(&file.path, taken, &mut out.records)
             }
+            // Words name no file: the records of what they take are refused as they are deleted.
+            Which::Quoting(_) => continue,
         };
         out.files += 1;
         if let Err(e) = read {
@@ -380,7 +395,7 @@ pub fn held(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Held> {
     let counts = store.counts()?;
     let reading = reading(&settings);
     let to_read = if reading == "on" {
-        due(&store, &settings, &projects()?, now, &mut Vec::new())?.len()
+        due(&store, &settings, &projects()?, now, QUIET, &mut Vec::new())?.len()
     } else {
         0
     };
@@ -561,17 +576,7 @@ fn delete(
         }
         return Ok(said);
     }
-    // The calls that were answered from it go too, named as a reply named them.
-    let named: BTreeSet<String> = all
-        .sessions
-        .iter()
-        .chain(&args.session)
-        .map(|id| {
-            let id: String = id.chars().take(TITLE_CHARS).collect();
-            format!("session:{}", escape(&id))
-        })
-        .collect();
-    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
+    purge_calls(dirs, all.sessions.iter().chain(&args.session))
         .context("deleted, but the calls that named it could not be purged from the traces")?;
     // The list a preview left names what is now gone.
     if dirs.data.join(PREVIEW).exists() {
@@ -583,6 +588,47 @@ fn delete(
     ];
     lines.extend(notes);
     Ok(with_log_kept(lines.join("\n"), all.log_kept))
+}
+
+/// Takes out of the traces the calls that were answered from `sessions`, named as a reply named
+/// them.
+fn purge_calls<'a>(dirs: &Dirs, sessions: impl Iterator<Item = &'a String>) -> anyhow::Result<()> {
+    let named: BTreeSet<String> = sessions
+        .map(|id| {
+            let id: String = id.chars().take(TITLE_CHARS).collect();
+            format!("session:{}", escape(&id))
+        })
+        .collect();
+    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
+}
+
+/// Takes out of what brain kept of past sessions the exchanges that quote `words`, tombstoned as
+/// a delete is so that they are not read again, and the calls answered from their sessions out
+/// of the traces, which goes first so that a failure there leaves the exchanges to be found by
+/// the next try. A session still open may quote the chat, and would be read with the words in it
+/// once it ends, so the files not yet quiet are read first, `budget` bytes of them. Whether
+/// nothing is owed any more: false while files are still to read, or another program holds the
+/// store's log.
+pub fn forget_quoted(
+    dirs: &Dirs,
+    projects: &Path,
+    now: Timestamp,
+    budget: u64,
+    words: &[String],
+) -> anyhow::Result<bool> {
+    // No store, no past session was kept, and none is read before one is made.
+    if !dirs.data.join(STORE).exists() {
+        return Ok(true);
+    }
+    let read = read(dirs, projects, now, SignedDuration::ZERO, budget)?;
+    let mut store = open(dirs, now)?;
+    let which = Which::Quoting(words.to_vec());
+    let found = store.preview(&which, &BTreeSet::new())?;
+    purge_calls(dirs, found.sessions.iter()).context(
+        "the calls answered from a session that quoted them could not be purged from the traces",
+    )?;
+    let all = store.delete(&which, &BTreeSet::new(), now)?;
+    Ok(read.left == 0 && !all.log_kept)
 }
 
 /// What a delete reaches beyond what was named, and what it cannot reach.
@@ -977,6 +1023,46 @@ mod tests {
         assert!(h.found("tenmoku") && !h.found("shino") && !h.found("celadon"));
         h.pass(1);
         assert!(h.found("shino") && !h.found("celadon"));
+    }
+
+    impl Home {
+        fn forget(&self, words: &[&str], budget: u64) -> bool {
+            let words: Vec<String> = words.iter().map(ToString::to_string).collect();
+            let projects = self.dir.path().join("projects");
+            forget_quoted(&self.dirs, &projects, self.now, budget, &words).unwrap()
+        }
+    }
+
+    /// Words stay owed while a file is still to be read: it may quote them.
+    #[test]
+    fn quoted_words_are_owed_until_every_file_is_read() {
+        let h = Home::new();
+        h.session("s1", "celadon", 3);
+        h.session("s2", "tenmoku", 1);
+        h.session("s3", "shino", 2);
+        let words = ["the tenmoku glaze", "the shino glaze"];
+
+        assert!(!h.forget(&words, 1));
+        assert!(!h.found("tenmoku"));
+        assert!(!h.forget(&words, 1));
+        assert!(!h.found("shino"));
+        assert!(h.forget(&words, 1));
+        assert!(h.found("celadon"));
+    }
+
+    #[test]
+    fn a_store_that_is_not_there_is_not_made_to_take_words_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        let h = Home {
+            dir,
+            dirs,
+            now: SystemClock.now(),
+        };
+
+        assert!(h.forget(&["the tenmoku glaze"], 1));
+
+        assert!(!h.dirs.data.join(STORE).exists());
     }
 
     #[test]

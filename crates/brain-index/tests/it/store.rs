@@ -2554,14 +2554,180 @@ fn a_hold_leaves_none_of_the_chats_words() {
         contacts(data.path()),
         [(vec![0x0b], "Book keeper".to_string())]
     );
-    for words in [
-        "quokka-saved-name",
-        "quokka-secret-words",
-        "quokka-secret-edit",
-        "quokka-private",
-    ] {
+    for words in ["quokka-saved-name", "quokka-secret-edit", "quokka-private"] {
         assert!(!on_disk(data.path(), words), "{words}");
     }
+    // Only what the sessions still owe is left of the lines, in the queue, until it is done.
+    assert!(on_disk(data.path(), "quokka-secret-words"));
+    let owed = store.wa_quoted().unwrap();
+    store
+        .wa_quoted_done(&owed.iter().map(|(id, _)| *id).collect::<Vec<_>>())
+        .unwrap();
+    assert!(!on_disk(data.path(), "quokka-secret-words"));
+}
+
+fn owed(store: &Store) -> Vec<String> {
+    let mut words: Vec<String> = store
+        .wa_quoted()
+        .unwrap()
+        .into_iter()
+        .map(|(_, words)| words)
+        .collect();
+    words.sort();
+    words
+}
+
+/// What a hold queues for past sessions: the typed words of the chat's lines, what quotes it in
+/// other chats, and nothing of another chat or of a line that is no typed words.
+#[test]
+fn a_hold_queues_the_chats_typed_words_for_the_sessions() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text, quote, quote_chat,
+             quote_author, quote_id) VALUES
+             (7, X'01', 'V', 0, '2026-12-04', 'voice', '[voice, 0:03, not transcribed]',
+                 NULL, NULL, NULL, NULL),
+             (7, X'02', 'R', 0, '2026-12-04', 'text', 'quokka-reply', 'quokka-own-quote',
+                 X'0A', X'01', 'M'),
+             (7, X'01', 'M3', 0, '2026-12-04', 'text', 'quokka-secret-words', NULL, NULL, NULL, NULL),
+             (7, X'01', 'E', 0, '2026-12-04', 'text', '', NULL, NULL, NULL, NULL),
+             (9, X'0A', 'G', 0, '2026-12-04', 'text', 'quokka-persons-group-line', NULL, NULL,
+                 NULL, NULL),
+             (9, X'01', 'W', 0, '2026-12-04', 'text', 'chapter five',
+                 '[voice, 0:03, not transcribed]', X'0A', X'01', 'V'),
+             (9, X'01', 'Q', 0, '2026-12-04', 'text', 'chapter four', 'quokka-quoted-in-club',
+                 X'0A', X'01', 'M');",
+    );
+
+    hold_chat(&store, &[0x0a]);
+
+    assert_eq!(
+        owed(&store),
+        [
+            "quokka-own-quote",
+            "quokka-quoted-in-club",
+            "quokka-reply",
+            "quokka-secret-words"
+        ]
+    );
+}
+
+/// A number the company's records hold loses its lines in groups too, and what quotes them.
+#[test]
+fn a_company_hold_queues_the_senders_words_in_every_chat() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text, quote, quote_chat,
+             quote_author, quote_id) VALUES
+             (9, X'02', 'R', 0, '2026-12-04', 'text', 'chapter six', 'quokka-crm-quote',
+                 X'0B', X'01', 'M');",
+    );
+    store
+        .wa_destroy(|tx| tx.hold(&[0x01], HeldBy::Crm, Delete::Now, at(1), &|_| [0; 32]))
+        .unwrap();
+
+    assert_eq!(
+        owed(&store),
+        ["chapter two", "quokka-crm-quote", "quokka-secret-words"]
+    );
+}
+
+/// A hold waiting for its yes queues nothing: the lines are still there, and a no keeps them.
+#[test]
+fn a_hold_waiting_for_a_yes_queues_nothing() {
+    let (_data, store) = wa_two_chats();
+    store
+        .wa_destroy(|tx| tx.hold(&[0x0a], HeldBy::Person, Delete::OnAYes, at(1), &|_| [0; 32]))
+        .unwrap();
+
+    assert!(owed(&store).is_empty());
+}
+
+/// The words a sender takes back are queued with what quotes them, once.
+#[test]
+fn a_delete_for_everyone_queues_the_words_it_clears() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text, quote, quote_chat,
+             quote_author, quote_id) VALUES
+             (9, X'01', 'Q', 0, '2026-12-04', 'text', 'chapter four', 'quokka-quoted-in-club',
+                 X'0A', X'01', 'M');",
+    );
+    let of = WaNamed {
+        chats: [&[0x0a], &[0x0a]],
+        senders: [&[1], &[1]],
+        msg_id: "M",
+    };
+    let delete = || WaChange::Delete {
+        kind: DELETED,
+        utc_offset: 0,
+    };
+
+    store.wa_write(|tx| tx.change(&of, delete(), 1)).unwrap();
+    assert_eq!(
+        owed(&store),
+        ["quokka-quoted-in-club", "quokka-secret-words"]
+    );
+    let ids: Vec<i64> = store
+        .wa_quoted()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    store.wa_quoted_done(&ids).unwrap();
+    assert!(owed(&store).is_empty());
+
+    // Taken back again, it has no words left to queue.
+    store.wa_write(|tx| tx.change(&of, delete(), 2)).unwrap();
+    assert!(owed(&store).is_empty());
+}
+
+/// The same words typed in two chats are owed once, so the second hold or delete is no failure.
+#[test]
+fn words_owed_already_are_not_owed_twice() {
+    let (data, store) = wa_two_chats();
+    execute(
+        data.path(),
+        "INSERT INTO wa_lines(chat, sender, msg_id, at, day, kind, text) VALUES
+             (9, X'01', 'D', 0, '2026-12-04', 'text', 'quokka-secret-words');",
+    );
+    hold_chat(&store, &[0x0a]);
+    let of = WaNamed {
+        chats: [&[0x0b], &[0x0b]],
+        senders: [&[1], &[1]],
+        msg_id: "D",
+    };
+    let delete = WaChange::Delete {
+        kind: DELETED,
+        utc_offset: 0,
+    };
+
+    store.wa_write(|tx| tx.change(&of, delete, 1)).unwrap();
+
+    assert_eq!(owed(&store), ["quokka-secret-words"]);
+}
+
+/// A limit: what an edit replaced is not looked for in past sessions, only what a delete took.
+#[test]
+fn an_edit_queues_nothing() {
+    let (_data, store) = wa_two_chats();
+    let of = WaNamed {
+        chats: [&[0x0a], &[0x0a]],
+        senders: [&[1], &[1]],
+        msg_id: "M",
+    };
+    let edit = WaChange::Edit {
+        kind: "text",
+        text: "quokka-edited-words",
+        held: false,
+    };
+
+    store.wa_write(|tx| tx.change(&of, edit, 5)).unwrap();
+
+    assert!(owed(&store).is_empty());
 }
 
 #[test]

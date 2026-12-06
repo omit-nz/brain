@@ -41,7 +41,8 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
 
 A tool call that was answered from a past session also names it, as `session:<id>`, beside the
 notes; the session's words are not kept in the run. `brain transcripts delete` purges the calls
-that named a session it deletes.
+that named a session it deletes, and so does a WhatsApp hold or delete for everyone for the sessions
+it takes a quote out of.
 
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
 counts only and reads neither. To remove everything brain has recorded, delete the two files and

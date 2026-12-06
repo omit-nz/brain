@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::config::Config;
 use crate::daemon::{self, must_be_running};
 use crate::out::terminal;
-use crate::{extension, meetings};
+use crate::{extension, meetings, sessions};
 
 mod render;
 
@@ -106,7 +106,7 @@ fn keep_out(dirs: &Dirs, chat: &ChatRef, held: Held, now: Timestamp) -> anyhow::
     let files = if running {
         ""
     } else {
-        "; its files go once brain is running"
+        "; its files, and what your past AI sessions quoted of it, go once brain is running"
     };
     Ok(match done {
         HoldOutcome::Held { waits: true } => format!(
@@ -355,7 +355,8 @@ pub struct Tending {
 
 /// What the daemon does for the chats of `vault` at each look: drops the edits that waited too
 /// long, takes back on record the chat folders it has lost, deletes what holds queued, writes again the days asked for, then the days whose rows
-/// changed, and then takes what their senders took back out of what else has it.
+/// changed, and then takes what their senders took back out of what else has it, past AI
+/// sessions included.
 pub fn tend(
     dirs: &Dirs,
     vault: &Vault,
@@ -374,8 +375,9 @@ pub fn tend(
     let resumed = resume_asked(store, vault, idx, now);
     let written = kept.renderer.turn(store, vault, now);
     let forgotten = forget_withdrawn(dirs, store, vault, idx, now);
+    let quoted = forget_quoted(dirs, store, now);
     // Each failure is said: one that stays, as an unread mark does, hides no other.
-    let failed: Vec<String> = [expired, found, purged, resumed, written, forgotten]
+    let failed: Vec<String> = [expired, found, purged, resumed, written, forgotten, quoted]
         .into_iter()
         .filter_map(Result::err)
         .map(|e| format!("{e:#}"))
@@ -413,6 +415,27 @@ fn forget_withdrawn(
     );
     idx.forget_deleted()?;
     store.wa_forgot_withdrawn(&days)
+}
+
+/// Takes out of what brain kept of past AI sessions what quoted the words a hold or a delete for
+/// everyone took, and then the words themselves, once nothing more is owed to the sessions.
+fn forget_quoted(dirs: &Dirs, store: &Store, now: Timestamp) -> anyhow::Result<()> {
+    let owed = store.wa_quoted()?;
+    if owed.is_empty() {
+        return Ok(());
+    }
+    let words: Vec<String> = owed.iter().map(|(_, words)| words.clone()).collect();
+    if sessions::forget_quoted(
+        dirs,
+        &sessions::projects()?,
+        now,
+        sessions::BATCH_BYTES,
+        &words,
+    )? {
+        let ids: Vec<i64> = owed.iter().map(|(id, _)| *id).collect();
+        store.wa_quoted_done(&ids)?;
+    }
+    Ok(())
 }
 
 /// Writes again the days asked for.
