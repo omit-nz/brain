@@ -767,6 +767,33 @@ fn a_dropped_request_says_why_even_when_it_cannot_be_cleared_away() {
 
 #[cfg(unix)]
 #[test]
+fn a_request_that_cannot_be_released_after_its_window_opened_is_said_twice() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = two();
+    let gate = h.home.path().join("open-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let stub = window(&h, "exit 1");
+    let d = asking(
+        &h,
+        &stub,
+        &[("BRAIN_TEST_SHARE_OPEN_GATE", gate.to_str().unwrap())],
+    );
+    leave(&h, "work", SystemClock.now());
+    until("the held open", || waiting.exists(), || d.stderr());
+    // Decided: the failure to release is said now and the request is said lost next serve, two
+    // true messages, since saying it once would take a state of its own.
+    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    wait_said(&d, "Permission denied");
+    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o755)).unwrap();
+    drop(d);
+    let d = asking(&h, &stub, &[]);
+    wait_said(&d, "was lost when brain stopped");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_folder_where_a_request_goes_does_not_stop_sharing() {
     let h = two();
     fs::create_dir_all(requests(&h).join("share.json").join("in")).unwrap();
