@@ -128,8 +128,6 @@ const SESSIONS_UNAVAILABLE: &str =
 const SESSION_HITS: usize = 3;
 /// What session text takes of a reply at most, from the room the notes would have.
 const SESSION_BYTES: usize = 8_000;
-/// ONNX Runtime threads per server: every AI session runs its own.
-const THREADS: usize = 2;
 pub(crate) const DUE_SHOWN: usize = 20;
 /// In bytes: a tool result an AI's client takes whole, since a review queue can hold thousands.
 const DUE_BYTES: usize = 9_500;
@@ -420,7 +418,7 @@ impl State {
     /// The embedder, loaded once.
     fn provider(&self) -> &Option<Box<dyn EmbeddingProvider>> {
         self.provider.get_or_init(|| {
-            embed::load_with_threads(Some(THREADS))
+            embed::load()
                 .inspect_err(|e| {
                     eprintln!(
                         "{}",
