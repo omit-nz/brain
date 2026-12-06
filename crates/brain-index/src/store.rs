@@ -149,7 +149,7 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Store {

@@ -1403,3 +1403,38 @@ fn visibility_doc_names_the_shared_folder() {
     assert!(doc.contains("shared folder"), "no shared folder named");
     assert!(!doc.contains("shared by default"));
 }
+
+/// What answers whether brain may record is a local read: no file of it names a way to the
+/// network, to a model or to another program.
+fn reaches_out(code: &str) -> Option<&'static str> {
+    [
+        "std::net",
+        "UnixStream",
+        "TcpStream",
+        "reqwest",
+        "Command::",
+        "embed",
+        "rerank",
+    ]
+    .into_iter()
+    .find(|word| code.contains(word))
+}
+
+#[test]
+fn people_reach_no_model_or_network() {
+    let mut files = Vec::new();
+    rust_files(&root().join("crates/brain-index/src/people"), &mut files);
+    assert!(!files.is_empty());
+    let binary = root().join("crates/brain/src/people.rs");
+    if let Ok(code) = fs::read_to_string(&binary) {
+        files.push((binary, code));
+    }
+    for (path, code) in files {
+        assert_eq!(reaches_out(&code), None, "{}", path.display());
+    }
+    assert_eq!(
+        reaches_out("let c = std::process::Command::new(\"x\");"),
+        Some("Command::")
+    );
+    assert_eq!(reaches_out("fn may_record() {}"), None);
+}
