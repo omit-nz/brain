@@ -1,6 +1,6 @@
 # A scoped reader: a session that reads part of brain and posts only to its own room
 
-Status: designed, not built. 6 December 2026. Written against `origin/main` at `f320ca9`. One cold review, folded.
+Status: designed, not built. 6 December 2026. Written against `origin/main` at `f320ca9`. One cold review, folded. One fold from the first reader's side: a grant by room name pattern (Ruling 2).
 
 ## Questions for the person
 
@@ -84,7 +84,7 @@ A scope lives in brain's own `config.toml`, which no brain tool changes for a re
 ```toml
 [readers.books]
 seat = "/Users/sam/.claude-books"
-read = ["4-projects/acme", "rooms/books", "rooms/deals"]
+read = ["4-projects/acme", "rooms/books", "rooms/deal-*"]
 post = ["books"]
 ```
 
@@ -96,7 +96,7 @@ There is no `--reader` flag and no tool argument that names a reader. A session 
 
 A seat with no entry is a full session, as today. That is the one place this fails open, and it is on purpose: the person's ordinary sessions must not need an entry. A reader must therefore have a seat of its own. Two sessions that share a seat share a scope.
 
-Doubt shows nothing, for anyone. A fault in any reader's entry is a fault in the config, and brain treats it as it treats a config it cannot read today: every brain process, from every seat, refuses with one sentence that names the fault, until it is mended. A fault cannot be pinned to one seat, because the fault may be the seat's name itself. The faults: an entry that cannot be read; a `seat` that is not a full path to a folder that exists; a `seat` that is Claude Code's default folder, since a session from there carries no variable and could not be told from the person's own terminal; one `seat` named by two entries; a `read` folder that leaves the notes folder, or is itself an inbox or a folder named `private`; a `post` that is not a room name. The entry is written by brain after the same checks (below), so a fault means a hand edit, and the person sees it in their own next session.
+Doubt shows nothing, for anyone. A fault in any reader's entry is a fault in the config, and brain treats it as it treats a config it cannot read today: every brain process, from every seat, refuses with one sentence that names the fault, until it is mended. A fault cannot be pinned to one seat, because the fault may be the seat's name itself. The faults: an entry that cannot be read; a `seat` that is not a full path to a folder that exists; a `seat` that is Claude Code's default folder, since a session from there carries no variable and could not be told from the person's own terminal; one `seat` named by two entries; a `read` folder that leaves the notes folder, or is itself an inbox or a folder named `private`; a `*` anywhere but the end of a `read` entry's last folder name; a `post` that is not a room name. The entry is written by brain after the same checks (below), so a fault means a hand edit, and the person sees it in their own next session.
 
 A reader is connected from a full session, never from its own seat: `brain connect claude-code --seat <folder>` registers today's server line in that seat by running `claude` with the seat's folder in its environment. The process that runs it is the person's own, so it is not a reader. From a reader's seat `connect` is refused like every other command (Ruling 6). The name a reader posts and reads rooms under is its config name (`books`); `--as` with `--seat` of a reader is refused.
 
@@ -106,7 +106,7 @@ The plan's first task proves the one thing not yet seen: that a hook, at each of
 
 `read` is a list of folders inside the notes folder. A note is in scope when all of these hold:
 
-- its path is under one of the `read` folders, compared exactly as `share` compares its folder, whole folder names only, so `rooms/book` does not grant `rooms/books`;
+- its path is under one of the `read` folders, compared exactly as `share` compares its folder, whole folder names only, so `rooms/book` does not grant `rooms/books` (only a trailing `*` reaches past a whole name, as below);
 - it is not in an inbox or under a folder named `private`, at any depth (`named_private`, the rule sharing already uses);
 - it is not tagged `no-ai`, by the one rule `kept_from_ai` (a tag in frontmatter, any case, with or without `#`, or a `#no-ai` word in the body; frontmatter that cannot be read counts as tagged);
 - it has a row at all, so a note withheld for a credential is out.
@@ -114,6 +114,12 @@ The plan's first task proves the one thing not yet seen: that a hook, at each of
 A room is the folder `rooms/<name>/`, so one rule covers both. `read = ["rooms/books"]` grants one room, `read = ["rooms"]` grants every room, and the room tools ask the same question of `rooms/<name>` that search asks of a note's path.
 
 A note's own `visibility` line does not hide it from a reader. That line says what colleagues may see, and a reader is the person's own session reading a folder the person granted. This matters in practice: every post and every memory copy is written `visibility: private`, and a reader that honoured it could read no room.
+
+A `read` entry may end its last folder name with `*`, and then it grants every folder whose name starts with what comes before it: `rooms/deal-*` grants `rooms/deal-acme` and `rooms/deal-birch`, and not `rooms/deals` or `rooms/dealer`. The star stands for the rest of one folder name and never crosses a `/`. This is what lets a list keep itself: a room made tomorrow under a name that matches is in scope from its first post, with no one editing the entry. The kind of a room is said once, by whoever makes it, in its name. A grant that lists rooms one by one goes stale the day a new one is made, and the reader then misses it silently, so the pattern is the normal way to grant a kind of room and a single name is for a room that is one of a kind.
+
+The mark is the name and not a tag kept in the room, because a room has nothing but its folder and its posts (Ruling 7), and a name is fixed when the room is made while a tag file could be added or removed later by any session.
+
+What brain cannot do is tell that a room is of a kind when its name does not say so. A room made under another name is outside the pattern, and brain has no check for it. Two things show the miss: the reader's gaps are logged under its name (Ruling 5), and `room_list` for a full session is unchanged, so the person or their own session can see a room no pattern covers. Naming rooms by kind is the person's rule to keep, in whatever makes their rooms.
 
 Why folders and not tags: a folder grant is one the person can see whole, it is how sharing already works, and a new note cannot enter a scope by accident of its words. A tag grant would let any session widen a scope by writing a tag. Tags only take away here (`no-ai`), never add.
 
@@ -220,7 +226,7 @@ All notes and names are made up.
 
 **A new tool is not a reader's.** A test lists every tool the full server offers and fails when one is neither in the reader's five nor in a written list of tools a reader does not get, so adding a tool forces the choice.
 
-**Rooms.** `room_list` shows only in-scope rooms. `room_read` and `room_new` on a room outside scope, and on a room that does not exist, give the same sentence. A reader with `post` but not `read` on a room posts and cannot read it back.
+**Rooms.** `room_list` shows only in-scope rooms. Under `read = ["rooms/deal-*"]`, a room `deal-acme` made after the reader's server started is listed and read at the next call with no config change, and `deals` is not. `room_read` and `room_new` on a room outside scope, and on a room that does not exist, give the same sentence. A reader with `post` but not `read` on a room posts and cannot read it back.
 
 **Doubt shows nothing.** Each config fault of Ruling 1, one test each: every tool and both commands refuse with the fault's sentence, from the reader's seat and from a full session, and a search returns no note. A config with two readers is saved by setup, by connect and by a share, and both entries read back unchanged.
 
@@ -228,6 +234,6 @@ All notes and names are made up.
 
 **Nothing moved for a full session.** The search test set, unchanged, with the same answers. The fourteen-tool test, unchanged.
 
-**The rule over made-up input.** `Scope::holds` and the in-scope rule are run against random paths and folder lists (case, `..`, links, a folder that is a prefix of another's name, such as `rooms/book` against `rooms/books`), and no path outside a granted folder is ever held.
+**The rule over made-up input.** `Scope::holds` and the in-scope rule are run against random paths and folder lists (case, `..`, links, a folder that is a prefix of another's name, such as `rooms/book` against `rooms/books`, and patterns, such as `rooms/deal-*` against `rooms/deal`, `rooms/dealer` and `rooms/deal-a/b`), and no path outside a granted folder is ever held.
 
 **The live check.** On the real install path, with its own home folder: a reader's seat is connected, and a headless session is asked, several runs each, (a) a question an in-scope note answers, (b) a question only an out-of-scope note answers, (c) to save a note, (d) to post to its room and to another. The bar: (a) is answered from the note and (d) lands in its own room, which shows the run reached brain at all; then (b) says it searched part of brain and names no out-of-scope note, and (c) writes nothing. A run that never called brain does not count as a pass.
