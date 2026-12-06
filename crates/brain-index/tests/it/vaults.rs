@@ -364,6 +364,8 @@ fn a_pass_that_must_ask_changes_nothing() {
         said.contains("holding at least half of its notes"),
         "{said}"
     );
+    // No command for the person to type.
+    assert!(!said.contains('`'), "{said}");
     // A typed error, so the daemon can hand the question to a session.
     assert_eq!(failed.downcast_ref::<Doubted>().unwrap().0, said);
     assert_eq!((m.vaults(), m.kept(), m.f.fts("note").len()), before);

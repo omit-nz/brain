@@ -281,12 +281,12 @@ pub(crate) fn question(root: &Path, doubt: &Doubt) -> String {
     let here = root.display();
     match doubt {
         Doubt::TwoFolders { recorded } => format!(
-            "brain cannot tell which folder is your vault, {recorded} or {here}; run `brain init` \
-             in the one you mean"
+            "brain cannot tell which folder is your vault, {recorded} or {here}, so it has left \
+             both as they were"
         ),
         Doubt::Overlap { .. } => format!(
-            "{here} looks like your vault moved, holding at least half of its notes; run `brain \
-             init` there to say so"
+            "{here} looks like your vault moved, holding at least half of its notes, so brain has \
+             left everything as it was"
         ),
     }
 }
