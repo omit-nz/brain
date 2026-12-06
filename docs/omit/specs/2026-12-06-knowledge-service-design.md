@@ -11,7 +11,7 @@ Each has a recommended answer, and the design below assumes it. None blocks buil
 3. **What counts as approval.** Recommended: the specialist's yes in a window on their own computer is their written approval. The window gives counts and names up to ten notes; the full list of what changes is given to them just before it opens. If the terms need every changed word shown at the yes, this part is redesigned.
 4. **Leaving.** The specialist already holds their notes. Recommended: at the end the server is deleted, there are no server backups to age out, and the terms say within how many days.
 5. **Switching it off.** Recommended: omit may stop the service on a safety complaint or a legal demand, and the terms say so. What omit could change on its own server, and what would show, is in Ruling 2.
-6. **The specialist's computer.** The approval window is macOS only. Recommended: confirm the first client's specialist has a Mac, and writes in English (both search models are English), before publishing is built; if not, that part is redesigned.
+6. **The specialist's computer.** Answered in part, 6 December: the first client's notes are taken to be in English (both search models are), and their operating system is not known. So publishing is not macOS only: where no window opens, they approve in their own terminal (Ruling 3). To confirm with the client: which operating system.
 7. **Release.** The specialist cannot publish until a brain release carries `publish`. Recommended: a minor version after the ones already promised, asked for when it is built and checked.
 
 ## Vision
@@ -20,16 +20,16 @@ The numbers are the principles of `VISION.md` (pull request 53).
 
 - Joins what the person already uses (1): the specialist publishes a folder of the notes they already keep.
 - Never in the way (2): publishing adds nothing to a hook, a save or a session.
-- No commands for the person (3): the normal path is an agent tool and one window with a yes or no. The commands are for tests and power users.
+- No commands for the person (3): on macOS the normal path is an agent tool and one window with a yes or no. Elsewhere this is bent: the person runs `brain publish` in a terminal and types an answer, until those systems have a window.
 - Local first, and consent comes first (5, 6): nothing leaves the computer except the chosen folder, on a yes, each time. Notes that are not shareable or are tagged `no-ai` never leave. Readers' questions are not kept.
 - A recall regression is a top bug (7): the service ranks with brain's own search, and the specialist's test questions are run before each yes.
 - Say only what a release does (8): this is designed and not built.
 
-Approved notes live on a server omit runs. That is the yes principle 5 allows, asked again at every change. The window is macOS only, which leaves other specialists out until their window exists.
+Approved notes live on a server omit runs. That is the yes principle 5 allows, asked again at every change.
 
 ## Done means
 
-1. A specialist who keeps notes in a folder says, in their AI tool, to publish them; they are given what will change, a window asks, and on yes the service answers from exactly those notes.
+1. A specialist who keeps notes in a folder publishes them: they are given what will change and asked, in a window on macOS and in their own terminal elsewhere, and on yes the service answers from exactly those notes.
 2. The client's app asks a question over HTTPS and gets back passages that are word for word from approved notes, each naming its note, heading, release and the day its words were approved; or it is told there is no approved answer.
 3. The service takes nothing the specialist's key did not sign. A changed, forged, replayed or older release is refused.
 4. A correction, made by editing a note or with brain's `correct`, is out of the app's answers after the next publish, without a restart, and every answer comes wholly from one release.
@@ -100,6 +100,7 @@ omit holds the server, so omit could set another key or alter the server's disk.
 - Connecting takes the service address omit gave and the folder. The folder is resolved as `share` resolves one (`share::resolve`) and may not be the whole notes folder. The address, folder and key are kept in files of their own in brain's data folder, owner only, which earlier releases never read. Publishing another folder is a new connect, and the next window says the folder changed.
 - `publish` (tool, or `brain publish`) first replies with every note that is new, changed, removed or left out with why, and the test questions' result, then leaves a request as `share` does. The daemon builds the release and opens a window with the counts and up to ten names. The notes signed are the bytes read before the window opened.
 - Only a yes signs and sends. How it went is said by `brain status` and by the tool when asked.
+- Where no window can open (Linux, and Windows, where connecting an AI tool is not supported yet), the tool leaves no request and says to run `brain publish` in a terminal. There the command prints every note that changes or is left out and the test questions' result, and sends only when the person types the new release's number. No flag or setting answers it, and when its input is not a terminal it refuses. A program that drives a terminal could still type it; the window on macOS is the stronger yes.
 - The computer keeps a signed release as pending until the service says it is serving it, and sends the same bytes again until then. It keeps every manifest, and note bytes only for the last confirmed and the pending release.
 - `publish off` (tool or command) sends a release with no notes. Like `share_off` it asks in no window, since it only takes away. It is signed and numbered like any other.
 - When a note being served has since been removed, become unpublishable or been overtaken, `brain status` says the app still answers from it until the next publish.
@@ -209,12 +210,12 @@ Built in this order, each its own pull request with its tests:
 1. `brain-release` and the `no-ai` rule.
 2. `brain-serve`: take a release from a file, build, switch, answer.
 3. The routes, tokens, the cap and pending builds.
-4. Connect, `publish`, `publish off`, the window, test questions, status, then the tools.
+4. Connect, `publish` with the terminal approval, `publish off`, the macOS window, test questions, status, then the tools.
 5. The server runbook and the measurements.
 
 That is enough for a client's own team, then readers once the questions above are settled.
 
-Waits: publishing without a Mac; a second approver; per-reader limits; a list of unanswered questions for the specialist (needs a ruling on reader data); sync, where the service could one day follow a published folder as a read-only device; a reader's own AI asking the service directly; other languages; anything between clients.
+Waits: an approval window on Linux and Windows; a second approver; per-reader limits; a list of unanswered questions for the specialist (needs a ruling on reader data); sync, where the service could one day follow a published folder as a read-only device; a reader's own AI asking the service directly; other languages; anything between clients.
 
 ## Tests that prove it
 
@@ -227,6 +228,6 @@ Waits: publishing without a Mac; a second approver; per-reader limits; a list of
 - The same release sent twice answers 200 or 202, never 409; a lost reply recovers on resend.
 - A search the cross-encoder cannot judge answers 503.
 - A marker string sent as a question that returns 200 is in no file under the service's folders and in no log line.
-- A window answered no, left to time out, or unable to open sends nothing. `publish off` leaves nothing answered.
+- A window answered no, left to time out, or unable to open sends nothing. In a terminal, anything but the new number sends nothing, and input that is not a terminal is refused. Both ways to a yes run on all three systems in CI, the window by its test stub. `publish off` leaves nothing answered.
 - A server with a changed key, id or head stops the next publish with the reason.
 - Wrong, missing and replaced tokens; the cap across midnight UTC; each size limit.

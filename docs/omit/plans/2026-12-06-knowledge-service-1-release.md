@@ -14,7 +14,7 @@
 
 - "It is signed with the specialist's Ed25519 key, over the manifest's own bytes as sent." (spec:90)
   Guard: test: `one_changed_byte_anywhere_is_refused`
-- "A passage's text is an exact slice of the approved note." (spec:121)
+- "A passage's text is an exact slice of the approved note." (spec:122)
   Guard: test: `every_passage_is_a_slice_of_its_note_within_the_budget`
 - `brain-release` depends only on crates below it and touches no file, network or clock.
   Guard: the existing layer, write and clock scans in `crates/brain-repo-rules/tests/source.rs`, with `brain-release` added to its layer list (Task 2).
