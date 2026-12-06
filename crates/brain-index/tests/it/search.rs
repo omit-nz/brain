@@ -750,6 +750,42 @@ fn notes_tied_by_words_go_by_path_in_either_scope() {
     }
 }
 
+/// Copies tying below the cut go by path too, with nothing read twice.
+#[test]
+fn two_copies_tied_by_words_go_by_path() {
+    let f = Fixture::new();
+    f.put("b.md", "the automobile needs a service\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.put("a.md", "the automobile needs a service\n");
+    f.pass(&mut idx);
+    let hits = idx.search(&query("automobile"), None).unwrap().hits;
+    assert_eq!(paths(&hits), ["a.md", "b.md"]);
+}
+
+/// The tie that matters is the one at the cut, whatever scores better above it.
+#[test]
+fn a_tie_across_the_cut_under_better_notes_goes_by_path() {
+    let f = Fixture::new();
+    for i in 0..199 {
+        f.put(
+            &format!("b{i:03}.md"),
+            "the automobile needs a automobile\n",
+        );
+    }
+    f.put("s2.md", "the automobile needs a service\n");
+    f.put("s1.md", "the automobile needs a service\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.put("s0.md", "the automobile needs a service\n");
+    f.pass(&mut idx);
+    let mut q = query("automobile");
+    q.limit = 300;
+    let hits = idx.search(&q, None).unwrap().hits;
+    assert_eq!(hits.len(), 200);
+    assert_eq!(paths(&hits)[199], "s0.md");
+}
+
 /// A tie across the cut reads every match, and the word lane still votes for 200 of them only.
 #[test]
 fn a_note_past_the_word_cut_gets_no_word_vote() {
