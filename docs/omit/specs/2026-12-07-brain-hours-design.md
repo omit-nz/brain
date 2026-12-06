@@ -105,7 +105,7 @@ Filled once from the old capture's client list where there is one (menu bar call
 Each closed segment gets a client and maybe a project, or nothing, by the first rule that decides:
 
 1. **Private or idle:** not counted.
-2. **Repository:** a terminal or editor in front, sessions switched on, and a session the person typed into within the last 10 minutes (person-typed exchanges, newest `at`): the session's `cwd`, resolved to its git top level and remote, matched against `repo` signs. Worktrees resolve to their main repository. The repository is looked up at classify time and never stored. With sessions off, this rule does not decide.
+2. **Repository:** a terminal or editor in front, sessions switched on, and a session the person typed into within the last 10 minutes (person-typed exchanges, newest `at`): the session's `cwd`, resolved to its git top level and remote, matched against `repo` signs. Worktrees resolve to their main repository. The repository is looked up at classify time and never stored in clear; a keyed hash of it is kept so a directory change can re-run the rule. With sessions off, this rule does not decide.
 3. **Web:** the page's host and path against `url` signs and client domains, longest match.
 4. **Title words:** the folded window title (lowercase, accents folded, `&` as and, punctuation as space) contains exactly one client's name or one project's `word` sign.
 5. **Otherwise undecided.**

@@ -28,13 +28,13 @@ Chief of staff, 7 December 09:58 (on Robin's word via the cfo): hours is the top
   - Guard: test: `screen_text_never_leaves` (H1.T3), extended to assert the canary is absent from `hours.db` bytes and from every `hours`/`clients` tool and command output.
 - "This amends the menu bar spec: the port stores no text table, and history moved at the switch comes across without its text (its call 1 moves segments only)." (spec:14)
   - Guard: test: `screen_schema_has_no_text_table` (H1.T1), reads `sqlite_master` and fails on `screen_text` or `screen_links`.
-  - Guard: test: `capturer_reads_no_window_text` (H1.T1), the FakeProbe's `window_text` and `ocr_window` queues hold a value and a tick leaves them untouched.
+  - Guard: test: `capturer_reads_no_window_text` (H1.T1), with the FakeProbe's privacy set to `Normal` (its default `Unknown` returns before text is read) and its `window_text` and `ocr_window` queues holding a value, a tick leaves them untouched.
 - "Unmarking a client, or removing a client that is marked, happens only on the person's yes in a window." (spec:17)
   - Guard: test: `loosening_needs_the_window` (H2.T1), with the dialog stubbed to No the mark holds, with Yes it goes; the MCP tool and CLI both reach the same function.
-- "The model stage is switched on only by the person's yes in a window." (spec:49) This plan builds no model call. Guard: test: `no_model_endpoint_in_sources` (H2.T4), a repo scan for `api.anthropic.com` and `/v1/messages` outside `crates/brain-repo-rules`, planted case.
-- Hours outputs carry no title, URL or app name (Done 2). Guard: test: `hours_outputs_carry_no_screen_metadata` (H3.T2), canary in title, URL and app name of seeded segments, every `brain hours` form and the `hours` tool checked.
-- The person's real desk files and screen are untouched: every test builds its folders in a `tempfile` dir. Guard: the menu bar plan's `real_folder_is_copied_not_opened` pattern, and test: `bridge_never_opens_a_real_path` (H4.T1) once that slice has its go.
-- No em or en dashes, no emojis in tracked text. Guard: test: `no_dashes_in_tracked_text` (menu bar S1a.T1, already on the branch).
+- "The model stage is switched on only by the person's yes in a window." (spec:49) This plan builds no model call. Guard: test: `no_model_endpoint_in_sources` (H2.T4), a scan of `crates/**/*.rs` outside `crates/brain-repo-rules` for `api.anthropic.com`, `/v1/messages` and a `Command::new("claude")`, one planted case each.
+- "Neither opens the screen store, and nothing they print carries screen text, a title, a URL or an app name." (spec:34) Guard: test: `hours_outputs_carry_no_screen_metadata` (H3.T2), canary in title, URL and app name of seeded segments, every `brain hours` form and the `hours` tool checked.
+- The person's real old-capture files and screen are untouched: every test builds its folders in a `tempfile` dir. Guard: the menu bar plan's `real_folder_is_copied_not_opened` pattern, and test: `bridge_never_opens_a_real_path` (H4.T1) once that slice has its go.
+- No em or en dashes, no emojis in tracked text. Guard: test: `nothing_a_person_reads_holds_a_dash_or_an_emoji` (existing, `crates/brain-repo-rules/tests/rules.rs:677`); it reads `docs/*.md` only, so H2.T1 widens it to every tracked `.md` and `.rs` fixture under `docs/` and `crates/*/tests/fixtures/`, with a planted dash in a nested doc.
 - No Claude attribution, no personal contact details in code or fixtures: fixtures use `example.test` names. Guard: the user's commit hook; fixtures checked in review.
 
 **Codebase care**
@@ -72,7 +72,8 @@ none. Tests and clippy run locally on the MacBook; CI runs macOS, Linux and Wind
 ## Live check
 
 - Rule 2 on real session shapes: the spike of H2.T3 step 1 reads the person's own `~/.claude/projects` records' field shapes (keys and `turn_origin` values only, counts, no text) and saves a redacted sample as the fixture. Owner: the executor, before H2.T3 builds on it.
-- The weekly window draws and answers on the Mac: H3.T1, a debug build with a test week, screenshot.
+- The weekly window, the hours switch window and the loosening window each draw and answer on the Mac: H2.T1 and H3.T1, a debug build, a screenshot each.
+- An agent rehearsal: a headless Claude session over a scratch hours store, asked to fix last week's hours, uses the `hours` tool's `week` and `move` and never asks for titles; three runs (H3.T2).
 - [after merge: the chief] The bridge's counts on Robin's Mac (H4), only after his go.
 
 ## Handoffs
@@ -86,6 +87,10 @@ none. Tests and clippy run locally on the MacBook; CI runs macOS, Linux and Wind
 none new. rusqlite, jiff and the dialog are used as the menu bar plan and main already use them.
 
 ---
+
+## Review findings owed before H1 and H3.T1
+
+Cold review 1 (`.omit/reviews/cold-plan-reviewer-1.md`) was folded for the bridge-first tasks (H2, H4, H3.T2). These are folded into H1 and H3.T1 before either starts, by the session that starts them: I1 (where `on_close` is wired: the daemon's capture thread of slice 5, so H1 adds only the hook and a test), I2 (`on_close` is `Box<dyn FnMut(&Segment) -> anyhow::Result<()> + Send>`, a failed write is logged and retried at the next close), I3 (a segment open at stop is closed at its last sample on the next start, then handed over), I10 (H1.T3 lists every S1a.T6 test it drops), I15 (No's second line "Ask Claude to fix them", and the exact week text), M1, M3 (`forget` returns its span instead of a callback; `off --delete` drops every unlocked span without opening the screen store), M6 (the windows share the daemon's one-window-at-a-time slot, `daemon.rs:706`), M7 (import times are epoch milliseconds, exit status 1 when any row is refused, `source` is a lowercase word).
 
 # H1: take over #47 (spec slice 1)
 
@@ -121,13 +126,14 @@ Menu bar plan tasks S1a.T6 and S1a.T7, with: no `clients`, `client_*` or `hours`
 
 **Files:**
 - Create: `crates/brain-hours/Cargo.toml`, `crates/brain-hours/src/lib.rs`, `crates/brain-hours/src/store.rs`, `crates/brain-hours/src/directory.rs`, `crates/brain-hours/migrations/0001_hours.sql`, `crates/brain/src/clients_cmd.rs`
-- Modify: `Cargo.toml` (workspace member), `crates/brain-repo-rules/tests/source.rs` (`LAYERS`), `crates/brain/src/cli.rs`, `crates/brain/src/lib.rs`, `crates/brain/src/mcp.rs`, `crates/brain/src/daemon.rs`, `ARCHITECTURE.md`
+- Modify: `crates/brain-repo-rules/tests/source.rs` (`LAYERS`), `crates/brain-repo-rules/tests/rules.rs` (the dash scan's reach), `crates/brain/src/cli.rs`, `crates/brain/src/lib.rs`, `crates/brain/src/mcp.rs`, `crates/brain/src/daemon.rs`, `crates/brain/tests/it/mcp.rs` (the tool count test), `ARCHITECTURE.md`, `README.md` (`## Commands`)
+- Create: `crates/brain-hours/tests/it/main.rs`, `crates/brain/tests/it/clients.rs`
 
 **Interfaces:**
-- Produces: `Hours::open(data_dir: &Path) -> anyhow::Result<Hours>` on `<data>/hours.db` through `db::open`; tables `clients(id TEXT PK, name, active, no_ai)`, `client_domains`, `client_contacts`, `projects(id, client_id, name, active)`, `project_signs(project_id, kind CHECK IN ('repo','url','word'), value)`, `loosen_requests(id, client_id, kind CHECK IN ('unmark','remove'), at, answer NULL)`, `settings(key, value)`.
-- `Hours::client_add`, `client_mark(id, no_ai: bool)`, `client_remove(id)`, `project_add`, `sign_add`, `directory() -> Directory`. `client_mark(.., false)` and `client_remove` of a no-ai client do not act: they write a `loosen_requests` row and return `Loosen::Asked`. The daemon's turn (beside `share_turn`) asks "Let an AI model read screens about <name> when it sorts your hours?" through `dialog::ask`; only `Answer::Yes` applies it.
-- CLI `brain clients [add|mark|unmark|remove|project|sign|list]`; MCP tool `clients` with the same actions.
-- The hours switch (spec 8): `settings.hours` is `off` until the person's yes; `Hours::is_on()`. The daemon asks once a source exists (brain's screen context on, or the bridge started) and the switch was never answered: "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves? You check them once a week.", with a second paragraph "Reading your Claude Code sessions is off, so terminal work will not be placed." only while sessions are off. No is kept and not asked again. No span is written while off.
+- Produces: `Hours::open(data_dir: &Path) -> anyhow::Result<Hours>` on `<data>/hours.db` through `db::open(.., Durability::Full)`; tables `clients(id TEXT PK, name, active, no_ai)`, `client_domains`, `client_contacts`, `projects(id, client_id, name, active)`, `project_signs(project_id, kind CHECK IN ('repo','url','word'), value)`, `loosen_requests(id, client_id, kind CHECK IN ('unmark','remove'), at, answer NULL)`, `settings(key, value)`.
+- `Hours::client_add` (an existing id is updated, and its no-ai mark becomes old OR new, never loosened), `domain_add`, `contact_add`, `client_mark(id, no_ai: bool)`, `client_remove(id)`, `project_add`, `sign_add`, `directory() -> Directory`. `client_mark(.., false)` and `client_remove` of a no-ai client do not act: they write a `loosen_requests` row and return `Loosen::Asked`. The daemon's turn (beside `share_turn`) asks "Let an AI model read screens about <name> when it sorts your hours?" through `dialog::ask`; only `Answer::Yes` applies it.
+- CLI `brain clients [add|domain|contact|mark|unmark|remove|project|sign|list]`; MCP tool `clients` with the same actions. On Linux and Windows the loosening window is not available, so `unmark` and `remove` of a no-ai client are refused there with that reason.
+- The hours switch (spec 8): `settings.hours` is `off` until the person's yes; `Hours::is_on()`. The daemon asks when the old capture's segment file exists (`<old app support>/screen/screen.db`) and the switch was never answered; slice 5 adds brain's own capture as a second trigger. Nothing runs while off, the bridge included. `brain hours on` asks the same window (power users, or after a No); `brain hours off` needs no window. The agent tool cannot switch hours. The question: "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves? You check them once a week.", with a second paragraph "Reading your Claude Code sessions is off, so terminal work will not be placed." only while sessions are off. No is kept and not asked again. No span is written while off.
 
 - [ ] **Step 1:** `layers_point_down` red with the crate unlisted; add to `LAYERS` after `brain-index`.
 - [ ] **Step 2:** Failing tests: `directory_round_trip`, `loosening_needs_the_window` (dialog via `BRAIN_TEST_DIALOG` returning No then Yes; CLI and MCP both), `tightening_needs_no_window`, `hours_db_is_owner_only`, `hours_question_text` (both forms, exact strings), `nothing_counted_until_yes` (a closed segment while off writes no span).
@@ -140,35 +146,42 @@ Menu bar plan tasks S1a.T6 and S1a.T7, with: no `clients`, `client_*` or `hours`
 - Modify: `crates/brain-hours/migrations/0001_hours.sql` (same unshipped migration), `crates/brain-hours/src/lib.rs`
 
 **Interfaces:**
-- Produces: table `hour_spans(key TEXT PK, start, end, client_id NULL, project_id NULL, source CHECK IN ('rules','model','person','import'), first_client NULL, locked INTEGER)`; `Hours::put_span(Span)` (replace by key, `first_client` kept from the first insert); `Hours::day_totals(day_start: i64) -> Vec<ClientMinutes { client_id, name, minutes, by_source: [u32; 4] }>`; `Hours::drop_unlocked(start, end)`; `day_start(t: Timestamp, tz) -> Timestamp` shared with the screen store's "today" (moved to `brain_platform::clock` if it lives in `brain-screen`, so both crates use one).
-- Union: per client the minutes covered by the union of its spans; across clients, priority `person > import > model > rules` for the overlapped time (spec 7).
-
-- [ ] **Step 1:** Failing tests: `put_span_replaces_by_key`, `first_client_is_never_rewritten`, `span_split_at_day_boundary`, `union_counts_overlap_once`, `import_wins_overlap_across_clients` (here at library level), `person_wins_over_all`, `drop_unlocked_leaves_locked` , `expiry_leaves_hours` (a 91 day old span survives the screen prune).
-- [ ] **Step 2:** Implement; wire `Store::on_forget` to `drop_unlocked` where the commands open both; green; commit.
+- Produces: tables, in the unshipped `0001_hours`:
+  - `hour_spans(key TEXT PK, start_ms, end_ms, client_id NULL, project_id NULL, out INTEGER NOT NULL DEFAULT 0, app_kind TEXT CHECK IN ('terminal','editor','browser','other'), source CHECK IN ('rules','model','person','import'), first_client NULL, seen_hash NULL, written_at_ms)`. `client_id` NULL with `out = 0` is unassigned; `out = 1` is moved out of the count by the person.
+  - `weeks(start_ms PK, asked_at_ms NULL, locked_at_ms NULL)`: a week is locked by its row, whether or not it has spans.
+- Produces: `Hours::put_span(Span) -> anyhow::Result<Put>` with `Put::{Written, Replaced, Locked}`, decided in this order, one test each:
+  1. the span's week is locked and the source is not `person` with a reopen open: `Locked`, nothing written (`put_span_refuses_a_locked_week`);
+  2. the key exists: replace every field but `first_client` (`put_span_replaces_by_key`, `first_client_is_never_rewritten`);
+  3. otherwise insert, `first_client` = `client_id` (`put_span_inserts`).
+- Produces: `Hours::day_totals(day_start_ms) -> anyhow::Result<Vec<ClientMinutes { client_id, name, minutes, by_source: [u32; 4] }>>`, an unreadable store an `Err`, never an empty list (`hours_error_is_not_zero`). Overlap, decided in this order: a minute covered by spans of several clients goes to the highest source, `person > import > model > rules`, and among equal sources to the newest `written_at_ms`; then per client the union of the minutes it won; `out` spans win their minutes for nobody. Minutes are whole: seconds summed per client per day, then rounded down.
+- Produces: `Hours::drop_unlocked(start_ms, end_ms)` deletes spans wholly inside and trims spans partly inside, in unlocked weeks only.
+- Produces: `brain_platform::clock::day_start(t: Timestamp, tz: &TimeZone) -> Timestamp` (04:00 local) and `week_start` (Monday 04:00), used by every hours task and, on rebase, by the screen store's "today".
+- [ ] **Step 1:** Failing tests: `put_span_replaces_by_key`, `first_client_is_never_rewritten`, `span_split_at_day_boundary`, `union_counts_overlap_once`, `import_wins_overlap_across_clients` (here at library level), `person_wins_over_all`, `equal_sources_newest_wins`, `out_counts_for_nobody`, `drop_unlocked_leaves_locked`, `drop_unlocked_trims_partial`, `minutes_round_down_per_day`.
+- [ ] **Step 2:** Implement; green; commit. (Wiring screen deletes to `drop_unlocked` is H1.T2.)
 
 ### Task H2.T3: the four rules and the classifier hook
 
 **Files:**
 - Create: `crates/brain-hours/src/classify.rs`, `crates/brain-hours/src/repo.rs`, `crates/brain-hours/tests/fixtures/sessions/` (redacted sample)
-- Modify: `crates/brain-index/src/sessions.rs` (one query), `origin/menu-bar-1a-store:crates/brain/src/screen_cmd.rs` or the place the Capturer is built (wires `on_close`), `origin/menu-bar-1a-store:crates/brain/tests/it/screen_leak.rs`
+- Modify: `crates/brain-index/src/sessions.rs` (one query), `crates/brain-index/migrations/sessions/` (a new migration `NNNN_typed`, NNNN the next free number: `exchanges.typed INTEGER NOT NULL DEFAULT 0`), `crates/brain/src/sessions/parse.rs` (sets `typed = 1` only when the exchange opened on a turn the person typed: not `nobody`, not `injected`, `parse.rs:234-246`), `origin/menu-bar-1a-store:crates/brain/src/screen_cmd.rs` or the place the Capturer is built (wires `on_close`), `origin/menu-bar-1a-store:crates/brain/tests/it/screen_leak.rs`
 
 **Interfaces:**
 - Consumes: `Directory` (H2.T1), `put_span` (H2.T2).
 - Produces: `pub struct Segment { uid: String, bundle_id: String, title: String, url: String, started_at: i64, ended_at: i64, private: bool, app_type: AppType }` in `brain_hours`, the one shape both the Capturer (H1.T1) and the bridge (H4.T1) hand over; `AppType` is `brain_hours`' own small enum (`Terminal`, `Editor`, `Browser`, `Other`), mapped from the catalogue by the caller.
-- Produces: `Sessions::typed_cwd_before(at: i64, within_secs: i64) -> anyhow::Result<Option<String>>` (newest `exchanges` row with `agent = 0` and `at` in `[at - within, at]`); `repo::resolve(cwd: &Path) -> Option<Repo { top: PathBuf, remote: Option<String> }>` reading `.git` as a folder or a `gitdir:` file and its `commondir`, then `config`'s `remote "origin"` url, no subprocess; `classify(seg: &Segment, dir: &Directory, sessions: Option<&Sessions>) -> Decision { client_id: Option<String>, project_id: Option<String>, rule: u8 }`; rule 2 window `REPO_WINDOW_SECS: i64 = 600`.
-- Title folding: one `fold(s: &str) -> String` (lowercase, accents folded, `&` as " and ", punctuation as space, spaces collapsed, padded with a space each side); a match needs the folded name padded too.
+- Produces: `Sessions::typed_cwd_before(at_ms: i64, within_ms: i64) -> anyhow::Result<Option<String>>` (newest `exchanges` row with `typed = 1` and `at` in `[at_ms - within_ms, at_ms]`; `exchanges.at` is milliseconds, `0001_sessions.sql:12`). Rows written before the migration are `typed = 0`, so rule 2 decides nothing for older sessions until they are read again; the spike counts how many that is.; `repo::resolve(cwd: &Path) -> Option<Repo { top: PathBuf, remote: Option<String> }>` reading `.git` as a folder or a `gitdir:` file and its `commondir`, then `config`'s `remote "origin"` url, no subprocess; `classify(seg: &Segment, dir: &Directory, sessions: Option<&Sessions>) -> Decision { client_id: Option<String>, project_id: Option<String>, rule: u8 }`; rule 2 window `REPO_WINDOW_MS: i64 = 600_000`. `AppType` for the bridge comes from the old store's `screen_apps.type`, and for both callers `com.superlogical.rex` is `Terminal` (read from Rex's `Info.plist`, 7 December).
+- Rule 3 reuses `domain_rule_matches` from the port (on rebase) or ports it here first. Title folding: one `fold(s: &str) -> String` (lowercase, accents folded through `unicode-normalization` NFKD, already in `Cargo.lock`, `&` as " and ", punctuation as space, spaces collapsed, padded with a space each side); a match needs the folded name padded too.
 
-- [ ] **Step 1 (spike):** Read field names and `turn_origin` values (counts only) from the person's session files; confirm person-typed exchanges are stored with `agent = 0` and hook, room-watcher and peer turns are not; save a redacted sample with its Claude Code version as the fixture. Write the result in the commit body. If peer turns land as `agent = 0`, stop and tell the chief.
-- [ ] **Step 2:** Failing tests: `private_is_not_counted`, `rule2_takes_the_newest_typed_session`, `rule2_off_when_sessions_off`, `rule2_ignores_agent_turns`, `repo_resolution_shapes` (worktree, submodule, no git, dangling gitdir), `web_longest_match_wins`, `title_word_needs_exactly_one`, `undecided_is_unassigned`. (The `hours.db` canary assertion lands with H1.T3.)
+- [ ] **Step 1 (spike):** Count, from the person's session files, `turn_origin` values and how many exchanges open on a typed turn (counts only, no text, nothing committed). Build the fixture synthetically from those shapes, with its Claude Code version noted. Write the counts in the commit body.
+- [ ] **Step 2:** Failing tests: `private_is_not_counted`, `rule2_takes_the_newest_typed_session`, `rule2_off_when_sessions_off`, `rule2_ignores_untyped_turns` (a peer, a room-watcher and a hook turn each open an exchange; none decides), `typed_is_set_only_for_typed_turns`, `repo_resolution_shapes` (worktree, submodule, no git, dangling gitdir), `web_longest_match_wins`, `title_word_needs_exactly_one`, `undecided_is_unassigned`. (The `hours.db` canary assertion lands with H1.T3.)
 - [ ] **Step 3:** Implement `record(seg: &Segment, hours: &mut Hours, sessions) -> anyhow::Result<()>`, which classifies and writes one span per segment cut at block and day boundaries, key `seg:<uid>:<block start>`; green; commit `feat: classify closed segments by repository, site and title into hours`.
 
 ### Task H2.T4: recompute on directory change, and the no-model scan
 
 **Files:**
-- Modify: `crates/brain-hours/src/spans.rs`, `crates/brain-hours/src/directory.rs`, `crates/brain-repo-rules/tests/source.rs`
+- Modify: `crates/brain-hours/src/spans.rs`, `crates/brain-hours/src/directory.rs`, `crates/brain-hours/src/classify.rs`, `crates/brain-repo-rules/tests/source.rs`
 
 **Interfaces:**
-- Produces: column `seen TEXT NULL` on `hour_spans`, written by H2.T3: `repo:<top>` when rule 2 found a repository, else `host:<host>` for a browser, else NULL; never a title. A directory change re-runs rules 2 and 3 from `seen` for unlocked `rules` spans whose `seen` matches the changed sign; rule 4 is not re-run, since titles are not kept.
+- Produces: `seen_hash` on `hour_spans`, written by H2.T3: HMAC-SHA256 under a key kept in `hours.db` settings of `repo:<top>` when rule 2 found a repository, else `host:<host>` for a browser, else NULL. The repository and host are never stored in clear (spec 4, amended with this fold). A directory change hashes each changed `repo` sign's path and each changed domain, and re-runs rules 2 and 3 for unlocked `rules` spans whose `seen_hash` matches; `url` signs with a path prefix and rule 4 are not re-run.
 - Repo rule `no_model_endpoint_in_sources`.
 
 - [ ] **Step 1:** Failing tests: `adding_a_repo_sign_reclaims_unassigned`, `recompute_leaves_model_person_import_and_locked`, `recompute_keeps_first_client`, `no_model_endpoint_in_sources` (planted case).
@@ -222,14 +235,14 @@ Menu bar plan tasks S1a.T6 and S1a.T7, with: no `clients`, `client_*` or `hours`
 
 **Files:**
 - Create: `crates/brain/src/hours_bridge.rs`, `crates/brain/tests/it/hours_bridge.rs`
-- Modify: `crates/brain-index/src/db.rs`, `crates/brain-repo-rules/tests/source.rs` (`one_connection_opener` names the new opener), `crates/brain/src/clients_cmd.rs`
+- Modify: `crates/brain/src/clients_cmd.rs`
 
 **Interfaces:**
-- Produces: `db::open_readonly(path: &Path) -> anyhow::Result<Connection>`: `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI` on `file:<path>?mode=ro`; a missing file is an error and nothing is created; a file with a `-wal` but no `-shm` is an error (a read would create one). A read-only open of the old capture's live WAL file while it writes worked with `sqlite3 "file:...?mode=ro"` on 7 December. On rebase, menu bar S1a.T1's opener of the same name is replaced by this one.
+- Consumes: `db::open_read_only(path) -> anyhow::Result<Option<Connection>>` (main, `crates/brain-index/src/db.rs:154`, `SQLITE_OPEN_READ_ONLY`); no new opener. A read-only open of the old capture's live WAL file while it writes worked with `sqlite3 "file:...?mode=ro"` on 7 December; `bridge_reads_a_live_wal_file` pins it.
 - Produces: `brain clients import-old <crm file>`: reads the old CRM cache's `entries` row keyed `match-index:5` (JSON with `companies`, `domains`, `contacts`, `noAi` or `nda`), and adds each company with its domains, contacts and no-ai mark, keeping the company ids; a run again adds only what is missing and never loosens a mark. A missing `noAi` and `nda` imports nothing and says the list cannot be checked.
 
-- [ ] **Step 1:** Failing tests: `readonly_open_creates_nothing`, `readonly_open_refuses_wal_without_shm`, `readonly_open_reads_a_live_wal_file` (a writer connection in the test holds an open write transaction's committed rows in the WAL), `import_old_clients_round_trip`, `import_old_never_loosens`, `import_old_without_no_ai_list_imports_nothing`.
-- [ ] **Step 2:** Implement; green; commit `feat: a read-only opener, and the client list from the old capture`.
+- [ ] **Step 1:** Failing tests: `import_old_clients_round_trip`, `import_old_never_loosens`, `import_old_without_no_ai_list_imports_nothing`.
+- [ ] **Step 2:** Implement; green; commit `feat: brain clients import-old, the client list from the old capture`.
 
 ### Task H4.T1: classify the old capture's segments
 
@@ -237,8 +250,8 @@ Menu bar plan tasks S1a.T6 and S1a.T7, with: no `clients`, `client_*` or `hours`
 - Modify: `crates/brain/src/hours_bridge.rs`, `crates/brain/tests/it/hours_bridge.rs`, `crates/brain/src/daemon.rs` (the bridge opens the old file through `db::open_readonly`, never `brain_screen::Store`, so `screen_store_has_one_door` is unchanged)
 
 **Interfaces:**
-- Consumes: `classify`, `put_span`, `db::open_readonly`.
+- Consumes: `record` (H2.T3), `db::open_read_only`.
 - Produces: `bridge_pass(old: &Path, since: i64, hours: &mut Hours, sessions) -> BridgeOutcome { segments: u32, gap: Option<GapReason> }`, run hourly from the daemon while hours is on and brain's own capture has not started; the first pass starts from the oldest segment, so history back to the first capture is classified; reads `screen_segments` columns `uid, bundle_id, title, url, started_at, ended_at, private` only; key `seg:old:<uid>:<block>`; a missing, locked, zero-byte or unknown-schema file gives `gap` and writes nothing; `brain hours` shows a gap for that hour, never zero.
 
-- [ ] **Step 1:** Failing tests against tempdir copies only: `bridge_reads_no_text_table` (a `screen_text` table with a canary exists; the query plan and output never touch it), `bridge_is_idempotent`, `bridge_gap_on_bad_file` (one case each), `bridge_never_opens_a_real_path`, `bridge_stops_at_switch`, `bridge_backfills_from_the_oldest`.
+- [ ] **Step 1:** Failing tests against tempdir copies only: `bridge_reads_no_text_table` (a `screen_text` table with a canary exists; the query plan and output never touch it), `bridge_is_idempotent`, `bridge_gap_on_bad_file` (one case each), `bridge_never_opens_a_real_path`, `bridge_stops_at_switch`, `bridge_backfills_from_the_oldest`, `bridge_reads_a_live_wal_file` (a writer connection in the test commits rows that stay in its WAL), `bridge_skips_locked_weeks`, `bridge_needs_hours_on`.
 - [ ] **Step 2:** Implement; green; cold review of the reader (sonnet `omit:adversarial-reviewer`); PR; the live counts run waits on the chief.
