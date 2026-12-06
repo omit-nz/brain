@@ -979,19 +979,20 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         }
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);
-            let text = room::read_new(&vault, &dirs.data, &name, &reader, |page| {
-                let mut lines = post_lines(page);
-                if page.posts.is_empty() {
-                    lines.push(format!("nothing new in {name}"));
-                }
-                if page.more > 0 {
-                    lines.push(format!(
-                        "{} more not shown; run brain room new again",
-                        page.more
-                    ));
-                }
-                (lines.join("\n"), page.posts.len())
-            })?;
+            let text =
+                room::read_new(&vault, &dirs.data, &name, &reader, room::keep_all, |page| {
+                    let mut lines = post_lines(page);
+                    if page.posts.is_empty() {
+                        lines.push(format!("nothing new in {name}"));
+                    }
+                    if page.more > 0 {
+                        lines.push(format!(
+                            "{} more not shown; run brain room new again",
+                            page.more
+                        ));
+                    }
+                    (lines.join("\n"), page.posts.len())
+                })?;
             println!("{}", terminal(&text));
         }
         RoomAction::Read { room: name, last } => {

@@ -920,7 +920,7 @@ impl Server {
                 .reader
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
-            room::read_new(&vault, &s.data, name, reader, |page| {
+            room::read_new(&vault, &s.data, name, reader, room::keep_all, |page| {
                 if page.posts.is_empty() {
                     return (format!("Nothing new in {}.", escape(name)), 0);
                 }

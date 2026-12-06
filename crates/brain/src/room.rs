@@ -171,13 +171,20 @@ fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
             names.push(name);
         }
     }
-    // By name without `.md`, so `<base>.md` comes before the `<base>-1.md` written after it.
-    names.sort_by(|a, b| stem(a).cmp(stem(b)));
+    names.sort_by(|a, b| order(a).cmp(&order(b)));
     Ok(names)
 }
 
-fn stem(name: &str) -> &str {
-    name.strip_suffix(".md").unwrap_or(name)
+/// A post's place in its room: its name without `.md`, split from the number `post` added when
+/// its second was taken, so `<base>.md` comes first, then `<base>-2.md` before `<base>-10.md`.
+fn order(name: &str) -> (&str, u64) {
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    match stem.rsplit_once('-') {
+        Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+            (base, n.parse().unwrap_or(u64::MAX))
+        }
+        _ => (stem, 0),
+    }
 }
 
 pub struct Message {
@@ -241,28 +248,48 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
 /// Where `reader`'s seen set for `room` lives, under brain's data folder: named by a hash, so
 /// any name is a safe file name and two pairs never share a file.
 fn seen_file(room: &str, reader: &str) -> PathBuf {
-    let hash = Sha256::digest(format!("{room}\0{reader}").as_bytes());
-    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    Path::new(ROOMS).join(hex)
+    Path::new(ROOMS).join(reader_key(room, reader))
 }
 
-/// The posts in `room` that `reader` has not been shown, oldest first, at most `PAGE`, handed
-/// to `render`, which returns its reply and how many of the page's first posts the reply holds.
-/// Only those are added to the reader's seen set, and only once the reply is built, so neither a
-/// failure nor a reply cut short ever skips a post. A set rather than a last-seen mark, so a post
-/// written late in a second already read is still new. One reader at a time: two sessions under
-/// one name would otherwise both be shown the same page.
+fn reader_key(room: &str, reader: &str) -> String {
+    let hash = Sha256::digest(format!("{room}\0{reader}").as_bytes());
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A file of one reader of one room's own, under brain's data folder, apart from its seen set
+/// so a seen set that cannot be written never stops a reader taking its lock.
+pub(crate) fn reader_file(room: &str, reader: &str, kind: &str) -> PathBuf {
+    Path::new("room-readers").join(format!("{}.{kind}", reader_key(room, reader)))
+}
+
+fn lock_file(room: &str, reader: &str) -> PathBuf {
+    reader_file(room, reader, "lock")
+}
+
+/// Every post, for a reader that wants them all.
+pub fn keep_all(_: &Post) -> bool {
+    true
+}
+
+/// The posts in `room` that `reader` has not been shown and `keep` wants, oldest first, at most
+/// `PAGE`, handed to `render`, which returns its reply and how many of the page's first posts the
+/// reply holds. Only those are added to the reader's seen set, and only once the reply is built,
+/// so neither a failure nor a reply cut short ever skips a post; a post `keep` passes over stays
+/// unseen. A set rather than a last-seen mark, so a post written late in a second already read is
+/// still new. One read at a time for each reader of a room: two sessions under one name would
+/// otherwise both be shown the same page, while a reader slow to take its reply holds up no other.
 pub fn read_new<T>(
     vault: &Vault,
     data: &Path,
     room: &str,
     reader: &str,
+    keep: impl Fn(&Post) -> bool,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
     check_room(room)?;
     check_name(reader)?;
     create_dir_private(data)?;
-    let _one_reader = Lock::acquire(&data.join("rooms.lock"))?;
+    let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
     let rel = seen_file(room, reader);
     let at = data.join(&rel);
     // Read as far as it goes: a damaged line only means its post is shown again.
@@ -278,17 +305,18 @@ pub fn read_new<T>(
         }
     };
     let names = post_names(vault, room)?;
-    let unseen: Vec<&String> = names.iter().filter(|n| !seen.contains(*n)).collect();
-    let more = unseen.len().saturating_sub(PAGE);
-    let posts: Vec<Post> = unseen
-        .into_iter()
-        .take(PAGE)
+    let mut posts: Vec<Post> = names
+        .iter()
+        .filter(|n| !seen.contains(*n))
         .map(|file| Post {
             read: read_post(vault, room, file),
             rel: rel_key(&folder(room).join(file)),
             file: file.clone(),
         })
+        .filter(|p| keep(p))
         .collect();
+    let more = posts.len().saturating_sub(PAGE);
+    posts.truncate(PAGE);
     let page = Page { posts, more };
     let (out, shown) = render(&page);
     if shown > 0 {
@@ -371,4 +399,111 @@ pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
     }
     rooms.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rooms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AT: &str = "2026-11-26T08:00:00Z";
+
+    fn vault() -> (tempfile::TempDir, Vault) {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        (dir, vault)
+    }
+
+    fn say(vault: &Vault, author: &str, text: &str) {
+        post(vault, "r", author, AT.parse().unwrap(), text, None).unwrap();
+    }
+
+    /// The authors of what one `new` shows `reader`, and how many more wait.
+    fn authors(
+        vault: &Vault,
+        data: &Path,
+        reader: &str,
+        keep: impl Fn(&Post) -> bool,
+    ) -> (Vec<String>, usize) {
+        read_new(vault, data, "r", reader, keep, |page| {
+            let names = page
+                .posts
+                .iter()
+                .map(|p| p.read.as_ref().unwrap().author.clone())
+                .collect();
+            ((names, page.more), page.posts.len())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_skipped_post_stays_unseen() {
+        let (_d, v) = vault();
+        let data = tempfile::tempdir().unwrap();
+        for a in ["a", "b", "c"] {
+            say(&v, a, a);
+        }
+        let not_b = |p: &Post| p.read.as_ref().unwrap().author != "b";
+        assert_eq!(authors(&v, data.path(), "me", not_b).0, ["a", "c"]);
+        assert_eq!(authors(&v, data.path(), "me", keep_all).0, ["b"]);
+    }
+
+    #[test]
+    fn a_kept_post_behind_a_full_page_of_skipped_ones_is_found() {
+        let (_d, v) = vault();
+        let data = tempfile::tempdir().unwrap();
+        for i in 0..60 {
+            say(&v, "x", &format!("x {i}"));
+        }
+        say(&v, "y", "y");
+        let only_y = |p: &Post| p.read.as_ref().unwrap().author == "y";
+        assert_eq!(
+            authors(&v, data.path(), "me", only_y),
+            (vec!["y".to_string()], 0)
+        );
+    }
+
+    #[test]
+    fn a_tenth_post_in_one_second_sorts_after_the_second() {
+        let (_d, v) = vault();
+        let dir = v.root.join(folder("r"));
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["T-x-10.md", "T-x.md", "T-x-2.md"] {
+            fs::write(dir.join(name), "a").unwrap();
+        }
+        assert_eq!(
+            post_names(&v, "r").unwrap(),
+            ["T-x.md", "T-x-2.md", "T-x-10.md"]
+        );
+    }
+
+    #[test]
+    fn a_held_reader_does_not_hold_another() {
+        let (_d, v) = vault();
+        let data = tempfile::tempdir().unwrap();
+        say(&v, "a", "a");
+        // Reader one stays inside its render, as a watch does while its reader is slow to drain.
+        let (inside, is_inside) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (root, d) = (v.root.clone(), data.path().to_path_buf());
+        let one = std::thread::spawn(move || {
+            let v = Vault::open(&root).unwrap();
+            read_new(&v, &d, "r", "one", keep_all, |page| {
+                inside.send(()).unwrap();
+                released.recv().unwrap();
+                ((), page.posts.len())
+            })
+            .unwrap();
+        });
+        is_inside.recv().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (root, d) = (v.root.clone(), data.path().to_path_buf());
+        std::thread::spawn(move || {
+            let v = Vault::open(&root).unwrap();
+            tx.send(authors(&v, &d, "two", keep_all).0).unwrap();
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(2));
+        release.send(()).unwrap();
+        one.join().unwrap();
+        assert_eq!(got.expect("reader two waited on reader one"), ["a"]);
+    }
 }
