@@ -5,19 +5,22 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::bail;
+use anyhow::{Context, bail, ensure};
 use brain_index::people::Scope;
+use brain_index::store::Store;
+use brain_note::{Place, Vault, under};
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, write_atomic};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon;
-use crate::share::{File, REQUESTS, take_file};
+use crate::room::ROOMS;
+use crate::share::{self, File, REQUESTS, take_file};
 
 const REQUEST: &str = "lift.json";
-const FILE: File = File {
+pub const FILE: File = File {
     name: REQUEST,
     taking: "lift.taking",
     gate: "BRAIN_TEST_LIFT_GATE",
@@ -32,6 +35,56 @@ pub const ASKED: &str =
     "brain is asking you in a window on your screen; nothing is lifted until you say yes";
 /// How long a request may wait for the daemon before it is said to be waiting.
 pub const WAITING_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How old a note must be to count as someone's word: what brain's tools wrote a moment ago is
+/// not.
+const EVIDENCE_AGE: SignedDuration = SignedDuration::from_mins(1);
+
+/// Refuses a note that cannot be the evidence of a lift: one that is not kept, a post in a room or
+/// a copy of an AI tool's memory (both written by AI tools), or one written in the last minute.
+/// Only a note the person kept, and left alone, says a guest lifted their no.
+pub fn evidence(vault: &Vault, path: &str, now: Timestamp) -> anyhow::Result<()> {
+    let rel = Path::new(path);
+    ensure!(
+        vault.layout.place(rel) == Place::Kept,
+        "{path} is not a kept note: a note brain just saved for you is not their word"
+    );
+    ensure!(
+        !vault.layout.is_memory(rel) && !under(rel, Path::new(ROOMS)),
+        "{path} is a post or a memory copy, which an AI tool writes: it is not their word"
+    );
+    let written = fs::metadata(vault.root.join(rel))
+        .and_then(|m| m.modified())
+        .with_context(|| format!("{path} could not be read"))?;
+    ensure!(
+        now.duration_since(Timestamp::try_from(written)?) >= EVIDENCE_AGE,
+        "{path} was written a moment ago: a note brain's tools just wrote is not their word"
+    );
+    Ok(())
+}
+
+/// What the last window did, said once: it is cleared as it is read.
+pub fn said(dirs: &Dirs) -> anyhow::Result<Option<String>> {
+    let failed = share::last_failure(dirs, RESULT)?;
+    let store = Store::open(&dirs.data)?;
+    let Some(held) = store.meta(RESULT)?.filter(|held| !held.is_empty()) else {
+        return Ok(None);
+    };
+    store.set_meta(RESULT, "")?;
+    // What was kept ends in the time it was written, in brackets.
+    let outcome = held
+        .rsplit_once(" (")
+        .map_or(held.as_str(), |(done, _)| done);
+    Ok(Some(match (failed, outcome) {
+        (Some(failed), _) => failed,
+        (None, "yes") => "the last window was answered yes: the no is lifted".into(),
+        (None, "no") => "the last window was answered no: nothing was lifted".into(),
+        (None, other) => format!(
+            "the last window lifted nothing: {}",
+            other.strip_prefix("no: ").unwrap_or(other)
+        ),
+    }))
+}
 
 /// A person asked about, and the newest row of their facts when they were read.
 #[derive(Debug, Serialize, Deserialize)]
@@ -78,14 +131,6 @@ pub fn ask(
         Privacy::Private,
     )?;
     Ok(())
-}
-
-/// Whether there is anything for `take` to read or clear away.
-pub fn waiting(dirs: &Dirs) -> bool {
-    let folder = dirs.data.join(REQUESTS);
-    [FILE.name, FILE.taking]
-        .iter()
-        .any(|name| fs::symlink_metadata(folder.join(name)).is_ok())
 }
 
 /// Whether a request has been left for longer than `WAITING_AFTER`: no daemon is reading them.

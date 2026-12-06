@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
-use brain_index::people::{Lifted, Scope};
+use brain_index::people::{Lifted, Name, Scope};
 use brain_index::store::{MOVED, Store, Updating};
 use brain_index::{Index, Reindexed, Scores, embed};
-use brain_note::{Place, Vault, mark};
+use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -294,13 +294,24 @@ fn open_lift(
     let noted = idx
         .lookup(&request.note)?
         .context("a lift request for a note brain does not hold was dropped")?;
-    ensure!(
-        vault.layout.place(Path::new(&noted.path)) == Place::Kept,
-        "a lift request for a note that is not a kept note was dropped"
-    );
+    lift::evidence(vault, &noted.path, now)?;
     let store = Store::open(&dirs.data)?;
     let name = brain_index::people::display_name(&store, &request.people[0].person)?
         .context("a lift request for a person brain does not hold was dropped")?;
+    // A yes lifts every person the request names, so the request names exactly the people the
+    // shown name stands for, whatever it says.
+    let standing = Name::new(&name).map_or_else(
+        || Ok(Vec::new()),
+        |shown| brain_index::people::standing(&store, &shown, scope),
+    )?;
+    let mut asked: Vec<&str> = request.people.iter().map(|h| h.person.as_str()).collect();
+    let mut held: Vec<&str> = standing.iter().map(|(person, _)| person.as_str()).collect();
+    asked.sort_unstable();
+    held.sort_unstable();
+    ensure!(
+        asked == held,
+        "a lift request that names other people than the one shown was dropped"
+    );
     let (title, text, yes) = lift::window(&name, scope);
     store.set_meta(lift::OPEN, "yes")?;
     let (tx, answer) = mpsc::channel();
@@ -379,7 +390,7 @@ const COPIED: &str = "people.copied";
 
 /// Copies the store when a no was written since the last copy, so restoring from a copy never
 /// forgets one told before it. The daemon alone does it: the recorder's commands never write a copy.
-fn copy_after_decline(dirs: &Dirs, clock: &dyn Clock) {
+fn copy_after_decline(dirs: &Dirs, clock: &dyn Clock, said: &mut Option<String>) {
     let copied = || -> anyhow::Result<()> {
         let store = Store::open(&dirs.data)?;
         let Some(newest) = brain_index::people::latest_decline(&store)? else {
@@ -392,12 +403,14 @@ fn copy_after_decline(dirs: &Dirs, clock: &dyn Clock) {
         brain_index::store::refresh_today(&dirs.data, clock.today())?;
         store.set_meta(COPIED, &newest.to_string())
     };
-    if let Err(e) = copied() {
-        eprintln!(
-            "{}",
-            terminal(&format!("people: copying after a no failed: {e:#}"))
-        );
+    // A copy that keeps failing is said once, until it works or fails another way.
+    let failed = copied()
+        .err()
+        .map(|e| format!("people: copying after a no failed: {e:#}"));
+    if failed.is_some() && failed != *said {
+        eprintln!("{}", terminal(failed.as_deref().unwrap_or_default()));
     }
+    *said = failed;
 }
 
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
@@ -650,6 +663,7 @@ fn serve(
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
     let mut trim_said = None;
+    let mut copy_said: Option<String> = None;
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
@@ -690,7 +704,10 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && (share::waiting(dirs) || lift::waiting(dirs));
+        let request = polled
+            && asking.is_none()
+            && !trimmer.asking()
+            && (share::waiting(dirs, &share::FILE) || share::waiting(dirs, &lift::FILE));
         due |= request;
         routine &= !request;
         if due {
@@ -816,10 +833,10 @@ fn serve(
             last_request = Some(Instant::now());
             if last_decline_look.is_none_or(|t: Instant| t.elapsed() >= decline_look()) {
                 last_decline_look = Some(Instant::now());
-                copy_after_decline(dirs, &**clock);
+                copy_after_decline(dirs, &**clock, &mut copy_said);
             }
             // A request left since the look above waits for the next poll, and its pass.
-            if request || asking.is_some() {
+            if (request && !trimmer.asking()) || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
         }

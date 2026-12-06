@@ -117,3 +117,9 @@ fn an_open_reads_through_a_held_write() {
     let store = Store::open_current(data.path(), BRIEF).unwrap();
     assert_eq!(store.meta("held").unwrap(), None);
 }
+
+/// Telling, lifting and copying a no are rows in the people tables of schema 3: no migration.
+#[test]
+fn the_store_stays_at_schema_3() {
+    assert_eq!(MIGRATIONS.len(), 3);
+}

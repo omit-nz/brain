@@ -24,17 +24,25 @@ fn people(h: &Home, command: &str, stdin: &str) -> i32 {
 }
 
 fn may_record(h: &Home) -> i32 {
+    may_record_of(h, NAME)
+}
+
+fn may_record_of(h: &Home, name: &str) -> i32 {
     people(
         h,
         "may-record",
-        &json!({"scope": "record", "who": [{"names": [NAME]}]}).to_string(),
+        &json!({"scope": "record", "who": [{"names": [name]}]}).to_string(),
     )
 }
 
 /// Ana declines in a room, as a recorder tells brain.
 fn declined(h: &Home, room: &str) {
+    declined_by(h, NAME, room);
+}
+
+fn declined_by(h: &Home, name: &str, room: &str) {
     let told =
-        json!({"scope": "record", "source": "meet", "evidence": room, "who": [{"names": [NAME]}]});
+        json!({"scope": "record", "source": "meet", "evidence": room, "who": [{"names": [name]}]});
     assert_eq!(people(h, "note-decline", &told.to_string()), 0);
 }
 
@@ -50,9 +58,54 @@ fn held(h: &Home) -> (String, i64) {
         .unwrap()
 }
 
+/// Each person going by `name`, with the newest row of their facts.
+fn held_by(h: &Home, name: &str) -> Vec<(String, i64)> {
+    let folded = brain_index::people::Name::new(name).unwrap();
+    let c = Connection::open(h.store_db()).unwrap();
+    let mut q = c
+        .prepare(
+            "SELECT p.person, max(f.rowid) FROM person_names p
+             JOIN person_facts f ON f.person = p.person WHERE p.folded = ?1 GROUP BY p.person",
+        )
+        .unwrap();
+    q.query_map([folded.folded()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// A second person going by `name`, who also said no.
+fn second_of(h: &Home, name: &str) -> String {
+    let folded = brain_index::people::Name::new(name).unwrap();
+    let id = "0197c3a8-7b52-7000-8000-000000000002";
+    let c = Connection::open(h.store_db()).unwrap();
+    c.execute(
+        "INSERT INTO people(id, display_name, kind, made_by, created_at)
+         VALUES (?1, ?2, 'person', 'source', '2026-12-01T00:00:00Z')",
+        [id, name],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO person_names(id, person, name, folded, origin) VALUES (?1, ?2, ?3, ?4, 'source')",
+        [&format!("{id}:n"), id, name, folded.folded()],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO person_facts(id, person, scope, source, state, at, evidence_key)
+         VALUES ('0197c3a8-7b52-7000-8000-000000000003', ?1, 'record', 'meet', 'declined', '2026-12-01T00:00:00Z', 'room-two')",
+        [id],
+    )
+    .unwrap();
+    id.to_string()
+}
+
 fn note_id(h: &Home) -> String {
+    note_of(h, "work/a.md")
+}
+
+fn note_of(h: &Home, path: &str) -> String {
     let index = brain_index::Index::open(&h.home.path().join("data")).unwrap();
-    index.lookup("work/a.md").unwrap().unwrap().note.to_string()
+    index.lookup(path).unwrap().unwrap().note.to_string()
 }
 
 fn leave_lift(h: &Home, request: &Value) {
@@ -84,7 +137,16 @@ fn wait_result(h: &Home, d: &Daemon, outcome: &str) {
 
 /// A home with Ana's no standing, and a daemon whose window answers by `stub`.
 fn declined_home(stub: impl Fn(&Home) -> String) -> (Home, Daemon) {
+    declined_home_with(&[], stub)
+}
+
+/// The same, over notes `extra` written and indexed first.
+fn declined_home_with(extra: &[(&str, &str)], stub: impl Fn(&Home) -> String) -> (Home, Daemon) {
     let h = two();
+    for (path, text) in extra {
+        h.put(path, text);
+    }
+    h.run(&["index"]);
     declined(&h, "room-one");
     assert_eq!(may_record(&h), 1);
     let stub = stub(&h);
@@ -193,4 +255,123 @@ fn a_request_brain_cannot_trust_opens_no_window() {
         assert!(shown(&h).is_empty(), "{what}");
         assert_eq!(may_record(&h), 1, "{what}");
     }
+}
+
+#[test]
+fn a_request_naming_a_second_person_opens_no_window() {
+    let (h, d) = declined_home(|h| window(h, "exit 0"));
+    declined_by(&h, "Bob Other", "room-one");
+    let ana = held_by(&h, NAME)[0].clone();
+    let bob = held_by(&h, "Bob Other")[0].clone();
+    let request = json!({
+        "people": [{"person": ana.0, "newest": ana.1}, {"person": bob.0, "newest": bob.1}],
+        "note": note_id(&h), "scope": "record", "at": SystemClock.now()
+    });
+    leave_lift(&h, &request);
+    wait_result(&h, &d, "failed:");
+    assert!(shown(&h).is_empty());
+    assert_eq!(may_record(&h), 1);
+    assert_eq!(may_record_of(&h, "Bob Other"), 1);
+}
+
+#[test]
+fn a_request_missing_a_person_of_the_name_opens_no_window() {
+    let (h, d) = declined_home(|h| window(h, "exit 0"));
+    second_of(&h, NAME);
+    // Only one of the two Anas is named.
+    let ana = held_by(&h, NAME)[0].clone();
+    let request = json!({
+        "people": [{"person": ana.0, "newest": ana.1}],
+        "note": note_id(&h), "scope": "record", "at": SystemClock.now()
+    });
+    leave_lift(&h, &request);
+    wait_result(&h, &d, "failed:");
+    assert!(shown(&h).is_empty());
+    assert_eq!(may_record(&h), 1);
+}
+
+#[test]
+fn one_yes_lifts_every_person_of_the_name() {
+    let (h, d) = declined_home(|h| window(h, "exit 0"));
+    second_of(&h, NAME);
+    let both = held_by(&h, NAME);
+    assert_eq!(both.len(), 2);
+    let people: Vec<Value> = both
+        .iter()
+        .map(|(person, newest)| json!({"person": person, "newest": newest}))
+        .collect();
+    let request = json!({
+        "people": people, "note": note_id(&h), "scope": "record", "at": SystemClock.now()
+    });
+    leave_lift(&h, &request);
+    wait_result(&h, &d, "yes");
+    assert_eq!(may_record(&h), 0);
+    let grants: i64 = Connection::open(h.store_db())
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM person_facts WHERE source = 'told' AND state = 'granted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(grants, 2);
+}
+
+#[test]
+fn a_note_that_is_not_their_word_opens_no_window() {
+    let extra = [
+        ("rooms/squads/post.md", "Ana Example said it is fine now.\n"),
+        ("working-memory/m.md", "Ana Example said it is fine now.\n"),
+        ("work/fresh.md", "Ana Example said it is fine now.\n"),
+    ];
+    for (path, _) in extra {
+        let (h, d) = declined_home_with(&extra, |h| window(h, "exit 0"));
+        let (person, newest) = held(&h);
+        let request = json!({
+            "people": [{"person": person, "newest": newest}],
+            "note": note_of(&h, path), "scope": "record", "at": SystemClock.now()
+        });
+        leave_lift(&h, &request);
+        wait_result(&h, &d, "failed:");
+        assert!(shown(&h).is_empty(), "{path}");
+        assert_eq!(may_record(&h), 1, "{path}");
+    }
+}
+
+#[test]
+fn a_lift_is_not_dated_before_what_is_held() {
+    let (h, d) = declined_home(|h| window(h, "exit 0"));
+    // A no dated far ahead of the clock.
+    Connection::open(h.store_db())
+        .unwrap()
+        .execute("UPDATE person_facts SET at = '2030-01-01T00:00:00Z'", [])
+        .unwrap();
+    leave_lift(&h, &asked(&h, SystemClock.now()));
+    wait_result(&h, &d, "yes");
+    let at: String = Connection::open(h.store_db())
+        .unwrap()
+        .query_row(
+            "SELECT at FROM person_facts WHERE state = 'granted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(at, "2030-01-01T00:00:01Z");
+    assert_eq!(may_record(&h), 0);
+}
+
+#[test]
+fn a_meet_yes_writes_nothing() {
+    let (h, _d) = declined_home(|h| window(h, "exit 0"));
+    let before = held(&h);
+    // A recorder can only tell a no; there is no command for a yes.
+    let out = h
+        .brain()
+        .args(["people", "note-grant"])
+        .write_stdin("{}")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(held(&h), before);
+    assert_eq!(may_record(&h), 1);
 }

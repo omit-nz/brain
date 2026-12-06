@@ -18,8 +18,24 @@ pub(crate) fn two() -> Home {
     h.init();
     h.put("work/a.md", "quokka alpha\n");
     h.put("other/b.md", "quokka bravo\n");
+    aged(&h, "work/a.md");
     h.run(&["index"]);
     h
+}
+
+/// Makes the note at `rel` look written ten minutes ago: a note left a moment ago is not one a
+/// person pointed to.
+pub(crate) fn aged(h: &Home, rel: &str) {
+    let old = std::time::SystemTime::from(
+        brain_platform::clock::Clock::now(&brain_platform::clock::SystemClock)
+            - jiff::SignedDuration::from_mins(10),
+    );
+    fs::File::options()
+        .write(true)
+        .open(h.vault.path().join(rel))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
 }
 
 fn shared_folder(h: &Home) -> Option<String> {

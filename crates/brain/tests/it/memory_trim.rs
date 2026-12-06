@@ -261,6 +261,33 @@ mod window {
         assert_eq!(copy(&h, 1).unwrap(), claude.index);
     }
 
+    /// The trim window is one window like a share's: a share asked while it is up waits.
+    #[test]
+    fn a_share_waits_for_the_trim_window() {
+        use crate::share::{held_window, leave, shown};
+        use brain_platform::clock::{Clock, SystemClock};
+
+        let claude = Claude::new(200);
+        let h = claude.followed();
+        h.put("work/a.md", "quokka alpha\n");
+        h.run(&["index"]);
+        let (gate, stub) = held_window(&h);
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_DIALOG", &stub),
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+            ],
+        );
+        until("the trim window", || shown(&h).len() == 1, || d.stderr());
+        leave(&h, "work", SystemClock.now());
+        a_while();
+        assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
+        fs::write(gate, "").unwrap();
+        until("the share window", || shown(&h).len() == 2, || d.stderr());
+    }
+
     #[test]
     fn a_no_is_not_asked_again_by_the_next_daemon() {
         let claude = Claude::new(200);

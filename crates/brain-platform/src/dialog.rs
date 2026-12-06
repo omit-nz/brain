@@ -92,8 +92,19 @@ pub fn ask_private(title: &str, text: &str, yes: &str) -> io::Result<Answer> {
             "windows are macOS only at first",
         ));
     }
-    let args = ["-l", "JavaScript", "-e", PRIVATE_SCRIPT].map(str::to_string);
-    run_with(Path::new(OSASCRIPT), &args, false, Some(words.as_bytes()))
+    run_with(
+        Path::new(OSASCRIPT),
+        &private_args(),
+        false,
+        Some(words.as_bytes()),
+    )
+}
+
+/// What `osascript` is given for `ask_private`: the same four arguments whatever the words are.
+pub fn private_args() -> Vec<String> {
+    ["-l", "JavaScript", "-e", PRIVATE_SCRIPT]
+        .map(str::to_string)
+        .to_vec()
 }
 
 /// What `osascript` is given for `ask`.

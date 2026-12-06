@@ -6,9 +6,22 @@ use std::path::PathBuf;
 use rusqlite::Connection;
 use serde_json::json;
 
+use brain_platform::clock::{Clock, SystemClock};
+
 use crate::Home;
 use crate::daemon::{Daemon, until};
 use crate::share::two;
+
+fn allowed(h: &Home, name: &str) -> bool {
+    let asked = json!({"scope": "record", "who": [{"names": [name]}]});
+    let out = h
+        .brain()
+        .args(["people", "may-record"])
+        .write_stdin(asked.to_string())
+        .output()
+        .unwrap();
+    out.status.code() == Some(0)
+}
 
 fn decline(h: &Home, name: &str, room: &str) {
     let told =
@@ -67,6 +80,14 @@ fn a_decline_is_copied_by_the_daemon_and_a_restore_keeps_it() {
     d.wait_for_passes(1);
     decline(&h, "Ana Example", "room-one");
     wait_for(&h, &d, 1);
+    // The store is lost, and what the copy brings back still says no.
+    drop(d);
+    let data = h.home.path().join("data");
+    for tail in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("store.db{tail}")));
+    }
+    brain_index::store::restore(&data, SystemClock.today()).unwrap();
+    assert!(!allowed(&h, "Ana Example"));
 }
 
 #[test]
@@ -108,6 +129,8 @@ fn many_declines_leave_the_daily_copies_alone() {
 #[test]
 fn a_decline_with_the_daemon_down_is_copied_when_it_starts() {
     let h = two();
+    // Today's copy is made already, without the no, so the start-up daily copy leaves it be.
+    brain_index::store::copy_today(&h.home.path().join("data"), SystemClock.today()).unwrap();
     decline(&h, "Ana Example", "room-one");
     assert_eq!(copied_nos(&h), 0);
     let d = daemon(&h);
@@ -127,4 +150,22 @@ fn no_decline_makes_no_extra_copy() {
         .meta("people.copied")
         .unwrap();
     assert_eq!(meta, None);
+}
+
+#[test]
+fn a_copy_that_keeps_failing_is_said_once() {
+    let h = two();
+    let folder = h.home.path().join("data").join("store-copies");
+    let _ = fs::remove_dir_all(&folder);
+    fs::write(&folder, "not a folder").unwrap();
+    let d = daemon(&h);
+    d.wait_for_passes(1);
+    decline(&h, "Ana Example", "room-one");
+    until(
+        "the failure said",
+        || d.stderr().contains("copying after a no failed"),
+        || d.stderr(),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert_eq!(d.stderr().matches("copying after a no failed").count(), 1);
 }

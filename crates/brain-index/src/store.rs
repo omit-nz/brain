@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use brain_note::mark;
-use brain_platform::fs::{FileId, create_dir_private, remove, rename_within, replace_file};
+use brain_platform::fs::{FileId, create_dir_private, remove, rename_within};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{
@@ -437,11 +437,8 @@ pub fn refresh_today(data: &Path, today: Date) -> anyhow::Result<()> {
     let dir = data.join(files::COPIES);
     match copies(&dir)?.into_iter().next() {
         Some(newest) if newest.day == today => {
-            let tmp = dir.join(format!("{}.{today}.tmp.db", newest.number));
-            db::vacuum_into(&Store::open(data)?.conn, &tmp)
-                .context("copying brain's record of your notes")?;
-            replace_file(&tmp, &newest.path)?;
-            Ok(())
+            db::vacuum_into(&Store::open(data)?.conn, &newest.path)
+                .context("copying brain's record of your notes")
         }
         _ => copy_today(data, today).map(|_| ()),
     }

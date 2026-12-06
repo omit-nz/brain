@@ -147,10 +147,10 @@ pub fn ask(
     Ok(())
 }
 
-/// Whether there is anything for `take` to read or clear away.
-pub fn waiting(dirs: &Dirs) -> bool {
+/// Whether there is anything for `take` to read or clear away of `file`.
+pub fn waiting(dirs: &Dirs, file: &File) -> bool {
     let folder = dirs.data.join(REQUESTS);
-    [REQUEST, TAKING]
+    [file.name, file.taking]
         .iter()
         .any(|name| fs::symlink_metadata(folder.join(name)).is_ok())
 }
@@ -158,18 +158,15 @@ pub fn waiting(dirs: &Dirs) -> bool {
 /// The waiting request, moved aside before it is read, so one left meanwhile is a new file, and
 /// gone once read. An error is a request that opens no window.
 pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
-    take_file(
-        dirs,
-        now,
-        &File {
-            name: REQUEST,
-            taking: TAKING,
-            gate: "BRAIN_TEST_SHARE_GATE",
-            noun: "share",
-        },
-        |r: &Request| r.at,
-    )
+    take_file(dirs, now, &FILE, |r: &Request| r.at)
 }
+
+pub const FILE: File = File {
+    name: REQUEST,
+    taking: TAKING,
+    gate: "BRAIN_TEST_SHARE_GATE",
+    noun: "share",
+};
 
 /// A request file the daemon reads: where it is left, where it is moved to while read, the test
 /// gate, and what it is called in what is said.
@@ -240,9 +237,9 @@ pub fn failed(why: &anyhow::Error) -> String {
     format!("{FAILED}{why:#}")
 }
 
-/// What to say of a last window that did not work.
-pub fn last_failure(dirs: &Dirs) -> anyhow::Result<Option<String>> {
-    let held = Store::open(&dirs.data)?.meta(RESULT)?;
+/// What to say of a last window that did not work, from the result kept under `key`.
+pub fn last_failure(dirs: &Dirs, key: &str) -> anyhow::Result<Option<String>> {
+    let held = Store::open(&dirs.data)?.meta(key)?;
     Ok(held
         .as_deref()
         .and_then(|r| r.strip_prefix(FAILED))

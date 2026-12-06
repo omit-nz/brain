@@ -1023,17 +1023,42 @@ fn main_passes_people_to_the_recorder() {
     assert!(call.contains("people: BrainPeople("), "{call}");
 }
 
+/// Whether `text` calls something named `lift`, on any path or receiver: a bare name, a path
+/// ending in it or a method. Its own definition is not a call.
+fn calls_lift(text: &str) -> bool {
+    text.match_indices("lift(").any(|(at, _)| {
+        let before = &text[..at];
+        let word = before
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        !word && !before.ends_with("fn ")
+    })
+}
+
 /// The production files that write a grant fact or call the lift outside the files that may: only
 /// the daemon lifts a no, and nothing writes a grant in a guest's name.
 fn lifting(sources: &[Source]) -> Vec<String> {
     const DAEMON: &str = "crates/brain/src/daemon.rs";
     const LIFT_RS: &str = "crates/brain-index/src/people/lift.rs";
+    const CONSENT_RS: &str = "crates/brain-index/src/people/consent.rs";
     sources
         .iter()
         .filter(|s| {
-            let calls = s.text.contains("people::lift(") || s.text.contains("lift(&store");
-            let writes = s.text.contains("'told', 'granted'");
-            (calls && s.path != DAEMON && s.path != LIFT_RS) || (writes && s.path != LIFT_RS)
+            let calls = calls_lift(&s.text);
+            // Whatever a statement that adds a fact goes on to say, up to its end.
+            let inserts: Vec<&str> = s
+                .text
+                .match_indices("INSERT INTO person_facts")
+                .map(|(at, _)| s.text[at..].split(';').next().unwrap_or_default())
+                .collect();
+            let writes = inserts
+                .iter()
+                .any(|i| i.contains("granted") || i.contains("'told'"));
+            let adds = !inserts.is_empty() && s.path != LIFT_RS && s.path != CONSENT_RS;
+            (calls && s.path != DAEMON && s.path != LIFT_RS)
+                || (writes && s.path != LIFT_RS)
+                || adds
         })
         .map(|s| s.path.clone())
         .collect()
@@ -1058,10 +1083,26 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/daemon.rs",
             "people::lift(&store, p);",
         ),
+        src(
+            "brain",
+            "crates/brain/src/share.rs",
+            "use brain_index::people::lift; fn f() { lift(&s, p, c, n, t); }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/room.rs",
+            "conn.execute(\"INSERT INTO person_facts(person, source, state) VALUES (?1, ?2, ?3)\", params![p, \"told\", \"granted\"]);",
+        ),
+        src("brain", "crates/brain/src/ok.rs", "fn lift(x: u8) {}"),
     ];
     assert_eq!(
         lifting(&planted),
-        ["crates/brain/src/mcp.rs", "crates/brain/src/cli.rs"]
+        [
+            "crates/brain/src/mcp.rs",
+            "crates/brain/src/cli.rs",
+            "crates/brain/src/share.rs",
+            "crates/brain/src/room.rs"
+        ]
     );
 }
 
@@ -1074,4 +1115,99 @@ fn nothing_writes_a_meet_grant() {
         .map(|(path, _)| path)
         .collect::<Vec<_>>();
     assert_eq!(swift, Vec::<String>::new());
+    // A grant is written by the lift alone, which writes the `told` source; the scan above is for
+    // the recorder, and `only_the_daemon_lifts_a_no` holds every Rust file that adds a fact.
+    assert!(
+        repo_sources()
+            .iter()
+            .filter(|s| s.path != "crates/brain-index/src/people/lift.rs")
+            .all(|s| !s.text.contains("'meet', 'granted'")
+                && !s.text.contains("Source::Meet, \"granted\"")),
+    );
+}
+
+/// What a shipped source folder holds that is code in a language this scan does not read.
+const FOREIGN: &[&str] = &[
+    "ts",
+    "tsx",
+    "js",
+    "jsx",
+    "mjs",
+    "cjs",
+    "py",
+    "sh",
+    "go",
+    "kt",
+    "java",
+    "rb",
+    "c",
+    "cc",
+    "cpp",
+    "h",
+    "hpp",
+    "m",
+    "mm",
+    "cs",
+    "php",
+    "lua",
+    "ps1",
+    "bat",
+    "applescript",
+    "scpt",
+];
+
+fn foreign_files(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| FOREIGN.contains(&e.to_ascii_lowercase().as_str()))
+            {
+                let rel = path.strip_prefix(root).unwrap();
+                let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+                out.push(rel.join("/"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (group, inside) in [("plugins", "Sources"), ("crates", "src")] {
+        for member in fs::read_dir(root.join(group))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            walk(&member.path().join(inside), root, &mut out);
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn no_shipped_source_is_in_a_language_the_scan_does_not_read() {
+    assert_eq!(foreign_files(&root()), Vec::<String>::new());
+}
+
+#[test]
+fn a_plugin_in_another_language_is_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("plugins/whatsapp/Sources/app");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.ts"), "").unwrap();
+    fs::write(src.join("notes.md"), "").unwrap();
+    let rs = dir.path().join("crates/x/src");
+    fs::create_dir_all(&rs).unwrap();
+    fs::write(rs.join("helper.PY"), "").unwrap();
+    fs::write(rs.join("lib.rs"), "").unwrap();
+    assert_eq!(
+        foreign_files(dir.path()),
+        [
+            "crates/x/src/helper.PY",
+            "plugins/whatsapp/Sources/app/index.ts"
+        ]
+    );
 }
