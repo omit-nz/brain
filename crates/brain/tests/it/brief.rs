@@ -191,6 +191,29 @@ fn a_long_index_is_cut_at_a_line_and_says_how_many_are_left() {
     assert!(said.contains("the second index is still shown"), "{said}");
 }
 
+/// Before a writer has made brain's record, a session still gets its indexes and nothing due, and
+/// the hook makes no record.
+#[test]
+fn a_session_before_brains_record_still_gets_its_indexes() {
+    let claude = Claude::new();
+    let global = claude.memory("-global", "- [prices](prices.md): the day rate\n");
+    let h = brain(&[&global]);
+    h.put("due.md", &note(1, "review: 2020-01-01"));
+    let data = h.home.path().join("data");
+    for name in [
+        brain_index::files::STORE,
+        brain_index::files::MADE,
+        brain_index::files::INDEX,
+    ] {
+        fs::remove_file(data.join(name)).unwrap();
+    }
+    let said = started(&h, &claude, Path::new("/nowhere")).expect("a brief");
+    assert!(said.contains("the day rate"), "{said}");
+    assert!(!said.contains("Notes due for review"), "{said}");
+    assert!(!data.join(brain_index::files::STORE).exists());
+    assert!(!data.join(brain_index::files::INDEX).exists());
+}
+
 #[test]
 fn nothing_due_and_no_index_says_nothing() {
     let h = brain(&[]);
@@ -285,7 +308,7 @@ fn the_brief_is_traced_with_what_it_read() {
         .filter(|s| s.parent.as_ref() == Some(&brief.id))
         .map(|s| s.name.as_str())
         .collect();
-    assert_eq!(reads, ["today", "due", "indexes", "index"]);
+    assert_eq!(reads, ["today", "due", "indexes", "index", "notice"]);
     let sources: Vec<_> = spans.iter().flat_map(|s| s.sources.clone()).collect();
     assert!(sources.contains(&"note:0195f2e0-0000-7000-8000-000000000001".to_string()));
     let index = format!("file:{}", global.join("MEMORY.md").display());
@@ -319,7 +342,7 @@ fn a_recorded_session_start_replays_after_the_notes_are_gone() {
     let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
     fs::remove_file(h.vault.path().join("due.md")).unwrap();
     fs::remove_file(global.join("MEMORY.md")).unwrap();
-    fs::remove_file(h.home.path().join("data/index.db")).unwrap();
+    fs::remove_file(h.index_db()).unwrap();
 
     let env = Env {
         data: h.home.path().join("data"),
@@ -390,6 +413,8 @@ fn briefed() -> Home {
 fn brain_index_purges_a_removed_note() {
     let h = briefed();
     fs::remove_file(h.vault.path().join("due.md")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(holding(&h, 1), 0);
 }
@@ -397,6 +422,7 @@ fn brain_index_purges_a_removed_note() {
 #[test]
 fn brain_index_purges_a_newly_private_note() {
     let h = briefed();
+    h.share_all();
     h.put(
         "due.md",
         &note(1, "review: 2020-01-01\nvisibility: private"),
@@ -438,4 +464,61 @@ fn the_brief_leaves_out_an_index_that_holds_a_credential() {
     assert!(!said.contains(&value), "{said}");
     assert!(!said.contains("one line of many"), "{said}");
     assert!(said.contains("the day rate"), "{said}");
+}
+
+/// A home upgraded from a release before the store, with one note that said nothing.
+fn upgraded() -> Home {
+    let h = crate::record::old_home();
+    h.run(&["index"]);
+    h
+}
+
+#[test]
+fn the_first_session_says_the_upgrade_notice_once() {
+    let h = upgraded();
+    let claude = Claude::new();
+    let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
+    assert!(
+        said.starts_with("1 of your notes counted as shared only"),
+        "{said}"
+    );
+    assert!(!said.contains("<brain-notes>"), "{said}");
+    assert_eq!(started(&h, &claude, Path::new("/nowhere")), None);
+    let status = h.run(&["status"]);
+    assert!(status.contains("counted as shared"), "{status}");
+}
+
+#[test]
+fn the_upgrade_notice_comes_before_the_due_notes() {
+    let h = upgraded();
+    h.put("due.md", &note(1, "review: 2020-01-01"));
+    h.run(&["index"]);
+    let said = started(&h, &Claude::new(), Path::new("/nowhere")).unwrap();
+    assert!(
+        said.find("counted as shared").unwrap() < said.find("<brain-notes>").unwrap(),
+        "{said}"
+    );
+    assert!(said.contains("due.md"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_store_still_says_the_upgrade_notice() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = upgraded();
+    fs::set_permissions(h.store_db(), fs::Permissions::from_mode(0o400)).unwrap();
+    let said = started(&h, &Claude::new(), Path::new("/nowhere")).unwrap();
+    assert!(said.contains("counted as shared"), "{said}");
+}
+
+#[test]
+fn a_locked_store_never_holds_the_session_for_the_notice() {
+    let h = upgraded();
+    let lock = rusqlite::Connection::open(h.store_db()).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let begun = std::time::Instant::now();
+    let said = started(&h, &Claude::new(), Path::new("/nowhere")).unwrap();
+    assert!(said.contains("counted as shared"), "{said}");
+    // The wait for a locked database is five seconds, which is all the hook is given.
+    assert!(begun.elapsed().as_secs() < 4, "{:?}", begun.elapsed());
 }

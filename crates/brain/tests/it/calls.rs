@@ -81,6 +81,7 @@ fn a_call_is_recorded_with_what_was_asked_and_what_came_back() {
 #[test]
 fn no_note_text_is_kept() {
     let h = one_note();
+    h.share_all();
     let mut m = Mcp::start(&h);
     let ok = |m: &mut Mcp, tool: &str, args: Value| {
         let (text, err) = m.text(tool, args);
@@ -88,7 +89,8 @@ fn no_note_text_is_kept() {
         text
     };
     ok(&mut m, "search_my_brain", json!({"query": "orchard"}));
-    ok(&mut m, "search_company", json!({"query": "orchard"}));
+    let company = ok(&mut m, "search_company", json!({"query": "orchard"}));
+    assert!(company.contains("waters the orchard"), "{company}");
     ok(&mut m, "due", json!({}));
     ok(
         &mut m,
@@ -163,6 +165,8 @@ fn a_removed_note_takes_the_calls_that_named_it() {
     m.text("room_list", json!({}));
     drop(m);
     fs::remove_file(h.vault.path().join("plan.md")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     let held = calls(&h);
     assert_eq!(held.len(), 1, "{held:?}");
@@ -311,6 +315,8 @@ fn a_corrected_note_is_kept_as_a_source_and_never_by_name() {
     assert_eq!(held[0]["notes"].as_array().unwrap().len(), 2, "{held:?}");
     h.run(&["index"]);
     fs::remove_file(h.vault.path().join(path)).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(calls(&h), Vec::<Value>::new(), "both calls named it");
 }
@@ -437,12 +443,13 @@ fn a_name_that_is_none_is_kept_as_its_length() {
 
 /// With no index brain cannot say what is archived, and reading makes none.
 #[test]
-fn the_calls_are_refused_without_an_index() {
+fn without_an_index_the_calls_wait_for_brains_record() {
     let h = one_note();
     Mcp::start(&h).text("room_list", json!({}));
-    let index = h.home.path().join("data/index.db");
+    let index = h.index_db();
     fs::remove_file(&index).unwrap();
-    h.brain().args(["calls"]).assert().failure();
+    let said = h.run(&["calls"]);
+    assert!(said.contains("brain needs to update its record"), "{said}");
     assert!(!index.exists());
 }
 
@@ -457,6 +464,8 @@ fn a_note_listed_as_left_open_takes_its_calls_with_it() {
     Mcp::start(&h).text("due", json!({}));
     assert_eq!(calls(&h)[0]["notes"], json!([ID]));
     fs::remove_file(h.vault.path().join("open.md")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(calls(&h), Vec::<Value>::new());
 }

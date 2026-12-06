@@ -1,0 +1,2157 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use brain_index::db::{self, Durability};
+use brain_index::store::{self, MIGRATIONS, Store, Updating};
+use brain_index::{Index, files};
+use brain_note::Vault;
+use brain_platform::fs::FileId;
+use rusqlite::Connection;
+use rusqlite::types::Value;
+
+use crate::Fixture;
+
+const ONE: &str = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                   CREATE TABLE t(x TEXT NOT NULL);
+                   INSERT INTO t VALUES ('a');";
+const TWO: &str = "INSERT INTO t VALUES ('b');";
+
+fn rows(path: &Path) -> String {
+    Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT group_concat(x) FROM (SELECT x FROM t ORDER BY x)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn copies(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".v"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn age(path: &Path) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+        .unwrap();
+}
+
+#[test]
+fn a_durable_database_syncs_fully() {
+    let dir = tempfile::tempdir().unwrap();
+    let sync = |name: &str, d: Durability| -> i64 {
+        let conn = db::open(&dir.path().join(name), &[ONE], d).unwrap();
+        conn.query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(sync("full.db", Durability::Full), 2);
+    assert_eq!(sync("normal.db", Durability::Normal), 1);
+}
+
+#[test]
+fn a_migration_is_preceded_by_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    drop(db::open(&path, &[ONE], Durability::Full).unwrap());
+    assert_eq!(
+        copies(dir.path()),
+        Vec::<String>::new(),
+        "a first open copies nothing"
+    );
+    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    assert_eq!(copies(dir.path()), ["store.db.v1"]);
+    assert_eq!(rows(&dir.path().join("store.db.v1")), "a");
+    assert_eq!(rows(&path), "a,b");
+}
+
+#[test]
+fn the_copy_stays_in_the_process_that_migrated() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    drop(db::open(&path, &[ONE], Durability::Full).unwrap());
+    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    assert_eq!(copies(dir.path()), ["store.db.v1"]);
+}
+
+#[test]
+fn the_copy_goes_at_the_next_clean_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    drop(db::open(&path, &[ONE], Durability::Full).unwrap());
+    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    // Written before this process started, as a copy from an earlier run is.
+    age(&dir.path().join("store.db.v1"));
+    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    assert_eq!(copies(dir.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_left_copy_does_not_block_the_next_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    drop(db::open(&path, &[ONE], Durability::Full).unwrap());
+    // A run cut short left both a copy and a half-written one.
+    fs::write(dir.path().join("store.db.v1"), b"old").unwrap();
+    let half = format!("store.db.v1.tmp.{}", std::process::id());
+    fs::write(dir.path().join(half), b"half").unwrap();
+    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    assert_eq!(rows(&dir.path().join("store.db.v1")), "a");
+    assert_eq!(rows(&path), "a,b");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir.path().join("store.db.v1"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn open_existing_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sub").join("x.db");
+    let got = db::open_existing(&path, &[ONE], Durability::Full).unwrap();
+    assert!(got.is_none());
+    assert!(!dir.path().join("sub").exists());
+}
+
+/// Every row of what a person told brain, in a fixed order, each column as SQLite holds it.
+fn told(path: &Path) -> Vec<Vec<Value>> {
+    let conn = Connection::open(path).unwrap();
+    let queries = [
+        "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
+                status_at
+         FROM notes ORDER BY id",
+        "SELECT id, note FROM ids ORDER BY id",
+        "SELECT id, note, at, what, old_path, new_path, file_hash, size, file_ns, who
+         FROM history ORDER BY id",
+        "SELECT note, title, body FROM confirmed_words ORDER BY note",
+        "SELECT id, from_note, to_note, kind, by, state, at FROM supersessions ORDER BY id",
+    ];
+    let mut out = Vec::new();
+    for q in queries {
+        let mut stmt = conn.prepare(q).unwrap();
+        let n = stmt.column_count();
+        let rows = stmt
+            .query_map([], |r| (0..n).map(|i| r.get::<_, Value>(i)).collect())
+            .unwrap();
+        out.extend(rows.map(Result::unwrap));
+    }
+    out
+}
+
+fn fixtures() -> Vec<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store");
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Loads `fixture` as the store of a fresh data folder, upgrades it with `upgrade`, and says
+/// whether everything it was told is still as it was.
+fn keeps_what_it_was_told(fixture: &Path, upgrade: impl FnOnce(&Path)) -> bool {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("store.db");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&fs::read_to_string(fixture).unwrap())
+        .unwrap();
+    let before = told(&path);
+    assert!(!before.is_empty(), "{} holds rows", fixture.display());
+    upgrade(data.path());
+    told(&path) == before
+}
+
+#[test]
+fn every_released_store_upgrades_with_what_it_was_told() {
+    let fixtures = fixtures();
+    assert!(!fixtures.is_empty());
+    for fixture in &fixtures {
+        let kept = keeps_what_it_was_told(fixture, |data| drop(Store::open(data).unwrap()));
+        assert!(kept, "{} lost what it was told", fixture.display());
+    }
+    // The check goes red when a migration loses what was told.
+    let losing: Vec<&str> = MIGRATIONS
+        .iter()
+        .copied()
+        .chain(["UPDATE notes SET owner = NULL;"])
+        .collect();
+    let kept = keeps_what_it_was_told(&fixtures[0], |data| {
+        drop(db::open(&data.join("store.db"), &losing, Durability::Full).unwrap())
+    });
+    assert!(!kept, "a migration that clears owners is caught");
+}
+
+#[test]
+fn the_store_refuses_to_open_when_missing() {
+    let data = tempfile::tempdir().unwrap();
+    let err = Store::open(data.path()).err().expect("no store, no answer");
+    assert!(err.downcast_ref::<Updating>().is_some(), "{err:#}");
+    assert!(!data.path().join("store.db").exists());
+}
+
+// The pass: one test per row of its decision list.
+
+fn pass(f: &Fixture) -> brain_index::Reindexed {
+    let mut idx = f.index();
+    f.pass(&mut idx)
+}
+
+fn one<T: rusqlite::types::FromSql>(c: &Connection, sql: &str, p: impl rusqlite::Params) -> T {
+    c.query_row(sql, p, |r| r.get(0)).unwrap()
+}
+
+/// What history holds for the record `id`, in order: `what` and its paths.
+fn history(f: &Fixture, id: &str) -> Vec<(String, Option<String>, Option<String>)> {
+    let c = f.store();
+    let mut st = c
+        .prepare("SELECT what, old_path, new_path FROM history WHERE note = ?1 ORDER BY id")
+        .unwrap();
+    st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn whats(f: &Fixture, id: &str) -> Vec<String> {
+    history(f, id).into_iter().map(|(w, _, _)| w).collect()
+}
+
+/// A note long enough that bytes alone may move its record (64 bytes or more).
+fn long(word: &str) -> String {
+    format!(
+        "{word} {}\n",
+        "and some more words to pass sixty four bytes".repeat(2)
+    )
+}
+
+#[cfg(unix)]
+fn later(path: &Path, secs: u64) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    let at = fs::metadata(path).unwrap().modified().unwrap() + Duration::from_secs(secs);
+    file.set_modified(at).unwrap();
+}
+
+fn today() -> String {
+    crate::now()
+        .to_zoned(jiff::tz::TimeZone::system())
+        .date()
+        .to_string()
+}
+
+#[test]
+fn a_missing_vault_changes_no_record() {
+    let f = Fixture::new();
+    f.put("a.md", "kept\n");
+    let vault = f.vault();
+    let mut idx = f.index();
+    idx.reindex(&vault, crate::now()).unwrap();
+    let away = f.vault.path().with_extension("away");
+    fs::rename(f.vault.path(), &away).unwrap();
+    assert!(idx.reindex(&vault, crate::now()).is_err());
+    fs::rename(&away, f.vault.path()).unwrap();
+    let c = f.store();
+    let row: (i64, i64) = c
+        .query_row("SELECT here, missed FROM notes", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(row, (1, 0));
+}
+
+#[test]
+fn a_second_vault_leaves_the_first_ones_records() {
+    let f = Fixture::new();
+    f.put("a.md", "first vault\n");
+    pass(&f);
+    let other = tempfile::tempdir().unwrap();
+    fs::write(other.path().join("b.md"), "second vault\n").unwrap();
+    let mut idx = f.index();
+    for _ in 0..2 {
+        idx.reindex(&Vault::open(other.path()).unwrap(), crate::now())
+            .unwrap();
+    }
+    let c = f.store();
+    assert_eq!(one::<i64>(&c, "SELECT count(*) FROM vaults", []), 2);
+    let a: (i64, i64) = c
+        .query_row(
+            "SELECT here, missed FROM notes WHERE path = 'a.md'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        a,
+        (1, 0),
+        "a record of another vault is never marked missing"
+    );
+    assert_eq!(
+        one::<i64>(&c, "SELECT count(*) FROM notes WHERE path = 'b.md'", []),
+        1
+    );
+}
+
+#[test]
+fn switching_vaults_empties_the_index_not_the_store() {
+    let f = Fixture::new();
+    f.put("a.md", "first vault\n");
+    pass(&f);
+    let other = tempfile::tempdir().unwrap();
+    fs::write(other.path().join("b.md"), "second vault\n").unwrap();
+    let mut idx = f.index();
+    idx.reindex(&Vault::open(other.path()).unwrap(), crate::now())
+        .unwrap();
+    assert_eq!(idx.note_count().unwrap(), 1);
+    assert_eq!(f.fts("first"), Vec::<String>::new());
+    assert!(f.record_of("a.md").is_some());
+}
+
+/// A note moved over another takes its place: the other's record is missed in the same pass, so
+/// the move never meets a path still held.
+#[test]
+fn a_note_moved_over_another_takes_its_place() {
+    let f = Fixture::new();
+    f.put("a.md", &long("alpha"));
+    f.put("b.md", &long("beta"));
+    pass(&f);
+    let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
+    let root = f.vault.path();
+    fs::rename(root.join("a.md"), root.join("b.md")).unwrap();
+    let r = pass(&f);
+    assert_eq!((r.moved, r.removed), (1, 1));
+    assert_eq!(f.record_of("b.md"), Some(a));
+    assert_eq!(f.fts("alpha"), ["b.md"]);
+    pass(&f);
+    assert_eq!(whats(&f, &b), ["new", "gone"]);
+}
+
+/// A new file that carries the id of a record in another vault is a record of its own, under a
+/// new id: no two records share one.
+#[test]
+fn a_new_file_with_another_vaults_id_gets_its_own() {
+    let f = Fixture::new();
+    let id = "0193b000-0000-7000-8000-0000000000bb";
+    f.put("a.md", &format!("---\nid: {id}\n---\nfirst vault\n"));
+    pass(&f);
+    let other = tempfile::tempdir().unwrap();
+    fs::write(
+        other.path().join("b.md"),
+        format!("---\nid: {id}\n---\nsecond vault\n"),
+    )
+    .unwrap();
+    let mut idx = f.index();
+    idx.reindex(&Vault::open(other.path()).unwrap(), crate::now())
+        .unwrap();
+    let ids: Vec<String> = {
+        let c = f.store();
+        let mut st = c.prepare("SELECT id FROM notes ORDER BY path").unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], id);
+    assert_ne!(ids[1], id);
+}
+
+#[test]
+fn index_rows_with_no_record_are_dropped() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let old = f.record_of("a.md").unwrap();
+    let c = f.store();
+    c.execute("DELETE FROM history", []).unwrap();
+    c.execute("DELETE FROM notes", []).unwrap();
+    pass(&f);
+    let held: Vec<String> = {
+        let c = f.sql();
+        let mut st = c.prepare("SELECT note FROM notes").unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(held.len(), 1);
+    assert_ne!(held[0], old, "the row of a record that is not there went");
+}
+
+/// Runs a pass in a child that `abort` (an environment variable and its value) stops.
+pub(crate) fn cut(f: &Fixture, abort: (&str, &str)) {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["reindex_child", "--exact", "--ignored", "--nocapture"])
+        .env("BRAIN_TEST_VAULT", f.vault.path())
+        .env("BRAIN_TEST_DATA", f.data.path())
+        .env(abort.0, abort.1)
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child was meant to abort");
+}
+
+/// Runs a pass that stops right after its store commit, in a child.
+fn cut_after_the_store(f: &Fixture) {
+    cut(f, ("BRAIN_TEST_ABORT_AT", "store-committed"));
+}
+
+/// Writes `text` over `path` and gives the file back the modified time it had.
+fn rewrite_keeping_the_time(f: &Fixture, path: &str, text: &str) {
+    let full = f.vault.path().join(path);
+    let at = fs::metadata(&full).unwrap().modified().unwrap();
+    f.put(path, text);
+    fs::File::options()
+        .write(true)
+        .open(&full)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+/// A pass cut after the store took an edit and before the index did: the next pass reads the note
+/// again, though the store already holds the file's new size and its unchanged time.
+#[test]
+fn a_cut_inside_the_index_write_is_mended_by_the_next_pass() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    rewrite_keeping_the_time(&f, "a.md", "omega, a longer note\n");
+    cut(&f, ("BRAIN_TEST_ABORT_AFTER_NOTES", "1"));
+    assert_eq!(f.fts("omega"), Vec::<String>::new(), "the index was cut");
+    pass(&f);
+    assert_eq!(f.fts("omega"), ["a.md"]);
+}
+
+/// A note made private is gone to everything shared, so its traces are purged: also when the pass
+/// that read it was cut before the index took the change.
+#[test]
+fn a_note_made_private_is_gone_even_across_a_cut() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    f.put("b.md", "b note\n");
+    pass(&f);
+    f.share_all();
+    let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
+    let private = "---\nvisibility: private\n---\n";
+    f.put("a.md", &format!("{private}a note\n"));
+    let a: uuid::Uuid = a.parse().unwrap();
+    assert_eq!(pass(&f).gone, [a]);
+    Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&[a])
+        .unwrap();
+    f.put("b.md", &format!("{private}b note\n"));
+    cut(&f, ("BRAIN_TEST_ABORT_AFTER_NOTES", "1"));
+    assert_eq!(pass(&f).gone, [b.parse::<uuid::Uuid>().unwrap()]);
+}
+
+/// A purge a note is owed, for going private, leaving search or going, is asked for at every
+/// pass until it is done: a crash before the daemon purges loses nothing.
+#[test]
+fn a_purge_owed_is_asked_for_until_it_is_done() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    f.put("b.md", "b note\n");
+    pass(&f);
+    f.share_all();
+    let id = |p: &str| f.record_of(p).unwrap().parse::<uuid::Uuid>().unwrap();
+    let (a, b) = (id("a.md"), id("b.md"));
+    f.put("a.md", "---\nvisibility: private\n---\na note\n");
+    f.put("b.md", &"x".repeat(brain_note::MAX_NOTE_BYTES as usize + 1));
+    let mut owed = vec![a, b];
+    owed.sort();
+    assert_eq!(
+        pass(&f).gone,
+        owed,
+        "owed, and the daemon is killed before it purges"
+    );
+    let since = |id: uuid::Uuid| -> String {
+        one(
+            &f.store(),
+            "SELECT purge_owed_at FROM notes WHERE id = ?1",
+            [id.to_string()],
+        )
+    };
+    let first = since(b);
+    assert_eq!(pass(&f).gone, owed, "so the next pass asks again");
+    fs::remove_file(f.vault.path().join("b.md")).unwrap();
+    pass(&f);
+    pass(&f);
+    assert_eq!(since(b), first, "gone since, owed since it first was");
+    Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&[a])
+        .unwrap();
+    assert_eq!(pass(&f).gone, [b]);
+}
+
+/// A note that goes and comes back before its purge runs is still found, shared as it was, after
+/// the purge: the purge takes its old traces, never the note.
+#[test]
+fn a_note_back_before_its_purge_is_found_after_it() {
+    let f = Fixture::new();
+    f.put("a.md", "walrus note\n");
+    pass(&f);
+    let id: uuid::Uuid = f.record_of("a.md").unwrap().parse().unwrap();
+    let file = f.vault.path().join("a.md");
+    fs::remove_file(&file).unwrap();
+    pass(&f);
+    assert_eq!(pass(&f).gone, [id], "gone, and owed a purge");
+    f.put("a.md", "walrus note\n");
+    assert_eq!(pass(&f).gone, [id], "back, and still owed");
+    assert_eq!(f.fts("walrus"), ["a.md"], "found while the purge is owed");
+    Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&[id])
+        .unwrap();
+    assert_eq!(pass(&f).gone, Vec::<uuid::Uuid>::new());
+    assert_eq!(f.record_of("a.md"), Some(id.to_string()));
+    assert_eq!(f.fts("walrus"), ["a.md"]);
+    let disclosure: String = f
+        .sql()
+        .query_row(
+            "SELECT disclosure FROM notes WHERE path = 'a.md'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(disclosure, "shared");
+}
+
+/// Only a note that leaves sharing owes a purge: an edited note that stays shared does not, nor
+/// does a private note that is edited or leaves search.
+#[test]
+fn only_a_note_that_leaves_sharing_owes_a_purge() {
+    let f = Fixture::new();
+    let private = "---\nvisibility: private\n---\n";
+    f.put("shared.md", "a note\n");
+    f.put("private.md", &format!("{private}a note\n"));
+    f.put("large.md", &format!("{private}a note\n"));
+    pass(&f);
+    f.share_all();
+    f.put("shared.md", "a note, edited\n");
+    f.put("private.md", &format!("{private}a note, edited\n"));
+    let large = "x".repeat(brain_note::MAX_NOTE_BYTES as usize);
+    f.put("large.md", &format!("{private}{large}"));
+    assert_eq!(pass(&f).gone, Vec::<uuid::Uuid>::new());
+}
+
+/// An edit that leaves the file's modified time as it was is read all the same: its size changed.
+#[test]
+fn an_edit_that_keeps_the_modified_time_is_read() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    rewrite_keeping_the_time(&f, "a.md", "omega, a longer note\n");
+    pass(&f);
+    assert_eq!(f.fts("omega"), ["a.md"]);
+}
+
+#[test]
+fn a_cut_between_the_two_files_is_mended_by_the_next_pass() {
+    let f = Fixture::new();
+    f.put("a.md", &long("alpha"));
+    // Created on different clock ticks, so NTFS tunneling would trade their creation times.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    f.put("b.md", &long("beta"));
+    pass(&f);
+    let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
+    let root = f.vault.path();
+    fs::rename(root.join("a.md"), root.join("t.md")).unwrap();
+    fs::rename(root.join("b.md"), root.join("a.md")).unwrap();
+    fs::rename(root.join("t.md"), root.join("b.md")).unwrap();
+    cut_after_the_store(&f);
+    assert_eq!(
+        f.record_of("b.md").as_ref(),
+        Some(&a),
+        "the store moved first"
+    );
+    pass(&f);
+    assert_eq!(f.record_of("b.md"), Some(a));
+    assert_eq!(f.record_of("a.md"), Some(b));
+    assert_eq!(f.fts("alpha"), ["b.md"]);
+    assert_eq!(f.fts("beta"), ["a.md"]);
+
+    // A file put back unchanged after one missed pass, its index row already gone, is read again.
+    let away = f.data.path().join("c.md");
+    f.put("c.md", "gamma\n");
+    pass(&f);
+    fs::rename(root.join("c.md"), &away).unwrap();
+    pass(&f);
+    assert_eq!(f.fts("gamma"), Vec::<String>::new());
+    fs::rename(&away, root.join("c.md")).unwrap();
+    pass(&f);
+    assert_eq!(f.fts("gamma"), ["c.md"]);
+    assert!(f.record_of("c.md").is_some(), "no longer missed");
+    pass(&f);
+    assert_eq!(f.fts("gamma"), ["c.md"], "and so kept by the next pass");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_note_keeps_its_record_and_is_not_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let path = f.vault.path().join("a.md");
+    later(&path, 60);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&path).is_ok() {
+        println!("skipped: run as root, so no file is unreadable");
+        return;
+    }
+    let mut idx = f.index();
+    let r = f.pass(&mut idx);
+    f.pass(&mut idx);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        r.skipped
+            .iter()
+            .any(|(p, why)| p == "a.md" && matches!(why, brain_note::Skip::Unreadable(_)))
+    );
+    let id = f.record_of("a.md").expect("here and not missed");
+    assert_eq!(whats(&f, &id), ["new"]);
+}
+
+#[test]
+fn a_note_that_becomes_too_large_keeps_its_record_but_leaves_search() {
+    let f = Fixture::new();
+    f.put("a.md", "small note\n");
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    f.put("a.md", &"x".repeat(brain_note::MAX_NOTE_BYTES as usize + 1));
+    pass(&f);
+    pass(&f);
+    assert_eq!(f.record_of("a.md"), Some(id));
+    assert_eq!(f.index().note_count().unwrap(), 0);
+}
+
+#[test]
+fn a_note_missed_once_that_returns_too_large_keeps_its_record() {
+    let f = Fixture::new();
+    f.put("a.md", "small note\n");
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    let path = f.vault.path().join("a.md");
+    fs::rename(&path, f.vault.path().join("a.away")).unwrap();
+    pass(&f);
+    f.put("a.md", &"x".repeat(brain_note::MAX_NOTE_BYTES as usize + 1));
+    pass(&f);
+    f.put("a.md", "small note\n");
+    pass(&f);
+    assert_eq!(f.record_of("a.md"), Some(id.clone()));
+    assert_eq!(whats(&f, &id), ["new"]);
+}
+
+#[test]
+fn a_note_withheld_for_a_secret_keeps_its_record_and_loses_its_words() {
+    let f = Fixture::new();
+    let rel = "working-memory/proj/a.md";
+    f.put(rel, "a clean memory\n");
+    pass(&f);
+    let id = f.record_of(rel).unwrap();
+    f.store()
+        .execute(
+            "INSERT INTO confirmed_words(note, title, body) VALUES (?1, 'a', 'a clean memory')",
+            [&id],
+        )
+        .unwrap();
+    f.put(rel, &format!("PASSWORD={}\n", "q7".repeat(6)));
+    pass(&f);
+    pass(&f);
+    assert_eq!(f.record_of(rel), Some(id));
+    assert_eq!(f.index().note_count().unwrap(), 0);
+    assert_eq!(
+        one::<i64>(&f.store(), "SELECT count(*) FROM confirmed_words", []),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unchanged_note_is_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let path = f.vault.path().join("a.md");
+    // Unreadable now, but its size and time are as the record has them: a pass never opens it.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = pass(&f);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(f.index().note_count().unwrap(), 1);
+}
+
+#[test]
+fn a_new_note_gets_a_record() {
+    let f = Fixture::new();
+    f.put("2026-11-02 call.md", "---\ndate: 2026-11-01\n---\ntext\n");
+    let r = pass(&f);
+    assert_eq!(r.added, 1);
+    let id = f.record_of("2026-11-02 call.md").unwrap();
+    let row: (String, i64, String, String) = f
+        .store()
+        .query_row(
+            "SELECT first_seen, here, said, said_from FROM notes WHERE id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            today(),
+            1,
+            "2026-11-01 2026-11-02".into(),
+            "date name".into()
+        )
+    );
+    assert_eq!(whats(&f, &id), ["new"]);
+    assert_eq!(f.uuid_of("2026-11-02 call.md"), Some(id));
+}
+
+#[test]
+fn a_swap_of_two_notes_through_the_pass() {
+    let f = Fixture::new();
+    f.put("a.md", &long("alpha"));
+    // Created on different clock ticks, so NTFS tunneling would trade their creation times.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    f.put("b.md", &long("beta"));
+    pass(&f);
+    let (a, b) = (f.record_of("a.md").unwrap(), f.record_of("b.md").unwrap());
+    let root = f.vault.path();
+    fs::rename(root.join("a.md"), root.join("t.md")).unwrap();
+    fs::rename(root.join("b.md"), root.join("a.md")).unwrap();
+    fs::rename(root.join("t.md"), root.join("b.md")).unwrap();
+    let r = pass(&f);
+    assert_eq!(r.moved, 2);
+    assert_eq!(f.record_of("b.md"), Some(a.clone()));
+    assert_eq!(f.record_of("a.md"), Some(b));
+    assert_eq!(
+        history(&f, &a),
+        [
+            ("new".into(), None, Some("a.md".into())),
+            ("moved".into(), Some("a.md".into()), Some("b.md".into()))
+        ]
+    );
+    assert_eq!(f.fts("alpha"), ["b.md"]);
+    assert_eq!(f.fts("beta"), ["a.md"]);
+}
+
+#[test]
+fn a_rotated_note_through_the_pass() {
+    let f = Fixture::new();
+    f.put("today.md", &long("alpha"));
+    pass(&f);
+    let id = f.record_of("today.md").unwrap();
+    let root = f.vault.path();
+    fs::rename(root.join("today.md"), root.join("2026-12-01.md")).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("2026-12-01.md"))
+        .unwrap()
+        .write_all(b"an evening line\n")
+        .unwrap();
+    f.put("today.md", &long("beta"));
+    pass(&f);
+    assert_eq!(f.record_of("2026-12-01.md"), Some(id.clone()));
+    assert_ne!(f.record_of("today.md"), Some(id.clone()));
+    assert!(whats(&f, &id).contains(&"moved".to_string()));
+    assert_eq!(f.fts("alpha"), ["2026-12-01.md"]);
+    assert_eq!(f.fts("beta"), ["today.md"]);
+}
+
+#[test]
+fn a_pure_rename_is_moved_not_changed() {
+    let f = Fixture::new();
+    f.put("headed.md", &format!("# Watering\n\n{}", long("alpha")));
+    f.put("plain.md", &long("beta"));
+    pass(&f);
+    let (h, p) = (
+        f.record_of("headed.md").unwrap(),
+        f.record_of("plain.md").unwrap(),
+    );
+    let root = f.vault.path();
+    fs::rename(root.join("headed.md"), root.join("headed2.md")).unwrap();
+    fs::rename(root.join("plain.md"), root.join("plain2.md")).unwrap();
+    pass(&f);
+    for id in [&h, &p] {
+        assert_eq!(whats(&f, id), ["new", "moved"]);
+        let changed: Option<String> =
+            one(&f.store(), "SELECT changed FROM notes WHERE id = ?1", [id]);
+        assert_eq!(changed, None);
+    }
+}
+
+#[test]
+fn an_edited_note_keeps_its_record() {
+    let f = Fixture::new();
+    f.put("a.md", "first words\n");
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    f.put("a.md", "other words, longer now\n");
+    let r = pass(&f);
+    assert_eq!(r.changed, 1);
+    assert_eq!(f.record_of("a.md"), Some(id.clone()));
+    assert_eq!(whats(&f, &id), ["new", "changed"]);
+    let (changed, size): (String, i64) = f
+        .store()
+        .query_row(
+            "SELECT changed, size FROM notes WHERE id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((changed, size), (today(), 24));
+    assert_eq!(f.fts("longer"), ["a.md"]);
+}
+
+#[test]
+fn an_id_an_older_brain_wrote_is_recorded_on_return() {
+    let f = Fixture::new();
+    f.put("a.md", &long("alpha"));
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    let written = "0193b000-0000-7000-8000-000000000001";
+    f.put(
+        "a.md",
+        &format!("---\nid: {written}\n---\n{}", long("alpha")),
+    );
+    pass(&f);
+    let held: String = one(&f.store(), "SELECT note FROM ids WHERE id = ?1", [written]);
+    assert_eq!(held, id);
+    // The file moves and changes: its id finds the record.
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    f.put("b/a.md", &format!("---\nid: {written}\n---\nrewritten\n"));
+    pass(&f);
+    assert_eq!(f.record_of("b/a.md"), Some(id));
+}
+
+#[test]
+fn a_pass_keeps_what_a_command_set_while_the_line_is_unchanged() {
+    let f = Fixture::new();
+    let note = |owner: &str, body: &str| match owner {
+        "" => format!("{body}\n"),
+        o => format!("---\nowner: {o}\nstatus: open\n---\n{body}\n"),
+    };
+    let owner = |id: &str| -> (Option<String>, Option<String>) {
+        f.store()
+            .query_row(
+                "SELECT owner, line_owner FROM notes WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    let command = |id: &str, to: &str| {
+        f.store()
+            .execute("UPDATE notes SET owner = ?1 WHERE id = ?2", [to, id])
+            .unwrap();
+    };
+    f.put("a.md", &note("sam", "body"));
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    assert_eq!(owner(&id), (Some("sam".into()), Some("sam".into())));
+    let status: (String, String) = f
+        .store()
+        .query_row(
+            "SELECT status, status_at FROM notes WHERE id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, ("open".into(), today()));
+
+    // A body edit keeps what a command set.
+    command(&id, "alex");
+    f.put("a.md", &note("sam", "body edited"));
+    pass(&f);
+    assert_eq!(owner(&id), (Some("alex".into()), Some("sam".into())));
+
+    // A changed line wins, and is history told by the pass.
+    f.put("a.md", &note("kim", "body edited"));
+    pass(&f);
+    assert_eq!(owner(&id), (Some("kim".into()), Some("kim".into())));
+    assert_eq!(whats(&f, &id).last().map(String::as_str), Some("told"));
+    let who: String = one(
+        &f.store(),
+        "SELECT who FROM history WHERE note = ?1 AND what = 'told'",
+        [&id],
+    );
+    assert_eq!(who, "pass");
+
+    // A removed line clears the record while it holds that line's value.
+    f.put("a.md", &note("", "body edited"));
+    pass(&f);
+    assert_eq!(owner(&id), (None, None));
+
+    // A command's later value survives the line's removal.
+    f.put("a.md", &note("kim", "body edited"));
+    pass(&f);
+    command(&id, "alex");
+    f.put("a.md", &note("", "body edited again"));
+    pass(&f);
+    assert_eq!(owner(&id), (Some("alex".into()), None));
+}
+
+#[test]
+fn a_renamed_note_with_no_id_keeps_its_record_history_and_vector() {
+    let f = Fixture::new();
+    f.put("a.md", &format!("# Watering\n\n{}", "w".repeat(200)));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    idx.embed_pending(&brain_index::HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    let id = f.record_of("a.md").unwrap();
+    let vectors = |f: &Fixture| one::<i64>(&f.sql(), "SELECT count(*) FROM vectors", []);
+    let before = vectors(&f);
+    fs::rename(f.vault.path().join("a.md"), f.vault.path().join("b.md")).unwrap();
+    let r = f.pass(&mut idx);
+    assert_eq!(r.moved, 1);
+    assert_eq!(f.record_of("b.md"), Some(id.clone()));
+    assert_eq!(
+        history(&f, &id),
+        [
+            ("new".into(), None, Some("a.md".into())),
+            ("moved".into(), Some("a.md".into()), Some("b.md".into()))
+        ]
+    );
+    assert_eq!(vectors(&f), before);
+    let embedded: i64 = one(
+        &f.sql(),
+        "SELECT embedded FROM notes WHERE path = 'b.md'",
+        [],
+    );
+    assert_eq!(embedded, 1);
+}
+
+#[test]
+fn a_note_titled_by_its_file_name_is_embedded_again_after_a_rename() {
+    let f = Fixture::new();
+    f.put("a.md", &"w".repeat(200));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    idx.embed_pending(&brain_index::HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    let id = f.record_of("a.md").unwrap();
+    fs::rename(f.vault.path().join("a.md"), f.vault.path().join("b.md")).unwrap();
+    f.pass(&mut idx);
+    let embedded: i64 = one(
+        &f.sql(),
+        "SELECT embedded FROM notes WHERE path = 'b.md'",
+        [],
+    );
+    assert_eq!(embedded, 0, "the model saw the old title");
+    assert_eq!(whats(&f, &id), ["new", "moved"]);
+}
+
+#[test]
+fn a_note_is_gone_after_two_passes() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    f.store()
+        .execute(
+            "INSERT INTO confirmed_words(note, title, body) VALUES (?1, 'a', 'a note')",
+            [&id],
+        )
+        .unwrap();
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    let r = pass(&f);
+    assert_eq!(r.removed, 1);
+    assert!(r.gone.is_empty());
+    let state = |f: &Fixture| -> (i64, i64, Option<String>) {
+        f.store()
+            .query_row(
+                "SELECT here, missed, gone_at FROM notes WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(state(&f), (1, 1, None));
+    assert_eq!(
+        f.index().note_count().unwrap(),
+        0,
+        "search stops showing it at once"
+    );
+    let r = pass(&f);
+    let (here, missed, gone_at) = state(&f);
+    assert_eq!((here, missed, gone_at.is_some()), (0, 0, true));
+    assert_eq!(r.gone, [id.parse::<uuid::Uuid>().unwrap()]);
+    assert_eq!(whats(&f, &id), ["new", "gone"]);
+    assert_eq!(
+        one::<i64>(&f.store(), "SELECT count(*) FROM confirmed_words", []),
+        0
+    );
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert_eq!(
+        f.record_of("a.md"),
+        Some(id.clone()),
+        "put back, it returns"
+    );
+    assert_eq!(whats(&f, &id), ["new", "gone", "returned"]);
+}
+
+/// The ids a record keeps are only those no record holds: a file's own record id is not one, nor
+/// is the id of the note a copy was made from.
+#[test]
+fn a_record_keeps_no_id_a_record_holds() {
+    let f = Fixture::new();
+    let id = "0193b000-0000-7000-8000-0000000000aa";
+    f.put("a.md", &format!("---\nid: {id}\n---\nfirst\n"));
+    pass(&f);
+    f.put("a.md", &format!("---\nid: {id}\n---\nfirst, edited\n"));
+    f.put("b.md", &format!("---\nid: {id}\n---\na copy\n"));
+    pass(&f);
+    f.put("b.md", &format!("---\nid: {id}\n---\na copy, edited\n"));
+    pass(&f);
+    assert_eq!(f.record_of("a.md").as_deref(), Some(id));
+    assert_eq!(one::<i64>(&f.store(), "SELECT count(*) FROM ids", []), 0);
+}
+
+#[test]
+fn a_new_file_at_the_path_of_a_missed_note_is_new() {
+    let f = Fixture::new();
+    f.put("a.md", "first file\n");
+    pass(&f);
+    let old = f.record_of("a.md").unwrap();
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    pass(&f);
+    f.put("a.md", "another file entirely\n");
+    pass(&f);
+    let new = f.record_of("a.md").unwrap();
+    assert_ne!(new, old);
+    pass(&f);
+    let here: i64 = one(&f.store(), "SELECT here FROM notes WHERE id = ?1", [&old]);
+    assert_eq!(here, 0);
+}
+
+#[test]
+fn a_deleted_index_is_rebuilt_with_every_record_kept() {
+    let f = Fixture::new();
+    let words = ["alpha", "beta", "gamma", "delta", "epsilon"];
+    for w in words {
+        f.put(&format!("{w}.md"), &format!("{w}\n"));
+    }
+    pass(&f);
+    let ids: Vec<_> = words
+        .iter()
+        .map(|w| f.record_of(&format!("{w}.md")))
+        .collect();
+    let rows = |f: &Fixture| one::<i64>(&f.store(), "SELECT count(*) FROM history", []);
+    let before = rows(&f);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", f.db().display()));
+    }
+    let mut building = Index::building(f.data.path()).unwrap();
+    f.pass(&mut building);
+    drop(building);
+    let built = f.data.path().join(format!("{}.building", files::INDEX));
+    fs::rename(built, f.db()).unwrap();
+    let idx = Index::open(f.data.path()).unwrap();
+    assert_eq!(idx.note_count().unwrap(), 5);
+    let after: Vec<_> = words
+        .iter()
+        .map(|w| f.record_of(&format!("{w}.md")))
+        .collect();
+    assert_eq!(after, ids);
+    assert_eq!(rows(&f), before);
+    for w in words {
+        assert_eq!(f.fts(w), [format!("{w}.md")]);
+    }
+}
+
+#[test]
+fn gone_ids_survive_a_cut_before_the_purge() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let id: uuid::Uuid = f.record_of("a.md").unwrap().parse().unwrap();
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    pass(&f);
+    assert_eq!(pass(&f).gone, [id]);
+    assert_eq!(pass(&f).gone, [id], "not purged yet, so asked for again");
+    Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&[id])
+        .unwrap();
+    assert!(pass(&f).gone.is_empty());
+}
+
+#[test]
+fn a_file_id_round_trips_through_the_store() {
+    let f = Fixture::new();
+    drop(f.index());
+    let c = f.store();
+    let round = |file: Option<FileId>| -> Option<FileId> {
+        let (volume, id, birth) = store::file_columns(file);
+        c.query_row(
+            "SELECT ?1, ?2, ?3",
+            rusqlite::params![volume, id, birth],
+            |r| Ok(store::file_from_columns(r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
+    let most = FileId {
+        volume: u64::MAX,
+        file: u128::MAX,
+        birth_ns: 1_764_000_000_123_456_789,
+    };
+    assert_eq!(round(Some(most)), Some(most));
+    let early = FileId {
+        volume: 1,
+        file: 2,
+        birth_ns: -5,
+    };
+    assert_eq!(round(Some(early)), Some(early));
+    let beyond = FileId {
+        birth_ns: i128::from(i64::MAX) + 1,
+        ..most
+    };
+    assert_eq!(store::file_columns(Some(beyond)), (None, None, None));
+    assert_eq!(round(None), None);
+}
+
+#[test]
+fn history_holds_no_body_text() {
+    let f = Fixture::new();
+    f.put("a.md", &long("zanzibar"));
+    pass(&f);
+    fs::rename(f.vault.path().join("a.md"), f.vault.path().join("b.md")).unwrap();
+    pass(&f);
+    f.put("b.md", &long("zanzibar quokka"));
+    pass(&f);
+    let c = f.store();
+    let mut st = c.prepare("SELECT * FROM history").unwrap();
+    let n = st.column_count();
+    let rows: Vec<Vec<Value>> = st
+        .query_map([], |r| (0..n).map(|i| r.get(i)).collect())
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(rows.len() >= 3);
+    for row in rows {
+        for v in row {
+            if let Value::Text(t) = v {
+                assert!(!t.contains("zanzibar") && !t.contains("quokka"), "{t}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pass_writes_nothing_once_the_mark_is_there() {
+    let f = Fixture::new();
+    f.put("a.md", "a note with no id\n");
+    f.put("b/c.md", "---\ntitle: c\n---\nanother\n");
+    let snapshot = |f: &Fixture| {
+        let mut out = Vec::new();
+        for rel in ["a.md", "b/c.md"] {
+            out.push(fs::read(f.vault.path().join(rel)).unwrap());
+        }
+        out.push(
+            fs::read_dir(f.vault.path())
+                .unwrap()
+                .count()
+                .to_le_bytes()
+                .to_vec(),
+        );
+        out
+    };
+    pass(&f);
+    let before = snapshot(&f);
+    pass(&f);
+    pass(&f);
+    assert_eq!(snapshot(&f), before);
+}
+
+#[test]
+fn clear_share_clears_every_vault_and_refuses_a_yes_asked_before() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let other = tempfile::tempdir().unwrap();
+    f.index()
+        .reindex(&Vault::open(other.path()).unwrap(), crate::now())
+        .unwrap();
+    let store = Store::open(f.data.path()).unwrap();
+    let id = store.vault_id(&f.vault().root).unwrap().unwrap();
+    let rows = || {
+        let c = f.store();
+        let mut st = c
+            .prepare("SELECT id, shared_folder FROM vaults ORDER BY id = ?1 DESC")
+            .unwrap();
+        st.query_map([&id], |r| r.get::<_, Option<String>>(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    let other_id: String = one(&f.store(), "SELECT id FROM vaults WHERE id != ?1", [&id]);
+    let before = store.share_offs().unwrap();
+    assert!(store.grant_share(&id, "work", before).unwrap());
+    assert!(store.grant_share(&other_id, "", before).unwrap());
+    assert_eq!(rows(), [Some("work".to_string()), Some(String::new())]);
+    assert!(store.grant_share("no such vault", "work", before).is_err());
+    store.clear_share().unwrap();
+    assert_eq!(rows(), [None, None]);
+    assert!(!store.grant_share(&id, "work", before).unwrap());
+    assert_eq!(rows(), [None, None]);
+    let after = store.share_offs().unwrap();
+    assert!(store.grant_share(&id, "work", after).unwrap());
+    assert_eq!(rows(), [Some("work".to_string()), None]);
+}
+
+#[test]
+fn a_vault_is_found_by_its_path_or_its_mark() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let root = f.vault().root;
+    let store = Store::open(f.data.path()).unwrap();
+    let id: String = one(&f.store(), "SELECT id FROM vaults", []);
+    assert_eq!(store.vault_id(&root).unwrap().as_deref(), Some(&*id));
+    let copy = tempfile::tempdir().unwrap();
+    assert_eq!(store.vault_id(copy.path()).unwrap(), None);
+    // A copy carries the mark and is not the vault while the vault is where it was.
+    fs::copy(root.join(".brain"), copy.path().join(".brain")).unwrap();
+    assert_eq!(store.vault_id(copy.path()).unwrap(), None);
+    let away = root.with_extension("away");
+    fs::rename(&root, &away).unwrap();
+    assert_eq!(store.vault_id(copy.path()).unwrap().as_deref(), Some(&*id));
+    fs::rename(&away, &root).unwrap();
+    // A mark naming no record is no answer.
+    fs::write(
+        copy.path().join(".brain"),
+        "id = \"0193b000-0000-7000-8000-0000000000ff\"\nmade = false\n",
+    )
+    .unwrap();
+    assert_eq!(store.vault_id(copy.path()).unwrap(), None);
+    // A root the vault was bound to before answers too.
+    assert_eq!(store.vault_paths(&id).unwrap(), [root.to_string_lossy()]);
+    let was = std::path::Path::new("/old/notes");
+    let identity = store.vault_identity(&id).unwrap();
+    for to in [was, &root] {
+        store
+            .follow_to(&id, to, identity.as_deref().unwrap_or_default())
+            .unwrap();
+    }
+    assert_eq!(store.vault_id(was).unwrap().as_deref(), Some(&*id));
+    assert_eq!(
+        store.vault_paths(&id).unwrap(),
+        [root.to_string_lossy().into_owned(), "/old/notes".into()]
+    );
+}
+
+#[test]
+fn an_attached_store_from_before_its_migrations_waits_for_the_update() {
+    let f = Fixture::new();
+    drop(f.index());
+    f.store()
+        .execute(
+            "UPDATE meta SET value = '0' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+    let err = Index::open(f.data.path()).err().unwrap();
+    assert!(err.downcast_ref::<Updating>().is_some(), "{err:#}");
+}
+
+/// A gone note whose path was hashed when its traces were purged, put back where it was, returns
+/// to its record: the path is written out again, and the note did not move.
+#[test]
+fn a_hashed_record_returns_by_its_bytes() {
+    let f = Fixture::new();
+    f.put("a.md", &long("alpha"));
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    let file = f.vault.path().join("a.md");
+    let text = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    pass(&f);
+    pass(&f);
+    f.store()
+        .execute(
+            "UPDATE notes SET path = ?1, path_hashed = 1 WHERE id = ?2",
+            [brain_index::identity::hashed_path("a.md"), id.clone()],
+        )
+        .unwrap();
+    fs::write(&file, text).unwrap();
+    let r = pass(&f);
+    assert_eq!((r.added, r.moved), (0, 0));
+    assert_eq!(f.record_of("a.md"), Some(id.clone()));
+    let hashed: i64 = one(
+        &f.store(),
+        "SELECT path_hashed FROM notes WHERE id = ?1",
+        [&id],
+    );
+    assert_eq!(hashed, 0);
+    assert_eq!(whats(&f, &id), ["new", "gone", "returned"]);
+}
+
+/// A status line that changes dates the status: the day the pass read it.
+#[test]
+fn a_changed_status_line_dates_the_status() {
+    let f = Fixture::new();
+    f.put("a.md", "---\nstatus: open\n---\nbody\n");
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    f.store()
+        .execute(
+            "UPDATE notes SET status_at = '2026-01-01' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    f.put("a.md", "---\nstatus: done\n---\nbody\n");
+    pass(&f);
+    let status: (String, String) = f
+        .store()
+        .query_row(
+            "SELECT status, status_at FROM notes WHERE id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, ("done".into(), today()));
+}
+
+#[test]
+fn an_attached_store_from_a_newer_brain_is_refused() {
+    let f = Fixture::new();
+    drop(f.index());
+    f.store()
+        .execute(
+            "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+    let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
+    assert!(
+        err.contains("schema version 3") && err.contains("brain's 2"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_odd_data_folder_attaches_the_store_and_makes_no_file() {
+    let top = tempfile::tempdir().unwrap();
+    // A colon is no name on Windows.
+    let data = top
+        .path()
+        .join(if cfg!(unix) { "a b#c%d:e" } else { "a b#c%d" });
+    let vault = tempfile::tempdir().unwrap();
+    fs::write(vault.path().join("a.md"), "a note\n").unwrap();
+    crate::make(&data);
+    let mut idx = Index::open(&data).unwrap();
+    idx.reindex(&Vault::open(vault.path()).unwrap(), crate::now())
+        .unwrap();
+    drop(idx);
+    let records: i64 = one(
+        &Connection::open(data.join(files::STORE)).unwrap(),
+        "SELECT count(*) FROM notes",
+        [],
+    );
+    assert_eq!(records, 1);
+    let mut names: Vec<String> = fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.ends_with("-wal") && !n.ends_with("-shm"))
+        .collect();
+    names.sort();
+    assert_eq!(names, [files::INDEX, files::STORE]);
+    assert_eq!(fs::read_dir(top.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn the_attached_store_syncs_fully() {
+    let f = Fixture::new();
+    drop(f.index());
+    let conn = Connection::open(f.db()).unwrap();
+    db::attach(&conn, &f.store_db(), "store", MIGRATIONS).unwrap();
+    let sync: i64 = one(&conn, "PRAGMA store.synchronous", []);
+    assert_eq!(sync, 2);
+    let missing = f.data.path().join("none.db");
+    let err = db::attach(&conn, &missing, "other", MIGRATIONS).unwrap_err();
+    assert!(err.downcast_ref::<Updating>().is_some(), "{err:#}");
+    assert!(!missing.exists());
+}
+
+/// A data folder named in any shape its platform allows is attached: a path that starts with two
+/// slashes, and on Windows the `\\?\` form `canonicalize` gives.
+#[test]
+fn the_store_attaches_from_a_folder_named_any_way() {
+    let f = Fixture::new();
+    drop(f.index());
+    let conn = Connection::open(f.db()).unwrap();
+    let mut shapes = vec![];
+    #[cfg(unix)]
+    shapes.push(PathBuf::from(format!("/{}", f.store_db().display())));
+    #[cfg(windows)]
+    shapes.push(fs::canonicalize(f.store_db()).unwrap());
+    for (i, path) in shapes.iter().enumerate() {
+        db::attach(&conn, path, &format!("s{i}"), MIGRATIONS)
+            .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+    }
+}
+
+// The daily copies, and a lost store restored from them.
+
+fn day(n: i64) -> jiff::civil::Date {
+    jiff::civil::date(2026, 11, 1)
+        .checked_add(jiff::Span::new().days(n))
+        .unwrap()
+}
+
+fn copy_names(f: &Fixture) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(f.data.path().join(files::COPIES))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The store gone, as a disk fault or a person's hand leaves it.
+fn lose_store(f: &Fixture) {
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", f.store_db().display()));
+    }
+}
+
+fn record_ids(f: &Fixture) -> Vec<String> {
+    let c = f.store();
+    let mut st = c.prepare("SELECT id FROM notes ORDER BY path").unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// The name of the copy numbered `number`, made on `day(n)`.
+fn copy_name(number: u64, n: i64) -> String {
+    format!("{number}.{}.db", day(n))
+}
+
+fn copy_on(f: &Fixture, n: i64) -> bool {
+    store::copy_today(f.data.path(), day(n)).unwrap()
+}
+
+#[test]
+fn the_newest_seven_copies_are_kept() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    for n in 0..10 {
+        assert!(copy_on(&f, n), "day {n}");
+        if n == 0 {
+            // A copy a cut run left half made holds words with no number to age out by.
+            let half = format!("{}.tmp.999", copy_name(2, 1));
+            fs::write(f.data.path().join(files::COPIES).join(half), "x").unwrap();
+        }
+    }
+    // Ten is past nine: the numbers are compared as numbers.
+    let mut kept: Vec<String> = (4..=10).map(|k| copy_name(k, k as i64 - 1)).collect();
+    kept.sort();
+    assert_eq!(copy_names(&f), kept);
+}
+
+#[test]
+fn one_copy_a_day() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert!(copy_on(&f, 0));
+    assert!(!copy_on(&f, 0));
+    assert_eq!(copy_names(&f), [copy_name(1, 0)]);
+}
+
+#[test]
+fn a_data_folder_whose_name_looks_half_made_keeps_its_copies() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let data = f.data.path().join("old.tmp.1");
+    fs::create_dir(&data).unwrap();
+    fs::copy(f.store_db(), data.join(files::STORE)).unwrap();
+    for n in 0..2 {
+        store::copy_today(&data, day(n)).unwrap();
+    }
+    assert_eq!(fs::read_dir(data.join(files::COPIES)).unwrap().count(), 2);
+}
+
+#[test]
+fn a_clock_set_wrong_deletes_no_copy() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    for n in 0..7 {
+        assert!(copy_on(&f, n));
+    }
+    // Set to 2062, then back to the first day.
+    assert!(copy_on(&f, 13_000));
+    assert!(copy_on(&f, 0));
+    let mut kept: Vec<String> = (3..=7).map(|k| copy_name(k, k as i64 - 1)).collect();
+    kept.extend([copy_name(8, 13_000), copy_name(9, 0)]);
+    kept.sort();
+    assert_eq!(copy_names(&f), kept);
+}
+
+#[test]
+fn restore_takes_the_highest_numbered_copy_that_reads() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    // Made while the clock ran ahead, so its date is the latest and its number is not.
+    copy_on(&f, 400);
+    f.put("b.md", "beta\n");
+    f.pass(&mut idx);
+    copy_on(&f, 0);
+    let copied = record_ids(&f);
+    f.put("c.md", "gamma\n");
+    f.pass(&mut idx);
+    copy_on(&f, 1);
+    drop(idx);
+    let dir = f.data.path().join(files::COPIES);
+    fs::write(dir.join(copy_name(3, 1)), b"0123456789").unwrap();
+    lose_store(&f);
+    assert!(matches!(
+        store::restore(f.data.path(), day(9)).unwrap(),
+        store::Restored::FromCopy(d) if d == day(0)
+    ));
+    assert_eq!(record_ids(&f), copied);
+}
+
+#[test]
+fn a_lost_store_is_restored_from_the_latest_copy() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha words\n");
+    f.put("b.md", "beta words\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let embedder = brain_index::HashEmbedder::new(8);
+    idx.embed_pending(&embedder, 10, crate::today()).unwrap();
+    f.store()
+        .execute("UPDATE vaults SET shared_folder = 'notes/'", [])
+        .unwrap();
+    store::copy_today(f.data.path(), day(0)).unwrap();
+    let copied = record_ids(&f);
+    f.put("c.md", "gamma words\n");
+    f.pass(&mut idx);
+    idx.embed_pending(&embedder, 10, crate::today()).unwrap();
+    drop(idx);
+    lose_store(&f);
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    assert_eq!(
+        record_ids(&f),
+        copied,
+        "the copy's records, not the later one"
+    );
+    let shared: Option<String> = one(&f.store(), "SELECT shared_folder FROM vaults", []);
+    assert_eq!(shared, None, "the shared folder is never restored");
+    let mut idx = Index::open(f.data.path()).unwrap();
+    f.pass(&mut idx);
+    for word in ["alpha", "beta", "gamma"] {
+        assert_eq!(f.fts(word).len(), 1, "{word}");
+    }
+    assert_eq!(idx.stats().unwrap().pending, 0, "the vectors were kept");
+}
+
+/// A copy that opens and reads, but that SQLite's own check finds damaged.
+#[test]
+fn a_damaged_copy_is_passed_over() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    store::copy_today(f.data.path(), day(0)).unwrap();
+    let copied = record_ids(&f);
+    f.put("c.md", "gamma\n");
+    f.pass(&mut idx);
+    store::copy_today(f.data.path(), day(1)).unwrap();
+    drop(idx);
+    let newest = f.data.path().join(files::COPIES).join(copy_name(2, 1));
+    // An index whose definition no longer matches its rows: every query still answers.
+    Connection::open(&newest)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE z(a, b); INSERT INTO z VALUES (1, 2), (3, 4);
+             CREATE INDEX zi ON z(a);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = 'CREATE INDEX zi ON z(b)' WHERE name = 'zi';",
+        )
+        .unwrap();
+    lose_store(&f);
+    assert!(matches!(
+        store::restore(f.data.path(), day(9)).unwrap(),
+        store::Restored::FromCopy(d) if d == day(0)
+    ));
+    assert_eq!(record_ids(&f), copied);
+}
+
+#[test]
+fn with_no_copy_brain_says_it_starts_fresh() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    fs::write(f.data.path().join(files::MADE), "").unwrap();
+    lose_store(&f);
+    assert!(matches!(
+        store::restore(f.data.path(), day(9)).unwrap(),
+        store::Restored::Fresh
+    ));
+    assert!(!f.store_db().exists());
+}
+
+/// Removes `rel` and runs the two passes that make its record gone, then marks its purge done as
+/// the daemon's `forget` does. The record's id.
+fn gone(f: &Fixture, rel: &str) -> uuid::Uuid {
+    let id: uuid::Uuid = f.record_of(rel).unwrap().parse().unwrap();
+    fs::remove_file(f.vault.path().join(rel)).unwrap();
+    pass(f);
+    assert!(pass(f).gone.contains(&id));
+    Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&[id])
+        .unwrap();
+    id
+}
+
+fn gone_at(f: &Fixture, id: uuid::Uuid) -> jiff::Timestamp {
+    one::<String>(
+        &f.store(),
+        "SELECT gone_at FROM notes WHERE id = ?1",
+        [id.to_string()],
+    )
+    .parse()
+    .unwrap()
+}
+
+fn path_of(f: &Fixture, id: uuid::Uuid) -> String {
+    one(
+        &f.store(),
+        "SELECT path FROM notes WHERE id = ?1",
+        [id.to_string()],
+    )
+}
+
+/// Every path history holds for `id`.
+fn paths_in_history(f: &Fixture, id: uuid::Uuid) -> Vec<String> {
+    history(f, &id.to_string())
+        .into_iter()
+        .flat_map(|(_, old, new)| [old, new])
+        .flatten()
+        .collect()
+}
+
+#[test]
+fn lost_told_holds_for_seven_days() {
+    let f = Fixture::new();
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code\n",
+    );
+    f.put("b.md", "---\nowner: robin\n---\nthe spare key\n");
+    f.put("c.md", "the kettle is fixed\n");
+    f.put("d.md", "the kettle is broken\n");
+    f.put("e.md", "the kettle is new\n");
+    pass(&f);
+    let [c, d, e] = ["c.md", "d.md", "e.md"].map(|p| f.record_of(p).unwrap());
+    let s = f.store();
+    s.execute(
+        "INSERT INTO supersessions(from_note, to_note, kind, by, state, at)
+         VALUES (?1, ?2, 'corrects', 'command', 'accepted', 'x'),
+                (?3, ?2, 'corrects', 'proposal', 'refused', 'x'),
+                (?3, ?2, 'copy_of', 'proposal', 'accepted', 'x')",
+        [&c, &d, &e],
+    )
+    .unwrap();
+    let ids = ["a.md", "b.md", "c.md", "e.md"].map(|p| gone(&f, p));
+    let went = gone_at(&f, ids[0]);
+    let at = |days: i64| went + jiff::SignedDuration::from_hours(24 * days);
+    let lost = f.index().lost_told(at(6)).unwrap();
+    let named: Vec<_> = lost
+        .iter()
+        .map(|l| (l.id, l.path.as_str(), l.what.clone()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (ids[0], "a.md", vec!["confirmed", "given a review date"]),
+            (ids[1], "b.md", vec!["owned"]),
+            (ids[2], "c.md", vec!["used to correct another note"]),
+        ]
+    );
+    assert_eq!(lost[0].gone_at, went);
+    let store = Store::open(f.data.path()).unwrap();
+    assert_eq!(
+        store.hash_gone_paths(&ids, at(6)).unwrap(),
+        1,
+        "only e.md held nothing told"
+    );
+    assert!(path_of(&f, ids[3]).starts_with("sha256:"));
+    assert_eq!(path_of(&f, ids[0]), "a.md");
+    assert_eq!(
+        store.due_for_hashing(at(6)).unwrap(),
+        Vec::<uuid::Uuid>::new()
+    );
+    assert_eq!(store.due_for_hashing(at(8)).unwrap(), ids[..3]);
+    assert!(f.index().lost_told(at(8)).unwrap().is_empty());
+    assert_eq!(store.hash_gone_paths(&ids, at(8)).unwrap(), 3);
+    for (id, rel) in ids.iter().zip(["a.md", "b.md", "c.md", "e.md"]) {
+        let hashed = brain_index::identity::hashed_path(rel);
+        assert_eq!(path_of(&f, *id), hashed);
+        let held = paths_in_history(&f, *id);
+        assert!(
+            !held.is_empty() && held.iter().all(|p| *p == hashed),
+            "{held:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gone_note_with_nothing_told_has_its_path_hashed_when_purged() {
+    let f = Fixture::new();
+    f.put("a.md", "the gate code\n");
+    f.put("b.md", "the spare key\n");
+    f.put("c.md", "the kettle\n");
+    f.put("d.md", "the teapot\n");
+    pass(&f);
+    let b: uuid::Uuid = f.record_of("b.md").unwrap().parse().unwrap();
+    let a = gone(&f, "a.md");
+    let d = gone(&f, "d.md");
+    let c: uuid::Uuid = f.record_of("c.md").unwrap().parse().unwrap();
+    fs::remove_file(f.vault.path().join("c.md")).unwrap();
+    pass(&f);
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    assert_eq!(
+        store.hash_gone_paths(&[a, b, c], crate::now()).unwrap(),
+        1,
+        "b.md is here, c.md is not purged yet and d.md was not asked for"
+    );
+    assert_eq!(path_of(&f, d), "d.md");
+    assert_eq!(
+        store.hash_gone_paths(&[a], crate::now()).unwrap(),
+        0,
+        "hashed once"
+    );
+    assert_eq!(path_of(&f, a), brain_index::identity::hashed_path("a.md"));
+    assert_eq!(
+        paths_in_history(&f, a),
+        ["a.md"; 2].map(brain_index::identity::hashed_path)
+    );
+    assert_eq!(path_of(&f, b), "b.md");
+    assert_eq!(path_of(&f, c), "c.md");
+    assert!(f.index().lost_told(crate::now()).unwrap().is_empty());
+}
+
+#[test]
+fn a_record_hashed_when_purged_returns_under_another_name() {
+    let f = Fixture::new();
+    f.put("a.md", &long("quince"));
+    pass(&f);
+    let id = gone(&f, "a.md");
+    let store = Store::open(f.data.path()).unwrap();
+    assert_eq!(store.hash_gone_paths(&[id], crate::now()).unwrap(), 1);
+    f.put("b.md", &long("quince"));
+    pass(&f);
+    assert_eq!(f.record_of("b.md"), Some(id.to_string()));
+    assert_eq!(path_of(&f, id), "b.md");
+    assert_eq!(
+        one::<i64>(
+            &f.store(),
+            "SELECT path_hashed FROM notes WHERE id = ?1",
+            [id.to_string()]
+        ),
+        0
+    );
+    assert_eq!(whats(&f, &id.to_string())[..3], ["new", "gone", "returned"]);
+    assert_eq!(
+        store.hash_gone_paths(&[id], crate::now()).unwrap(),
+        0,
+        "back, so not gone"
+    );
+    assert_eq!(path_of(&f, id), "b.md");
+    gone(&f, "b.md");
+    assert_eq!(store.hash_gone_paths(&[id], crate::now()).unwrap(), 1);
+    let [a, b] = ["a.md", "b.md"].map(brain_index::identity::hashed_path);
+    let held = paths_in_history(&f, id);
+    assert!(
+        held.iter().all(|p| *p == a || *p == b),
+        "each hashed once: {held:?}"
+    );
+    assert!(held.contains(&a) && held.contains(&b), "{held:?}");
+}
+
+/// Broken frontmatter is no one's while it is broken, and says nothing to the record: once mended,
+/// the note is the person's again, and when it goes brain does not say they owned it.
+#[test]
+fn broken_frontmatter_tells_the_record_no_owner() {
+    let f = Fixture::new();
+    let today = jiff::civil::date(2026, 11, 28);
+    let open = |f: &Fixture| -> Vec<String> {
+        let notes = f.index().unconfirmed("robin", today, 10).unwrap();
+        notes.into_iter().map(|n| n.path).collect()
+    };
+    f.put("a.md", "---\ntitle: half typed\nthe gate code\n");
+    pass(&f);
+    assert!(open(&f).is_empty(), "no one's while broken");
+    f.put("a.md", "---\ntitle: typed\n---\nthe gate code\n");
+    pass(&f);
+    assert_eq!(open(&f), ["a.md"], "the person's once mended");
+    f.put("b.md", "---\nowner: [robin, dana]\n---\nthe spare key\n");
+    pass(&f);
+    gone(&f, "a.md");
+    gone(&f, "b.md");
+    let lost = f.index().lost_told(crate::now()).unwrap();
+    assert!(lost.is_empty(), "nothing was told: {lost:?}");
+}
+
+fn confirmed_words(f: &Fixture, id: &str) -> (bool, Option<String>) {
+    let s = f.store();
+    let hash: bool = one(
+        &s,
+        "SELECT confirmed_hash IS words_hash AND confirmed_hash IS NOT NULL FROM notes WHERE id = ?1",
+        [id],
+    );
+    let body = s
+        .query_row(
+            "SELECT body FROM confirmed_words WHERE note = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .ok();
+    (hash, body)
+}
+
+/// A confirmation a pass reads keeps the words as they are then, and only a later one sets them
+/// again: a line taken away, unreadable, back from gone or from an older version leaves them, so
+/// one that comes back never makes words nobody confirmed the confirmed ones.
+#[test]
+fn a_confirmation_a_pass_reads_keeps_its_words() {
+    let f = Fixture::new();
+    let words = |body: &str| (true, Some(format!("{body}\n")));
+    let stale = |body: &str| (false, Some(format!("{body}\n")));
+    let confirmed = |date: &str, body: &str| format!("---\nconfirmed: {date}\n---\n{body}\n");
+    f.put("a.md", &confirmed("2026-11-01", "the gate code is 4411"));
+    f.put("b.md", "the kettle is fixed\n");
+    pass(&f);
+    let [a, b] = ["a.md", "b.md"].map(|p| f.record_of(p).unwrap());
+    assert_eq!(
+        confirmed_words(&f, &a),
+        words("the gate code is 4411"),
+        "a new note"
+    );
+    assert_eq!(confirmed_words(&f, &b), (false, None));
+    f.put("b.md", &confirmed("2026-11-02", "the kettle is fixed"));
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &b),
+        words("the kettle is fixed"),
+        "a line added"
+    );
+    f.put("b.md", &confirmed("2026-11-03", "the kettle is new"));
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &b),
+        words("the kettle is new"),
+        "confirmed again"
+    );
+    f.put("b.md", "the kettle is new\n");
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &b),
+        words("the kettle is new"),
+        "the line taken away"
+    );
+
+    // Edited since it was confirmed; then each way a line goes for a pass and comes back.
+    f.put("a.md", &confirmed("2026-11-01", "the gate code is 9999"));
+    pass(&f);
+    let back = confirmed("2026-11-01", "the gate code is 9999");
+    for (how, away) in [
+        ("read empty mid-save", String::new()),
+        (
+            "a line duplicated",
+            "---\nconfirmed: 2026-11-01\nconfirmed: 2026-11-01\n---\nthe gate code is 9999\n"
+                .to_string(),
+        ),
+        ("a line undone", "the gate code is 9999\n".to_string()),
+        (
+            "a line that does not parse",
+            confirmed("someday", "the gate code is 9999"),
+        ),
+    ] {
+        f.put("a.md", &away);
+        pass(&f);
+        f.put("a.md", &back);
+        pass(&f);
+        assert_eq!(
+            confirmed_words(&f, &a),
+            stale("the gate code is 4411"),
+            "{how}"
+        );
+    }
+    f.put("a.md", &confirmed("2026-11-20", "the gate code is 9999"));
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &a),
+        words("the gate code is 9999"),
+        "confirmed again"
+    );
+    let edited = confirmed("2026-11-20", "the gate code is 7");
+    f.put("a.md", &edited);
+    pass(&f);
+    f.put("a.md", &confirmed("2026-11-01", "the gate code is 5"));
+    pass(&f);
+    assert_eq!(
+        confirmed_words(&f, &a),
+        stale("the gate code is 9999"),
+        "an older version restored"
+    );
+    f.put("a.md", &edited);
+    pass(&f);
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    pass(&f);
+    pass(&f);
+    f.put("a.md", &edited);
+    pass(&f);
+    assert_eq!(
+        f.record_of("a.md").as_deref(),
+        Some(a.as_str()),
+        "back from gone"
+    );
+    f.put("a.md", "the gate code is 7\n");
+    pass(&f);
+    f.put("a.md", &edited);
+    pass(&f);
+    let s = f.store();
+    let (hash, day): (bool, Option<String>) = s
+        .query_row(
+            "SELECT confirmed_hash IS words_hash, confirmed_for FROM notes WHERE id = ?1",
+            [&a],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (hash, day.as_deref()),
+        (false, Some("2026-11-20")),
+        "a line undone after the note came back from gone"
+    );
+
+    // A memory that held a secret for a pass, then the line undone and done again.
+    let rel = "working-memory/proj/m.md";
+    f.put(rel, &confirmed("2026-11-01", "the alarm code is 4411"));
+    pass(&f);
+    let m = f.record_of(rel).unwrap();
+    f.put(rel, &confirmed("2026-11-01", "the alarm code is 9999"));
+    pass(&f);
+    f.put(rel, &format!("PASSWORD={}\n", "q7".repeat(6)));
+    pass(&f);
+    f.put(rel, "the alarm code is 9999\n");
+    pass(&f);
+    f.put(rel, &confirmed("2026-11-01", "the alarm code is 9999"));
+    pass(&f);
+    assert!(!confirmed_words(&f, &m).0, "back from withheld");
+
+    // A day typed in the future is taken as today, so a later confirmation still counts.
+    let day_of = |at: jiff::Timestamp| at.to_zoned(jiff::tz::TimeZone::system()).date().to_string();
+    let taken_for = |id: &str| -> Option<String> {
+        one(
+            &f.store(),
+            "SELECT confirmed_for FROM notes WHERE id = ?1",
+            [id],
+        )
+    };
+    f.put("d.md", &confirmed("2062-11-20", "the safe code is 4411"));
+    pass(&f);
+    let d = f.record_of("d.md").unwrap();
+    assert_eq!(confirmed_words(&f, &d), words("the safe code is 4411"));
+    assert_eq!(
+        taken_for(&d),
+        Some(day_of(crate::now())),
+        "a day typed in the future"
+    );
+    f.put("d.md", &confirmed("2062-11-20", "the safe code is 9999"));
+    pass(&f);
+    assert!(
+        !confirmed_words(&f, &d).0,
+        "edited after a day typed in the future"
+    );
+    let later = crate::now() + jiff::SignedDuration::from_hours(48);
+    f.put("d.md", &confirmed(&day_of(later), "the safe code is 9999"));
+    f.index().reindex(&f.vault(), later).unwrap();
+    assert_eq!(
+        confirmed_words(&f, &d),
+        words("the safe code is 9999"),
+        "confirmed after a day typed in the future"
+    );
+
+    // A pass whose own clock ran a year ahead holds back no confirmation once the clock is right.
+    let ahead = crate::now() + jiff::SignedDuration::from_hours(400 * 24);
+    f.put("e.md", &confirmed(&day_of(ahead), "the vault code is 4411"));
+    f.index().reindex(&f.vault(), ahead).unwrap();
+    let e = f.record_of("e.md").unwrap();
+    f.put("e.md", &confirmed(&day_of(ahead), "the vault code is 9999"));
+    pass(&f);
+    f.put("e.md", &confirmed(&day_of(later), "the vault code is 9999"));
+    f.index().reindex(&f.vault(), later).unwrap();
+    assert_eq!(
+        confirmed_words(&f, &e),
+        words("the vault code is 9999"),
+        "confirmed after a pass whose clock ran ahead"
+    );
+}
+
+/// Once a gone note's path is hashed, no file brain keeps beside its copies holds its name or the
+/// words it was confirmed with, even while a daemon holds the index open; the daily copies age out
+/// on their own.
+#[test]
+fn a_hashed_path_is_in_no_file_of_the_data_folder() {
+    let f = Fixture::new();
+    let name = "zqxvltk";
+    let word = "qzxgatk";
+    f.put(
+        &format!("{name}.md"),
+        &format!("---\nconfirmed: 2026-11-01\n---\nthe {word} code\n"),
+    );
+    f.put("b.md", "the spare key\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let id: uuid::Uuid = f.record_of(&format!("{name}.md")).unwrap().parse().unwrap();
+    fs::remove_file(f.vault.path().join(format!("{name}.md"))).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    let store = Store::open(f.data.path()).unwrap();
+    store.mark_purged(&[id]).unwrap();
+    assert_eq!(
+        store
+            .hash_gone_paths(
+                &[id],
+                crate::now() + jiff::SignedDuration::from_hours(24 * 8)
+            )
+            .unwrap(),
+        1
+    );
+    for secret in [name, word] {
+        let held = holding(&f, secret);
+        assert!(held.is_empty(), "{secret} is still in {held:?}");
+    }
+    drop(idx);
+}
+
+/// The files of the data folder, copies aside, that hold `secret`.
+fn holding(f: &Fixture, secret: &str) -> Vec<String> {
+    fs::read_dir(f.data.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            let bytes = fs::read(p).unwrap();
+            bytes.windows(secret.len()).any(|w| w == secret.as_bytes())
+        })
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The words confirmed in a memory that now holds a secret leave every file of the data folder,
+/// even while a daemon holds the index open.
+#[test]
+fn a_withheld_memorys_confirmed_words_leave_the_files() {
+    let f = Fixture::new();
+    let rel = "working-memory/proj/a.md";
+    let word = "qzxlockk";
+    f.put(
+        rel,
+        &format!("---\nconfirmed: 2026-11-01\n---\nthe {word} memory\n"),
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.put(rel, &format!("PASSWORD={}\n", "q7".repeat(6)));
+    f.pass(&mut idx);
+    assert_eq!(
+        one::<i64>(&f.store(), "SELECT count(*) FROM confirmed_words", []),
+        0
+    );
+    let held = holding(&f, word);
+    assert!(held.is_empty(), "{word} is still in {held:?}");
+    drop(idx);
+}
+
+/// A vault a pass meets first is marked made by brain by the same rule as the upgrade's.
+#[test]
+fn a_vault_the_pass_meets_first_is_made_by_the_upgrades_rule() {
+    let made = |folders: &[&str]| -> bool {
+        let f = Fixture::new();
+        for folder in folders {
+            fs::create_dir(f.vault.path().join(folder)).unwrap();
+        }
+        pass(&f);
+        one(&f.store(), "SELECT made FROM vaults", [])
+    };
+    assert!(made(&["0-inbox", "working-memory"]));
+    assert!(!made(&["0-inbox"]));
+}
+
+/// A fence left open for a pass, as an editor saves mid-typing, says nothing to the record: what
+/// was told stays, and the words confirmed stay the ones confirmed.
+#[test]
+fn a_fence_left_open_for_a_pass_tells_the_record_nothing() {
+    let f = Fixture::new();
+    let told =
+        |f: &Fixture, id: &str| -> (Option<String>, Option<String>, (bool, Option<String>)) {
+            let s = f.store();
+            let row: (Option<String>, Option<String>) = s
+                .query_row(
+                    "SELECT confirmed, owner FROM notes WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            (row.0, row.1, confirmed_words(f, id))
+        };
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nowner: dana\n---\nthe gate code is 4411\n",
+    );
+    pass(&f);
+    let a = f.record_of("a.md").unwrap();
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nowner: dana\n---\nthe gate code is 9999\n",
+    );
+    pass(&f);
+    let before = told(&f, &a);
+    assert_eq!(before.2.1.as_deref(), Some("the gate code is 4411\n"));
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nowner: dana\nthe gate code is 9999\n",
+    );
+    pass(&f);
+    assert_eq!(told(&f, &a), before, "while the fence is open");
+    f.put(
+        "a.md",
+        "---\nconfirmed: 2026-11-01\nowner: dana\n---\nthe gate code is 9999\n",
+    );
+    pass(&f);
+    assert_eq!(told(&f, &a), before, "once it closes");
+}

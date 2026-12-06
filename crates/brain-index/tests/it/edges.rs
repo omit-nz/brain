@@ -1,6 +1,6 @@
 use std::fs;
 
-use brain_index::Index;
+use brain_index::{Index, db};
 
 use super::{Fixture, ID_A};
 
@@ -27,12 +27,12 @@ fn a_note_with_no_id_is_indexed_whether_or_not_it_could_be_written() {
     let ro = f.vault.path().join("ro");
     fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
     let mut idx = f.index();
-    let r = idx.reindex(&f.vault());
+    let r = idx.reindex(&f.vault(), crate::now());
     fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
     let r = r.unwrap();
-    assert_eq!(r.unidentified, vec!["b.md", "ro/a.md"]);
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
     assert_eq!(idx.note_count().unwrap(), 2);
-    assert_eq!(f.uuid_of("b.md"), None);
+    assert_eq!(f.count("SELECT count(*) FROM notes WHERE note IS NULL"), 0);
 }
 
 #[test]
@@ -40,10 +40,10 @@ fn a_fixed_file_leaves_the_skipped_list() {
     let f = Fixture::new();
     fs::write(f.vault.path().join("bin.md"), [0xff, 0xfe]).unwrap();
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(skipped_rows(&f).len(), 1);
     f.put("bin.md", "now text\n");
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(skipped_rows(&f), vec![]);
 }
 
@@ -53,7 +53,7 @@ fn an_embed_failure_row_survives_an_unrelated_reindex() {
     f.put("a.md", "alpha\n");
     f.put("b.md", "beta\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let c = f.sql();
     c.execute("UPDATE notes SET embedded = -1 WHERE path = 'a.md'", [])
         .unwrap();
@@ -63,14 +63,14 @@ fn an_embed_failure_row_survives_an_unrelated_reindex() {
     )
     .unwrap();
     f.put("b.md", "beta changed\n");
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(
         skipped_rows(&f),
         vec![("a.md".into(), "embedding failed: x".into())]
     );
     let raw = f.read("a.md");
     f.put("a.md", &raw.replace("alpha", "alpha changed"));
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(skipped_rows(&f), vec![]);
 }
 
@@ -78,8 +78,9 @@ fn an_embed_failure_row_survives_an_unrelated_reindex() {
 fn racing_openers_share_one_migrated_index() {
     let f = Fixture::new();
     let db = f.db();
+    let open = || db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal);
     std::thread::scope(|s| {
-        let handles: Vec<_> = (0..6).map(|_| s.spawn(|| Index::open(&db))).collect();
+        let handles: Vec<_> = (0..6).map(|_| s.spawn(open)).collect();
         for h in handles {
             h.join().unwrap().unwrap();
         }
@@ -95,24 +96,31 @@ fn racing_openers_share_one_migrated_index() {
     assert_eq!(v, "2");
 }
 
+/// A changed note waits for a vector of its new text; the old text's vector is kept, so changing
+/// it back needs none made.
 #[test]
 fn a_changed_note_loses_its_embedding() {
     let f = Fixture::new();
     f.put("a.md", "alpha\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let c = f.sql();
+    c.execute("INSERT INTO meta(key, value) VALUES ('model', 'm')", [])
+        .unwrap();
     c.execute(
-        "INSERT INTO embeddings(id, model, data) SELECT id, 'm', x'00' FROM notes",
+        "INSERT INTO vectors(model, recipe, text_hash, data, used)
+         SELECT 'm', 1, text_hash, x'00', '2026-12-02' FROM notes",
         [],
     )
     .unwrap();
     c.execute("UPDATE notes SET embedded = 1", []).unwrap();
     let raw = f.read("a.md");
     f.put("a.md", &raw.replace("alpha", "omega"));
-    idx.reindex(&f.vault()).unwrap();
-    assert_eq!(f.count("SELECT count(*) FROM embeddings"), 0);
+    f.pass(&mut idx);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 0"), 1);
+    f.put("a.md", &raw);
+    f.pass(&mut idx);
+    assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 1);
 }
 
 #[test]
@@ -120,10 +128,10 @@ fn a_changed_note_replaces_its_links() {
     let f = Fixture::new();
     f.put("a.md", "see [[b]]\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let raw = f.read("a.md");
     f.put("a.md", &raw.replace("[[b]]", "[[c]]"));
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let c = f.sql();
     let mut st = c.prepare("SELECT target FROM links").unwrap();
     let links: Vec<String> = st
@@ -134,19 +142,21 @@ fn a_changed_note_replaces_its_links() {
     assert_eq!(links, vec!["c"]);
 }
 
+/// Two files that trade the ids in their frontmatter keep their records by place: an id never
+/// takes a path a record that was here holds (spec, step 2).
 #[test]
-fn two_notes_can_swap_ids() {
+fn two_notes_that_swap_ids_keep_their_records() {
     let f = Fixture::new();
     f.put("a.md", &format!("---\nid: {ID_A}\n---\nfirst\n"));
     f.put("b.md", &format!("---\nid: {ID_B}\n---\nsecond\n"));
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     f.put("a.md", &format!("---\nid: {ID_B}\n---\nfirst, edited\n"));
     f.put("b.md", &format!("---\nid: {ID_A}\n---\nsecond, edited\n"));
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!(r.changed, 2);
-    assert_eq!(f.uuid_of("a.md").unwrap(), ID_B);
-    assert_eq!(f.uuid_of("b.md").unwrap(), ID_A);
+    assert_eq!(f.uuid_of("a.md").unwrap(), ID_A);
+    assert_eq!(f.uuid_of("b.md").unwrap(), ID_B);
 }
 
 #[cfg(unix)]
@@ -156,12 +166,12 @@ fn a_note_that_fails_to_read_keeps_its_row() {
     let f = Fixture::new();
     f.put("a.md", "alpha\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let path = f.vault.path().join("a.md");
     let raw = f.read("a.md");
     f.put("a.md", &raw.replace("alpha", "alpha, edited"));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    let r = idx.reindex(&f.vault());
+    let r = idx.reindex(&f.vault(), crate::now());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     let r = r.unwrap();
     assert_eq!(r.removed, 0);
@@ -177,7 +187,7 @@ fn an_index_from_older_rules_rereads_every_note() {
     let f = Fixture::new();
     f.put("a.md", "alpha\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let stale = |rules: &str| {
         let c = f.sql();
         c.execute(
@@ -198,14 +208,14 @@ fn an_index_from_older_rules_rereads_every_note() {
             .unwrap()
     };
     stale(&brain_note::RULES.to_string());
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(
         disclosure(),
         "private",
         "same rules: an unchanged note is not reread"
     );
     stale("0");
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(disclosure(), "shared");
 }
 
@@ -221,11 +231,11 @@ fn notes_in_a_folder_that_fails_to_read_keep_their_rows() {
     f.put("sub/two.md", "beta\n");
     f.put("subway/three.md", "gamma\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let sub = f.vault.path().join("sub");
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
     fs::remove_file(f.vault.path().join("subway/three.md")).unwrap();
-    let r = idx.reindex(&f.vault());
+    let r = idx.reindex(&f.vault(), crate::now());
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
     let r = r.unwrap();
     assert_eq!(r.removed, 1, "only subway/three.md was deleted");
@@ -254,7 +264,7 @@ fn stats_count_every_state() {
     f.put("broken.md", "---\nnever closed\n");
     fs::write(f.vault.path().join("bin.md"), [0xff]).unwrap();
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let c = f.sql();
     c.execute(
         "UPDATE notes SET embedded = 1 WHERE path IN ('n0.md', 'n1.md')",
@@ -269,10 +279,7 @@ fn stats_count_every_state() {
     )
     .unwrap();
     let s = idx.stats().unwrap();
-    assert_eq!(
-        (s.notes, s.embedded, s.failed, s.pending, s.unidentified),
-        (5, 2, 1, 2, 5)
-    );
+    assert_eq!((s.notes, s.embedded, s.failed, s.pending), (5, 2, 1, 2));
     let skipped: Vec<(&str, usize)> = s.skipped.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     assert_eq!(skipped, vec![("embedding failed", 1), ("not utf-8", 1)]);
 }
@@ -282,7 +289,7 @@ fn path_of_finds_a_note_by_id() {
     let f = Fixture::new();
     f.put("a.md", &format!("---\nid: {ID_A}\n---\nx\n"));
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let id: uuid::Uuid = ID_A.parse().unwrap();
     assert_eq!(idx.path_of(&id).unwrap().as_deref(), Some("a.md"));
     assert_eq!(idx.path_of(&uuid::Uuid::nil()).unwrap(), None);
@@ -295,7 +302,7 @@ fn an_index_from_before_unescaped_titles_rereads_them() {
     let f = Fixture::new();
     f.put("a.md", "---\ntitle: \"say \\\"hi\\\": now\"\n---\nalpha\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let c = f.sql();
     c.execute(
         "UPDATE notes SET title = 'say \\\"hi\\\": now' WHERE path = 'a.md'",
@@ -305,7 +312,7 @@ fn an_index_from_before_unescaped_titles_rereads_them() {
     // 2: the rules every index was built under before the change.
     c.execute("UPDATE meta SET value = '2' WHERE key = 'rules'", [])
         .unwrap();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let title: String = c
         .query_row("SELECT title FROM notes WHERE path = 'a.md'", [], |r| {
             r.get(0)
@@ -331,7 +338,7 @@ fn a_note_outside_working_memory_is_indexed_whatever_it_holds() {
     }
     f.put("working-memory/proj/d.md", &key);
     let mut idx = f.index();
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!(idx.note_count().unwrap(), 3);
     let skipped: Vec<_> = r.skipped.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(skipped, ["working-memory/proj/d.md"]);
@@ -346,7 +353,7 @@ fn indexed_then_keyed() -> (Fixture, Index, String) {
     let id = format!("---\nid: {ID_A}\n---\n");
     f.put(&rel, &format!("{id}{clean}"));
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let path = f.vault.path().join(&rel);
     let at = fs::metadata(&path).unwrap().modified().unwrap();
     f.put(&rel, &format!("{id}{key}"));
@@ -356,7 +363,7 @@ fn indexed_then_keyed() -> (Fixture, Index, String) {
         .unwrap()
         .set_modified(at)
         .unwrap();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(idx.note_count().unwrap(), 1, "nothing looked again yet");
     f.sql()
         .execute("UPDATE meta SET value = '5' WHERE key = 'rules'", [])
@@ -367,9 +374,21 @@ fn indexed_then_keyed() -> (Fixture, Index, String) {
 #[test]
 fn an_indexed_copy_is_withheld_once_the_reading_rules_change() {
     let (f, mut idx, _) = indexed_then_keyed();
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!(idx.note_count().unwrap(), 0);
     assert_eq!(r.gone.len(), 1, "its traces go with it");
+}
+
+/// A withheld copy owes its purge once: after it is done, later passes ask for nothing.
+#[test]
+fn a_withheld_copy_is_owed_its_purge_once() {
+    let (f, mut idx, _) = indexed_then_keyed();
+    let gone = f.pass(&mut idx).gone;
+    brain_index::store::Store::open(f.data.path())
+        .unwrap()
+        .mark_purged(&gone)
+        .unwrap();
+    assert_eq!(f.pass(&mut idx).gone, Vec::<uuid::Uuid>::new());
 }
 
 #[cfg(unix)]
@@ -379,10 +398,10 @@ fn a_copy_unreadable_on_the_update_pass_is_withheld_once_it_reads() {
     let (f, mut idx, rel) = indexed_then_keyed();
     let path = f.vault.path().join(rel);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    let r = idx.reindex(&f.vault());
+    let r = idx.reindex(&f.vault(), crate::now());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     r.unwrap();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(idx.note_count().unwrap(), 0);
 }
 
@@ -393,7 +412,7 @@ fn a_copy_under_a_differently_cased_memory_folder_is_withheld() {
     let (key, _) = key_and_clean();
     f.put("Working-Memory/proj/a.md", &key);
     let mut idx = f.index();
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!(idx.note_count().unwrap(), 0);
     assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
 }

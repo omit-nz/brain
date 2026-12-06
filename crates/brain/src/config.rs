@@ -14,7 +14,12 @@ use crate::setup::resolved;
 /// Days from a note's creation, or a person's "still true", to its next review, unless set.
 pub const REVIEW_DAYS: i64 = 90;
 /// What `[review] days` may be.
-const REVIEW_RANGE: std::ops::RangeInclusive<u16> = 7..=365;
+pub(crate) const REVIEW_RANGE: std::ops::RangeInclusive<u16> = 7..=365;
+
+/// `REVIEW_RANGE` as a person is told it.
+pub(crate) fn review_range() -> String {
+    format!("{} to {}", REVIEW_RANGE.start(), REVIEW_RANGE.end())
+}
 
 pub(crate) const FILE: &str = "config.toml";
 
@@ -51,6 +56,28 @@ pub struct GuardsConfig {
     pub require: Vec<String>,
     /// The folders `require` holds in; every folder when empty.
     pub require_in: Vec<PathBuf>,
+}
+
+impl Config {
+    /// Names `to` as where the notes folder moved: what the guards name in full under the old
+    /// place moves with it.
+    pub fn move_vault(&mut self, to: &Path) {
+        let from = std::mem::replace(&mut self.vault, to.to_path_buf());
+        for entry in self
+            .guards
+            .require_in
+            .iter_mut()
+            .filter(|e| e.is_absolute())
+        {
+            if let Some(rel) = GuardsConfig::folder(&from, entry) {
+                // Joining nothing would leave a separator on the end.
+                *entry = match rel.as_os_str().is_empty() {
+                    true => to.to_path_buf(),
+                    false => to.join(rel),
+                };
+            }
+        }
+    }
 }
 
 impl GuardsConfig {
@@ -188,7 +215,7 @@ impl Default for UsageConfig {
     fn default() -> UsageConfig {
         UsageConfig {
             send: true,
-            endpoint: "https://usage.brain.omit.nz/v1/day".into(),
+            endpoint: format!("https://usage.brain.omit.nz{}", brain_report::DAY_PATH),
         }
     }
 }
@@ -230,9 +257,8 @@ impl Config {
         let days = self.review.days.filter(|d| !REVIEW_RANGE.contains(d));
         let days = days.map(|days| {
             format!(
-                "[review] days = {days} is outside {} to {}; brain uses {}",
-                REVIEW_RANGE.start(),
-                REVIEW_RANGE.end(),
+                "[review] days = {days} is outside {}; brain uses {}",
+                review_range(),
                 self.review_days()
             )
         });

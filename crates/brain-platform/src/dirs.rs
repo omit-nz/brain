@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 
-/// Where brain keeps its config, data, models and installed binaries. The index lives at
-/// `index.db` in `data`.
+/// Where brain keeps its config, data, models and installed binaries. The store and the index
+/// live in `data`, under the names `brain_index::files` gives them.
 pub struct Dirs {
     pub config: PathBuf,
     pub data: PathBuf,

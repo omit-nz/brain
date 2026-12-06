@@ -9,7 +9,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
 use super::Home;
-use super::daemon::{Daemon, until};
+use super::daemon::{Daemon, count, notes, until};
 use super::import::link_dir;
 
 /// A minute, an hour, a day.
@@ -228,7 +228,8 @@ fn a_nested_agent_file_is_read_only_once_ticked() {
     assert!(!found(&h, "shino").contains("top shelf"));
     let said = h.run(&["transcripts", "status"]);
     assert!(said.contains("1 agent file"), "{said}");
-    h.run(&["transcripts", "agents", "on"]);
+    let said = h.run(&["transcripts", "agents", "on"]);
+    assert!(said.contains("every session file is read again"), "{said}");
     h.run(&["transcripts", "run"]);
     let hits = found(&h, "tenmoku");
     assert!(
@@ -236,7 +237,8 @@ fn a_nested_agent_file_is_read_only_once_ticked() {
         "{hits}"
     );
     assert!(found(&h, "shino").contains("(agent)"));
-    h.run(&["transcripts", "agents", "off"]);
+    let said = h.run(&["transcripts", "agents", "off"]);
+    assert!(said.contains("2 exchanges dropped."), "{said}");
     assert!(!found(&h, "tenmoku").contains("top shelf"));
     assert!(found(&h, "celadon").contains("top shelf"));
 }
@@ -510,7 +512,7 @@ fn off_holds_while_a_daemon_runs() {
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
     until(
         "the first session read",
-        || sessions_json(&h)["exchanges"] == 1,
+        || exchanges(&h) == 1,
         || d.stderr(),
     );
     h.run(&["transcripts", "off"]);
@@ -536,11 +538,7 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
         session(&h, "-work-kiln", name, &said);
     }
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "60000")]);
-    until(
-        "every session read",
-        || sessions_json(&h)["exchanges"] == 3,
-        || d.stderr(),
-    );
+    until("every session read", || exchanges(&h) == 3, || d.stderr());
     let batches = d
         .stderr()
         .lines()
@@ -548,11 +546,7 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
         .count();
     assert_eq!(batches, 2, "{}", d.stderr());
     fs::write(h.vault.path().join("kiln.md"), "the kiln log\n").unwrap();
-    until(
-        "the new note indexed",
-        || h.json(&["status", "--json"])["notes"] == 1,
-        || d.stderr(),
-    );
+    until("the new note indexed", || notes(&h) == 1, || d.stderr());
 }
 
 /// `count` sessions over folders of long names, read into the store.
@@ -570,7 +564,7 @@ fn many(h: &Home, count: usize, folders: usize) -> Vec<(String, String)> {
 }
 
 fn exchanges(h: &Home) -> u64 {
-    sessions_json(h)["exchanges"].as_u64().unwrap()
+    count(&sessions_json(h), "exchanges")
 }
 
 fn today(offset: i64) -> String {
@@ -945,7 +939,7 @@ fn a_title_never_outlives_the_words_it_was_made_from() {
 }
 
 /// Holds a read of the store open, so its log cannot be emptied.
-fn reader(h: &Home) -> rusqlite::Connection {
+pub(crate) fn reader(h: &Home) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(h.home.path().join("data/transcripts.db")).unwrap();
     conn.execute_batch("BEGIN").unwrap();
     conn.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
@@ -970,6 +964,7 @@ fn every_removal_a_person_asks_for_says_when_the_log_was_kept() {
     assert_eq!(exchanges(&h), 2);
     let held = reader(&h);
     let said = h.run(&["transcripts", "skip", &work("kiln")]);
+    assert!(said.contains("1 exchange dropped."), "{said}");
     assert!(said.contains("may stay in its log"), "{said}");
     drop(held);
     let held = reader(&h);

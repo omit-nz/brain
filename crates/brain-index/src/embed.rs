@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
+use jiff::civil::Date;
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};
 use rusqlite::params;
@@ -39,7 +40,8 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
 
 /// The bge-small provider over the ONNX Runtime brain ships. A debug build given
 /// `BRAIN_TEST_EMBEDDER` gets the hash embedder instead, so a test can drive the commands that
-/// embed without a model download; release builds never read it.
+/// embed without a model download, and one that always fails when it says `fails`; release builds
+/// never read it.
 pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
     load_with_threads(None)
 }
@@ -47,9 +49,12 @@ pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
 /// `load`, with ONNX Runtime held to `threads` cores (`None`: every core), so a process that
 /// searches beside others (an AI tool's `brain mcp`) does not take the whole machine.
 pub fn load_with_threads(threads: Option<usize>) -> anyhow::Result<Box<dyn EmbeddingProvider>> {
-    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some() {
+    if cfg!(debug_assertions)
+        && let Some(asked) = std::env::var_os("BRAIN_TEST_EMBEDDER")
+    {
         // Wide enough that unrelated texts land far apart, as a real model's do.
-        return Ok(Box::new(HashEmbedder::new(256)));
+        let dim = if asked == "fails" { 0 } else { 256 };
+        return Ok(Box::new(HashEmbedder::new(dim)));
     }
     runtime()?;
     let (model, tokenizer) = ensure_model()?;
@@ -87,6 +92,7 @@ impl HashEmbedder {
 
 impl EmbeddingProvider for HashEmbedder {
     fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        anyhow::ensure!(self.dim > 0, "an embedder of no dimensions");
         Ok(texts
             .iter()
             .map(|t| {
@@ -118,10 +124,13 @@ impl EmbeddingProvider for HashEmbedder {
     }
 }
 
+/// How a note's text becomes what a model is given: `input`'s shape. A vector is kept by the hash
+/// of that text, under this number, so a change to `input` raises it and every note is pending.
+pub const RECIPE: i64 = 1;
+
 /// The note's embedded text: title, tags, then the whole body. The model's tokenizer truncates by
-/// tokens; nothing here cuts bytes. A vector is kept while these three are unchanged
-/// (`reindex::upsert`), so a change to what is embedded must also pend every note.
-fn input(title: &str, tags: &str, body: &str) -> String {
+/// tokens; nothing here cuts bytes.
+pub(crate) fn input(title: &str, tags: &str, body: &str) -> String {
     format!("{title}\n{tags}\n{body}")
 }
 
@@ -135,12 +144,14 @@ fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<V
 
 impl Index {
     /// Embeds every pending note, the newest first (one with no mtime was saved moments ago).
+    /// Each vector made is marked used `today`.
     pub fn embed_pending(
         &mut self,
         provider: &dyn EmbeddingProvider,
         batch: usize,
+        today: Date,
     ) -> anyhow::Result<Embedded> {
-        self.embed_rounds(provider, batch, usize::MAX)
+        self.embed_rounds(provider, batch, usize::MAX, today)
     }
 
     /// One batch of `embed_pending`, so a long first embed can stop between batches.
@@ -148,8 +159,9 @@ impl Index {
         &mut self,
         provider: &dyn EmbeddingProvider,
         batch: usize,
+        today: Date,
     ) -> anyhow::Result<Embedded> {
-        self.embed_rounds(provider, batch, 1)
+        self.embed_rounds(provider, batch, 1, today)
     }
 
     fn embed_rounds(
@@ -157,19 +169,28 @@ impl Index {
         provider: &dyn EmbeddingProvider,
         batch: usize,
         rounds: usize,
+        today: Date,
     ) -> anyhow::Result<Embedded> {
         let model = provider.config().model_id.clone();
         let mut out = Embedded::default();
-        // Search reads only this model's vectors, so a note holding another's is pending.
+        // Search reads only this model's vectors, so a note with none of its own is pending.
         self.conn.execute(
             "UPDATE notes SET embedded = 0
-             WHERE embedded = 1 AND id IN (SELECT id FROM embeddings WHERE model != ?1)",
+             WHERE embedded = 1 AND NOT EXISTS (
+                 SELECT 1 FROM vectors v
+                 WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash)",
+            params![model, RECIPE],
+        )?;
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('model', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [&model],
         )?;
+        let today = today.to_string();
         for _ in 0..rounds {
-            let pending: Vec<(i64, String, String)> = {
+            let pending: Vec<(i64, String, Vec<u8>, String)> = {
                 let mut st = self.conn.prepare(
-                    "SELECT n.id, n.path, c.title, c.tags, c.body
+                    "SELECT n.id, n.path, n.text_hash, c.title, c.tags, c.body
                      FROM notes n JOIN notes_content c USING (id)
                      WHERE n.embedded = 0
                      ORDER BY n.mtime_ns < 0 DESC, n.mtime_ns DESC, n.id LIMIT ?1",
@@ -178,10 +199,11 @@ impl Index {
                     Ok((
                         r.get(0)?,
                         r.get(1)?,
+                        r.get(2)?,
                         input(
-                            &r.get::<_, String>(2)?,
                             &r.get::<_, String>(3)?,
                             &r.get::<_, String>(4)?,
+                            &r.get::<_, String>(5)?,
                         ),
                     ))
                 })?
@@ -190,7 +212,7 @@ impl Index {
             if pending.is_empty() {
                 break;
             }
-            let texts: Vec<String> = pending.iter().map(|(_, _, t)| t.clone()).collect();
+            let texts: Vec<String> = pending.iter().map(|(_, _, _, t)| t.clone()).collect();
             let results: Vec<Result<Vec<f32>, String>> = match embed(provider, &texts) {
                 Ok(vecs) => vecs.into_iter().map(Ok).collect(),
                 Err(batch_err) => {
@@ -214,16 +236,21 @@ impl Index {
                 }
             };
             let tx = self.conn.transaction()?;
-            for ((id, path, _), result) in pending.iter().zip(results) {
+            for ((id, path, text_hash, _), result) in pending.iter().zip(results) {
                 match result {
                     Ok(v) => {
                         let data: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
                         tx.execute(
-                            "INSERT INTO embeddings(id, model, data) VALUES (?1, ?2, ?3)
-                             ON CONFLICT(id) DO UPDATE SET model = excluded.model, data = excluded.data",
-                            params![id, model, data],
+                            "INSERT INTO vectors(model, recipe, text_hash, data, used)
+                             VALUES (?1, ?2, ?3, ?4, ?5)
+                             ON CONFLICT(model, recipe, text_hash)
+                             DO UPDATE SET data = excluded.data, used = excluded.used",
+                            params![model, RECIPE, text_hash, data, today],
                         )?;
-                        tx.execute("UPDATE notes SET embedded = 1 WHERE id = ?1", [id])?;
+                        tx.execute(
+                            "UPDATE notes SET embedded = 1 WHERE text_hash = ?1",
+                            [text_hash],
+                        )?;
                         tx.execute("DELETE FROM skipped WHERE path = ?1", [path])?;
                         out.done += 1;
                     }

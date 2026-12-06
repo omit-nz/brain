@@ -1,7 +1,7 @@
 //! What omit keeps of a report: the statements run on SQLite, as D1 runs them.
 
-use brain_report::{Count, Door, Event, Refused, Report};
-use brain_usage::{Param, Statement, statements, status};
+use brain_report::{Count, Door, Event, Report};
+use brain_usage::{Param, Statement, statements};
 use ed25519_dalek::SigningKey;
 use jiff::civil::{Date, date};
 use rusqlite::Connection;
@@ -136,20 +136,6 @@ fn a_half_applied_batch_is_completed_by_a_resend() {
     run(&c, &s);
     assert_eq!(days(&c), days(&clean));
     assert_eq!(counts(&c), counts(&clean));
-}
-
-#[test]
-fn refusals_map_to_statuses() {
-    for (refused, code) in [
-        (Refused::TooLarge, 413),
-        (Refused::BadSignature, 401),
-        (Refused::BadKey, 401),
-        (Refused::Malformed, 422),
-        (Refused::DayOutOfRange, 422),
-        (Refused::TooMany, 422),
-    ] {
-        assert_eq!(status(&refused), code, "{refused:?}");
-    }
 }
 
 #[test]

@@ -174,10 +174,7 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
     }
     let store = Store::open(&path)?;
     let archive = Archive::load(dirs)?;
-    let held = dirs.data.join("index.db");
-    // Opening would make an empty one, which holds no note.
-    anyhow::ensure!(held.exists(), "no index here; run `brain index`");
-    let index = Index::open(&held)?;
+    let index = Index::open(&dirs.data)?;
     // Archived: set aside by brain and held by no note now.
     let archived = |id: &str| -> anyhow::Result<bool> {
         Ok(match uuid::Uuid::parse_str(id) {

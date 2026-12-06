@@ -1,4 +1,4 @@
-use brain_index::{Found, Hit, Index, Query, Scope, is_gap};
+use brain_index::{Found, Hit, Index, Query, Scope, Scores, is_gap};
 use brain_note::{Kind, Place};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 
@@ -68,11 +68,19 @@ fn bm25_finds_a_title_word() {
     );
     f.put("b.md", "unrelated text about the office\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let hits = idx.search(&query("harvest"), None).unwrap().hits;
     assert_eq!(paths(&hits), vec!["a.md"]);
     assert_eq!(hits[0].title, "Quarterly harvest");
-    assert!(hits[0].note_uuid.is_none());
+    let written: Option<String> = f
+        .sql()
+        .query_row(
+            "SELECT frontmatter_id FROM notes WHERE path = 'a.md'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(written, None, "the file holds none");
 }
 
 /// A row the final lookup cannot read is an error, not a hit quietly left out.
@@ -81,7 +89,7 @@ fn a_row_the_lookup_cannot_read_is_an_error() {
     let f = Fixture::new();
     f.put("a.md", "---\ntitle: Quarterly harvest\n---\nnotes\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     rusqlite::Connection::open(f.db())
         .unwrap()
         .execute("UPDATE notes SET title = X'FF' WHERE path = 'a.md'", [])
@@ -95,9 +103,9 @@ fn a_vector_match_ranks_without_a_shared_word() {
     f.put("auto.md", "the automobile needs a service\n");
     f.put("tea.md", "put the kettle on\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let p = Concepts::new();
-    idx.embed_pending(&p, 10).unwrap();
+    idx.embed_pending(&p, 10, crate::today()).unwrap();
     assert_eq!(idx.search(&query("car"), None).unwrap().hits.len(), 0);
     let hits = idx.search(&query("car"), Some(&p)).unwrap().hits;
     assert_eq!(paths(&hits)[0], "auto.md");
@@ -110,7 +118,7 @@ fn a_linked_note_rises_by_the_graph() {
     f.put("spoke.md", "a note with none of the words\n");
     f.put("other.md", "another note entirely\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let hits = idx.search(&query("zephyr"), None).unwrap().hits;
     assert_eq!(paths(&hits), vec!["hub.md", "spoke.md"]);
 }
@@ -131,7 +139,7 @@ fn rerank_reorders_when_asked() {
         "Paris is the capital and largest city of France.\n",
     );
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let mut q = query("what is the capital of France");
     let plain = idx.search(&q, None).unwrap().hits;
     assert_eq!(paths(&plain)[0], "stuffed.md");
@@ -154,13 +162,53 @@ fn a_reranked_search_keeps_only_what_answers() {
         "French toast: bread soaked in eggs and milk, fried in butter, a breakfast in France.\n",
     );
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let mut q = query("what is the capital of France");
     assert_eq!(paths(&idx.search(&q, None).unwrap().hits).len(), 2);
     q.rerank = true;
     let found = idx.search(&q, None).unwrap();
     assert_eq!(paths(&found.hits), vec!["answer.md"]);
     assert!(!is_gap(&found));
+}
+
+/// A remembered score is the model's own: the same question over the same notes asks the model
+/// nothing and finds what a plain search finds, while another question is scored afresh.
+#[test]
+fn a_remembered_search_scores_each_pair_once() {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    let f = Fixture::new();
+    f.put(
+        "pruning.md",
+        "Prune the orchard in July, while the trees are dormant.\n",
+    );
+    f.put(
+        "spraying.md",
+        "Spray the orchard after the blossom has fallen.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let mut scores = Scores::default();
+    let mut ask = |text: &str| {
+        let mut q = query(text);
+        q.rerank = true;
+        let found = idx.search_remembering(&q, None, &mut scores).unwrap();
+        let ranked = |hits: &[Hit]| {
+            hits.iter()
+                .map(|h| (h.path.clone(), h.score))
+                .collect::<Vec<_>>()
+        };
+        let plain = idx.search(&q, None).unwrap();
+        assert_eq!(ranked(&found.hits), ranked(&plain.hits), "{text}");
+        assert_eq!(ranked(&found.near), ranked(&plain.near), "{text}");
+        scores.pairs_scored()
+    };
+    // Both notes hold "orchard", so both are judged on each question.
+    assert_eq!(ask("when is the orchard pruned"), 2);
+    assert_eq!(ask("when is the orchard pruned"), 2);
+    assert_eq!(ask("when is the orchard sprayed"), 4);
 }
 
 /// With no note that answers, a reranked search keeps nothing, and that is a gap, though the
@@ -173,7 +221,7 @@ fn a_reranked_search_with_no_answer_is_a_gap() {
         "French toast: bread soaked in eggs and milk, fried in butter, a breakfast in France.\n",
     );
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let mut q = query("what is the capital of France");
     q.rerank = true;
     let found = idx.search(&q, None).unwrap();
@@ -198,7 +246,7 @@ fn topics() -> (Fixture, Index) {
         "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
     );
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     (f, idx)
 }
 
@@ -271,16 +319,20 @@ fn a_short_shared_only_search_never_keeps_a_private_note() {
         "private.md",
         "---\nvisibility: private\n---\n# Meeting notes with the plumber\n\nThey asked for a meeting next Thursday.\n",
     );
+    f.put(
+        "open.md",
+        "# Meeting notes with the sparky\n\nThey asked for a meeting next Friday.\n",
+    );
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
-    assert_eq!(paths(&judged(&idx, "meeting").hits), vec!["private.md"]);
+    f.pass(&mut idx);
+    f.share_all();
+    let mut mine = paths(&judged(&idx, "meeting").hits).join(" ");
+    assert!(mine.contains("private.md"), "{mine}");
     let mut q = query("meeting");
     q.rerank = true;
     q.scope = Scope::SharedOnly;
-    assert_eq!(
-        paths(&idx.search(&q, None).unwrap().hits),
-        Vec::<&str>::new()
-    );
+    mine = paths(&idx.search(&q, None).unwrap().hits).join(" ");
+    assert_eq!(mine, "open.md");
 }
 
 /// A word such as "the" or "our" says nothing about the topic, so a note need not hold it.
@@ -300,7 +352,7 @@ fn a_short_search_of_only_common_words_is_judged_on_the_floor() {
         "# Orchard pruning\n\nWhat it needs is a dry day in July. Prune the apple trees while they are dormant.\n",
     );
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     for words in ["what is it", "What is it?", "the"] {
         let found = judged(&idx, words);
         assert!(found.words, "{words}");
@@ -321,7 +373,7 @@ fn rerank_without_a_runtime_is_refused() {
     let f = Fixture::new();
     f.put("a.md", "words\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
     unsafe { std::env::remove_var("ORT_DYLIB_PATH") };
     let mut q = query("words");
@@ -357,9 +409,10 @@ fn shared_only_never_shows_private_or_inbox_notes() {
         );
     }
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
+    f.share_all();
     let p = Concepts::new();
-    idx.embed_pending(&p, 50).unwrap();
+    idx.embed_pending(&p, 50, crate::today()).unwrap();
     let mut q = query("meridian");
     q.limit = 3;
     q.scope = Scope::SharedOnly;
@@ -385,7 +438,7 @@ fn kinds_filter_works() {
     f.put("h.md", "---\nkind: history\n---\nlantern history\n");
     f.put("k.md", "lantern knowledge\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let mut q = query("lantern");
     q.kinds = Some(&[Kind::Rule, Kind::History]);
     let mut got = paths(&idx.search(&q, None).unwrap().hits)
@@ -401,7 +454,7 @@ fn fts_syntax_in_a_query_is_searched_as_words() {
     let f = Fixture::new();
     f.put("a.md", "a b x foo near title don't\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     for text in [
         "\"a b",
         "-x",
@@ -422,7 +475,7 @@ fn search_without_a_model_still_answers() {
     let f = Fixture::new();
     f.put("a.md", "orchard pruning schedule\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let hits = idx.search(&query("pruning"), None).unwrap().hits;
     assert_eq!(paths(&hits), vec!["a.md"]);
     assert!(hits[0].snippet.contains("orchard pruning"));
@@ -433,7 +486,7 @@ fn found_reports_whether_words_matched() {
     let f = Fixture::new();
     f.put("a.md", "orchard pruning schedule\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert!(idx.search(&query("orchard"), None).unwrap().words);
     let none = idx.search(&query("zeppelin"), None).unwrap();
     assert!(!none.words);
@@ -445,7 +498,7 @@ fn a_hit_carries_its_body_and_place() {
     let f = Fixture::new();
     f.put("0-inbox/x.md", "harvest notes from the north block\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let hits = idx.search(&query("harvest"), None).unwrap().hits;
     assert_eq!(hits[0].place, Place::Inbox);
     assert!(hits[0].body.contains("north block"));
@@ -455,6 +508,7 @@ fn a_hit_carries_its_body_and_place() {
 fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     let found = |words, reranked| Found {
         hits: Vec::new(),
+        near: Vec::new(),
         words,
         reranked,
     };
@@ -464,4 +518,199 @@ fn is_gap_reads_the_hits_when_reranked_and_the_words_otherwise() {
     );
     assert!(is_gap(&found(false, false)));
     assert!(!is_gap(&found(true, false)));
+}
+
+/// Invented notes for a keyword search no note answers: one on the subject, one on something else
+/// that shares a word with it.
+fn orchard() -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put(
+        "pruning.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    );
+    f.put(
+        "dentist.md",
+        "Book the dentist and write the date in my diary.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    (f, idx)
+}
+
+const BARELY: &str = "orchard pruning frost spray diary harvest";
+
+/// A search the floor leaves empty is still a gap, and says which notes came closest, apart from
+/// the hits, so nothing reads them as an answer.
+#[test]
+fn a_gap_names_the_closest_notes_apart_from_the_hits() {
+    let (_f, idx) = orchard();
+    let found = judged(&idx, BARELY);
+    assert_eq!(paths(&found.hits), Vec::<&str>::new());
+    assert!(is_gap(&found));
+    assert_eq!(paths(&found.near), vec!["pruning.md"]);
+}
+
+#[test]
+fn an_answered_search_names_no_closest_notes() {
+    let (_f, idx) = orchard();
+    let found = judged(&idx, "when are the apple trees pruned");
+    assert_eq!(paths(&found.hits), vec!["pruning.md"]);
+    assert_eq!(paths(&found.near), Vec::<&str>::new());
+}
+
+/// A close note another note has replaced is shown under its replacement, as a hit would be.
+#[test]
+fn a_close_note_lists_what_overtakes_it_above_it() {
+    let (f, mut idx) = orchard();
+    f.put("fix.md", "---\ncorrects: pruning.md\n---\nAugust now.\n");
+    f.pass(&mut idx);
+    let found = judged(&idx, BARELY);
+    assert_eq!(paths(&found.near), vec!["fix.md", "pruning.md"]);
+    assert_eq!(found.near[1].overtaken_by.as_deref(), Some("fix.md"));
+}
+
+#[test]
+fn only_the_three_closest_are_named() {
+    let (f, mut idx) = orchard();
+    for n in 1..5 {
+        f.put(
+            &format!("block{n}.md"),
+            &format!("# Orchard pruning\n\nPrune block {n} of the apple trees in July.\n"),
+        );
+    }
+    f.pass(&mut idx);
+    assert_eq!(judged(&idx, BARELY).near.len(), 3);
+}
+
+/// A shared-only search draws its close notes, and what overtakes them, from what is shared.
+#[test]
+fn a_shared_search_names_no_private_note_as_close() {
+    let (f, mut idx) = orchard();
+    f.put(
+        "mine.md",
+        "---\nvisibility: private\n---\n# Orchard pruning\n\nPrune the pear trees in July.\n",
+    );
+    f.put(
+        "fix.md",
+        "---\nvisibility: private\ncorrects: pruning.md\n---\nAugust now.\n",
+    );
+    f.pass(&mut idx);
+    f.share_all();
+    let mut q = query(BARELY);
+    q.rerank = true;
+    q.scope = Scope::SharedOnly;
+    let found = idx.search(&q, None).unwrap();
+    assert_eq!(paths(&found.near), vec!["pruning.md"]);
+}
+
+#[test]
+fn due_reads_the_record_not_the_line() {
+    let f = Fixture::new();
+    f.put(
+        "a.md",
+        "---\nowner: robin\nreview: 2026-01-01\n---\na note to review\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.store()
+        .execute("UPDATE notes SET review = '2027-01-01'", [])
+        .unwrap();
+    let due = idx.due("robin", jiff::civil::date(2026, 6, 1)).unwrap();
+    assert!(due.is_empty(), "{due:?}");
+}
+
+/// Each reader takes the owner, review and day said from the record, wherever the line differs.
+#[test]
+fn every_reader_reads_the_record_not_the_line() {
+    let f = Fixture::new();
+    f.put(
+        "a.md",
+        "---\nowner: robin\ndate: 2026-11-01\n---\nquince alpha\n",
+    );
+    f.put(
+        "b.md",
+        "---\nowner: robin\ndate: 2026-11-01\nsupersedes: a\n---\nquince beta\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let s = f.store();
+    // b said before a, so its supersedes does not hold; b is dana's now, and reviewed.
+    s.execute(
+        "UPDATE notes SET said = '2026-10-01' WHERE path = 'a.md'",
+        [],
+    )
+    .unwrap();
+    s.execute(
+        "UPDATE notes SET said = '2026-09-01', owner = 'dana', review = '2027-01-01'
+         WHERE path = 'b.md'",
+        [],
+    )
+    .unwrap();
+    let today = jiff::civil::date(2026, 11, 28);
+    let a_said = jiff::civil::date(2026, 10, 1);
+    let newest = idx.newest(today, 10).unwrap();
+    let a = newest.iter().find(|n| n.path == "a.md").unwrap();
+    assert_eq!(a.said, Some(a_said), "shown");
+    let open: Vec<_> = idx.unconfirmed("robin", today, 10).unwrap();
+    let open: Vec<&str> = open.iter().map(|n| n.path.as_str()).collect();
+    assert_eq!(open, ["a.md"], "unconfirmed, and not overtaken");
+    let written = idx
+        .written_since("robin", jiff::civil::date(2026, 1, 1), today)
+        .unwrap();
+    let written: Vec<_> = written.iter().map(|w| (w.path.as_str(), w.said)).collect();
+    assert_eq!(written, [("a.md", a_said)], "written since");
+    let hits = idx.search(&query("alpha"), None).unwrap().hits;
+    assert_eq!(hits[0].said, Some(a_said), "a hit");
+}
+
+/// Forty notes one note links all score the same: a search keeps them in path order, whichever
+/// scope reads them and whatever order they were indexed in.
+#[test]
+fn notes_tied_by_links_go_by_path_in_either_scope() {
+    let f = Fixture::new();
+    let links: String = (0..40).map(|i| format!("[[s{i:02}]] ")).collect();
+    f.put("hub.md", &format!("gamma {links}\n"));
+    for i in 20..40 {
+        f.put(&format!("s{i:02}.md"), "a spoke\n");
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    for i in 0..20 {
+        f.put(&format!("s{i:02}.md"), "a spoke\n");
+    }
+    f.pass(&mut idx);
+    let want: Vec<String> = std::iter::once("hub.md".into())
+        .chain((0..30).map(|i| format!("s{i:02}.md")))
+        .collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let mut q = query("gamma");
+        q.limit = 50;
+        q.scope = scope;
+        assert_eq!(
+            paths(&idx.search(&q, None).unwrap().hits),
+            want,
+            "{scope:?}"
+        );
+    }
+}
+
+/// A link reaches the last by path of the notes that answer to its name, and a note linking
+/// itself weighs as if it did not.
+#[test]
+fn a_walk_follows_one_note_of_a_name_and_no_link_to_itself() {
+    let f = Fixture::new();
+    f.put("x.md", "gamma [[x]] [[x]] [[a]]\n");
+    f.put("y.md", "gamma [[b]]\n");
+    f.put("z.md", "delta [[dup]]\n");
+    f.put("a.md", "linked\n");
+    f.put("b.md", "linked\n");
+    f.put("one/dup.md", "linked\n");
+    f.put("two/dup.md", "linked\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let found = |word| idx.search(&query(word), None).unwrap().hits;
+    // x and y weigh the same, so what they link ties and goes by path.
+    assert_eq!(paths(&found("gamma"))[2..], ["a.md", "b.md"]);
+    assert_eq!(paths(&found("delta")), ["z.md", "two/dup.md"]);
 }

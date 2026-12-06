@@ -1,16 +1,46 @@
 mod activity;
 mod edges;
 mod embed;
+mod identity;
 mod latest;
 mod search;
 mod sessions;
+mod sharing;
+mod store;
+mod upgrade;
+mod vaults;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use brain_index::Index;
+use brain_index::db::{self, Durability};
+use brain_index::{Index, Reindexed, files};
 use brain_note::Vault;
+use brain_platform::clock::{Clock, SystemClock};
+use jiff::Timestamp;
 use rusqlite::Connection;
+
+fn now() -> Timestamp {
+    SystemClock.now()
+}
+
+fn today() -> jiff::civil::Date {
+    SystemClock.today()
+}
+
+/// Makes the store and the index in `data`, as setup and the upgrade do; a reader never makes them.
+fn make(data: &Path) {
+    let store = brain_index::store::MIGRATIONS;
+    drop(db::open(&data.join(files::STORE), store, Durability::Full).unwrap());
+    drop(
+        db::open(
+            &data.join(files::INDEX),
+            db::INDEX_MIGRATIONS,
+            Durability::Normal,
+        )
+        .unwrap(),
+    );
+}
 
 struct Fixture {
     vault: tempfile::TempDir,
@@ -36,11 +66,49 @@ impl Fixture {
     }
 
     fn db(&self) -> PathBuf {
-        self.data.path().join("index.db")
+        self.data.path().join(files::INDEX)
+    }
+
+    fn store_db(&self) -> PathBuf {
+        self.data.path().join(files::STORE)
     }
 
     fn index(&self) -> Index {
-        Index::open(&self.db()).unwrap()
+        make(self.data.path());
+        Index::open(self.data.path()).unwrap()
+    }
+
+    fn pass(&self, idx: &mut Index) -> Reindexed {
+        idx.reindex(&self.vault(), now()).unwrap()
+    }
+
+    fn store(&self) -> Connection {
+        Connection::open(self.store_db()).unwrap()
+    }
+
+    /// Chooses `folder` as the shared one, the empty string being the whole vault; `None` is no
+    /// folder. A vault row exists once a pass has run.
+    fn share(&self, folder: Option<&str>) {
+        let rows = self
+            .store()
+            .execute("UPDATE vaults SET shared_folder = ?1", [folder])
+            .unwrap();
+        assert!(rows > 0, "no vault row to share");
+    }
+
+    fn share_all(&self) {
+        self.share(Some(""));
+    }
+
+    /// The id of the record at `path` that is here.
+    fn record_of(&self, path: &str) -> Option<String> {
+        self.store()
+            .query_row(
+                "SELECT id FROM notes WHERE path = ?1 AND here = 1 AND missed = 0",
+                [path],
+                |r| r.get(0),
+            )
+            .ok()
     }
 
     fn vault(&self) -> Vault {
@@ -53,7 +121,7 @@ impl Fixture {
 
     fn uuid_of(&self, path: &str) -> Option<String> {
         self.sql()
-            .query_row("SELECT note_uuid FROM notes WHERE path = ?1", [path], |r| {
+            .query_row("SELECT note FROM notes WHERE path = ?1", [path], |r| {
                 r.get(0)
             })
             .unwrap()
@@ -91,7 +159,7 @@ fn a_new_vault_indexes_every_note() {
     f.put("private/c.md", "gamma\n");
     f.put("listed.md", "---\nvisibility: listed\n---\ndelta\n");
     let mut idx = f.index();
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!((r.added, r.changed, r.removed), (4, 0, 0));
     assert_eq!(idx.note_count().unwrap(), 4);
     let row: (String, String, String, String, String) = f
@@ -139,9 +207,9 @@ fn an_unchanged_note_is_not_rewritten() {
     let f = Fixture::new();
     f.put("a.md", "alpha\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let after_first = f.read("a.md");
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!((r.added, r.changed, r.removed), (0, 0, 0));
     assert_eq!(f.read("a.md"), after_first);
 
@@ -155,7 +223,7 @@ fn an_unchanged_note_is_not_rewritten() {
         .unwrap()
         .set_modified(later)
         .unwrap();
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!((r.added, r.changed, r.removed), (0, 0, 0));
 }
 
@@ -167,13 +235,13 @@ fn a_changed_note_updates_its_fts_row() {
         "---\nid: 0195f2e0-0000-7000-8000-000000000001\n---\nhorse\n",
     );
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(f.fts("horse"), vec!["a.md"]);
     f.put(
         "a.md",
         "---\nid: 0195f2e0-0000-7000-8000-000000000001\n---\nzebra crossing\n",
     );
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!((r.added, r.changed), (0, 1));
     assert_eq!(f.fts("horse"), Vec::<String>::new());
     assert_eq!(f.fts("zebra"), vec!["a.md"]);
@@ -185,9 +253,9 @@ fn a_deleted_file_leaves_the_index() {
     f.put("a.md", "apple\n");
     f.put("b.md", "banana\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     fs::remove_file(f.vault.path().join("a.md")).unwrap();
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!(r.removed, 1);
     assert_eq!(idx.note_count().unwrap(), 1);
     assert_eq!(f.fts("apple"), Vec::<String>::new());
@@ -226,7 +294,7 @@ fn a_pass_writes_nothing_into_a_note_with_no_id() {
         stamp("titled.md"),
     );
     let mut idx = f.index();
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!(r.added, 2);
     assert_eq!(
         (
@@ -237,24 +305,24 @@ fn a_pass_writes_nothing_into_a_note_with_no_id() {
         ),
         before
     );
-    assert_eq!(f.uuid_of("plain.md"), None);
+    assert!(f.uuid_of("plain.md").is_some(), "a record id all the same");
     assert_eq!(f.fts("frontmatter"), vec!["plain.md"]);
 }
 
-/// A copy that repeats another note's id is left as it is; only the held id is known to the index.
+/// A copy that repeats another note's id is left as it is, and is a record of its own.
 #[test]
 fn a_duplicate_id_leaves_both_files_alone() {
     let f = Fixture::new();
     let text = format!("---\nid: {ID_A}\n---\nheld\n");
     f.put("z.md", &text);
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     f.put("a.md", &text);
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(f.read("a.md"), text);
     assert_eq!(f.read("z.md"), text);
     assert_eq!(f.uuid_of("z.md").unwrap(), ID_A);
-    assert_eq!(f.uuid_of("a.md"), None);
+    assert_ne!(f.uuid_of("a.md").as_deref(), Some(ID_A));
 }
 
 #[test]
@@ -264,9 +332,9 @@ fn two_new_notes_with_one_id_split_by_walk_order() {
     f.put("b.md", &text);
     f.put("a.md", &text);
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(f.uuid_of("a.md").unwrap(), ID_A);
-    assert_eq!(f.uuid_of("b.md"), None);
+    assert_ne!(f.uuid_of("b.md").as_deref(), Some(ID_A));
     assert_eq!(f.read("b.md"), text);
 }
 
@@ -276,10 +344,10 @@ fn a_moved_note_keeps_its_id() {
     let text = format!("---\nid: {ID_A}\n---\nmoving\n");
     f.put("z.md", &text);
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     fs::rename(f.vault.path().join("z.md"), f.vault.path().join("a.md")).unwrap();
-    let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!((r.added, r.removed), (1, 1));
+    let r = f.pass(&mut idx);
+    assert_eq!((r.added, r.removed, r.moved), (0, 0, 1));
     assert_eq!(f.uuid_of("a.md").unwrap(), ID_A);
 }
 
@@ -289,13 +357,14 @@ fn a_note_without_an_id_is_indexed_and_reported() {
     let raw = "---\ntitle: never closed\nwalrus\n";
     f.put("broken.md", raw);
     let mut idx = f.index();
-    let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!(r.unidentified, vec!["broken.md"]);
-    assert_eq!(f.uuid_of("broken.md"), None);
+    f.pass(&mut idx);
+    assert_eq!(f.count("SELECT count(*) FROM notes WHERE note IS NULL"), 0);
+    let held = f.uuid_of("broken.md");
+    assert!(held.is_some(), "a record id all the same");
     assert_eq!(f.fts("walrus"), vec!["broken.md"]);
     assert_eq!(f.read("broken.md"), raw);
-    let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!(r.unidentified, vec!["broken.md"]);
+    f.pass(&mut idx);
+    assert_eq!(f.uuid_of("broken.md"), held);
 }
 
 #[test]
@@ -304,7 +373,7 @@ fn skipped_files_are_reported_and_recorded() {
     f.put("ok.md", "fine\n");
     fs::write(f.vault.path().join("bin.md"), [0xff, 0xfe, 0x00]).unwrap();
     let mut idx = f.index();
-    let r = idx.reindex(&f.vault()).unwrap();
+    let r = f.pass(&mut idx);
     assert_eq!(
         r.skipped,
         vec![("bin.md".to_string(), brain_note::Skip::NotUtf8)]
@@ -322,7 +391,7 @@ fn skipped_files_are_reported_and_recorded() {
 fn rows(c: &Connection) -> Vec<Vec<String>> {
     let mut st = c
         .prepare(
-            "SELECT note_uuid, path, hex(hash), size, mtime_ns, title, tags, kind, place,
+            "SELECT note, path, hex(hash), size, mtime_ns, title, tags, kind, place,
                     disclosure, owner, review
              FROM notes ORDER BY path",
         )
@@ -337,8 +406,10 @@ fn rows(c: &Connection) -> Vec<Vec<String>> {
     .collect()
 }
 
+/// The index is a cache: rebuilt from the vault and the store, every row comes back as it was,
+/// under the same record ids.
 #[test]
-fn the_index_rebuilds_from_the_vault_alone() {
+fn the_index_rebuilds_from_the_vault_and_the_store() {
     let f = Fixture::new();
     f.put(
         "a.md",
@@ -347,15 +418,23 @@ fn the_index_rebuilds_from_the_vault_alone() {
     f.put("b.md", "beta\n");
     f.put("0-inbox/c.md", "gamma\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let before = rows(&f.sql());
     drop(idx);
     for entry in fs::read_dir(f.data.path()).unwrap() {
-        fs::remove_file(entry.unwrap().path()).unwrap();
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(files::INDEX)
+        {
+            fs::remove_file(path).unwrap();
+        }
     }
     let mut idx = f.index();
-    let r = idx.reindex(&f.vault()).unwrap();
-    assert_eq!(r.added, 3);
+    let r = f.pass(&mut idx);
+    assert_eq!((r.added, idx.note_count().unwrap()), (0, 3));
     assert_eq!(rows(&f.sql()), before);
     let links: Vec<String> = {
         let c = f.sql();
@@ -377,7 +456,7 @@ fn opening_an_up_to_date_index_waits_for_no_writer() {
     let writer = f.sql();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     let started = std::time::Instant::now();
-    let opened = Index::open(&f.db());
+    let opened = Index::open(f.data.path());
     writer.execute_batch("ROLLBACK").unwrap();
     assert!(opened.is_ok(), "{:?}", opened.err());
     assert!(
@@ -415,10 +494,10 @@ fn a_missing_vault_folder_removes_nothing() {
     f.put("a.md", "kept\n");
     let vault = f.vault();
     let mut idx = f.index();
-    idx.reindex(&vault).unwrap();
+    idx.reindex(&vault, now()).unwrap();
     let away = f.vault.path().with_extension("away");
     fs::rename(f.vault.path(), &away).unwrap();
-    let r = idx.reindex(&vault);
+    let r = idx.reindex(&vault, now());
     fs::rename(&away, f.vault.path()).unwrap();
     assert!(r.is_err(), "{:?}", r.map(|r| r.removed));
     assert_eq!(idx.note_count().unwrap(), 1);
@@ -429,9 +508,9 @@ fn a_missing_vault_folder_removes_nothing() {
 #[ignore]
 fn reindex_child() {
     let vault = std::env::var_os("BRAIN_TEST_VAULT").unwrap();
-    let db = std::env::var_os("BRAIN_TEST_DB").unwrap();
-    let mut idx = Index::open(Path::new(&db)).unwrap();
-    idx.reindex(&Vault::open(Path::new(&vault)).unwrap())
+    let data = std::env::var_os("BRAIN_TEST_DATA").unwrap();
+    let mut idx = Index::open(Path::new(&data)).unwrap();
+    idx.reindex(&Vault::open(Path::new(&vault)).unwrap(), now())
         .unwrap();
 }
 
@@ -441,10 +520,11 @@ fn a_killed_reindex_resumes_clean() {
     for i in 0..450 {
         f.put(&format!("n{i:03}.md"), &format!("note number {i}\n"));
     }
+    drop(f.index());
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["reindex_child", "--exact", "--ignored", "--nocapture"])
         .env("BRAIN_TEST_VAULT", f.vault.path())
-        .env("BRAIN_TEST_DB", f.db())
+        .env("BRAIN_TEST_DATA", f.data.path())
         .env("BRAIN_TEST_ABORT_AFTER_NOTES", "250")
         .status()
         .unwrap();
@@ -456,7 +536,7 @@ fn a_killed_reindex_resumes_clean() {
     assert_eq!(committed, 200, "only whole batches survive the abort");
 
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert_eq!(idx.note_count().unwrap(), 450);
     let c = f.sql();
     let content: i64 = c
@@ -480,7 +560,7 @@ fn a_newer_schema_is_refused() {
             [],
         )
         .unwrap();
-    let err = format!("{:#}", Index::open(&f.db()).err().unwrap());
+    let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
     assert!(
         err.contains("schema version 99") && err.contains("brain's 2"),
         "{err}"
@@ -502,13 +582,12 @@ fn due_lists_my_kept_notes_by_review_date() {
     f.put("0-inbox/new.md", &note("robin", "2026-11-01"));
     f.put("not-yet.md", &note("robin", "2027-01-01"));
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     let due = idx.due("robin", jiff::civil::date(2026, 12, 1)).unwrap();
     let paths: Vec<&str> = due.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, vec!["sooner.md", "later.md"]);
     assert_eq!(due[0].review, jiff::civil::date(2026, 11, 20));
     assert_eq!(due[0].title, "t robin 2026-11-20");
-    assert!(due[0].note_uuid.is_some());
 }
 
 #[test]
@@ -516,7 +595,7 @@ fn the_index_file_is_private() {
     let f = Fixture::new();
     f.put("a.md", "x\n");
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
     assert!(f.db().exists());
     #[cfg(unix)]
     {

@@ -43,7 +43,7 @@ fn confirmed(h: &Home, now: &str, target: &str) -> String {
 
 /// The review date the index holds for `rel`.
 fn indexed_review(h: &Home, rel: &str) -> Option<String> {
-    rusqlite::Connection::open(h.home.path().join("data/index.db"))
+    rusqlite::Connection::open(h.index_db())
         .unwrap()
         .query_row("SELECT review FROM notes WHERE path = ?1", [rel], |r| {
             r.get(0)

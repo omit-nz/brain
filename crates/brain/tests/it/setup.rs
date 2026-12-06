@@ -111,7 +111,7 @@ fn auto_setup_makes_the_folder_the_index_and_the_config() {
     for folder in ["0-inbox", "private", "working-memory", "_archive"] {
         assert!(vault.join(folder).is_dir(), "{folder}");
     }
-    assert!(h.home.path().join("data/index.db").is_file());
+    assert!(h.index_db().is_file());
     let config = config(&h);
     assert_eq!(config["me"].as_str(), Some("Test Person"));
     assert_eq!(vault_of(&h), real(&vault));
@@ -307,20 +307,19 @@ fn a_relative_vault_is_refused_and_makes_nothing() {
 }
 
 #[test]
-fn setup_does_not_switch_a_folder_that_holds_memory_copies() {
+fn setup_over_a_moved_folder_is_not_refused_for_the_ledger() {
     let h = Home::new();
-    h.init_without_setup();
+    let root = h.vault.path().canonicalize().unwrap();
+    let (old, new) = (root.join("old"), root.join("new"));
+    h.init_at(&old);
     let projects = projects(&h);
     h.run(&["memory", "follow", projects.to_str().unwrap()]);
     h.run(&["memory", "run"]);
-    let before = vault_of(&h);
-    let other = tempfile::tempdir().unwrap();
-    refused(
-        &h,
-        &["--vault", other.path().to_str().unwrap()],
-        "stop following",
-    );
-    assert_eq!(vault_of(&h), before);
+    fs::rename(&old, &new).unwrap();
+    ran(&h, &["--auto", "--vault", new.to_str().unwrap()], "");
+    assert_eq!(vault_of(&h), new);
+    let said = h.run(&["memory", "run"]);
+    assert!(said.contains("0 copied, 0 updated, 0 archived"), "{said}");
 }
 
 #[test]
@@ -329,9 +328,36 @@ fn setup_refuses_a_home_folder_as_the_vault() {
     refused(
         &h,
         &["--vault", h.user.path().to_str().unwrap()],
-        "your home folder",
+        "is your home folder; brain would read and search every note in it, so name your notes \
+         folder with --vault",
     );
     assert!(!set_up(&h));
+}
+
+#[test]
+fn review_days_are_taken_only_from_7_to_365() {
+    let h = Home::new();
+    // Name, folder, memory, usage, sessions, then the review days.
+    let said = ran(&h, &["--guided"], "Ann Example\n\n\n\noff\n6\n366\n7\n");
+    assert!(
+        said.contains("Days until a note is checked again (7 to 365) [90]"),
+        "{said}"
+    );
+    assert_eq!(said.matches("type a number from 7 to 365").count(), 2);
+    assert_eq!(config(&h)["review"]["days"].as_integer(), Some(7));
+    ran(&h, &["--guided"], "\n\n\n\n\n365\n");
+    assert_eq!(config(&h)["review"]["days"].as_integer(), Some(365));
+    for days in ["6", "366"] {
+        let out = setup(&h, &["--review-days", days], "");
+        assert_eq!(out.status.code(), Some(2), "{days}");
+    }
+    ran(&h, &["--review-days", "7"], "");
+    assert_eq!(config(&h)["review"]["days"].as_integer(), Some(7));
+    let help = ran(&h, &["--help"], "");
+    assert!(
+        help.contains("How many days until a note is checked again (7 to 365)"),
+        "{help}"
+    );
 }
 
 #[test]
@@ -397,7 +423,7 @@ fn setup_makes_its_data_folder_owner_only() {
 #[test]
 fn the_config_is_written_last() {
     let h = Home::new();
-    fs::create_dir_all(h.home.path().join("data/index.db")).unwrap();
+    fs::create_dir_all(h.index_db()).unwrap();
     assert_eq!(setup(&h, &["--auto"], "").status.code(), Some(1));
     assert!(!set_up(&h));
 }
@@ -934,6 +960,37 @@ fn setup_counts_agent_files_and_leaves_them_unticked() {
 }
 
 #[test]
+fn setup_ticking_agents_reads_the_files_again_once_and_unticking_drops_theirs() {
+    use super::sessions::{ago, reader, session, turn};
+    let h = Home::new();
+    let aside = turn(
+        "s1",
+        "u1",
+        &work("kiln"),
+        ago(3_600),
+        "the celadon glaze",
+        "noted",
+    )
+    .replace("\"isSidechain\":false", "\"isSidechain\":true");
+    session(&h, "-work", "s1", &aside);
+    ran(&h, &["--me", "Ann Example"], "");
+    let run = || h.run(&["transcripts", "run"]);
+    assert!(run().contains("read 1 session file:"));
+    assert_eq!(held(&h), 0);
+    ran(&h, &["--agent-sessions", "on"], "");
+    run();
+    assert_eq!(held(&h), 1);
+    ran(&h, &["--agent-sessions", "on"], "");
+    let said = run();
+    assert!(said.contains("read 0 session files"), "{said}");
+    let open = reader(&h);
+    let said = ran(&h, &["--agent-sessions", "off"], "");
+    assert!(said.contains("may stay in its log"), "{said}");
+    drop(open);
+    assert_eq!(held(&h), 0);
+}
+
+#[test]
 fn a_setup_after_off_stays_off() {
     for no in [&["transcripts", "off"][..], &["transcripts", "reset"]] {
         let h = Home::new();
@@ -1109,7 +1166,7 @@ fn init_refuses_notes_brain_did_not_make() {
         }
         assert_eq!(tree(vault), before, "{rel}");
         assert!(!set_up(&h), "{rel}");
-        assert!(!h.home.path().join("data/index.db").exists(), "{rel}");
+        assert!(!h.index_db().exists(), "{rel}");
     }
 }
 
@@ -1215,8 +1272,8 @@ fn a_way_through_a_missing_folder_reaches_no_found_notes() {
     assert!(!set_up(&h));
 }
 
-/// Notes written there later would be given ids, so an Obsidian vault is theirs before its first
-/// note. One whose notes all hold ids is brain's, and so is the folder already set up.
+/// An Obsidian vault is theirs before its first note. One whose notes all hold ids is brain's, and
+/// so is the folder already set up.
 #[test]
 fn an_obsidian_vault_with_no_notes_is_refused() {
     let h = Home::new();

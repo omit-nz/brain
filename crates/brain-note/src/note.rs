@@ -4,9 +4,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::dates::candidates;
-use crate::disclosure::{Disclosure, Place, disclosure};
+use crate::disclosure::{Disclosure, Place, disclosure, silent};
 use crate::frontmatter::{Split, Value, text_of};
 use crate::links::wikilinks;
+use crate::sharing::named_private;
 use crate::vault::Layout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,16 +51,38 @@ pub struct Note {
     pub kind: Kind,
     pub owner: Option<String>,
     pub review: Option<jiff::civil::Date>,
+    pub confirmed: Option<jiff::civil::Date>,
+    /// `open` or `done`; any other value is no status.
+    pub status: Option<String>,
+    /// The lines brain mirrors into its record, each as written; `None` when the frontmatter does
+    /// not parse, so the file says nothing of them, not that they are gone.
+    pub lines: Option<Lines>,
+    /// The title the note gives itself, in frontmatter or a first heading; never its file name.
+    pub own_title: Option<String>,
     pub disclosure: Disclosure,
+    /// Shared by a release before the shared folder only because its frontmatter says nothing.
+    pub silent: bool,
     pub body: String,
     pub links: Vec<String>,
     /// When the note says it was written, the candidates in the order they are tried.
     pub dates: Vec<jiff::civil::Date>,
+    /// Where each of `dates` came from: `date`, `created`, `name`, `line`, `memory-line` or
+    /// `modified`.
+    pub said_from: Vec<&'static str>,
     /// The note this one says it corrects, as written.
     pub corrects: Option<String>,
     /// What this one says it supersedes, as written, one name to a line.
     pub supersedes: Option<String>,
     pub hash: [u8; 32],
+}
+
+/// The frontmatter lines a person can tell brain something with, each as written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lines {
+    pub owner: Option<String>,
+    pub confirmed: Option<String>,
+    pub review: Option<String>,
+    pub status: Option<String>,
 }
 
 /// Who a note says it belongs to; `None` is nobody. Somebody it does not name in words, as a
@@ -117,29 +140,54 @@ impl Note {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        let dates = candidates(
-            get("date").or_else(|| get("created")).as_deref(),
+        let written = get("date")
+            .map(|d| (d, "date"))
+            .or_else(|| get("created").map(|d| (d, "created")));
+        let (dates, said_from) = candidates(
+            written.as_ref().map(|(d, key)| (d.as_str(), *key)),
             &stem,
             split.body,
             Layout::default().is_memory(rel),
             get("modified").as_deref(),
-        );
+        )
+        .into_iter()
+        .unzip();
+        let lines = Lines {
+            owner: get("owner"),
+            confirmed: get("confirmed"),
+            review: get("review"),
+            status: get("status"),
+        };
+        let own_title = get("title").or(heading);
         let supersedes = match fm.and_then(|f| f.get("supersedes")) {
             Some(Value::List(v)) => Some(v.join("\n")),
             other => text_of(other),
+        };
+        let said = match place {
+            Place::Kept if named_private(rel) => Place::Private,
+            place => place,
         };
         Note {
             id: get("id").and_then(|s| Uuid::parse_str(&s).ok()),
             key: rel_key(rel),
             dates,
+            said_from,
             corrects: get("corrects"),
             supersedes,
-            title: get("title").or(heading).unwrap_or(stem),
+            title: own_title.clone().unwrap_or(stem),
+            own_title,
             tags,
             kind: Kind::from_value(get("kind")),
             owner: owner(&split),
-            review: get("review").and_then(|s| s.parse().ok()),
-            disclosure: disclosure(&split, place),
+            review: lines.review.as_deref().and_then(|s| s.parse().ok()),
+            confirmed: lines.confirmed.as_deref().and_then(|s| s.parse().ok()),
+            status: lines
+                .status
+                .clone()
+                .filter(|s| matches!(s.as_str(), "open" | "done")),
+            lines: split.fm.is_ok().then_some(lines),
+            disclosure: disclosure(&split, said),
+            silent: silent(&split, place),
             body: split.body.to_string(),
             links: wikilinks(split.body),
             hash: Sha256::digest(raw.as_bytes()).into(),

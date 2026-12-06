@@ -33,7 +33,15 @@ fn query(text: &str) -> Query<'_> {
 
 fn search(f: &Fixture, q: &Query<'_>) -> Found {
     let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
+    f.pass(&mut idx);
+    idx.search(q, None).unwrap()
+}
+
+/// `search` with the whole vault chosen as the shared folder.
+fn company_search(f: &Fixture, q: &Query<'_>) -> Found {
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
     idx.search(q, None).unwrap()
 }
 
@@ -150,7 +158,48 @@ fn a_file_time_never_dates_a_note() {
     f.put("a.md", "quince\n");
     let found = words(&f, "quince");
     assert_eq!(found.hits[0].said, None);
-    assert!(found.hits[0].modified.is_some());
+    assert_eq!(found.hits[0].changed, None);
+}
+
+#[test]
+fn an_undated_note_shows_first_seen_and_is_never_latest() {
+    let f = Fixture::new();
+    f.put(
+        "watering.md",
+        "---\ntitle: Watering decision\ndate: 2026-10-01\n---\nThe decision on watering: water the tomatoes every second morning.\n",
+    );
+    f.put(
+        "notes/watering.md",
+        "watering decision: water the tomatoes at dusk, every day.\n",
+    );
+    let latest = ask(&f, "latest decision on watering");
+    assert_eq!(paths(&latest), ["watering.md", "notes/watering.md"]);
+    let undated = hit(&latest, "notes/watering.md");
+    assert_eq!(undated.said, None);
+    assert_eq!(undated.first_seen, super::today());
+}
+
+#[test]
+fn a_restored_folder_does_not_read_as_news() {
+    let f = Fixture::new();
+    let text = "---\ndate: 2026-03-02\n---\nquince cuttings go in the shade house\n";
+    f.put("a.md", text);
+    words(&f, "quince");
+    f.put("restored/a.md", text);
+    let found = words(&f, "quince");
+    let copy = hit(&found, "restored/a.md");
+    assert_eq!(copy.said, Some(date(2026, 3, 2)));
+    assert_eq!(copy.changed, None);
+    assert_eq!(copy.first_seen, super::today());
+}
+
+#[test]
+fn changed_is_the_day_brain_saw_the_words_change() {
+    let f = Fixture::new();
+    f.put("a.md", "quince cuttings go in the shade house\n");
+    words(&f, "quince");
+    f.put("a.md", "quince cuttings go in the glasshouse\n");
+    assert_eq!(words(&f, "quince").hits[0].changed, Some(super::today()));
 }
 
 const OLD_ID: &str = "0195f2e0-0000-7000-8000-0000000000d1";
@@ -179,6 +228,26 @@ fn a_corrected_note_is_shown_overtaken_under_its_correction() {
     );
     assert!(hit(&found, "0-inbox/correction.md").added);
     assert!(!hit(&found, "plan/old-plan.md").added);
+}
+
+/// A note given an id after brain first saw it keeps its first record, under another id; a
+/// correction names the id the file holds, and finds it.
+#[test]
+fn a_correction_finds_a_note_by_the_id_its_file_holds() {
+    let f = Fixture::new();
+    f.put("plan/old-plan.md", "point the quince at the copy\n");
+    words(&f, "quince");
+    old_note(&f);
+    f.put(
+        "0-inbox/correction.md",
+        &format!("---\ncorrects: {OLD_ID}\n---\ndone already\n"),
+    );
+    let found = words(&f, "quince");
+    assert_ne!(hit(&found, "plan/old-plan.md").note.to_string(), OLD_ID);
+    assert_eq!(
+        hit(&found, "plan/old-plan.md").overtaken_by.as_deref(),
+        Some("0-inbox/correction.md")
+    );
 }
 
 #[test]
@@ -330,40 +399,9 @@ fn a_private_overtaker_is_not_shown_to_search_company() {
         rerank: false,
         ..query("quince")
     };
-    let found = search(&f, &q);
+    let found = company_search(&f, &q);
     assert_eq!(paths(&found), ["old.md"]);
     assert_eq!(found.hits[0].overtaken_by, None);
-}
-
-/// An index built before notes were dated gains the columns, rereads and keeps its vectors.
-#[test]
-fn an_existing_index_gets_its_dates_on_upgrade() {
-    let f = Fixture::new();
-    f.put("a.md", "2026-11-24 rulings: alpha\n");
-    let mut idx = f.index();
-    idx.reindex(&f.vault()).unwrap();
-    idx.embed_pending(&brain_index::HashEmbedder::new(8), 10)
-        .unwrap();
-    drop(idx);
-    // As 0.2.5 left it: schema 1, and the rules every index was built under before dates.
-    let c = f.sql();
-    for column in ["said", "corrects", "supersedes"] {
-        c.execute(&format!("ALTER TABLE notes DROP COLUMN {column}"), [])
-            .unwrap();
-    }
-    c.execute_batch(
-        "UPDATE meta SET value = '1' WHERE key = 'schema_version';
-         UPDATE meta SET value = '3' WHERE key = 'rules';",
-    )
-    .unwrap();
-    brain_index::db::open(&f.db(), &brain_index::db::INDEX_MIGRATIONS[..1]).unwrap();
-    f.index().reindex(&f.vault()).unwrap();
-    let said: String = c
-        .query_row("SELECT said FROM notes_shared", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(said, "2026-11-24");
-    assert_eq!(f.count("SELECT count(*) FROM embeddings"), 1);
-    assert_eq!(f.count("SELECT embedded FROM notes"), 1);
 }
 
 /// Each one-name declaration in `new.md` against `old_note`'s neighbours, and whether any is marked.
@@ -448,7 +486,7 @@ fn a_name_two_views_disagree_on_marks_nothing_in_either() {
         rerank: false,
         ..query("quince")
     };
-    let found = search(&f, &company);
+    let found = company_search(&f, &company);
     assert!(
         found.hits.iter().all(|h| h.overtaken_by.is_none()),
         "{:?}",
@@ -543,6 +581,7 @@ fn a_framed_question_finds_its_topic() {
     let found = ask(&f, "what was the latest decision we made on hall rental");
     assert!(!is_gap(&found));
     assert_eq!(paths(&found), ["fees.md"]);
+    assert!(found.near.is_empty(), "answered, so nothing is only close");
 }
 
 #[test]

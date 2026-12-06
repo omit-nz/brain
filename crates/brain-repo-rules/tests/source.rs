@@ -321,6 +321,46 @@ fn one_connection_opener() {
     assert_eq!(connection_openers(&home), Vec::<String>::new());
 }
 
+const FILES_RS: &str = "crates/brain-index/src/files.rs";
+
+/// The data files are named once, in `files.rs`: a second spelling opens a file the writer no
+/// longer keeps, as `index.db` did after the store came.
+fn data_file_names(sources: &[Source]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|s| s.path != FILES_RS)
+        .flat_map(|s| {
+            ["index.db", "index-2.db", "store.db"]
+                .into_iter()
+                .filter(|name| s.text.contains(name))
+                .map(|name| format!("{}: names {name} outside {FILES_RS}", s.path))
+        })
+        .collect()
+}
+
+#[test]
+fn the_index_is_opened_by_one_name() {
+    assert_eq!(data_file_names(&repo_sources()), Vec::<String>::new());
+    let quoted = [src(
+        "brain",
+        "crates/brain/src/cli.rs",
+        r#"dirs.data.join("index.db")"#,
+    )];
+    assert_eq!(data_file_names(&quoted).len(), 1);
+    let comment = [src(
+        "brain",
+        "crates/brain/src/mcp.rs",
+        "// opens index-2.db",
+    )];
+    assert_eq!(data_file_names(&comment).len(), 1);
+    let home = [src(
+        "brain-index",
+        FILES_RS,
+        r#"pub const INDEX: &str = "index-2.db";"#,
+    )];
+    assert_eq!(data_file_names(&home), Vec::<String>::new());
+}
+
 fn clock_allows(sources: &[Source]) -> Vec<String> {
     sources
         .iter()

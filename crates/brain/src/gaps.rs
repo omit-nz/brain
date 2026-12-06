@@ -1,8 +1,9 @@
 //! Gaps: questions no note answered, logged against the nearest area and filled once a note
 //! answers them.
 
+use crate::daemon::test_ms;
 use brain_index::activity::Activity;
-use brain_index::{Hit, Index, Query, Scope, embed, is_gap};
+use brain_index::{Hit, Index, Query, Scope, Scores, embed, is_gap};
 use brain_platform::clock::Clock;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -17,24 +18,24 @@ pub fn area(hits: &[Hit]) -> Option<String> {
     Some(folder.to_string())
 }
 
-/// A test that needs a long recheck sets this; release builds never read it.
+/// A test that needs a long recheck sets this.
 fn pause() {
-    if cfg!(debug_assertions)
-        && let Ok(ms) = std::env::var("BRAIN_TEST_RECHECK_PAUSE_MS")
-        && let Ok(ms) = ms.parse()
-    {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+    if let Some(pause) = test_ms("BRAIN_TEST_RECHECK_PAUSE_MS") {
+        std::thread::sleep(pause);
     }
 }
 
 /// Searches the newest open gaps again and fills each one a note now answers. Returns how many
-/// were filled.
+/// were filled. `scores` is what earlier rechecks were told by the cross-encoder; what the last one
+/// did not ask for is forgotten first, so a recheck that fails does not hold up the forgetting.
 pub fn recheck(
     index: &Index,
     activity: &Activity,
     provider: Option<&dyn EmbeddingProvider>,
     clock: &dyn Clock,
+    scores: &mut Scores,
 ) -> anyhow::Result<usize> {
+    scores.keep_asked();
     let mut filled = 0;
     for gap in activity.open_gaps(RECHECK)? {
         pause();
@@ -46,10 +47,12 @@ pub fn recheck(
             rerank: embed::runtime().is_ok(),
             today: clock.today(),
         };
-        if !is_gap(&index.search(&q, provider)?) {
-            activity.fill_gap(gap.id, clock.now())?;
-            activity.count(clock.today(), Event::GapFilled, Some(gap.door))?;
-            filled += 1;
+        if !is_gap(&index.search_remembering(&q, provider, scores)?) {
+            // A save may have taken the gap back since it was read.
+            if activity.fill_gap(gap.id, clock.now())? {
+                activity.count(clock.today(), Event::GapFilled, Some(gap.door))?;
+                filled += 1;
+            }
         }
     }
     Ok(filled)

@@ -54,7 +54,7 @@ pub struct Verdicts {
 
 impl Verdicts {
     pub fn open(path: &Path) -> anyhow::Result<Verdicts> {
-        let conn = db::open(path, MIGRATIONS)?;
+        let conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
         conn.busy_timeout(BUSY)?;
         Ok(Verdicts { conn })
     }
