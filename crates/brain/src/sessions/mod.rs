@@ -607,8 +607,8 @@ fn purge_calls<'a>(dirs: &Dirs, sessions: impl Iterator<Item = &'a String>) -> a
 /// of the traces, which goes first so that a failure there leaves the exchanges to be found by
 /// the next try. A session still open may quote the chat, and would be read with the words in it
 /// once it ends, so the files not yet quiet are read first, `budget` bytes of them. Whether
-/// nothing is owed any more: false while files are still to read, or another program holds the
-/// store's log.
+/// nothing is owed any more: false while files are still to read or could not be read, or another
+/// program holds the store's log.
 pub fn forget_quoted(
     dirs: &Dirs,
     projects: &Path,
@@ -628,7 +628,7 @@ pub fn forget_quoted(
         "the calls answered from a session that quoted them could not be purged from the traces",
     )?;
     let all = store.delete(&which, &BTreeSet::new(), now)?;
-    Ok(read.left == 0 && !all.log_kept)
+    Ok(read.left == 0 && read.failed.is_empty() && !all.log_kept)
 }
 
 /// What a delete reaches beyond what was named, and what it cannot reach.
@@ -1047,6 +1047,33 @@ mod tests {
         assert!(!h.forget(&words, 1));
         assert!(!h.found("shino"));
         assert!(h.forget(&words, 1));
+        assert!(h.found("celadon"));
+    }
+
+    /// Words stay owed while a file cannot be read: it may quote them, and is read with them once
+    /// it can be.
+    #[cfg(unix)]
+    #[test]
+    fn quoted_words_are_owed_until_a_file_that_could_not_be_read_is_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = Home::new();
+        h.session("s1", "celadon", 3);
+        h.session("s2", "tenmoku", 1);
+        let words = ["the tenmoku glaze"];
+        let file = h.dir.path().join("projects/p/s2.jsonl");
+        let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+
+        let done = h.forget(&words, 1 << 20);
+        mode(0o600);
+
+        assert!(!done, "the words were let go with a file unread");
+        assert!(!h.found("tenmoku"));
+        assert!(h.forget(&words, 1 << 20));
+        assert!(
+            !h.found("tenmoku"),
+            "the file was read with the words in it"
+        );
         assert!(h.found("celadon"));
     }
 
