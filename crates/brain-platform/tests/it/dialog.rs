@@ -50,7 +50,7 @@ mod stubbed {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use brain_platform::dialog::{Answer, run};
+    use brain_platform::dialog::{Answer, run, run_with};
 
     fn stub(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("stub");
@@ -107,5 +107,35 @@ mod stubbed {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
         assert!(!dir.path().join("pwned").exists());
         assert!(!std::path::Path::new("pwned").exists());
+    }
+
+    #[test]
+    fn a_windows_text_is_on_stdin_not_in_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let (args, input) = (dir.path().join("args"), dir.path().join("input"));
+        let program = stub(
+            dir.path(),
+            &format!(
+                "echo \"$@\" > '{}'; cat > '{}'",
+                args.display(),
+                input.display()
+            ),
+        );
+        let name = "Ana Example";
+        let words = format!(r#"{{"text":"{name}"}}"#);
+        run_with(&program, &[], true, Some(words.as_bytes())).unwrap();
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), words);
+        assert!(!std::fs::read_to_string(&args).unwrap().contains(name));
+    }
+
+    #[test]
+    fn a_stand_in_that_never_reads_stdin_is_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = stub(dir.path(), "exit 0");
+        let big = vec![b'x'; 1 << 20];
+        assert_eq!(
+            run_with(&program, &[], true, Some(&big)).unwrap(),
+            Answer::Yes
+        );
     }
 }

@@ -1,9 +1,9 @@
 //! The one place a system window opens: it asks a person one yes or no and answers by exit
 //! status, so nothing parses what a window printed.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 
@@ -14,6 +14,19 @@ buttons {\"Not now\", (item 3 of argv)} default button \"Not now\" cancel button
 giving up after 300
     if gave up of the result then error number -128
 end run";
+
+/// The fixed script of a window whose words arrive on standard input as one JSON object
+/// `{title, text, yes}`, so none of them is in an argument, the process list or the script.
+const PRIVATE_SCRIPT: &str = "ObjC.import('Foundation');
+const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+const words = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)));
+const app = Application.currentApplication();
+app.includeStandardAdditions = true;
+const answer = app.displayDialog(words.text, {withTitle: words.title, buttons: ['Not now', words.yes], defaultButton: 'Not now', cancelButton: 'Not now', givingUpAfter: 300});
+if (answer.gaveUp) throw new Error('gave up (-128)');";
+
+/// The most of a private window's text that is shown.
+const PRIVATE_TEXT_CHARS: usize = 500;
 
 /// What a window asks.
 pub enum Ask<'a> {
@@ -65,6 +78,24 @@ pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
     run(Path::new(OSASCRIPT), &args, false)
 }
 
+/// Like `ask`, but the words reach the window's process on its standard input, so a name in them
+/// is never in a process list. The text is cut at `PRIVATE_TEXT_CHARS`.
+pub fn ask_private(title: &str, text: &str, yes: &str) -> io::Result<Answer> {
+    let text: String = text.chars().take(PRIVATE_TEXT_CHARS).collect();
+    let words = serde_json::json!({"title": title, "text": text, "yes": yes}).to_string();
+    if let Some(stub) = stand_in() {
+        return run_with(&stub, &[], true, Some(words.as_bytes()));
+    }
+    if !supported() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "windows are macOS only at first",
+        ));
+    }
+    let args = ["-l", "JavaScript", "-e", PRIVATE_SCRIPT].map(str::to_string);
+    run_with(Path::new(OSASCRIPT), &args, false, Some(words.as_bytes()))
+}
+
 /// What `osascript` is given for `ask`.
 pub fn osascript_args(ask: &Ask<'_>) -> Vec<String> {
     let Ask::Confirm { title, text, yes } = ask;
@@ -76,7 +107,32 @@ pub fn osascript_args(ask: &Ask<'_>) -> Vec<String> {
 /// Runs a program that answers by exit status: 0 is the yes button; 1 is a no when it is a stub
 /// or says a person cancelled; anything else, or a program that cannot start, is an error.
 pub fn run(program: &Path, args: &[String], stub: bool) -> io::Result<Answer> {
-    let out = Command::new(program).args(args).output()?;
+    run_with(program, args, stub, None)
+}
+
+/// `run`, with `input` on the program's standard input. A program that ends without reading it is
+/// not an error.
+pub fn run_with(
+    program: &Path,
+    args: &[String],
+    stub: bool,
+    input: Option<&[u8]>,
+) -> io::Result<Answer> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // The words are small enough for a pipe to hold, so this never waits for the program.
+        let _ = stdin.write_all(input);
+    }
+    let out = child.wait_with_output()?;
     let said = String::from_utf8_lossy(&out.stderr);
     match out.status.code() {
         Some(0) => Ok(Answer::Yes),
