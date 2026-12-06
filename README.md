@@ -77,6 +77,7 @@ Claude Code loads only the start of a project's `MEMORY.md`. When a followed one
 - An archived file you move back by hand while its source is still gone is archived again. (`an_archived_file_moved_back_while_its_source_is_gone_is_archived_again`)
 - After you follow a different folder, memories archived before are not brought back; one that returns is copied afresh, and the archived file stays. brain no longer tracks that file, so deleting it purges nothing. (`another_followed_folder_restores_nothing_and_takes_no_id`)
 - `brain import` of an archived memory's source writes a fresh copy with a new id, and the archived file stays. brain no longer tracks that file, so deleting it purges nothing. (`an_import_copies_an_archived_memory_afresh`)
+- A store restored from its daily copy forgets every no a guest gave after that copy was made, so brain would record that guest again. (`a_no_written_after_the_latest_copy_is_gone_with_a_restored_store`)
 
 ## Connect your AI
 

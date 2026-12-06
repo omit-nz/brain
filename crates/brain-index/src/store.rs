@@ -4,6 +4,7 @@
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Context;
 use brain_note::mark;
@@ -60,6 +61,7 @@ pub(crate) fn said_key(kind: &str, door: Door) -> String {
 pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/store/0001_store.sql"),
     include_str!("../migrations/store/0002_shown.sql"),
+    include_str!("../migrations/store/0003_people.sql"),
 ];
 
 /// The store does not exist yet: brain is still making it.
@@ -150,7 +152,7 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Store {
@@ -159,6 +161,13 @@ impl Store {
     pub fn open(data: &Path) -> anyhow::Result<Store> {
         let conn = db::open_existing(&data.join(files::STORE), MIGRATIONS, Durability::Full)?
             .ok_or(Updating)?;
+        Ok(Store { conn })
+    }
+
+    /// The store as it is, for a caller that must neither make nor migrate it and cannot wait
+    /// long: a missing one or one behind is `Updating`, and a lock held past `busy` is an error.
+    pub fn open_current(data: &Path, busy: Duration) -> anyhow::Result<Store> {
+        let conn = db::open_current(&data.join(files::STORE), MIGRATIONS, busy)?;
         Ok(Store { conn })
     }
 
