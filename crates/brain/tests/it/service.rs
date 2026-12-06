@@ -435,6 +435,58 @@ fn own_agent(s: &Setup) -> (PathBuf, String) {
     (agent, plist)
 }
 
+/// The watch's login item of the person's own brain, the one with no `BRAIN_HOME`.
+#[cfg(target_os = "macos")]
+fn own_watch_agent(s: &Setup) -> (PathBuf, String) {
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.meet-watch.plist");
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    let plist = brain_platform::service::meet_watch_plist(
+        Path::new("/Users/sam/brain"),
+        Path::new("/Users/sam/watch.log"),
+        None,
+    );
+    fs::write(&agent, &plist).unwrap();
+    (agent, plist)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brain_leaves_the_persons_watch_item_alone() {
+    let s = Setup::new(true);
+    let (agent, before) = own_watch_agent(&s);
+    let out = install_watch(&s, true);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("belongs to another brain"), "{said}");
+    assert!(said.contains("`brain meet watch` in a terminal"), "{said}");
+    assert_eq!(fs::read_to_string(&agent).unwrap(), before);
+    assert!(s.stub.calls().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brain_stops_no_watch_item_of_the_person() {
+    let s = Setup::new(true);
+    s.h.init();
+    let (agent, before) = own_watch_agent(&s);
+    s.stub.watch_loaded();
+    let out = s.brain(&["stop"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("belongs to another brain"), "{said}");
+    assert_eq!(fs::read_to_string(&agent).unwrap(), before);
+    let calls = s.stub.calls();
+    assert!(
+        calls
+            .iter()
+            .all(|c| !c.starts_with("bootout") && !c.starts_with("disable")),
+        "{calls:?}"
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_scratch_brain_leaves_the_persons_login_item_alone() {

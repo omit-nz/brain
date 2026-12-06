@@ -116,8 +116,8 @@ fn agent_file(label: &str) -> PathBuf {
     Path::new("Library/LaunchAgents").join(format!("{label}.plist"))
 }
 
-/// The person's one login item and the `launchctl` that loads it, named by the paths the caller
-/// passes, so a test can hand it a stub.
+/// The person's login items (the daemon's and the watch's) and the `launchctl` that loads them,
+/// named by the paths the caller passes, so a test can hand it a stub.
 pub struct Launchctl {
     pub program: PathBuf,
     pub home: PathBuf,
@@ -126,8 +126,8 @@ pub struct Launchctl {
 }
 
 impl Launchctl {
-    /// Refuses a brain run under `BRAIN_HOME` the login item `label` of another: there is one per
-    /// person, so a scratch brain would otherwise become what starts at their next login. Their
+    /// Refuses a brain run under `BRAIN_HOME` the login item `label` of another: there is one of
+    /// each per person, so a scratch brain would otherwise become what starts at their next login. Their
     /// own brain, with no `BRAIN_HOME`, may always take it back.
     pub fn check_owner(&self, label: &str) -> io::Result<()> {
         let Some(brain_home) = &self.brain_home else {
@@ -148,8 +148,13 @@ impl Launchctl {
         if theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)) {
             Ok(())
         } else {
+            let instead = if label == MEET_WATCH_LABEL {
+                "brain meet watch"
+            } else {
+                "brain daemon"
+            };
             Err(io::Error::other(format!(
-                "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
+                "the login item {} belongs to another brain, so it is left as it is; run `{instead}` in a terminal for this one",
                 path.display()
             )))
         }
