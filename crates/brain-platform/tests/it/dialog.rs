@@ -1,6 +1,6 @@
 #[cfg(not(target_os = "macos"))]
 use brain_platform::dialog::ask;
-use brain_platform::dialog::{Ask, can_ask, osascript_args, private_args, supported};
+use brain_platform::dialog::{Ask, can_ask, osascript_args, supported};
 
 #[test]
 fn the_script_does_not_depend_on_the_text() {
@@ -30,6 +30,8 @@ fn the_script_does_not_depend_on_the_text() {
 fn a_windows_script_is_fixed() {
     use std::io::Write;
     use std::process::{Command, Stdio};
+
+    use brain_platform::dialog::private_args;
 
     let args = private_args();
     assert_eq!(args[..3], ["-l", "JavaScript", "-e"]);
