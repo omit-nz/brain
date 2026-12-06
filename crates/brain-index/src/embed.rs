@@ -3,7 +3,7 @@
 //! known-good text, the embedder is blamed and nothing is marked, so the queue resumes once it
 //! works again.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use jiff::civil::Date;
@@ -12,7 +12,7 @@ use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};
 use ort::environment::GlobalThreadPoolOptions;
 use rusqlite::params;
 
-use crate::Index;
+use crate::{Index, db, files};
 
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
 /// forever on a file it cannot load, so a truncated, foreign or non-library file is refused here,
@@ -154,6 +154,45 @@ fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<V
 }
 
 impl Index {
+    /// After a pass, takes over the vectors of `model` that the index in the data folder `data`
+    /// holds for text some note here holds, so what did not change is not embedded again. A
+    /// vector for text no note holds is left behind. Returns how many it took.
+    pub fn take_vectors(&mut self, data: &Path, model: &str) -> anyhow::Result<usize> {
+        let Some(from) = db::open_read_only(&data.join(files::INDEX))? else {
+            return Ok(0);
+        };
+        let rows: Vec<(Vec<u8>, Vec<u8>, String)> = from
+            .prepare("SELECT text_hash, data, used FROM vectors WHERE model = ?1 AND recipe = ?2")?
+            .query_map(params![model, RECIPE], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let tx = self.conn.transaction()?;
+        let mut taken = 0;
+        for (hash, vector, used) in rows {
+            taken += tx.execute(
+                "INSERT INTO vectors(model, recipe, text_hash, data, used)
+                 SELECT ?1, ?2, ?3, ?4, ?5
+                 WHERE EXISTS (SELECT 1 FROM notes WHERE text_hash = ?3)
+                 ON CONFLICT DO NOTHING",
+                params![model, RECIPE, hash, vector, used],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES ('model', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [model],
+        )?;
+        tx.execute(
+            "UPDATE notes SET embedded = 1 WHERE EXISTS (
+                 SELECT 1 FROM vectors v
+                 WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash)",
+            params![model, RECIPE],
+        )?;
+        tx.commit()?;
+        Ok(taken)
+    }
+
     /// Embeds every pending note, the newest first (one with no mtime was saved moments ago).
     /// Each vector made is marked used `today`.
     pub fn embed_pending(

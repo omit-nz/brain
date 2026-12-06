@@ -82,7 +82,7 @@ Rulings where the spec is silent:
 - Test: `crates/brain-index/tests/it/embed.rs`
 
 **Interfaces:**
-- Produces: `impl Index { pub fn take_vectors(&mut self, data: &Path) -> anyhow::Result<usize> }`: after this index's pass has read its notes, copies the vectors of this `RECIPE` from the index in the data folder `data` whose `text_hash` some row here holds (so a vector for a retired passage is never carried over: spec:165), ignoring ones held, and marks those rows `embedded`. Returns how many.
+- Produces: `impl Index { pub fn take_vectors(&mut self, data: &Path, model: &str) -> anyhow::Result<usize> }`: after this index's pass has read its notes, copies the vectors of this `RECIPE` from the index in the data folder `data` whose `text_hash` some row here holds (so a vector for a retired passage is never carried over: spec:165), ignoring ones held, and marks those rows `embedded`. Returns how many.
 
 - [ ] **Step 1: Write the failing tests** (add a crate-level stub of `take_vectors` first so the test compiles and fails on its assertion). `vectors_taken_from_another_index_are_not_made_again`: index a vault of two notes and embed with `HashEmbedder`; in a second data folder over a copy of the vault with one note edited, `reindex`, then `take_vectors` from the first, then `embed_pending`: `done == 1`, `pending == 0`. `a_retired_vector_is_not_taken`: the edited note's old vector is absent from the second index.
 - [ ] **Step 2: Run** `scripts/test.sh -p brain-index vectors_taken`. Expected: FAIL to compile.

@@ -360,3 +360,48 @@ fn a_vector_of_another_model_is_made_again() {
         3
     );
 }
+
+fn copy_vault(from: &Fixture, to: &Fixture) {
+    for entry in fs::read_dir(from.vault.path()).unwrap() {
+        let p = entry.unwrap().path();
+        fs::copy(&p, to.vault.path().join(p.file_name().unwrap())).unwrap();
+    }
+}
+
+#[test]
+fn vectors_taken_from_another_index_are_not_made_again() {
+    let first = Fixture::with_notes(2);
+    let mut idx = first.indexed();
+    let hash = HashEmbedder::new(8);
+    idx.embed_pending(&hash, 10, crate::today()).unwrap();
+
+    let second = Fixture::new();
+    copy_vault(&first, &second);
+    second.put("n001.md", "note number 1 corrected\n");
+    let mut other = second.index();
+    second.pass(&mut other);
+    let taken = other.take_vectors(first.data.path(), "hash").unwrap();
+    assert_eq!(taken, 1);
+    let e = other.embed_pending(&hash, 10, crate::today()).unwrap();
+    assert_eq!((e.done, e.pending), (1, 0));
+}
+
+#[test]
+fn a_retired_vector_is_not_taken() {
+    let first = Fixture::with_notes(2);
+    let mut idx = first.indexed();
+    let hash = HashEmbedder::new(8);
+    idx.embed_pending(&hash, 10, crate::today()).unwrap();
+
+    let second = Fixture::new();
+    copy_vault(&first, &second);
+    second.put("n001.md", "note number 1 corrected\n");
+    let mut other = second.index();
+    second.pass(&mut other);
+    other.take_vectors(first.data.path(), "hash").unwrap();
+    let held: i64 = rusqlite::Connection::open(second.db())
+        .unwrap()
+        .query_row("SELECT count(*) FROM vectors", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 1);
+}
