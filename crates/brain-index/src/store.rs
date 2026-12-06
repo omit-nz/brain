@@ -299,9 +299,16 @@ impl Store {
     }
 
     /// Shares `folder` of the vault `vault`, asked for when sharing had been turned off `offs`
-    /// times: nothing, and `false`, when it has been turned off since. A person's yes in a window
-    /// is the one reason to, so the daemon is the one caller.
-    pub fn grant_share(&self, vault: &str, folder: &str, offs: u64) -> anyhow::Result<bool> {
+    /// times: nothing, and `false`, when it has been turned off since. `kept` is written in the same
+    /// commit, so a stop never leaves a grant with the window still open on record. A person's yes
+    /// in a window is the one reason to, so the daemon is the one caller.
+    pub fn grant_share(
+        &self,
+        vault: &str,
+        folder: &str,
+        offs: u64,
+        kept: &[(&str, &str)],
+    ) -> anyhow::Result<bool> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         if self.share_offs()? != offs {
             return Ok(false);
@@ -311,6 +318,9 @@ impl Store {
             params![folder, vault],
         )?;
         anyhow::ensure!(rows == 1, "brain has no record of this vault");
+        for (key, value) in kept {
+            self.set_meta(key, value)?;
+        }
         tx.commit()?;
         Ok(true)
     }
