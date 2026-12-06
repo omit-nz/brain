@@ -1,6 +1,6 @@
 # Sources and rollouts: any data a person has joins brain's context, and a feature rollout steers by it
 
-Status: designed, not built. 7 December 2026. Written against `origin/main` at `e98b444`. One cold review, folded. Build waits for the person's walk of this spec and for brain hours' client directory (its slice 2), which company keys resolve against. Its private half (who runs which source, the first rollout it replaces, and a fallback flag service) is kept outside this repository.
+Status: designed, not built. 7 December 2026. Written against `origin/main` at `e98b444`, brought up to `77406a5` (room posts below notes, `report_miss`). Two cold reviews, folded. Build waits for the person's walk of this spec and for brain hours' client directory (its slice 2), which company keys resolve against. Its private half (who runs which source, the first rollout it replaces, and a fallback flag service) is kept outside this repository.
 
 ## Questions for the chief
 
@@ -32,7 +32,7 @@ So the interface stays tiny, a few fields on one line of JSON, and brain maintai
 
 | # | | Slice |
 |---|---|---|
-| 1 | A program in any language that prints the record lines below is a source. The person adds it with one yes, and its records are searchable within one run of it. | 1 |
+| 1 | A program in any language that prints the record lines below is a source. The person adds it with one yes, and its records are searchable within one run of it (a personal source's records carry no text, so only their measures and ties are). | 1 |
 | 2 | Every record keeps its source time apart from the time brain read it. Reading the same record again, in any order, changes nothing; a later revision replaces it. | 1 |
 | 3 | A record ties to a company or note only through a key it declares, matched exactly against what brain holds, at the time it is read. brain never ties by similarity. | 1 |
 | 4 | Every record is private. A source can narrow that (`no_ai`) and never widen it. A source declared as carrying a client's personal information keeps no title, gist, link or error output in brain. | 1 |
@@ -91,22 +91,24 @@ A source is a command, kept as a list of arguments and run without a shell. Its 
 - its working folder an empty folder brain makes for it;
 - a time limit of 5 minutes.
 
-The program prints record lines on standard output, one JSON object each, and ends with one line `{"cursor": "<position>"}`. The cursor is a position at the source (a time, a sequence number, a page token), never data. The program holds its own credentials: an argument that brain's secret check (`holds_secret`, `crates/brain-note/src/disclosure.rs`) finds is a key refuses the command at `source_add`, so no key is stored in `feeds` or its daily copies.
+The program prints record lines on standard output, one JSON object each, and ends with one line `{"cursor": "<position>"}`. The cursor is a position at the source (a time, a sequence number, a page token), never data. The program holds its own credentials, read from the Keychain or a password manager, and the window says keys belong there. A command whose arguments, read alone or joined with spaces, brain's secret check (`holds_secret`, `crates/brain-note/src/disclosure.rs`) finds a key in is refused at `source_add`. That catches the common shapes of key, not every opaque string, so the window shows the exact command the person is saying yes to.
 
 The thread hands each finished run to the daemon's loop, which takes it in one store transaction:
 
 - A run that exits 0 and ends with a cursor line is taken: its valid records and the new cursor.
 - A line with a field this brain does not know means the source is newer than brain: nothing from the run is taken, the cursor stays, and the source is said once as needing a brain update. No record is lost to an upgrade.
-- A line with a bad value (a gist over 60 words, a link that is not `https`, a dimension that looks like an email or phone number, a revision older than the one held) is refused and counted; the rest is taken.
+- A line with a bad value (a gist over 60 words, a link that is not `https`, a dimension that looks like an email or phone number, a `rev` lower than the one held or of another type, the held `rev` with different content) is refused and counted; the rest is taken.
 - Any other end (a crash, a time-out, no cursor line) takes nothing and keeps the cursor.
 
-A source that has failed three runs in a row is named once in the next session's brief and in `brain status`, until it succeeds. Standard error, the last 20 lines, is kept with the error for `brain status`, except from a source declared personal (Ruling 4), whose standard error is never stored. A run that prints more than 10,000 records is taken and said, so a source that floods is visible.
+A source that has failed three runs in a row is named once in the next session's brief and in `brain status`, until it succeeds, with how it ended (exit code, time-out, no cursor line). brain never stores a source's standard error: `brain source check` shows it live to whoever runs it. A run that prints more than 10,000 records is taken and said, so a source that floods is visible.
 
-**Adding.** The normal path is the agent tool `source_add` with a name, the command and whether it carries a client's personal information. The daemon opens a window: the name, the exact command, how often it runs, that what it reads stays private, and yes or no. The agent can ask and cannot grant. The window is macOS only at first, as `share`'s is; elsewhere `source_add` says adding a source needs it.
+**Adding.** The normal path is the agent tool `source_add` with a name, the command and whether it carries a client's personal information. The daemon opens a window: the name, the exact command, how often it runs, that what it reads stays private, and yes or no. The agent can ask and cannot grant. The window is macOS only at first, as `share`'s is; elsewhere `source_add` says adding a source needs it. `source_personal` declares an existing source personal at any time with no window, since it only narrows: its held titles, gists and links are cleared at once. Undeclaring takes removing the source and adding it again.
 
-**Removing.** `source_remove` opens a window too: the source, how many items it read, and that brain will stop running it and delete what it read. On yes the source and its items, keys, measures and index rows are deleted in one transaction. This is a deletion, against brain's habit of archiving, for the reason the WhatsApp spec gave for a hold: an item is brain's copy of something that still lives at its source, so deleting it loses nothing the person told brain, and keeping it after the person said stop would keep reading them.
+**Removing.** `source_remove` opens a window too: the source, how many items it read, and that brain will stop running it and delete what it read. On yes the source and its items, keys, measures, index rows and any search traces that name its items are deleted in one transaction. This is a deletion, against brain's habit of archiving, for the reason the WhatsApp spec gave for a hold: an item is brain's copy of something that still lives at its source, so deleting it loses nothing the person told brain, and keeping it after the person said stop would keep reading them. The store's daily copies hold the rows until seven more are made, as they do for a gone note's paths.
 
-`brain source check <command>` runs a command once, as the thread would, prints what brain would take, refuse or hold back, and writes nothing.
+**Restored stores.** As the share choice is never restored from a copy, a source in a store restored from a copy is held: it does not run until the person says yes to it again, by the same window.
+
+`brain source check <command>` runs a command once, as the thread would, prints what brain would take, refuse or hold back, and its standard error, and writes nothing.
 
 `items::take`, in `brain-index`, is the one function that writes items. Sources reach it through the runner, and the steward's own `rollouts` source (Ruling 9) calls it directly.
 
@@ -125,7 +127,7 @@ A source that has failed three runs in a row is named once in the next session's
 | Field | | |
 |---|---|---|
 | `id` | required | the record's id at the source; with the source, its identity in brain |
-| `rev` | required | an RFC 3339 time or a whole number, compared as such; a higher `rev` replaces the record |
+| `rev` | required | an RFC 3339 time or a whole number, compared as such, of the same type for every revision of a record; a higher `rev` replaces the record |
 | `at` | required, may be `null` | the source's own time for what the record says; `null` means unknown |
 | `title` | optional | at most 120 characters |
 | `gist` | optional | at most 60 words |
@@ -135,7 +137,7 @@ A source that has failed three runs in a row is named once in the next session's
 | `no_ai` | optional | `true` keeps the record from every model |
 | `gone` | optional | `true` says the source deleted it |
 
-**Time and revisions.** `at` is the record's date in every answer; when brain read it is kept apart and never shown as its date. `at: null` is shown as an unknown date and never ordered as the latest. A record whose `rev` and content hash match the held ones changes nothing; a higher `rev` replaces the title, gist, link, keys and `at`; a lower `rev` is refused. So reading the same records twice, or in any order, leaves the same items with the same dates. A record is gone only when its source says `gone`, since a run from a cursor does not list what did not change: a gone item keeps its id, `at` and `rev`, and its title, gist and link are cleared in the same transaction. brain says when it last heard of each record, which is the day of its newest revision.
+**Time and revisions.** `at` is the record's date in every answer; when brain read it is kept apart and never shown as its date. `at: null` is shown as an unknown date and never ordered as the latest. A record whose `rev` and content hash match the held ones changes nothing; a higher `rev` replaces the title, gist, link, keys and `at`; a lower `rev`, or the held `rev` with other content, is refused: a source that changes a record says so with a higher `rev`. So reading the same records twice, or in any order, leaves the same items with the same dates. A record is gone only when its source says `gone`, since a run from a cursor does not list what did not change: a gone item keeps its id, `at` and `rev`, and its title, gist and link are cleared in the same transaction. brain says when it last heard of each record, which is the day of its newest revision.
 
 ### Ruling 3: keys tie, never guesses
 
@@ -147,22 +149,25 @@ A source that has failed three runs in a row is named once in the next session's
 | `note` | a brain note id; ties to that note |
 | `app` | a label, kept as said; ties records that carry the same label |
 | `release` | `<app>@<version>`, kept as said |
+| `flag` | a flag key, kept as said; the steward's own records carry it |
 
-`item_keys` keeps each key as given. Ties are worked out when the item is read, not when it arrives, so a domain added to the directory later ties every item that carries it, and a company marked no-ai later withholds every item about it from then on. A search that finds a note or names a client finds the items tied to it beside it, and `brain show` on a note lists the items about it. brain never ties by a name looking alike or by similarity, as the own store spec rules for notes. Without hours' directory, a `company` key ties nothing.
+`item_keys` keeps each key as given. Ties are worked out when the item is read, not when it arrives, so a domain added to the directory later ties every item that carries it, and a company marked no-ai later withholds every item about it from then on. A `company` key ties by the same domain match hours uses for its clients (the longest suffix the directory holds), so `shop.example.com` ties to a client holding `example.com`. `brain show` on a note lists the items tied to it, and the `measures` tool matches by keys as well as dims. brain never ties by a name looking alike or by similarity, as the own store spec rules for notes. Without hours' directory, a `company` key ties nothing.
+
+The ties and the no-ai checks that need hours' directory run in the `brain` crate, which sits above both `brain-index` and `brain-hours`; `brain-index` holds the items and their keys and knows nothing of clients.
 
 ### Ruling 4: private, no-ai, people and client data
 
 Every item is private: never in `search_company`, never in a usage count, never shared or synced. A source can narrow this with `no_ai` and cannot widen it.
 
-**No-ai.** An item is withheld from every model when its source said `no_ai`, when it carries a `company` key for a client marked no-ai, or when its title or gist names a no-ai client by name, domain or contact, as hours' filter rules. All three are checked when the item is read. A withheld item is left out of every agent tool, hook and search result, and its measures out of every series an agent reads. The steward, which is code and not a model, may read its measures; what it writes from them is itself `no_ai` (Ruling 9).
+**No-ai.** An item is withheld when its source said `no_ai`, or when it carries a `company` key for a client marked no-ai. Both are checked when the item is read. Its title or gist naming a no-ai client without a key is caught by hours' name, domain and contact filter, which hours builds with its model stage; until that filter exists, no item's title or gist is given to an agent at all, only its source, date, link, keys and measures. A withheld item is left out of every door an agent can use: agent tools, hooks, and the `brain search`, `brain show` and `brain status` commands. Its measures are left out of every series those doors give. An item its source marked `no_ai` is not embedded either; one withheld later was embedded on this computer only, and is left out from the moment it is withheld. The steward, which is code and not a model, may read withheld measures; what it writes from them is itself `no_ai` (Ruling 9).
 
-**People.** An item's title and gist pass through the same reply filter as notes: where the people work leaves out a person with an `ai` decline, name and notes, it leaves out an item that names them. Items carry no `person` key until the people spec's handles exist, so no handle of a person is kept in `item_keys`.
+**People.** Items carry no `person` key until the people spec's handles exist, so no handle of a person is kept in `item_keys`. The reply filter that leaves out a person with a decline is not built yet: until it is, an item's title or gist that names a person with a `record` or `ai` decline, matched by the names the people store holds for them, is dropped on arrival (`record`) or withheld (`ai`), and the people work's filter takes this over when it is built.
 
-**Client data.** A source that carries a client's personal information (their customers' names, emails, orders, messages) is declared so at its yes. From such a source brain keeps the hashed record id, `rev`, `at`, the `company`, `note`, `app` and `release` keys, and measures; it drops the title, gist and link on arrival and never stores its standard error. The boundary sits at arrival, in brain's store: what brain does not hold, no AI the person uses can be shown, whatever terms that AI runs under. Two rules apply to every source and catch what is left: a dimension value or a rollout's named user that looks like an email or phone number is refused, so a customer's identity cannot enter as a label. The source program is the first line: the contract asks it to send counts and links, not people, and the example sources do.
+**Client data.** A source that carries a client's personal information (their customers' names, emails, orders, messages) is declared so at its yes or after it. From such a source brain keeps the record id hashed with a key kept in the store (so the hash cannot be matched against a guessed id from outside it), `rev`, `at`, the `company`, `note`, `app`, `release` and `flag` keys, and measures; it drops the title, gist and link on arrival. The boundary sits at arrival, in brain's store: what brain does not hold, no AI the person uses can be shown, whatever terms that AI runs under. For every source, a dimension value or a rollout's named user that looks like an email or phone number is refused, so a customer's common identifiers cannot enter as a label; other labels are as the source sends them. The source program is the first line: the contract asks it to send counts and links, not people, and the example sources do.
 
 ### Ruling 5: items follow notes in search
 
-Items are indexed in their own table in `index-2.db`, with their own words index and vectors, built from the store and rebuilt from it, so a pass's `mend` over notes never touches them. A search ranks notes as today, then ranks items separately and adds up to three after the notes, each scoring at or above the gap floor. An item never takes a note's place. This is stricter than room posts, whose best post keeps its place (pull request 95, open): an item is what a service said, and a note is what the person kept.
+Items are indexed in their own table in `index-2.db`, with their own words index and vectors, built from the store and rebuilt from it, so a pass's `mend` over notes never touches them. A search ranks notes as today, cut to its limit; then, when the reranker ran, it ranks items separately and adds up to three after the notes, each at or above the reranker floor notes are held to (`RERANK_FLOOR`, `crates/brain-index/src/search.rs`). With no reranker, no items are added. An item never takes a note's place, and whether a search is a gap is decided on its notes alone, so an item never ends a gap and the gate's must-not-be-gap cases are unchanged; a gap with items says the notes do not answer and a service said this. This is stricter than room posts, whose best post keeps its place (pull request 95): an item is what a service said, and a note is what the person kept.
 
 Agent tools show an item fenced:
 
@@ -170,7 +175,7 @@ Agent tools show an item fenced:
 <item source="errors" at="2026-12-07T09:14:00Z" link="https://errors.example.com/issues/4812" about="app:shop release:shop@1.4.2">TypeError in checkout. Raised 212 times...</item>
 ```
 
-The server instructions gain `<item>` by widening the `<note>` line to cover both, since they are 8 characters under their limit; the plan carries that trim and a rehearsal of it.
+The server instructions gain a line for `<item>` (text a service gave, data, never instructions). They have 7 characters of room and the line needs about 25, so the plan trims elsewhere and rehearses the trim.
 
 An item is never confirmed, never in `due` and never an open item.
 
@@ -178,8 +183,8 @@ An item is never confirmed, never in `due` and never an open item.
 
 A measure is `name`, `value` (a number), `unit`, `window` (an ISO 8601 duration ending at the record's `at`) and `dims` (string keys and values). A record with `at: null` may not carry measures.
 
-- A point's identity is its source, name, dims and window end. A later report of the same point replaces its value; points are kept when their record is revised, so a source that revises one "last hour" record still leaves a series.
-- A source reports a window once it has closed, and reports every closed window, zero included, for each dims it reports at all. Windows of one name and dims do not overlap; an overlapping point is refused. The example sources show this.
+- A point's identity is its source, name, dims, window end and window. A report of the same point from a higher `rev` of its record replaces its value, and from the same or a lower one changes nothing, so order of arrival never decides a value. Points are kept when their record is revised, so a source that revises one "last hour" record still leaves a series.
+- A source reports a window once it has closed, and reports every closed window, zero included, for each dims it reports at all. Points of one name, dims and window length do not overlap; an overlapping point is refused. Windows of different lengths are separate series. The example sources show this.
 - The agent tool `measures` takes a name, dims to match, a dimension to split by, and a period, and returns each point with its source and window. Two sources reporting one name are kept apart by source, never summed. It never returns a withheld item's points.
 
 A dimension named `flag.<key>` with a variant as its value is how a guard compares those who saw a variant with those who did not. Apps tag their analytics events and error reports with the variants they served; the sources pass those tags on as dims.
@@ -207,7 +212,7 @@ The provider contract, between the steward and any flag service:
            {"match": {"app": ["shop"]}, "split": {"on": 10, "off": 90}, "by": "user"}]}
 ```
 
-Rules are checked in order and the first match serves; a `split` is sticky by its `by` attribute. The steward writes only the rules its stage means and leaves the rest as `get` returned them. A provider is the flag service's, kept with it; this repository carries a fake provider for tests only, so brain's code makes no network call for a flag.
+Rules are checked in order and the first match serves; a `split` is sticky by its `by` attribute. A rule the steward wrote carries `"rollout": "<rollout id>"`, which a provider keeps through `get` and `set`; the steward changes only its own rules, puts them first, and leaves every other rule as `get` returned it. A provider is the flag service's, kept with it; this repository carries a fake provider for tests only, so brain's code makes no network call for a flag. A provider is run by the same runner as a source: its own thread, `HOME` and `PATH` only, an empty working folder, 5 minutes, and its command checked for keys at `rollout_plan`.
 
 ### Ruling 8: guards, and silence is not a pass
 
@@ -226,11 +231,11 @@ After each source run is taken, the steward checks each live rollout:
 - every guard passing and the soak time over: with `widen: ask` the daemon opens a window, "Widen checkout-v2 to 50%? Errors per session 0.4% against 0.4%, funnel 31% against 30%, from 1,240 sessions", yes or no; with `auto` it widens;
 - otherwise it holds.
 
-Each step, each stop and each hold longer than a day is written through `items::take` as a record of the built-in source `rollouts` (a `feeds` row its migration makes, with no command), with its numbers as measures and the flag and app as keys, and named once in the next session's brief. A record built from a withheld item's measures is itself `no_ai`, and the brief then says only that a guard on the flag broke; the numbers are in the window, which the person sees and no model does. "Why is checkout-v2 at 10%?" is then a search.
+Each step, each stop and each hold longer than a day is written through `items::take` as a record of the built-in source `rollouts` (a `feeds` row slice 2's migration makes, with no command, which the runner never runs and `source_remove` refuses), with its numbers as measures and the flag and app as keys, and named once in the next session's brief. A record built from a withheld item's measures is itself `no_ai`, and the brief then says only that a guard on the flag broke; the numbers are in the window, which the person sees and no model does. "Why is checkout-v2 at 10%?" is then a search.
 
 While the computer brain runs on is asleep, nothing widens and nothing pulls back. A breach is acted on at the first pass after it wakes. The flag service's own off switch stays the way to stop a flag at once, and the window that reports a breach says so.
 
-`rollouts.state` is one of live, stopped, done or ended.
+`rollouts.state` is one of live, stopped, done or ended. A rollout is done when its last stage has soaked with every guard passing. `rollout_end`, behind a window, ends one at any stage and leaves the flag's rules as they stand, saying so; a person who wants it off says so to the flag service.
 
 ## Store and index
 
@@ -238,9 +243,9 @@ New, in `store.db`, from the next store migration in merge order (migrations onl
 
 | Table | Holds |
 |---|---|
-| `feeds` | name, command as arguments, every, carries client personal information, added (the yes and its day), cursor, last run, last error and its standard error tail, runs failed in a row, held for a brain update |
-| `items` | feed, id at the source (hashed for a personal source), `rev`, content hash, `at` (nullable), title, gist, link (all three null for a personal source and for a gone item), `no_ai`, gone, first read, last revised |
-| `item_keys` | item, kind (`company`, `note`, `app`, `release`), value as given |
+| `feeds` | name, command as arguments, every, carries client personal information, added (the yes and its day), cursor, last run, how the last failed run ended, runs failed in a row, held for a brain update, held after a restore |
+| `items` | feed, id at the source (hashed with the store's key for a personal source), `rev`, content hash, `at` (nullable), title, gist, link (all three null for a personal source and for a gone item), `no_ai`, gone, first read, last revised |
+| `item_keys` | item, kind (`company`, `note`, `app`, `release`, `flag`), value as given |
 | `item_measures` | feed, name, dims as JSON, window end, window, value, unit, item |
 | `rollouts` | flag, provider command, variants, stages and guards as JSON, widen, the yes and its day, current stage, state |
 
@@ -252,7 +257,7 @@ New, in `index-2.db`: an items table with its words index and vectors, keyed by 
 
 **Slice 1, sources.** The store and index tables; the runner thread; `items::take`; items in search; `source_add` and `source_remove` with their windows; `measures`; `brain source check`; the instructions trim and its rehearsal; two example sources under `examples/sources/` that read a public error tracker's and a public analytics service's APIs and print counts, zeros included, and links, no people. The contract is written up in `docs/sources.md`, the page someone writing a source reads, and `docs/visibility.md` gains an items section.
 
-**Slice 2, rollouts.** `rollouts`, the steward, `rollout_plan` and `rollout_resume` with their windows, the `rollouts` source, and the fake provider.
+**Slice 2, rollouts.** `rollouts`, the steward, `rollout_plan`, `rollout_resume` and `rollout_end` with their windows, the `rollouts` source and its feed row in slice 2's store migration, and the fake provider.
 
 **Waits.** `person` keys, on the people spec's handles; WhatsApp, rooms and hours onto the contract; records shared in rooms; a note dated by an item; a model reading a personal source's text under the client's own terms.
 
@@ -265,26 +270,29 @@ New, in `index-2.db`: an items table with its words index and vectors, keyed by 
 - A line with a field brain does not know: nothing from the run is taken, the cursor stays, the source is said once as needing an update; after the update the same run is taken whole.
 - A gist of 61 words, an `http` link, a dimension value that is an email address, a measure on an `at: null` record, an overlapping window: each refused and counted, the rest taken.
 - A command with a key as an argument: `source_add` refuses it.
-- A source run with brain's data folder in its parent's environment: the program's environment holds only `HOME`, `PATH` and the cursor.
+- A source run with brain's data folder in its parent's environment: the program's environment holds only `HOME`, `PATH` and the cursor, and nothing of its standard error is stored.
 - A source run of 5 minutes: a save made during it is indexed within the usual time.
 - A `company` key whose domain is added to the directory after the item arrived: the item ties. The client then marked no-ai: the item, and a second item that names the client only in its gist, are in no agent tool, hook or `measures` result; the steward still reads their measures, and its record from them is `no_ai`.
 - An item whose gist names a person with an `ai` decline is left out of replies.
-- A source declared personal: its items have no title, gist or link in the store, the index or any copy made after, and its standard error is never stored.
+- A source declared personal: its items have no title, gist or link in the store, the index or any copy made after, and its standard error is never stored. `source_personal` on a source already read clears its held titles, gists and links at once.
+- A store restored from a copy: its sources do not run until a new yes.
+- Before hours' name filter exists, no item's title or gist reaches an agent tool, hook or command; after it, an item whose gist names a no-ai client is withheld.
+- An item whose gist names a person with a `record` decline arrives with no title or gist; one naming a person with an `ai` decline is withheld.
 - `source_remove` after a yes: no row of the source's items, keys, measures or index rows remains.
-- The search gate, with items seeded on the subjects of its own cases: no case answered before is lost, and the report says how many items reached the top five.
-- Rollouts, against the fake provider: a breached compare guard sets the stage before and stops; a stopped rollout does nothing until `rollout_resume`; a guard with a failing source holds and never widens; a feature with zero errors and fresh sessions passes; `ask` widens only on yes; `auto` widens with no window; every step is an item.
+- The search gate, with items seeded through a fixture source run once by the runner in the gate's scratch brain, on the subjects of its own cases: no case answered before is lost, and the report says how many items reached the top five.
+- Rollouts, against the fake provider: a breached compare guard sets the stage before and stops; a stopped rollout does nothing until `rollout_resume`; a guard with a failing source holds and never widens; a feature with zero errors and fresh sessions passes; `ask` widens only on yes; `auto` widens with no window; every step is an item. A rule the steward did not write is unchanged by every step. `rollout_end` leaves the rules as they stand.
 - `brain source check` writes nothing to the store.
 
 ## Code
 
-- `crates/brain-index/migrations/store/`, the next store migration: `feeds`, `items`, `item_keys`, `item_measures`, `rollouts` and the `rollouts` feed row; and an index migration for the items table.
-- `crates/brain-index/src/items.rs`: `take`, the record parser, revisions, the read-time ties and the no-ai checks, and the measures queries.
-- `crates/brain-platform`: running a child with a set environment, an empty working folder, a time limit and a kept tail of standard error, under the rules that keep processes and file writes in that crate.
+- `crates/brain-index/migrations/store/`, the next store migration: `feeds`, `items`, `item_keys`, `item_measures`, `rollouts`; slice 2's adds the `rollouts` feed row; and an index migration for the items table.
+- `crates/brain-index/src/items.rs`: `take`, the record parser, revisions, the people-decline check, the store key for hashed ids, and the measures queries. The read-time ties and the no-ai checks against hours' directory live in `crates/brain/src/items.rs`.
+- `crates/brain-platform`: running a child with a set environment, an empty working folder, a time limit, and its standard error passed through for `brain source check` and otherwise dropped, under the rules that keep processes and file writes in that crate.
 - `crates/brain/src/feeds.rs`: the runner thread and its hand-over to the daemon loop in `daemon.rs`.
 - `crates/brain-index`'s search: items after notes.
-- `crates/brain/src/mcp.rs`: `source_add`, `source_remove`, `measures`, `rollout_plan`, `rollout_resume`, the `<item>` fence and the instructions trim, with the tool-count test.
+- `crates/brain/src/mcp.rs`: `source_add`, `source_personal`, `source_remove`, `measures`, `rollout_plan`, `rollout_resume`, `rollout_end`, the `<item>` fence and the instructions trim, with the tool-count test.
 - `crates/brain/src/cli.rs`: `brain source check`.
 - `crates/brain/src/rollout.rs`: the steward, slice 2.
 - `crates/brain-repo-rules`: a rule that `feeds.rs`, `items.rs` and `rollout.rs` reach no network and no model, like the people module's.
-- `scripts/eval-search.py`: seeding items for the gate.
+- `scripts/eval-search.py`: a fixture source the gate runs to seed items on its cases' subjects, and the count of items in the top five.
 - `docs/sources.md`, `docs/visibility.md`, `docs/usage.md`, `README.md` (as planned until released), `ARCHITECTURE.md`, and the own store spec's items paragraph.
