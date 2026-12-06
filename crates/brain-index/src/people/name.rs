@@ -2,8 +2,8 @@ use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
-/// A name a source gave, matched by its folded form: compatibility decomposed, case folded, the
-/// letters that carry their own stroke written plain, and everything but letters and digits
+/// A name a source gave, matched by its folded form: compatibility decomposed, case folded, a few
+/// common stroke letters (ø ł đ ð æ œ þ ħ ŧ) written plain, and everything but letters and digits
 /// dropped (marks, spaces, hyphens, apostrophes, modifier letters, characters that show as
 /// nothing). A match only ever denies, so folding errs wide; it does not transliterate, so
 /// `Müller` and `Mueller` stay apart.

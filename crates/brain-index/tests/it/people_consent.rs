@@ -319,6 +319,29 @@ fn a_record_decline_does_not_deny_ai() {
 }
 
 #[test]
+fn an_ai_decline_denies_ai_and_not_the_record_and_is_its_own_fact() {
+    let f = Fixture::new();
+    let said = |scope| {
+        note_decline(
+            &f.store(),
+            &[named("Ana Example")],
+            scope,
+            Source::Meet,
+            "room",
+            time(NOON),
+        )
+        .unwrap()
+    };
+    said(Scope::Ai);
+    assert_eq!(f.ask("Ana Example", Scope::Ai), Verdict::Declined);
+    assert_eq!(f.ask("Ana Example", Scope::Record), Verdict::Allow);
+    // The same words about the record are a different no, not a repeat.
+    said(Scope::Record);
+    assert_eq!(f.ask("Ana Example", Scope::Record), Verdict::Declined);
+    assert_eq!(f.count("person_facts"), 2);
+}
+
+#[test]
 fn self_is_never_denied() {
     let f = Fixture::new();
     f.person("me", "Sam Example", "self");
