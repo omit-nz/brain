@@ -1577,6 +1577,32 @@ fn restore_takes_the_highest_numbered_copy_that_reads() {
 }
 
 #[test]
+fn a_no_written_after_the_latest_copy_is_gone_with_a_restored_store() {
+    use brain_index::people::{Name, Scope, Source, Verdict, may_record, note_decline};
+    let f = Fixture::new();
+    f.put("a.md", "alpha words\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    store::copy_today(f.data.path(), day(0)).unwrap();
+    let ana = [Name::new("Ana Example").unwrap()];
+    let open = || Store::open_current(f.data.path(), std::time::Duration::from_secs(1)).unwrap();
+    note_decline(
+        &open(),
+        &ana,
+        Scope::Record,
+        Source::Meet,
+        "room",
+        crate::now(),
+    )
+    .unwrap();
+    assert_eq!(may_record(&open(), &ana, Scope::Record), Verdict::Declined);
+    drop(idx);
+    lose_store(&f);
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    assert_eq!(may_record(&open(), &ana, Scope::Record), Verdict::Allow);
+}
+
+#[test]
 fn a_lost_store_is_restored_from_the_latest_copy() {
     let f = Fixture::new();
     f.put("a.md", "alpha words\n");
