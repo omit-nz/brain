@@ -6,6 +6,7 @@ mod mark;
 mod no_ai;
 mod prose;
 mod vault;
+mod words;
 
 use std::path::Path;
 
