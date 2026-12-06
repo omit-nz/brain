@@ -11,12 +11,12 @@ use super::update::{archive, key, public};
 
 /// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
 /// and answers `print` as loaded until a `bootout` with no `bootstrap` after it.
-struct Stub {
+pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
 
 impl Stub {
-    fn new() -> Stub {
+    pub(crate) fn new() -> Stub {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("launchctl");
         fs::write(
@@ -40,11 +40,11 @@ impl Stub {
         Stub { dir }
     }
 
-    fn path(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> PathBuf {
         self.dir.path().join("launchctl")
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         fs::read_to_string(self.dir.path().join("calls"))
             .unwrap_or_default()
             .lines()

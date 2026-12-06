@@ -101,17 +101,28 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
             "{what} Ask again in a moment; if this stays the same, say that brain could not rebuild it."
         );
     }
-    left_stopped(&format!(
-        "{what} brain's background updating is not running. Say so in plain words."
-    ))
+    left_stopped(
+        dirs,
+        &format!("{what} brain's background updating is not running. Say so in plain words."),
+    )
 }
 
 /// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
-/// stopped stays stopped.
-fn left_stopped(what: &str) -> String {
+/// stopped stays stopped until they say yes, which they are asked once.
+fn left_stopped(dirs: &Dirs, what: &str) -> String {
+    if !service::SUPPORTED {
+        return format!(
+            "{what} Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can {}.",
+            service::HOW_TO_START
+        );
+    }
+    if offer::updating_declined(&dirs.data) {
+        return format!(
+            "{what} They said no to turning it back on: do not offer it again, and give no command. If they ask for it back, call turn_updating_on with agreed true."
+        );
+    }
     format!(
-        "{what} Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can {}.",
-        service::HOW_TO_START
+        "{what} Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again."
     )
 }
 const GAP: &str = "Nothing in your brain answers this yet; it is logged as a gap.";
@@ -462,7 +473,7 @@ impl State {
         }
         let mut out = Vec::new();
         if !daemon::running(&self.dirs) {
-            out.push(left_stopped(NO_DAEMON));
+            out.push(left_stopped(&self.dirs, NO_DAEMON));
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
         if is_gap(&found) {
@@ -653,6 +664,12 @@ struct ShareArgs {
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct ShareOffArgs {}
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct TurnUpdatingOnArgs {
+    /// Whether they said yes in chat.
+    agreed: bool,
+}
+
 #[derive(Clone)]
 struct Server {
     state: Arc<State>,
@@ -681,10 +698,14 @@ impl Server {
                 cut(&said, ERROR_BYTES)
             };
             let out = match &set_up {
+                // Turning updating on is how a record that needs updating gets made.
+                Err(e) if tool == "turn_updating_on" && e.downcast_ref::<Updating>().is_some() => {
+                    f(&state, asked).map_err(failed_as)
+                }
                 // Not a failure: every tool answers once a writer has made brain's record.
                 Err(e) if e.downcast_ref::<Updating>().is_some() => {
                     Ok(crate::out::updating(&state.dirs, || {
-                        left_stopped(NO_RECORD)
+                        left_stopped(&state.dirs, NO_RECORD)
                     }))
                 }
                 Err(e) => Err(cut(&format!("{e:#}"), ERROR_BYTES)),
@@ -988,9 +1009,34 @@ impl Server {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
             let said = share::last_failure(&s.dirs)?.map(|failed| cut(&failed, ERROR_BYTES) + "\n");
             share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), || {
-                left_stopped(NO_WINDOW)
+                left_stopped(&s.dirs, NO_WINDOW)
             })?;
             Ok(said.unwrap_or_default() + share::ASKED)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Turn brain's background updating back on after this person said yes in chat, or record that they said no. Ask them first, once; never call it on your own say-so."
+    )]
+    async fn turn_updating_on(
+        &self,
+        Parameters(a): Parameters<TurnUpdatingOnArgs>,
+    ) -> Result<String, String> {
+        self.blocking("turn_updating_on", a, |s, a| {
+            offer::decline_updating(&s.dirs.data, &*s.clock, !a.agreed)?;
+            if !a.agreed {
+                return Ok("Noted: brain will not offer to turn its background updating on again. If they ask for it back, call this with agreed true.".into());
+            }
+            if daemon::running(&s.dirs) {
+                return Ok("brain's background updating is already running.".into());
+            }
+            let said = crate::cli::start(&s.dirs).map_err(|e| {
+                anyhow::anyhow!(
+                    "brain could not turn its background updating on from here: {e:#}. Say so in plain words; do not try again."
+                )
+            })?;
+            Ok(said.replace("brain's daemon is running", "brain's background updating is running"))
         })
         .await
     }

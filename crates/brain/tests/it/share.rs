@@ -482,9 +482,11 @@ fn a_session_cannot_grant_a_share() {
     assert!(err, "{reply}");
     assert_eq!(
         reply,
-        "brain's background updating is not running, so it cannot ask them on their screen, and \
-         what is shared has not changed. Say so in plain words. Do not start it yourself, and give \
-         no command unless the person asks how to turn it back on; then they can run brain start."
+        format!(
+            "brain's background updating is not running, so it cannot ask them on their screen, \
+             and what is shared has not changed. Say so in plain words. {}",
+            super::record::stopped_tail()
+        )
     );
     assert_eq!(request(&h), None);
     let d = asking(&h, &window(&h, "exit 1"), &[]);

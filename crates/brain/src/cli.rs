@@ -559,7 +559,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
         },
-        Command::Start => start(dirs),
+        Command::Start => {
+            println!("{}", terminal(&start(dirs)?));
+            Ok(())
+        }
         Command::Stop => {
             launchctl()?.stop()?;
             println!("brain's daemon is stopped and will not start at login");
@@ -660,11 +663,12 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
 /// person, so a dev build never registers a launch agent.
 pub(crate) fn start_daemon(dirs: &Dirs) {
     if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
-        if let Err(e) = start(dirs) {
-            eprintln!(
+        match start(dirs) {
+            Ok(said) => println!("{}", terminal(&said)),
+            Err(e) => eprintln!(
                 "{}",
                 terminal(&format!("brain's daemon did not start: {e:#}"))
-            );
+            ),
         }
     } else {
         println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
@@ -1160,8 +1164,9 @@ fn launchctl() -> anyhow::Result<Launchctl> {
 }
 
 /// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
-/// handed a daemon that exits at once and restarts every ten seconds.
-fn start(dirs: &Dirs) -> anyhow::Result<()> {
+/// handed a daemon that exits at once and restarts every ten seconds. Says what it did, for the
+/// caller to show: the MCP server's standard output is its protocol.
+pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<String> {
     anyhow::ensure!(
         service::SUPPORTED,
         "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
@@ -1182,14 +1187,10 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
     let agent = launchctl()?;
     let log = agent.home.join("Library/Logs/brain/daemon.log");
     agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
-    println!(
-        "{}",
-        terminal(&format!(
-            "brain's daemon is running and starts at every login; its log is {}",
-            log.display()
-        ))
-    );
-    Ok(())
+    Ok(format!(
+        "brain's daemon is running and starts at every login; its log is {}",
+        log.display()
+    ))
 }
 
 /// Only the new release holds the new plugin files, so it is the one that writes them.

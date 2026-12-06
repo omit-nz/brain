@@ -34,6 +34,8 @@ struct State {
     offered_at: Option<Timestamp>,
     snoozed_until: Option<Timestamp>,
     reminders_off: bool,
+    /// They said no to turning background updating back on, so no session asks again.
+    updating_declined: bool,
     /// The step of the guided first run last reached.
     tutorial: Option<u8>,
 }
@@ -173,6 +175,22 @@ pub fn set_reminders(data: &Path, clock: &dyn Clock, on: bool) -> anyhow::Result
         "brain could not read its setup reminders, so it set the file aside; run the command \
          again",
     )
+}
+
+/// Whether they said no to turning background updating back on. A state that cannot be read
+/// says no, so nothing asks again on a guess.
+pub fn updating_declined(data: &Path) -> bool {
+    read(data).map_or(true, |state| state.updating_declined)
+}
+
+/// Remembers their answer about turning background updating back on.
+pub fn decline_updating(data: &Path, clock: &dyn Clock, declined: bool) -> anyhow::Result<()> {
+    create_dir_private(data)?;
+    let held = Lock::acquire(&data.join(LOCK))?;
+    edit(data, clock, &held, |state| {
+        state.updating_declined = declined
+    })?
+    .context("brain could not read its setup file, so it set it aside; ask again")
 }
 
 /// The names of the files set aside as unreadable.

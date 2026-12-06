@@ -13,6 +13,19 @@ use crate::mcp::Mcp;
 
 const ID: &str = "0195f2e0-0000-7000-8000-0000000000c1";
 
+/// What every reply that finds no daemon ends with: the offer where brain can start one, and the
+/// command for a person who asks where it cannot.
+pub(crate) fn stopped_tail() -> &'static str {
+    if brain_platform::service::SUPPORTED {
+        "Do not start it yourself, and give no command. Ask the person once, in plain words, \
+         whether brain should turn it back on: on their yes call turn_updating_on with agreed \
+         true, on their no call it with agreed false, and do not ask again."
+    } else {
+        "Do not start it yourself, and give no command unless the person asks how to turn it \
+         back on; then they can run brain daemon in a terminal."
+    }
+}
+
 /// A home as a release before the store left it: notes, and an `index.db` that holds their ids.
 pub(crate) fn old_home() -> Home {
     let h = Home::new();
@@ -68,17 +81,12 @@ fn search_before_the_upgrade_says_brain_is_updating() {
     let h = old_home();
     let mut m = Mcp::start(&h);
     let (text, error) = m.text("search_my_brain", json!({"query": "quince"}));
-    let how = if brain_platform::service::SUPPORTED {
-        "run brain start"
-    } else {
-        "run brain daemon in a terminal"
-    };
+    let tail = stopped_tail();
     assert_eq!(
         text,
         format!(
             "brain needs to update its record of your notes before it can answer, and its \
-             background updating is not running. Say so in plain words. Do not start it yourself, \
-             and give no command unless the person asks how to turn it back on; then they can {how}."
+             background updating is not running. Say so in plain words. {tail}"
         )
     );
     assert!(!error, "the answer is not an error");
@@ -245,19 +253,14 @@ fn a_session_over_another_folders_index_is_handed_no_command() {
     table.insert("vault".into(), other.path().to_str().unwrap().into());
     fs::write(&config, table.to_string()).unwrap();
     let mut m = Mcp::start(&h);
-    let how = if brain_platform::service::SUPPORTED {
-        "run brain start"
-    } else {
-        "run brain daemon in a terminal"
-    };
     let (text, error) = m.text("search_my_brain", json!({"query": "quokka"}));
     assert!(error, "{text}");
     assert!(text.starts_with("brain's index still holds "), "{text}");
     assert!(
         text.ends_with(&format!(
             "before it can answer. brain's background updating is not running. Say so in plain \
-             words. Do not start it yourself, and give no command unless the person asks how to \
-             turn it back on; then they can {how}."
+             words. {}",
+            stopped_tail()
         )),
         "{text}"
     );
