@@ -43,7 +43,7 @@
   - R11: a post file that cannot be read is fenced `unreadable`, never dropped (T1, T3).
   - R14: `keep` has two kinds of caller, keep-all and the watch filter. `--named` and `--once` each have a named caller (Monitor and Bash background). `out: impl Write` has the CLI and the failing-writer unit test.
   - R19: `reader_gone` writes nothing.
-- Docs that move: the mcp.rs module doc (tool count and list), the ARCHITECTURE rooms line if it lists room commands. README too: its command test fails while a command is unlisted (changed 7 Dec, in the final review).
+- Docs that move: the mcp.rs module doc (tool count and list), the ARCHITECTURE rooms line if it lists room commands. README names them as planned for the next release: its command test fails while a command is unlisted, and Vision 8 holds public lines to the published release (changed 7 Dec, in the final review).
 
 ## Review Focus
 

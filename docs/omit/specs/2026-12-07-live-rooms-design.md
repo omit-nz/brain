@@ -51,6 +51,15 @@ Results:
 - Idle hour: 120 poll turns, counted over 10 idle minutes. Each turn starts a subshell, `brain`, `grep` and `sleep`, so about 480 processes started by a timer. They used 1.36 to 1.73 CPU seconds across two runs.
 - Every wake costs a full agent turn.
 
+## After
+
+From the same script with `watch`, on 6b99370, 7 Dec 11:00 to 11:16. It ran a debug build (`target/debug/brain`): the data volume was at 91 to 98% and load ran 14 to 88 through the morning, so no release build was made. A release build can only be faster.
+
+- Post-to-wake: median 0.022 s, worst 0.045 s (20 posts). The bar was under 1 s.
+- Idle hour: 0 processes started by a timer, the bar. 1.00 CPU seconds, counted over 10 idle minutes at load 32 to 88; an earlier idle-only run at load 14 to 26 gave 0.75.
+- The poll watcher, rerun at 10:21 with the same corrected script: 1.92 CPU seconds and 126 turns an idle hour, about 504 processes.
+- In a real Claude Code session, a post started the session's turn 0.26 to 0.31 s after it was written: Monitor gathers a watch's lines for up to 200 ms before it passes them on.
+
 ## Part 1: live on one machine
 
 ### What a session sees
@@ -115,7 +124,7 @@ brain room watch [--room R] [--as NAME] [--named] [--once]
 - **What else changes with a new tool.**
   - The module doc of mcp.rs, which lists the room tools.
   - The tools/list test (tests/it/mcp.rs:207-220).
-  - README's rooms paragraph, its tool count and its command list. `the_readme_names_the_commands_the_cli_has` fails while a command is missing from the list, so README cannot wait for the release; #51 set the same precedent for `room read`.
+  - README names `room_join` and `brain room watch` as planned for the next release: `the_readme_names_the_commands_the_cli_has` fails while a command is missing from its list, and Vision 8 lets a public line say only what the published release does, so anything not yet released is described as planned. The release PR drops "planned" and moves the tool count.
 
 ### Proof
 
