@@ -365,6 +365,7 @@ fn a_name_over_the_cap_is_refused_not_cut() {
     assert_eq!(held, 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_note_replaced_by_a_link_is_refused() {
     let h = two_with(&[("work/b.md", "Ana Example said it is fine now.\n")]);
@@ -396,4 +397,15 @@ fn a_lift_outcome_is_kept_when_the_reply_that_would_say_it_fails() {
     assert!(err && !said.contains("answered yes"), "{said}");
     let (said, _) = m.text("person", json!({"name": NAME}));
     assert!(said.contains("answered yes"), "{said}");
+}
+
+#[test]
+fn an_outcome_is_cleared_when_no_one_is_shown_too() {
+    let h = two();
+    let mut m = Mcp::start(&h);
+    set_result(&h, "yes (2026-12-06T00:00:00Z)");
+    let (said, _) = m.text("person", json!({"name": "Nobody Atall"}));
+    assert!(said.contains("answered yes"), "{said}");
+    let (said, _) = m.text("person", json!({"name": "Nobody Atall"}));
+    assert_eq!(said, "brain holds nobody by that name.");
 }

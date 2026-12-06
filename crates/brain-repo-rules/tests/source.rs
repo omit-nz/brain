@@ -1064,10 +1064,15 @@ fn lifting(sources: &[Source]) -> Vec<String> {
             let calls = calls_lift(&text);
             // Whatever a statement that adds a fact (insert, insert or ignore, replace) goes on
             // to say, up to its end.
-            let inserts: Vec<&str> = text
-                .match_indices("into person_facts")
-                .map(|(at, _)| text[at..].split(';').next().unwrap_or_default())
-                .collect();
+            let inserts: Vec<&str> = [
+                "into person_facts",
+                "update person_facts",
+                "delete from person_facts",
+            ]
+            .iter()
+            .flat_map(|verb| text.match_indices(verb))
+            .map(|(at, _)| text[at..].split(';').next().unwrap_or_default())
+            .collect();
             let writes = inserts
                 .iter()
                 .any(|i| i.contains("granted") || i.contains("'told'"));
@@ -1124,6 +1129,16 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/c.rs",
             "use brain_index::people::lift as grant; fn f() { grant(&s); }",
         ),
+        src(
+            "brain",
+            "crates/brain/src/d.rs",
+            "conn.execute(\"UPDATE person_facts SET state = 'granted'\", []);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/e.rs",
+            "conn.execute(\"DELETE FROM person_facts\", []);",
+        ),
         src("brain", "crates/brain/src/ok.rs", "fn lift(x: u8) {}"),
         src(
             "brain",
@@ -1140,7 +1155,9 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/room.rs",
             "crates/brain/src/a.rs",
             "crates/brain/src/b.rs",
-            "crates/brain/src/c.rs"
+            "crates/brain/src/c.rs",
+            "crates/brain/src/d.rs",
+            "crates/brain/src/e.rs"
         ]
     );
 }
@@ -1214,7 +1231,7 @@ fn foreign_files(root: &Path) -> Vec<String> {
                 if name != "Tests" && name != ".build" {
                     walk(&path, root, foreign, out);
                 }
-            } else if !name.starts_with('.') && foreign(&path) {
+            } else if name != ".gitignore" && foreign(&path) {
                 let rel = path.strip_prefix(root).unwrap();
                 let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
                 out.push(rel.join("/"));
@@ -1266,6 +1283,7 @@ fn a_plugin_in_another_language_is_caught() {
         "plugins/whatsapp/index.py",
         "plugins/x/Sources/a.mts",
         "plugins/x/Sources/run",
+        "plugins/x/Sources/.run.sh",
         "plugins/x/Tests/ok.js",
         "plugins/x/.build/ok.js",
         "plugins/x/Sources/ok.swift",
@@ -1282,6 +1300,7 @@ fn a_plugin_in_another_language_is_caught() {
             "crates/x/src/helper.PY",
             "plugins/whatsapp/index.py",
             "plugins/whatsapp/src/index.ts",
+            "plugins/x/Sources/.run.sh",
             "plugins/x/Sources/a.mts",
             "plugins/x/Sources/run"
         ]

@@ -35,7 +35,6 @@ const LAST_WAIT: Duration = Duration::from_secs(6);
 /// The most characters an argument is kept with; longer is no question or name.
 const LONGEST: usize = 2_000;
 
-/// What is kept of words that are or become a note: how many there were.
 /// Whether `text` is one of the few words a person tool's `action` or `scope` takes: the only
 /// arguments of a person tool a trace keeps as they were given.
 fn closed(key: &str, text: &str) -> bool {
@@ -46,6 +45,7 @@ fn closed(key: &str, text: &str) -> bool {
     }
 }
 
+/// What is kept of words that are or become a note: how many there were.
 fn count(text: &str) -> String {
     format!("{} characters", text.chars().count())
 }

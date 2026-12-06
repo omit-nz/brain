@@ -366,12 +366,21 @@ fn a_lift_is_not_dated_before_what_is_held() {
 #[test]
 fn a_meet_yes_writes_nothing() {
     let (h, _d) = declined_home(|h| window(h, "exit 0"));
-    // A recorder can tell a no and ask; no command of the recorder's writes a yes.
-    let out = h.brain().args(["people", "help"]).output().unwrap();
-    let said = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(
-        said.contains("brain people may-record|note-decline,"),
-        "{said}"
-    );
+    // The recorder's door takes a question and a no; whatever a yes might be called, it is refused.
+    for command in [
+        "grant",
+        "note-grant",
+        "note-yes",
+        "lift",
+        "yes",
+        "note-lift",
+    ] {
+        let out = people(
+            &h,
+            command,
+            "{\"scope\": \"record\", \"who\": [{\"names\": [\"Ana Example\"]}]}",
+        );
+        assert_ne!(out, 0, "{command}");
+    }
     assert_eq!(may_record(&h), 1);
 }

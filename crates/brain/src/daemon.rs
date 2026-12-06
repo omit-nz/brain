@@ -706,7 +706,6 @@ fn serve(
         // own first: a note saved a moment ago is counted.
         let request = polled
             && asking.is_none()
-            && !trimmer.asking()
             && (share::waiting(dirs, &share::FILE) || share::waiting(dirs, &lift::FILE));
         due |= request;
         routine &= !request;

@@ -528,6 +528,16 @@ fn an_action_that_is_a_name_is_kept_as_its_length() {
     );
     assert!(err, "{said}");
     drop(m);
-    assert_eq!(calls(&h)[0]["args"]["action"], "16 characters");
+    let mut m = Mcp::start(&h);
+    let (_, err) = m.text(
+        "person_tell",
+        json!({"name": "Quentin Marmoset", "action": "declined", "scope": "Quentin Marmoset"}),
+    );
+    assert!(err);
+    drop(m);
+    // Newest first.
+    let held = calls(&h);
+    assert_eq!(held[0]["args"]["scope"], "16 characters");
+    assert_eq!(held[1]["args"]["action"], "16 characters");
     assert!(!kept(&h).contains("Marmoset"));
 }
