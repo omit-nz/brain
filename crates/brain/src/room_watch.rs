@@ -207,7 +207,12 @@ pub fn watch(
                     }
                     break;
                 }
-                Ok(Err(e)) => return Err(e).context("watching the room"),
+                // Windows reports a watched folder going as an error: watch what is there again,
+                // which fails for good only if watching itself does.
+                Ok(Err(_)) => {
+                    arm(&mut watcher).context("watching the room")?;
+                    break;
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     arm(&mut watcher)?;
                     break;
@@ -221,14 +226,15 @@ pub fn watch(
     }
 }
 
-/// Watches `at` if it is there, and says whether it was: a folder removed between a look and a
-/// watch is simply not there.
+/// Watches `at` if it is there, and says whether it was: a folder removed, or going, as it is
+/// watched is simply not there, whatever the platform calls the failure.
 fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path) -> notify::Result<bool> {
     match w.watch(at, RecursiveMode::NonRecursive) {
         Ok(()) => Ok(true),
         Err(e)
             if matches!(&e.kind, notify::ErrorKind::PathNotFound)
-                || matches!(&e.kind, notify::ErrorKind::Io(io) if io.kind() == io::ErrorKind::NotFound) =>
+                || matches!(&e.kind, notify::ErrorKind::Io(io) if io.kind() == io::ErrorKind::NotFound)
+                || !at.is_dir() =>
         {
             Ok(false)
         }

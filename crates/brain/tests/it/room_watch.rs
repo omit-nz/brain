@@ -1,7 +1,7 @@
 //! `brain room watch`: a line a post as it lands, woken by the room folder's own events.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, ChildStderr, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -304,10 +304,11 @@ fn a_room_removed_and_made_over_and_over_keeps_its_watch() {
         let _ = fs::create_dir_all(&room);
         let _ = fs::remove_dir_all(&room);
     }
-    assert!(
-        w.exits_within(Duration::from_millis(100)).is_none(),
-        "the watch ended"
-    );
+    if let Some(status) = w.exits_within(Duration::from_millis(100)) {
+        let mut why = String::new();
+        w.err.read_to_string(&mut why).unwrap();
+        panic!("the watch ended, {status}: {why}");
+    }
     post(&h, "writer", "still here");
     assert!(w.next(BOUND).unwrap().contains(">still here</post>"));
 }
@@ -328,6 +329,7 @@ fn a_room_moved_away_and_made_again_is_still_heard() {
     let h = home();
     post(&h, "writer", "makes the room");
     let w = Watch::start(&h, &["--as", "reader"], &[]);
+    assert!(w.next(BOUND).unwrap().contains(">makes the room</post>"));
     let room = h.vault.path().join("rooms/squads");
     fs::rename(&room, h.vault.path().join("rooms/old")).unwrap();
     post(&h, "writer", "after the move");
@@ -409,13 +411,25 @@ fn a_post_name_holding_a_newline_is_passed_over() {
 #[test]
 fn a_closed_reader_ends_the_watch() {
     let h = home();
-    let mut w = Watch::start(&h, &["--as", "reader"], &[]);
-    // Dropping the receiving end lets the reading thread end, which closes the pipe.
-    let Watch { lines, .. } = &mut w;
-    drop(std::mem::replace(lines, std::sync::mpsc::channel().1));
+    let (mut child, out) = unread(&h, &["--as", "reader"], &[]);
+    drop(out);
     post(&h, "writer", "one");
-    post(&h, "writer", "two");
-    assert!(w.exits_within(BOUND).expect("it kept watching").success());
+    let end = std::time::Instant::now() + BOUND;
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if std::time::Instant::now() > end {
+            let _ = child.kill();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.expect("it kept watching").success());
+    assert!(
+        new_titles(&h, "reader").contains("one"),
+        "the post met the closed pipe and was lost"
+    );
 }
 
 #[test]
