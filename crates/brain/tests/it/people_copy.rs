@@ -39,8 +39,11 @@ fn copies(h: &Home) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = fs::read_dir(h.home.path().join("data").join("store-copies"))
         .map(|d| d.map(|e| e.unwrap().path()).collect())
         .unwrap_or_default();
-    // A copy being written is a temporary file beside it, which is no copy yet.
-    found.retain(|p| !p.to_string_lossy().contains(".tmp."));
+    // A copy is `<number>.<day>.db`; a file being written beside it is no copy yet.
+    found.retain(|p| {
+        let name = p.file_name().unwrap().to_string_lossy();
+        name.ends_with(".db") && name.starts_with(|c: char| c.is_ascii_digit())
+    });
     found.sort_by_key(|p| {
         let name = p.file_name().unwrap().to_string_lossy().into_owned();
         name.split('.').next().unwrap().parse::<u64>().unwrap_or(0)
