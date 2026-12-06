@@ -57,7 +57,7 @@ A typed core in the store and a loose part made of ordinary notes.
 **Typed.** These are typed because a decision or a join reads them:
 
 - `people(id, display_name, kind, made_by, created_at)`. `id` is a uuid v7, so two computers can both create people. `kind` is `self | person`; `self` is the user, who is never declined. `made_by` is `source | user | proposal`.
-- `person_names(person, name, folded, origin)`: the display name and every alias, with a folded form (NFKD, combining marks dropped, case folded, spaces collapsed).
+- `person_names(person, name, folded, origin)`: the display name and every alias, with a folded form (NFKD, combining marks dropped, case folded, strokes written plain, only letters and digits kept).
 - `person_handles(person, kind, value, origin)`, one handle to one live person. `value` is only what the handle parser returns, never raw text. A phone with no country code parses only when the user's region is set; today only `NZ` local numbers parse, and elsewhere such a number stays a name.
 - `person_facts(id, person, scope, source, state, at, evidence_key)`: consent facts, append only (Q3).
 - `person_links(person, system, external_id, by)`: the same person in another system.

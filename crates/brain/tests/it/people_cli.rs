@@ -140,6 +140,7 @@ fn no_answer_is_a_deny() {
         r#"{"scope":"record","evidence":"r","who":[{"names":["Lee Example"]}]}"#,
         r#"{"scope":"record","source":"signed","evidence":"r","who":[{"names":["Lee Example"]}]}"#,
         r#"{"scope":"record","source":"meet","who":[{"names":["Lee Example"]}]}"#,
+        r#"{"scope":"record","source":"meet","evidence":"r","who":[]}"#,
     ] {
         no_answer(&people(&home, "note-decline", told));
     }

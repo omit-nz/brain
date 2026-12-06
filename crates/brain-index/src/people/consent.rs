@@ -84,10 +84,15 @@ const NAMED: &str = "SELECT DISTINCT p.id FROM person_names n JOIN people p ON p
 const FACTS: &str = "SELECT scope, source, state = 'declined' FROM person_facts
      WHERE person = ?1 ORDER BY at, state = 'declined', id";
 
-/// The newest word on a person's scope from one source or from `told`.
-const LAST_WORD: &str = "SELECT source, state, evidence_key FROM person_facts
-     WHERE person = ?1 AND scope = ?2 AND source IN (?3, 'told')
-     ORDER BY at DESC, state = 'declined' DESC, id DESC LIMIT 1";
+/// A no from one source with this evidence that no later yes from that source or `told` has
+/// answered.
+const STANDING: &str = "SELECT 1 FROM person_facts d
+     WHERE d.person = ?1 AND d.scope = ?2 AND d.source = ?3 AND d.state = 'declined'
+       AND d.evidence_key = ?4
+       AND NOT EXISTS (SELECT 1 FROM person_facts g
+         WHERE g.person = d.person AND g.scope = d.scope AND g.source IN (?3, 'told')
+           AND g.state = 'granted' AND g.at > d.at)
+     LIMIT 1";
 
 /// Whether brain may record people going by these names.
 pub fn may_record(store: &Store, names: &[Name], scope: Scope) -> Verdict {
@@ -138,11 +143,11 @@ fn stands_declined(conn: &Connection, person: &str, scope: Scope) -> rusqlite::R
     Ok(!lifted && latest.into_values().any(|declined| declined))
 }
 
-/// Writes that someone going by `name` said no, on every person of that name, making one when
-/// there is none. Saying it again while it stands writes nothing.
+/// Writes that someone going by `names` said no, on every person of each name, making one when
+/// there is none, all in one transaction. Saying it again while it stands writes nothing.
 pub fn note_decline(
     store: &Store,
-    name: &Name,
+    names: &[Name],
     scope: Scope,
     source: Source,
     evidence: &str,
@@ -150,19 +155,23 @@ pub fn note_decline(
 ) -> anyhow::Result<()> {
     let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
     let now = now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let mut people = people_named(&tx, name)?;
-    if people.is_empty() {
-        people.push(make(&tx, name, &now)?);
+    let mut people = Vec::new();
+    for name in names {
+        let found = people_named(&tx, name)?;
+        if found.is_empty() {
+            people.push(make(&tx, name, &now)?);
+        }
+        people.extend(found);
     }
     for person in people {
-        let last: Option<(String, String, String)> = tx
-            .query_row(LAST_WORD, [&person, scope.word(), source.word()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
+        let standing = tx
+            .query_row(
+                STANDING,
+                [&person, scope.word(), source.word(), evidence],
+                |_| Ok(()),
+            )
             .optional()?;
-        if last.is_some_and(|(by, state, held)| {
-            by == source.word() && state == "declined" && held == evidence
-        }) {
+        if standing.is_some() {
             continue;
         }
         // Never before what is already held, so a slow clock cannot bury a no.
@@ -224,14 +233,14 @@ mod tests {
             Durability::Full,
         )
         .unwrap();
-        for query in [NAMED, FACTS, LAST_WORD] {
+        for query in [NAMED, FACTS, STANDING] {
             let plan: Vec<String> = conn
                 .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
                 .unwrap()
                 .query_map(
                     rusqlite::params_from_iter(std::iter::repeat_n(
                         "x",
-                        query.matches('?').count(),
+                        conn.prepare(query).unwrap().parameter_count(),
                     )),
                     |r| r.get(3),
                 )

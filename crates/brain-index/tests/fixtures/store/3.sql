@@ -129,6 +129,6 @@ CREATE TABLE person_facts (
 );
 CREATE INDEX person_facts_by_person ON person_facts(person, scope, source, at);
 INSERT INTO people VALUES('01938a30-1111-7a51-9d3e-6b2f0c8e4a17','Ana Example','person','source','2026-11-24T10:00:00Z');
-INSERT INTO person_names VALUES('01938a30-1111-7a51-9d3e-6b2f0c8e4a17:ana example','01938a30-1111-7a51-9d3e-6b2f0c8e4a17','Ana Example','ana example','source');
+INSERT INTO person_names VALUES('01938a30-1111-7a51-9d3e-6b2f0c8e4a17:anaexample','01938a30-1111-7a51-9d3e-6b2f0c8e4a17','Ana Example','anaexample','source');
 INSERT INTO person_facts VALUES('01938a30-2222-7a51-9d3e-6b2f0c8e4a17','01938a30-1111-7a51-9d3e-6b2f0c8e4a17','record','meet','declined','2026-11-24T10:00:00Z','abcdefghijklmnopqrst');
 COMMIT;

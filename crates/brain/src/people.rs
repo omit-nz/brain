@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 /// The recorder gives up after a second, so a locked store is given up on well before that.
 const BUSY: Duration = Duration::from_millis(300);
+const _: () = assert!(BUSY.as_millis() < 1000);
 
 const DENY: u8 = 1;
 const USAGE: u8 = 2;
@@ -121,18 +122,21 @@ fn tell(input: &str) -> Result<ExitCode, Failed> {
     let scope: Scope = told.scope.parse().map_err(|_| Failed::Question)?;
     let source: Source = told.source.parse().map_err(|_| Failed::Question)?;
     let who = named(told.who)?;
-    let store = store()?;
-    for name in who.iter().flat_map(|(_, names)| names) {
-        note_decline(
-            &store,
-            name,
-            scope,
-            source,
-            &told.evidence,
-            SystemClock.now(),
-        )
-        .map_err(|_| Failed::Record)?;
+    let names: Vec<Name> = who.into_iter().flat_map(|(_, names)| names).collect();
+    // A no about nobody is a question that cannot be read, not a success.
+    if names.is_empty() {
+        return Err(Failed::Question);
     }
+    let store = store()?;
+    note_decline(
+        &store,
+        &names,
+        scope,
+        source,
+        &told.evidence,
+        SystemClock.now(),
+    )
+    .map_err(|_| Failed::Record)?;
     Ok(ExitCode::SUCCESS)
 }
 

@@ -48,7 +48,7 @@ impl Fixture {
     fn decline(&self, name: &str, source: Source, evidence: &str, at: &str) {
         note_decline(
             &self.store(),
-            &named(name),
+            &[named(name)],
             Scope::Record,
             source,
             evidence,
@@ -111,8 +111,8 @@ fn time(at: &str) -> Timestamp {
 #[test]
 fn a_name_folds_case_marks_and_spaces() {
     let folded = named("  Zo\u{eb}   EXAMPLE ");
-    assert_eq!(folded.folded(), "zoe example");
-    assert_eq!(named("Zoe\u{308} Example").folded(), "zoe example");
+    assert_eq!(folded.folded(), "zoeexample");
+    assert_eq!(named("Zoe\u{308} Example").folded(), "zoeexample");
     assert_eq!(named("STRASSE").folded(), named("Stra\u{df}e").folded());
 }
 
@@ -127,11 +127,42 @@ fn a_blank_name_is_no_name() {
 fn invisible_marks_do_not_hide_a_name() {
     let plain = named("Ana Example").folded().to_owned();
     for hidden in [
-        "\u{200b}", "\u{200e}", "\u{ad}", "\u{feff}", "\u{2060}", "\u{202e}",
+        "\u{200b}",
+        "\u{200e}",
+        "\u{ad}",
+        "\u{feff}",
+        "\u{2060}",
+        "\u{202e}",
+        "\u{61c}",
+        "\u{180e}",
+        "\u{e0020}",
     ] {
         let pasted = format!("Ana{hidden} Exam{hidden}ple");
         assert_eq!(named(&pasted).folded(), plain, "{hidden:?}");
     }
+}
+
+#[test]
+fn spellings_a_guest_types_for_one_name_fold_together() {
+    for (declared, typed) in [
+        ("S\u{f8}ren Example", "Soren Example"),
+        ("\u{141}ukasz Example", "Lukasz Example"),
+        ("\u{110}or\u{111}e Example", "Dorde Example"),
+        ("\u{c6}sa Example", "Aesa Example"),
+        ("O\u{2019}Brien Example", "O'Brien Example"),
+        ("Jean-Luc Example", "Jean Luc Example"),
+        ("Jean\u{2010}Luc Example", "Jean-Luc Example"),
+        ("Example, Ana", "Example Ana"),
+    ] {
+        assert_eq!(named(declared).folded(), named(typed).folded(), "{typed}");
+    }
+}
+
+#[test]
+fn a_decline_holds_against_another_spelling_of_the_name() {
+    let f = Fixture::new();
+    f.decline("S\u{f8}ren Example", Source::Meet, "room", NOON);
+    assert_eq!(f.ask("Soren  EXAMPLE", Scope::Record), Verdict::Declined);
 }
 
 #[test]
@@ -359,6 +390,34 @@ fn a_repeat_decline_is_a_noop() {
 }
 
 #[test]
+fn rooms_alternating_write_one_no_each() {
+    let f = Fixture::new();
+    for at in [NOON, LATER, "2026-11-04T12:00:00Z"] {
+        f.decline("Ana Example", Source::Meet, "room-a", at);
+        f.decline("Ana Example", Source::Meet, "room-b", at);
+    }
+    assert_eq!(f.count("person_facts"), 2);
+}
+
+#[test]
+fn a_fact_dated_ahead_does_not_make_a_repeat_new() {
+    let f = Fixture::new();
+    f.person("a", "Ana Example", "person");
+    f.fact(
+        "zz",
+        "a",
+        "record",
+        "told",
+        "declined",
+        "2999-01-01T00:00:00Z",
+    );
+    for at in [NOON, LATER, "2026-11-04T12:00:00Z"] {
+        f.decline("Ana Example", Source::Meet, "room", at);
+    }
+    assert_eq!(f.count("person_facts"), 2);
+}
+
+#[test]
 fn a_decline_after_a_lifting_grant_lands() {
     let f = Fixture::new();
     f.decline("Ana Example", Source::Meet, "room", NOON);
@@ -446,6 +505,30 @@ fn a_decline_waits_out_another_writer() {
         writer.join().unwrap();
     });
     assert_eq!(f.count("person_facts"), 1);
+}
+
+#[test]
+fn a_list_of_names_is_all_written_or_none() {
+    let f = Fixture::new();
+    let names = [named("Ana Example"), named("Lee Example")];
+    let held = f.sql();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let busy = Store::open_current(f.data(), Duration::from_millis(50)).unwrap();
+    let said = |store: &Store| {
+        note_decline(
+            store,
+            &names,
+            Scope::Record,
+            Source::Meet,
+            "room",
+            time(NOON),
+        )
+    };
+    assert!(said(&busy).is_err());
+    held.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(f.count("people"), 0);
+    said(&f.store()).unwrap();
+    assert_eq!((f.count("people"), f.count("person_facts")), (2, 2));
 }
 
 #[test]
