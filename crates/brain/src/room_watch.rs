@@ -184,6 +184,7 @@ pub fn watch(
             };
         loop {
             match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(_) if deaf => continue,
                 Ok(Ok(event)) => {
                     // The room, a post in it not starting with `.`, or the rooms folder itself:
                     // a post in another room, or a note in the vault, wakes nothing.
@@ -194,10 +195,9 @@ pub fn watch(
                                     .file_name()
                                     .is_some_and(|n| n.to_string_lossy().starts_with('.')))
                     };
-                    if deaf
-                        || (!event.need_rescan()
-                            && !event.paths.is_empty()
-                            && !event.paths.iter().any(touches))
+                    if !event.need_rescan()
+                        && !event.paths.is_empty()
+                        && !event.paths.iter().any(touches)
                     {
                         continue;
                     }
