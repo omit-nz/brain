@@ -1766,7 +1766,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 14] {
 }
 
 /// Every entry under `root` but the server's own stderr, each file with its bytes.
-fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+pub(crate) fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     let mut out = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
