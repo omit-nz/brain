@@ -161,7 +161,8 @@ pub(crate) fn refuse_link(vault: &Vault, rel: &Path) -> anyhow::Result<()> {
 }
 
 /// The post file names in `room`, in posting order: plain `.md` files not starting with `.`, so
-/// a writer's temporary file is never read half written. A missing room holds none.
+/// a writer's temporary file is never read half written, and holding no control character, so
+/// each is one line of a seen set. A missing room holds none.
 fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
     refuse_link(vault, Path::new(ROOMS))?;
     let dir = folder(room);
@@ -177,7 +178,11 @@ fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
         let Ok(name) = e.file_name().into_string() else {
             continue;
         };
-        if e.file_type()?.is_file() && name.ends_with(".md") && !name.starts_with('.') {
+        if e.file_type()?.is_file()
+            && name.ends_with(".md")
+            && !name.starts_with('.')
+            && !name.chars().any(char::is_control)
+        {
             names.push(name);
         }
     }
@@ -300,20 +305,7 @@ pub fn read_new<T>(
     check_name(reader)?;
     create_dir_private(data)?;
     let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
-    let rel = seen_file(room, reader);
-    let at = data.join(&rel);
-    // Read as far as it goes: a damaged line only means its post is shown again.
-    let seen: BTreeSet<String> = match fs::read(&at) {
-        Ok(b) => String::from_utf8_lossy(&b)
-            .lines()
-            .map(String::from)
-            .collect(),
-        Err(e) if e.kind() == ErrorKind::NotFound => BTreeSet::new(),
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("reading what this reader has seen, {}", at.display()));
-        }
-    };
+    let seen = read_seen(data, room, reader)?;
     let names = post_names(vault, room)?;
     let mut posts: Vec<Post> = names
         .iter()
@@ -329,18 +321,72 @@ pub fn read_new<T>(
     posts.truncate(PAGE);
     let page = Page { posts, more };
     let (out, shown) = render(&page);
-    if shown > 0 {
-        let shown: BTreeSet<&String> = page.posts[..shown].iter().map(|p| &p.file).collect();
-        // Only names still in the room, so the set never outgrows it.
-        let text: String = names
-            .iter()
-            .filter(|n| seen.contains(*n) || shown.contains(n))
-            .map(|n| format!("{n}\n"))
-            .collect();
-        write_atomic(data, &rel, text.as_bytes(), Privacy::Private)
-            .with_context(|| format!("saving what this reader has seen, {}", at.display()))?;
-    }
+    let shown: BTreeSet<&String> = page.posts[..shown].iter().map(|p| &p.file).collect();
+    save_seen(data, room, reader, &names, &seen, &shown)?;
     Ok(out)
+}
+
+/// Adds `files` to `reader`'s seen set for `room`, for a reader that renders a page outside the
+/// lock: a watch writing to a reader that stops draining must hold up no newer reader.
+pub fn mark_seen(
+    vault: &Vault,
+    data: &Path,
+    room: &str,
+    reader: &str,
+    files: &[&String],
+) -> anyhow::Result<()> {
+    let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
+    let seen = read_seen(data, room, reader)?;
+    let names = post_names(vault, room)?;
+    save_seen(
+        data,
+        room,
+        reader,
+        &names,
+        &seen,
+        &files.iter().copied().collect(),
+    )
+}
+
+fn read_seen(data: &Path, room: &str, reader: &str) -> anyhow::Result<BTreeSet<String>> {
+    let at = data.join(seen_file(room, reader));
+    // Read as far as it goes: a damaged line only means its post is shown again.
+    match fs::read(&at) {
+        Ok(b) => Ok(String::from_utf8_lossy(&b)
+            .lines()
+            .map(String::from)
+            .collect()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) => {
+            Err(e).with_context(|| format!("reading what this reader has seen, {}", at.display()))
+        }
+    }
+}
+
+fn save_seen(
+    data: &Path,
+    room: &str,
+    reader: &str,
+    names: &[String],
+    seen: &BTreeSet<String>,
+    shown: &BTreeSet<&String>,
+) -> anyhow::Result<()> {
+    if shown.is_empty() {
+        return Ok(());
+    }
+    let rel = seen_file(room, reader);
+    // Only names still in the room, so the set never outgrows it.
+    let text: String = names
+        .iter()
+        .filter(|n| seen.contains(*n) || shown.contains(n))
+        .map(|n| format!("{n}\n"))
+        .collect();
+    write_atomic(data, &rel, text.as_bytes(), Privacy::Private).with_context(|| {
+        format!(
+            "saving what this reader has seen, {}",
+            data.join(&rel).display()
+        )
+    })
 }
 
 /// The last `last` posts in `room`, oldest of them first, whoever has been shown them: no

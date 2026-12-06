@@ -328,6 +328,15 @@ fn new_reply(name: &str, page: &room::Page, budget: usize) -> (String, usize) {
 }
 
 /// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
+/// This binary's path as Linux names it once the file was replaced under a running server: the
+/// replacement sits at the same path, so the command still runs brain.
+fn undeleted(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(p) => PathBuf::from(p),
+        None => exe,
+    }
+}
+
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
@@ -980,22 +989,24 @@ impl Server {
                 .reader
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
-            let new = room::read_new(&vault, &s.data, name, reader, room::keep_all, |page| {
+            let named = a.named == Some(true);
+            let keep = |p: &Post| !named || crate::room_watch::keep(p, reader, true);
+            let new = room::read_new(&vault, &s.data, name, reader, keep, |page| {
                 new_reply(name, page, REPLY_BYTES - JOIN_BYTES)
             })?;
-            let exe = std::env::current_exe()?;
+            let exe = undeleted(std::env::current_exe()?);
             let home = std::env::var_os("BRAIN_HOME")
                 .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
                 .unwrap_or_default();
             let command = format!(
-                "{home}{} room watch --room {} --as {}{}",
+                "{home}{} room watch --room={} --as={}{}",
                 quote(&exe.to_string_lossy()),
                 quote(name),
                 quote(reader),
-                if a.named == Some(true) { " --named" } else { "" }
+                if named { " --named" } else { "" }
             );
             Ok(format!(
-                "{new}\n\nHear it live: run this with your Monitor tool, and run it again when the Monitor's time runs out:\n{command}\nWith no Monitor tool, run it in the background with --once added and run it again after each post; with neither, call room_new at the start of each turn."
+                "{new}\n\nHear it live: run this with your Monitor tool, and run it again when the Monitor's time runs out, but not when it says a newer watch took over:\n{command}\nWith no Monitor tool, run it in the background with --once added and run it again after each post; with neither, call room_new at the start of each turn."
             ))
         })
         .await
@@ -1266,6 +1277,15 @@ mod tests {
     use brain_index::Written;
 
     use super::*;
+
+    /// Linux can only be made to say this by replacing a running binary, so the name is built here.
+    #[test]
+    fn a_replaced_binary_is_named_by_its_path() {
+        let gone = PathBuf::from("/usr/local/bin/brain (deleted)");
+        assert_eq!(undeleted(gone), PathBuf::from("/usr/local/bin/brain"));
+        let here = PathBuf::from("/usr/local/bin/brain");
+        assert_eq!(undeleted(here.clone()), here);
+    }
 
     /// Only a path can outgrow the cap, and macOS cannot make one that long, so this is built here.
     #[test]

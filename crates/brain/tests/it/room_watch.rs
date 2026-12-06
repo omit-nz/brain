@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::process::{Child, Stdio};
+use std::process::{Child, ChildStderr, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -31,6 +31,7 @@ fn put(h: &Home, name: &str, bytes: &[u8]) {
 struct Watch {
     child: Child,
     lines: Receiver<String>,
+    err: BufReader<ChildStderr>,
 }
 
 impl Watch {
@@ -58,7 +59,7 @@ impl Watch {
                 }
             }
         });
-        Watch { child, lines }
+        Watch { child, lines, err }
     }
 
     fn next(&self, within: Duration) -> Option<String> {
@@ -200,6 +201,111 @@ fn a_newer_watch_takes_over() {
             .success()
     );
     assert_eq!(a.next(Duration::from_millis(100)), None);
+    let mut why = String::new();
+    a.err.read_line(&mut why).unwrap();
+    assert!(why.contains("a newer watch"), "{why:?}");
+}
+
+/// `brain room watch <args>` whose output nobody reads, once it says it is watching.
+fn unread(h: &Home, args: &[&str], env: &[(&str, &str)]) -> (Child, std::process::ChildStdout) {
+    let mut child = h
+        .command()
+        .args(["room", "watch"])
+        .args(args)
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    assert!(first.starts_with("watching "), "{first:?}");
+    let out = child.stdout.take().unwrap();
+    (child, out)
+}
+
+#[test]
+fn a_stuck_watch_holds_up_no_newer_one() {
+    let h = home();
+    let (mut stuck, _full) = unread(&h, &["--as", "reader"], &[]);
+    let big = "x".repeat(3000);
+    for i in 0..60 {
+        put(&h, &format!("20260101T0000{i:02}Z-big.md"), big.as_bytes());
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    post(&h, "writer", "after");
+    let end = std::time::Instant::now() + BOUND;
+    let mut heard = false;
+    while let Some(line) = w.next(end.saturating_duration_since(std::time::Instant::now())) {
+        if line.contains(">after</post>") {
+            heard = true;
+            break;
+        }
+    }
+    let _ = stuck.kill();
+    let _ = stuck.wait();
+    assert!(heard, "the newer watch waited on the stuck one");
+}
+
+#[test]
+fn a_reader_gone_while_idle_ends_the_watch() {
+    let h = home();
+    let (mut child, out) = unread(&h, &["--as", "reader"], &[("BRAIN_TEST_REREAD_MS", "300")]);
+    drop(out);
+    let end = std::time::Instant::now() + BOUND;
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if std::time::Instant::now() > end {
+            let _ = child.kill();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.expect("it kept watching").success());
+}
+
+#[test]
+fn a_room_made_again_is_still_heard() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    post(&h, "writer", "one");
+    assert!(w.next(BOUND).unwrap().contains(">one</post>"));
+    fs::remove_dir_all(h.vault.path().join("rooms/squads")).unwrap();
+    post(&h, "writer", "two");
+    assert!(w.next(BOUND).unwrap().contains(">two</post>"));
+}
+
+#[test]
+fn a_post_written_in_two_parts_arrives_whole() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "reader"], &[("BRAIN_TEST_REREAD_MS", "300")]);
+    put(&h, "20260101T000000Z-half.md", b"---\ntitle: half\n");
+    std::thread::sleep(Duration::from_secs(1));
+    put(
+        &h,
+        "20260101T000000Z-half.md",
+        b"---\ntitle: half\n---\nwhole words\n",
+    );
+    let line = w.next(BOUND).unwrap();
+    assert!(line.contains("whole words"), "{line}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_post_name_holding_a_newline_is_passed_over() {
+    let h = home();
+    put(&h, "20260101T000000Z-a\nb.md", b"split name\n");
+    put(&h, "20260101T000001Z-ok.md", b"plain name\n");
+    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    assert!(w.next(BOUND).unwrap().contains("plain name"));
+    post(&h, "writer", "after");
+    assert!(w.next(BOUND).unwrap().contains(">after</post>"));
+    assert_eq!(w.next(Duration::from_secs(1)), None);
 }
 
 #[test]
@@ -240,7 +346,8 @@ fn a_burst_prints_every_post_once_in_order() {
 fn an_unreadable_post_is_fenced_and_the_watch_goes_on() {
     let h = home();
     put(&h, "20260101T000000Z-bad.md", &[0xff, 0xfe]);
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    // Named once it has stood long enough that no write is still under way.
+    let w = Watch::start(&h, &["--as", "reader"], &[("BRAIN_TEST_REREAD_MS", "300")]);
     assert!(w.next(BOUND).unwrap().contains("unreadable="));
     post(&h, "writer", "after");
     assert!(w.next(BOUND).unwrap().contains(">after</post>"));

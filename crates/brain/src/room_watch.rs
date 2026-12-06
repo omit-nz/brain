@@ -20,6 +20,10 @@ use crate::room::{self, Post};
 /// How long a watch sleeps with no event before it reads the room again.
 const REREAD: Duration = Duration::from_secs(60);
 
+/// How long a post that does not read is left for the rest of its write before it is named as
+/// unreadable: a sync tool or a notes app may write a file in more than one go.
+const SETTLE: Duration = Duration::from_secs(2);
+
 fn own(p: &Post, reader: &str) -> bool {
     matches!(&p.read, Ok(m) if m.author == reader)
 }
@@ -27,7 +31,7 @@ fn own(p: &Post, reader: &str) -> bool {
 /// What a watch takes from the unseen posts: one it cannot read, so it is named; its reader's
 /// own, to be marked seen unprinted; and any other with words in it that, under `named`, names
 /// the reader. A post still empty is left for the write that fills it.
-fn keep(p: &Post, reader: &str, named: bool) -> bool {
+pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
     match &p.read {
         Err(_) => true,
         Ok(m) => {
@@ -38,9 +42,19 @@ fn keep(p: &Post, reader: &str, named: bool) -> bool {
     }
 }
 
+/// Whether a post read cleanly, or has stood unread long enough that its write is done.
+fn settled(vault: &Vault, p: &Post) -> bool {
+    p.read.is_ok()
+        || fs::metadata(vault.root.join(&p.rel))
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= SETTLE))
+}
+
 /// Writes each unseen post `keep` takes to `out` as one line, then again on every change to the
 /// room's folder, until the reader goes, a newer watch under the same name takes over, or, with
-/// `once`, a line was written. A post is marked seen only once its line is written.
+/// `once`, a line was written. A post is marked seen only once its line is written, and the
+/// lines are written outside the reader's lock, so a reader that stops draining holds up no
+/// newer watch under its name.
 pub fn watch(
     vault: &Vault,
     data: &Path,
@@ -69,7 +83,8 @@ pub fn watch(
             .with_event_kinds(EventKindMask::CORE)
             .with_follow_symlinks(false),
     )?;
-    watcher.watch(&vault.root.join(&dir), RecursiveMode::NonRecursive)?;
+    let root = vault.root.join(&dir);
+    watcher.watch(&root, RecursiveMode::NonRecursive)?;
     eprintln!("watching {name} as {reader}");
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
@@ -77,32 +92,46 @@ pub fn watch(
     let mut printed = false;
     loop {
         if fs::read(data.join(&marked)).ok().as_deref() != Some(mark.as_bytes()) {
+            let _ = writeln!(
+                io::stderr(),
+                "a newer watch for {reader} in {name} took over"
+            );
             return Ok(());
         }
         loop {
-            let mut gone = false;
-            let more = room::read_new(
+            // Each post's file and its line; a post of the reader's own has none.
+            let (lines, more) = room::read_new(
                 vault,
                 data,
                 name,
                 reader,
-                |p| keep(p, reader, named),
+                |p| keep(p, reader, named) && settled(vault, p),
                 |page| {
-                    let mut shown = 0;
-                    for p in &page.posts {
-                        if !own(p, reader) {
-                            let line = fence_post(p).replace('\n', "&#10;");
-                            if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
-                                gone = true;
-                                break;
-                            }
-                            printed = true;
-                        }
-                        shown += 1;
-                    }
-                    (page.more, shown)
+                    let lines: Vec<(String, Option<String>)> = page
+                        .posts
+                        .iter()
+                        .map(|p| {
+                            let line =
+                                (!own(p, reader)).then(|| fence_post(p).replace('\n', "&#10;"));
+                            (p.file.clone(), line)
+                        })
+                        .collect();
+                    ((lines, page.more), 0)
                 },
             )?;
+            let mut written = Vec::new();
+            let mut gone = false;
+            for (file, line) in &lines {
+                if let Some(line) = line {
+                    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+                        gone = true;
+                        break;
+                    }
+                    printed = true;
+                }
+                written.push(file);
+            }
+            room::mark_seen(vault, data, name, reader, &written)?;
             if gone {
                 return Ok(());
             }
@@ -123,6 +152,16 @@ pub fn watch(
                     };
                     if deaf || (!event.paths.is_empty() && event.paths.iter().all(hidden)) {
                         continue;
+                    }
+                    // A room removed and made again is a new folder, which inotify no longer
+                    // watches; FSEvents and Windows follow the path, and watching again is harmless.
+                    if event.need_rescan()
+                        || (event.kind.is_remove() && event.paths.contains(&root))
+                    {
+                        create_dirs(&vault.root, &dir)
+                            .with_context(|| format!("making the room {name}"))?;
+                        let _ = watcher.unwatch(&root);
+                        watcher.watch(&root, RecursiveMode::NonRecursive)?;
                     }
                     break;
                 }
