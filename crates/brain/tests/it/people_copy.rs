@@ -144,6 +144,8 @@ fn no_decline_makes_no_extra_copy() {
     let h = two();
     let d = daemon(&h);
     d.wait_for_passes(1);
+    // The day's first copy is made at start, and a slow disk makes it after the first pass.
+    until("the day's copy", || !copies(&h).is_empty(), || d.stderr());
     let held = copies(&h);
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(copies(&h), held);
