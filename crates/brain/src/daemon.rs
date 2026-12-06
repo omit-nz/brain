@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
-use brain_index::store::{MOVED, Store, Updating};
+use brain_index::store::{DOUBT, MOVED, Store, Updating};
+use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
@@ -489,6 +490,7 @@ fn serve(
     let mut owed = Vec::new();
     let retries_every = test_ms("BRAIN_TEST_RETRIES_EVERY_MS").unwrap_or(BACKSTOP);
     let mut rekeyed = false;
+    let mut doubted = false;
     loop {
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
@@ -526,6 +528,9 @@ fn serve(
                 None => next = Instant::now() + RETRY,
                 Some(Ok(r)) => {
                     let took = started.elapsed();
+                    if std::mem::take(&mut doubted) {
+                        report(Store::open(&dirs.data).and_then(|s| s.withdraw(DOUBT)));
+                    }
                     let found = r.added + r.changed + r.moved + r.removed > 0;
                     // A routine pass with nothing new is a look and no more, so what failed is
                     // tried again no sooner than every `BACKSTOP`.
@@ -568,6 +573,11 @@ fn serve(
                 Some(Err(e)) => {
                     passes += 1;
                     eprintln!("{}", terminal(&format!("pass {passes} failed: {e:#}")));
+                    // A question only a person can answer goes to the next session as well.
+                    if let Some(Doubted(question)) = e.downcast_ref() {
+                        doubted = true;
+                        report(Store::open(&dirs.data).and_then(|s| s.raise(DOUBT, question)));
+                    }
                     usage::count(&store, clock.today(), Event::ErrorIndex, None);
                     next = Instant::now() + RETRY;
                     routine = false;
@@ -879,6 +889,16 @@ fn settle(
         eprintln!("{}", terminal(&said));
     }
     Ok(())
+}
+
+/// Says a failure to leave or take back a notice; it never stops a pass.
+fn report(done: anyhow::Result<()>) {
+    if let Err(e) = done {
+        eprintln!(
+            "{}",
+            terminal(&format!("the notice could not be kept: {e:#}"))
+        );
+    }
 }
 
 /// Whether a batch of watcher events can change the index. The exact events an editor's save

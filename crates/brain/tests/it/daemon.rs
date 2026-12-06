@@ -1788,3 +1788,72 @@ fn a_daemon_started_over_a_link_it_cannot_follow_says_so_and_exits() {
         || d.stderr(),
     );
 }
+
+/// A copy of the notes with no mark, which a hand-edited config names after the recorded folder is
+/// gone: the pass cannot tell it from the vault moved, and only a person can say.
+fn unmarked_copy_named_by_the_config(h: &Home, root: &std::path::Path) {
+    fs::create_dir(root.join("copy")).unwrap();
+    for entry in fs::read_dir(root.join("old")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != ".brain" && entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), root.join("copy").join(entry.file_name())).unwrap();
+        }
+    }
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let config = h.home.path().join("config/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let old = root.join("old").to_str().unwrap().to_string();
+    assert!(text.contains(&old), "{text}");
+    fs::write(
+        &config,
+        text.replace(&old, root.join("copy").to_str().unwrap()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_to_the_next_session_once() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let d = Daemon::start(&h);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    // Several retries later it is still one notice, not one a pass.
+    std::thread::sleep(Duration::from_secs(14));
+    let said = h.run(&["status"]);
+    assert_eq!(
+        said.matches("looks like your vault moved").count(),
+        1,
+        "{said}"
+    );
+    assert!(!h.run(&["status"]).contains("looks like your vault moved"));
+}
+
+#[test]
+fn a_doubt_a_later_pass_settles_is_not_said_after() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let d = Daemon::start(&h);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    // The recorded folder is there again, so the copy is a vault of its own and a pass goes through.
+    fs::create_dir(root.join("old")).unwrap();
+    until(
+        "a pass that went through",
+        || d.stderr().contains("\npass ") && d.stderr().contains(" added"),
+        || d.stderr(),
+    );
+    assert!(
+        !h.run(&["status"]).contains("looks like your vault moved"),
+        "{}",
+        d.stderr()
+    );
+}

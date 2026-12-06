@@ -1382,6 +1382,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             let v = json!({
                 "daemon": daemon,
                 "index": why,
+                "notices": notices,
                 "setup_unreadable": aside,
                 "store_unreadable": aside_stores,
                 "vault": config.vault,
@@ -1394,10 +1395,12 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 config.vault.display(),
                 if daemon { "running" } else { "not running" }
             )];
+            lines.extend(notices.iter().map(|n| n.to_string()));
             lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
         }
+        said();
         return Ok(());
     }
     if as_json {

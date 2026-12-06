@@ -4,7 +4,7 @@ use std::fs;
 
 use brain_index::HashEmbedder;
 use brain_index::store::Store;
-use brain_index::vaults::{Doubt, Recognised, Row, recognise};
+use brain_index::vaults::{Doubt, Doubted, Recognised, Row, recognise};
 use brain_note::mark::Mark;
 use brain_platform::fs::dir_id;
 use rusqlite::Connection;
@@ -358,8 +358,11 @@ fn a_pass_that_must_ask_changes_nothing() {
     fs::remove_file(m.at("copy").join(".brain")).unwrap();
     fs::remove_file(m.at("copy").join("n0.md")).unwrap();
     fs::remove_dir_all(m.at("old")).unwrap();
-    let said = format!("{:#}", m.try_pass("copy").unwrap_err());
+    let failed = m.try_pass("copy").unwrap_err();
+    let said = format!("{failed:#}");
     assert!(said.contains("holding 75% of its notes"), "{said}");
+    // A typed error, so the daemon can hand the question to a session.
+    assert_eq!(failed.downcast_ref::<Doubted>().unwrap().0, said);
     assert_eq!((m.vaults(), m.kept(), m.f.fts("note").len()), before);
     assert!(!m.at("copy").join(".brain").exists());
 }
@@ -595,4 +598,33 @@ fn a_displaced_vault_is_asked_about_by_the_last_place_it_was() {
         (vault, path),
         (first, m.at("old").to_string_lossy().into_owned())
     );
+}
+
+#[test]
+fn a_raised_notice_is_said_once_until_its_words_change_or_it_is_withdrawn() {
+    use brain_index::store::{DOUBT, Door};
+    let m = Moved::new(1);
+    let store = Store::open(m.f.data.path()).unwrap();
+    let said = || {
+        let idx = brain_index::Index::open(m.f.data.path()).unwrap();
+        let unsaid = idx.notices(Door::Session).unwrap();
+        for (kind, _) in &unsaid {
+            idx.said(kind, Door::Session).unwrap();
+        }
+        unsaid.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+    };
+    store.raise(DOUBT, "which folder?").unwrap();
+    assert_eq!(said(), ["which folder?"]);
+    // The same pass failing again says nothing more.
+    store.raise(DOUBT, "which folder?").unwrap();
+    assert!(said().is_empty());
+    store.raise(DOUBT, "which folder, now?").unwrap();
+    assert_eq!(said(), ["which folder, now?"]);
+    // A pass that went through takes back what it said.
+    store.raise(DOUBT, "which folder, now?").unwrap();
+    store.withdraw(DOUBT).unwrap();
+    store.raise(DOUBT, "which folder, now?").unwrap();
+    assert_eq!(said(), ["which folder, now?"]);
+    store.withdraw(DOUBT).unwrap();
+    assert!(said().is_empty());
 }

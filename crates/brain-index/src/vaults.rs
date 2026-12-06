@@ -263,6 +263,19 @@ fn overlap(
     Ok(held as f64 / recorded.len().max(1) as f64)
 }
 
+/// What a pass fails with when it cannot tell whether the folder at `root` is a vault brain
+/// knows: the question only a person can answer.
+#[derive(Debug)]
+pub struct Doubted(pub String);
+
+impl std::fmt::Display for Doubted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Doubted {}
+
 /// What a pass says when it cannot tell whether the folder at `root` is a vault brain knows.
 pub(crate) fn question(
     conn: &Connection,
