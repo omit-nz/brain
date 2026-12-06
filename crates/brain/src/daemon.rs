@@ -157,12 +157,8 @@ fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
         str::to_string,
     );
     // One commit: a stop between the two would be told next serve as a window left unanswered.
-    let kept = Store::open(&dirs.data).and_then(|s| {
-        s.set_metas(&[
-            (share::RESULT, &format!("{outcome} ({now})")),
-            (share::OPEN, ""),
-        ])
-    });
+    let result = share::result(&outcome, now);
+    let kept = Store::open(&dirs.data).and_then(|s| s.set_metas(&share::closed(&result)));
     if let Err(e) = kept {
         eprintln!("{}", terminal(&format!("share: {e:#}")));
     }
@@ -171,6 +167,10 @@ fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
 /// Says that a window open when an earlier serve ended was never answered: its request is gone,
 /// and nothing reads what it answers now.
 fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
+    // A request kept taken is said lost when it is taken, and that is the one thing to say.
+    if share::taken(dirs) {
+        return;
+    }
     match Store::open(&dirs.data).and_then(|s| s.meta(share::OPEN)) {
         Ok(Some(open)) if !open.is_empty() => keep(
             dirs,
@@ -182,8 +182,7 @@ fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
     }
 }
 
-/// The window for the waiting request, on a thread of its own. The folder is resolved again here,
-/// since anything may have written the request or moved the folder.
+/// The window for the waiting request, on a thread of its own, once it is on record as open.
 fn open_window(
     dirs: &Dirs,
     vault: &Vault,
@@ -195,14 +194,24 @@ fn open_window(
     };
     let opened = on_record(dirs, vault, idx, request);
     // The request stays taken until the window is on record, so a stop between is said next serve.
+    wait_at_gate("BRAIN_TEST_SHARE_OPEN_GATE");
     let cleared = share::done(dirs);
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(e) => {
+            if let Err(c) = cleared {
+                eprintln!("{}", terminal(&format!("share: {c:#}")));
+            }
+            return Err(e);
+        }
+    };
+    cleared?;
     let Opened {
         vault,
         folder,
         offs,
         window: (title, text, yes),
-    } = opened?;
-    cleared?;
+    } = opened;
     let (tx, answer) = mpsc::channel();
     std::thread::spawn(move || {
         let (text, yes) = (&text, yes);
@@ -251,25 +260,21 @@ fn on_record(
     })
 }
 
-/// Acts on a window's answer: the one place a folder becomes shared.
-/// A yes is kept in the commit that grants it, so `None`: nothing is left to keep.
+/// Acts on a window's answer: the one place a folder becomes shared. A yes is kept in the commit
+/// that grants it, so it is `None`: nothing is left to keep.
 fn answered(
     dirs: &Dirs,
     asking: &Asking,
     answer: Answer,
     now: jiff::Timestamp,
 ) -> anyhow::Result<Option<&'static str>> {
-    let kept = [
-        (share::RESULT, format!("yes ({now})")),
-        (share::OPEN, String::new()),
-    ];
-    let kept = kept.each_ref().map(|(k, v)| (*k, v.as_str()));
+    let result = share::result("yes", now);
     if answer == Answer::No
         || !Store::open(&dirs.data)?.grant_share(
             &asking.vault,
             &asking.folder,
             asking.offs,
-            &kept,
+            &share::closed(&result),
         )?
     {
         return Ok(Some("no"));
@@ -1054,7 +1059,52 @@ mod tests {
     }
 
     #[test]
-    fn a_request_taken_stays_taken_until_its_window_is_on_record() {
+    fn a_yes_is_granted_with_its_result_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (dirs, id, _) = recorded(&root);
+        let store = Store::open(&dirs.data).unwrap();
+        store.set_meta(share::OPEN, "yes").unwrap();
+        let conn = brain_index::db::open(
+            &dirs.data.join(brain_index::files::STORE),
+            brain_index::store::MIGRATIONS,
+            brain_index::db::Durability::Full,
+        )
+        .unwrap();
+        // A stop as the result is written: the grant goes with it.
+        conn.execute_batch(
+            "CREATE TRIGGER stop BEFORE INSERT ON meta WHEN NEW.key = 'share.result'
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+        )
+        .unwrap();
+        let asking = Asking {
+            vault: id,
+            folder: String::new(),
+            offs: 0,
+            answer: mpsc::channel().1,
+        };
+        let shared = || -> Option<String> {
+            conn.query_row("SELECT shared_folder FROM vaults", [], |r| r.get(0))
+                .unwrap()
+        };
+        let now = SystemClock.now();
+        assert!(answered(&dirs, &asking, Answer::Yes, now).is_err());
+        assert_eq!(shared(), None);
+        assert_eq!(store.meta(share::OPEN).unwrap().as_deref(), Some("yes"));
+        conn.execute_batch("DROP TRIGGER stop").unwrap();
+        assert_eq!(answered(&dirs, &asking, Answer::Yes, now).unwrap(), None);
+        assert_eq!(shared().as_deref(), Some(""));
+        assert_eq!(store.meta(share::OPEN).unwrap().as_deref(), Some(""));
+        assert!(
+            store
+                .meta(share::RESULT)
+                .unwrap()
+                .is_some_and(|r| r.starts_with("yes ("))
+        );
+    }
+
+    #[test]
+    fn a_request_taken_is_kept_taken_until_done() {
         let dir = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(dir.path());
         let requests = dirs.data.join(share::REQUESTS);

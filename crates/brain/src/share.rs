@@ -193,6 +193,21 @@ pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
     request.map(Some)
 }
 
+/// What `RESULT` keeps of a window that came to `outcome` at `now`.
+pub fn result(outcome: &str, now: Timestamp) -> String {
+    format!("{outcome} ({now})")
+}
+
+/// What closing a window writes: its result, and that none waits for an answer any more.
+pub fn closed(result: &str) -> [(&str, &str); 2] {
+    [(RESULT, result), (OPEN, "")]
+}
+
+/// Whether a request is kept taken, which `take` says was lost if no window was put on record.
+pub fn taken(dirs: &Dirs) -> bool {
+    fs::symlink_metadata(dirs.data.join(REQUESTS).join(TAKING)).is_ok()
+}
+
 /// Lets go of the request `take` kept, once what came of it is on record.
 pub fn done(dirs: &Dirs) -> anyhow::Result<()> {
     Ok(remove(&dirs.data.join(REQUESTS).join(TAKING))?)
