@@ -61,10 +61,11 @@ pub fn cut<'a>(
             &fits,
             &mut parts,
         )
-        .map_err(|word| {
+        .map_err(|span| {
+            let word = raw[span.clone()].trim_start();
             let path = path.to_string();
-            let line = 1 + raw[..word.start].matches('\n').count();
-            match tokens(&raw[word]) <= PASSAGE_TOKENS {
+            let line = 1 + raw[..span.end - word.len()].matches('\n').count();
+            match tokens(word.trim_end()) <= PASSAGE_TOKENS {
                 true => TooLong::Headings { path, line },
                 false => TooLong::Word { path, line },
             }
@@ -140,8 +141,7 @@ fn part<'a>(
         return Ok(());
     }
     let Some((first, rest)) = breaks.split_first() else {
-        let start = span.end - raw[span].trim_start().len();
-        return Err(start..start + whole.len());
+        return Err(span);
     };
     let mut ends = first(&raw[span.clone()]);
     ends.push(span.len());
@@ -209,5 +209,5 @@ fn after_words(text: &str) -> Vec<usize> {
 
 /// Chinese and Japanese: their ideographs, kana and punctuation.
 fn unspaced(c: char) -> bool {
-    matches!(c, '\u{3000}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ff65}' | '\u{20000}'..='\u{3ffff}')
+    matches!(c, '\u{3000}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}' | '\u{20000}'..='\u{3ffff}')
 }

@@ -55,3 +55,16 @@ fn a_heading_inside_code_is_not_the_title() {
         "Real title"
     );
 }
+
+#[test]
+fn a_block_opened_in_a_list_item_ends_with_the_item() {
+    for body in [
+        "- ```\n  x\n\ntext\n# Title\n",
+        "- ~~~ marks a wave\n\ntext\n# Title\n",
+    ] {
+        let seen: Vec<&str> = brain_note::prose(body).collect();
+        assert!(seen.contains(&"# Title"), "{body:?}");
+    }
+    let inside: Vec<&str> = brain_note::prose("- ```\n  # in\n  ```\n# out\n").collect();
+    assert_eq!(inside, ["# out"]);
+}

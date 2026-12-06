@@ -10,6 +10,9 @@ fn every_spelling_of_the_tag_keeps_a_note_from_ai() {
         "---\ntags: client, no-ai\n---\nx\n",
         "---\ntags: client no-ai\n---\nx\n",
         "---\ntags: \"#no-ai\"\n---\nx\n",
+        "---\ntags: #no-ai\n---\nx\n",
+        "---\ntags: [client] # no-ai\n---\nx\n",
+        "---\ntags:\n- client\n- #no-ai\n---\nx\n",
         "text with #no-ai in it\n",
         "ends with #NO-AI.\n",
     ] {
@@ -83,4 +86,43 @@ fn other_words_do_not_keep_a_note_from_ai() {
     ] {
         assert!(!kept(raw), "{raw:?}");
     }
+}
+
+#[test]
+fn a_key_spelled_any_way_yaml_reads_it_keeps_a_note_from_ai() {
+    for raw in [
+        "---\n\"tag\": no-ai\n---\nx\n",
+        "---\n\"tag\": no-ai\ntitle: a: b\n---\nx\n",
+        "---\n'tag': no-ai\n---\nx\n",
+        "---\ntag : no-ai\n---\nx\n",
+        "---\n{tag: no-ai}\n---\nx\n",
+        "---\n  tag: no-ai\n  title: x\n---\nx\n",
+        "---\n? tag\n: no-ai\n---\nx\n",
+        "---\n!!set tags: no-ai\n---\nx\n",
+        "---\n&a tags: no-ai\n---\nx\n",
+        "---\n\"ta\\x67s\": no-ai\n---\nx\n",
+        "---\ntags:\n- client\n-\t\"a: b\"\n- no-ai\n---\nx\n",
+    ] {
+        assert!(kept(raw), "{raw:?}");
+    }
+}
+
+#[test]
+fn an_alias_chain_is_doubt_and_never_expanded() {
+    let mut fm = String::from("tags: [&a0 [x, x, x, x, x, x, x, x, x, x]");
+    for level in 1..12 {
+        let before = level - 1;
+        fm += &format!(
+            ", &a{level} [{}]",
+            vec![format!("*a{before}"); 10].join(", ")
+        );
+    }
+    fm += "]";
+    let raw = format!("---\n{fm}\n---\nx\n");
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(kept(&raw)));
+    assert_eq!(
+        answer.recv_timeout(std::time::Duration::from_secs(10)),
+        Ok(true)
+    );
 }

@@ -118,10 +118,11 @@ fn the_title_is_never_taken_from_inside_code() {
 }
 
 #[test]
-fn backticks_inside_a_sentence_or_far_indented_open_no_block() {
+fn backticks_inside_a_sentence_or_a_dropped_list_open_no_block() {
     for raw in [
         "```inline``` code\n\n## Later\n\nlater text\n",
-        "    ```\n\n## Later\n\nlater text\n",
+        "- ```\n  x\n\ntext\n\n## Later\n\nlater\n",
+        "- ~~~ marks a wave\n\n## Later\n\nlater\n",
     ] {
         let passages = cut_by_words(raw);
         assert_eq!(passages.last().unwrap().heading, "Later", "{raw:?}");
@@ -171,4 +172,41 @@ fn text_written_without_spaces_is_cut_between_its_characters() {
     };
     assert_eq!(cut_whole(&"これは文です。".repeat(200)), Some('。'));
     cut_whole(&"これは文です、".repeat(200));
+}
+
+#[test]
+fn headings_that_leave_no_room_are_told_from_a_word_that_fits_nowhere() {
+    let refused = |word: usize| {
+        let raw = format!("## a\n\n{}\n", "x".repeat(word));
+        cut("a.md", &raw, &str::len).err()
+    };
+    assert!(matches!(refused(380), Some(TooLong::Headings { .. })));
+    assert!(matches!(refused(381), Some(TooLong::Word { .. })));
+}
+
+#[test]
+fn runs_with_no_stops_are_cut_between_their_characters() {
+    let characters = |s: &str| s.chars().filter(|c| !c.is_whitespace()).count();
+    for unit in [
+        "漢字",
+        "かな",
+        "ｱｲｳｴｵ",
+        "\u{f900}\u{f901}",
+        "\u{20000}\u{20001}",
+    ] {
+        let raw = unit.repeat(400);
+        let passages = cut("a.md", &raw, &characters).unwrap();
+        assert!(passages.len() > 1, "{unit}");
+        assert_eq!(passages.iter().map(|p| p.text).collect::<String>(), raw);
+    }
+}
+
+#[test]
+fn sentences_of_every_kind_end_a_passage_when_they_can() {
+    let characters = |s: &str| s.chars().filter(|c| !c.is_whitespace()).count();
+    for stop in ['。', '？', '！'] {
+        let raw = format!("これは文です{stop}").repeat(200);
+        let passages = cut("a.md", &raw, &characters).unwrap();
+        assert_eq!(passages[0].text.chars().last(), Some(stop));
+    }
 }

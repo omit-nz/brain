@@ -253,6 +253,11 @@ impl Frontmatter {
         }
     }
 
+    /// The block as written, for YAML to read whole.
+    pub(crate) fn text(&self) -> String {
+        self.lines.concat()
+    }
+
     /// `key`'s line and every line after it up to the next key, so what YAML would read into it can
     /// be asked apart from the rest of the block.
     pub(crate) fn entry(&self, key: &str) -> Option<String> {
