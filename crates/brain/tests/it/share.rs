@@ -714,6 +714,30 @@ fn a_request_half_taken_when_brain_stopped_is_cleared_and_said() {
 
 #[cfg(unix)]
 #[test]
+fn a_request_taken_and_open_when_brain_stopped_is_said_lost_once() {
+    let h = two();
+    let gate = h.home.path().join("open-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let stub = window(&h, "exit 1");
+    let d = asking(
+        &h,
+        &stub,
+        &[("BRAIN_TEST_SHARE_OPEN_GATE", gate.to_str().unwrap())],
+    );
+    leave(&h, "work", SystemClock.now());
+    // The window is on record as open and the request is still taken: stop here.
+    until("the held open", || waiting.exists(), || d.stderr());
+    drop(d);
+    let d = asking(&h, &stub, &[]);
+    wait_said(&d, "was lost when brain stopped");
+    d.wait_for_passes(1);
+    assert!(!d.stderr().contains("left unanswered"), "{}", d.stderr());
+    assert!(shown(&h).is_empty(), "{:?}", shown(&h));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_folder_where_a_request_goes_does_not_stop_sharing() {
     let h = two();
     fs::create_dir_all(requests(&h).join("share.json").join("in")).unwrap();
