@@ -445,7 +445,10 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     match command(cli, dirs) {
         // Not a failure: brain answers once a writer has made its record.
         Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
-            println!("{}", crate::out::updating(dirs));
+            println!(
+                "{}",
+                crate::out::updating(dirs, crate::out::make_the_record)
+            );
             Ok(())
         }
         done => done,
@@ -1273,7 +1276,9 @@ fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Resu
     if let Some(failed) = share::last_failure(dirs)? {
         println!("{}", terminal(&failed));
     }
-    share::ask(dirs, &Vault::open(&config.vault)?, folder, now)?;
+    share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
+        "brain is not running; start it with `brain start`, then ask again".into()
+    })?;
     println!("{}", share::ASKED);
     Ok(())
 }

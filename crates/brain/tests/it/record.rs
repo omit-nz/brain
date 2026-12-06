@@ -68,11 +68,29 @@ fn search_before_the_upgrade_says_brain_is_updating() {
     let h = old_home();
     let mut m = Mcp::start(&h);
     let (text, error) = m.text("search_my_brain", json!({"query": "quince"}));
-    assert!(
-        text.contains("brain needs to update its record of your notes"),
-        "{text}"
+    let how = if brain_platform::service::SUPPORTED {
+        "run brain start"
+    } else {
+        "run brain daemon in a terminal"
+    };
+    assert_eq!(
+        text,
+        format!(
+            "brain needs to update its record of your notes before it can answer, and its \
+             background updating is not running. Say so in plain words. Do not start it yourself, \
+             and give no command unless the person asks how to turn it back on; then they can {how}."
+        )
     );
     assert!(!error, "the answer is not an error");
+    // A writer at work is waited for.
+    let _writer =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data").join(files::WRITER_LOCK))
+            .unwrap();
+    let (text, _) = m.text("search_my_brain", json!({"query": "quince"}));
+    assert_eq!(
+        text,
+        "brain is updating its record of your notes; ask again in a moment"
+    );
 }
 
 #[test]
@@ -213,6 +231,53 @@ fn status_says_a_store_was_set_aside() {
     fs::write(&config, table.to_string()).unwrap();
     let text = h.run(&["status"]);
     assert!(text.contains(&said), "{text}");
+}
+
+#[test]
+fn a_session_over_another_folders_index_is_handed_no_command() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "quokka\n");
+    h.run(&["index"]);
+    let config = h.home.path().join("config/config.toml");
+    let other = tempfile::tempdir().unwrap();
+    let mut table: toml::Table = fs::read_to_string(&config).unwrap().parse().unwrap();
+    table.insert("vault".into(), other.path().to_str().unwrap().into());
+    fs::write(&config, table.to_string()).unwrap();
+    let mut m = Mcp::start(&h);
+    let how = if brain_platform::service::SUPPORTED {
+        "run brain start"
+    } else {
+        "run brain daemon in a terminal"
+    };
+    let (text, error) = m.text("search_my_brain", json!({"query": "quokka"}));
+    assert!(error, "{text}");
+    assert!(text.starts_with("brain's index still holds "), "{text}");
+    assert!(
+        text.ends_with(&format!(
+            "before it can answer. brain's background updating is not running. Say so in plain \
+             words. Do not start it yourself, and give no command unless the person asks how to \
+             turn it back on; then they can {how}."
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("brain index"), "{text}");
+    // Any writer at work may be the rebuild, a daemon or `brain index`.
+    let _writer =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data").join(files::WRITER_LOCK))
+            .unwrap();
+    let (text, _) = m.text("search_my_brain", json!({"query": "quokka"}));
+    assert!(
+        text.ends_with(
+            "before it can answer. Ask again in a moment; if this stays the same, say that brain \
+             could not rebuild it."
+        ),
+        "{text}"
+    );
+    // The command line keeps its command.
+    let out = h.brain().args(["search", "quokka"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("run `brain index`"), "{said}");
 }
 
 fn record_ids(h: &Home) -> Vec<String> {
