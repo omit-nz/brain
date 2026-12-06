@@ -61,10 +61,15 @@ fn a_block_opened_in_a_list_item_ends_with_the_item() {
     for body in [
         "- ```\n  x\n\ntext\n# Title\n",
         "- ~~~ marks a wave\n\ntext\n# Title\n",
+        "- a\n  ```\n  x\n\ntext\n# Title\n",
+        "1. a\n   ~~~ marks a wave\n\ntext\n# Title\n",
+        "- a\n\n  ```\n  x\n\ntext\n# Title\n",
     ] {
         let seen: Vec<&str> = brain_note::prose(body).collect();
         assert!(seen.contains(&"# Title"), "{body:?}");
     }
     let inside: Vec<&str> = brain_note::prose("- ```\n  # in\n  ```\n# out\n").collect();
     assert_eq!(inside, ["# out"]);
+    let later: Vec<&str> = brain_note::prose("- a\n  ```\n  # in\n  ```\n# out\n").collect();
+    assert_eq!(later, ["- a", "# out"]);
 }

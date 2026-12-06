@@ -1,14 +1,15 @@
 //! The `no-ai` tag: a note its writer marked as reaching no model.
 
-use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
-use yaml_rust2::scanner::Marker;
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::parser::{Event, Parser};
+use yaml_rust2::scanner::{ScanError, TScalarStyle};
 
-use crate::frontmatter::{Frontmatter, Split, Value};
+use crate::frontmatter::Split;
 
 const TAG: &str = "no-ai";
 /// The key notes are tagged under, and the older one.
 const KEYS: [&str; 2] = ["tags", "tag"];
+/// Deeper than any note nests its frontmatter; past it the note is held back.
+const MAX_DEPTH: usize = 32;
 
 /// Whether the note must reach no model: tagged `no-ai` in its frontmatter or as `#no-ai` in its
 /// body, or with tags that cannot be read, since a missed tag lets the note out.
@@ -16,7 +17,10 @@ pub fn kept_from_ai(split: &Split<'_>) -> bool {
     let tagged = match &split.fm {
         Err(_) => true,
         Ok(None) => false,
-        Ok(Some(fm)) => written(fm) || yaml_keeps(fm),
+        Ok(Some(fm)) => {
+            let text = fm.text();
+            commented(&text) || yaml_keeps(&text)
+        }
     };
     tagged
         || split
@@ -25,84 +29,79 @@ pub fn kept_from_ai(split: &Split<'_>) -> bool {
             .any(|word| word.strip_prefix('#').is_some_and(is_tag))
 }
 
-/// Whether the tag lines, as the author wrote them, name the tag or are in doubt. This catches
-/// what YAML reads as a comment, such as `tags: #no-ai`.
-fn written(fm: &Frontmatter) -> bool {
-    fm.misplaced("tags")
-        || KEYS.iter().any(|key| match fm.get(key) {
-            None => false,
-            Some(Value::Text(t)) => names_tag(&t),
-            Some(Value::List(items)) => items.iter().any(|t| names_tag(t)),
-            Some(Value::Conflict | Value::Other) => true,
+/// Whether a comment in the block names the tag. YAML drops `tags: #no-ai`, `[client] # no-ai`
+/// and `- #no-ai` as comments, so they are read as written.
+fn commented(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.match_indices('#').any(|(at, _)| {
+            (at == 0 || line[..at].ends_with(char::is_whitespace)) && names_tag(&line[at + 1..])
         })
+    })
 }
 
-/// Whether YAML reads the frontmatter as naming the tag, under a key however it is spelled. An
-/// alias is doubt, and where YAML cannot read the block each tag key's own lines are asked alone,
-/// so a fault elsewhere holds nothing back.
-fn yaml_keeps(fm: &Frontmatter) -> bool {
-    match read(&fm.text()) {
-        Read::Alias => true,
-        Read::Docs(docs) => docs.first().is_some_and(|doc| match doc {
-            Yaml::Hash(keys) => keys.iter().any(|(key, value)| {
-                key.as_str()
-                    .is_some_and(|key| KEYS.iter().any(|k| k.eq_ignore_ascii_case(key)))
-                    && may_name(value)
-            }),
-            _ => false,
-        }),
-        Read::Unreadable => fm.misplaced("tag") || KEYS.iter().any(|key| entry_keeps(fm, key)),
-    }
+/// Whether YAML reads the block as naming the tag. `[#a, #b]` is a spelling of tags that YAML
+/// takes for a comment and cannot read; without the marks it reads every word that was there.
+fn yaml_keeps(text: &str) -> bool {
+    walk(text)
+        .or_else(|_| walk(&text.replace('#', "")))
+        .unwrap_or(true)
 }
 
-/// Whether `key`'s lines alone keep the note back. `[#a, #b]` is a spelling of tags that YAML
-/// takes for a comment; without the marks it reads every word that was there.
-fn entry_keeps(fm: &Frontmatter, key: &str) -> bool {
-    let Some(entry) = fm.entry(key) else {
-        return false;
-    };
-    let docs = match read(&entry) {
-        Read::Unreadable => read(&entry.replace('#', "")),
-        read => read,
-    };
-    match docs {
-        Read::Docs(docs) => docs.first().is_none_or(|doc| may_name(&doc[key])),
-        Read::Alias | Read::Unreadable => true,
-    }
-}
-
-enum Read {
-    Docs(Vec<Yaml>),
-    Alias,
-    Unreadable,
-}
-
-/// `text` as YAML. Aliases are found as the parser meets them and never expanded, since a note a
-/// few hundred bytes long can expand to more than a machine holds.
-fn read(text: &str) -> Read {
-    struct Aliases(bool);
-    impl MarkedEventReceiver for Aliases {
-        fn on_event(&mut self, event: Event, _: Marker) {
-            self.0 |= matches!(event, Event::Alias(_));
+/// One pass over the parser's events, so a deep note costs no stack and an alias is never
+/// expanded. Doubt, which holds the note back, is an alias, nesting past `MAX_DEPTH`, a tag key
+/// written twice, a block scalar or a mapping under a tag key, and any word of its value that
+/// names the tag. Keys are read at the first level of every document, however they are spelled.
+fn walk(text: &str) -> Result<bool, ScanError> {
+    let mut parser = Parser::new_from_str(text);
+    let (mut depth, mut mapping, mut key_turn) = (0, false, true);
+    let (mut watching, mut tag_keys) = (false, 0);
+    loop {
+        match parser.next_token()?.0 {
+            Event::StreamEnd => return Ok(false),
+            Event::DocumentStart => {
+                (mapping, key_turn, watching, tag_keys) = (false, true, false, 0)
+            }
+            Event::Alias(_) => return Ok(true),
+            Event::Scalar(text, style, ..) => {
+                if depth == 1 && mapping && key_turn {
+                    watching = KEYS.iter().any(|key| key.eq_ignore_ascii_case(&text));
+                    tag_keys += usize::from(watching);
+                    // `Tags` may be read as the key by a reader that folds case.
+                    if tag_keys > 1 || (watching && !KEYS.contains(&text.as_str())) {
+                        return Ok(true);
+                    }
+                } else if watching
+                    && (names_tag(&text)
+                        || matches!(style, TScalarStyle::Literal | TScalarStyle::Folded))
+                {
+                    return Ok(true);
+                }
+                if depth == 1 {
+                    watching &= key_turn;
+                    key_turn = !key_turn;
+                }
+            }
+            event @ (Event::MappingStart(..) | Event::SequenceStart(..)) => {
+                let is_mapping = matches!(event, Event::MappingStart(..));
+                depth += 1;
+                if depth > MAX_DEPTH || (watching && is_mapping) {
+                    return Ok(true);
+                }
+                if depth == 1 {
+                    (mapping, key_turn) = (is_mapping, true);
+                } else if depth == 2 && key_turn {
+                    watching = false;
+                }
+            }
+            Event::MappingEnd | Event::SequenceEnd => {
+                depth -= 1;
+                if depth == 1 {
+                    watching &= key_turn;
+                    key_turn = !key_turn;
+                }
+            }
+            _ => {}
         }
-    }
-    let mut seen = Aliases(false);
-    if Parser::new_from_str(text).load(&mut seen, true).is_err() {
-        return Read::Unreadable;
-    }
-    if seen.0 {
-        return Read::Alias;
-    }
-    YamlLoader::load_from_str(text).map_or(Read::Unreadable, Read::Docs)
-}
-
-/// Whether what YAML read names the tag, or is not something to look for it in.
-fn may_name(value: &Yaml) -> bool {
-    match value {
-        Yaml::String(text) => names_tag(text),
-        Yaml::Array(items) => items.iter().any(may_name),
-        Yaml::Hash(_) | Yaml::Alias(_) | Yaml::BadValue => true,
-        Yaml::Real(_) | Yaml::Integer(_) | Yaml::Boolean(_) | Yaml::Null => false,
     }
 }
 

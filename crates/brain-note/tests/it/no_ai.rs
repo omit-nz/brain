@@ -28,6 +28,9 @@ fn doubt_about_tags_keeps_a_note_from_ai() {
         "---\n  tags: [no-ai]\n---\nx\n",
         "---\nTags: [a]\n---\nx\n",
         "---\nnever closed\n",
+        "---\ntitle: a: b\ntags: [client]\n---\nx\n",
+        "---\ntags: [a]\ntitle: *bold* text\n---\nx\n",
+        "---\ntags:\n- client\n# note: kept apart\nsource: a: b\n---\nx\n",
     ] {
         assert!(kept(raw), "{raw:?}");
     }
@@ -80,9 +83,7 @@ fn other_words_do_not_keep_a_note_from_ai() {
         "---\ntitle: x\n---\nbody\n",
         "---\ntags: [client, 2026]\n---\nx\n",
         "---\ntags:\n---\nx\n",
-        "---\ntitle: a: b\ntags: [client]\n---\nx\n",
         "---\ntags: [#client, #work/notes]\n---\nx\n",
-        "---\ntags:\n- client\n# note: kept apart\nsource: a: b\n---\nx\n",
     ] {
         assert!(!kept(raw), "{raw:?}");
     }
@@ -102,6 +103,12 @@ fn a_key_spelled_any_way_yaml_reads_it_keeps_a_note_from_ai() {
         "---\n&a tags: no-ai\n---\nx\n",
         "---\n\"ta\\x67s\": no-ai\n---\nx\n",
         "---\ntags:\n- client\n-\t\"a: b\"\n- no-ai\n---\nx\n",
+        "---\n&a tags: no-ai\ntitle: a: b\n---\nx\n",
+        "---\n!!set tags: no-ai\ntitle: a: b\n---\nx\n",
+        "---\n\"ta\\x67s\": no-ai\ntitle: a: b\n---\nx\n",
+        "---\n&a tag: no-ai\ntitle: a: b\n---\nx\n",
+        "---\ntitle: \"unclosed\n&a tags: no-ai\n---\nx\n",
+        "---\ntitle: x\n...\n&a tags: no-ai\n---\nx\n",
     ] {
         assert!(kept(raw), "{raw:?}");
     }
@@ -125,4 +132,33 @@ fn an_alias_chain_is_doubt_and_never_expanded() {
         answer.recv_timeout(std::time::Duration::from_secs(10)),
         Ok(true)
     );
+}
+
+/// Runs on a 2 MB stack, as a worker thread has, and must finish at once.
+fn kept_on_a_small_stack(raw: String) -> bool {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || kept(&raw))
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn deep_nesting_is_doubt_and_costs_no_stack() {
+    let started = std::time::Instant::now();
+    for fm in [
+        format!("foo:\n{}", "? ".repeat(5000)),
+        format!("tags:\n{}", "- ".repeat(5000)),
+        format!("other: {}", "[".repeat(5000)),
+    ] {
+        assert!(kept_on_a_small_stack(format!("---\n{fm}\n---\nx\n")));
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn nesting_within_reach_reads_as_written() {
+    assert!(!kept("---\ntags: [a, [b, [c]]]\nx: {y: {z: 1}}\n---\nx\n"));
+    assert!(kept("---\ntags: [a, [b, [no-ai]]]\n---\nx\n"));
 }

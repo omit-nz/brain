@@ -258,20 +258,6 @@ impl Frontmatter {
         self.lines.concat()
     }
 
-    /// `key`'s line and every line after it up to the next key, so what YAML would read into it can
-    /// be asked apart from the rest of the block.
-    pub(crate) fn entry(&self, key: &str) -> Option<String> {
-        let start = self
-            .lines
-            .iter()
-            .position(|l| value_after(l, key).is_some())?;
-        let more = self.lines[start + 1..]
-            .iter()
-            .take_while(|l| key_of(l).is_none())
-            .count();
-        Some(self.lines[start..=start + more].concat())
-    }
-
     /// Each key written at column zero, with the line of the note it is on.
     pub fn keys(&self) -> impl Iterator<Item = (usize, &str)> {
         (self.lines.iter().enumerate()).filter_map(|(i, l)| Some((i + 2, key_of(l)?)))

@@ -8,15 +8,18 @@ pub fn prose(body: &str) -> impl Iterator<Item = &str> {
 
 /// `prose`, each line with where it sits in `body`, the first at 0.
 pub fn prose_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
-    // The open block's marks, the column they sit at, and whether a list item holds them.
-    let mut block: Option<(&str, usize, bool)> = None;
+    // The open block's marks, the column they sit at, and the column of the list item holding them.
+    let mut block: Option<(&str, usize, Option<usize>)> = None;
+    // The column the content of the list item the line sits in starts at.
+    let mut item: Option<usize> = None;
     body.lines().enumerate().filter(move |(_, line)| {
         let text = line.trim_start();
         let indent = column_of(line, text);
-        if let Some((marks, column, item)) = block {
+        if let Some((marks, column, held)) = block {
             // In a list item, or four or more columns in, the block is over where a line falls
-            // back left of its marks.
-            if (column < 4 && !item) || indent >= column || text.is_empty() {
+            // back left of the item's content or of its marks.
+            if held.map_or(column < 4 || indent >= column, |held| indent >= held) || text.is_empty()
+            {
                 let text = text.trim_end();
                 let closes = text.starts_with(marks)
                     && text.trim_start_matches(&marks[..1]).is_empty()
@@ -27,32 +30,45 @@ pub fn prose_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
                 return false;
             }
         }
-        block = opens(line);
+        let marker = marker(line);
+        if !text.is_empty() {
+            item = marker
+                .map(|(column, _)| column)
+                .or(item.filter(|held| indent >= *held));
+        }
+        block = opens(marker.map_or(text, |(_, rest)| rest), line).map(|(marks, column)| {
+            (
+                marks,
+                column,
+                item.filter(|held| indent >= *held || marker.is_some()),
+            )
+        });
         block.is_none()
     })
 }
 
-/// The marks `line` opens a code block with, and their column.
-fn opens(line: &str) -> Option<(&str, usize, bool)> {
-    let mut text = line.trim_start();
+/// The column a list item's content starts at, and that content, where `line` begins an item.
+fn marker(line: &str) -> Option<(usize, &str)> {
+    let text = line.trim_start();
     let number = text.trim_start_matches(|c: char| c.is_ascii_digit());
-    let item = match number.len() < text.len() {
+    let rest = match number.len() < text.len() {
         true => number.strip_prefix(['.', ')']),
         false => text.strip_prefix(['-', '*', '+']),
     };
-    let item = item.filter(|rest| rest.starts_with([' ', '\t']));
-    if let Some(rest) = item {
-        text = rest.trim_start();
-    }
+    let rest = rest
+        .filter(|rest| rest.starts_with([' ', '\t']))?
+        .trim_start();
+    Some((column_of(line, rest), rest))
+}
+
+/// The marks `text`, the end of `line`, opens a code block with, and their column.
+fn opens<'a>(text: &'a str, line: &str) -> Option<(&'a str, usize)> {
     let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let after = text.trim_start_matches(mark);
     let marks = &text[..text.len() - after.len()];
     // Three backticks with another later on the line are code inside a sentence.
-    (marks.len() >= 3 && !(mark == '`' && after.contains('`'))).then_some((
-        marks,
-        column_of(line, text),
-        item.is_some(),
-    ))
+    (marks.len() >= 3 && !(mark == '`' && after.contains('`')))
+        .then(|| (marks, column_of(line, text)))
 }
 
 /// The column `text`, the end of `line`, starts at: a tab runs to the next fourth one.
