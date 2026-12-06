@@ -1004,3 +1004,77 @@ fn key_and_session_bytes_appear_nowhere_in_the_vault() {
         assert!(!shows(&written, secret), "a secret is in the notes folder");
     }
 }
+
+/// A linked account that has the daemon unlink it, as the person's command asks.
+fn unlink_with_the_daemon(h: &Home, dialog: &str) -> Daemon {
+    sql(
+        h,
+        "INSERT INTO wa_account(id, vault, state) SELECT 1, id, 'attention' FROM vaults",
+    );
+    let daemon = Daemon::start_with(
+        h,
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_DIALOG", dialog),
+        ],
+    );
+    let said = h.run(&["whatsapp", "unlink"]);
+    assert!(said.contains("a window on your screen"), "{said}");
+    daemon
+}
+
+/// An unlink, and a yes in the window it then opens, delete what a hold of the chat deletes: its
+/// lines, its notes and folder, the index and what a past session quoted. A hold of someone else
+/// stays, and no chat is held that was not.
+#[cfg(unix)]
+#[test]
+fn an_unlink_and_a_yes_in_its_window_delete_everything_a_hold_would_and_hold_nothing() {
+    let h = home();
+    sessions_read(&h);
+    h.run(&["whatsapp", "hold", "+15550001111"]);
+    let daemon = unlink_with_the_daemon(&h, "true");
+
+    until(
+        "the deleting",
+        || {
+            !h.vault.path().join(FOLDER).exists()
+                && owed(&h) == 0
+                && stored(&h, "wa_lines") == 0
+                && stored(&h, "wa_account WHERE request IS NOT NULL") == 0
+        },
+        || daemon.stderr(),
+    );
+
+    assert_eq!((stored(&h, "wa_chats"), stored(&h, "wa_holds")), (0, 1));
+    assert_eq!(stored(&h, "wa_account WHERE state = 'unlinked'"), 1);
+    let found = search(&h);
+    assert!(found.contains("elsewhere"), "{found}");
+    assert!(!found.contains(SECRET), "{found}");
+    assert!(!recalled(&h, SECRET).contains(SECRET));
+    assert!(recalled(&h, "loom").contains("the loom is fine"));
+    // Nothing of the words is left in a database, a log or a note.
+    assert_eq!(on_disk(&h, SECRET), Vec::<String>::new());
+    assert!(!in_vault(&h, SECRET));
+}
+
+/// A no leaves all of it, and the window is not asked again.
+#[cfg(unix)]
+#[test]
+fn an_unlink_and_a_no_in_its_window_keep_everything() {
+    let h = home();
+    sessions_read(&h);
+    let daemon = unlink_with_the_daemon(&h, "false");
+
+    until(
+        "the no",
+        || stored(&h, "wa_account WHERE request IS NOT NULL") == 0,
+        || daemon.stderr(),
+    );
+    daemon.wait_for_passes(1);
+
+    assert!(h.vault.path().join(DAY).exists());
+    assert_eq!(stored(&h, "wa_lines"), 1);
+    assert_eq!(owed(&h), 0);
+    assert!(search(&h).contains(SECRET));
+    assert!(recalled(&h, SECRET).contains(SECRET));
+}

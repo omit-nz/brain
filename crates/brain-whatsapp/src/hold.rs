@@ -30,7 +30,10 @@ impl fmt::Display for NamesLost {
         write!(
             f,
             "brain cannot tell which chats you keep out: the Keychain item {} is gone or is not \
-             the one it used, so brain reads and records nothing from WhatsApp",
+             the one it used, so brain reads and records nothing from WhatsApp, and cannot link, \
+             hold or unhold, and linking again will not help. Put that item back in your login \
+             Keychain, from the Keychain or the Mac it was on, and brain starts again. Unlinking \
+             WhatsApp still works, and a yes in its window deletes what brain stored",
             Item::Names.service()
         )
     }

@@ -109,7 +109,7 @@ CREATE TABLE wa_account (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     vault TEXT NOT NULL REFERENCES vaults(id),
     state TEXT NOT NULL CHECK (state IN ('linking', 'linked', 'unlinked', 'attention')),
-    request TEXT CHECK (request IN ('linking', 'unlink')),
+    request TEXT CHECK (request IN ('linking', 'unlink', 'erase')),
     asked_at TEXT,
     number_tail TEXT,
     reviewed INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),

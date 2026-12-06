@@ -469,12 +469,14 @@ fn request_link(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<St
         .vault_id(&vault.root)?
         .context("brain has not read your notes folder yet; try again in a moment")?;
     let account = store.wa_account()?;
-    // A new request takes the older one's place, and an unlink must not be lost.
+    // A new request takes the older one's place, and an unlink must not be lost, nor the window
+    // that asks what it leaves.
     ensure!(
         account
             .as_ref()
-            .is_none_or(|a| a.request != Some(WaRequest::Unlink)),
-        "brain is still unlinking WhatsApp; ask to link again once it has"
+            .is_none_or(|a| !matches!(a.request, Some(WaRequest::Unlink | WaRequest::Erase))),
+        "brain is still unlinking WhatsApp (a window may be waiting for your answer); ask to \
+         link again once it has"
     );
     let account = account.filter(|a| a.state != WaState::Unlinked);
     if account.as_ref().is_some_and(|a| a.vault != id) {
@@ -495,19 +497,27 @@ fn request_link(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<St
     .to_string())
 }
 
-/// Asks the daemon to unlink. It takes away only, so no window asks again.
+/// Asks the daemon to unlink, which takes the link away. What brain stored of the chats goes only
+/// on a yes in a window the daemon then opens, which neither the command nor an AI tool can
+/// answer. An account unlinked already, by the person or by the phone, is unlinked again while
+/// brain stores anything, to be asked.
 fn unlink(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
     let store = Store::open(&dirs.data)?;
-    // An unlinked account with nothing asked of it has nothing to take away.
+    let stored = store.wa_stored()?;
+    // An unlinked account with nothing asked of it and nothing stored has nothing to take away.
     let Some(account) = store
         .wa_account()?
-        .filter(|a| a.state != WaState::Unlinked || a.request.is_some())
+        .filter(|a| stored || a.state != WaState::Unlinked || a.request.is_some())
     else {
         return Ok("WhatsApp is not linked".to_string());
     };
     must_be_running(dirs)?;
     store.wa_request(&account.vault, WaRequest::Unlink, now)?;
-    Ok("brain is unlinking WhatsApp; your notes stay".to_string())
+    Ok(
+        "brain is unlinking WhatsApp. If it has stored your chats, a window on your screen then \
+        asks whether to delete them: they stay unless you say yes there"
+            .to_string(),
+    )
 }
 
 /// Where the link stands, for a person who has ever asked for one.
@@ -522,6 +532,9 @@ pub fn status(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<String>> {
         .unwrap_or_default();
     let stands = match (account.request, account.state) {
         (Some(WaRequest::Unlink), _) => "unlinking".to_string(),
+        (Some(WaRequest::Erase), _) => "unlinked; waiting for your answer in the window on your \
+             screen about deleting what brain stored of your chats"
+            .to_string(),
         (_, WaState::Linked) if account.reviewed => format!("linked{tail}"),
         (_, WaState::Linked) => format!(
             "linked{tail}; nothing becomes a note until you choose which chats to keep out: ask \
@@ -815,9 +828,10 @@ pub(super) mod tests {
         assert_eq!(h.request(), Some(WaRequest::Link));
     }
 
-    /// A no in the window drops the request there is, so a link must not take an unlink's place.
+    /// A no in the window drops the request there is, so a link must not take an unlink's place,
+    /// nor the place of the window that asks what the unlink left.
     #[test]
-    fn a_link_does_not_replace_a_pending_unlink() {
+    fn a_link_does_not_replace_a_pending_unlink_or_its_window() {
         let h = home();
         if h.windowless() {
             return;
@@ -825,12 +839,14 @@ pub(super) mod tests {
         let _daemon = h.daemon();
         h.linked(&h.vault_id());
         h.store().wa_set_state(WaState::Attention).unwrap();
-        h.store()
-            .wa_request(&h.vault_id(), WaRequest::Unlink, Timestamp::UNIX_EPOCH)
-            .unwrap();
-        let said = format!("{:#}", h.ask().unwrap_err());
-        assert!(said.contains("still unlinking"), "{said}");
-        assert_eq!(h.request(), Some(WaRequest::Unlink));
+        for pending in [WaRequest::Unlink, WaRequest::Erase] {
+            h.store()
+                .wa_request(&h.vault_id(), pending, Timestamp::UNIX_EPOCH)
+                .unwrap();
+            let said = format!("{:#}", h.ask().unwrap_err());
+            assert!(said.contains("still unlinking"), "{said}");
+            assert_eq!(h.request(), Some(pending));
+        }
     }
 
     #[test]

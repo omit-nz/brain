@@ -64,6 +64,12 @@ my computer, and my AI assistant may read them. If you would like our chat left 
 
 const LOGGED_OUT: &str =
     "WhatsApp unlinked brain from your phone; chats stop here until you link again.";
+/// Said after a logout that left chats stored, since nobody was asked whether to delete them.
+const STAYS: &str = " What brain stored of your chats stays: ask to unlink WhatsApp to delete it.";
+const ERASE: &str = "brain has unlinked WhatsApp, and it still keeps your chats on this computer: \
+every message, the names saved in your address book, the day notes it wrote and what your past AI \
+sessions quoted. Delete all of it? Chats you keep out stay kept out, and a link made again starts \
+from nothing. Copies brain made of its own records may keep them.";
 const REMOVE_ON_PHONE: &str = "brain unlinked WhatsApp here. Your phone may still list it: open \
 WhatsApp, Settings, Linked devices, and remove it.";
 const UNFINISHED: &str = "linking WhatsApp did not finish";
@@ -90,14 +96,19 @@ enum Pane {
         lifts: Vec<WaLift>,
         until: Timestamp,
     },
+    /// Whether to delete every chat brain stored, once unlinked; closed at `until` as a no.
+    Erase {
+        until: Timestamp,
+    },
 }
 
 impl Pane {
     fn until(&self) -> Option<Timestamp> {
         match self {
-            Pane::Chats { until, .. } | Pane::Delete { until, .. } | Pane::Lift { until, .. } => {
-                Some(*until)
-            }
+            Pane::Chats { until, .. }
+            | Pane::Delete { until, .. }
+            | Pane::Lift { until, .. }
+            | Pane::Erase { until } => Some(*until),
             Pane::Question | Pane::Code | Pane::Notice => None,
         }
     }
@@ -368,7 +379,7 @@ impl Link {
                 self.store()?.wa_set_state(WaState::Attention)?;
                 self.say("brain has no session for WhatsApp any more; link it again")
             }
-            Ok(Ended::LoggedOut) => self.say(LOGGED_OUT),
+            Ok(Ended::LoggedOut) => self.logged_out(),
             Ok(Ended::NotPaired) => self.say(UNFINISHED),
             Ok(Ended::Attention(why)) => {
                 self.say(&format!("WhatsApp stopped: {}; link it again", words(why)))
@@ -395,12 +406,22 @@ impl Link {
         self.failed(anyhow::Error::msg(why.to_string()));
         match ended {
             // Logged out just before, so there is no link left to settle.
-            Some(Ok(Ended::LoggedOut)) => return self.say(LOGGED_OUT),
+            Some(Ok(Ended::LoggedOut)) => return self.logged_out(),
             Some(Err(e)) => self.failed(e),
             _ => {}
         }
         self.closed = Some(why.to_string());
         Ok(())
+    }
+
+    /// Says the phone unlinked brain, and that what brain stored stays when it did.
+    fn logged_out(&self) -> anyhow::Result<()> {
+        let stays = if self.store()?.wa_stored()? {
+            STAYS
+        } else {
+            ""
+        };
+        self.say(&format!("{LOGGED_OUT}{stays}"))
     }
 
     /// Ends a closed link, and what it stored goes at the next look. A phone that scanned may
@@ -459,12 +480,14 @@ impl Link {
                 Ok(_) => Ok(()),
                 Err(e) => self.no_notice(&e),
             },
-            Pane::Delete { .. } | Pane::Lift { .. } => self.hold_answered(pane, answer),
+            Pane::Delete { .. } | Pane::Lift { .. } | Pane::Erase { .. } => {
+                self.hold_answered(pane, answer)
+            }
         }
     }
 
-    /// Acts on the answer about a hold. A window that could not ask is a no: nothing is
-    /// destroyed or read again.
+    /// Acts on the answer about a hold, or about what an unlink left. A window that could not ask
+    /// is a no: nothing is destroyed or read again.
     fn hold_answered(
         &self,
         pane: Pane,
@@ -475,6 +498,7 @@ impl Link {
         match pane {
             Pane::Delete { chats, .. } => store.wa_answer_delete(&chats, yes, self.now())?,
             Pane::Lift { lifts, .. } => store.wa_answer_lift(&lifts, yes)?,
+            Pane::Erase { .. } => store.wa_answer_erase(yes, self.now())?,
             Pane::Question | Pane::Code | Pane::Chats { .. } | Pane::Notice => {}
         }
         match answer {
@@ -577,8 +601,9 @@ impl Link {
         Ok(())
     }
 
-    /// Asks, in a window when none is up, what a hold left to the person: whether to delete what
-    /// brain has of a chat, or to read one again. Both are asked with no account too.
+    /// Asks, in a window when none is up, what is left to the person: whether to delete what an
+    /// unlink left, what brain has of a held chat, or to read one again. Holds are asked with no
+    /// account too.
     fn ask_holds(&mut self) -> anyhow::Result<()> {
         if self.window.is_some() {
             let now = self.now();
@@ -587,13 +612,21 @@ impl Link {
         }
         let store = self.store()?;
         // An unlink closes whatever window is up, so nothing is asked until it is done.
-        let account = store.wa_account()?;
-        if account.is_some_and(|a| a.request == Some(WaRequest::Unlink)) {
+        let asked = store.wa_account()?.and_then(|a| a.request);
+        if asked == Some(WaRequest::Unlink) {
             return Ok(());
         }
         let until = self.now() + LEFT_OPEN;
         let chats = store.wa_deletes_asked()?;
-        let (pane, title, text, yes) = if !chats.is_empty() {
+        let (pane, title, text, yes) = if asked == Some(WaRequest::Erase) {
+            let pane = Pane::Erase { until };
+            (
+                pane,
+                "Delete what brain stored of your chats?",
+                ERASE.to_string(),
+                "Delete",
+            )
+        } else if !chats.is_empty() {
             let (chats, hashes): (Vec<Option<WaChat>>, Vec<Vec<u8>>) = chats.into_iter().unzip();
             let listed: Vec<String> = chats
                 .iter()
@@ -753,7 +786,8 @@ impl Link {
     }
 
     /// An unlink asked for: the client signs the device out, and once it has ended the session
-    /// and its key go.
+    /// and its key go. What brain stored of the chats stays until the person says in a window to
+    /// delete it.
     fn unlink(&mut self, state: WaState, due: bool) -> anyhow::Result<()> {
         // A window still up belongs to a link that is not wanted, and so does one closed.
         self.close();
@@ -782,7 +816,8 @@ impl Link {
         } else {
             ""
         };
-        self.finish(WaRequest::Unlink, words)
+        self.say(words)?;
+        self.store()?.wa_end_unlink(self.now())
     }
 
     /// Shows the chats of a new link, once history has stopped bringing new ones.

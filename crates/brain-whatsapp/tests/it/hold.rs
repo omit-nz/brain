@@ -6,6 +6,7 @@ use std::sync::{Condvar, Mutex};
 use brain_index::db::{self, Durability};
 use brain_index::files;
 use brain_index::store::{MIGRATIONS, Store};
+use brain_index::whatsapp::WaRequest;
 use brain_platform::keychain::{Item, Key, KeyError, Keychain};
 use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, HoldOutcome, NamesLost, Unheld};
 use brain_whatsapp::{SessionStore, chat_hash};
@@ -1473,6 +1474,17 @@ fn a_lost_or_changed_names_key_never_reads_as_no_holds() {
         h.chain.set(Item::Names, key);
         let set = hold::set(h.store(), &h.chain, &chat, held, at(1)).unwrap_err();
         assert!(set.is::<NamesLost>(), "{set:#}");
+        // What the person is told: the item to put back, that linking again is no way round, and
+        // what still works.
+        let said = format!("{set:#}");
+        for words in [
+            "brain whatsapp names",
+            "linking again will not help",
+            "Put that item back in your login Keychain",
+            "Unlinking WhatsApp still works",
+        ] {
+            assert!(said.contains(words), "{words}: {said}");
+        }
         let lifted = hold::unhold(h.store(), &h.chain, &chat, HeldBy::Person, at(1));
         assert!(lifted.unwrap_err().is::<NamesLost>());
         assert_eq!(
@@ -1550,4 +1562,180 @@ async fn a_session_sealed_under_another_key_does_not_stop_a_hold() {
     );
 
     assert_eq!(h.count("wa_holds"), 1);
+}
+
+// What an unlink leaves, and the one yes that deletes all of it.
+
+const LONG: &str = "a message of more than twelve characters";
+
+/// Two chats with a day each, a typed message that a past session may have quoted, a saved name
+/// with no chat, and a hold of a third person; the account has asked the person whether to delete
+/// all of it.
+fn ask_to_erase() -> Home {
+    let h = home();
+    h.account();
+    h.chat(1, PN, "Ada", LONG);
+    h.chat(2, OTHER, "Bo", "other words that are long enough");
+    h.set("+15550003333", HeldBy::Person, Delete::Now);
+    h.run(
+        "INSERT INTO wa_contacts(jid_hash, name) VALUES (X'0F', 'Saved Name');
+         UPDATE wa_lines SET sender = X'0F' WHERE chat = 2",
+    );
+    h.store().wa_request("v", WaRequest::Erase, at(50)).unwrap();
+    h
+}
+
+/// What a store has left of chats, and what it owes the daemon.
+fn left(h: &Home) -> (Vec<i64>, Vec<String>, Vec<String>, Vec<String>) {
+    let counts = [
+        "wa_chats",
+        "wa_lines",
+        "wa_pending",
+        "wa_days",
+        "wa_contacts",
+    ];
+    (
+        counts.iter().map(|t| h.count(t)).collect(),
+        h.text("SELECT path FROM wa_purge ORDER BY path"),
+        h.text("SELECT path FROM wa_purge_dirs ORDER BY path"),
+        h.text("SELECT words FROM wa_quoted ORDER BY words"),
+    )
+}
+
+/// A yes goes through the delete of a hold, so it takes what a hold of each chat takes, files of
+/// brain's own and what past sessions quoted included, and no more: it holds nobody.
+#[test]
+fn a_yes_to_an_erase_takes_what_a_hold_of_every_chat_takes_and_holds_none() {
+    let erased = ask_to_erase();
+    let held = ask_to_erase();
+    held.set("Ada", HeldBy::Person, Delete::Now);
+    held.set("Bo", HeldBy::Person, Delete::Now);
+
+    erased.store().wa_answer_erase(true, at(100)).unwrap();
+
+    let gone = left(&erased);
+    assert_eq!(gone.0, [0, 0, 0, 0, 0]);
+    assert_eq!(gone.3.len(), 2, "what past sessions quoted is queued");
+    assert_eq!(gone.1.len(), 6, "a day, its copy and the mark of two chats");
+    // What a hold of each chat queued; the saved name is no chat's, and goes with the yes only.
+    let mut by_hold = left(&held);
+    assert_eq!(by_hold.0, [0, 0, 0, 0, 1]);
+    by_hold.0[4] = 0;
+    assert_eq!(gone, by_hold);
+    // The one hold there was stays, and no chat is held that was not.
+    assert_eq!(erased.count("wa_holds"), 1);
+    assert_eq!(erased.held_by(PN), []);
+    assert!(!erased.drops(PN, PN));
+    assert_eq!(erased.store().wa_account().unwrap().unwrap().request, None);
+}
+
+/// A yes leaves no name of a chat or of a saved contact in the store's file or its log, though
+/// another has the store open, as the daemon does. (What was typed waits in the queue for the
+/// past sessions, and goes from there.)
+#[test]
+fn a_yes_to_an_erase_leaves_no_names_in_the_stores_free_pages() {
+    let h = ask_to_erase();
+    h.run(
+        "UPDATE wa_chats SET name = 'quokka-chat-name' WHERE id = 1;
+         UPDATE wa_contacts SET name = 'quokka-saved-name'",
+    );
+    let shows = |h: &Home, name: &str| {
+        [files::STORE.to_string(), format!("{}-wal", files::STORE)]
+            .iter()
+            .filter_map(|file| fs::read(h.data.path().join(file)).ok())
+            .any(|bytes| bytes.windows(name.len()).any(|w| w == name.as_bytes()))
+    };
+    let open = h.store();
+    open.wa_chats().unwrap();
+    assert!(shows(&h, "quokka-chat-name") && shows(&h, "quokka-saved-name"));
+
+    h.store().wa_answer_erase(true, at(100)).unwrap();
+
+    assert!(!shows(&h, "quokka-chat-name"));
+    assert!(!shows(&h, "quokka-saved-name"));
+    drop(open);
+}
+
+/// A chat a hold kept out, whose holder said no to deleting it, is deleted by the yes too: every
+/// line is.
+#[test]
+fn a_yes_to_an_erase_takes_the_lines_of_a_held_chat_whose_delete_was_refused() {
+    let h = ask_to_erase();
+    h.set("Ada", HeldBy::Person, Delete::OnAYes);
+    h.store()
+        .wa_answer_delete(&[hash(PN).to_vec()], false, at(60))
+        .unwrap();
+    assert_eq!(h.count("wa_lines"), 2);
+
+    h.store().wa_answer_erase(true, at(100)).unwrap();
+
+    assert_eq!(h.count("wa_lines"), 0);
+    assert_eq!(h.held_by(PN), [("person".to_string(), false)]);
+}
+
+/// A no, a window that could not ask, and one nobody answered all reach the store as a no.
+#[test]
+fn a_no_to_an_erase_keeps_every_line_and_ends_the_ask() {
+    let h = ask_to_erase();
+    let before = left(&h);
+
+    h.store().wa_answer_erase(false, at(100)).unwrap();
+
+    assert_eq!(left(&h), before);
+    assert_eq!(h.count("wa_lines"), 2);
+    assert_eq!(h.store().wa_account().unwrap().unwrap().request, None);
+}
+
+/// An unlink asked since the window went up has the window closed, and its answer is late.
+#[test]
+fn a_yes_after_the_ask_was_replaced_deletes_nothing() {
+    let h = ask_to_erase();
+    h.store()
+        .wa_request("v", WaRequest::Unlink, at(60))
+        .unwrap();
+
+    h.store().wa_answer_erase(true, at(100)).unwrap();
+
+    assert_eq!(h.count("wa_lines"), 2);
+    assert_eq!(h.count("wa_purge"), 0);
+    assert_eq!(
+        h.store().wa_account().unwrap().unwrap().request,
+        Some(WaRequest::Unlink)
+    );
+}
+
+#[test]
+fn what_an_unlink_leaves_is_a_chat_or_a_saved_name() {
+    let h = home();
+    assert!(!h.store().wa_stored().unwrap());
+    h.run("INSERT INTO wa_contacts(jid_hash, name) VALUES (X'0F', 'Saved Name')");
+    assert!(h.store().wa_stored().unwrap());
+    h.run("DELETE FROM wa_contacts");
+    h.chat(1, PN, "Ada", "words");
+    assert!(h.store().wa_stored().unwrap());
+}
+
+/// The unlink is over, and the person is asked only if there is anything to delete.
+#[test]
+fn an_unlink_that_ends_asks_to_delete_only_what_there_is() {
+    let h = home();
+    h.account();
+    h.store().wa_request("v", WaRequest::Unlink, at(1)).unwrap();
+    h.store().wa_end_unlink(at(2)).unwrap();
+    assert_eq!(h.store().wa_account().unwrap().unwrap().request, None);
+
+    h.chat(1, PN, "Ada", "words");
+    h.store().wa_request("v", WaRequest::Unlink, at(3)).unwrap();
+    h.store().wa_end_unlink(at(4)).unwrap();
+    let account = h.store().wa_account().unwrap().unwrap();
+    assert_eq!(account.request, Some(WaRequest::Erase));
+    assert_eq!(account.asked_at, Some(at(4)));
+
+    // A link asked for meanwhile is not taken for the unlink.
+    h.store().wa_request("v", WaRequest::Link, at(5)).unwrap();
+    h.store().wa_end_unlink(at(6)).unwrap();
+    assert_eq!(
+        h.store().wa_account().unwrap().unwrap().request,
+        Some(WaRequest::Link)
+    );
 }

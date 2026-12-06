@@ -1240,7 +1240,8 @@ async fn logged_out_deletes_session_and_key_keeps_notes_and_says_it_once() {
     assert_eq!(std::fs::read_to_string(&note).unwrap(), "what Dana said");
     assert_eq!(h.count("wa_chats"), 1);
     assert_eq!(h.count("wa_lines"), 1);
-    let words = "WhatsApp unlinked brain from your phone; chats stop here until you link again.";
+    let words = "WhatsApp unlinked brain from your phone; chats stop here until you link again. \
+                 What brain stored of your chats stays: ask to unlink WhatsApp to delete it.";
     assert_eq!(h.store().wa_tell().unwrap().as_deref(), Some(words));
     assert_eq!(h.store().wa_tell().unwrap(), None);
     serving.stays_at(1).await;
@@ -1410,6 +1411,9 @@ async fn unlink_signs_out_and_clears_everything() {
     let mut serving = start(&h, Chain::keyed(), Network::default());
     let server = serving.up(0).await;
     h.ask(WaRequest::Unlink, &serving.clock);
+    // The lines are the person's to delete, in a window: a no keeps them.
+    serving.screen.window(0, "confirm").await;
+    serving.screen.no(0);
     until("the request going", || h.request().is_none()).await;
     assert!(
         server.sent().iter().any(|n| n
@@ -1543,6 +1547,170 @@ async fn an_unlink_closes_the_question_still_open() {
     serving.end();
 }
 
+// What an unlink leaves, and the window that asks whether to delete it.
+
+/// A hold of a chat that is not linked, which an unlink and a delete leave as it is.
+fn holds_someone(h: &Home) {
+    h.sql("INSERT INTO wa_holds(jid_hash, held_by) VALUES (X'0C', 'person')");
+}
+
+/// Unlinks an account with a chat, and returns the window that asks whether to delete it.
+async fn asked_after_unlink(h: &Home, serving: &Serving) -> Shown {
+    h.chat(1, &[1], "Dana");
+    holds_someone(h);
+    h.ask(WaRequest::Unlink, &serving.clock);
+    serving.screen.window(0, "confirm").await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlink_asks_in_a_window_whether_to_delete_every_line_and_a_yes_does() {
+    let h = with_session("linked").await;
+    let mut serving = start(&h, Chain::keyed(), Network::default());
+    serving.up(0).await;
+
+    let asked = asked_after_unlink(&h, &serving).await;
+
+    assert_eq!(asked.yes, "Delete");
+    assert!(asked.text.contains("every message"), "{}", asked.text);
+    // The session is gone and the question is up, and nothing is deleted before the yes.
+    assert_eq!(h.count("wa_session"), 0);
+    assert_eq!(h.request(), Some(WaRequest::Erase));
+    a_look().await;
+    assert_eq!(h.count("wa_lines"), 1);
+    serving.screen.yes(0);
+    until("the deleting", || h.count("wa_lines") == 0).await;
+    // The words go to the sessions' queue like a hold's, and the hold stays what it was.
+    assert_eq!(h.count("wa_chats"), 0);
+    assert_eq!(h.count("wa_quoted"), 1);
+    assert_eq!(h.count("wa_holds"), 1);
+    assert_eq!(h.request(), None);
+    assert_eq!(h.state(), WaState::Unlinked);
+    a_look().await;
+    assert_eq!(serving.screen.count(), 1, "asked once");
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_to_the_unlink_window_keeps_every_line() {
+    let h = with_session("attention").await;
+    let mut serving = start(&h, Chain::keyed(), Network::default());
+    asked_after_unlink(&h, &serving).await;
+
+    serving.screen.no(0);
+
+    until("the ask ending", || h.request().is_none()).await;
+    assert_eq!((h.count("wa_chats"), h.count("wa_lines")), (1, 1));
+    assert_eq!(h.count("wa_quoted"), 0);
+    a_look().await;
+    assert_eq!(serving.screen.count(), 1, "asked once");
+    serving.end();
+}
+
+/// Nobody there to answer is a no, and so is a window that cannot be shown, which says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlink_window_nobody_answers_or_that_cannot_be_shown_deletes_nothing() {
+    let h = with_session("attention").await;
+    let mut serving = start(&h, Chain::keyed(), Network::default());
+    asked_after_unlink(&h, &serving).await;
+    serving.clock.advance(Duration::from_secs(901));
+    until("the ask ending", || h.request().is_none()).await;
+    assert_eq!((h.count("wa_chats"), h.count("wa_lines")), (1, 1));
+    serving.screen.closed(0).await;
+    serving.end();
+
+    let h = with_session("attention").await;
+    let mut serving = start_on(
+        &h,
+        Chain::keyed(),
+        Network::default(),
+        Screen::broken("confirm"),
+        Hands::new(),
+    );
+    h.chat(1, &[1], "Dana");
+    h.ask(WaRequest::Unlink, &serving.clock);
+    until("the ask ending", || h.request().is_none()).await;
+    assert_eq!((h.count("wa_chats"), h.count("wa_lines")), (1, 1));
+    assert!(
+        h.said().contains("could not ask you in a window"),
+        "{}",
+        h.said()
+    );
+    serving.end();
+}
+
+/// A door that closes the window for a new unlink leaves the old yes nothing to act on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlink_asked_again_closes_the_window_and_asks_again() {
+    let h = with_session("attention").await;
+    let mut serving = start(&h, Chain::keyed(), Network::default());
+    asked_after_unlink(&h, &serving).await;
+
+    h.ask(WaRequest::Unlink, &serving.clock);
+
+    serving.screen.closed(0).await;
+    serving.screen.window(1, "confirm").await;
+    assert_eq!(h.count("wa_lines"), 1);
+    serving.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlink_with_nothing_stored_asks_nothing() {
+    let h = with_session("attention").await;
+    let mut serving = start(&h, Chain::keyed(), Network::default());
+    h.ask(WaRequest::Unlink, &serving.clock);
+    until("the request going", || h.request().is_none()).await;
+    a_look().await;
+    assert_eq!(serving.screen.count(), 0);
+    serving.end();
+}
+
+/// The phone unlinked brain: nobody asked, so no window opens, and the words say what stays and
+/// how to delete it. An unlink asked for after that asks the window.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_logout_says_what_stays_and_an_unlink_after_it_asks_to_delete() {
+    let h = with_session("linked").await;
+    keeps_notes(&h);
+    let mut serving = start(&h, Chain::keyed(), Network::default());
+    serving.up(0).await.deliver(stream_error("401"));
+    until("the session going", || h.count("wa_session") == 0).await;
+    a_look().await;
+    assert_eq!(
+        h.said(),
+        "WhatsApp unlinked brain from your phone; chats stop here until you link again. \
+         What brain stored of your chats stays: ask to unlink WhatsApp to delete it."
+    );
+    assert_eq!(serving.screen.count(), 0);
+
+    h.ask(WaRequest::Unlink, &serving.clock);
+    serving.screen.window(0, "confirm").await;
+    serving.screen.yes(0);
+    until("the deleting", || h.count("wa_lines") == 0).await;
+    assert_eq!(h.said(), "");
+    serving.end();
+}
+
+/// With the Names key gone brain can link and hold nothing, and can still be told to unlink and
+/// to delete what it stored: nothing of that matches a hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_names_key_does_not_stop_an_unlink_and_its_delete() {
+    let h = with_session("attention").await;
+    let chain = Chain::keyed();
+    chain
+        .0
+        .lock()
+        .unwrap()
+        .items
+        .retain(|(i, _)| *i != Item::Names);
+    let mut serving = start(&h, chain, Network::default());
+    asked_after_unlink(&h, &serving).await;
+
+    serving.screen.yes(0);
+
+    until("the deleting", || h.count("wa_lines") == 0).await;
+    assert_eq!(h.count("wa_session"), 0);
+    serving.end();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn relink_resumes_the_same_chats() {
     let h = home(None);
@@ -1558,6 +1726,9 @@ async fn relink_resumes_the_same_chats() {
     let first_key = serving.chain.item(Item::Session);
 
     h.ask(WaRequest::Unlink, &serving.clock);
+    // Kept, so that a link made again finds them.
+    serving.screen.window(2, "confirm").await;
+    serving.screen.no(2);
     until("the request going", || h.request().is_none()).await;
     serving.end();
 
@@ -2632,10 +2803,12 @@ async fn the_chats_are_offered_once_for_each_link() {
     assert_eq!(serving.screen.count(), 3);
 
     h.ask(WaRequest::Unlink, &serving.clock);
+    serving.screen.window(3, "confirm").await;
+    serving.screen.no(3);
     until("the request going", || h.request().is_none()).await;
     h.ask(WaRequest::Link, &serving.clock);
-    links(&h, &mut serving, 3).await;
-    shown_chats(&serving, 5, "pick").await;
+    links(&h, &mut serving, 4).await;
+    shown_chats(&serving, 6, "pick").await;
     serving.end();
 }
 

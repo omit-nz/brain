@@ -109,6 +109,27 @@ fn unlink_with_nothing_linked_says_so_and_asks_for_nothing() {
     assert_eq!(request(&h), None);
 }
 
+const UNLINKING: &str = "brain is unlinking WhatsApp. If it has stored your chats, a window on \
+your screen then asks whether to delete them: they stay unless you say yes there";
+
+/// The phone unlinked brain, or the person did and kept what brain stored: a later unlink is the
+/// way to the window, so long as anything is stored, and not otherwise.
+#[test]
+fn unlink_of_an_unlinked_account_that_still_stores_chats_asks_the_daemon() {
+    let h = home();
+    account(&h, "unlinked");
+    sql(
+        &h,
+        "INSERT INTO wa_chats(id, vault, jid_hash, name, is_group)
+         SELECT 1, vault, X'0A', 'Zebra Person', 0 FROM wa_account",
+    );
+    let _daemon = writer(&h);
+
+    assert_eq!(tool(&h, "unlink"), (UNLINKING.into(), false));
+
+    assert_eq!(request(&h), Some(WaRequest::Unlink));
+}
+
 #[test]
 fn unlink_leaves_a_request_for_a_running_daemon() {
     let h = home();
@@ -118,15 +139,9 @@ fn unlink_leaves_a_request_for_a_running_daemon() {
     assert_eq!(request(&h), None);
 
     let _daemon = writer(&h);
-    assert_eq!(
-        tool(&h, "unlink"),
-        ("brain is unlinking WhatsApp; your notes stay".into(), false)
-    );
+    assert_eq!(tool(&h, "unlink"), (UNLINKING.into(), false));
     assert_eq!(request(&h), Some(WaRequest::Unlink));
-    assert_eq!(
-        h.run(&["whatsapp", "unlink"]),
-        "brain is unlinking WhatsApp; your notes stay\n"
-    );
+    assert_eq!(h.run(&["whatsapp", "unlink"]), format!("{UNLINKING}\n"));
     // Asking changes nothing of the account itself: the daemon does.
     let account = store(&h).wa_account().unwrap().unwrap();
     assert_eq!(account.state, WaState::Linked);
@@ -183,6 +198,11 @@ fn status_says_where_the_link_stands() {
             "WhatsApp: waiting for your answer in the window on your screen",
         ),
         ("request = 'unlink'", "WhatsApp: unlinking"),
+        (
+            "request = 'erase'",
+            "WhatsApp: unlinked; waiting for your answer in the window on your screen about \
+             deleting what brain stored of your chats",
+        ),
         // A linked account asking for its chats is not waiting for a link.
         (
             "request = 'linking', state = 'linked', number_tail = '0001', reviewed = 0",

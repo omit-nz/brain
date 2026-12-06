@@ -57,15 +57,18 @@ pub struct WaAccount {
 pub enum WaRequest {
     Link,
     Unlink,
+    /// An unlink is done, and the person is asked whether to delete every line brain stored.
+    Erase,
 }
 
 impl WaRequest {
-    const ALL: [WaRequest; 2] = [WaRequest::Link, WaRequest::Unlink];
+    const ALL: [WaRequest; 3] = [WaRequest::Link, WaRequest::Unlink, WaRequest::Erase];
 
     fn name(self) -> &'static str {
         match self {
             WaRequest::Link => "linking",
             WaRequest::Unlink => "unlink",
+            WaRequest::Erase => "erase",
         }
     }
 }
@@ -596,6 +599,19 @@ impl WaTx<'_> {
             "UPDATE wa_holds SET delete_pending = 0 WHERE jid_hash = ?1",
             [jid_hash],
         )?;
+        Ok(())
+    }
+
+    /// Deletes what the store has of every chat and saved name, by the delete of a hold: a chat is
+    /// forgotten, not held, and is read afresh if it is linked again. The holds that stand stay.
+    fn erase(&self, now: Timestamp) -> anyhow::Result<()> {
+        let mut st = self
+            .0
+            .prepare("SELECT jid_hash FROM wa_chats UNION SELECT jid_hash FROM wa_contacts")?;
+        let all: Vec<Vec<u8>> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        for jid_hash in all {
+            self.forget(&jid_hash, now)?;
+        }
         Ok(())
     }
 
@@ -1745,6 +1761,9 @@ const AWAITED: &str = "l.voice = 'pending' AND l.state = 'live' AND NOT EXISTS(
     SELECT 1 FROM wa_holds h
     WHERE h.jid_hash = c.jid_hash OR (h.jid_hash = l.sender AND h.held_by = 'crm'))";
 
+/// SQL for: the store has a chat or a saved name.
+const STORED: &str = "EXISTS(SELECT 1 FROM wa_chats) OR EXISTS(SELECT 1 FROM wa_contacts)";
+
 /// SQL for: audio of the chat `c` may be fetched, as its vault's account is linked, to stay, and
 /// its person has seen the hold screen.
 const FETCHING: &str = "EXISTS(SELECT 1 FROM wa_account a WHERE a.vault = c.vault
@@ -2079,6 +2098,48 @@ impl Store {
                 "UPDATE wa_account SET request = NULL WHERE request = ?1",
                 [what.name()],
             )?;
+            Ok(())
+        })
+    }
+
+    /// Whether brain stores any chat or saved name, which an unlink leaves.
+    pub fn wa_stored(&self) -> anyhow::Result<bool> {
+        Ok(self
+            .conn
+            .query_row(&format!("SELECT {STORED}"), [], |r| r.get(0))?)
+    }
+
+    /// Ends an unlink, at `now`: with something stored the person is asked whether to delete it,
+    /// and with nothing the request is simply done.
+    pub fn wa_end_unlink(&self, now: Timestamp) -> anyhow::Result<()> {
+        self.wa_write(|tx| {
+            tx.0.execute(
+                &format!(
+                    "UPDATE wa_account SET request = CASE WHEN {STORED} THEN ?2 END, asked_at = ?3
+                     WHERE request = ?1"
+                ),
+                params![
+                    WaRequest::Unlink.name(),
+                    WaRequest::Erase.name(),
+                    now.to_string()
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The person's answer to the ask of `WaRequest::Erase`, which it ends. A yes deletes what the
+    /// store has of every chat and saved name, as a hold of each would, and holds none. It
+    /// deletes nothing once another request has taken the ask's place.
+    pub fn wa_answer_erase(&self, yes: bool, now: Timestamp) -> anyhow::Result<()> {
+        self.wa_destroy(|tx| {
+            let asked = tx.0.execute(
+                "UPDATE wa_account SET request = NULL WHERE request = ?1",
+                [WaRequest::Erase.name()],
+            )?;
+            if yes && asked == 1 {
+                tx.erase(now)?;
+            }
             Ok(())
         })
     }
