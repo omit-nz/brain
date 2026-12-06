@@ -30,6 +30,17 @@ fn doubt_about_tags_keeps_a_note_from_ai() {
         "---\nnever closed\n",
         "---\ntitle: a: b\ntags: [client]\n---\nx\n",
         "---\ntags: [a]\ntitle: *bold* text\n---\nx\n",
+        "---\ntopics: [#client]\n#--- |\ntags: no-ai\n---\nx\n",
+        "---\ntopics: [#client]\n#--- >\ntags: [client, no-ai]\n---\nx\n",
+        "---\ntags: {a: b}\n---\nx\n",
+        "---\ntitle: x\n...\ntags: [a]\ntags: [b]\n---\nx\n",
+        "---\n<<: {tags: no-ai}\n---\nx\n",
+        "---\n<<: [{tags: [no-ai]}]\n---\nx\n",
+        "---\n<<:\n  tags: no-ai\n---\nx\n",
+        "---\n\u{feff}tags: no-ai\n---\nx\n",
+        "---\ntags: [no-ai/private]\n---\nx\n",
+        "---\ntags: no-ai/private\n---\nx\n",
+        "body #no-ai/private\n",
         "---\ntags:\n- client\n# note: kept apart\nsource: a: b\n---\nx\n",
     ] {
         assert!(kept(raw), "{raw:?}");
@@ -82,6 +93,8 @@ fn other_words_do_not_keep_a_note_from_ai() {
         "we say no-ai without the mark, and #no-airline\n",
         "---\ntitle: x\n---\nbody\n",
         "---\ntags: [client, 2026]\n---\nx\n",
+        "- a root sequence\n",
+        "---\n- tags\n- no-ai\n---\nx\n",
         "---\ntags:\n---\nx\n",
         "---\ntags: [#client, #work/notes]\n---\nx\n",
     ] {
@@ -161,4 +174,12 @@ fn deep_nesting_is_doubt_and_costs_no_stack() {
 fn nesting_within_reach_reads_as_written() {
     assert!(!kept("---\ntags: [a, [b, [c]]]\nx: {y: {z: 1}}\n---\nx\n"));
     assert!(kept("---\ntags: [a, [b, [no-ai]]]\n---\nx\n"));
+}
+
+#[test]
+fn a_long_line_of_comment_marks_costs_no_time() {
+    let started = std::time::Instant::now();
+    let raw = format!("---\ntitle: x{}\n---\nx\n", " #".repeat(100_000));
+    assert!(!kept(&raw));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }

@@ -246,7 +246,7 @@ impl Frontmatter {
             Value::Text(t) if !t.starts_with('#') => text_of(Some(Value::Text(t))),
             Value::Conflict => None,
             _ => {
-                let value = scalar_under(&self.lines.concat(), key)?;
+                let value = scalar_under(&self.text(), key)?;
                 let words: Vec<&str> = value.split_whitespace().collect();
                 Some(words.join(" ")).filter(|t| !t.is_empty())
             }
@@ -371,7 +371,6 @@ impl Frontmatter {
     }
 }
 
-/// A text value as written, with the quotes and escapes `set` adds taken off again.
 /// The text of `key`'s value, the last time the first document's top level writes it, where that
 /// is a scalar. One pass over the parser's events, so nesting costs no stack, and `None` at an
 /// alias, which is never expanded, or past the point YAML stops reading.
@@ -395,7 +394,9 @@ fn scalar_under(text: &str, key: &str) -> Option<String> {
             }
             Event::MappingStart(..) | Event::SequenceStart(..) => {
                 depth += 1;
-                if depth > 1 && asked && !key_turn {
+                if depth == 2 && key_turn {
+                    asked = false;
+                } else if depth == 2 && asked {
                     found = None;
                 }
             }
@@ -410,6 +411,7 @@ fn scalar_under(text: &str, key: &str) -> Option<String> {
     }
 }
 
+/// A text value as written, with the quotes and escapes `set` adds taken off again.
 pub fn text_of(v: Option<Value>) -> Option<String> {
     match v {
         Some(Value::Text(t)) if !t.is_empty() => {

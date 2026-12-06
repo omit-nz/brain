@@ -36,13 +36,8 @@ pub fn prose_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
                 .map(|(column, _)| column)
                 .or(item.filter(|held| indent >= *held));
         }
-        block = opens(marker.map_or(text, |(_, rest)| rest), line).map(|(marks, column)| {
-            (
-                marks,
-                column,
-                item.filter(|held| indent >= *held || marker.is_some()),
-            )
-        });
+        block = opens(marker.map_or(text, |(_, rest)| rest), line)
+            .map(|(marks, column)| (marks, column, item));
         block.is_none()
     })
 }
@@ -55,10 +50,14 @@ fn marker(line: &str) -> Option<(usize, &str)> {
         true => number.strip_prefix(['.', ')']),
         false => text.strip_prefix(['-', '*', '+']),
     };
-    let rest = rest
-        .filter(|rest| rest.starts_with([' ', '\t']))?
-        .trim_start();
-    Some((column_of(line, rest), rest))
+    let rest = rest.filter(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))?;
+    let content = rest.trim_start();
+    // An item with nothing after its marker holds what follows from one column past it.
+    let column = match content.is_empty() {
+        true => column_of(line, text) + (text.len() - rest.len()) + 1,
+        false => column_of(line, content),
+    };
+    Some((column, content))
 }
 
 /// The marks `text`, the end of `line`, opens a code block with, and their column.

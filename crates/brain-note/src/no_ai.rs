@@ -32,19 +32,34 @@ pub fn kept_from_ai(split: &Split<'_>) -> bool {
 /// Whether a comment in the block names the tag. YAML drops `tags: #no-ai`, `[client] # no-ai`
 /// and `- #no-ai` as comments, so they are read as written.
 fn commented(text: &str) -> bool {
+    // A comment runs to the end of its line, so only the first mark that starts one is read.
     text.lines().any(|line| {
-        line.match_indices('#').any(|(at, _)| {
-            (at == 0 || line[..at].ends_with(char::is_whitespace)) && names_tag(&line[at + 1..])
-        })
+        (line.match_indices('#'))
+            .find(|(at, _)| *at == 0 || line[..*at].ends_with(char::is_whitespace))
+            .is_some_and(|(at, _)| names_tag(&line[at + 1..]))
     })
 }
 
 /// Whether YAML reads the block as naming the tag. `[#a, #b]` is a spelling of tags that YAML
 /// takes for a comment and cannot read; without the marks it reads every word that was there.
 fn yaml_keeps(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}');
     walk(text)
-        .or_else(|_| walk(&text.replace('#', "")))
+        .or_else(|_| walk(&unmarked(text)))
         .unwrap_or(true)
+}
+
+/// `text` without the `#` that open a word: a `#` before anything else may open a comment YAML
+/// reads, and taking it out would change what the block says.
+fn unmarked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '#' || !chars.peek().is_some_and(|next| next.is_alphanumeric()) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// One pass over the parser's events, so a deep note costs no stack and an alias is never
@@ -66,6 +81,10 @@ fn walk(text: &str) -> Result<bool, ScanError> {
                 if depth == 1 && mapping && key_turn {
                     watching = KEYS.iter().any(|key| key.eq_ignore_ascii_case(&text));
                     tag_keys += usize::from(watching);
+                    // A merge key brings in the tag from a mapping that is not read here.
+                    if text == "<<" {
+                        return Ok(true);
+                    }
                     // `Tags` may be read as the key by a reader that folds case.
                     if tag_keys > 1 || (watching && !KEYS.contains(&text.as_str())) {
                         return Ok(true);
@@ -89,8 +108,6 @@ fn walk(text: &str) -> Result<bool, ScanError> {
                 }
                 if depth == 1 {
                     (mapping, key_turn) = (is_mapping, true);
-                } else if depth == 2 && key_turn {
-                    watching = false;
                 }
             }
             Event::MappingEnd | Event::SequenceEnd => {
@@ -108,7 +125,7 @@ fn walk(text: &str) -> Result<bool, ScanError> {
 /// Whether one frontmatter value names the tag, alone or among others parted by commas or spaces.
 fn names_tag(value: &str) -> bool {
     value
-        .split(|c: char| c == ',' || c.is_whitespace())
+        .split(|c: char| matches!(c, ',' | '/') || c.is_whitespace())
         .any(|part| is_tag(part.trim_matches(|c| matches!(c, '"' | '\'' | '#' | '[' | ']'))))
 }
 

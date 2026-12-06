@@ -56,3 +56,9 @@ fn deep_nesting_costs_no_stack() {
         .unwrap();
     assert_eq!(read.as_deref(), Some("one"));
 }
+
+#[test]
+fn a_complex_key_after_the_key_does_not_take_its_value() {
+    let raw = "---\ndescription: >\n  one\n? [a]\n: other\n---\nx\n";
+    assert_eq!(words(raw, "description").as_deref(), Some("one"));
+}
