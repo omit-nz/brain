@@ -161,7 +161,9 @@ impl Service {
     }
 
     /// Builds and switches to a saved release not yet served, if there is one and no release is
-    /// being taken. `None` is also what a take in progress answers: ask again once it is done.
+    /// being taken. Meant for a start, before takes are reachable: a take that arrives while it
+    /// reads the saved release meets a claim not yet named and is told another release builds.
+    /// `None` is also what a take in progress answers: ask again once it is done.
     pub fn finish(&self, now: Timestamp) -> anyhow::Result<Option<u64>> {
         let Ok(claim) = self.claim("") else {
             return Ok(None);

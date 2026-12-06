@@ -237,10 +237,10 @@ fn a_resend_of_the_release_being_built_is_building() {
             std::thread::yield_now();
         }
         let again = service.take(second.clone(), at(3010)).unwrap_err();
-        assert!(matches!(again, TakeError::Busy { same: true }));
         let another = service.take(other, at(3110)).unwrap_err();
-        assert!(matches!(another, TakeError::Busy { same: false }));
         hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(again, TakeError::Busy { same: true }));
+        assert!(matches!(another, TakeError::Busy { same: false }));
         assert_eq!(taking.join().unwrap().unwrap(), Taken::Switched(2));
     });
 }
@@ -485,5 +485,36 @@ fn the_served_release_sent_again_is_current_while_another_builds() {
         hold.store(false, Ordering::SeqCst);
         assert_eq!(again.unwrap(), Taken::Current);
         taking.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_resend_of_the_release_finish_is_building_is_building() {
+    let dir = tempfile::tempdir().unwrap();
+    let (watched, _, _, (hold, entered)) = Watching::gated();
+    let service = Service::open(settings(dir.path()), watched, at(1500)).unwrap();
+    let first = release(&[("france.md", OLD)]);
+    service.take(first.release().clone(), at(2000)).unwrap();
+    let second = follow(&first, &[("france.md", NEW)], 3000);
+    fs::write(
+        dir.path().join("next.json"),
+        serde_json::to_vec(&second).unwrap(),
+    )
+    .unwrap();
+    entered.store(false, Ordering::SeqCst);
+    hold.store(true, Ordering::SeqCst);
+    let service = &service;
+    std::thread::scope(|scope| {
+        let finishing = scope.spawn(move || service.finish(at(3000)));
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        let again = service.take(second.clone(), at(3010));
+        hold.store(false, Ordering::SeqCst);
+        assert!(
+            matches!(again, Err(TakeError::Busy { same: true })),
+            "{again:?}"
+        );
+        assert_eq!(finishing.join().unwrap().unwrap(), Some(2));
     });
 }
