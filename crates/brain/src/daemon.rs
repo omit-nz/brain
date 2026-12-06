@@ -366,6 +366,40 @@ fn answered(
     }
 }
 
+/// How often the daemon looks for a no written since its last copy.
+const DECLINE_LOOK: Duration = Duration::from_secs(5);
+
+/// How often the daemon looks for a no, shorter under test.
+fn decline_look() -> Duration {
+    test_ms("BRAIN_TEST_DECLINE_LOOK_MS").unwrap_or(DECLINE_LOOK)
+}
+
+/// The store's key for the newest no a copy of the store already holds.
+const COPIED: &str = "people.copied";
+
+/// Copies the store when a no was written since the last copy, so restoring from a copy never
+/// forgets one told before it. The daemon alone does it: the recorder's commands never write a copy.
+fn copy_after_decline(dirs: &Dirs, clock: &dyn Clock) {
+    let copied = || -> anyhow::Result<()> {
+        let store = Store::open(&dirs.data)?;
+        let Some(newest) = brain_index::people::latest_decline(&store)? else {
+            return Ok(());
+        };
+        let held = store.meta(COPIED)?.and_then(|n| n.parse::<i64>().ok());
+        if held.is_some_and(|held| held >= newest) {
+            return Ok(());
+        }
+        brain_index::store::refresh_today(&dirs.data, clock.today())?;
+        store.set_meta(COPIED, &newest.to_string())
+    };
+    if let Err(e) = copied() {
+        eprintln!(
+            "{}",
+            terminal(&format!("people: copying after a no failed: {e:#}"))
+        );
+    }
+}
+
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
 /// and none stops anything else.
 fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> Duration {
@@ -621,6 +655,7 @@ fn serve(
     let mut sessions_said = HashSet::new();
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
+    let mut last_decline_look: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
     // The next pass is the routine one, and nothing has asked for it sooner.
@@ -779,6 +814,10 @@ fn serve(
         }
         if polled {
             last_request = Some(Instant::now());
+            if last_decline_look.is_none_or(|t: Instant| t.elapsed() >= decline_look()) {
+                last_decline_look = Some(Instant::now());
+                copy_after_decline(dirs, &**clock);
+            }
             // A request left since the look above waits for the next poll, and its pass.
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);

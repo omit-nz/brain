@@ -580,3 +580,19 @@ fn two_writers_lose_no_decline_and_make_one_person() {
     assert_eq!(f.count("people"), 1);
     assert_eq!(f.count("person_facts"), 40);
 }
+
+#[test]
+fn a_guest_who_types_another_name_is_not_blocked() {
+    let f = Fixture::new();
+    f.decline("Ana Example", Source::Meet, "room", NOON);
+    assert_eq!(f.ask("Ana Example", Scope::Record), Verdict::Declined);
+    assert_eq!(f.ask("Anna Example", Scope::Record), Verdict::Allow);
+    assert_eq!(f.ask("A Example", Scope::Record), Verdict::Allow);
+}
+
+#[test]
+fn word_order_is_not_folded() {
+    let f = Fixture::new();
+    f.decline("Ana Example", Source::Meet, "room", NOON);
+    assert_eq!(f.ask("Example Ana", Scope::Record), Verdict::Allow);
+}

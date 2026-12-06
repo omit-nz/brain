@@ -5,6 +5,8 @@ use std::fs;
 
 use serde_json::json;
 
+use brain_platform::clock::{Clock, SystemClock};
+
 use crate::Home;
 use crate::mcp::Mcp;
 use crate::share::{asking, daemon_lock, requests, two, window};
@@ -128,7 +130,7 @@ fn a_lift_request_holds_no_name_and_waits_for_the_daemon() {
     // A daemon that has not read it in a minute is said to be missing it.
     let (said, _) = m.text("person", json!({"name": NAME}));
     assert!(!said.contains("still waiting"), "{said}");
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+    let old = std::time::SystemTime::from(SystemClock.now() - jiff::SignedDuration::from_secs(120));
     fs::File::options()
         .write(true)
         .open(&file)
@@ -186,4 +188,19 @@ fn a_lift_needs_a_kept_note_and_a_no_that_stands() {
     );
     assert!(err, "{said}");
     assert!(!requests(&h).join("lift.json").exists());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn lifting_needs_macos() {
+    let h = two();
+    let _daemon = daemon_lock(&h);
+    let mut m = Mcp::start(&h);
+    told_no(&mut m, NAME, "record");
+    let (said, err) = m.text(
+        "person_tell",
+        json!({"name": NAME, "action": "granted", "note": "work/a.md"}),
+    );
+    assert!(err && said.contains("macOS only"), "{said}");
+    assert_eq!(may_record(&h, NAME), 1);
 }

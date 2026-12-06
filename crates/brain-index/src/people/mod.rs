@@ -6,8 +6,8 @@ mod lift;
 mod name;
 
 pub use consent::{
-    Card, Fact, Scope, Source, Unknown, Verdict, card, may_record, note_decline, standing,
-    tell_decline,
+    Card, Fact, Scope, Source, Unknown, Verdict, card, latest_decline, may_record, note_decline,
+    standing, tell_decline,
 };
 pub use lift::{Lifted, display_name, lift};
 pub use name::Name;

@@ -77,7 +77,11 @@ Claude Code loads only the start of a project's `MEMORY.md`. When a followed one
 - An archived file you move back by hand while its source is still gone is archived again. (`an_archived_file_moved_back_while_its_source_is_gone_is_archived_again`)
 - After you follow a different folder, memories archived before are not brought back; one that returns is copied afresh, and the archived file stays. brain no longer tracks that file, so deleting it purges nothing. (`another_followed_folder_restores_nothing_and_takes_no_id`)
 - `brain import` of an archived memory's source writes a fresh copy with a new id, and the archived file stays. brain no longer tracks that file, so deleting it purges nothing. (`an_import_copies_an_archived_memory_afresh`)
-- A store restored from its daily copy forgets every no a guest gave after that copy was made, so brain would record that guest again. (`a_no_written_after_the_latest_copy_is_gone_with_a_restored_store`)
+- A store restored from its daily copy forgets every no a guest gave after that copy was made, so brain would record that guest again. The running daemon makes a copy within seconds of a no, so this holds for a no told while it is not running. (`a_no_written_after_the_latest_copy_is_gone_with_a_restored_store`, `a_decline_is_copied_by_the_daemon_and_a_restore_keeps_it`)
+- A no is kept against a name, and a name is only what a guest typed: every person who goes by the same typed name is held by it, and a guest who types another name is not blocked. (`every_person_of_a_name_is_checked`, `a_yes_for_one_ana_never_lifts_anothers_no`, `a_guest_who_types_another_name_is_not_blocked`)
+- Names are matched by their letters and digits, not their order: "Example Ana" is not "Ana Example". (`word_order_is_not_folded`)
+- A no can be lifted only in a window you answer, which brain opens on macOS only; elsewhere a no stays until that is built. (`lifting_needs_macos`, `a_lift_asked_by_the_tool_is_lifted_only_by_the_windows_yes`)
+- After an update that changes brain's record, the recorder gets no answer about a person until the daemon has migrated it, so nothing is recorded in between. (`a_store_behind_is_no_answer_and_stays_behind`)
 
 ## Connect your AI
 

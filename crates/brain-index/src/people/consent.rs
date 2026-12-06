@@ -215,6 +215,15 @@ pub fn card(store: &Store, name: &Name) -> anyhow::Result<Vec<Card>> {
     Ok(cards)
 }
 
+/// The highest row among every no held: it moves whenever a no is written.
+pub fn latest_decline(store: &Store) -> anyhow::Result<Option<i64>> {
+    Ok(store.conn.query_row(
+        "SELECT max(rowid) FROM person_facts WHERE state = 'declined'",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 /// The highest row of the facts held on `person`: arrival order, which `at` is not.
 pub(super) fn newest(conn: &Connection, person: &str) -> rusqlite::Result<Option<i64>> {
     conn.query_row(

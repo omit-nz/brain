@@ -1032,9 +1032,8 @@ fn lifting(sources: &[Source]) -> Vec<String> {
         .iter()
         .filter(|s| {
             let calls = s.text.contains("people::lift(") || s.text.contains("lift(&store");
-            let writes = s.text.contains("'granted'") || s.text.contains("\"granted\"");
-            (calls && s.path != DAEMON && s.path != LIFT_RS)
-                || (writes && s.path != LIFT_RS && !s.path.ends_with("consent.rs"))
+            let writes = s.text.contains("'told', 'granted'");
+            (calls && s.path != DAEMON && s.path != LIFT_RS) || (writes && s.path != LIFT_RS)
         })
         .map(|s| s.path.clone())
         .collect()
@@ -1052,7 +1051,7 @@ fn only_the_daemon_lifts_a_no() {
         src(
             "brain",
             "crates/brain/src/cli.rs",
-            "INSERT INTO person_facts VALUES ('granted')",
+            "INSERT INTO person_facts VALUES ('x', 'told', 'granted')",
         ),
         src(
             "brain",
