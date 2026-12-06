@@ -3697,6 +3697,84 @@ fn a_hold_made_since_the_copy_is_kept_after_a_restore() {
     assert_eq!(named, [vec![0x0a]]);
 }
 
+/// The paths a vault owes a delete of, whether the file is gone or not.
+fn day_notes_queued(f: &Fixture, store: &Store) -> Vec<String> {
+    let vault: String = one(&f.store(), "SELECT id FROM vaults", []);
+    let queued = store.wa_purges(&vault).unwrap();
+    queued.into_iter().map(|(_, path, _)| path).collect()
+}
+
+/// What a copy knows brain wrote of Ana's is still known after the restore, so each door that
+/// deletes what brain wrote (a window's yes for a hold, a hold that deletes at once, the yes of an
+/// unlink's erase) queues her day note. The restore forgets only what the file held, not that
+/// brain wrote it.
+#[test]
+fn a_day_note_a_copy_knew_is_deleted_by_a_yes_to_a_hold_made_since() {
+    let f = Fixture::new();
+    ana_copied(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    hold_as_asked(&store, &[0x0a], HeldBy::Person);
+    drop(store);
+    lose_store(&f);
+    store::restore(f.data.path(), day(9)).unwrap();
+    let store = Store::open(f.data.path()).unwrap();
+    assert_eq!(day_notes_queued(&f, &store), [] as [&str; 0]);
+
+    store.wa_answer_delete(&[vec![0x0a]], true, at(10)).unwrap();
+
+    assert_eq!(day_notes_queued(&f, &store), ["_archive/a.md", "a.md"]);
+}
+
+#[test]
+fn a_day_note_a_copy_knew_is_deleted_by_a_hold_that_deletes_at_once() {
+    let f = Fixture::new();
+    ana_copied(&f);
+    lose_store(&f);
+    store::restore(f.data.path(), day(9)).unwrap();
+    let store = Store::open(f.data.path()).unwrap();
+
+    store
+        .wa_destroy(|tx| tx.hold(&[0x0a], HeldBy::Person, Delete::Now, at(10), &|_| [0; 32]))
+        .unwrap();
+
+    assert_eq!(day_notes_queued(&f, &store), ["_archive/a.md", "a.md"]);
+}
+
+#[test]
+fn a_day_note_a_copy_knew_is_deleted_by_a_yes_to_an_unlinks_erase() {
+    let f = Fixture::new();
+    ana_copied(&f);
+    lose_store(&f);
+    store::restore(f.data.path(), day(9)).unwrap();
+    execute(f.data.path(), "UPDATE wa_account SET request = 'erase'");
+    let store = Store::open(f.data.path()).unwrap();
+
+    store.wa_answer_erase(true, at(10)).unwrap();
+
+    assert_eq!(day_notes_queued(&f, &store), ["_archive/a.md", "a.md"]);
+}
+
+/// A day whose file brain found to be the person's has an empty hash, and the restore leaves it
+/// so: no door queues a file brain never wrote.
+#[test]
+fn a_file_of_the_persons_that_stood_in_a_days_place_is_queued_by_no_door_after_a_restore() {
+    let f = Fixture::new();
+    ana_copied(&f);
+    execute(f.data.path(), "UPDATE wa_days SET wrote_hash = X''");
+    store::copy_today(f.data.path(), day(1)).unwrap();
+    lose_store(&f);
+    store::restore(f.data.path(), day(9)).unwrap();
+    execute(f.data.path(), "UPDATE wa_account SET request = 'erase'");
+    let store = Store::open(f.data.path()).unwrap();
+    store
+        .wa_destroy(|tx| tx.hold(&[0x0a], HeldBy::Person, Delete::Now, at(10), &|_| [0; 32]))
+        .unwrap();
+
+    store.wa_answer_erase(true, at(11)).unwrap();
+
+    assert_eq!(day_notes_queued(&f, &store), [] as [&str; 0]);
+}
+
 /// A folder found by its mark is claimed once, so a delete the person said no to is not asked
 /// about again as another folder is found. One found under a name on record already, as two
 /// folders a case apart are, changes nothing.
@@ -4077,9 +4155,10 @@ fn a_restored_store_has_no_session_lines_or_parked_edits_and_is_not_reviewed() {
         chats_of(f.data.path()),
         [(1, vec![0x0a], "Ana".to_string())]
     );
-    // The lines of a written day are gone, so its file is no longer one brain may write over.
-    let hashes: i64 = one(&c, "SELECT sum(length(wrote_hash)) FROM wa_days", []);
-    assert_eq!(hashes, 0);
+    // The lines of a written day are gone, so its file is no longer one brain may write over: the
+    // day says brain wrote it with a hash that no file has.
+    let hashes: String = one(&c, "SELECT hex(wrote_hash) FROM wa_days", []);
+    assert_eq!(hashes, "00");
     let claimed = "SELECT count(*) FROM wa_days WHERE claim_hash IS NOT NULL";
     let claims: i64 = one(&c, claimed, []);
     assert_eq!(claims, 0);

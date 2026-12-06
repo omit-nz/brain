@@ -1745,16 +1745,20 @@ pub(crate) fn watch(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// What a store brought back from a copy does not keep: the session, which has moved on since,
-/// and what was said. Nothing renders until the person has seen the hold screen again.
+/// and what was said. Nothing renders until the person has seen the hold screen again. A day
+/// brain wrote keeps that on record, as a hash no file has (a SHA-256 is 32 bytes), so its file is
+/// no longer one brain may write over, and a hold or an erase still deletes it. A day whose file
+/// was the person's keeps its empty hash.
 pub(crate) fn restored(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
+    conn.execute_batch(&format!(
         "DELETE FROM wa_session;
          DELETE FROM wa_pending_lids;
          DELETE FROM wa_lines;
          DELETE FROM wa_pending;
-         UPDATE wa_days SET wrote_hash = X'', claim_hash = NULL;
-         UPDATE wa_account SET reviewed = 0;",
-    )
+         UPDATE wa_days AS d SET wrote_hash = CASE WHEN {WROTE} THEN X'00' ELSE X'' END,
+             claim_hash = NULL;
+         UPDATE wa_account SET reviewed = 0;"
+    ))
 }
 
 /// How often a voice note is tried.
