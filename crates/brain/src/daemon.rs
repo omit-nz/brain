@@ -127,9 +127,14 @@ fn share_turn(
                 *open = Some(asking);
                 return;
             }
-            got => got
+            got => match got
                 .context("the window's thread stopped")
-                .and_then(|answer| answered(dirs, &asking, answer?)),
+                .and_then(|answer| answered(dirs, &asking, answer?, now))
+                .transpose()
+            {
+                Some(outcome) => outcome,
+                None => return,
+            },
         },
         None => match open_window(dirs, vault, idx, now) {
             Ok(window) => {
@@ -188,6 +193,45 @@ fn open_window(
     let Some(request) = share::take(dirs, now)? else {
         return Ok(None);
     };
+    let opened = on_record(dirs, vault, idx, request);
+    // The request stays taken until the window is on record, so a stop between is said next serve.
+    let cleared = share::done(dirs);
+    let Opened {
+        vault,
+        folder,
+        offs,
+        window: (title, text, yes),
+    } = opened?;
+    cleared?;
+    let (tx, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (text, yes) = (&text, yes);
+        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
+    });
+    Ok(Some(Asking {
+        vault,
+        folder,
+        offs,
+        answer,
+    }))
+}
+
+/// A window put on record as open: what it is for and what it asks.
+struct Opened {
+    vault: String,
+    folder: String,
+    offs: u64,
+    window: (&'static str, String, &'static str),
+}
+
+/// Puts the window for `request` on record as open. The folder is resolved again here, since
+/// anything may have written the request or moved the folder.
+fn on_record(
+    dirs: &Dirs,
+    vault: &Vault,
+    idx: &Index,
+    request: share::Request,
+) -> anyhow::Result<Opened> {
     ensure!(
         request.vault == vault.root,
         "a share request left for another notes folder was dropped; ask again"
@@ -197,34 +241,45 @@ fn open_window(
         .vault_id(&vault.root)?
         .context("brain has no record of this vault")?;
     let folder = share::resolve(vault, &store.save_folder(&id)?, &request.folder)?;
-    let (title, text, yes) = share::window(idx.shared_count(&folder)?, &folder);
+    let window = share::window(idx.shared_count(&folder)?, &folder);
     store.set_meta(share::OPEN, "yes")?;
-    let (tx, answer) = mpsc::channel();
-    std::thread::spawn(move || {
-        let (text, yes) = (&text, yes);
-        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
-    });
-    Ok(Some(Asking {
+    Ok(Opened {
         vault: id,
         folder,
         offs: request.offs,
-        answer,
-    }))
+        window,
+    })
 }
 
 /// Acts on a window's answer: the one place a folder becomes shared.
-fn answered(dirs: &Dirs, asking: &Asking, answer: Answer) -> anyhow::Result<&'static str> {
+/// A yes is kept in the commit that grants it, so `None`: nothing is left to keep.
+fn answered(
+    dirs: &Dirs,
+    asking: &Asking,
+    answer: Answer,
+    now: jiff::Timestamp,
+) -> anyhow::Result<Option<&'static str>> {
+    let kept = [
+        (share::RESULT, format!("yes ({now})")),
+        (share::OPEN, String::new()),
+    ];
+    let kept = kept.each_ref().map(|(k, v)| (*k, v.as_str()));
     if answer == Answer::No
-        || !Store::open(&dirs.data)?.grant_share(&asking.vault, &asking.folder, asking.offs)?
+        || !Store::open(&dirs.data)?.grant_share(
+            &asking.vault,
+            &asking.folder,
+            asking.offs,
+            &kept,
+        )?
     {
-        return Ok("no");
+        return Ok(Some("no"));
     }
     let said = format!(
         "share: sharing {:?}, as the window was answered",
         asking.folder
     );
     eprintln!("{}", terminal(&said));
-    Ok("yes")
+    Ok(None)
 }
 
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
@@ -996,6 +1051,43 @@ mod tests {
         keep(&dirs, Ok("no"), SystemClock.now());
         assert_eq!(store.meta(share::RESULT).unwrap(), None);
         assert_eq!(store.meta(share::OPEN).unwrap().as_deref(), Some("yes"));
+    }
+
+    #[test]
+    fn a_request_taken_stays_taken_until_its_window_is_on_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        let requests = dirs.data.join(share::REQUESTS);
+        create_dir_private(&requests).unwrap();
+        let now = SystemClock.now();
+        let asked = share::Request {
+            vault: dir.path().to_path_buf(),
+            folder: String::new(),
+            at: now,
+            offs: 0,
+        };
+        let write = || {
+            let bytes = serde_json::to_vec(&asked).unwrap();
+            write_atomic(
+                &requests,
+                Path::new(share::REQUEST),
+                &bytes,
+                Privacy::Private,
+            )
+            .unwrap();
+        };
+        write();
+        assert!(share::take(&dirs, now).unwrap().is_some());
+        // A stop here: the next serve says the request was lost, as it does a half read one.
+        let lost = share::take(&dirs, now).unwrap_err();
+        assert!(
+            lost.to_string().contains("lost when brain stopped"),
+            "{lost}"
+        );
+        write();
+        assert!(share::take(&dirs, now).unwrap().is_some());
+        share::done(&dirs).unwrap();
+        assert!(share::take(&dirs, now).unwrap().is_none());
     }
 
     #[test]

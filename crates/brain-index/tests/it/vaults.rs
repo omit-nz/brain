@@ -511,7 +511,7 @@ impl Moved {
 fn a_vault_moved_onto_a_path_takes_it_from_the_vault_recorded_there() {
     let m = Moved::new(1);
     let shared = m.id();
-    m.store().grant_share(&shared, "work", 0).unwrap();
+    m.store().grant_share(&shared, "work", 0, &[]).unwrap();
     let unshared = m.second("real");
     fs::remove_dir_all(m.at("old")).unwrap();
     m.rename("real", "old");
