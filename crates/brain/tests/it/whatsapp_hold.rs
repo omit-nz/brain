@@ -194,7 +194,8 @@ fn hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_p
 }
 
 /// A hold takes what brain wrote and nothing else: a file the person put in the chat's folder, or
-/// in its place in the archive, stays, with the folders around it, and is found like any note.
+/// in its place in the archive, stays on disk with the folders around it, and is out of search
+/// with the rest of the held chat's folder.
 #[test]
 fn a_hold_leaves_the_files_the_person_put_in_the_chats_folder() {
     let h = home();
@@ -237,7 +238,7 @@ fn a_hold_leaves_the_files_the_person_put_in_the_chats_folder() {
     let found = Mcp::start(&h)
         .text("search_my_brain", json!({"query": "walrus"}))
         .0;
-    assert!(found.contains("walrus"), "{found}");
+    assert!(!found.contains("walrus"), "{found}");
     assert!(!search(&h).contains(SECRET));
 }
 

@@ -335,6 +335,26 @@ fn the_files_brain_wrote_of_a_held_chat_are_queued_for_the_daemon_and_its_folder
     );
 }
 
+/// The folder stays on record as the held chat's, whatever the hold took of it: that record keeps
+/// all of the folder out of search while the chat is held.
+#[test]
+fn a_held_chats_folder_stays_on_record_for_the_chat() {
+    let h = home();
+    h.chat(1, PN, "Ada", "words");
+
+    h.set("Ada", HeldBy::Person, Delete::Now);
+
+    let folders: i64 = h
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM wa_folders WHERE jid_hash = ?1 AND dir = 'dir-1'",
+            [hash(PN)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(folders, 1);
+}
+
 /// A day is queued when brain wrote it, or said it was about to, and not when its record only
 /// says a file of the person's stood where it would have written.
 #[test]

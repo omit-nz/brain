@@ -501,7 +501,8 @@ impl WaTx<'_> {
     /// queues for the daemon what brain recorded writing of it: its day files and their copies in
     /// the archive, and the mark of each folder it made, then those folders for removal once
     /// nothing is left in them. Whatever else stands in a folder is not brain's and is not
-    /// queued. A number the company's records hold loses its lines in groups too, and what quotes
+    /// queued; the folders stay on record as the chat's, which keeps all that stands in them out
+    /// of search while the chat is held. A number the company's records hold loses its lines in groups too, and what quotes
     /// them. A day with such words may have been edited since brain wrote it, so the daemon
     /// judges it by its file before anything of it goes.
     fn forget(&self, jid_hash: &[u8], now: Timestamp) -> anyhow::Result<()> {
@@ -558,10 +559,10 @@ impl WaTx<'_> {
                 [jid_hash],
             )?;
         }
-        for table in ["wa_contacts", "wa_folders"] {
-            let sql = format!("DELETE FROM {table} WHERE jid_hash = ?1");
-            self.0.execute(&sql, [jid_hash])?;
-        }
+        // The chat's folders stay on record, so that while it is held everything in them is out of
+        // search, files of the person's too.
+        self.0
+            .execute("DELETE FROM wa_contacts WHERE jid_hash = ?1", [jid_hash])?;
         for table in ["wa_lines", "wa_pending"] {
             self.0.execute(
                 &format!(
@@ -1239,12 +1240,11 @@ impl WaTx<'_> {
         Ok(())
     }
 
-    /// The paths of the vault `vault` that a hold queued for deleting, its folders too.
+    /// The paths of the vault `vault` that a hold queued for deleting.
     pub fn queued(&self, vault: &str) -> anyhow::Result<Vec<String>> {
-        let mut st = self.0.prepare(
-            "SELECT path FROM wa_purge WHERE vault = ?1
-             UNION ALL SELECT path FROM wa_purge_dirs WHERE vault = ?1",
-        )?;
+        let mut st = self
+            .0
+            .prepare("SELECT path FROM wa_purge WHERE vault = ?1")?;
         let rows = st.query_map([vault], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -1813,10 +1813,10 @@ fn at_or_under(path: &str, root: &str) -> String {
     format!("({path} = {root} OR {path} >= {root} || '/' AND {path} < {root} || '0')")
 }
 
-/// `readable`: the index's notes without the day notes brain wrote of a held chat, those still to
-/// be deleted, and day notes with words of a sender the company's records hold; such day notes and
-/// a held chat's wherever they were moved. A file of the person's beside them is a note like any
-/// other. Every answer reads notes through it, so a hold takes them out before
+/// `readable`: the index's notes without those of a held chat, whole folders of them, files of the
+/// person's in them included, those still to be deleted, and day notes with words of a sender the
+/// company's records hold; such day notes and a held chat's wherever they were moved. A file
+/// moved out of a held chat's folder is a note like any other. Every answer reads notes through it, so a hold takes them out before
 /// any file goes. Its lists start from what is held, and each is made once a statement, so that
 /// reading it costs what is held and not what brain has of other chats.
 pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
@@ -1826,12 +1826,17 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&format!(
         "CREATE TEMP VIEW held_days(note_path) AS
              SELECT d.note_path FROM {held} CROSS JOIN store.wa_days d ON d.chat = c.id
-             WHERE c.vault = {mine} AND {WROTE}
+             WHERE c.vault = {mine}
              UNION ALL
              SELECT d.note_path FROM store.wa_days d CROSS JOIN store.wa_chats c ON c.id = d.chat
              WHERE d.held_words = 1 AND c.vault = {mine};
          CREATE TEMP VIEW withheld(path) AS
              SELECT path FROM store.wa_purge WHERE vault = {mine}
+             UNION ALL
+             SELECT {FOLDER} FROM store.wa_holds o
+             CROSS JOIN store.wa_folders f ON f.jid_hash = o.jid_hash
+             JOIN store.vaults v ON v.id = f.vault
+             WHERE f.vault = {mine}
              UNION ALL
              SELECT note_path FROM held_days;
          CREATE TEMP VIEW readable AS
@@ -2482,9 +2487,22 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn wa_purged_dirs(&self, ids: &[i64]) -> anyhow::Result<()> {
+    /// The folders of `wa_purge_dirs` that are dealt with, each with whether it is gone. A chat's
+    /// folder that is gone is no longer on record, and so is its name, which the folder's is.
+    pub fn wa_purged_dirs(&self, done: &[(i64, bool)]) -> anyhow::Result<()> {
         self.wa_destroy(|tx| {
-            for id in ids {
+            for (id, gone) in done {
+                if *gone {
+                    tx.0.execute(
+                        &format!(
+                            "DELETE FROM wa_folders WHERE rowid IN (
+                                 SELECT f.rowid FROM wa_folders f JOIN vaults v ON v.id = f.vault
+                                     JOIN wa_purge_dirs q ON q.vault = f.vault AND q.path = {FOLDER}
+                                 WHERE q.id = ?1)"
+                        ),
+                        [id],
+                    )?;
+                }
                 tx.0.execute("DELETE FROM wa_purge_dirs WHERE id = ?1", [id])?;
             }
             Ok(())

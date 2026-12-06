@@ -63,32 +63,26 @@ fn hold(f: &Fixture) {
         .unwrap();
 }
 
+/// One rule for a held chat's folder, whatever brain recorded of it: all of it is out of every
+/// answer, files untouched, until the hold is lifted or a file is moved out.
 #[test]
-fn a_held_chats_recorded_day_leaves_every_answer_and_the_file_beside_it_stays() {
+fn a_held_chats_folder_is_out_of_every_answer_whole_and_its_neighbours_stay() {
     let day = format!("{SAVE}/whatsapp/ada/2026-12-04.md");
     let near = format!("{SAVE}/whatsapp/ada-2/2026-12-04.md");
     let mine = format!("{SAVE}/whatsapp/ada/mine.md");
     let (f, idx) = chat_notes(&[&day, &near, &mine, "kept.md"], "ada");
-    // A day brain wrote, and one whose record says only that this file of the person's stood
-    // where it would have written.
-    f.store()
-        .execute(
-            "INSERT INTO wa_days(chat, day, part, note_path, wrote_hash, stopped, rendered_at)
-             VALUES (1, '2026-12-04', 1, ?1, X'00', 0, 'x'), (1, '2026-12-05', 1, ?2, X'', 1, 'x')",
-            [&day, &mine],
-        )
-        .unwrap();
     assert_eq!(found(&idx, "quokka", Scope::Mine).len(), 4);
 
     hold(&f);
 
-    // A file the person put in the chat's folder is a note like any other.
-    let left = [near.as_str(), mine.as_str(), "kept.md"];
+    let left = [near.as_str(), "kept.md"];
     assert_eq!(found(&idx, "quokka", Scope::Mine), left);
-    assert_eq!(idx.lookup(&day).unwrap().map(|n| n.path), None);
-    assert_eq!(idx.stats().unwrap().notes, 3);
+    for path in [&day, &mine] {
+        assert_eq!(idx.lookup(path).unwrap().map(|n| n.path), None, "{path}");
+    }
+    assert_eq!(idx.stats().unwrap().notes, 2);
     let newest = idx.newest(today(), 10).unwrap();
-    assert!(newest.iter().all(|n| n.path != day));
+    assert!(newest.iter().all(|n| n.path != day && n.path != mine));
 }
 
 /// A word only a held chat has is a word brain does not have.
@@ -243,10 +237,12 @@ fn a_held_chats_moved_note_is_out_before_its_deleting_has_its_yes() {
 /// `readable` leaves out, however its query reads them.
 #[test]
 fn what_a_hold_keeps_out_is_exactly_these_notes() {
-    // A day a held chat wrote under an older save folder, days of another chat with held words,
-    // one of them moved, paths queued for deleting and a note kept out by its record. Not the
-    // held chat's folder: what stands there and is no recorded day is a note like any other.
+    // The folder of a held chat, a day it wrote under an older save folder, days of another chat
+    // with held words, one of them moved, paths queued for deleting and a note kept out by its
+    // record.
     let out = [
+        "0-inbox/whatsapp/ada/2026-12-04.md",
+        "0-inbox/whatsapp/ada/deeper/d.md",
         "old/day.md",
         "old/folder.md/inner.md",
         "club/held.md",
@@ -256,8 +252,6 @@ fn what_a_hold_keeps_out_is_exactly_these_notes() {
         "recorded.md",
     ];
     let stay = [
-        "0-inbox/whatsapp/ada/2026-12-04.md",
-        "0-inbox/whatsapp/ada/deeper/d.md",
         "0-inbox/whatsapp/ada.md",
         "0-inbox/whatsapp/ada-2/2026-12-04.md",
         "0-inbox/whatsapp/ada0/2026-12-04.md",

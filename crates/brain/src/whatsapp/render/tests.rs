@@ -1170,29 +1170,38 @@ fn a_lost_store_finds_the_chats_folder_again_and_a_hold_takes_its_mark_and_no_ol
     purge(&h);
 
     // The day written since the loss is on record and goes. The old one is the person's as far
-    // as brain can tell, and is found like any note.
+    // as brain can tell: it stays on disk, and out of search with the rest of the folder.
     assert!(!there(&h, MARK));
     assert!(!there(&h, NEXT));
     assert_eq!(read(&h, ANA), before);
-    assert!(found(&h, ANA));
+    assert!(!found(&h, ANA), "a held chat's old note is still found");
 }
 
 /// brain's record of what it wrote is in the store, which is lost. A hold then takes the file that
 /// says whose the folder is, and the folder when that leaves it empty. A day written before the
-/// loss, or any file beside it, stays, and is found like any note. (A README limit.)
+/// loss, or any file beside it, stays on disk, and out of search with the whole folder while the
+/// chat is held. (A README limit.)
 #[test]
 fn after_a_lost_store_a_hold_takes_only_the_mark_and_an_empty_folder() {
     let h = written_then_lost();
-    h.put("0-inbox/whatsapp/Ana/mine.md");
+    let mine = "0-inbox/whatsapp/Ana/mine.md";
+    h.put(mine);
     look(&h);
 
     hold(&h, 1, HeldBy::Person, Delete::Now);
     look(&h);
 
     assert!(!there(&h, MARK));
-    assert_eq!(read(&h, "0-inbox/whatsapp/Ana/mine.md"), "words");
+    assert_eq!(read(&h, mine), "words");
     assert!(there(&h, ANA));
-    assert!(found(&h, ANA) && found(&h, "0-inbox/whatsapp/Ana/mine.md"));
+    assert!(!found(&h, ANA), "a held chat's old note is still found");
+    assert!(!found(&h, mine), "a file in a held chat's folder is found");
+    // Moved out of the folder, a file is found like any note.
+    rename_within(&h.vault.root, Path::new(mine), Path::new("moved.md")).unwrap();
+    assert!(found(&h, "moved.md"));
+    // And with the hold lifted the folder is a folder of notes like any other.
+    h.lift_holds();
+    assert!(found(&h, ANA));
 
     // With nothing else in the folder, the mark was all of it.
     let h = written_then_lost();
@@ -1389,9 +1398,10 @@ fn a_copy_of_a_chats_folder_is_left_alone() {
     assert!(!there(&h, MARK));
 }
 
-/// What a hold has queued is on its way out, and is not taken on record again.
+/// What a hold took stays on record as the chat's folder, which keeps it out of search, and is
+/// not taken on record a second time.
 #[test]
-fn a_folder_queued_for_deleting_is_not_taken_back() {
+fn a_held_chats_folder_stays_on_record_for_the_chat() {
     let h = chats();
     let ana = chat(&h, 1, "Ana");
     line(&h, ana, "07:00", "one");
@@ -1402,7 +1412,27 @@ fn a_folder_queued_for_deleting_is_not_taken_back() {
     recognise(&store, &h.vault).unwrap();
 
     let known = store.wa_read(|tx| tx.dirs(&h.vault_id())).unwrap();
-    assert!(known.is_empty(), "{known:?}");
+    assert_eq!(known, ["Ana"]);
+    let whose = texts(&h, "SELECT lower(hex(jid_hash)) FROM wa_folders");
+    assert_eq!(whose, [format!("{:02x}", 1).repeat(32)]);
+}
+
+/// The record that keeps a held chat's folder out of search is in the store: a second loss of it
+/// ends that, as the mark went with the first hold. (A README limit.)
+#[test]
+fn a_second_lost_store_gives_back_a_held_chats_folder_to_search() {
+    let h = written_then_lost();
+    let mine = "0-inbox/whatsapp/Ana/mine.md";
+    h.put(mine);
+    look(&h);
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+    assert!(!found(&h, mine));
+
+    lose_the_store(&h);
+    look(&h);
+
+    assert!(found(&h, mine));
 }
 
 /// What brain wrote goes with a hold: its days, their copies in the archive, the chat's mark, and
@@ -1428,6 +1458,11 @@ fn a_hold_takes_what_brain_wrote_and_then_the_empty_folders() {
     assert!(there(&h, "0-inbox/whatsapp"));
     assert_eq!(
         texts(&h, "SELECT path FROM wa_purge_dirs"),
+        Vec::<String>::new()
+    );
+    // With the folder gone, brain keeps no record of its name, which is the chat's.
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders"),
         Vec::<String>::new()
     );
 }
@@ -1458,10 +1493,12 @@ fn a_hold_leaves_a_file_the_person_put_in_the_chats_folder() {
 
     assert_eq!(read(&h, mine), "words");
     assert_eq!(read(&h, in_archive), "words");
-    assert!(
-        found(&h, mine),
-        "a note of the person's is out of every answer"
-    );
+    // Out of search with the folder, files untouched, until the hold is lifted. The folder stays
+    // on record while a file of the person's stands in it.
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+    assert!(!found(&h, mine), "a file in a held chat's folder is found");
+    h.lift_holds();
+    assert!(found(&h, mine));
     for gone in [ANA, MARK, &format!("_archive/{ANA}")] {
         assert!(!there(&h, gone), "{gone}");
     }
@@ -1485,10 +1522,10 @@ fn a_file_brain_stopped_over_is_not_brains_to_delete() {
     purge(&h);
 
     assert_eq!(read(&h, ANA), "words");
-    assert!(
-        found(&h, ANA),
-        "the person's own note is out of every answer"
-    );
+    assert!(!found(&h, ANA), "a held chat's folder is found in search");
+    // The record never kept it out for good: with the hold lifted it is a note like any other.
+    h.lift_holds();
+    assert!(found(&h, ANA), "the person's own note stayed out for good");
 }
 
 /// A folder is removed only after its files: while one could not be deleted, the folder waits,
@@ -1640,6 +1677,7 @@ fn a_hold_reaches_a_folder_with_an_unread_mark_only_once_it_is_read() {
     unbar_the_mark(&h);
     look(&h);
     assert_eq!(h.store().wa_deletes_asked().unwrap().len(), 1);
+    assert!(!found(&h, ANA), "a held chat's old note is still found");
 }
 
 /// A step that fails at every look, as an unread mark does, hides no other step's failure.

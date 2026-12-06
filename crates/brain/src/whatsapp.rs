@@ -328,14 +328,14 @@ pub fn purge(
     }
     // A folder is only empty once its files are gone, so none is tried while one is owed.
     if !failed {
-        let mut gone = Vec::new();
+        let mut done = Vec::new();
         for (at, path) in folders {
             match remove_empty_within(&vault.root, Path::new(&path)) {
-                Ok(()) => gone.push(at),
+                Ok(()) => done.push((at, !is_folder(&vault.root.join(&path)))),
                 Err(_) => failed = true,
             }
         }
-        store.wa_purged_dirs(&gone)?;
+        store.wa_purged_dirs(&done)?;
     }
     // No path and no name: this goes to the daemon's log.
     ensure!(
