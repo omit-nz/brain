@@ -34,7 +34,7 @@ Serves principle 7 (a recall regression is a top bug, and every stale or wrong a
 
 ## The tool
 
-`report_miss`, description: "Tell brain it missed, buried or misdated something you then found elsewhere, so it becomes a case in brain's search test set. Changes no note; no need to ask."
+`report_miss`, description: "Tell brain it missed, buried, misdated or got wrong something you then found elsewhere, so it becomes a case in brain's search test set. Changes no note; no need to ask."
 
 Arguments:
 

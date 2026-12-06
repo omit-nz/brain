@@ -5,12 +5,13 @@
 #   scripts/miss-e2e.sh --cases <cases.jsonl> --query <q> --source <note path in the vault>
 #       [--expected <e>] [--truth <t>] [--vault <dir>] [--binary <path>]
 #
-# It writes nothing outside its own temporary folder: the vault and the installed index are only
-# read (SQLite backups of the index), and the cases file is copied. The query and the note are
+# Besides `target/` when it builds brain, it writes nothing outside its own temporary folder: the
+# vault, the installed index and its models are only read, and the cases file is copied. It exits
+# as the gate does: 1 when the gate is blocked. The query and the note are
 # arguments, so the script holds no one's notes. It needs a real vault, its index and ONNX Runtime,
 # so it has no CI test.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+repo=$(cd "$(dirname "$0")/.." && pwd)
 
 cases='' query='' source='' expected="what the search missed" truth="see the source"
 binary=''
@@ -35,10 +36,11 @@ if [ -z "$cases" ] || [ -z "$query" ] || [ -z "$source" ] || [ -z "$vault" ]; th
   exit 2
 fi
 if [ -z "$binary" ]; then
-  cargo build --release -p brain >&2
-  binary=target/release/brain
+  cargo build --release -p brain --manifest-path "$repo/Cargo.toml" >&2
+  binary="$repo/target/release/brain"
 fi
 binary=$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")
+cases=$(cd "$(dirname "$cases")" && pwd)/$(basename "$cases")
 vault=$(cd "$vault" && pwd -P)
 if [ -z "${ORT_DYLIB_PATH:-}" ]; then
   export ORT_DYLIB_PATH="$data/bin/brain-current/lib/libonnxruntime.dylib"
@@ -46,24 +48,33 @@ fi
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/brain-miss-e2e.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
+# The store names a vault by its canonical path: on macOS the temporary folder is behind a link.
+scratch=$(cd "$scratch" && pwd -P)
 copy="$scratch/vault"
 cp -R "$vault" "$copy"
 rm -rf "$copy/.git"
 home="$scratch/home"
 mkdir -p "$home/config" "$home/data" "$scratch/user"
-ln -s "$data/models" "$home/data/models"
+[ -d "$data/models" ] && cp -R "$data/models" "$home/data/models"
 printf 'vault = "%s"\nme = "e2e"\n\n[setup]\nran = "2026-01-01"\n\n[usage]\nsend = false\n' \
   "$copy" >"$home/config/config.toml"
 # The installed index, moved to the copy, so only what changed is read again.
-for name in store.db index-2.db index.db; do
-  [ -f "$data/$name" ] || continue
-  sqlite3 "file:$data/$name?mode=ro" ".backup '$home/data/$name'"
-  case $name in
-    store.db) sqlite3 "$home/data/$name" \
-      "UPDATE vaults SET path = '$copy' WHERE path = '$vault'; UPDATE sources SET path = '$copy' WHERE path = '$vault';" ;;
-    index.db) sqlite3 "$home/data/$name" "UPDATE meta SET value = '$copy' WHERE key = 'vault';" ;;
-  esac
-done
+python3 - "$data" "$home/data" "$vault" "$copy" <<'EOF'
+import sqlite3, sys
+data, into, vault, copy = sys.argv[1:]
+for name in ("store.db", "index-2.db", "index.db"):
+    try:
+        source = sqlite3.connect(f"file:{data}/{name}?mode=ro", uri=True)
+    except sqlite3.OperationalError:
+        continue
+    with source, sqlite3.connect(f"{into}/{name}") as seeded:
+        source.backup(seeded)
+        if name == "store.db":
+            seeded.execute("UPDATE vaults SET path = ? WHERE path = ?", [copy, vault])
+            seeded.execute("UPDATE sources SET path = ? WHERE path = ?", [copy, vault])
+        elif name == "index.db":
+            seeded.execute("UPDATE meta SET value = ? WHERE key = 'vault'", [copy])
+EOF
 
 brain() {
   env -u BRAIN_HOME HOME="$scratch/user" BRAIN_HOME="$home" "$binary" "$@"
@@ -75,5 +86,5 @@ cp "$cases" "$scratch/cases.jsonl"
 brain misses cases --into "$scratch/cases.jsonl" >/dev/null
 added=$(tail -n 1 "$scratch/cases.jsonl" | python3 -c 'import json, sys; c = json.load(sys.stdin); print(c["id"], "measured" if c["expect"] else "not measured")')
 echo "added case $added"
-python3 scripts/eval-search.py "$scratch/cases.jsonl" --candidate "$binary" --last "$binary" --vault "$vault" \
-  || true
+python3 "$repo/scripts/eval-search.py" "$scratch/cases.jsonl" --candidate "$binary" --last "$binary" \
+  --vault "$vault"
