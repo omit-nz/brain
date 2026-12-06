@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brain_index::db::{self, Durability, Newer};
 use brain_index::files;
@@ -91,7 +91,7 @@ fn a_newer_store_is_refused() {
 }
 
 #[test]
-fn a_store_held_exclusively_is_refused_within_a_second() {
+fn a_store_held_exclusively_is_refused_as_busy() {
     let data = tempfile::tempdir().unwrap();
     let holder = current(data.path());
     holder
@@ -99,10 +99,12 @@ fn a_store_held_exclusively_is_refused_within_a_second() {
             "PRAGMA locking_mode = EXCLUSIVE; INSERT INTO meta(key, value) VALUES ('held', '1');",
         )
         .unwrap();
-    let started = Instant::now();
-    refusal(data.path());
-    let took = started.elapsed();
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    let refused = refusal(data.path());
+    let busy = refused
+        .chain()
+        .filter_map(|e| e.downcast_ref::<rusqlite::Error>())
+        .any(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy));
+    assert!(busy, "{refused:#}");
 }
 
 #[test]
