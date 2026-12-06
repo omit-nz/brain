@@ -4,8 +4,10 @@ mod gate;
 mod guard;
 mod mark;
 mod memory_trim;
+mod no_ai;
 mod prose;
 mod vault;
+mod words;
 
 use std::path::Path;
 

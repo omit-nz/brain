@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use yaml_rust2::YamlLoader;
+use yaml_rust2::parser::{Event, Parser};
 
 const BOM: &str = "\u{feff}";
 
@@ -246,11 +246,16 @@ impl Frontmatter {
             Value::Text(t) if !t.starts_with('#') => text_of(Some(Value::Text(t))),
             Value::Conflict => None,
             _ => {
-                let docs = YamlLoader::load_from_str(&self.lines.concat()).ok()?;
-                let words: Vec<&str> = docs.first()?[key].as_str()?.split_whitespace().collect();
+                let value = scalar_under(&self.text(), key)?;
+                let words: Vec<&str> = value.split_whitespace().collect();
                 Some(words.join(" ")).filter(|t| !t.is_empty())
             }
         }
+    }
+
+    /// The block as written, for YAML to read whole.
+    pub(crate) fn text(&self) -> String {
+        self.lines.concat()
     }
 
     /// Each key written at column zero, with the line of the note it is on.
@@ -363,6 +368,48 @@ impl Frontmatter {
         };
         fm.set(key, value)?;
         Ok(fm)
+    }
+}
+
+/// The text of `key`'s value, the last time the first document's top level writes it, where that
+/// is a scalar. One pass over the parser's events, so nesting costs no stack, and `None` at an
+/// alias, which is never expanded, or past the point YAML stops reading.
+fn scalar_under(text: &str, key: &str) -> Option<String> {
+    let mut parser = Parser::new_from_str(text);
+    let (mut depth, mut key_turn, mut asked) = (0, true, false);
+    let mut found = None;
+    loop {
+        match parser.next_token().ok()?.0 {
+            Event::StreamEnd | Event::DocumentEnd => return found,
+            Event::Alias(_) => return None,
+            Event::Scalar(value, ..) => {
+                if depth == 1 {
+                    if key_turn {
+                        asked = value == key;
+                    } else if asked {
+                        found = Some(value);
+                    }
+                    key_turn = !key_turn;
+                }
+            }
+            Event::MappingStart(..) | Event::SequenceStart(..) => {
+                depth += 1;
+                if depth == 2 && key_turn {
+                    asked = false;
+                } else if depth == 2 && asked {
+                    // `get` misses a quoted or spaced key, so the same key can be written again
+                    // as a collection.
+                    found = None;
+                }
+            }
+            Event::MappingEnd | Event::SequenceEnd => {
+                depth -= 1;
+                if depth == 1 {
+                    key_turn = !key_turn;
+                }
+            }
+            _ => {}
+        }
     }
 }
 
