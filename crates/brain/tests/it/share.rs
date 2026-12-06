@@ -737,6 +737,32 @@ fn a_request_taken_and_open_when_brain_stopped_is_said_lost_once() {
     d.wait_for_passes(1);
     assert!(!d.stderr().contains("left unanswered"), "{}", d.stderr());
     assert!(shown(&h).is_empty(), "{:?}", shown(&h));
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    assert_eq!(store.meta("share.open").unwrap().unwrap_or_default(), "");
+    assert!(result(&h).starts_with("failed: "), "{}", result(&h));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dropped_request_says_why_even_when_it_cannot_be_cleared_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = two();
+    let gate = h.home.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = asking(
+        &h,
+        &window(&h, "exit 1"),
+        &[("BRAIN_TEST_SHARE_GATE", gate.to_str().unwrap())],
+    );
+    let old = SystemClock.now() - jiff::SignedDuration::from_hours(48);
+    leave(&h, "work", old);
+    until("the held read", || waiting.exists(), || d.stderr());
+    // Taken already, so only clearing it away is refused.
+    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    wait_said(&d, "too old");
+    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[cfg(unix)]

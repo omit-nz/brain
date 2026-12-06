@@ -187,8 +187,9 @@ pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
         );
         Ok(request)
     });
+    // Why it was dropped is what the person is told, even when clearing it away fails too.
     if request.is_err() {
-        remove(&taken)?;
+        let _ = remove(&taken);
     }
     request.map(Some)
 }
