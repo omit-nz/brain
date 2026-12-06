@@ -75,5 +75,5 @@ cp "$cases" "$scratch/cases.jsonl"
 brain misses cases --into "$scratch/cases.jsonl" >/dev/null
 added=$(tail -n 1 "$scratch/cases.jsonl" | python3 -c 'import json, sys; c = json.load(sys.stdin); print(c["id"], "measured" if c["expect"] else "not measured")')
 echo "added case $added"
-scripts/eval-search.py "$scratch/cases.jsonl" --candidate "$binary" --last "$binary" --vault "$vault" \
+python3 scripts/eval-search.py "$scratch/cases.jsonl" --candidate "$binary" --last "$binary" --vault "$vault" \
   || true
