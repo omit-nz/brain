@@ -53,9 +53,16 @@ pub struct Service {
     building: Mutex<Option<String>>,
 }
 
-/// The claim on the build: held from before a next release is decided the second time until its switch is done or
+/// The claim on the build: held until the switch is done or
 /// failed, and let go on a panic too.
 struct Claim<'a>(&'a Mutex<Option<String>>);
+
+impl Claim<'_> {
+    /// Says which release the claim is for, once it is known.
+    fn names(&self, manifest: &str) {
+        *lock(self.0) = Some(manifest.to_string());
+    }
+}
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
@@ -133,16 +140,15 @@ impl Service {
     }
 
     /// Accepts and saves a release, so a restart finishes it, then builds it and switches. The
-    /// served release and a refusal of its signature or number are answered whatever builds; a next release holds the claim
-    /// from before it is decided again, so what is decided about it holds until it is switched.
+    /// claim is tried before the one decision, so a next release is decided under it and what is
+    /// decided holds until it is switched; the served release and a refusal of its signature or
+    /// number are answered whether or not the claim was won.
     pub fn take(&self, release: Release, now: Timestamp) -> Result<Taken, TakeError> {
-        if let Accepted::Current = self.decide(release.clone())? {
-            return Ok(Taken::Current);
-        }
-        let _claim = self.claim(&release.manifest)?;
+        let claim = self.claim(&release.manifest);
         let Accepted::Next(next) = self.decide(release)? else {
             return Ok(Taken::Current);
         };
+        let _claim = claim?;
         let next = *next;
         if !self.keeps_floor(&next)? {
             return Err(brain_release::Refused::Order.into());
@@ -157,17 +163,14 @@ impl Service {
     /// Builds and switches to a saved release not yet served, if there is one and no release is
     /// being taken. `None` is also what a take in progress answers: ask again once it is done.
     pub fn finish(&self, now: Timestamp) -> anyhow::Result<Option<u64>> {
+        let Ok(claim) = self.claim("") else {
+            return Ok(None);
+        };
         let path = self.settings.folder.join(NEXT);
         let Some(release) = read_release(&path) else {
             return Ok(None);
         };
-        let Ok(_claim) = self.claim(&release.manifest) else {
-            return Ok(None);
-        };
-        // A take may have saved another release between the read and the claim.
-        if read_release(&path).is_none_or(|again| again.manifest != release.manifest) {
-            return Ok(None);
-        }
+        claim.names(&release.manifest);
         match check(release, &self.settings.key, &self.settings.service).ok() {
             Some(next) if self.serving().is_none_or(|n| next.manifest().number > n) => {
                 self.switch(next, now).map(Some)
