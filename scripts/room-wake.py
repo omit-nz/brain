@@ -126,15 +126,22 @@ def idle_cost(brain, env, vault, mode, seconds):
     p = subprocess.Popen(
         watcher_command(brain, mode), env=env, cwd=vault, stdout=subprocess.DEVNULL
     )
-    time.sleep(seconds)
+    # The watch's own children, sampled every second: a poll turn's are counted by the loop
+    # itself, since they live shorter than a sample.
+    children = set()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(1)
+        found = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True)
+        children.update(found.stdout.split())
     if p.poll() is not None:
         sys.exit(f"the {mode} watcher exited during the idle window")
     p.terminate()
     p.wait()
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
-    # A poll turn starts brain and grep; a watch starts nothing.
-    procs = len(TURNS.read_bytes()) * 2 if mode == "poll" else 0
+    # A poll turn starts brain and grep.
+    procs = len(TURNS.read_bytes()) * 2 if mode == "poll" else len(children)
     return cpu * 3600 / seconds, procs * 3600 / seconds
 
 
