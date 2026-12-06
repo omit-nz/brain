@@ -184,15 +184,17 @@ pub fn updating_declined(data: &Path) -> bool {
     data.join(UPDATING_DECLINED).exists()
 }
 
-/// Remembers their answer about turning background updating back on.
-pub fn set_updating_declined(data: &Path, declined: bool) -> anyhow::Result<()> {
-    if declined {
-        create_dir_private(data)?;
-        write_atomic(data, Path::new(UPDATING_DECLINED), b"", Privacy::Private)?;
-    } else if let Err(e) = std::fs::remove_file(data.join(UPDATING_DECLINED)) {
-        anyhow::ensure!(e.kind() == ErrorKind::NotFound, e);
-    }
+/// Remembers their no to turning background updating back on.
+pub fn decline_updating(data: &Path) -> anyhow::Result<()> {
+    create_dir_private(data)?;
+    write_atomic(data, Path::new(UPDATING_DECLINED), b"", Privacy::Private)?;
     Ok(())
+}
+
+/// Forgets that no once the daemon runs, however it was started. A marker that cannot be removed
+/// only leaves the offer unmade, so it never fails the start.
+pub fn updating_started(data: &Path) {
+    let _ = std::fs::remove_file(data.join(UPDATING_DECLINED));
 }
 
 /// The names of the files set aside as unreadable.

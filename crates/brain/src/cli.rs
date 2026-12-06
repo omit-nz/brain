@@ -1187,6 +1187,7 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     let agent = launchctl()?;
     let log = agent.home.join("Library/Logs/brain/daemon.log");
     agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
+    offer::updating_started(&dirs.data);
     Ok(log)
 }
 

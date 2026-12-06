@@ -1033,11 +1033,11 @@ impl Server {
     ) -> Result<String, String> {
         self.blocking("turn_updating_on", a, |s, a| {
             if !a.agreed {
-                offer::set_updating_declined(&s.dirs.data, true)?;
+                offer::decline_updating(&s.dirs.data)?;
                 return Ok("Noted: brain will not offer to turn its background updating on again. If they ask for it back, call this with agreed true.".into());
             }
             if daemon::running(&s.dirs) {
-                offer::set_updating_declined(&s.dirs.data, false)?;
+                offer::updating_started(&s.dirs.data);
                 return Ok("brain's background updating is already running.".into());
             }
             // The error stays in the log: it names a command for a terminal, and the person
@@ -1048,8 +1048,6 @@ impl Server {
                     "brain could not turn its background updating on from here. Say so in plain words, give no command, and do not try again."
                 )
             })?;
-            // Cleared only once it runs, so a refused yes changes nothing it said before.
-            offer::set_updating_declined(&s.dirs.data, false)?;
             Ok("brain's background updating is running and starts at every login.".into())
         })
         .await

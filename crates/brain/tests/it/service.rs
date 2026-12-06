@@ -157,6 +157,18 @@ fn stop_boots_out_and_disables() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_typed_start_forgets_an_old_no_to_the_offer() {
+    let s = Setup::new(true);
+    s.h.init();
+    let marker = s.h.home.path().join("data/updating-declined");
+    fs::write(&marker, "").unwrap();
+    let out = s.brain(&["start"]);
+    assert!(out.status.success());
+    assert!(!marker.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn start_refuses_without_an_install() {
     let s = Setup::new(false);
     s.h.init();

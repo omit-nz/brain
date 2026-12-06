@@ -1230,6 +1230,19 @@ fn a_no_survives_an_unreadable_setup_file_and_a_yes_still_starts() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_yes_that_started_the_daemon_is_not_an_error_when_the_no_cannot_be_cleared() {
+    let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+    // A marker that cannot be removed as a file.
+    fs::create_dir(h.home.path().join("data/updating-declined")).unwrap();
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(!err, "{text}");
+    assert!(text.contains("is running"), "{text}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_stopped_reply_makes_no_offer_a_yes_could_not_keep() {
     // Indexed, but brain is not installed, so a yes would only fail.
     let h = indexed(&[("a.md", "mailbox\n")]);
