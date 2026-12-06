@@ -43,7 +43,7 @@
   - R11: a post file that cannot be read is fenced `unreadable`, never dropped (T1, T3).
   - R14: `keep` has two kinds of caller, keep-all and the watch filter. `--named` and `--once` each have a named caller (Monitor and Bash background). `out: impl Write` has the CLI and the failing-writer unit test.
   - R19: `reader_gone` writes nothing.
-- Docs that move: the mcp.rs module doc (tool count and list), the ARCHITECTURE rooms line if it lists room commands. README waits for the release (Not Built).
+- Docs that move: the mcp.rs module doc (tool count and list), the ARCHITECTURE rooms line if it lists room commands. README too: its command test fails while a command is unlisted (changed 7 Dec, in the final review).
 
 ## Review Focus
 
@@ -59,7 +59,6 @@ none
 
 ## Not Built
 
-- README lines for `room_join` and `watch`. Vision 8: a public line says only what the published release does. The release PR updates the tool count and the rooms section, as #11 did for 0.2.3.
 - Push through `claude/channel` or the session inbox socket. The spec's "Not in part 1": one is a research preview, the other's wire format is undocumented.
 - Usage counts for rooms: the spec defers them to part 2.
 - Part 2: waits for sync (the chief of staff's ruling, 7 Dec 09:35).

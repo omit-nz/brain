@@ -115,7 +115,7 @@ brain room watch [--room R] [--as NAME] [--named] [--once]
 - **What else changes with a new tool.**
   - The module doc of mcp.rs, which lists the room tools.
   - The tools/list test (tests/it/mcp.rs:207-220).
-  - Not README: a public line says only what the published release does, so README moves with the release (Vision 8).
+  - README's rooms paragraph, its tool count and its command list. `the_readme_names_the_commands_the_cli_has` fails while a command is missing from the list, so README cannot wait for the release; #51 set the same precedent for `room read`.
 
 ### Proof
 
