@@ -108,8 +108,7 @@ pub fn env(dirs: &Dirs, config: &Config) -> anyhow::Result<Vec<(&'static str, Op
             "BRAIN_WATCH_TOKEN_FILE",
             watch.map(|w| w.token_file.clone().into()),
         ),
-        // This brain has no people commands.
-        ("BRAIN_PEOPLE", None),
+        ("BRAIN_PEOPLE", Some("1".into())),
     ])
 }
 

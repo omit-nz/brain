@@ -260,3 +260,52 @@ fn an_extension_named_people_is_not_run() {
         .unwrap();
     assert_eq!(answer(&out), (Some(0), r#"{"verdict":"allow"}"#.into()));
 }
+
+/// What the recorder's own tests hold brain to: `plugins/meet`'s contract fixture, key `people`.
+fn contract(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/meet/Tests/MeetCoreTests/Fixtures/consent-contract.json");
+    let all: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    all["people"][name].clone()
+}
+
+#[test]
+fn the_recorders_questions_get_the_recorders_answers() {
+    let home = home();
+    let question = contract("may_record_in");
+    let out = people(&home, "may-record", &question.to_string());
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        contract("may_record_allow")
+    );
+    let told = contract("note_decline_in");
+    let out = people(&home, "note-decline", &told.to_string());
+    assert_eq!(out.status.code(), Some(0));
+    // The same pid, now asked about the name that was declined.
+    let mut again = question;
+    again["who"][0]["names"] = told["who"][0]["names"].clone();
+    let out = people(&home, "may-record", &again.to_string());
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        contract("may_record_deny")
+    );
+}
+
+#[test]
+fn people_subcommands_leave_no_process_holding_their_pipes() {
+    let home = std::sync::Arc::new(home());
+    for (command, stdin) in [
+        ("may-record", asking(&[(SAM, "Sam Example")])),
+        ("note-decline", NOTE_LEE.to_string()),
+    ] {
+        let (done, wait) = std::sync::mpsc::channel();
+        let held = home.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(people(&held, command, &stdin).status.code());
+        });
+        // `output` ends only when every holder of the pipes has, so a hang is a holder left behind.
+        assert_eq!(wait.recv_timeout(Duration::from_secs(10)), Ok(Some(0)));
+    }
+}
