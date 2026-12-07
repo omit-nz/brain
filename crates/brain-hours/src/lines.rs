@@ -83,17 +83,23 @@ fn stamps<'a>(body: &'a str, name: &str) -> Vec<(i8, i8, &'a str)> {
         let to = match sentence {
             Some((start, to)) if start == from => to,
             _ => {
-                // The cap is on the words: what starts and ends a line is not counted.
+                // The cap is on the words: space before or after them is not counted, and is read
+                // past the cap up to the first thing that is not space, which may end the sentence.
                 let start = body.len() - body[from..].trim_start().len();
                 let limit = start + SENTENCE_BYTES;
+                let mut past = false;
                 let to = rest
                     .char_indices()
                     .map(|(i, c)| (end + i, c))
-                    .take_while(|(i, _)| *i <= limit)
+                    .take_while(|&(i, c)| {
+                        let read = !past;
+                        past = i > limit && !c.is_whitespace();
+                        read
+                    })
                     .find(|(i, c)| ends_sentence(body, *i, *c))
                     .map(|(i, c)| i + usize::from(c == '.'))
                     .or(Some(body.len()))
-                    .filter(|to| to - start <= SENTENCE_BYTES);
+                    .filter(|to| body[start..*to].trim_end().len() <= SENTENCE_BYTES);
                 sentence = Some((from, to));
                 to
             }

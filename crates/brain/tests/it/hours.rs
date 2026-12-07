@@ -278,7 +278,7 @@ fn reopen_needs_the_window() {
 #[cfg(unix)]
 #[test]
 fn a_reopen_window_answers_for_the_week_it_showed() {
-    use crate::clients::window::{daemon, shown, stub};
+    use crate::clients::window::{daemon, held, shown};
     use crate::daemon::until;
 
     const NEXT: &str = "2026-11-09";
@@ -290,7 +290,7 @@ fn a_reopen_window_answers_for_the_week_it_showed() {
             [NEXT],
         )
         .unwrap();
-    let slow = stub(&b.h, 0, 6);
+    let (slow, release) = held(&b.h, 0);
     let reopen = |week: &str| {
         let mut m = Mcp::start_with(&b.h, &[UTC, ("BRAIN_TEST_DIALOG", &slow)]);
         m.text("hours", json!({"action": "reopen", "week": week}))
@@ -306,23 +306,20 @@ fn a_reopen_window_answers_for_the_week_it_showed() {
     until("the window", || shown(&b.h).len() == 1, || d.stderr());
     assert!(shown(&b.h)[0].contains("2 November 2026"));
     reopen(NEXT);
-    // The race this test is for: the later week asked for while the first window is open.
-    assert!(
-        locked(WEEK) && shown(&b.h).len() == 1,
-        "the first window had closed"
-    );
-    until(
-        "a week opened",
-        || !locked(WEEK) || !locked(NEXT),
-        || d.stderr(),
-    );
-    assert!(!locked(WEEK), "the yes was to the week of 2 November");
-    // The week asked for while the window was open gets a window of its own.
+    // The later week is asked for while the first window is still open, and then answered.
+    fs::write(&release, "").unwrap();
     until(
         "the second window",
         || shown(&b.h).len() == 2,
         || d.stderr(),
     );
+    assert!(!locked(WEEK), "the yes was to the week of 2 November");
+    assert!(
+        locked(NEXT),
+        "nobody has answered for the week of 9 November"
+    );
+    // The week asked for while the window was open gets a window of its own.
+    fs::write(&release, "").unwrap();
     assert!(
         shown(&b.h)[1].contains("9 November 2026"),
         "{:?}",

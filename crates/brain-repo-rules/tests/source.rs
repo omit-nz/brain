@@ -721,8 +721,9 @@ const USAGE_RS: &str = "crates/brain/src/usage.rs";
 /// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
 /// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no
 /// HTTP client but the usage report's. A model stage comes only with the person's yes in a
-/// window, so the first one fails here until its own spec moves this rule. It reads text: a name in one file and its flag in another get past it, which
-/// `http_clients` does not need to care about, since a crate with no client reaches no host.
+/// window, so the first one fails here until its own spec moves this rule. It reads text: a name
+/// in one file and its flag in another get past it, which `http_clients` does not need to care
+/// about, since a crate with no client reaches no host.
 fn model_doors(sources: &[Source]) -> Vec<String> {
     let mut out = Vec::new();
     for s in sources {

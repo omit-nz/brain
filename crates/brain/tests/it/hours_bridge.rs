@@ -389,7 +389,7 @@ fn bridge_never_opens_a_real_path() {
 }
 
 #[test]
-fn bridge_stops_at_switch() {
+fn a_capture_no_longer_named_counts_nothing_more() {
     let b = Bridge::with(&[seg("one", "test.chat", "Acme", T, 60)]);
     b.pass(NOW);
     let once = b.spans();
