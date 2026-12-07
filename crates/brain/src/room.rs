@@ -28,6 +28,8 @@ const MAX_TITLE_CHARS: usize = 200;
 pub const PAGE: usize = 50;
 
 /// The frontmatter keys of a slip brain posts: the ask's id, and who was not shown it.
+/// For a copy: the room its original was posted in.
+pub(crate) const POSTED_IN: &str = "posted_in";
 pub(crate) const SLIP_OF: &str = "slip_of";
 pub(crate) const OWES: &str = "owes";
 
@@ -145,7 +147,7 @@ pub fn post(
                 now,
                 text,
                 Some(&posted.title),
-                &[(COPY_OF, &id), ("posted_in", room)],
+                &[(COPY_OF, &id), (POSTED_IN, room)],
             )
             .map(|_| ())
             .map_err(|e| format!("{e:#}"))
@@ -308,6 +310,8 @@ pub struct Message {
     pub body: String,
     /// The id of the post this one is brain's copy of, for a copy.
     pub copy_of: Option<String>,
+    /// For a copy: the room its original was posted in.
+    pub posted_in: Option<String>,
     /// For a slip brain posted: the ask's id, and who was not shown it.
     pub slip_of: Option<(String, String)>,
 }
@@ -359,6 +363,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         },
         body: split.body.to_string(),
         copy_of: Some(get(COPY_OF)).filter(|c| !c.is_empty()),
+        posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
     })
 }

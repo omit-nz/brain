@@ -269,9 +269,9 @@ pub fn report(
     r: &Report,
 ) -> anyhow::Result<i64> {
     room::check_room(r.room)?;
-    let find = |room: &str, hit: &dyn Fn(&str, &room::Message) -> bool| {
+    let find = |room: &str, from: Timestamp, hit: &dyn Fn(&str, &room::Message) -> bool| {
         anyhow::Ok(
-            room::posts_since(vault, room, Timestamp::MIN)?
+            room::posts_since(vault, room, from)?
                 .into_iter()
                 .find_map(|p| {
                     let m = p.read.ok()?;
@@ -279,7 +279,7 @@ pub fn report(
                 }),
         )
     };
-    let found = find(r.room, &|rel, m| {
+    let found = find(r.room, Timestamp::MIN, &|rel, m| {
         rel == r.post || (!m.id.is_empty() && m.id == r.post)
     })?;
     let Some(mut found) = found else {
@@ -292,16 +292,17 @@ pub fn report(
         r.post
     );
     // A session where its addressee reads sees brain's copy; the slip is the ask's.
+    // Its original is in the room the copy names, written in the same second.
     if let Some(of) = found.3.copy_of.clone() {
-        let mut original = None;
-        for other in room::list(vault)? {
-            original = find(&other.name, &|_, m| m.id == of)?;
-            if original.is_some() {
-                break;
-            }
-        }
-        found = original
-            .with_context(|| format!("{} is a copy of {of}, which no room holds now", r.post))?;
+        let asked_in = found.3.posted_in.clone().unwrap_or_default();
+        room::check_room(&asked_in)?;
+        let at = room::posted_at(&found.1).unwrap_or(Timestamp::MIN);
+        found = find(&asked_in, at, &|_, m| m.id == of)?.with_context(|| {
+            format!(
+                "{} is a copy of {of}, which {asked_in} no longer holds",
+                r.post
+            )
+        })?;
     }
     let (asked_in, file, rel, m) = found;
     let owes = asks::name(r.owes);
