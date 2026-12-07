@@ -4,6 +4,7 @@ use anyhow::{Context, bail};
 
 /// Where brain keeps its config, data, models and installed binaries. The store and the index
 /// live in `data`, under the names `brain_index::files` gives them.
+#[derive(Clone)]
 pub struct Dirs {
     pub config: PathBuf,
     pub data: PathBuf,

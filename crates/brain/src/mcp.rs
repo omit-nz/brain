@@ -1166,7 +1166,7 @@ impl Server {
     }
 
     #[tool(
-        description = "This person's hours per client, kept from what was in front of them. Call it when they ask about their hours or a timesheet, or say when they worked for whom. week: minutes per client per day, and the stretches nothing placed, each with the kind of app. move: put a time range on a client, or out of the count. reopen: ask the person, in a window, to open a reviewed week again."
+        description = "This person's hours per client, kept from what was in front of them. Call it when they ask about their hours or a timesheet, or say when they worked for whom. week: minutes per client per day, and the stretches nothing placed, each with the kind of app; its accuracy counts what brain placed by itself against what stands now, so a move leaves accuracy's unassigned minutes as they were and the days hold the totals. move: put a time range on a client, or out of the count. reopen: ask the person, in a window, to open a reviewed week again."
     )]
     async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
         self.blocking("hours", a, |s, a| {

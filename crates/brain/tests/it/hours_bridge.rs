@@ -635,3 +635,57 @@ fn the_daemon_bridges_on_its_own() {
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert_eq!(d.stderr().matches(gap).count(), 1, "{}", d.stderr());
 }
+
+/// A daemon whose bridge pass waits at a gate, and the file that is there while it waits.
+fn held(b: &Bridge, more: &[(&str, &str)]) -> (Daemon, PathBuf) {
+    let gate = b.h.user.path().join("bridge-gate");
+    fs::write(&gate, "").unwrap();
+    let mut env = vec![
+        ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+        ("BRAIN_TEST_BRIDGE_EVERY_MS", "300"),
+        ("BRAIN_TEST_BRIDGE_GATE", gate.to_str().unwrap()),
+    ];
+    env.extend_from_slice(more);
+    let d = Daemon::start_with(&b.h, &env);
+    let waiting = gate.with_extension("waiting");
+    until("the held pass", || waiting.exists(), || d.stderr());
+    // A saved note is read while the pass waits: the loop has turned.
+    let before = d.passes();
+    b.h.put("saved.md", "a note about pelicans\n");
+    d.wait_for_passes(before + 1);
+    (d, waiting)
+}
+
+/// A pass over weeks of segments takes a minute, and the daemon's loop does not wait for it.
+#[test]
+fn the_daemon_goes_on_while_a_pass_runs() {
+    let hour_ago = (ago(3_600).as_second() / 300) * 300;
+    let b = Bridge::with(&[seg("one", "test.chat", "Acme", hour_ago, 60)]);
+    let (d, waiting) = held(&b, &[]);
+    assert!(waiting.exists(), "{}", d.stderr());
+    assert_eq!(b.spans(), vec![]);
+    fs::remove_file(&waiting).unwrap();
+    until("the pass", || b.spans().len() == 1, || d.stderr());
+}
+
+/// A pass holds the store a window's answer is written to, so hours' windows wait for it.
+#[cfg(unix)]
+#[test]
+fn hours_windows_wait_for_a_running_pass() {
+    use crate::clients::window::{shown, stub};
+
+    let b = Bridge::with(&[]);
+    let week = (T - 18 * 3_600) * 1000;
+    b.hours()
+        .execute_batch(&format!(
+            "INSERT INTO weeks(start_ms, asked_at_ms, locked_at_ms) VALUES ({week}, 1, 1);
+             INSERT INTO settings(key, value) VALUES ('reopen', '{week}');"
+        ))
+        .unwrap();
+    let yes = stub(&b.h, 0, 0);
+    let (d, waiting) = held(&b, &[("BRAIN_TEST_DIALOG", &yes)]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(shown(&b.h), Vec::<String>::new(), "{}", d.stderr());
+    fs::remove_file(&waiting).unwrap();
+    until("the window", || shown(&b.h).len() == 1, || d.stderr());
+}

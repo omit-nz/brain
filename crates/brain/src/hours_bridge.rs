@@ -20,11 +20,11 @@ use crate::{hours_lines, sessions};
 /// oldest segment.
 const SINCE: &str = "bridge_since";
 
-/// A pass reads again what ended this long before the last one: a session is read once it is
-/// quiet, and a decision is quoted after its minute.
 /// Why the last pass counted nothing, until one counts again.
 const GAP: &str = "bridge_gap";
 
+/// A pass reads again what ended this long before the last one: a session is read once it is
+/// quiet, and a decision is quoted after its minute.
 const AGAIN_MS: i64 = 24 * 3_600_000;
 
 /// The capture closes a segment after two idle minutes, so one longer than a day is a bad row,
