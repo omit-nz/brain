@@ -394,7 +394,7 @@ fn bridge_stops_at_switch() {
     b.pass(NOW);
     let once = b.spans();
     assert_eq!(once.len(), 1);
-    // The capture's file is no longer named: brain's own capture took over.
+    // The capture's file is no longer named, as an old release's save leaves the config.
     let path = b.h.home.path().join("config/config.toml");
     let config = fs::read_to_string(&path).unwrap();
     fs::write(&path, config.split("\n[hours]").next().unwrap()).unwrap();
