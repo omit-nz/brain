@@ -163,23 +163,26 @@ fn a_pass_reads_no_session_until_switched_on() {
 }
 
 #[test]
-fn a_session_is_read_once_it_is_quiet() {
+fn a_session_is_read_while_it_is_worked_in() {
     let h = ready();
-    let path = session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
-    settle(&path, 9 * MINUTE as u64);
-    h.run(&["transcripts", "run"]);
-    assert!(!found(&h, "celadon").contains("top shelf"));
-    settle(&path, 11 * MINUTE as u64);
+    // Read at once, though it changed a minute ago and is still being written.
+    let live = session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    settle(&live, MINUTE as u64);
     h.run(&["transcripts", "run"]);
     assert!(found(&h, "celadon").contains("top shelf"));
-    // An answer appended later is there once the file is quiet again.
+    // What it adds waits while the copy held is newer than five minutes.
     let more = glaze("s1", "tenmoku");
-    fs::write(&path, format!("{}{more}", glaze("s1", "celadon"))).unwrap();
+    fs::write(&live, format!("{}{more}", glaze("s1", "celadon"))).unwrap();
     h.run(&["transcripts", "run"]);
     assert!(!found(&h, "tenmoku").contains("top shelf"));
-    settle(&path, 11 * MINUTE as u64);
+    // Read from a copy six minutes old, what it adds is read at the next pass.
+    let held = session(&h, "-work-kiln", "s3", &glaze("s3", "raku"));
+    settle(&held, 6 * MINUTE as u64);
     h.run(&["transcripts", "run"]);
-    assert!(found(&h, "tenmoku").contains("top shelf"));
+    let more = glaze("s3", "oribe");
+    fs::write(&held, format!("{}{more}", glaze("s3", "raku"))).unwrap();
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "oribe").contains("top shelf"));
     // A file last changed before the window is not opened, whatever it holds.
     let old = session(&h, "-work-kiln", "s2", &glaze("s2", "shino"));
     settle(&old, 91 * DAY as u64);
@@ -732,6 +735,37 @@ fn a_delete_purges_the_calls_that_named_it() {
     assert_eq!(named(), 1);
     h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
     assert_eq!(named(), 0);
+}
+
+/// A session asking brain is not shown what it said itself, and is shown another session's work.
+#[test]
+fn a_session_searching_is_shown_others_and_never_itself() {
+    let h = ready();
+    h.run(&["index"]);
+    for s in ["s1", "s2"] {
+        let said = turn(
+            s,
+            &format!("{s}-u1"),
+            "/work/kiln",
+            ago(HOUR),
+            "where is the celadon glaze kept",
+            &format!("In session {s}: the celadon glaze is on the top shelf of the kiln shed."),
+        );
+        session(&h, "-work-kiln", s, &said);
+    }
+    h.run(&["transcripts", "run"]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = super::mcp::Mcp::start_with(
+        &h,
+        &[("ORT_DYLIB_PATH", &ort), ("CLAUDE_CODE_SESSION_ID", "s1")],
+    );
+    let (text, _) = m.text(
+        "search_my_brain",
+        json!({"query": "where is the celadon glaze kept"}),
+    );
+    assert!(text.contains("In session s2"), "{text}");
+    assert!(!text.contains("In session s1"), "{text}");
 }
 
 /// One question about `word` and its answer, as session `session` records it. The records are
