@@ -9,7 +9,7 @@ use brain_report::{Door, Event};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db;
 
@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/activity/0001_activity.sql"),
     include_str!("../migrations/activity/0002_sends.sql"),
     include_str!("../migrations/activity/0003_misses.sql"),
+    include_str!("../migrations/activity/0004_one_gap_a_question.sql"),
 ];
 
 pub struct Activity {
@@ -212,18 +213,35 @@ impl Activity {
         Ok(day.map(|d| d.parse()).transpose()?)
     }
 
+    /// Logs a gap and gives its id and whether it is new. A question whose gap is already open
+    /// (`gaps_one_open`) is that gap asked again: it keeps its id and is last asked `at`, so a
+    /// question still being asked stays among the newest a recheck reads.
     pub fn log_gap(
         &self,
         at: Timestamp,
         door: Door,
         query: &str,
         area: Option<&str>,
-    ) -> anyhow::Result<i64> {
-        self.conn.execute(
-            "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)",
+    ) -> anyhow::Result<(i64, bool)> {
+        // One write lock over both steps, so no fill or withdraw closes the gap between them.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let new = tx.execute(
+            "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO NOTHING",
             params![at.to_string(), door.as_str(), query, area],
-        )?;
-        Ok(self.conn.last_insert_rowid())
+        )? > 0;
+        let id = if new {
+            tx.last_insert_rowid()
+        } else {
+            tx.query_row(
+                "UPDATE gaps SET at = max(at, ?1) WHERE filled_at IS NULL
+                 AND lower(trim(query)) = lower(trim(?2)) RETURNING id",
+                params![at.to_string(), query],
+                |r| r.get(0),
+            )?
+        };
+        tx.commit()?;
+        Ok((id, new))
     }
 
     /// Takes back a gap still open, and its count on `day`: it was no miss. Its row stays, so its

@@ -522,7 +522,7 @@ fn a_save_sent_while_another_judges_still_takes_its_gap_back() {
     let van = "which day does the van go to the garage";
     let (said, _) = m.text("search_my_brain", json!({"query": van}));
     assert!(said.contains("logged as a gap"), "{said}");
-    // The second arrives while the first, which answers nothing, holds the gaps.
+    // The second arrives while the first, which answers nothing, judges the gaps.
     m.call_together(
         "capture",
         [
