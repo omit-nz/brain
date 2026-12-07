@@ -398,6 +398,12 @@ impl Hours {
         let start = day_start_ms;
         let day = Timestamp::from_millisecond(start)?;
         let end = day_after(day, &self.tz).as_millisecond();
+        let names: BTreeMap<String, String> = self
+            .directory()?
+            .clients
+            .into_iter()
+            .map(|c| (c.id, c.name))
+            .collect();
         let mut stmt = self.conn.prepare(
             "SELECT start_ms, end_ms, client_id, out, source, written_at_ms, first_client, app_type
              FROM hour_spans
@@ -408,7 +414,10 @@ impl Hours {
                 Ok(Cover {
                     start: r.get::<_, i64>(0)?.max(start),
                     end: r.get::<_, i64>(1)?.min(end),
-                    client: r.get(2)?,
+                    // Time on a client since removed is nobody's.
+                    client: r
+                        .get::<_, Option<String>>(2)?
+                        .filter(|id| names.contains_key(id)),
                     out: r.get(3)?,
                     source: Source::parse(&r.get::<_, String>(4)?),
                     written: r.get(5)?,
@@ -473,12 +482,6 @@ impl Hours {
                 }
             }
         }
-        let names: BTreeMap<String, String> = self
-            .directory()?
-            .clients
-            .into_iter()
-            .map(|c| (c.id, c.name))
-            .collect();
         let clients = by_client
             .into_iter()
             .map(|(client_id, ms)| ClientMinutes {
