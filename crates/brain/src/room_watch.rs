@@ -31,7 +31,7 @@ fn own(p: &Post, reader: &str) -> bool {
 
 /// What a watch takes from the unseen posts: one it cannot read, so it is named; its reader's
 /// own, to be marked seen unprinted; and any other with words in it that, under `named`, names
-/// the reader or is addressed to it, so a reader watching as `ana [f0807d]` keeps "For ana". A
+/// the reader or is addressed to it, so a reader watching as `ana [c4e2a9]` keeps "For ana". A
 /// post still empty is left for the write that fills it.
 pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
     match &p.read {

@@ -31,10 +31,10 @@ from datetime import datetime, timedelta, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
 
-ANA_READ = "2026-12-06T04:51:53Z"
+ANA_READ = "2026-12-06T04:44:29Z"
 ASKS = [
-    ("2026-12-06T05:21:06Z", "For ana, from bo: the export is in."),
-    ("2026-12-06T05:22:23Z", "For ana, from bo: next job, viral formats adapted to our niche."),
+    ("2026-12-06T05:13:42Z", "For ana, from bo: the export is in."),
+    ("2026-12-06T05:14:59Z", "For ana, from bo: next job, the spring catalogue laid out for print."),
 ]
 
 
@@ -126,9 +126,9 @@ def check(name, ok, said=""):
 
 def fixture(binary, root):
     live = Brain(binary, root / "live")
-    live.ok("2026-12-06T05:00:00Z", "slips", "tick")
+    live.ok("2026-12-06T04:52:36Z", "slips", "tick")
     live.reads("lane-ana", "ana", ANA_READ)
-    said = [live.ok(at, "room", "post", "--room", "lane-bo", "--as", "bo [f0807d]", text)
+    said = [live.ok(at, "room", "post", "--room", "lane-bo", "--as", "bo [c4e2a9]", text)
             for at, text in ASKS]
     copied = sum("copied to lane-ana" in s for s in said)
     print(f"copied {copied}")
@@ -136,18 +136,18 @@ def fixture(binary, root):
 
     # The daemon's ticks, ten minutes apart: none before two hours, both at the first after.
     ticks = {}
-    t = parse("2026-12-06T05:10:00Z")
-    while t <= parse("2026-12-06T08:00:00Z"):
+    t = parse("2026-12-06T05:02:36Z")
+    while t <= parse("2026-12-06T07:52:36Z"):
         ticks[stamp(t)] = live.ok(stamp(t), "slips", "tick").strip()
         t += timedelta(minutes=10)
     print(f"slips {live.slips('lane-bo')}")
     posted = {at: said for at, said in ticks.items() if said != "0 slips posted"}
     check("two slips within two hours and one tick of each ask, and no tick after posts again",
-          posted == {"2026-12-06T07:30:00Z": "2 slips posted"} and live.slips("lane-bo") == 2,
+          posted == {"2026-12-06T07:22:36Z": "2 slips posted"} and live.slips("lane-bo") == 2,
           ticks)
 
     gone = Brain(binary, root / "gone")
-    gone.reads("lane-ana", "ana", "2026-12-06T02:21:06Z")
+    gone.reads("lane-ana", "ana", "2026-12-06T02:13:42Z")
     refused = [gone.run(at, "room", "post", "--room", "lane-bo", "--as", "bo", text)
                for at, text in ASKS]
     print(f"refused {sum(r.returncode != 0 for r in refused)}")
@@ -181,11 +181,11 @@ def fixture(binary, root):
     check("a reader silent five hours with an open watch is not refused",
           post.returncode == 0 and "copied to lane-carol" in post.stdout, post.stdout + post.stderr)
 
-    here = live.run("2026-12-06T05:30:00Z", "room", "post", "--room", "lane-ana", "--as", "bo",
+    here = live.run("2026-12-06T05:22:36Z", "room", "post", "--room", "lane-ana", "--as", "bo",
                     "For ana: here.")
     check("an ask in a room its addressee reads is neither copied nor refused",
           here.returncode == 0 and "copied" not in here.stdout, here.stdout + here.stderr)
-    every = live.run("2026-12-06T05:31:00Z", "room", "post", "--room", "lane-bo", "--as", "bo",
+    every = live.run("2026-12-06T05:23:36Z", "room", "post", "--room", "lane-bo", "--as", "bo",
                      "For every lane: hello.")
     check("For every lane is taken as today",
           every.returncode == 0 and "copied" not in every.stdout, every.stdout + every.stderr)

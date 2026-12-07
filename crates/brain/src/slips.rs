@@ -371,7 +371,7 @@ mod tests {
     use super::*;
     use brain_platform::fs::{Privacy, rename_within, write_atomic};
 
-    const ASK: &str = "For ana, from bo: next job, viral formats adapted to our niche.";
+    const ASK: &str = "For ana, from bo: next job, the spring catalogue laid out for print.";
 
     fn ts(t: &str) -> Timestamp {
         t.parse().unwrap()
@@ -403,22 +403,22 @@ mod tests {
             data.path(),
             "lane-ana",
             "ana",
-            "2026-12-06T04:51:53Z",
+            "2026-12-06T04:44:29Z",
         );
         post(
             &vault,
             data.path(),
             "lane-bo",
-            "bo [f0807d]",
-            "2026-12-06T05:21:06Z",
+            "bo [c4e2a9]",
+            "2026-12-06T05:13:42Z",
             "For ana, from bo: the export is in.",
         );
         post(
             &vault,
             data.path(),
             "lane-bo",
-            "bo [f0807d]",
-            "2026-12-06T05:22:23Z",
+            "bo [c4e2a9]",
+            "2026-12-06T05:14:59Z",
             ASK,
         );
         (dir, data, vault)
@@ -433,15 +433,15 @@ mod tests {
     #[test]
     fn an_ask_unshown_for_two_hours_is_a_slip() {
         let (_d, data, vault) = two_asks();
-        let since = ts("2026-12-06T05:00:00Z");
-        let one = due(&vault, data.path(), ts("2026-12-06T07:22:22Z"), since).unwrap();
+        let since = ts("2026-12-06T04:52:36Z");
+        let one = due(&vault, data.path(), ts("2026-12-06T07:14:58Z"), since).unwrap();
         assert_eq!(kinds(&one), [("unshown", "ana", "lane-bo")]);
-        assert_eq!(one[0].asker, "bo [f0807d]");
-        let two = due(&vault, data.path(), ts("2026-12-06T07:22:24Z"), since).unwrap();
+        assert_eq!(one[0].asker, "bo [c4e2a9]");
+        let two = due(&vault, data.path(), ts("2026-12-06T07:15:00Z"), since).unwrap();
         assert_eq!(two.len(), 2);
         assert_eq!(
             two[1].title,
-            "For ana, from bo: next job, viral formats adapted to our niche."
+            "For ana, from bo: next job, the spring catalogue laid out for print."
         );
     }
 
@@ -453,7 +453,7 @@ mod tests {
             data.path(),
             "lane-ana",
             "ana",
-            ts("2026-12-06T05:30:00Z"),
+            ts("2026-12-06T05:22:36Z"),
             room::keep_all,
             |p| ((), p.posts.len()),
         )
@@ -461,8 +461,8 @@ mod tests {
         let none = due(
             &vault,
             data.path(),
-            ts("2026-12-06T08:00:00Z"),
-            ts("2026-12-06T05:00:00Z"),
+            ts("2026-12-06T07:52:36Z"),
+            ts("2026-12-06T04:52:36Z"),
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
@@ -476,18 +476,18 @@ mod tests {
             data.path(),
             "lane-ana",
             "ana",
-            ts("2026-12-06T05:30:00Z"),
+            ts("2026-12-06T05:22:36Z"),
             room::keep_all,
             |p| ((), p.posts.len()),
         )
         .unwrap();
-        let since = ts("2026-12-06T05:00:00Z");
+        let since = ts("2026-12-06T04:52:36Z");
         assert!(
-            due(&vault, data.path(), ts("2026-12-06T17:21:05Z"), since)
+            due(&vault, data.path(), ts("2026-12-06T17:13:41Z"), since)
                 .unwrap()
                 .is_empty()
         );
-        let shadow = due(&vault, data.path(), ts("2026-12-06T17:21:07Z"), since).unwrap();
+        let shadow = due(&vault, data.path(), ts("2026-12-06T17:13:43Z"), since).unwrap();
         assert_eq!(kinds(&shadow), [("unanswered", "ana", "lane-bo")]);
     }
 
@@ -499,7 +499,7 @@ mod tests {
             data.path(),
             "lane-ana",
             "ana",
-            ts("2026-12-06T05:30:00Z"),
+            ts("2026-12-06T05:22:36Z"),
             room::keep_all,
             |p| ((), p.posts.len()),
         )
@@ -508,7 +508,7 @@ mod tests {
             &vault,
             "elsewhere",
             "ana [1a2b3c]",
-            ts("2026-12-06T06:00:00Z"),
+            ts("2026-12-06T05:52:36Z"),
             "on it",
             None,
             &[],
@@ -517,8 +517,8 @@ mod tests {
         let none = due(
             &vault,
             data.path(),
-            ts("2026-12-07T05:00:00Z"),
-            ts("2026-12-06T05:00:00Z"),
+            ts("2026-12-07T04:52:36Z"),
+            ts("2026-12-06T04:52:36Z"),
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
@@ -533,8 +533,8 @@ mod tests {
         let none = due(
             &vault,
             data.path(),
-            ts("2026-12-06T08:00:00Z"),
-            ts("2026-12-06T05:00:00Z"),
+            ts("2026-12-06T07:52:36Z"),
+            ts("2026-12-06T04:52:36Z"),
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
@@ -546,16 +546,16 @@ mod tests {
         let late = due(
             &vault,
             data.path(),
-            ts("2026-12-06T08:00:00Z"),
-            ts("2026-12-06T05:22:00Z"),
+            ts("2026-12-06T07:52:36Z"),
+            ts("2026-12-06T05:14:36Z"),
         )
         .unwrap();
         assert_eq!(late.len(), 1, "only the ask after since");
         let old = due(
             &vault,
             data.path(),
-            ts("2026-12-13T05:23:00Z"),
-            ts("2026-12-01T00:00:00Z"),
+            ts("2026-12-13T05:15:36Z"),
+            ts("2026-11-30T23:52:36Z"),
         )
         .unwrap();
         assert!(old.is_empty(), "{old:?}");

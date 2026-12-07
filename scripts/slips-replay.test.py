@@ -88,9 +88,9 @@ with tempfile.TemporaryDirectory() as tmp:
           "reader stamps: 1\n" in said and "posts opening For in the week: 1\n" in said, said)
 
     case = {"slip": "s/1", "kind": "unshown",
-            "ask": {"room": "lane-bo", "author": "bo", "posted": "2026-12-06T05:21:06Z",
+            "ask": {"room": "lane-bo", "author": "bo", "posted": "2026-12-06T05:13:42Z",
                     "title": "For ana, from bo: the export is in."},
-            "readers": [{"room": "lane-ana", "reader": "ana", "last": "2026-12-06T04:51:53Z"}]}
+            "readers": [{"room": "lane-ana", "reader": "ana", "last": "2026-12-06T04:44:29Z"}]}
     cases = root / "cases.jsonl"
     cases.write_text(json.dumps(case) + "\n")
     code, said = replay(user, "--cases", str(cases))

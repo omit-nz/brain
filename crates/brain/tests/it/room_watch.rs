@@ -214,7 +214,7 @@ fn a_named_watch_prints_only_posts_naming_it() {
 fn a_named_watch_under_a_suffixed_name_keeps_a_post_for_it() {
     let h = home();
     post(&h, "writer", "For ana, from bo: a job");
-    let w = Watch::start(&h, &["--as", "ana [f0807d]", "--named"], &[]);
+    let w = Watch::start(&h, &["--as", "ana [c4e2a9]", "--named"], &[]);
     assert!(w.next(BOUND).unwrap().contains("For ana, from bo"));
 }
 

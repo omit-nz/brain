@@ -12,7 +12,7 @@ use crate::room;
 
 /// A reader's, author's or addressee's name as brain compares them: lowercased, without a
 /// leading "the", a trailing " lane", or anything a session adds after its name (a bracketed or
-/// bare session id, a parenthesis), so `bo [f0807d]` and `The BO` are one name.
+/// bare session id, a parenthesis), so `bo [c4e2a9]` and `The BO` are one name.
 pub fn name(raw: &str) -> String {
     let mut n = raw.to_lowercase();
     if let Some(at) = n.find(['(', '[']) {
@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn an_ask_names_its_addressee() {
         assert_eq!(
-            addressees("For ana, from bo: next job, viral formats adapted to our niche."),
+            addressees("For ana, from bo: next job, the spring catalogue laid out for print."),
             ["ana"]
         );
     }
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn addresses_drop_suffixes_and_punctuation() {
         for (body, want) in [
-            ("For bo [f0807d]: x", "bo"),
+            ("For bo [c4e2a9]: x", "bo"),
             ("For the ana. two things", "ana"),
             ("For the ana.", "ana"),
             ("For deck review 71b12df9: x", "deck review"),
@@ -226,22 +226,22 @@ mod tests {
             &vault,
             data.path(),
             "lane-bo",
-            "bo [f0807d]",
-            "2026-12-06T04:51:53Z",
+            "bo [c4e2a9]",
+            "2026-12-06T04:44:29Z",
         );
         read(
             &vault,
             data.path(),
             "inbox",
             "The BO",
-            "2026-12-06T05:00:00Z",
+            "2026-12-06T04:52:36Z",
         );
         read(
             &vault,
             data.path(),
             "lane-other",
             "other",
-            "2026-12-06T06:00:00Z",
+            "2026-12-06T05:52:36Z",
         );
         let found = readers(&vault, data.path(), "bo").unwrap();
         let got: Vec<(&str, &str, Option<Timestamp>)> = found
@@ -251,11 +251,11 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("inbox", "The BO", Some(ts("2026-12-06T05:00:00Z"))),
-                ("lane-bo", "bo [f0807d]", Some(ts("2026-12-06T04:51:53Z"))),
+                ("inbox", "The BO", Some(ts("2026-12-06T04:52:36Z"))),
+                ("lane-bo", "bo [c4e2a9]", Some(ts("2026-12-06T04:44:29Z"))),
             ]
         );
-        assert_eq!(last_read(&found), Some(ts("2026-12-06T05:00:00Z")));
+        assert_eq!(last_read(&found), Some(ts("2026-12-06T04:52:36Z")));
     }
 
     #[test]
@@ -266,7 +266,7 @@ mod tests {
             &vault,
             "lane-bo",
             "x",
-            ts("2026-12-06T04:00:00Z"),
+            ts("2026-12-06T03:52:36Z"),
             "hi",
             None,
             &[],
@@ -296,7 +296,7 @@ mod tests {
                 &vault,
                 room,
                 "x",
-                ts("2026-12-06T04:00:00Z"),
+                ts("2026-12-06T03:52:36Z"),
                 "hi",
                 None,
                 &[],
@@ -331,12 +331,12 @@ mod tests {
                 .join(crate::room::reader_file("r", "bo", "read")),
         )
         .unwrap();
-        read(&vault, data.path(), "r", "bo", "2026-12-06T04:51:53Z");
+        read(&vault, data.path(), "r", "bo", "2026-12-06T04:44:29Z");
     }
 
     #[test]
     fn authors_normalise_the_same() {
-        assert_eq!(name("bo [f0807d]"), name("The BO"));
+        assert_eq!(name("bo [c4e2a9]"), name("The BO"));
         assert_eq!(name("ana"), "ana");
     }
 }
