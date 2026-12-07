@@ -117,6 +117,19 @@ pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Sessions> {
         .with_context(|| format!("opening {}", path.display()))
 }
 
+/// The store, for where the person last typed: `None` while reading is off or paused, and when
+/// the store was never made, which this never makes.
+#[allow(dead_code)]
+pub fn typing(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Sessions>> {
+    let path = dirs.data.join(STORE);
+    let store = Sessions::open_existing(&path, now, env!("CARGO_PKG_VERSION"))
+        .with_context(|| format!("opening {}", path.display()))?;
+    Ok(match store {
+        Some(store) if reading(&store.settings()?) == "on" => Some(store),
+        _ => None,
+    })
+}
+
 /// What one pass read.
 #[derive(Debug, Default)]
 pub struct Passed {

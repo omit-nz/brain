@@ -76,6 +76,7 @@ fn typed_in(folder: &Path, branch: Option<&str>) -> Signals {
             cwd: Some(folder.to_string_lossy().into_owned()),
             branch: branch.map(String::from),
         }),
+        ..Signals::default()
     }
 }
 

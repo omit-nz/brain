@@ -5,6 +5,7 @@
 mod classify;
 mod directory;
 mod fold;
+mod lines;
 mod repo;
 mod spans;
 mod store;
@@ -15,6 +16,7 @@ pub use classify::{
 };
 pub use directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
 pub use fold::fold;
+pub use lines::{Line, Lines, client_line, lines};
 pub use repo::{Repo, remote_form, resolve};
 pub use spans::{AppType, ClientMinutes, Day, Put, Rule, Source, Span};
 pub use store::{FILE, Hours, Loosen, LoosenKind, LoosenRequest, Switch};

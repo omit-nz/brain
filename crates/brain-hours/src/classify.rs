@@ -7,8 +7,9 @@ use std::path::Path;
 use brain_index::sessions::Typed;
 use brain_platform::screen::{domain_rule_matches, normalise_host, split_web_url};
 
-use crate::directory::{Directory, Project, SignKind};
+use crate::directory::{Directory, DirectoryClient, Project, SignKind};
 use crate::fold::fold;
+use crate::lines::Line;
 use crate::repo::{remote_form, resolve};
 use crate::spans::{AppType, Put, Rule, Source, Span};
 use crate::store::Hours;
@@ -35,6 +36,10 @@ pub struct Segment {
 /// What was recorded elsewhere around one moment.
 #[derive(Debug, Clone, Default)]
 pub struct Signals {
+    /// What the person's sessions quote them deciding at the newest minute quoted.
+    pub lines: Vec<Line>,
+    /// The client each of those lines' rooms is for, as the room's client line names it.
+    pub room_clients: Vec<(String, String)>,
     /// Where the person last typed into a session.
     pub typed: Option<Typed>,
 }
@@ -61,19 +66,24 @@ struct Fit<'a> {
     project: Option<&'a str>,
 }
 
-/// The client the longest fits name, when they name one client.
-fn longest(fits: Vec<Fit>, rule: Rule) -> Option<Decision> {
+/// The longest fits as one, when they name one client: its project is the first they name.
+fn longest<'a>(fits: Vec<Fit<'a>>) -> Option<Fit<'a>> {
     let len = fits.iter().map(|f| f.len).max()?;
     let mut best = fits.iter().filter(|f| f.len == len);
     let first = best.next()?;
-    best.all(|f| f.client == first.client).then(|| Decision {
-        client_id: Some(first.client.to_string()),
-        project_id: fits
-            .iter()
-            .find(|f| f.len == len && f.project.is_some())
-            .and_then(|f| f.project.map(String::from)),
-        rule: Some(rule),
+    best.all(|f| f.client == first.client).then(|| Fit {
+        len,
+        client: first.client,
+        project: fits.iter().filter(|f| f.len == len).find_map(|f| f.project),
     })
+}
+
+fn decided(fit: Fit, rule: Rule) -> Decision {
+    Decision {
+        client_id: Some(fit.client.to_string()),
+        project_id: fit.project.map(String::from),
+        rule: Some(rule),
+    }
 }
 
 /// The projects still worked on, of clients still worked for.
@@ -168,19 +178,50 @@ fn web<'a>(url: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
     domains.chain(signs).collect()
 }
 
-/// The client `seg` was for, by the first rule that decides: the repository the person typed
-/// into, that session's branch, the page's address, the window title's words. What was typed
-/// into a session places only a terminal or an editor.
+/// The client a room's client line names: `none` is no client, else a client's id as written,
+/// else its folded name.
+fn room_client<'a>(value: &str, dir: &'a Directory) -> Option<Fit<'a>> {
+    let clients = || dir.clients.iter().filter(|c| c.active && value != "none");
+    let name = fold(value);
+    let by_id = clients().filter(|c| c.id == value);
+    let by_name = clients().filter(|c| fold(&c.name) == name);
+    let fit = |c: &'a DirectoryClient| Fit {
+        len: 0,
+        client: &c.id,
+        project: None,
+    };
+    longest(by_id.map(fit).collect()).or_else(|| longest(by_name.map(fit).collect()))
+}
+
+/// What the lines say: each gives the one client its words name, else its room's client, and
+/// they decide when those that give one give the same.
+fn lines<'a>(signals: &Signals, dir: &'a Directory) -> Vec<Fit<'a>> {
+    let gives = |line: &Line| {
+        longest(named(&fold(&line.text), dir)).or_else(|| {
+            let rooms = &signals.room_clients;
+            let (_, value) = rooms.iter().find(|(room, _)| *room == line.room)?;
+            room_client(value, dir)
+        })
+    };
+    signals.lines.iter().filter_map(gives).collect()
+}
+
+/// The client `seg` was for, by the first rule that decides: what the person's sessions quote
+/// them deciding, the repository the person typed into, that session's branch, the page's
+/// address, the window title's words. A quote, and what was typed into a session, place only a
+/// terminal or an editor.
 pub fn classify(seg: &Segment, dir: &Directory, signals: &Signals) -> Decision {
     if seg.private {
         return Decision::default();
     }
     let at_keys = matches!(seg.app_type, AppType::Terminal | AppType::Editor);
     let typed = signals.typed.as_ref().filter(|_| at_keys);
-    None.or_else(|| longest(repository(typed?, dir), Rule::Repository))
-        .or_else(|| longest(branch(typed?, dir), Rule::Branch))
-        .or_else(|| longest(web(&seg.url, dir), Rule::Web))
-        .or_else(|| longest(named(&fold(&seg.title), dir), Rule::Title))
+    let by = |fits, rule| longest(fits).map(|fit| decided(fit, rule));
+    None.or_else(|| by(at_keys.then(|| lines(signals, dir))?, Rule::Line))
+        .or_else(|| by(repository(typed?, dir), Rule::Repository))
+        .or_else(|| by(branch(typed?, dir), Rule::Branch))
+        .or_else(|| by(web(&seg.url, dir), Rule::Web))
+        .or_else(|| by(named(&fold(&seg.title), dir), Rule::Title))
         .unwrap_or_default()
 }
 
