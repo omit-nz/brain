@@ -1,6 +1,6 @@
 # Hours: a sign by app
 
-Status: designed, not built. 7 December 2026. Amends `docs/omit/specs/2026-12-07-brain-hours-design.md` sections 3 and 4, against brain `origin/main` at `e478b22`.
+Status: built, not released. 7 December 2026. Amends `docs/omit/specs/2026-12-07-brain-hours-design.md` sections 3 and 4, against brain `origin/main` at `e478b22`.
 
 ## Why
 

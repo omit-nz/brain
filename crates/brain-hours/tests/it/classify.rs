@@ -188,7 +188,7 @@ fn an_app_sign_places_last_and_never_a_terminal_or_editor() {
     assert_eq!(of(&dir, AppType::Other, chat, "Acme thread"), acme);
     let other = of(&dir, AppType::Other, "com.example.Chatter", "inbox");
     assert_eq!(other, Decision::default());
-    // Terminal and editor time is told apart by what was typed, so nothing typed stays unassigned.
+    // The app never places terminal or editor time.
     for app_type in [AppType::Terminal, AppType::Editor] {
         assert_eq!(of(&dir, app_type, chat, "inbox"), Decision::default());
     }

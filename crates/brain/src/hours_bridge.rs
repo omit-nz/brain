@@ -3,6 +3,7 @@
 //! only the segment rows and the kind of each app: a title or an address is held for the pass
 //! and written nowhere.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use brain_hours::{AppType, FILE, Hours, Segment, record};
@@ -263,13 +264,23 @@ fn segments(
     now: Timestamp,
     terminals: &[String],
 ) -> rusqlite::Result<(Vec<Segment>, usize)> {
+    // The kind of each app, by its bundle id in lowercase, as the capture compares them. An app
+    // row with no bundle id or no kind gives none.
+    let mut apps = conn.prepare("SELECT bundle_id, type FROM screen_apps")?;
+    let mut types = HashMap::new();
+    for row in apps.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        match row {
+            Ok((bundle_id, app_type)) => {
+                types.insert(bundle_id.to_ascii_lowercase(), app_type);
+            }
+            Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
+            Err(_) => {}
+        }
+    }
     let from = since_ms.map_or(0, |ms| (ms - AGAIN_MS).div_euclid(1000));
     let mut stmt = conn.prepare(
-        "SELECT s.uid, s.bundle_id, s.title, s.url, s.started_at, s.ended_at, s.private,
-             (SELECT a.type FROM screen_apps a WHERE lower(a.bundle_id) = lower(s.bundle_id)
-              ORDER BY a.bundle_id = s.bundle_id DESC LIMIT 1)
-         FROM screen_segments s
-         WHERE s.ended_at BETWEEN ?1 AND ?3 AND s.ended_at - s.started_at BETWEEN 0 AND ?2",
+        "SELECT uid, bundle_id, title, url, started_at, ended_at, private FROM screen_segments
+         WHERE ended_at BETWEEN ?1 AND ?3 AND ended_at - started_at BETWEEN 0 AND ?2",
     )?;
     let rows = stmt.query_map([from, LONGEST_S, now.as_second()], |r| {
         let text = |column| {
@@ -279,7 +290,8 @@ fn segments(
         let app_type = if terminals.iter().any(|t| t.eq_ignore_ascii_case(&bundle_id)) {
             AppType::Terminal
         } else {
-            AppType::parse(&text(7)?)
+            let app_type = types.get(&bundle_id.to_ascii_lowercase());
+            AppType::parse(app_type.map_or("", String::as_str))
         };
         Ok(Segment {
             uid: r.get(0)?,
