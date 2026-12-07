@@ -8,11 +8,12 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_note::{Frontmatter, MAX_NOTE_BYTES, Split, Vault, rel_key, text_of};
+use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{Lock, Privacy, create_dir_private, create_new, is_link, write_atomic};
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 
+use crate::asks;
 use crate::capture::slug;
 
 pub const DEFAULT_ROOM: &str = "squads";
@@ -49,11 +50,14 @@ pub fn check_name(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A post just written: its vault path, id and title.
+/// A post just written: its vault path, id and title, the rooms a copy went to for an addressee
+/// who reads elsewhere, and each copy that could not be made, with why.
 pub struct Posted {
     pub rel: String,
     pub id: uuid::Uuid,
     pub title: String,
+    pub copies: Vec<String>,
+    pub failed: Vec<(String, String)>,
 }
 
 /// Whether `text` names `name`: the name in any case, with no letter or digit against either end.
@@ -76,16 +80,78 @@ fn first_line(text: &str) -> String {
     line.unwrap_or_default().chars().take(TITLE_CHARS).collect()
 }
 
-/// Writes `text` as a post by `author` into `room`, named
-/// `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then `-1`, `-2` and on, taking the
-/// first name no file holds, so two writers in one second never overwrite each other.
+/// Writes `text` as a post by `author` into `room`, and a copy of it into the room each
+/// addressee reads when that is not `room` (see `asks`). An addressee that has read nothing for
+/// `asks::LIVE` refuses the whole post before anything is written: nobody would see it. A copy
+/// that cannot be made leaves the post posted and is named in `failed`, so a retry never posts
+/// twice.
 pub fn post(
+    vault: &Vault,
+    data: &Path,
+    room: &str,
+    author: &str,
+    now: Timestamp,
+    text: &str,
+    title: Option<&str>,
+) -> anyhow::Result<Posted> {
+    let mut homes: Vec<String> = Vec::new();
+    for name in asks::addressees(text) {
+        let readings = asks::readers(vault, data, &name)?;
+        if readings.is_empty() || readings.iter().any(|r| r.room == room) {
+            continue;
+        }
+        if let Some(last) = asks::last_read(&readings)
+            && now.duration_since(last) > asks::LIVE
+        {
+            let rooms: Vec<&str> = readings.iter().map(|r| r.room.as_str()).collect();
+            anyhow::bail!(
+                "{name} has read nothing since {} (it reads {}); nobody would see this",
+                last.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                rooms.join(", ")
+            );
+        }
+        if !homes.contains(&readings[0].room) {
+            homes.push(readings[0].room.clone());
+        }
+    }
+    let mut posted = write(vault, room, author, now, text, title, &[])?;
+    let id = posted.id.to_string();
+    for home in homes {
+        // A room someone removed stays removed.
+        let made = if vault.root.join(folder(&home)).is_dir() {
+            write(
+                vault,
+                &home,
+                author,
+                now,
+                text,
+                Some(&posted.title),
+                &[(COPY_OF, &id), ("posted_in", room)],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"))
+        } else {
+            Err("its room is gone".to_string())
+        };
+        match made {
+            Ok(()) => posted.copies.push(home),
+            Err(why) => posted.failed.push((home, why)),
+        }
+    }
+    Ok(posted)
+}
+
+/// Writes one post file, named `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then
+/// `-1`, `-2` and on, taking the first name no file holds, so two writers in one second never
+/// overwrite each other. `extra` adds frontmatter after the post's own keys.
+pub(crate) fn write(
     vault: &Vault,
     room: &str,
     author: &str,
     now: Timestamp,
     text: &str,
     title: Option<&str>,
+    extra: &[(&str, &str)],
 ) -> anyhow::Result<Posted> {
     check_room(room)?;
     check_name(author)?;
@@ -110,7 +176,10 @@ pub fn post(
         ("title", title.clone()),
         // Until rooms have permissions, a post never reaches colleague search or a sync.
         ("visibility", "private".to_string()),
-    ] {
+    ]
+    .into_iter()
+    .chain(extra.iter().map(|(k, v)| (*k, v.to_string())))
+    {
         fm.set(key, &value)
             .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
     }
@@ -139,6 +208,8 @@ pub fn post(
                     rel: rel_key(&rel),
                     id,
                     title,
+                    copies: Vec::new(),
+                    failed: Vec::new(),
                 });
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -491,7 +562,7 @@ mod tests {
     }
 
     fn say(vault: &Vault, author: &str, text: &str) {
-        post(vault, "r", author, AT.parse().unwrap(), text, None).unwrap();
+        write(vault, "r", author, AT.parse().unwrap(), text, None, &[]).unwrap();
     }
 
     /// The authors of what one `new` shows `reader`, and how many more wait.

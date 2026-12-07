@@ -1118,8 +1118,22 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             author,
         } => {
             let author = author.unwrap_or(config.me);
-            let p = room::post(&vault, &name, &author, clock.now(), &text, title.as_deref())?;
+            let p = room::post(
+                &vault,
+                &dirs.data,
+                &name,
+                &author,
+                clock.now(),
+                &text,
+                title.as_deref(),
+            )?;
             println!("{}", terminal(&p.rel));
+            for to in &p.copies {
+                println!("{}", terminal(&format!("copied to {to}")));
+            }
+            for (to, why) in &p.failed {
+                println!("{}", terminal(&format!("not copied to {to}: {why}")));
+            }
         }
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);

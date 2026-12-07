@@ -31,14 +31,18 @@ fn own(p: &Post, reader: &str) -> bool {
 
 /// What a watch takes from the unseen posts: one it cannot read, so it is named; its reader's
 /// own, to be marked seen unprinted; and any other with words in it that, under `named`, names
-/// the reader. A post still empty is left for the write that fills it.
+/// the reader or is addressed to it, so a reader watching as `ana [f0807d]` keeps "For ana". A
+/// post still empty is left for the write that fills it.
 pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
     match &p.read {
         Err(_) => true,
         Ok(m) => {
             m.author == reader
                 || (!m.body.trim().is_empty()
-                    && (!named || room::names(&m.title, reader) || room::names(&m.body, reader)))
+                    && (!named
+                        || room::names(&m.title, reader)
+                        || room::names(&m.body, reader)
+                        || crate::asks::addressees(&m.body).contains(&crate::asks::name(reader))))
         }
     }
 }
@@ -57,6 +61,7 @@ fn settled(vault: &Vault, p: &Post) -> bool {
 /// `once`, a line was written. A post is marked seen only once its line is written, and the
 /// lines are written outside the reader's lock, so a reader that stops draining holds up no
 /// newer watch under its name.
+#[allow(clippy::too_many_arguments)]
 pub fn watch(
     vault: &Vault,
     data: &Path,
@@ -311,7 +316,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         for (s, t) in [(0, "one"), (1, "two"), (2, "three")] {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
-            room::post(&vault, "r", "w", at, t, None).unwrap();
+            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
         }
         watch(
             &vault,
@@ -329,7 +334,7 @@ mod tests {
             data.path(),
             "r",
             "me",
-            jiff::Timestamp::now(),
+            SystemClock.now(),
             room::keep_all,
             |page| {
                 let bodies: Vec<String> = page

@@ -1021,16 +1021,24 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             let p = room::post(
                 &vault,
+                &s.data,
                 name,
                 author,
                 s.clock.now(),
                 &a.text,
                 a.title.as_deref(),
             )?;
-            Ok(format!(
+            let mut reply = format!(
                 "Posted to {name}: {}",
                 fence_ref(p.id, &p.rel, &p.title, None)
-            ))
+            );
+            for to in &p.copies {
+                reply.push_str(&format!("\nCopied to {to}, the room its addressee reads."));
+            }
+            for (to, why) in &p.failed {
+                reply.push_str(&format!("\nNot copied to {to}: {why}."));
+            }
+            Ok(reply)
         })
         .await
     }

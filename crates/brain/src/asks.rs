@@ -133,6 +133,7 @@ pub fn last_read(readings: &[Reading]) -> Option<Timestamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 
     #[test]
     fn an_ask_names_its_addressee() {
@@ -234,21 +235,22 @@ mod tests {
     fn a_reader_with_only_a_lock_is_known_but_never_timed() {
         let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let vault = Vault::open(dir.path()).unwrap();
-        crate::room::post(
+        crate::room::write(
             &vault,
             "lane-bo",
             "x",
             ts("2026-12-06T04:00:00Z"),
             "hi",
             None,
+            &[],
         )
         .unwrap();
         // What a 0.8.0 reader leaves: its lock, no stamp.
-        brain_platform::fs::write_atomic(
+        write_atomic(
             data.path(),
             &crate::room::reader_file("lane-bo", "bo", "lock"),
             b"",
-            brain_platform::fs::Privacy::Private,
+            Privacy::Private,
         )
         .unwrap();
         let found = readers(&vault, data.path(), "bo").unwrap();
@@ -263,15 +265,24 @@ mod tests {
         let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let vault = Vault::open(dir.path()).unwrap();
         for room in ["a-room", "b-room"] {
-            crate::room::post(&vault, room, "x", ts("2026-12-06T04:00:00Z"), "hi", None).unwrap();
+            crate::room::write(
+                &vault,
+                room,
+                "x",
+                ts("2026-12-06T04:00:00Z"),
+                "hi",
+                None,
+                &[],
+            )
+            .unwrap();
         }
         for room in ["a-room", "b-room"] {
             std::thread::sleep(std::time::Duration::from_millis(50));
-            brain_platform::fs::write_atomic(
+            write_atomic(
                 data.path(),
                 &crate::room::reader_file(room, "bo", "lock"),
                 b"",
-                brain_platform::fs::Privacy::Private,
+                Privacy::Private,
             )
             .unwrap();
         }
@@ -287,7 +298,7 @@ mod tests {
     fn a_stamp_that_cannot_be_written_never_stops_a_read() {
         let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let vault = Vault::open(dir.path()).unwrap();
-        brain_platform::fs::create_dir_private(
+        create_dir_private(
             &data
                 .path()
                 .join(crate::room::reader_file("r", "bo", "read")),

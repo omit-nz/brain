@@ -1280,6 +1280,24 @@ fn the_embedder_is_loaded_when_the_server_starts() {
 }
 
 #[test]
+fn room_post_names_the_room_it_copied_to() {
+    let h = indexed(&[]);
+    let mut ana = Mcp::start_as(&h, "ana");
+    let mut bo = Mcp::start_as(&h, "bo");
+    ana.text("room_post", json!({"text": "up", "room": "lane-ana"}));
+    ana.text("room_new", json!({"room": "lane-ana"}));
+    let (text, err) = bo.text(
+        "room_post",
+        json!({"text": "For ana: a job", "room": "lane-bo"}),
+    );
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("\nCopied to lane-ana, the room its addressee reads."),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_room_post_reaches_another_reader_once() {
     let h = indexed(&[]);
     let mut chief = Mcp::start_as(&h, "chief");
