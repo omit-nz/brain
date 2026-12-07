@@ -347,13 +347,20 @@ fn a_removed_client_keeps_nothing_when_added_again() {
         .unwrap();
     h.client_mark("a", true, 3).unwrap();
     h.client_remove("a", 4).unwrap();
+    // An unmark asked while the removal waits is about the client removed, not one added back.
+    h.client_mark("a", false, 5).unwrap();
     let asked = h.loosen_waiting().unwrap().unwrap();
     h.loosen_answer(asked.id, true).unwrap();
-    h.client_add(&acme).unwrap();
+    h.client_add(&Client {
+        no_ai: true,
+        ..acme.clone()
+    })
+    .unwrap();
     assert_eq!(
         h.put_span(&web("marked", 60, None, None)).unwrap(),
         Put::Replaced
     );
+    assert_eq!(h.loosen_waiting().unwrap(), None);
 }
 
 #[test]
