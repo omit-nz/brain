@@ -148,9 +148,34 @@ impl Hours {
         if self.known_client(id)? {
             return self.ask(id, LoosenKind::Remove, now_ms);
         }
+        self.transaction(|| self.remove(id))?;
+        Ok(Loosen::Done)
+    }
+
+    /// Takes a client off the list, and off what the rules placed on it in weeks still open: a
+    /// domain or a sign added in error goes only with its client, so that time is read afresh
+    /// even when the client is back on the list by the next reading.
+    fn remove(&self, id: &str) -> anyhow::Result<()> {
+        let placed: Vec<(String, i64, i64)> = self
+            .conn
+            .prepare(
+                "SELECT key, start_ms, end_ms FROM hour_spans
+                 WHERE client_id = ?1 AND source = 'rules'",
+            )?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        for (key, start, end) in placed {
+            if !self.locked(start, end)? {
+                self.conn.execute(
+                    "UPDATE hour_spans SET client_id = NULL, project_id = NULL, rule = NULL
+                     WHERE key = ?1",
+                    [key],
+                )?;
+            }
+        }
         self.conn
             .execute("DELETE FROM clients WHERE id = ?1", [id])?;
-        Ok(Loosen::Done)
+        Ok(())
     }
 
     fn ask(&self, id: &str, kind: LoosenKind, now_ms: i64) -> anyhow::Result<Loosen> {
@@ -209,9 +234,11 @@ impl Hours {
         )?;
         if yes {
             match kind.as_str() {
-                "remove" => tx.execute("DELETE FROM clients WHERE id = ?1", [&client_id])?,
-                _ => tx.execute("UPDATE clients SET no_ai = 0 WHERE id = ?1", [&client_id])?,
-            };
+                "remove" => self.remove(&client_id)?,
+                _ => {
+                    tx.execute("UPDATE clients SET no_ai = 0 WHERE id = ?1", [&client_id])?;
+                }
+            }
         }
         tx.commit()?;
         Ok(())

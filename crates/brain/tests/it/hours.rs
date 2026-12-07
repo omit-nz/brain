@@ -273,6 +273,51 @@ fn reopen_needs_the_window() {
     until("the week opened", open, || d.stderr());
 }
 
+/// The window names one week, and its yes opens that week, whatever is asked for while it is
+/// open.
+#[cfg(unix)]
+#[test]
+fn a_reopen_window_answers_for_the_week_it_showed() {
+    use crate::clients::window::{daemon, shown, stub};
+    use crate::daemon::until;
+
+    const NEXT: &str = "2026-11-09";
+    let b = counted();
+    lock(&b);
+    b.hours()
+        .execute(
+            "INSERT INTO weeks(monday, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",
+            [NEXT],
+        )
+        .unwrap();
+    let slow = stub(&b.h, 0, 3);
+    let reopen = |week: &str| {
+        let mut m = Mcp::start_with(&b.h, &[UTC, ("BRAIN_TEST_DIALOG", &slow)]);
+        m.text("hours", json!({"action": "reopen", "week": week}))
+    };
+    let locked = |monday: &str| -> bool {
+        let reviewed = "SELECT locked_at_ms IS NOT NULL FROM weeks WHERE monday = ?1";
+        b.hours()
+            .query_row(reviewed, [monday], |r| r.get(0))
+            .unwrap()
+    };
+    reopen(WEEK);
+    let d = daemon(&b.h, &slow);
+    until("the window", || shown(&b.h).len() == 1, || d.stderr());
+    assert!(shown(&b.h)[0].contains("2 November 2026"));
+    reopen(NEXT);
+    until(
+        "a week opened",
+        || !locked(WEEK) || !locked(NEXT),
+        || d.stderr(),
+    );
+    assert!(!locked(WEEK), "the yes was to the week of 2 November");
+    assert!(
+        locked(NEXT),
+        "nobody was asked about the week of 9 November"
+    );
+}
+
 #[test]
 fn hours_outputs_carry_no_screen_metadata() {
     let canary = "CANARY-7f3a";

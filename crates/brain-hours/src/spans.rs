@@ -229,19 +229,14 @@ impl Hours {
         start.to_zoned(self.tz.clone()).date().to_string()
     }
 
-    /// Whether either end of `start..end` lies in a locked week.
-    fn locked(&self, start: i64, end: i64) -> anyhow::Result<bool> {
-        for week in [self.week_key(start), self.week_key(end - 1)] {
-            let locked: bool = self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM weeks WHERE monday = ?1 AND locked_at_ms IS NOT NULL)",
-                [week],
-                |r| r.get(0),
-            )?;
-            if locked {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// Whether any of `start..end` lies in a locked week. Mondays compare as their dates do.
+    pub(crate) fn locked(&self, start: i64, end: i64) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM weeks
+                 WHERE monday BETWEEN ?1 AND ?2 AND locked_at_ms IS NOT NULL)",
+            [self.week_key(start), self.week_key(end - 1)],
+            |r| r.get(0),
+        )?)
     }
 
     fn works_for(&self, client: &str) -> anyhow::Result<bool> {
@@ -542,15 +537,20 @@ impl Hours {
         Ok(self.setting(REOPEN)?.and_then(|monday| monday.parse().ok()))
     }
 
-    /// The person's answer: a yes opens the week, and either way nothing waits.
-    pub fn reopen_answer(&self, yes: bool) -> anyhow::Result<()> {
-        if let (true, Some(week)) = (yes, self.setting(REOPEN)?) {
+    /// The person's answer about `week`, the one their window named: a yes opens it, and
+    /// either way it waits no more. A week asked for since still waits for its own window.
+    pub fn reopen_answer(&self, week: Date, yes: bool) -> anyhow::Result<()> {
+        let week = week.to_string();
+        if yes {
             self.conn.execute(
                 "UPDATE weeks SET locked_at_ms = NULL WHERE monday = ?1",
-                [week],
+                [&week],
             )?;
         }
-        self.set_setting(REOPEN, None)
+        if self.setting(REOPEN)?.as_deref() == Some(&week) {
+            self.set_setting(REOPEN, None)?;
+        }
+        Ok(())
     }
 
     /// Takes `start..end` out of every span in an unlocked week: a span inside goes, one across an
