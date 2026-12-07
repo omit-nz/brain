@@ -305,6 +305,25 @@ fn an_update_says_when_it_cannot_read_the_login_item() {
     assert!(said.contains(&agent.display().to_string()), "{said}");
 }
 
+/// A login item that cannot be looked at is said, not taken for none: the daemon would keep
+/// running the old release with nothing said.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_that_cannot_look_for_its_login_item_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    let agents = s.user.path().join("Library/LaunchAgents");
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o000)).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("did not restart"), "{said}");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_failed_restart_says_what_tries_again() {
