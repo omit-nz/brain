@@ -124,9 +124,14 @@ impl Hours {
         if !known {
             bail!("no project {project_id}");
         }
+        // A blank sign would match whatever a segment leaves blank.
+        let value = value.trim();
+        if value.is_empty() {
+            bail!("a sign cannot be blank");
+        }
         self.conn.execute(
             "INSERT OR IGNORE INTO project_signs(project_id, kind, value) VALUES (?1, ?2, ?3)",
-            params![project_id, kind.as_str(), value.trim()],
+            params![project_id, kind.as_str(), value],
         )?;
         Ok(())
     }
