@@ -3814,6 +3814,28 @@ fn a_day_note_a_copy_knew_is_deleted_by_a_yes_to_an_unlinks_erase() {
     assert_eq!(day_notes_queued(&f, &store), ["_archive/a.md", "a.md"]);
 }
 
+/// A day the copy knew only as about to be written may have its file, written after the copy, so
+/// it is as much brain's as one written.
+#[test]
+fn a_day_note_a_copy_knew_as_about_to_be_written_is_deleted_by_a_hold_after_a_restore() {
+    let f = Fixture::new();
+    ana_copied(&f);
+    execute(
+        f.data.path(),
+        "UPDATE wa_days SET wrote_hash = X'', claim_hash = X'01'",
+    );
+    store::copy_today(f.data.path(), day(1)).unwrap();
+    lose_store(&f);
+    store::restore(f.data.path(), day(9)).unwrap();
+    let store = Store::open(f.data.path()).unwrap();
+
+    store
+        .wa_destroy(|tx| tx.hold(&[0x0a], HeldBy::Person, Delete::Now, at(10), &|_| [0; 32]))
+        .unwrap();
+
+    assert_eq!(day_notes_queued(&f, &store), ["_archive/a.md", "a.md"]);
+}
+
 /// A day whose file brain found to be the person's has an empty hash, and the restore leaves it
 /// so: no door queues a file brain never wrote.
 #[test]
