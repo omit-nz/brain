@@ -82,6 +82,11 @@ pub fn due(
             continue;
         }
         for owes in asks::addressees(&m.body, me) {
+            // A handoff to the author's own name: its successor reads as the author does, so
+            // brain cannot say it was not shown. It is delivered, and never raised.
+            if owes == asks::name(&m.author) {
+                continue;
+            }
             let readings = readers.of(data, &owes);
             if readings.is_empty() {
                 continue;
@@ -100,8 +105,7 @@ pub fn due(
             let key = (m.id.clone(), owes.clone());
             let (mut seen_shown, mut unread) = (known.contains_key(&key), false);
             for (r, f) in &delivered {
-                // The asker's own read shows its ask to nobody, a handoff to its own name too.
-                for reading in readings.iter().filter(|r| r.reader != m.author) {
+                for reading in &readings {
                     let at = (r.to_string(), reading.reader.clone());
                     let seen = seen.entry(at).or_insert_with(|| {
                         room::seen_by(data, r, &reading.reader)
@@ -598,38 +602,40 @@ mod tests {
         assert!(none.is_empty(), "{none:?}");
     }
 
+    /// A successor under the same name reads as the asker does, so brain cannot know it was not
+    /// shown, and says nothing, read or not.
     #[test]
-    fn an_ask_read_only_by_its_asker_is_a_slip() {
+    fn a_handoff_to_ones_own_name_is_never_a_slip() {
         let (_d, data, vault) = home();
-        let me = "ana [a1b2c3]";
-        reads(&vault, data.path(), "lane-ana", me, "2026-12-06T04:44:29Z");
+        reads(
+            &vault,
+            data.path(),
+            "lane-ana",
+            "ana",
+            "2026-12-06T04:44:29Z",
+        );
         let ask = "For ana: next session, resume the export.";
         post(
             &vault,
             data.path(),
             "lane-ana",
-            me,
+            "ana",
             "2026-12-06T05:13:42Z",
             ask,
         );
-        room::read_new(
+        let due_at =
+            |now| due_of(&vault, data.path(), ts(now), ts("2026-12-06T04:52:36Z")).unwrap();
+        let unread = due_at("2026-12-06T07:44:00Z");
+        assert!(unread.is_empty(), "{unread:?}");
+        reads(
             &vault,
             data.path(),
             "lane-ana",
-            me,
-            ts("2026-12-06T05:20:00Z"),
-            room::keep_all,
-            |p| ((), p.posts.len()),
-        )
-        .unwrap();
-        let one = due_of(
-            &vault,
-            data.path(),
-            ts("2026-12-06T07:44:00Z"),
-            ts("2026-12-06T04:52:36Z"),
-        )
-        .unwrap();
-        assert_eq!(kinds(&one), [("unshown", "ana", "lane-ana")]);
+            "ana",
+            "2026-12-06T07:50:00Z",
+        );
+        let read = due_at("2026-12-06T18:00:00Z");
+        assert!(read.is_empty(), "{read:?}");
     }
 
     #[test]
