@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use brain_hours::{AppType, Hours, Segment, record};
+use brain_hours::{AppType, FILE, Hours, Segment, record};
 use brain_index::db;
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
@@ -14,16 +14,18 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, ErrorCode};
 
 use crate::config::Config;
+use crate::import::wait_at_gate;
 use crate::{hours_lines, sessions};
 
 /// When the last pass that counted ran, in milliseconds. Until one has, a pass reads from the
 /// oldest segment.
 const SINCE: &str = "bridge_since";
 
-/// The directory's count of its changes, which the store keeps, and the count the last pass
-/// placed by: while they differ, a pass reads from the oldest segment again.
+/// The directory's count of its changes, which the store keeps, and what the last pass placed
+/// by, that count and the capture's file: while either differs, a pass reads from the oldest
+/// segment again.
 const DIRECTORY: &str = "directory_version";
-const PLACED_BY: &str = "bridge_directory";
+const PLACED_BY: &str = "bridge_placed_by";
 
 /// Why the last pass counted nothing, until one counts again.
 const GAP: &str = "bridge_gap";
@@ -33,8 +35,9 @@ const GAP: &str = "bridge_gap";
 const AGAIN_MS: i64 = 24 * 3_600_000;
 
 /// The capture closes a segment after two idle minutes, so one longer than a day is a bad row,
-/// not time at the screen: it is left unread, where cutting it would write a piece for every
-/// five minutes of it.
+/// not time at the screen, and so is one that ends before it starts or after now (its times are
+/// in another unit): it is left unread, where cutting it would write a piece for every five
+/// minutes of it.
 const LONGEST_S: i64 = 24 * 3_600;
 
 /// Why a pass counted nothing.
@@ -81,6 +84,8 @@ pub struct Counted {
     pub segments: usize,
     pub pieces: u32,
     pub placed: u32,
+    /// Rows the capture kept in a form no segment has, left out.
+    pub unreadable_segments: usize,
     pub unreadable_posts: usize,
 }
 
@@ -118,16 +123,22 @@ impl Passed {
     }
 
     fn unread(&self) -> Option<String> {
-        match self {
-            Passed::Counted(c) if c.unreadable_posts > 0 => Some(format!(
-                "rooms or posts that could not be read {}",
-                c.unreadable_posts
-            )),
-            _ => None,
-        }
+        let Passed::Counted(c) = self else {
+            return None;
+        };
+        let unread = [
+            ("segments that could not be read", c.unreadable_segments),
+            ("rooms or posts that could not be read", c.unreadable_posts),
+        ];
+        let said: Vec<String> = unread
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(what, n)| format!("{what} {n}"))
+            .collect();
+        (!said.is_empty()).then(|| said.join("; "))
     }
 
-    /// What of a pass needs someone: a gap, or posts it could not read.
+    /// What of a pass needs someone: a gap, or what it could not read.
     pub fn trouble(&self) -> Option<String> {
         match self {
             Passed::Gap(_) => Some(self.said()),
@@ -142,6 +153,10 @@ impl Passed {
 pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed> {
     let config = Config::load(dirs)?;
     let Some(old) = &config.hours.old_capture else {
+        // A gap was about a file that is no longer counted from.
+        if dirs.data.join(FILE).is_file() {
+            Hours::open(&dirs.data)?.set_setting(GAP, None)?;
+        }
         return Ok(Passed::Unnamed);
     };
     let hours = Hours::open(&dirs.data)?;
@@ -149,14 +164,15 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
         return Ok(Passed::Off);
     }
     // Read before the directory is: a change that lands during the pass leaves the counts apart.
-    let version = hours.setting(DIRECTORY)?;
+    let version = hours.setting(DIRECTORY)?.unwrap_or_default();
+    let placing_by = format!("{version} {}", old.display());
     let placed_by = hours.setting(PLACED_BY)?;
     let since = hours
         .setting(SINCE)?
-        .filter(|_| version == placed_by)
+        .filter(|_| placed_by.as_ref() == Some(&placing_by))
         .and_then(|ms| ms.parse().ok());
-    let segments = match read(old, since, &config.hours.terminals) {
-        Ok(segments) => segments,
+    let (segments, unreadable_segments) = match read(old, since, now, &config.hours.terminals) {
+        Ok(read) => read,
         Err(gap) => {
             let word = Gap::ALL
                 .into_iter()
@@ -171,9 +187,15 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     let signals = hours_lines::signals(&lines, sessions.as_ref());
     let directory = hours.directory()?;
     let now_ms = now.as_millisecond();
+    wait_at_gate("BRAIN_TEST_BRIDGE_GATE");
     hours.transaction(|| {
+        // Switched off while the pass read: nothing is written, so it is no pass.
+        if !hours.is_on()? {
+            return Ok(Passed::Off);
+        }
         let mut counted = Counted {
             segments: segments.len(),
+            unreadable_segments,
             unreadable_posts,
             ..Counted::default()
         };
@@ -184,18 +206,23 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
         }
         hours.set_setting(SINCE, Some(&now_ms.to_string()))?;
         hours.set_setting(GAP, None)?;
-        hours.set_setting(PLACED_BY, version.as_deref())?;
+        hours.set_setting(PLACED_BY, Some(&placing_by))?;
         Ok(Passed::Counted(counted))
     })
 }
 
-fn read(old: &Path, since_ms: Option<i64>, terminals: &[String]) -> Result<Vec<Segment>, Gap> {
+fn read(
+    old: &Path,
+    since_ms: Option<i64>,
+    now: Timestamp,
+    terminals: &[String],
+) -> Result<(Vec<Segment>, usize), Gap> {
     let conn = match db::open_read_only(old) {
         Ok(Some(conn)) => conn,
         Ok(None) => return Err(Gap::Missing),
         Err(e) => return Err(gap(e.downcast_ref())),
     };
-    segments(&conn, since_ms, terminals).map_err(|e| gap(Some(&e)))
+    segments(&conn, since_ms, now, terminals).map_err(|e| gap(Some(&e)))
 }
 
 fn gap(e: Option<&rusqlite::Error>) -> Gap {
@@ -205,20 +232,22 @@ fn gap(e: Option<&rusqlite::Error>) -> Gap {
     }
 }
 
-/// The closed segments that ended since the day before `since_ms`. The capture
-/// keeps seconds; hours keep milliseconds.
+/// The closed segments that ended since the day before `since_ms`, and how many rows were left
+/// out because a value in them is not what a segment keeps. The capture keeps seconds; hours
+/// keep milliseconds.
 fn segments(
     conn: &Connection,
     since_ms: Option<i64>,
+    now: Timestamp,
     terminals: &[String],
-) -> rusqlite::Result<Vec<Segment>> {
-    let from = since_ms.map_or(i64::MIN, |ms| (ms - AGAIN_MS).div_euclid(1000));
+) -> rusqlite::Result<(Vec<Segment>, usize)> {
+    let from = since_ms.map_or(0, |ms| (ms - AGAIN_MS).div_euclid(1000));
     let mut stmt = conn.prepare(
         "SELECT s.uid, s.bundle_id, s.title, s.url, s.started_at, s.ended_at, s.private, a.type
          FROM screen_segments s LEFT JOIN screen_apps a ON a.bundle_id = s.bundle_id
-         WHERE s.ended_at >= ?1 AND s.ended_at - s.started_at <= ?2",
+         WHERE s.ended_at BETWEEN ?1 AND ?3 AND s.ended_at - s.started_at BETWEEN 0 AND ?2",
     )?;
-    let rows = stmt.query_map([from, LONGEST_S], |r| {
+    let rows = stmt.query_map([from, LONGEST_S, now.as_second()], |r| {
         let text = |column| {
             Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.unwrap_or_default())
         };
@@ -240,5 +269,14 @@ fn segments(
             app_type,
         })
     })?;
-    rows.collect()
+    let (mut segments, mut unreadable) = (Vec::new(), 0);
+    for row in rows {
+        match row {
+            Ok(segment) => segments.push(segment),
+            // The file failed, not one row of it.
+            Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
+            Err(_) => unreadable += 1,
+        }
+    }
+    Ok((segments, unreadable))
 }
