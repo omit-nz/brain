@@ -60,7 +60,15 @@ pub fn due(
     // Every post in the window: (time, room, post), oldest first.
     let mut posts = Vec::new();
     for r in room::list(vault)? {
-        for p in room::posts_since(vault, &r.name, from)? {
+        // A room that cannot be read costs its own asks, never every slip.
+        let in_room = match room::posts_since(vault, &r.name, from) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("slips: {e:#}");
+                continue;
+            }
+        };
+        for p in in_room {
             let Some(at) = room::posted_at(&p.file) else {
                 continue;
             };

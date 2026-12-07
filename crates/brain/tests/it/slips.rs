@@ -387,3 +387,28 @@ fn a_slip_never_makes_the_askers_removed_room_again() {
     assert!(!gone.exists(), "the slip made bo-home again");
     assert_eq!(slips_in(&h, "lane-bo").len(), 1);
 }
+
+/// A room that cannot be read costs its own asks, never every slip.
+#[cfg(unix)]
+#[test]
+fn one_unreadable_room_stops_no_other_slip() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = home();
+    two_asks(&h);
+    reads(&h, "lane-shut", "cy", ANA_READ);
+    let shut = h.vault.path().join("rooms/lane-shut");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = h
+        .brain()
+        .args(["--now", "2026-12-06T07:24:36Z", "slips", "tick"])
+        .output()
+        .unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        said.trim(),
+        "2 slips posted",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
