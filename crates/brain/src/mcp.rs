@@ -434,7 +434,12 @@ impl State {
             if store.settings()?.switch != Some(sessions::Switch::On) {
                 return Ok(Vec::new());
             }
-            store.search(query, SESSION_HITS, true)
+            store.search(
+                query,
+                SESSION_HITS,
+                true,
+                crate::sessions::asking().as_deref(),
+            )
         });
         let hits = match found {
             Ok(hits) => hits,
