@@ -1074,6 +1074,8 @@ fn unlink_with_the_daemon(h: &Home, dialog: &str) -> Daemon {
             ("BRAIN_TEST_DIALOG", dialog),
         ],
     );
+    // An unlink asks a running daemon, and a daemon holds its lock before its first pass.
+    daemon.wait_for_passes(1);
     let said = h.run(&["whatsapp", "unlink"]);
     assert!(said.contains("a window on your screen"), "{said}");
     daemon
