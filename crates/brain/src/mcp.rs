@@ -779,7 +779,7 @@ struct ClientsArgs {
     name: Option<String>,
     /// The project's id, for project and sign.
     project: Option<String>,
-    /// For sign: repo, url, word or branch.
+    /// For sign: repo, url, word, branch or app (an app's bundle id).
     kind: Option<String>,
     /// The domain, the contact, or the sign's value.
     #[serde(serialize_with = "calls::counted_if_given")]
@@ -1307,7 +1307,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The clients this person's hours are placed on: add one, its domains, contacts, projects and signs (repo, url, word, branch), mark it no-ai, or list them. Unmarking or removing a no-ai client asks the person in a window."
+        description = "The clients this person's hours are placed on: add one, its domains, contacts, projects and signs (repo, url, word, branch, app), mark it no-ai, or list them. Unmarking or removing a no-ai client asks the person in a window."
     )]
     async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
         self.blocking("clients", a, |s, a| {

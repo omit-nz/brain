@@ -3,6 +3,7 @@
 //! only the segment rows and the kind of each app: a title or an address is held for the pass
 //! and written nowhere.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use brain_hours::{AppType, FILE, Hours, Segment, record};
@@ -263,23 +264,44 @@ fn segments(
     now: Timestamp,
     terminals: &[String],
 ) -> rusqlite::Result<(Vec<Segment>, usize)> {
+    // The kind of each app, by its bundle id in lowercase, as the capture compares them; `None`
+    // for a kind kept in a form no kind has, which leaves that app's segments unread.
+    let mut apps = conn.prepare("SELECT bundle_id, type FROM screen_apps")?;
+    let rows = apps.query_map([], |r| {
+        let app_type = r.get::<_, Option<String>>(1).map(Option::unwrap_or_default);
+        Ok((r.get::<_, String>(0)?, app_type.ok()))
+    })?;
+    let mut types = HashMap::new();
+    for row in rows {
+        match row {
+            Ok((bundle_id, app_type)) => {
+                types.insert(bundle_id.to_ascii_lowercase(), app_type);
+            }
+            Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
+            // An app row with no bundle id is no segment's.
+            Err(_) => {}
+        }
+    }
     let from = since_ms.map_or(0, |ms| (ms - AGAIN_MS).div_euclid(1000));
     let mut stmt = conn.prepare(
-        "SELECT s.uid, s.bundle_id, s.title, s.url, s.started_at, s.ended_at, s.private, a.type
-         FROM screen_segments s LEFT JOIN screen_apps a ON a.bundle_id = s.bundle_id
-         WHERE s.ended_at BETWEEN ?1 AND ?3 AND s.ended_at - s.started_at BETWEEN 0 AND ?2",
+        "SELECT uid, bundle_id, title, url, started_at, ended_at, private FROM screen_segments
+         WHERE ended_at BETWEEN ?1 AND ?3 AND ended_at - started_at BETWEEN 0 AND ?2",
     )?;
     let rows = stmt.query_map([from, LONGEST_S, now.as_second()], |r| {
         let text = |column| {
             Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.unwrap_or_default())
         };
         let bundle_id = text(1)?;
-        let app_type = if terminals.contains(&bundle_id) {
+        let app_type = if terminals.iter().any(|t| t.eq_ignore_ascii_case(&bundle_id)) {
             AppType::Terminal
         } else {
-            AppType::parse(&text(7)?)
+            match types.get(&bundle_id.to_ascii_lowercase()) {
+                Some(None) => return Ok(None),
+                Some(Some(app_type)) => AppType::parse(app_type),
+                None => AppType::parse(""),
+            }
         };
-        Ok(Segment {
+        Ok(Some(Segment {
             uid: r.get(0)?,
             bundle_id,
             title: text(2)?,
@@ -289,15 +311,15 @@ fn segments(
             // A segment that does not say whether it is private is taken as private.
             private: r.get::<_, Option<bool>>(6)?.unwrap_or(true),
             app_type,
-        })
+        }))
     })?;
     let (mut segments, mut unreadable) = (Vec::new(), 0);
     for row in rows {
         match row {
-            Ok(segment) => segments.push(segment),
+            Ok(Some(segment)) => segments.push(segment),
             // The file failed, not one row of it.
             Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
-            Err(_) => unreadable += 1,
+            Ok(None) | Err(_) => unreadable += 1,
         }
     }
     Ok((segments, unreadable))

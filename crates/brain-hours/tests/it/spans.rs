@@ -237,6 +237,23 @@ fn a_weaker_reading_leaves_a_placed_span() {
     assert_eq!(h.put_span(&person).unwrap(), Put::Replaced);
 }
 
+/// The app rule is last in the order: a span it placed is kept when nothing decides, and any
+/// rule above it corrects it.
+#[test]
+fn the_app_rule_is_read_back_as_the_last_rule() {
+    let (_d, h) = hours();
+    let rules = |client: Option<&str>, rule| Span {
+        rule,
+        ..span("k", 0, 10, client, Source::Rules)
+    };
+    h.put_span(&rules(Some("a"), Some(Rule::App))).unwrap();
+    assert_eq!(h.put_span(&rules(None, None)).unwrap(), Put::Kept);
+    assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (10, 0));
+    let title = rules(Some("b"), Some(Rule::Title));
+    assert_eq!(h.put_span(&title).unwrap(), Put::Replaced);
+    assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (0, 10));
+}
+
 /// Time the person placed on a client since removed is theirs to place again, not a client
 /// with no name.
 #[test]

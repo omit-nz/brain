@@ -407,7 +407,7 @@ enum ClientsAction {
         client: String,
         name: String,
     },
-    /// What tells a project's work apart: `repo`, `url`, `word` or `branch`, and its value.
+    /// What tells a project's work apart: `repo`, `url`, `word`, `branch` or `app`, and its value.
     Sign {
         project: String,
         kind: String,

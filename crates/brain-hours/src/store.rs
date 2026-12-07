@@ -89,9 +89,14 @@ impl Hours {
 
     pub fn domain_add(&self, client_id: &str, domain: &str) -> anyhow::Result<()> {
         self.known_client(client_id)?;
+        // A blank domain would match a page whose address has no host.
+        let domain = domain.trim();
+        if domain.is_empty() {
+            bail!("a domain cannot be blank");
+        }
         self.conn.execute(
             "INSERT OR IGNORE INTO client_domains(client_id, domain) VALUES (?1, ?2)",
-            params![client_id, domain.trim().to_lowercase()],
+            params![client_id, domain.to_lowercase()],
         )?;
         Ok(())
     }
@@ -124,9 +129,14 @@ impl Hours {
         if !known {
             bail!("no project {project_id}");
         }
+        // A blank sign would match whatever a segment leaves blank.
+        let value = value.trim();
+        if value.is_empty() {
+            bail!("a sign cannot be blank");
+        }
         self.conn.execute(
             "INSERT OR IGNORE INTO project_signs(project_id, kind, value) VALUES (?1, ?2, ?3)",
-            params![project_id, kind.as_str(), value.trim()],
+            params![project_id, kind.as_str(), value],
         )?;
         Ok(())
     }

@@ -494,6 +494,53 @@ fn bridge_reads_no_text_table() {
     }
 }
 
+/// A segment of an app whose kind the capture kept in a form no kind has is left out and said,
+/// so an app sign never places it as an app of no kind. The rest read as the capture's own join
+/// would: an app of no kind is no terminal, an app row with no bundle id is no segment's, and an
+/// app the config names is a terminal whatever its kind is kept as.
+#[test]
+fn bridge_counts_a_segment_of_an_app_it_cannot_read_as_unread() {
+    let b = Bridge::with(&[
+        seg("blob", "test.blob", "inbox", T, 60),
+        seg("null", "test.null", "inbox", T + 300, 60),
+        seg("mux", "test.mux", "inbox", T + 600, 60),
+    ]);
+    let capture = b.capture();
+    let app = "INSERT INTO screen_apps(bundle_id, name, type) VALUES (?1, 'App', ?2)";
+    let blob = |text: &str| rusqlite::types::Value::Blob(text.as_bytes().to_vec());
+    let text = |text: &str| rusqlite::types::Value::Text(text.into());
+    capture
+        .execute(app, rusqlite::params![text("test.blob"), blob("terminal")])
+        .unwrap();
+    capture
+        .execute(
+            app,
+            rusqlite::params![text("test.null"), rusqlite::types::Null],
+        )
+        .unwrap();
+    capture
+        .execute(app, rusqlite::params![blob("test.gone"), text("chat")])
+        .unwrap();
+    capture
+        .execute(
+            "UPDATE screen_apps SET type = ?1 WHERE bundle_id = 'test.mux'",
+            [blob("other")],
+        )
+        .unwrap();
+    b.h.run(&["clients", "project", "p2", "c2", "Borealis chat"]);
+    for app in ["test.blob", "test.null", "test.mux"] {
+        b.h.run(&["clients", "sign", "p2", "app", app]);
+    }
+    assert_eq!(
+        b.pass(NOW),
+        "hours: segments 2, pieces 2, placed 1; segments that could not be read 1"
+    );
+    let placed = |uid: &str| b.placed().into_iter().find(|(u, _)| u == uid).map(|p| p.1);
+    assert_eq!(placed("blob"), None);
+    assert_eq!(placed("null"), Some(Some("c2".into())));
+    assert_eq!(placed("mux"), Some(None));
+}
+
 /// One row the capture kept in a form no segment has is left out and said, and the rest count.
 #[test]
 fn bridge_counts_past_a_row_it_cannot_read() {
@@ -1091,4 +1138,34 @@ fn recompute_keeps_frozen_first_client() {
         .collect();
     let pair = |now: &str, first: &str| (now.to_string(), first.to_string());
     assert_eq!(placed, vec![pair("c2", "c1"), pair("c2", "c2")]);
+}
+
+/// An app sign places a chat app's time, even time counted before the sign was added, and never a
+/// terminal: not one the capture calls a terminal, nor one the config names, whatever the case
+/// of its bundle id.
+#[test]
+fn bridge_places_an_app_by_its_sign_but_never_a_terminal() {
+    let b = Bridge::with(&[
+        seg("chat", "test.chat", "inbox", T, 60),
+        seg("term", "test.term", "inbox", T + 300, 60),
+        seg("mux", "test.mux", "inbox", T + 600, 60),
+        seg("term-upper", "TEST.TERM", "inbox", T + 1200, 60),
+        seg("mux-mixed", "Test.Mux", "inbox", T + 1500, 60),
+        Seg {
+            app: None,
+            ..seg("none", "", "inbox", T + 900, 60)
+        },
+    ]);
+    b.pass(NOW);
+    assert!(b.placed().iter().all(|(_, client)| client.is_none()));
+    b.h.run(&["clients", "project", "p2", "c2", "Borealis chat"]);
+    for app in ["TEST.CHAT", "test.term", "test.mux"] {
+        b.h.run(&["clients", "sign", "p2", "app", app]);
+    }
+    b.pass(NOW);
+    let placed = |uid: &str| b.placed().into_iter().find(|(u, _)| u == uid).unwrap().1;
+    assert_eq!(placed("chat"), Some("c2".into()));
+    for uid in ["term", "mux", "term-upper", "mux-mixed", "none"] {
+        assert_eq!(placed(uid), None, "{uid}");
+    }
 }

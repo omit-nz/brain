@@ -80,15 +80,17 @@ pub enum Rule {
     Branch,
     Web,
     Title,
+    App,
 }
 
 impl Rule {
-    const ALL: [Rule; 5] = [
+    const ALL: [Rule; 6] = [
         Rule::Line,
         Rule::Repository,
         Rule::Branch,
         Rule::Web,
         Rule::Title,
+        Rule::App,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -98,6 +100,7 @@ impl Rule {
             Rule::Branch => "branch",
             Rule::Web => "web",
             Rule::Title => "title",
+            Rule::App => "app",
         }
     }
 }
