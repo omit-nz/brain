@@ -46,6 +46,7 @@ pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
                         || crate::asks::addressees(&m.body, "")
                             .contains(&crate::asks::name(reader))
                         || (m.slip_of.is_some()
+                            && !crate::asks::name(reader).is_empty()
                             && room::names(&m.body, &crate::asks::name(reader)))))
         }
     }
