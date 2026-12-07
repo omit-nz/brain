@@ -2611,41 +2611,23 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Takes the folders of `wa_purge_dirs` that are dealt with off the queue.
-    pub fn wa_purged_dirs(&self, done: &[i64]) -> anyhow::Result<()> {
+    /// The folders of `wa_purge_dirs` that are dealt with, each with whether it is gone. A chat's
+    /// folder that is gone is no longer on record, and so is its name, which the folder's is.
+    pub fn wa_purged_dirs(&self, done: &[(i64, bool)]) -> anyhow::Result<()> {
         self.wa_destroy(|tx| {
-            for id in done {
+            for (id, gone) in done {
+                if *gone {
+                    tx.0.execute(
+                        &format!(
+                            "DELETE FROM wa_folders WHERE rowid IN (
+                                 SELECT f.rowid FROM wa_folders f JOIN vaults v ON v.id = f.vault
+                                     JOIN wa_purge_dirs q ON q.vault = f.vault AND q.path = {FOLDER}
+                                 WHERE q.id = ?1)"
+                        ),
+                        [id],
+                    )?;
+                }
                 tx.0.execute("DELETE FROM wa_purge_dirs WHERE id = ?1", [id])?;
-            }
-            Ok(())
-        })
-    }
-
-    /// The folders on record of the held chats of the vault `vault` that a gone folder may leave
-    /// the record of, each with its name on record and its path in the vault: not those of a chat
-    /// whose delete still waits for a yes, which queues the folder's place in the archive from
-    /// the record.
-    pub fn wa_held_folders(&self, vault: &str) -> anyhow::Result<Vec<(String, String)>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT DISTINCT f.dir, {FOLDER}
-             FROM wa_holds o JOIN wa_folders f ON f.jid_hash = o.jid_hash
-                 JOIN vaults v ON v.id = f.vault
-             WHERE f.vault = ?1 AND {FOLDER} IS NOT NULL AND NOT EXISTS(
-                 SELECT 1 FROM wa_holds w WHERE w.jid_hash = f.jid_hash AND w.delete_pending = 1)"
-        ))?;
-        let rows = st.query_map([vault], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// Drops the folders `dirs` of the vault `vault` from the record, a held chat's whose folder is
-    /// gone: the name of a folder is the chat's, and none outlives it.
-    pub fn wa_folders_gone(&self, vault: &str, dirs: &[String]) -> anyhow::Result<()> {
-        self.wa_destroy(|tx| {
-            for dir in dirs {
-                tx.0.execute(
-                    "DELETE FROM wa_folders WHERE vault = ?1 AND dir = ?2",
-                    params![vault, dir],
-                )?;
             }
             Ok(())
         })

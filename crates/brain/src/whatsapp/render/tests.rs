@@ -1461,7 +1461,6 @@ fn a_hold_takes_what_brain_wrote_and_then_the_empty_folders() {
         Vec::<String>::new()
     );
     // With the folder gone, brain keeps no record of its name, which is the chat's.
-    look(&h);
     assert_eq!(
         texts(&h, "SELECT dir FROM wa_folders"),
         Vec::<String>::new()
@@ -1505,11 +1504,11 @@ fn a_hold_leaves_a_file_the_person_put_in_the_chats_folder() {
     }
 }
 
-/// A held chat's folder stays on record while a file of the person's stands in it, and so does
-/// its name; once the person has taken the file and the folder away, the next look drops it, so
-/// no name outlives its folder. A folder of a chat that is not held is none of its business.
+/// A held chat's folder is on record, and so is its name, until the hold's purge removes the
+/// folder: a file of the person's that keeps it standing at the hold keeps the row, whatever
+/// becomes of the folder after. A chat that is not held is none of its business.
 #[test]
-fn a_held_chats_folder_is_not_on_record_once_the_folder_is_gone() {
+fn a_held_chats_folder_a_file_of_the_persons_kept_stays_on_record_after_the_folder_is_gone() {
     let h = chats();
     let ana = chat(&h, 1, "Ana");
     let bea = chat(&h, 2, "Bea");
@@ -1525,26 +1524,88 @@ fn a_held_chats_folder_is_not_on_record_once_the_folder_is_gone() {
         texts(&h, "SELECT dir FROM wa_folders ORDER BY dir"),
         ["Ana", "Bea"]
     );
-    assert!(there(&h, mine));
 
+    remove_any(&h.vault.root.join(folder)).unwrap();
     look(&h);
+    look(&h);
+
     assert_eq!(
         texts(&h, "SELECT dir FROM wa_folders ORDER BY dir"),
         ["Ana", "Bea"]
     );
-    // A file of the person's where the folder was is no folder, and a chat that is not held keeps
-    // its folder on record whether it stands or not.
-    remove_any(&h.vault.root.join(folder)).unwrap();
-    h.put(folder);
-    remove_any(&h.vault.root.join("0-inbox/whatsapp/Bea")).unwrap();
-    look(&h);
-
-    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Bea"]);
 }
 
-/// A hold whose delete waits for a yes keeps the row that queues the folder's place in the archive,
-/// whatever becomes of the live folder meanwhile: the row goes with the yes, once nothing is
-/// owed, and no empty folder in the archive keeps the chat's name.
+/// A folder that is gone at the hold is no name left on record: the purge that finds nothing to
+/// remove drops it.
+#[test]
+fn a_folder_removed_before_the_hold_is_not_on_record_after_it() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    remove_any(&h.vault.root.join("0-inbox/whatsapp/Ana")).unwrap();
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    purge(&h);
+
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders"),
+        Vec::<String>::new()
+    );
+}
+
+/// A purge that finds the notes folder an empty stand-in (an unmounted drive's mount point) does
+/// not take it for the folder gone: it holds no folder of chats, and the record stays.
+#[test]
+fn a_purge_in_an_empty_stand_in_for_the_notes_folder_leaves_the_record() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+
+    purge_a_stand_in(&h);
+
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+}
+
+/// A held chat's folder with a file of the person's in it stays out of search whatever is done to
+/// the notes folder meanwhile: a stand-in for it that a look writes another chat into, as it does
+/// for any chat not held, takes nothing from the record.
+#[test]
+fn a_stand_in_written_into_does_not_let_a_held_chats_folder_into_search() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    let bea = chat(&h, 2, "Bea");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    let mine = "0-inbox/whatsapp/Ana/mine.md";
+    h.put(mine);
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+    line(&h, bea, "07:01", "two");
+
+    let root = h.vault.root.clone();
+    let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
+    let away = name.with_extension("away");
+    rename_within(parent, name, &away).unwrap();
+    create_dir_private(&root).unwrap();
+    look(&h);
+    look(&h);
+    assert!(
+        there(&h, "0-inbox/whatsapp/Bea"),
+        "the look wrote nothing into the stand-in"
+    );
+    remove_any(&root).unwrap();
+    rename_within(parent, &away, name).unwrap();
+    look(&h);
+
+    assert!(there(&h, mine));
+    assert!(!found(&h, mine), "the drive came back with the chat found");
+}
+
+/// A hold whose delete waits for a yes, and the folder gone meanwhile: the row that queues the
+/// folder's place in the archive stays, and the yes removes that folder, and the row with it.
 #[test]
 fn a_folder_removed_while_a_delete_waits_for_a_yes_leaves_none_of_its_name_after_the_yes() {
     let h = chats();
@@ -1576,110 +1637,33 @@ fn a_folder_removed_while_a_delete_waits_for_a_yes_leaves_none_of_its_name_after
     );
 }
 
-/// A no ends what the row was kept for, so a folder that is gone leaves the record then.
+/// A no leaves the archive's copy and the row, which a later delete (the company's records hold the
+/// same address) uses to remove the archive's folder, so no empty folder keeps the chat's name.
 #[test]
-fn a_folder_removed_while_a_delete_waited_leaves_the_record_after_a_no() {
+fn a_no_to_a_delete_keeps_the_row_for_the_delete_that_comes_after_it() {
     let h = chats();
     let ana = chat(&h, 1, "Ana");
     line(&h, ana, "07:00", "one");
     write(&h, ana);
+    h.put(&format!("_archive/{ANA}"));
     hold(&h, 1, HeldBy::Person, Delete::OnAYes);
     remove_any(&h.vault.root.join("0-inbox/whatsapp/Ana")).unwrap();
-    look(&h);
-    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
-
     h.store()
         .wa_answer_delete(&[address(1).to_vec()], false, Timestamp::UNIX_EPOCH)
         .unwrap();
     look(&h);
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+    assert!(there(&h, &format!("_archive/{ANA}")));
 
+    hold(&h, 1, HeldBy::Crm, Delete::Now);
+    look(&h);
+    look(&h);
+
+    assert!(!there(&h, "_archive/0-inbox/whatsapp/Ana"));
     assert_eq!(
         texts(&h, "SELECT dir FROM wa_folders"),
         Vec::<String>::new()
     );
-}
-
-/// An empty stand-in for the notes folder (an unmounted drive's mount point) holds no folder of
-/// chats, so it says nothing of a held chat's folder: the record stays through any number of
-/// looks, and the folder, back with the drive, is still out of search.
-#[test]
-fn an_empty_stand_in_for_the_notes_folder_drops_no_held_chats_folder() {
-    let h = chats();
-    let ana = chat(&h, 1, "Ana");
-    line(&h, ana, "07:00", "one");
-    write(&h, ana);
-    let mine = "0-inbox/whatsapp/Ana/mine.md";
-    h.put(mine);
-    hold(&h, 1, HeldBy::Person, Delete::Now);
-    look(&h);
-    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
-
-    let root = h.vault.root.clone();
-    let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
-    let away = name.with_extension("away");
-    rename_within(parent, name, &away).unwrap();
-    create_dir_private(&root).unwrap();
-    for _ in 0..3 {
-        crate::whatsapp::forget_gone_folders(&h.store(), &h.vault).unwrap();
-    }
-    remove_any(&root).unwrap();
-    rename_within(parent, &away, name).unwrap();
-
-    look(&h);
-    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
-    assert!(there(&h, mine));
-    assert!(!found(&h, mine), "the drive came back with the chat found");
-}
-
-/// The name leaves the log with the row, and a look that drops nothing leaves the log alone.
-#[test]
-fn a_folder_dropped_from_the_record_leaves_the_log_and_one_not_dropped_leaves_it_be() {
-    let h = chats();
-    let ana = chat(&h, 1, "Ana");
-    line(&h, ana, "07:00", "one");
-    write(&h, ana);
-    h.put("0-inbox/whatsapp/Ana/mine.md");
-    hold(&h, 1, HeldBy::Person, Delete::Now);
-    let store = h.store();
-    // A write that is no deleting leaves something in the log.
-    chat(&h, 2, "Bea");
-    let log = || {
-        let log = h.dirs.data.join(format!("{}-wal", files::STORE));
-        fs::metadata(log).map_or(0, |m| m.len())
-    };
-    assert_ne!(log(), 0, "nothing was left in the log to keep");
-
-    crate::whatsapp::forget_gone_folders(&store, &h.vault).unwrap();
-    assert_ne!(log(), 0, "a look that dropped nothing emptied the log");
-
-    remove_any(&h.vault.root.join("0-inbox/whatsapp/Ana")).unwrap();
-    crate::whatsapp::forget_gone_folders(&store, &h.vault).unwrap();
-
-    assert_eq!(
-        texts(&h, "SELECT dir FROM wa_folders"),
-        Vec::<String>::new()
-    );
-    assert_eq!(log(), 0, "the dropped name stays in the log");
-}
-
-/// Nothing says a folder is gone while the notes folder is away.
-#[test]
-fn a_folder_is_not_dropped_while_the_notes_folder_is_away() {
-    let h = chats();
-    let ana = chat(&h, 1, "Ana");
-    line(&h, ana, "07:00", "one");
-    write(&h, ana);
-    h.put("0-inbox/whatsapp/Ana/mine.md");
-    hold(&h, 1, HeldBy::Person, Delete::Now);
-    let dirs = || texts(&h, "SELECT dir FROM wa_folders");
-    let root = h.vault.root.clone();
-    let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
-    let away = name.with_extension("away");
-
-    rename_within(parent, name, &away).unwrap();
-    crate::whatsapp::forget_gone_folders(&h.store(), &h.vault).unwrap();
-    rename_within(parent, &away, name).unwrap();
-    assert_eq!(dirs(), ["Ana"], "the notes folder was away");
 }
 
 /// A day whose file was the person's before brain would have written it is recorded and stopped,
