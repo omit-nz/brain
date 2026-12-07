@@ -1,4 +1,4 @@
-use brain_hours::{Accuracy, AppType, Client, Hours, Put, Source, Span, Stretch, Switch};
+use brain_hours::{Accuracy, AppType, Client, Hours, Put, Rule, Source, Span, Stretch, Switch};
 use brain_platform::clock::{day_start, week_start};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -150,6 +150,59 @@ fn first_client_frozen_once_asked() {
     h.put_span(&span("p", 20, 30, Some("b"), Source::Person))
         .unwrap();
     assert_eq!(h.first_client("p").unwrap(), Some("a".into()));
+}
+
+/// What placed a span may be gone when it is read again (a session no longer kept, reading
+/// sessions switched off): a reading that finds less leaves the span as it stands.
+#[test]
+fn a_weaker_reading_leaves_a_placed_span() {
+    let (_d, h) = hours();
+    let by = |client: Option<&str>, rule: Option<Rule>, source: Source| Span {
+        rule,
+        ..span("k", 0, 10, client, source)
+    };
+    let rules = |client, rule| by(client, rule, Source::Rules);
+    h.put_span(&rules(Some("a"), Some(Rule::Repository)))
+        .unwrap();
+    // Nothing decides now, or a rule further down the order does.
+    for weaker in [
+        rules(None, None),
+        rules(Some("b"), Some(Rule::Branch)),
+        rules(Some("b"), Some(Rule::Title)),
+    ] {
+        assert_eq!(h.put_span(&weaker).unwrap(), Put::Kept);
+        assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (10, 0));
+        assert_eq!(h.first_client("k").unwrap(), Some("a".into()));
+    }
+    // The same rule deciding otherwise, and a rule above it, are the machine's correction.
+    let again = rules(Some("b"), Some(Rule::Repository));
+    assert_eq!(h.put_span(&again).unwrap(), Put::Replaced);
+    assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (0, 10));
+    let line = rules(Some("a"), Some(Rule::Line));
+    assert_eq!(h.put_span(&line).unwrap(), Put::Replaced);
+    assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (10, 0));
+
+    // A client no longer worked for holds nothing.
+    let mut acme = Client {
+        id: "a".into(),
+        name: "Acme".into(),
+        active: false,
+        no_ai: false,
+    };
+    h.client_add(&acme).unwrap();
+    assert_eq!(h.put_span(&rules(None, None)).unwrap(), Put::Replaced);
+    assert_eq!(h.first_client("k").unwrap(), None);
+    // Nor does one that was removed.
+    acme.active = true;
+    h.client_add(&acme).unwrap();
+    h.put_span(&line).unwrap();
+    h.client_remove("a", 1).unwrap();
+    assert_eq!(h.put_span(&rules(None, None)).unwrap(), Put::Replaced);
+
+    // Only the rules' own reading is held to this: the person's word replaces what it names.
+    h.put_span(&rules(Some("b"), Some(Rule::Line))).unwrap();
+    let person = by(None, None, Source::Person);
+    assert_eq!(h.put_span(&person).unwrap(), Put::Replaced);
 }
 
 #[test]

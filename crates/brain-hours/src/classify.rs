@@ -53,9 +53,9 @@ pub struct Decision {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Recorded {
-    /// Spans written, one per piece of the segment.
+    /// Spans written or left to stand, one per piece of the segment.
     pub pieces: u32,
-    /// Those placed on a client.
+    /// Those on a client.
     pub placed: u32,
 }
 
@@ -262,9 +262,16 @@ pub fn record(
             rule: decision.rule,
             written_at_ms: now_ms,
         })?;
-        if matches!(put, Put::Written | Put::Replaced) {
-            out.pieces += 1;
-            out.placed += u32::from(placed);
+        match put {
+            Put::Written | Put::Replaced => {
+                out.pieces += 1;
+                out.placed += u32::from(placed);
+            }
+            Put::Kept => {
+                out.pieces += 1;
+                out.placed += 1;
+            }
+            Put::Locked | Put::Off => {}
         }
         start = end;
     }
