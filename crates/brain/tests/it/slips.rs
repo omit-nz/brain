@@ -820,3 +820,48 @@ fn an_ask_cut_from_a_room_read_reply_still_counts_as_unshown() {
     });
     assert_eq!(said, "2 slips posted");
 }
+
+/// An escape string a post leaves open must not eat the posts printed after it, which count as
+/// shown.
+#[test]
+fn an_open_escape_in_one_post_hides_none_of_the_asks_after_it() {
+    for command in ["read", "new"] {
+        let h = home();
+        two_asks(&h);
+        h.put(
+            "rooms/lane-ana/20261206T050000Z-log.md",
+            "---\nauthor: bo\n---\nbuild log \u{1b}]8;;half a link\n",
+        );
+        let said = h.run(&["room", command, "--room", "lane-ana", "--as", "ana"]);
+        assert!(
+            said.contains("the export is in") && said.contains("spring catalogue"),
+            "{command}: {said}"
+        );
+        assert!(!said.contains('\u{1b}'), "{command}: {said:?}");
+    }
+}
+
+#[test]
+fn the_name_a_room_read_call_gives_wins_over_the_servers() {
+    let said = after_reading(|h| {
+        let mut m = Mcp::start_as(h, "bo");
+        let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana"}));
+        assert!(!err, "{text}");
+    });
+    assert_eq!(said, "0 slips posted");
+}
+
+#[test]
+fn a_named_room_read_marks_nothing_seen() {
+    let h = home();
+    two_asks(&h);
+    h.run(&["room", "read", "--room", "lane-ana", "--as", "ana"]);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana"}));
+    assert!(!err, "{text}");
+    let new = h.run(&["room", "new", "--room", "lane-ana", "--as", "ana"]);
+    assert!(
+        new.contains("the export is in") && new.contains("spring catalogue"),
+        "{new}"
+    );
+}

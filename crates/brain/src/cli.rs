@@ -1320,7 +1320,9 @@ fn post_lines(page: &room::Page) -> Vec<String> {
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
         }
     }
-    lines
+    // Each line alone: an escape string one post leaves open must not eat the ones after it,
+    // which count as shown.
+    lines.iter().map(|l| terminal(l)).collect()
 }
 
 fn clients_action(action: ClientsAction) -> clients_cmd::Action {
