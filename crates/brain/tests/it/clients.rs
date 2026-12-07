@@ -50,8 +50,19 @@ fn an_agent_adds_and_tightens_but_never_loosens_by_adding() {
         json!({"action": "add", "client": "c1", "name": "Acme Ltd", "no_ai": false}),
     );
     assert!(!err, "{said}");
+    assert_eq!(
+        said,
+        "clients: Acme (c1) is on the list; it is marked no-ai, so it keeps its name"
+    );
     let list = h.run(&["clients", "list"]);
-    assert!(list.contains("c1  Acme Ltd  no-ai"), "{list}");
+    assert!(list.contains("c1  Acme  no-ai"), "{list}");
+    // A name is one line: a second line would read as another client's.
+    let (said, err) = m.text(
+        "clients",
+        json!({"action": "add", "client": "c7", "name": "Gamma\nc1  Acme  no-ai"}),
+    );
+    assert!(err, "{said}");
+    assert!(!h.run(&["clients", "list"]).contains("Gamma"));
     h.run(&["clients", "add", "c1", "Acme"]);
     assert!(h.run(&["clients"]).contains("no-ai"));
     let (said, err) = m.text("clients", json!({"action": "sign", "project": "p1"}));
@@ -327,11 +338,15 @@ fn import_old_never_loosens() {
     let mut index = old_index("noAi");
     index["noAi"] = json!([{"companyId": "mine", "name": "Mine", "domains": [],
         "contactNames": [], "contactEmails": []}]);
+    index["companies"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "c9", "name": "Two\nlines", "status": "client"}));
     let file = old_list(&h, "match-index:5", &index);
     let said = h.run(&["clients", "import-old", &file]);
     assert_eq!(
         said.trim(),
-        "clients: nothing new in the old list; 1 more marked no-ai; 1 left out for its name"
+        "clients: nothing new in the old list; 1 more marked no-ai; 2 left out for its name"
     );
     let list = h.run(&["clients"]);
     assert!(list.contains("c2  Hush  no-ai"), "{list}");

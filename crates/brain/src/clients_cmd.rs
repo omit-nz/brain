@@ -64,6 +64,11 @@ fn fits(texts: &[&str]) -> anyhow::Result<()> {
     if texts.iter().any(|t| t.chars().count() > TEXT_CHARS) {
         bail!("a name, id or value is at most {TEXT_CHARS} characters");
     }
+    // A line break in a name would read as another client's line in the list and as brain's own
+    // words in a window.
+    if texts.iter().any(|t| t.chars().any(char::is_control)) {
+        bail!("a name, id or value is one line of plain text");
+    }
     Ok(())
 }
 
@@ -92,7 +97,17 @@ pub fn apply(hours: &Hours, action: Action, now_ms: i64) -> anyhow::Result<Strin
                 active: true,
                 no_ai,
             })?;
-            format!("clients: {name} ({id}) is on the list")
+            let dir = hours.directory()?;
+            match dir
+                .client(&id)
+                .map(|c| &c.name)
+                .filter(|kept| **kept != name)
+            {
+                None => format!("clients: {name} ({id}) is on the list"),
+                Some(kept) => format!(
+                    "clients: {kept} ({id}) is on the list; it is marked no-ai, so it keeps its name"
+                ),
+            }
         }
         Action::Domain { client, domain } => {
             hours.domain_add(&client, &domain)?;
