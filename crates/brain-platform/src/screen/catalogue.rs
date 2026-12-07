@@ -1,5 +1,5 @@
 /// A host as it is compared: no port, no closing dot, lowercase, and an IPv6 address without
-/// its brackets in its shortest form, as a browser shows it.
+/// its brackets in one form however it was written.
 pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
         Some((h, port))
