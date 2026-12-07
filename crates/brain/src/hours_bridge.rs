@@ -46,20 +46,30 @@ pub enum Gap {
     Missing,
     Locked,
     Unreadable,
+    /// The capture's file was read, and the pass failed after: on the rooms, the sessions or
+    /// hours' own store.
+    Failed,
 }
 
 impl Gap {
-    const ALL: [(Gap, &str); 3] = [
+    const ALL: [(Gap, &str); 4] = [
         (Gap::Missing, "missing"),
         (Gap::Locked, "locked"),
         (Gap::Unreadable, "unreadable"),
+        (Gap::Failed, "failed"),
     ];
+
+    fn word(self) -> &'static str {
+        let (_, word) = Gap::ALL[self as usize];
+        word
+    }
 
     pub fn why(self) -> &'static str {
         match self {
             Gap::Missing => "the capture's file is not there",
             Gap::Locked => "the capture's file is in use",
             Gap::Unreadable => "the capture's file cannot be read",
+            Gap::Failed => "the last count failed",
         }
     }
 }
@@ -174,41 +184,44 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     let (segments, unreadable_segments) = match read(old, since, now, &config.hours.terminals) {
         Ok(read) => read,
         Err(gap) => {
-            let word = Gap::ALL
-                .into_iter()
-                .find(|(g, _)| *g == gap)
-                .map(|(_, w)| w);
-            hours.set_setting(GAP, word)?;
+            hours.set_setting(GAP, Some(gap.word()))?;
             return Ok(Passed::Gap(gap));
         }
     };
-    let (lines, unreadable_posts) = hours_lines::read(vault, &config.me, &TimeZone::system())?;
-    let sessions = sessions::typing(dirs, now)?;
-    let signals = hours_lines::signals(&lines, sessions.as_ref());
-    let directory = hours.directory()?;
-    let now_ms = now.as_millisecond();
-    wait_at_gate("BRAIN_TEST_BRIDGE_GATE");
-    hours.transaction(|| {
-        // Switched off while the pass read: nothing is written, so it is no pass.
-        if !hours.is_on()? {
-            return Ok(Passed::Off);
-        }
-        let mut counted = Counted {
-            segments: segments.len(),
-            unreadable_segments,
-            unreadable_posts,
-            ..Counted::default()
-        };
-        for segment in &segments {
-            let wrote = record(segment, "seg:old", &directory, &hours, now_ms, &signals)?;
-            counted.pieces += wrote.pieces;
-            counted.placed += wrote.placed;
-        }
-        hours.set_setting(SINCE, Some(&now_ms.to_string()))?;
-        hours.set_setting(GAP, None)?;
-        hours.set_setting(PLACED_BY, Some(&placing_by))?;
-        Ok(Passed::Counted(counted))
-    })
+    let counted = (|| {
+        let (lines, unreadable_posts) = hours_lines::read(vault, &config.me, &TimeZone::system())?;
+        let sessions = sessions::typing(dirs, now)?;
+        let signals = hours_lines::signals(&lines, sessions.as_ref());
+        let directory = hours.directory()?;
+        let now_ms = now.as_millisecond();
+        wait_at_gate("BRAIN_TEST_BRIDGE_GATE");
+        hours.transaction(|| {
+            // Switched off while the pass read: nothing is written, so it is no pass.
+            if !hours.is_on()? {
+                return Ok(Passed::Off);
+            }
+            let mut counted = Counted {
+                segments: segments.len(),
+                unreadable_segments,
+                unreadable_posts,
+                ..Counted::default()
+            };
+            for segment in &segments {
+                let wrote = record(segment, "seg:old", &directory, &hours, now_ms, &signals)?;
+                counted.pieces += wrote.pieces;
+                counted.placed += wrote.placed;
+            }
+            hours.set_setting(SINCE, Some(&now_ms.to_string()))?;
+            hours.set_setting(GAP, None)?;
+            hours.set_setting(PLACED_BY, Some(&placing_by))?;
+            Ok(Passed::Counted(counted))
+        })
+    })();
+    // What was counted before is not current, and hours say so.
+    if counted.is_err() {
+        hours.set_setting(GAP, Some(Gap::Failed.word()))?;
+    }
+    counted
 }
 
 fn read(
