@@ -224,6 +224,15 @@ impl Index {
             .optional()?)
     }
 
+    /// Whether the index holds the note as the file `hash` names.
+    pub fn holds(&self, id: &uuid::Uuid, hash: &[u8; 32]) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.notes WHERE note = ?1 AND hash = ?2)",
+            rusqlite::params![id.to_string(), &hash[..]],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The indexed note `target` names, by id or by vault path; only notes the index holds,
     /// never another file in the vault.
     pub fn lookup(&self, target: &str) -> anyhow::Result<Option<Noted>> {

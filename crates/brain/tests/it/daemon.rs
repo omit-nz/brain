@@ -1788,3 +1788,57 @@ fn a_daemon_started_over_a_link_it_cannot_follow_says_so_and_exits() {
         || d.stderr(),
     );
 }
+
+/// A command saves a note while the daemon's pass is reading: the pass leaves it, and the daemon
+/// tries again soon, however long it waits between routine passes.
+#[test]
+fn a_pass_a_save_beat_is_tried_again_soon() {
+    let h = Home::new();
+    h.init();
+    let gate = h.home.path().join("gate");
+    std::fs::write(&gate, "").unwrap();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+            ("BRAIN_TEST_PASS_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    let waiting = gate.with_extension("waiting");
+    until("the pass is held", || waiting.exists(), || d.stderr());
+    let out = h
+        .brain()
+        .args(["add", "a note the pass did not see"])
+        .env("BRAIN_TEST_SAVE_WAIT_MS", "100")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    std::fs::remove_file(&waiting).unwrap();
+    until(
+        "the note is found",
+        || {
+            let v = h.json(&["search", "--json", "pass did not see"]);
+            !v["hits"].as_array().unwrap().is_empty()
+        },
+        || d.stderr(),
+    );
+}
+
+/// A save with the daemon running is found before the command replies, whoever indexes it.
+#[test]
+fn a_capture_waits_for_the_daemon() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::watching(&h);
+    d.wait_for_passes(1);
+    let out = h
+        .brain()
+        .args(["add", "pelicans nest on the island"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    let v = h.json(&["search", "--json", "pelicans"]);
+    assert_eq!(v["hits"].as_array().unwrap().len(), 1, "{v}");
+}

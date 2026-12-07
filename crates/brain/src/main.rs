@@ -19,6 +19,7 @@ mod plugin;
 mod post_write;
 mod room;
 mod runtime;
+mod save;
 mod sessions;
 mod setup;
 mod share;
