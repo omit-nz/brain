@@ -103,6 +103,9 @@ pub fn post(
     text: &str,
     title: Option<&str>,
 ) -> anyhow::Result<Posted> {
+    // A post that could never be written is refused as such, before anyone is looked up.
+    check_room(room)?;
+    check_name(author)?;
     let mut homes: Vec<String> = Vec::new();
     let names = asks::addressees(text, me);
     // Read once a post, not once an addressee; a post with none reads nothing.

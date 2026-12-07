@@ -720,6 +720,21 @@ fn a_reader_last_read_exactly_two_hours_ago_is_not_gone() {
 }
 
 #[test]
+fn a_bad_room_name_is_refused_as_one_before_any_addressee() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:13:58Z");
+    let out = h
+        .brain()
+        .args([
+            "--now", ASKED, "room", "post", "--room", "Lane Bo", "--as", "bo", ASK,
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("is not a room name"), "{err}");
+}
+
+#[test]
 fn a_reader_last_read_2h01_ago_is_gone() {
     let h = home();
     reads(&h, "lane-ana", "ana", "2026-12-06T03:13:58Z");
