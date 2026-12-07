@@ -1349,9 +1349,11 @@ async fn linking_again_with_the_session_kept_shows_no_code() {
     h.ask(WaRequest::Link, &serving.clock);
     serving.screen.window(0, "confirm").await;
     serving.screen.yes(0);
+    // Whoever sees the yes taken reads no failure of the link before it.
+    until("the yes taken", || h.request().is_none()).await;
+    assert_eq!(h.said(), "");
     serving.up(0).await;
     assert_eq!(h.state(), WaState::Linked);
-    assert_eq!(h.said(), "");
     assert!(h.reviewed());
     a_look().await;
     serving.clock.advance(Duration::from_secs(31));

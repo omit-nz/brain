@@ -532,6 +532,8 @@ impl Link {
         if let Err(e) = self.keys() {
             return self.finish(WaRequest::Link, &format!("{e:#}"));
         }
+        // What a link before this one came to is gone before the yes ends the ask.
+        self.say("")?;
         // The store starts nothing unless a link is still asked for.
         self.store()?.wa_start_linking(self.now())?;
         self.offered = false;
@@ -539,7 +541,7 @@ impl Link {
         self.retry = None;
         // A close still to be settled was of the link before this one.
         self.closed = None;
-        self.say("")
+        Ok(())
     }
 
     /// Makes the keys that are not there, and drops a stored session they do not open.
