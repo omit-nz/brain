@@ -851,3 +851,40 @@ fn a_walk_follows_one_note_of_a_name_and_no_link_to_itself() {
     assert_eq!(paths(&found("gamma"))[2..], ["a.md", "b.md"]);
     assert_eq!(paths(&found("delta")), ["z.md", "two/dup.md"]);
 }
+
+/// A room is one conversation: its best post keeps its place and the rest of its posts wait below
+/// the notes, so talk about a thing never buries the note that records it.
+#[test]
+fn a_rooms_other_posts_rank_below_the_notes() {
+    let f = Fixture::new();
+    for day in 1..=3 {
+        f.put(
+            &format!("rooms/chief/2026120{day}T000000Z-kiln.md"),
+            "kiln firing kiln firing kiln firing schedule\n",
+        );
+    }
+    f.put(
+        "rooms/lane/20261204T000000Z-kiln.md",
+        "kiln firing kiln firing schedule\n",
+    );
+    f.put(
+        "kiln.md",
+        "# Kiln\n\nThe kiln firing schedule is Tuesdays.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let hits = idx
+        .search(&query("kiln firing schedule"), None)
+        .unwrap()
+        .hits;
+    assert_eq!(
+        paths(&hits),
+        [
+            "rooms/lane/20261204T000000Z-kiln.md",
+            "rooms/chief/20261201T000000Z-kiln.md",
+            "kiln.md",
+            "rooms/chief/20261202T000000Z-kiln.md",
+            "rooms/chief/20261203T000000Z-kiln.md",
+        ]
+    );
+}

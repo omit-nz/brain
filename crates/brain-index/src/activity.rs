@@ -8,13 +8,16 @@ use std::path::Path;
 use brain_report::{Door, Event};
 use jiff::Timestamp;
 use jiff::civil::Date;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db;
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/activity/0001_activity.sql"),
     include_str!("../migrations/activity/0002_sends.sql"),
+    include_str!("../migrations/activity/0003_misses.sql"),
+    include_str!("../migrations/activity/0004_one_gap_a_question.sql"),
 ];
 
 pub struct Activity {
@@ -29,6 +32,30 @@ pub struct Gap {
     pub door: Door,
     pub query: String,
     pub area: Option<String>,
+}
+
+/// What a session said brain missed, as it said it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Miss {
+    pub id: i64,
+    pub at: Timestamp,
+    pub door: Door,
+    pub kind: String,
+    pub query: String,
+    pub expected: String,
+    pub truth: String,
+    pub source: String,
+    pub shown: Option<String>,
+}
+
+/// A miss as it is reported.
+pub struct Reported<'a> {
+    pub kind: &'a str,
+    pub query: &'a str,
+    pub expected: &'a str,
+    pub truth: &'a str,
+    pub source: &'a str,
+    pub shown: Option<&'a str>,
 }
 
 /// A day's report as ledgered: the bytes sent, their signature and what came of sending them.
@@ -186,18 +213,35 @@ impl Activity {
         Ok(day.map(|d| d.parse()).transpose()?)
     }
 
+    /// Logs a gap and gives its id and whether it is new. A question whose gap is already open
+    /// (`gaps_one_open`) is that gap asked again: it keeps its id and is last asked `at`, so a
+    /// question still being asked stays among the newest a recheck reads.
     pub fn log_gap(
         &self,
         at: Timestamp,
         door: Door,
         query: &str,
         area: Option<&str>,
-    ) -> anyhow::Result<i64> {
-        self.conn.execute(
-            "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)",
+    ) -> anyhow::Result<(i64, bool)> {
+        // One write lock over both steps, so no fill or withdraw closes the gap between them.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let new = tx.execute(
+            "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO NOTHING",
             params![at.to_string(), door.as_str(), query, area],
-        )?;
-        Ok(self.conn.last_insert_rowid())
+        )? > 0;
+        let id = if new {
+            tx.last_insert_rowid()
+        } else {
+            tx.query_row(
+                "UPDATE gaps SET at = max(at, ?1) WHERE filled_at IS NULL
+                 AND lower(trim(query)) = lower(trim(?2)) RETURNING id",
+                params![at.to_string(), query],
+                |r| r.get(0),
+            )?
+        };
+        tx.commit()?;
+        Ok((id, new))
     }
 
     /// Takes back a gap still open, and its count on `day`: it was no miss. Its row stays, so its
@@ -259,6 +303,63 @@ impl Activity {
             params![id, at.to_string()],
         )?;
         Ok(filled > 0)
+    }
+
+    pub fn report_miss(&self, at: Timestamp, door: Door, r: &Reported) -> anyhow::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO misses(at, door, kind, query, expected, truth, source, shown)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                at.to_string(),
+                door.as_str(),
+                r.kind,
+                r.query,
+                r.expected,
+                r.truth,
+                r.source,
+                r.shown
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Every reported miss, newest first.
+    pub fn misses(&self) -> anyhow::Result<Vec<Miss>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, at, door, kind, query, expected, truth, source, shown FROM misses
+             ORDER BY at DESC, id DESC",
+        )?;
+        let rows = st.query_map([], |r| {
+            let at: String = r.get(1)?;
+            Ok(Miss {
+                id: r.get(0)?,
+                at: at.parse().map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(e))
+                })?,
+                door: Door::parse(&r.get::<_, String>(2)?).unwrap_or(Door::Other),
+                kind: r.get(3)?,
+                query: r.get(4)?,
+                expected: r.get(5)?,
+                truth: r.get(6)?,
+                source: r.get(7)?,
+                shown: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// This store's own name, made the first time it is asked for, so a miss is told apart from
+    /// one with the same number in another store.
+    pub fn store_id(&self) -> anyhow::Result<String> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('store', ?1)",
+            [uuid::Uuid::now_v7().to_string()],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'store'", [], |r| {
+                r.get(0)
+            })?)
     }
 
     /// How many gaps were filled at or after `since`.
