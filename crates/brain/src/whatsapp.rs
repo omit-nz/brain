@@ -253,10 +253,13 @@ pub fn purge(
     if days.is_empty() && folders.is_empty() && store.wa_purges(&id)?.is_empty() {
         return Ok(());
     }
-    // A folder that is away has its files still, wherever it is.
+    // A folder that is away has its files still, wherever it is, and an empty stand-in for it (an
+    // unmounted drive's mount point) holds no folder of chats, which brain makes before any file
+    // in it: with none to look in, nothing is settled that cannot be seen.
+    let chats = store.save_folder(&id)?.join(render::FOLDER);
     ensure!(
-        is_folder(&vault.root),
-        "a held chat's files wait for your notes folder to be back"
+        is_folder(&vault.root.join(chats)),
+        "a held chat's files wait for your notes folder and its whatsapp folder to be back"
     );
     let mut failed = false;
     for day in days {
@@ -277,11 +280,6 @@ pub fn purge(
             Ok(_) => store.wa_day_stop(day.id)?,
             // Seen elsewhere, it was moved, which makes it theirs.
             Err(e) if e.kind() == ErrorKind::NotFound && day.moved => store.wa_day_stop(day.id)?,
-            // With no folder of chats either, it may be an empty stand-in for the person's, and
-            // what brain had said it would do settles nothing. brain makes that folder first.
-            Err(e)
-                if e.kind() == ErrorKind::NotFound
-                    && !chats_folder_stands(&vault.root, path.ancestors().nth(2)) => {}
             // brain was deleting it, and did.
             Err(e) if e.kind() == ErrorKind::NotFound && (day.removing || day.left.removes()) => {
                 store.wa_day_removed(day.id, now)?;
@@ -290,8 +288,8 @@ pub fn purge(
             Err(e) if e.kind() == ErrorKind::NotFound && day.left.unwritten() => {
                 store.wa_day_unwritten(day.id)?;
             }
-            // Otherwise a file that is not there settles nothing, since the folder may be an
-            // empty stand-in for the person's.
+            // Otherwise a file that is not there, with the folder of chats in sight, is not
+            // brain's to settle.
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(_) => failed = true,
         }
@@ -328,7 +326,7 @@ pub fn purge(
         let mut done = Vec::new();
         for (at, path) in folders {
             match remove_empty_within(&vault.root, Path::new(&path)) {
-                Ok(()) => done.push((at, folder_gone(&vault.root, Path::new(&path)))),
+                Ok(()) => done.push((at, !is_folder(&vault.root.join(&path)))),
                 Err(_) => failed = true,
             }
         }
@@ -381,21 +379,6 @@ pub fn tend(
         .collect();
     ensure!(failed.is_empty(), "{}", failed.join("\nwhatsapp: "));
     Ok(())
-}
-
-/// Whether the folder of chats `chats`, relative to the notes folder `root`, is there. Where it
-/// is not, an empty stand-in for the person's notes folder (an unmounted drive's mount point)
-/// looks as the real one does with nothing of brain's in it, and a missing file or folder settles
-/// nothing.
-fn chats_folder_stands(root: &Path, chats: Option<&Path>) -> bool {
-    chats.is_some_and(|chats| is_folder(&root.join(chats)))
-}
-
-/// Whether the folder `rel` of a chat, in the notes folder `root`, is gone: not there while the
-/// folder of chats it is in is. Where that is not either, it may be an empty stand-in for the
-/// notes folder, which says nothing of what was in it.
-fn folder_gone(root: &Path, rel: &Path) -> bool {
-    chats_folder_stands(root, rel.parent()) && !is_folder(&root.join(rel))
 }
 
 /// Takes out of the index and the traces what is left there of words that were edited or
@@ -947,6 +930,11 @@ pub(super) mod tests {
                 .unwrap();
         }
 
+        /// The folder of chats, which a purge looks in: brain makes it before any file in it.
+        fn chats_folder(&self) {
+            create_dir_private(&self.vault.root.join("0-inbox/whatsapp")).unwrap();
+        }
+
         fn queued(&self) -> Vec<String> {
             let queued = self.store().wa_purges(&self.vault_id()).unwrap();
             queued.into_iter().map(|(_, path, _)| path).collect()
@@ -1442,6 +1430,7 @@ pub(super) mod tests {
     #[test]
     fn a_purge_waits_for_a_notes_folder_that_is_away() {
         let h = home();
+        h.chats_folder();
         let mut idx = h.index();
         h.put("chat/day.md");
         h.queue("chat/day.md");
@@ -1488,6 +1477,7 @@ pub(super) mod tests {
     #[test]
     fn a_purge_takes_the_traces_itself() {
         let h = home();
+        h.chats_folder();
         let mut idx = h.index();
         h.put("chat/day.md");
         idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
@@ -2008,6 +1998,7 @@ pub(super) mod tests {
     #[test]
     fn nothing_queued_is_nothing_to_wait_for() {
         let h = home();
+        h.chats_folder();
         let mut idx = h.index();
         // The vault is one the store knows.
         h.queue("chat");
@@ -2040,6 +2031,7 @@ pub(super) mod tests {
     #[test]
     fn what_a_purge_cannot_delete_stays_queued_and_the_rest_goes() {
         let h = home();
+        h.chats_folder();
         let mut idx = h.index();
         h.put("chat/day.md");
         h.put("mine.md");
@@ -2062,6 +2054,7 @@ pub(super) mod tests {
     #[test]
     fn a_purge_takes_no_folder_with_what_is_in_it() {
         let h = home();
+        h.chats_folder();
         let mut idx = h.index();
         h.put("chat/day.md/mine.md");
         h.put("chat/theirs.md");

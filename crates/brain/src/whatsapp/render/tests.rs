@@ -1554,26 +1554,45 @@ fn a_folder_removed_before_the_hold_is_not_on_record_after_it() {
     );
 }
 
-/// A limit: a purge that finds no folder of chats to look in (here `whatsapp` itself is missing)
-/// cannot tell that the folder is gone, takes its queue entry off and leaves the record, and
-/// nothing drops it after.
+/// A purge that finds no folder of chats to look in (here `whatsapp` itself is missing) cannot
+/// see what it would settle: it says it waits, leaves every queued file and folder and the record,
+/// and finishes when the folder is there again.
 #[test]
-fn a_purge_that_finds_no_folder_of_chats_leaves_the_record_for_good() {
+fn a_purge_that_finds_no_folder_of_chats_waits_and_finishes_when_it_is_back() {
     let h = chats();
     let ana = chat(&h, 1, "Ana");
     line(&h, ana, "07:00", "one");
     write(&h, ana);
-    remove_any(&h.vault.root.join("0-inbox/whatsapp")).unwrap();
-
+    let chats_folder = h.vault.root.join("0-inbox/whatsapp");
+    remove_any(&chats_folder).unwrap();
     hold(&h, 1, HeldBy::Person, Delete::Now);
-    look(&h);
-    look(&h);
 
+    let said = try_purge(&h).unwrap_err();
+    try_purge(&h).unwrap_err();
+
+    assert!(format!("{said:#}").contains("wait"), "{said:#}");
     assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+    assert_eq!(
+        texts(&h, "SELECT path FROM wa_purge_dirs ORDER BY path"),
+        [
+            "0-inbox/whatsapp/Ana".to_string(),
+            "_archive/0-inbox/whatsapp/Ana".to_string()
+        ]
+    );
+    assert_ne!(texts(&h, "SELECT path FROM wa_purge"), Vec::<String>::new());
+
+    create_dir_private(&chats_folder).unwrap();
+    purge(&h);
+
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders"),
+        Vec::<String>::new()
+    );
     assert_eq!(
         texts(&h, "SELECT path FROM wa_purge_dirs"),
         Vec::<String>::new()
     );
+    assert_eq!(texts(&h, "SELECT path FROM wa_purge"), Vec::<String>::new());
 }
 
 /// A limit: an unhold does not drop the record of a held chat's folder, which is then the
@@ -1612,9 +1631,36 @@ fn a_purge_in_an_empty_stand_in_for_the_notes_folder_leaves_the_record() {
     write(&h, ana);
     hold(&h, 1, HeldBy::Person, Delete::Now);
 
-    purge_a_stand_in(&h);
+    purge_a_stand_in(&h).unwrap_err();
 
     assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+}
+
+/// What a hold queued is not settled by a purge that cannot see it, an empty stand-in for the notes
+/// folder (an unmounted drive's mount point) being no sight of the real one: when the real folder
+/// is back the next purge removes what brain wrote and nothing of the person's.
+#[test]
+fn a_purge_in_an_empty_stand_in_waits_and_the_next_one_removes_what_brain_wrote() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    let mine = "0-inbox/whatsapp/Ana/mine.md";
+    h.put(mine);
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+
+    let said = purge_a_stand_in(&h).unwrap_err();
+    assert!(format!("{said:#}").contains("wait"), "{said:#}");
+    assert!(there(&h, ANA) && there(&h, MARK), "the stand-in settled it");
+    purge(&h);
+
+    assert!(!there(&h, ANA) && !there(&h, MARK));
+    assert_eq!(read(&h, mine), "words");
+    assert_eq!(texts(&h, "SELECT path FROM wa_purge"), Vec::<String>::new());
+    assert_eq!(
+        texts(&h, "SELECT path FROM wa_purge_dirs"),
+        Vec::<String>::new()
+    );
 }
 
 /// A held chat's folder with a file of the person's in it stays out of search whatever is done to
@@ -2032,16 +2078,17 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// A purge while the notes folder is an empty stand-in for the person's.
-fn purge_a_stand_in(h: &Home) {
+/// A purge while the notes folder is an empty stand-in for the person's, and what it says.
+fn purge_a_stand_in(h: &Home) -> anyhow::Result<()> {
     let root = h.vault.root.clone();
     let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
     let away = name.with_extension("away");
     rename_within(parent, name, &away).unwrap();
     create_dir_private(&root).unwrap();
-    purge(h);
+    let said = try_purge(h);
     remove_any(&root).unwrap();
     rename_within(parent, &away, name).unwrap();
+    said
 }
 
 /// A first write cut before its record leaves a file only that record knows of, so finding none
@@ -2052,7 +2099,7 @@ fn a_stand_in_folder_does_not_forget_a_cut_write() {
     cut(&h, club);
     hold(&h, 2, HeldBy::Crm, Delete::Now);
 
-    purge_a_stand_in(&h);
+    purge_a_stand_in(&h).unwrap_err();
     purge(&h);
 
     assert!(!there(&h, ANA));
@@ -2066,7 +2113,7 @@ fn a_stand_in_folder_does_not_settle_a_day_being_removed() {
     hold(&h, 2, HeldBy::Crm, Delete::Now);
     h.run("UPDATE wa_days SET removing = 1");
 
-    purge_a_stand_in(&h);
+    purge_a_stand_in(&h).unwrap_err();
     purge(&h);
 
     assert!(!there(&h, ANA));
@@ -2203,10 +2250,15 @@ fn cut(h: &Home, chat: i64) {
 }
 
 fn purge(h: &Home) {
+    try_purge(h).unwrap();
+}
+
+/// `purge`, with what it says.
+fn try_purge(h: &Home) -> anyhow::Result<()> {
     let mut idx = h.index();
     idx.reindex(&h.vault, Timestamp::UNIX_EPOCH).unwrap();
     let now = Timestamp::UNIX_EPOCH;
-    crate::whatsapp::purge(&h.dirs, &h.store(), &h.vault, &mut idx, now).unwrap();
+    crate::whatsapp::purge(&h.dirs, &h.store(), &h.vault, &mut idx, now)
 }
 
 #[test]
