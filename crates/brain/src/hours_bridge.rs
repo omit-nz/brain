@@ -3,7 +3,8 @@
 //! only the segment rows and the kind of each app: a title or an address is held for the pass
 //! and written nowhere.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use brain_hours::{AppType, FILE, Hours, Segment, record};
@@ -185,13 +186,23 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     };
     // Read before the directory is: a change that lands during the pass leaves the counts apart.
     let version = hours.setting(DIRECTORY)?.unwrap_or_default();
-    let placing_by = format!("{version} {} {:?}", old.display(), config.hours.terminals);
     let placed_by = hours.setting(PLACED_BY)?;
-    let since = hours
-        .setting(SINCE)?
-        .filter(|_| placed_by.as_ref() == Some(&placing_by))
-        .and_then(|ms| ms.parse().ok());
-    let (segments, unreadable_segments) = match read(old, since, now, &config.hours.terminals) {
+    let since = hours.setting(SINCE)?;
+    // A pass reads from the oldest segment again when what places them has changed: the
+    // directory, the capture's file, or the kind of an app.
+    let read = || {
+        let conn = open(old)?;
+        let kinds = kinds(&conn, &config.hours.terminals).map_err(|e| gap(Some(&e)))?;
+        let mut hash = DefaultHasher::new();
+        kinds.hash(&mut hash);
+        let placing_by = format!("{version} {} {:016x}", old.display(), hash.finish());
+        let since = since
+            .filter(|_| placed_by.as_ref() == Some(&placing_by))
+            .and_then(|ms| ms.parse().ok());
+        let read = segments(&conn, since, now, &kinds).map_err(|e| gap(Some(&e)))?;
+        Ok::<_, Gap>((read, placing_by))
+    };
+    let ((segments, unreadable_segments), placing_by) = match read() {
         Ok(read) => read,
         Err(gap) => {
             hours.set_setting(GAP, Some(gap.word()))?;
@@ -234,18 +245,12 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     counted
 }
 
-fn read(
-    old: &Path,
-    since_ms: Option<i64>,
-    now: Timestamp,
-    terminals: &[String],
-) -> Result<(Vec<Segment>, usize), Gap> {
-    let conn = match db::open_read_only(old) {
-        Ok(Some(conn)) => conn,
-        Ok(None) => return Err(Gap::Missing),
-        Err(e) => return Err(gap(e.downcast_ref())),
-    };
-    segments(&conn, since_ms, now, terminals).map_err(|e| gap(Some(&e)))
+fn open(old: &Path) -> Result<Connection, Gap> {
+    match db::open_read_only(old) {
+        Ok(Some(conn)) => Ok(conn),
+        Ok(None) => Err(Gap::Missing),
+        Err(e) => Err(gap(e.downcast_ref())),
+    }
 }
 
 fn gap(e: Option<&rusqlite::Error>) -> Gap {
@@ -255,6 +260,35 @@ fn gap(e: Option<&rusqlite::Error>) -> Gap {
     }
 }
 
+/// The kind of each app, by its bundle id in lowercase, as the capture compares them; `None` for
+/// a kind kept in a form no kind has, which leaves that app's segments unread. An app the
+/// config's `terminals` names is a terminal whatever the capture keeps.
+fn kinds(
+    conn: &Connection,
+    terminals: &[String],
+) -> rusqlite::Result<BTreeMap<String, Option<String>>> {
+    let mut apps = conn.prepare("SELECT bundle_id, type FROM screen_apps")?;
+    let rows = apps.query_map([], |r| {
+        let app_type = r.get::<_, Option<String>>(1).map(Option::unwrap_or_default);
+        Ok((r.get::<_, String>(0)?, app_type.ok()))
+    })?;
+    let mut kinds = BTreeMap::new();
+    for row in rows {
+        match row {
+            Ok((bundle_id, app_type)) => {
+                kinds.insert(bundle_id.to_ascii_lowercase(), app_type);
+            }
+            Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
+            // An app row with no bundle id is no segment's.
+            Err(_) => {}
+        }
+    }
+    for terminal in terminals {
+        kinds.insert(terminal.to_ascii_lowercase(), Some("terminal".into()));
+    }
+    Ok(kinds)
+}
+
 /// The closed segments that ended since the day before `since_ms`, and how many rows were left
 /// out because a value in them is not what a segment keeps. The capture keeps seconds; hours
 /// keep milliseconds.
@@ -262,26 +296,8 @@ fn segments(
     conn: &Connection,
     since_ms: Option<i64>,
     now: Timestamp,
-    terminals: &[String],
+    kinds: &BTreeMap<String, Option<String>>,
 ) -> rusqlite::Result<(Vec<Segment>, usize)> {
-    // The kind of each app, by its bundle id in lowercase, as the capture compares them; `None`
-    // for a kind kept in a form no kind has, which leaves that app's segments unread.
-    let mut apps = conn.prepare("SELECT bundle_id, type FROM screen_apps")?;
-    let rows = apps.query_map([], |r| {
-        let app_type = r.get::<_, Option<String>>(1).map(Option::unwrap_or_default);
-        Ok((r.get::<_, String>(0)?, app_type.ok()))
-    })?;
-    let mut types = HashMap::new();
-    for row in rows {
-        match row {
-            Ok((bundle_id, app_type)) => {
-                types.insert(bundle_id.to_ascii_lowercase(), app_type);
-            }
-            Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
-            // An app row with no bundle id is no segment's.
-            Err(_) => {}
-        }
-    }
     let from = since_ms.map_or(0, |ms| (ms - AGAIN_MS).div_euclid(1000));
     let mut stmt = conn.prepare(
         "SELECT uid, bundle_id, title, url, started_at, ended_at, private FROM screen_segments
@@ -292,14 +308,10 @@ fn segments(
             Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.unwrap_or_default())
         };
         let bundle_id = text(1)?;
-        let app_type = if terminals.iter().any(|t| t.eq_ignore_ascii_case(&bundle_id)) {
-            AppType::Terminal
-        } else {
-            match types.get(&bundle_id.to_ascii_lowercase()) {
-                Some(None) => return Ok(None),
-                Some(Some(app_type)) => AppType::parse(app_type),
-                None => AppType::parse(""),
-            }
+        let app_type = match kinds.get(&bundle_id.to_ascii_lowercase()) {
+            Some(None) => return Ok(None),
+            Some(Some(app_type)) => AppType::parse(app_type),
+            None => AppType::parse(""),
         };
         Ok(Some(Segment {
             uid: r.get(0)?,

@@ -495,7 +495,8 @@ fn bridge_reads_no_text_table() {
 }
 
 /// Time the app rule placed is read again when the app becomes a terminal, whether the capture
-/// types it so or the config names it.
+/// types it so or the config names it, with nothing else changed. The segments here end a week
+/// before the pass, past what a pass reads again on its own.
 #[test]
 fn an_app_that_becomes_a_terminal_loses_what_its_sign_placed() {
     let b = Bridge::with(&[
@@ -526,7 +527,6 @@ fn an_app_that_becomes_a_terminal_loses_what_its_sign_placed() {
             [],
         )
         .unwrap();
-    b.h.run(&["clients", "add", "c3", "Cirrus"]);
     b.pass(NOW);
     assert_eq!(placed("browser"), None);
 }
