@@ -97,7 +97,7 @@ impl Store {
         let source = self.home(vault)?;
         let raw = vault
             .read(made.rel)
-            .map_err(|why| anyhow::anyhow!("{}: {why}", made.rel.display()))?;
+            .map_err(|why| anyhow::anyhow!("{}: {}", made.rel.display(), why.describe()))?;
         let note = Note::parse(made.rel, &raw, vault.layout.place(made.rel));
         let path = vault.root.join(made.rel);
         let (size, mtime_ns) = stat(&path)?;

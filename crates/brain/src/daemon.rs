@@ -554,7 +554,7 @@ fn serve(
                     if !rekeyed {
                         rekeyed = import::rekey_if_free(dirs, &vault);
                     }
-                    routine = r.removed == 0;
+                    routine = r.removed == 0 && r.beaten == 0;
                     let wait = backstop(took, std::mem::replace(&mut took_before, took));
                     let wait = test_ms("BRAIN_TEST_BACKSTOP_MS").unwrap_or(wait);
                     // And a pass comes when that falls due, however dear passes are.
