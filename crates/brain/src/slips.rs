@@ -93,7 +93,8 @@ pub fn due(
             );
             let mut shown = false;
             for (r, f) in &delivered {
-                for reading in &readings {
+                // The asker's own read shows its ask to nobody, a handoff to its own name too.
+                for reading in readings.iter().filter(|r| r.reader != m.author) {
                     let key = (r.to_string(), reading.reader.clone());
                     // A seen set that cannot be read counts as shown: a slip is raised on what
                     // brain knows, never on a read that failed.
@@ -535,6 +536,40 @@ mod tests {
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn an_ask_read_only_by_its_asker_is_a_slip() {
+        let (_d, data, vault) = home();
+        let me = "ana [a1b2c3]";
+        reads(&vault, data.path(), "lane-ana", me, "2026-12-06T04:44:29Z");
+        let ask = "For ana: next session, resume the export.";
+        post(
+            &vault,
+            data.path(),
+            "lane-ana",
+            me,
+            "2026-12-06T05:13:42Z",
+            ask,
+        );
+        room::read_new(
+            &vault,
+            data.path(),
+            "lane-ana",
+            me,
+            ts("2026-12-06T05:20:00Z"),
+            room::keep_all,
+            |p| ((), p.posts.len()),
+        )
+        .unwrap();
+        let one = due(
+            &vault,
+            data.path(),
+            ts("2026-12-06T07:44:00Z"),
+            ts("2026-12-06T04:52:36Z"),
+        )
+        .unwrap();
+        assert_eq!(kinds(&one), [("unshown", "ana", "lane-ana")]);
     }
 
     #[test]
