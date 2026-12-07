@@ -73,9 +73,18 @@ pub fn addressees(body: &str, me: &str) -> Vec<String> {
     // The person is not a session that can be gone: asks for them travel through `due`.
     let me = name(me);
     let parts = rest[..end].split([',', '&']).flat_map(|p| p.split(" and "));
-    // An aside before a name leaves its bracket there, which is not where the name is cut.
+    // An aside before a name leaves its bracket there, with or without a "the" before it, which
+    // is not where the name is cut.
     let opening = |c: char| c.is_whitespace() || "([".contains(c);
-    for n in parts.map(|p| name(p.trim_start_matches(opening))) {
+    let named = |p: &str| {
+        let p = p.trim_start_matches(opening);
+        name(
+            p.strip_prefix("the ")
+                .unwrap_or(p)
+                .trim_start_matches(opening),
+        )
+    };
+    for n in parts.map(named) {
         if !n.is_empty() && n != me && !names.contains(&n) {
             names.push(n);
         }
@@ -297,6 +306,7 @@ mod tests {
             "For ana, bo & carol: x",
             "For ana & bo, & carol: x",
             "For (urgent) ana, [re the draft] bo and carol: x",
+            "For the (new) ana, bo and the [c] (new) carol: x",
         ] {
             assert_eq!(addressees(body, ""), ["ana", "bo", "carol"], "{body}");
         }

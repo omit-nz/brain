@@ -16,6 +16,7 @@ CREATE TABLE slips (
     title TEXT NOT NULL,
     rel TEXT NOT NULL,
     what TEXT,
+    posting TEXT,
     posted TEXT,
     UNIQUE (ask, owes, kind)
 );

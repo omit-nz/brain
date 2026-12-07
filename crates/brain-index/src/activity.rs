@@ -91,6 +91,8 @@ pub struct Slip {
     pub title: String,
     pub rel: String,
     pub what: Option<String>,
+    /// The room its post was last being written to.
+    pub posting: Option<String>,
     pub posted: Option<Timestamp>,
 }
 
@@ -419,6 +421,15 @@ impl Activity {
         Ok(out)
     }
 
+    /// Kept before a slip's post is written, so a later tick knows where to look for it.
+    pub fn mark_slip_posting(&self, id: i64, room: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE slips SET posting = ?2 WHERE id = ?1",
+            params![id, room],
+        )?;
+        Ok(())
+    }
+
     pub fn mark_slip_posted(&self, id: i64, at: Timestamp) -> anyhow::Result<()> {
         self.conn.execute(
             "UPDATE slips SET posted = ?2 WHERE id = ?1 AND posted IS NULL",
@@ -444,7 +455,8 @@ impl Activity {
 
     fn slips_where(&self, only: &str) -> anyhow::Result<Vec<Slip>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT id, at, source, kind, ask, room, asker, owes, asked_at, title, rel, what, posted
+            "SELECT id, at, source, kind, ask, room, asker, owes, asked_at, title, rel, what, posted,
+                    posting
              FROM slips WHERE {only} ORDER BY at DESC, id DESC"
         ))?;
         let time = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<Timestamp> {
@@ -466,6 +478,7 @@ impl Activity {
                 title: r.get(9)?,
                 rel: r.get(10)?,
                 what: r.get(11)?,
+                posting: r.get(13)?,
                 posted: r
                     .get::<_, Option<String>>(12)?
                     .map(|t| {

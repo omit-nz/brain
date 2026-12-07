@@ -92,8 +92,14 @@ pub fn due(
                     .filter(|p| p.4.copy_of.as_deref() == Some(m.id.as_str()))
                     .map(|p| (p.1.as_str(), p.2.as_str())),
             );
+            // A copy takes its original's file name, so each room the addressee reads is looked
+            // in too: a copy shown in a room since removed, or one that cannot be listed, stays
+            // shown.
+            let rooms: std::collections::BTreeSet<&str> = (delivered.iter().map(|d| d.0))
+                .chain(readings.iter().map(|r| r.room.as_str()))
+                .collect();
             let mut shown = false;
-            for (r, f) in &delivered {
+            for r in rooms {
                 // The asker's own read shows its ask to nobody, a handoff to its own name too.
                 for reading in readings.iter().filter(|r| r.reader != m.author) {
                     let key = (r.to_string(), reading.reader.clone());
@@ -104,7 +110,8 @@ pub fn due(
                             .map_err(|e| eprintln!("slips: {e:#}"))
                             .ok()
                     });
-                    shown |= seen.as_ref().is_none_or(|s| s.contains(*f));
+                    shown |= (seen.as_ref())
+                        .is_none_or(|s| delivered.iter().any(|(_, f)| s.contains(*f)));
                 }
             }
             let answered = || {
@@ -195,7 +202,7 @@ pub fn tick(
         if posted == MOST_POSTED {
             break;
         }
-        match post(vault, data, &readers, config, now, &slip) {
+        match post(vault, data, &readers, config, &activity, now, &slip) {
             Ok(wrote) => {
                 activity.mark_slip_posted(slip.id, now)?;
                 posted += usize::from(wrote);
@@ -206,40 +213,35 @@ pub fn tick(
     Ok(posted)
 }
 
-/// Posts `slip` to the slips room, unless a room it may have gone to holds its post already: true
-/// when it wrote.
+/// Posts `slip` to the slips room, unless the room an earlier tick was posting it to holds it
+/// already: true when it wrote. The room is kept before the write, so a crash between posting and
+/// marking never posts it twice, and a room that cannot be looked in holds the slip back.
 fn post(
     vault: &Vault,
     data: &Path,
     readers: &asks::Readers,
     config: &Config,
+    activity: &Activity,
     now: Timestamp,
     slip: &Slip,
 ) -> anyhow::Result<bool> {
-    // Where the asker hears it: the room it read last that is still there.
-    let homes: Vec<String> = readers
-        .of(data, &slip.asker)
-        .into_iter()
-        .map(|r| r.room)
-        .filter(|r| vault.root.join(room::folder(r)).is_dir())
-        .collect();
-    let to = match &config.rooms.slips {
-        Some(r) => r.clone(),
-        None => homes.first().unwrap_or(&slip.room).clone(),
-    };
-    // Every room a post of it may have gone to on an earlier tick as the asker moved since, the
-    // configured room and the ask's own: a crash between posting and marking never posts it twice.
     let key = Some((slip.ask.clone(), slip.owes.clone()));
-    let mut rooms: Vec<&String> = config.rooms.slips.iter().chain(&homes).collect();
-    rooms.push(&slip.room);
-    rooms.dedup();
-    for r in rooms {
-        for p in posts_in(vault, r, slip.asked_at) {
+    if let Some(r) = &slip.posting {
+        for p in room::posts_since(vault, r, slip.asked_at)? {
             if p.read.is_ok_and(|m| m.slip_of == key) {
                 return Ok(false);
             }
         }
     }
+    // Where the asker hears it: the room it read last that is still there.
+    let to = match &config.rooms.slips {
+        Some(r) => r.clone(),
+        None => (readers.of(data, &slip.asker).into_iter())
+            .map(|r| r.room)
+            .find(|r| vault.root.join(room::folder(r)).is_dir())
+            .unwrap_or_else(|| slip.room.clone()),
+    };
+    activity.mark_slip_posting(slip.id, &to)?;
     let text = format!(
         "Slip: {} asked {} in {} at {}, and {} has not been shown it. {}. Post: {}",
         slip.asker,
@@ -382,6 +384,11 @@ pub fn cases(
     for s in activity.slips()?.iter().rev() {
         let key = format!("{store}/{}", s.id);
         if folded.contains(&key.as_str()) {
+            continue;
+        }
+        // A case is folded once: one whose ask cannot be read now waits for a later run.
+        if let Err(e) = room::posts_since(vault, &s.room, s.asked_at) {
+            eprintln!("slips: {e:#}");
             continue;
         }
         // Every post from the ask to the slip, in any room.

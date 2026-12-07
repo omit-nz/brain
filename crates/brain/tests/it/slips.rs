@@ -527,3 +527,66 @@ fn a_report_owed_by_no_name_is_refused() {
     );
     assert!(!h.run(&["slips"]).contains("reported"));
 }
+
+/// ana is shown both copies in lane-ana, where brain delivered them.
+fn shown_both(h: &Home) {
+    two_asks(h);
+    at(
+        h,
+        "2026-12-06T05:22:36Z",
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    assert_eq!(tick(h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+#[test]
+fn an_ask_shown_in_a_room_since_removed_stays_shown() {
+    let h = home();
+    shown_both(&h);
+    fs::remove_dir_all(h.vault.path().join("rooms/lane-ana")).unwrap();
+    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ask_shown_in_a_room_now_unreadable_stays_shown() {
+    let h = home();
+    shown_both(&h);
+    let _shut = shut(&h, "lane-ana");
+    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+}
+
+/// The room a slip went to before a crash cannot be looked in, so brain waits rather than post
+/// it twice.
+#[cfg(unix)]
+#[test]
+fn a_slip_that_may_be_posted_already_waits_for_its_room() {
+    let h = home();
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "bo-home", "bo [c4e2a9]", "2026-12-06T05:02:36Z");
+    ask(&h, FIRST, "For ana, from bo: the export is in.");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
+    reads(&h, "bo-two", "bo [c4e2a9]", "2026-12-06T07:27:36Z");
+    let held = shut(&h, "bo-home");
+    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+    assert!(slips_in(&h, "bo-two").is_empty());
+    drop(held);
+    assert_eq!(tick(&h, "2026-12-06T07:44:36Z").trim(), "0 slips posted");
+    assert_eq!(slips_in(&h, "bo-home").len(), 1);
+}
+
+/// A case is folded once, so one whose ask cannot be read waits for a run that can read it.
+#[cfg(unix)]
+#[test]
+fn a_case_waits_for_its_asks_room() {
+    let h = home();
+    two_asks(&h);
+    tick(&h, "2026-12-06T07:24:36Z");
+    let held = shut(&h, "lane-bo");
+    assert_eq!(h.run(&["slips", "cases"]), "");
+    drop(held);
+    assert_eq!(h.run(&["slips", "cases"]).lines().count(), 2);
+}
