@@ -1554,6 +1554,54 @@ fn a_folder_removed_before_the_hold_is_not_on_record_after_it() {
     );
 }
 
+/// A limit: a purge that finds no folder of chats to look in (here `whatsapp` itself is missing)
+/// cannot tell that the folder is gone, takes its queue entry off and leaves the record, and
+/// nothing drops it after.
+#[test]
+fn a_purge_that_finds_no_folder_of_chats_leaves_the_record_for_good() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    remove_any(&h.vault.root.join("0-inbox/whatsapp")).unwrap();
+
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+    look(&h);
+
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+    assert_eq!(
+        texts(&h, "SELECT path FROM wa_purge_dirs"),
+        Vec::<String>::new()
+    );
+}
+
+/// A limit: an unhold does not drop the record of a held chat's folder, which is then the
+/// ordinary record of a chat's folder, so a new chat of that name gets a folder named otherwise.
+#[test]
+fn an_unhold_leaves_the_folder_record_and_a_new_chat_of_its_name_gets_another_folder() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    h.put("0-inbox/whatsapp/Ana/mine.md");
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+    remove_any(&h.vault.root.join("0-inbox/whatsapp/Ana")).unwrap();
+
+    h.lift_holds();
+    look(&h);
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+    let other = chat(&h, 3, "Ana");
+    line(&h, other, "08:00", "two");
+    write(&h, other);
+
+    let dirs = texts(&h, "SELECT dir FROM wa_folders ORDER BY dir");
+    assert_eq!(dirs.len(), 2, "{dirs:?}");
+    assert_eq!(dirs[0], "Ana");
+    assert!(dirs[1].starts_with("Ana-"), "{dirs:?}");
+}
+
 /// A purge that finds the notes folder an empty stand-in (an unmounted drive's mount point) does
 /// not take it for the folder gone: it holds no folder of chats, and the record stays.
 #[test]
