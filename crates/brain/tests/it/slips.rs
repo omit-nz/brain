@@ -686,19 +686,22 @@ fn a_copy_deleted_before_any_tick_saw_it_read_raises_no_slip() {
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
 }
 
+/// How many shown asks are kept.
+fn held(h: &Home) -> i64 {
+    rusqlite::Connection::open(h.home.path().join("data/activity.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM shown", [], |r| r.get(0))
+        .unwrap()
+}
+
 /// What was shown is kept only while its ask can still be raised.
 #[test]
 fn what_was_shown_is_forgotten_with_its_ask() {
     let h = home();
     shown_both(&h);
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
-    let held = || -> i64 {
-        db.query_row("SELECT count(*) FROM shown", [], |r| r.get(0))
-            .unwrap()
-    };
-    assert_eq!(held(), 2);
+    assert_eq!(held(&h), 2);
     tick(&h, "2026-12-14T07:24:36Z");
-    assert_eq!(held(), 0);
+    assert_eq!(held(&h), 0);
 }
 
 /// What each way of reading the newest posts leaves for the tick, over the same two asks.
@@ -723,6 +726,49 @@ fn an_ask_read_with_no_name_still_counts_as_unshown() {
         h.run(&["room", "read", "--room", "lane-ana"]);
     });
     assert_eq!(said, "2 slips posted");
+}
+
+#[test]
+fn an_ask_read_through_the_room_read_tool_with_no_name_still_counts_as_unshown() {
+    let said = after_reading(|h| {
+        let mut m = Mcp::start(h);
+        let (text, err) = m.text("room_read", json!({"room": "lane-ana"}));
+        assert!(!err, "{text}");
+    });
+    assert_eq!(said, "2 slips posted");
+}
+
+/// The name this brain is set up under is not taken for the reader's. An ask for it is never a
+/// slip, so only what was kept can tell.
+#[test]
+fn a_read_with_no_name_is_not_taken_for_the_persons_own() {
+    let h = home();
+    two_asks(&h);
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let me = config.lines().find(|l| l.starts_with("me = ")).unwrap();
+    fs::write(&path, config.replacen(me, "me = \"ana\"", 1)).unwrap();
+    h.run(&["room", "read", "--room", "lane-ana"]);
+    assert_eq!(held(&h), 0);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_read", json!({"room": "lane-ana"}));
+    assert!(!err, "{text}");
+    assert_eq!(held(&h), 0);
+}
+
+#[test]
+fn a_room_read_under_a_name_that_is_no_name_is_refused() {
+    let h = home();
+    two_asks(&h);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana\nbo"}));
+    assert!(err && text.contains("a name is 1 to 60"), "{text}");
+    let out = h
+        .brain()
+        .args(["room", "read", "--room", "lane-ana", "--as", ""])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
 }
 
 #[test]

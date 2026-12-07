@@ -173,7 +173,7 @@ pub(crate) fn asked_of(p: &room::Post, reader: &str) -> Option<((String, String)
     Some(((ask.clone(), owes), room::posted_at(&p.file)?))
 }
 
-/// Keeps the asks for `reader` among posts a read that marks nothing seen just showed it.
+/// Keeps the asks for `reader` among posts just shown to it.
 pub(crate) fn read_by(data: &Path, reader: &str, posts: &[room::Post]) {
     keep_asked(data, posts.iter().filter_map(|p| asked_of(p, reader)));
 }
