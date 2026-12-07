@@ -41,7 +41,7 @@ Read from the body's first non-empty line, never from a tag:
 
 ### 2. Readers
 
-Reader files are keyed by `sha256(room \0 reader)` on the exact reader string (room.rs:274), so names cannot be listed. The candidates for a name are the name itself and every raw author string in the rooms whose `asks::name` equals it (session suffixes such as `[f0807d]` are common). A candidate reads a room when its `room-readers/<key>.lock` exists: every `read_new` makes it (room.rs:312), from 0.8.0 on.
+Reader files are keyed by `sha256(room \0 reader)` on the exact reader string (room.rs:274), so names cannot be listed. The candidates for a name are the name itself and every raw author string in the rooms whose `asks::name` equals it (session suffixes such as `[f0807d]` are common). A candidate reads a room when its `room-readers/<key>.lock` exists: every `read_new` makes it (room.rs:312), from 0.8.0 on. A name with any `.read` stamp reads only the rooms it has stamps in; locks stand in only for a name that kept none.
 
 **Last read.** `read_new` gains `now: Timestamp` and writes `room-readers/<key>.read` holding `now` as RFC 3339 on every call, so a replay on a fixed clock writes the clock's time. `room watch` reads through `read_new` on every wake and every 60 s safety re-read (room_watch.rs:247), so an open watch stays live however long its lane is parked: the one presence signal. A reader's last read is the newest `.read` across its rooms.
 
@@ -52,7 +52,7 @@ Reader files are keyed by `sha256(room \0 reader)` on the exact reader string (r
 
 All addressees are resolved before anything is written. Per addressee:
 
-- **Reads this room**: nothing more.
+- **Reads this room**: its stamp there is within `LIVE` of its last read anywhere (a reader that kept no stamp: it holds a lock there). Nothing more. A room it read once and left is not one it reads, so an ask there is copied or refused like any other (chief of staff, 7 Dec).
 - **Gone**: its last read is older than `LIVE` (2 hours). The whole post is refused, nothing is written, and the error names the rooms the addressee reads and when it last read: "<name> has read nothing since <time> (it reads <rooms>); nobody would see this."
 - **Reads elsewhere, live or unknown**: after the original is written, a copy goes into its **home**, the room it read most recently (by `.read`, else its `.lock`'s modified time). Same author, title and body; frontmatter `copy_of: <id>` and `posted_in: <room>`. A home whose folder is gone gets no copy (a removed room stays removed). That includes a home never posted in, since a watch makes no folder and brain cannot tell never made from removed: the ask becomes a slip at 2 hours (chief of staff, 7 Dec; a lane's first post in its room makes the folder).
 

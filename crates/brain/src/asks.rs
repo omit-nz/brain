@@ -197,6 +197,20 @@ pub fn last_read(readings: &[Reading]) -> Option<Timestamp> {
     readings.iter().filter_map(|r| r.last).max()
 }
 
+/// Whether a reader reads `room` now: it read there within `LIVE` of its last read anywhere, so
+/// a room it read once and left is not one it reads. A reader that kept no stamp reads every room
+/// it has a lock in.
+pub fn reads(readings: &[Reading], room: &str) -> bool {
+    let newest = last_read(readings);
+    readings.iter().any(|r| {
+        r.room == room
+            && match (r.last, newest) {
+                (Some(at), Some(newest)) => newest.duration_since(at) <= LIVE,
+                _ => true,
+            }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

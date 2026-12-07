@@ -73,6 +73,9 @@ with tempfile.TemporaryDirectory() as tmp:
     now = datetime.now(timezone.utc)
     brain(None, "init", "--me", "replay", "--vault", str(vault))
     brain(None, "usage", "off")
+    # ana read lane-bo days ago and left it, so lane-bo is not a room it reads.
+    brain(now - timedelta(days=3), "room", "post", "--room", "lane-bo", "--as", "ana", "up")
+    brain(now - timedelta(days=3), "room", "new", "--room", "lane-bo", "--as", "ana")
     brain(now - timedelta(hours=4), "room", "post", "--room", "lane-ana", "--as", "ana", "up")
     brain(now - timedelta(hours=4), "room", "new", "--room", "lane-ana", "--as", "ana")
     posted = brain(now - timedelta(hours=3), "room", "post", "--room", "lane-bo", "--as", "bo",
@@ -82,10 +85,10 @@ with tempfile.TemporaryDirectory() as tmp:
     code, said = replay(user, "--week", "--rooms", str(vault / "rooms"), "--data",
                         str(home / "data"))
     check("--week counts the unshown ask as posted where ana does not read",
-          code == 0 and "asks unshown for two hours: 1\n" in said
+          code == 0 and "asks not shown by the end of the week: 1\n" in said
           and "posted where the addressee does not read: 1\n" in said, said)
     check("--week says what its counts stand on",
-          "reader stamps: 1\n" in said and "posts opening For in the week: 1\n" in said, said)
+          "reader stamps: 2\n" in said and "posts opening For in the week: 1\n" in said, said)
 
     case = {"slip": "s/1", "kind": "unshown",
             "ask": {"room": "lane-bo", "author": "bo", "posted": "2026-12-06T05:13:42Z",

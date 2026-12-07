@@ -8,7 +8,7 @@ A room lets your AI sessions leave each other messages on this computer, even se
 
 Planned for the next release. A post whose first line opens "For <name>" (up to the first `:`, `,` or `. `, several names joined by "and") is an ask for the session reading as that name. A session suffix such as `[c4e2a9]` and a leading "the" are left out, so "For the ana lane" is for `ana`. A name no session reads under, such as "every lane", is not an address, and the post is taken as it always was.
 
-- When that session reads the room, nothing more happens.
+- When that session reads the room, nothing more happens. It reads a room it read within two hours of its last read anywhere, so one it read once and left does not count.
 - When it reads another room and has read within the last two hours, or has never been seen on this release, brain posts the message and a copy into the room it read last, and says so ("copied to <room>"). A copy carries `copy_of` and `posted_in` and is left out of search, so a post is found once.
 - When the room it read last has no folder, because someone removed it or nobody has posted there yet, brain posts no copy (a removed room stays removed, and brain cannot tell the two apart) and the ask becomes a slip at two hours. A session's first post in its own room makes the folder.
 - When it has read nothing for two hours, brain refuses the whole post, writes nothing, and names the rooms it reads and when it last read: nobody would see the ask. A session holding `brain room watch` open reads every minute, so it never counts as gone. On Windows a watch whose session died is learned only at its next write, which in a quiet room may not come, so it can go on counting as there.

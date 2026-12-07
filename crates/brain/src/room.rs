@@ -111,7 +111,7 @@ pub fn post(
             .as_ref()
             .map(|r| r.of(data, name))
             .unwrap_or_default();
-        if readings.is_empty() || readings.iter().any(|r| r.room == room) {
+        if readings.is_empty() || asks::reads(&readings, room) {
             continue;
         }
         if let Some(last) = asks::last_read(&readings)

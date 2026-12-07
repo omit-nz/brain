@@ -191,6 +191,16 @@ def fixture(binary, root):
           every.returncode == 0 and "copied" not in every.stdout, every.stdout + every.stderr)
 
 
+def reads(readers, room):
+    """Whether the readers read `room` as brain counts it: read there within two hours of their
+    last read anywhere, or, with no stamp, holding a lock there."""
+    def at(r):
+        return datetime.strptime(r["last"], "%Y-%m-%dT%H:%M:%SZ")
+    newest = max((at(r) for r in readers if r["last"]), default=None)
+    return any(r["room"] == room and (not r["last"] or newest - at(r) <= timedelta(hours=2))
+               for r in readers)
+
+
 def week(binary, root, rooms, data, now):
     b = Brain(binary, root / "week")
     shutil.copytree(rooms, b.vault / "rooms")
@@ -218,8 +228,11 @@ def week(binary, root, rooms, data, now):
     b.ok(stamp(now), "slips", "tick")
     cases = [json.loads(line) for line in b.ok(None, "slips", "cases").splitlines() if line]
     unshown = [c for c in cases if c["kind"] == "unshown"]
-    elsewhere = [c for c in unshown if c["room"] not in {r["room"] for r in c["readers"]}]
-    print(f"asks unshown for two hours: {len(unshown)}")
+    elsewhere = [c for c in unshown if not reads(c["readers"], c["room"])]
+    # Seen sets keep no times, so an ask shown after its two hours counts as shown here, though
+    # the daemon would have raised it: the count is a floor under the slips it would post.
+    print(f"asks not shown by the end of the week: {len(unshown)}")
+    print("  a floor on unshown slips: an ask shown late counts as shown")
     print(f"  posted where the addressee does not read: {len(elsewhere)}")
     print(f"  never shown, in a room it reads: {len(unshown) - len(elsewhere)}")
     print(f"shown and unanswered for twelve hours (shadow): "

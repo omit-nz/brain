@@ -620,6 +620,25 @@ fn ask(h: &Home, at: &str) -> String {
 }
 
 #[test]
+fn an_ask_in_a_room_its_addressee_left_days_ago_is_copied() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-03T04:44:29Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = ask(&h, ASKED);
+    assert!(out.contains("copied to lane-ana"), "{out}");
+}
+
+#[test]
+fn an_ask_in_a_room_read_within_two_hours_of_the_last_read_is_not_copied() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-06T02:44:30Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = ask(&h, ASKED);
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
 fn an_ask_is_copied_to_the_room_its_addressee_reads() {
     let h = home();
     reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
