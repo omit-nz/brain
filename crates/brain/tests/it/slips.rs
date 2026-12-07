@@ -198,13 +198,37 @@ fn at_most_ten_slips_a_tick() {
 }
 
 #[test]
-fn a_slips_room_that_is_no_room_name_is_refused_on_load() {
+fn a_slips_room_that_is_no_room_name_is_said_and_stops_nothing_else() {
     let h = home();
-    slips_room(&h, "../out");
-    let out = h.brain().args(["slips", "tick"]).output().unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("[rooms] slips"), "{err}");
+    slips_room(&h, "Slips");
+    two_asks(&h);
+    assert!(
+        h.run(&["status"])
+            .contains("[rooms] slips = \"Slips\" is no room name"),
+    );
+    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "0 slips posted");
+}
+
+#[test]
+fn a_slip_held_back_by_the_cap_and_shown_since_is_not_posted() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    for i in 0..12 {
+        ask(
+            &h,
+            &format!("2026-12-06T05:21:{i:02}Z"),
+            &format!("For ana: ask {i}."),
+        );
+    }
+    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "10 slips posted");
+    at(
+        &h,
+        "2026-12-06T07:35:00Z",
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    assert_eq!(tick(&h, "2026-12-06T07:42:00Z").trim(), "0 slips posted");
 }
 
 #[test]

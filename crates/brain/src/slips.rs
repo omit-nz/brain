@@ -73,7 +73,8 @@ pub fn due(
     let mut seen = std::collections::HashMap::new();
     let mut out = Vec::new();
     for (at, room_name, file, rel, m) in &posts {
-        if m.copy_of.is_some() || now.duration_since(*at) < SLIP_AFTER {
+        // A post with no id (written by hand) cannot be told apart from another: no ask.
+        if m.id.is_empty() || m.copy_of.is_some() || now.duration_since(*at) < SLIP_AFTER {
             continue;
         }
         for owes in asks::addressees(&m.body) {
@@ -143,8 +144,12 @@ pub fn tick(
     let _one_tick = Lock::acquire(&data.join(LOCK))?;
     let activity = Activity::open(store)?;
     let since = activity.slips_since(now)?;
-    asks::prune(vault, data, now - WINDOW)?;
-    for d in due(vault, data, now, since)? {
+    // Pruning only keeps the stamps few: one that cannot go costs the tick nothing.
+    if let Err(e) = asks::prune(vault, data, now - WINDOW) {
+        eprintln!("slips: stamps not pruned: {e:#}");
+    }
+    let due = due(vault, data, now, since)?;
+    for d in &due {
         activity.record_slip(
             now,
             &NewSlip {
@@ -161,8 +166,18 @@ pub fn tick(
             },
         )?;
     }
+    // Only a slip still due: one held back by the cap or a failed post may have been shown since.
+    let still = |s: &Slip| {
+        due.iter()
+            .any(|d| d.kind == UNSHOWN && d.ask == s.ask && d.owes == s.owes)
+    };
     let mut posted = 0;
-    for slip in activity.unposted_slips()?.into_iter().take(MOST_POSTED) {
+    for slip in activity
+        .unposted_slips()?
+        .into_iter()
+        .filter(still)
+        .take(MOST_POSTED)
+    {
         match post(vault, data, config, now, &slip) {
             Ok(wrote) => {
                 activity.mark_slip_posted(slip.id, now)?;
@@ -193,8 +208,8 @@ fn post(
         Some(r) => r.clone(),
         None => homes.first().unwrap_or(&slip.room).clone(),
     };
-    // Every room a post of it may have gone to on an earlier tick, as the asker or the config
-    // moved since: a crash between posting and marking never posts it twice.
+    // Every room a post of it may have gone to on an earlier tick as the asker moved since, the
+    // configured room and the ask's own: a crash between posting and marking never posts it twice.
     let key = Some((slip.ask.clone(), slip.owes.clone()));
     let mut rooms: Vec<&String> = config.rooms.slips.iter().chain(&homes).collect();
     rooms.push(&slip.room);
@@ -252,7 +267,7 @@ pub fn report(
         .into_iter()
         .find_map(|p| {
             let m = p.read.ok()?;
-            (p.rel == r.post || m.id == r.post).then_some((p.file, p.rel, m))
+            (p.rel == r.post || (!m.id.is_empty() && m.id == r.post)).then_some((p.file, p.rel, m))
         });
     let Some((file, rel, m)) = found else {
         anyhow::bail!("no post {} in {}", r.post, r.room);
@@ -582,6 +597,34 @@ mod tests {
         assert_eq!(ana[0].last, Some(ts("2026-11-22T08:00:00Z")));
         let bo = asks::readers(&vault, data.path(), "bo").unwrap();
         assert_eq!(bo[0].room, "five");
+    }
+
+    #[test]
+    fn a_post_with_no_id_is_no_ask() {
+        let (_d, data, vault) = home();
+        reads(
+            &vault,
+            data.path(),
+            "lane-ana",
+            "ana",
+            "2026-12-06T04:44:29Z",
+        );
+        let by_hand = Path::new("rooms/lane-bo/20261206T051342Z-by-hand.md");
+        write_atomic(
+            &vault.root,
+            by_hand,
+            b"For ana: written by hand.\n",
+            Privacy::Normal,
+        )
+        .unwrap();
+        let none = due(
+            &vault,
+            data.path(),
+            ts("2026-12-06T08:00:00Z"),
+            ts("2026-12-06T05:00:00Z"),
+        )
+        .unwrap();
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[test]

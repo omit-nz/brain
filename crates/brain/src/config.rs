@@ -308,7 +308,15 @@ impl Config {
                     f.display()
                 )
             });
-        days.into_iter().chain(folders).collect()
+        let slips = self
+            .rooms
+            .slips
+            .as_ref()
+            .filter(|r| crate::room::check_room(r).is_err());
+        let slips = slips.map(|r| {
+            format!("[rooms] slips = \"{r}\" is no room name; brain posts no slip until it is one")
+        });
+        days.into_iter().chain(folders).chain(slips).collect()
     }
 
     /// The config, or `None` when there is none yet; one that cannot be read is an error.
@@ -319,13 +327,9 @@ impl Config {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        let config: Config =
-            toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
-        if let Some(room) = &config.rooms.slips {
-            crate::room::check_room(room)
-                .with_context(|| format!("[rooms] slips in {}", path.display()))?;
-        }
-        Ok(Some(config))
+        toml::from_str(&text)
+            .map(Some)
+            .with_context(|| format!("reading {}", path.display()))
     }
 
     pub fn load(dirs: &Dirs) -> anyhow::Result<Config> {
