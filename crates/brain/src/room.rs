@@ -93,6 +93,7 @@ fn first_line(text: &str) -> String {
 /// `asks::LIVE` refuses the whole post before anything is written: nobody would see it. A copy
 /// that cannot be made leaves the post posted and is named in `failed`, so a retry never posts
 /// twice.
+#[allow(clippy::too_many_arguments)]
 pub fn post(
     vault: &Vault,
     data: &Path,
