@@ -274,7 +274,7 @@ impl Hours {
     /// and a rewrite decided by a rule further down the order than the one that placed the span,
     /// or by none, leaves it: what placed it may be gone (a session no longer kept), and that is
     /// not a reason against its client. A client removed or no longer worked for holds nothing,
-    /// nor does a span whose kind of app the rule that placed it no longer places.
+    /// nor does a span the app rule placed once its app is a terminal or an editor.
     pub fn put_span(&self, span: &Span) -> anyhow::Result<Put> {
         anyhow::ensure!(span.end_ms > span.start_ms, "a span ends after it starts");
         if !self.is_on()? {
@@ -298,7 +298,9 @@ impl Hours {
             && let Some((_, _, Some(client), Some(rule))) = &before
             && let Some(placed_by) = Rule::ALL.into_iter().find(|r| r.as_str() == rule)
             && span.rule.is_none_or(|rule| rule > placed_by)
-            && placed_by.places(span.app_type)
+            // The app rule's inputs, the capture and the sign, are there for every reading, so
+            // its span goes once the app is a kind it never places; what was typed may be gone.
+            && (placed_by != Rule::App || placed_by.places(span.app_type))
             && self.works_for(client)?
         {
             return Ok(Put::Kept);
