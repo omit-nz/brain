@@ -154,7 +154,7 @@ Off until slice 6 and the person's yes.
 
 ### 8. Turning it on
 
-One window, after screen context is on: "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves? You check them once a week." Off by default. My call: separate from screen context's own question, since a person can want screen history without hours. Turning hours on does not switch sessions on; when they are off, the window says terminal work is then placed only from the person's decisions in rooms.
+One window, after screen context is on: "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves?" (It adds "You check them once a week." only once the weekly check is built.) Off by default. My call: separate from screen context's own question, since a person can want screen history without hours. Turning hours on does not switch sessions on; when they are off, the window says terminal work is then placed only from the person's decisions in rooms.
 
 ## Slices
 

@@ -151,7 +151,7 @@ struct OldList {
     contacts: Vec<OldContact>,
     /// The clients the old app kept from AI, read for their sites and people, some of which are
     /// listed nowhere else; one release called it `nda`.
-    #[serde(alias = "nda")]
+    #[serde(alias = "nda", deserialize_with = "Option::deserialize")]
     no_ai: Option<Vec<OldNoAi>>,
 }
 

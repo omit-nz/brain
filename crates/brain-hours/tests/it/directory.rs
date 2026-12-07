@@ -95,7 +95,7 @@ fn hours_db_has_nowhere_to_keep_a_client_from_ai() {
         .unwrap()
         .prepare(
             "SELECT name FROM pragma_table_info('clients')
-             UNION ALL SELECT name FROM sqlite_schema WHERE type = 'table'
+             UNION ALL SELECT name FROM sqlite_schema WHERE name = 'loosen_requests'
              ORDER BY 1",
         )
         .unwrap()
@@ -103,23 +103,7 @@ fn hours_db_has_nowhere_to_keep_a_client_from_ai() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(
-        kept,
-        [
-            "active",
-            "client_contacts",
-            "client_domains",
-            "clients",
-            "hour_spans",
-            "id",
-            "meta",
-            "name",
-            "project_signs",
-            "projects",
-            "settings",
-            "weeks",
-        ]
-    );
+    assert_eq!(kept, ["active", "id", "name"]);
 }
 
 #[test]

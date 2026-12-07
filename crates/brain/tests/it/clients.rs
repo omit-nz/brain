@@ -36,6 +36,20 @@ fn the_list_round_trips_through_the_command() {
     assert!(!out.status.success());
 }
 
+#[test]
+fn an_agent_adds_a_client_through_the_tool() {
+    let h = Home::new();
+    h.init();
+    let mut m = Mcp::start(&h);
+    let (said, err) = m.text(
+        "clients",
+        json!({"action": "add", "client": "c1", "name": "Acme"}),
+    );
+    assert!(!err, "{said}");
+    assert_eq!(said, "clients: Acme (c1) is on the list");
+    assert_eq!(h.run(&["clients"]).trim(), "c1  Acme");
+}
+
 /// A name is one line: a second line would read as another client's, and text turned around
 /// would read as other words.
 #[test]
@@ -372,15 +386,27 @@ fn import_old_keeps_the_persons_own_list() {
 
 #[test]
 fn import_old_needs_no_list_of_clients_kept_from_ai() {
-    // The old app writes the key with nothing in it when its server sent no such list.
-    for kept in [None, Some(json!(null))] {
+    // The old app writes the key with nothing in it when its server sent no such list; a file
+    // with no key at all is laid out some other way, and its sites and people would be lost.
+    {
         let h = Home::new();
         h.init();
         let mut index = old_index("noAi");
-        match kept {
-            None => _ = index.as_object_mut().unwrap().remove("noAi"),
-            Some(value) => index["noAi"] = value,
-        }
+        index.as_object_mut().unwrap().remove("noAi");
+        let file = old_list(&h, "match-index:5", &index);
+        let out = h
+            .brain()
+            .args(["clients", "import-old", &file])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(h.run(&["clients"]).trim(), "clients: none yet");
+    }
+    {
+        let h = Home::new();
+        h.init();
+        let mut index = old_index("noAi");
+        index["noAi"] = json!(null);
         let file = old_list(&h, "match-index:5", &index);
         let said = h.run(&["clients", "import-old", &file]);
         assert_eq!(
