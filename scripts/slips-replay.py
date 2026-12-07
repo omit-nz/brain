@@ -3,13 +3,14 @@
 
     scripts/slips-replay.py [--binary <path>]
     scripts/slips-replay.py --week --rooms <copy of rooms/> --data <copy of brain's data folder>
-        [--now <time>] [--binary <path>]
+        [--me <your name in brain>] [--now <time>] [--binary <path>]
     scripts/slips-replay.py --cases <slips cases file> [--binary <path>]
 
 With no other argument it lays down a hand-written case (two asks for ana posted into lane-bo, a
 room ana does not read) on a fixed clock and checks each proof of the dropped-asks spec, exiting
 nonzero on any miss. With --week it copies the rooms and the data folder's reader files into the
-throwaway home, raises the last seven days' slips and prints their counts: a report, never a
+throwaway home, raises the last seven days' slips and prints their counts, then posts the week's
+asks again to count what delivery would copy and refuse, naming the refused: a report, never a
 failure. With --cases it posts each case's ask again over its reader times and prints what brain
 does with it now.
 
@@ -19,9 +20,11 @@ changed, and it refuses a --rooms or --data inside the real data folder: give it
 """
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -75,7 +78,7 @@ def refuse_real(*paths):
 class Brain:
     """A brain set up in `root`, sharing nothing with the person running this."""
 
-    def __init__(self, binary, root):
+    def __init__(self, binary, root, me="replay"):
         self.binary = binary
         user = root / "user"
         user.mkdir(parents=True)
@@ -87,7 +90,7 @@ class Brain:
         self.env = {**keep, "HOME": str(user), "USERPROFILE": str(user),
                     "BRAIN_HOME": str(self.home), "BRAIN_LAUNCHCTL": str(user / "no-launchctl"),
                     "BRAIN_OPEN": str(user / "no-open")}
-        self.ok(None, "init", "--me", "replay", "--vault", str(self.vault))
+        self.ok(None, "init", "--me", me, "--vault", str(self.vault))
         self.ok(None, "usage", "off")
 
     def run(self, now, *args):
@@ -201,8 +204,96 @@ def reads(readers, room):
                for r in readers)
 
 
-def week(binary, root, rooms, data, now):
-    b = Brain(binary, root / "week")
+def name(raw):
+    """A reader's name as brain compares them (asks::name)."""
+    n = re.split(r"[(\[]", raw.lower())[0].strip(" \t.,;:-")
+    n = re.sub(r" (?=[0-9a-f]*\d)[0-9a-f]{6,}$", "", n).rstrip()
+    return n.removeprefix("the ").removesuffix(" lane").strip()
+
+
+def written(rooms):
+    """Every post a session wrote, oldest first: (file time, room, fields, body)."""
+    found = []
+    for path in rooms.glob("*/*.md"):
+        text = path.read_text(errors="replace")
+        head, mark, body = text.partition("\n---\n")
+        if not (text.startswith("---\n") and mark):
+            head, body = "", text
+        fields = {}
+        for line in head.splitlines()[1:]:
+            key, _, value = line.partition(": ")
+            if value.startswith('"'):
+                value = json.loads(value)
+            elif value.startswith("'"):
+                value = value[1:-1].replace("''", "'")
+            fields[key] = value
+        if "copy_of" not in fields and "slip_of" not in fields:
+            found.append((path.name[:16], path.parent.name, fields, body.strip()))
+    return sorted(found, key=lambda p: p[0])
+
+
+def opens_for(body):
+    return body.lstrip().lower().startswith("for ")
+
+
+def rooms_read(data, rooms):
+    """The rooms each name with a stamp reads: those read within two hours of its newest."""
+    stamps = {}
+    for path in (data / "room-readers").glob("*.read"):
+        at, room, reader = path.read_text().splitlines()[:3]
+        stamps.setdefault(name(reader), []).append((parse(at), room))
+
+    def of(who):
+        if who in stamps:
+            newest = max(at for at, _ in stamps[who])
+            return [r for at, r in stamps[who] if newest - at <= timedelta(hours=2)]
+        key = lambda r: hashlib.sha256(f"{r}\0{who}".encode()).hexdigest()
+        return [r for r in rooms if (data / "room-readers" / f"{key(r)}.lock").exists()]
+
+    return of
+
+
+def deliver(binary, root, data, posts, since, me, read_when_posting):
+    """Posts the week's asks again, in order, into an empty brain holding the reader files:
+    (the ids of the copied, the refused, how many could not be posted). Brain keeps only each
+    reader's last read, so no ask can be refused from the files alone. With `read_when_posting`
+    each reader's read times are instead the times it posted, which is an estimate."""
+    b = Brain(binary, root, me)
+    names = sorted({room for _, room, _, _ in posts})
+    for room in names:
+        (b.vault / "rooms" / room).mkdir(parents=True, exist_ok=True)
+    skip = shutil.ignore_patterns("*.read") if read_when_posting else None
+    if (data / "room-readers").is_dir():
+        shutil.copytree(data / "room-readers", b.data / "room-readers", ignore=skip,
+                        dirs_exist_ok=True)
+    reads_in = rooms_read(data, names)
+    homes = {}
+    copied, refused, failed_posts = [], [], 0
+    for at, room, fields, body in posts:
+        when = stamp(datetime.strptime(at, "%Y%m%dT%H%M%SZ"))
+        author = fields.get("author", "")
+        if at >= since and opens_for(body):
+            done = b.run(when, "room", "post", "--room", room, "--as", author, body)
+            if done.returncode == 0:
+                if "copied to " in done.stdout:
+                    copied.append(fields.get("id"))
+            elif "nobody would see this" in done.stderr:
+                refused.append((room, fields.get("title", "")))
+            else:
+                failed_posts += 1
+        who = name(author)
+        if read_when_posting and who:
+            if who not in homes:
+                homes[who] = reads_in(who)
+            for home in homes[who]:
+                key = hashlib.sha256(f"{home}\0{who}".encode()).hexdigest()
+                (b.data / "room-readers").mkdir(parents=True, exist_ok=True)
+                (b.data / "room-readers" / f"{key}.read").write_text(f"{when}\n{home}\n{who}\n")
+    return copied, refused, failed_posts
+
+
+def week(binary, root, rooms, data, now, me):
+    b = Brain(binary, root / "week", me)
     shutil.copytree(rooms, b.vault / "rooms")
     # Each reader's stamps and locks, and the seen sets, which live in a folder named as rooms.
     for sub in ("room-readers", "rooms"):
@@ -212,16 +303,8 @@ def week(binary, root, rooms, data, now):
     # an ask counts only where a reader's lock is found under the name it was addressed to.
     stamps = len(list((b.data / "room-readers").glob("*.read")))
     since = (now - timedelta(days=7)).strftime("%Y%m%dT%H%M%SZ")
-    addressed = 0
-    for post in (b.vault / "rooms").glob("*/*.md"):
-        if post.name[:16] < since:
-            continue
-        text = post.read_text(errors="replace")
-        if "\ncopy_of: " in text.split("\n---\n", 1)[0]:
-            continue
-        body = text.split("\n---\n", 1)[1] if text.startswith("---\n") and "\n---\n" in text else text
-        first = next((line.strip() for line in body.splitlines() if line.strip()), "")
-        addressed += first.lower().startswith("for ")
+    posts = written(rooms)
+    addressed = sum(at >= since and opens_for(body) for at, _, _, body in posts)
     print(f"reader stamps: {stamps}{' (none: nothing below is measured)' if not stamps else ''}")
     print(f"posts opening For in the week: {addressed}")
     b.ok(stamp(now - timedelta(days=7)), "slips", "tick")
@@ -237,6 +320,21 @@ def week(binary, root, rooms, data, now):
     print(f"  never shown, in a room it reads: {len(unshown) - len(elsewhere)}")
     print(f"shown and unanswered for twelve hours (shadow): "
           f"{sum(c['kind'] == 'unanswered' for c in cases)}")
+    print("delivery, the week's asks posted again over the reader files as they are now:")
+    for label, posting in (("by the reader files alone", False),
+                           ("as if each reader read when it posted", True)):
+        copied, refused, failed_posts = deliver(binary, root / f"deliver-{posting}", data, posts,
+                                                since, me, posting)
+        print(f"  {label}: copied {len(copied)}, refused {len(refused)}")
+        if not posting:
+            reached = sum((c["ask"] or {}).get("id") in copied for c in unshown)
+            print(f"  of the {len(unshown)} asks not shown above, in a post it copies: {reached}")
+        if failed_posts:
+            print(f"    could not be posted again: {failed_posts}")
+    print("  the second is an estimate: a reader that reads without posting would not be refused")
+    for room, title in refused:
+        shown = "".join(c for c in title if c.isprintable())
+        print(f"  refused in {room}: {shown}")
 
 
 def replay_cases(binary, root, path):
@@ -269,6 +367,7 @@ def main():
     args.add_argument("--data", type=pathlib.Path)
     args.add_argument("--now")
     args.add_argument("--cases", type=pathlib.Path)
+    args.add_argument("--me", default="replay")
     args = args.parse_args()
     refuse_real(args.rooms, args.data)
     if args.week and not (args.rooms and args.data):
@@ -286,7 +385,7 @@ def main():
         root = pathlib.Path(tmp).resolve()
         if args.week:
             now = parse(args.now) if args.now else datetime.now(timezone.utc)
-            week(binary, root, args.rooms, args.data, now)
+            week(binary, root, args.rooms, args.data, now, args.me)
         elif args.cases:
             replay_cases(binary, root, args.cases)
         else:

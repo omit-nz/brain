@@ -78,17 +78,32 @@ with tempfile.TemporaryDirectory() as tmp:
     brain(now - timedelta(days=3), "room", "new", "--room", "lane-bo", "--as", "ana")
     brain(now - timedelta(hours=4), "room", "post", "--room", "lane-ana", "--as", "ana", "up")
     brain(now - timedelta(hours=4), "room", "new", "--room", "lane-ana", "--as", "ana")
+    # ana reads again but posts nothing, so only a read time says ana was there for the second ask.
+    brain(now - timedelta(minutes=190), "room", "new", "--room", "lane-ana", "--as", "ana")
     posted = brain(now - timedelta(hours=3), "room", "post", "--room", "lane-bo", "--as", "bo",
                    "For ana: the export is in.")
     check("the ask was copied", "copied to lane-ana" in posted, posted)
+    brain(now - timedelta(minutes=80), "room", "post", "--room", "lane-bo", "--as", "bo",
+          "For ana: the second job.")
+    # The person's own name is never an addressee, though a session once read under it.
+    brain(now - timedelta(minutes=55), "room", "new", "--room", "lane-ana", "--as", "sam")
+    brain(now - timedelta(minutes=50), "room", "post", "--room", "lane-bo", "--as", "bo",
+          "For Sam: yours to decide.")
 
     code, said = replay(user, "--week", "--rooms", str(vault / "rooms"), "--data",
-                        str(home / "data"))
+                        str(home / "data"), "--me", "sam")
+    check("--week counts what delivery would copy on the reader files alone",
+          "by the reader files alone: copied 2, refused 0\n" in said, said)
+    check("--week estimates refusals from when each reader last posted, listing their titles",
+          "as if each reader read when it posted: copied 1, refused 1\n" in said
+          and "  refused in lane-bo: For ana: the second job.\n" in said, said)
+    check("--week says how many of the unshown asks delivery reaches",
+          "  of the 1 asks not shown above, in a post it copies: 1\n" in said, said)
     check("--week counts the unshown ask as posted where ana does not read",
           code == 0 and "asks not shown by the end of the week: 1\n" in said
           and "posted where the addressee does not read: 1\n" in said, said)
     check("--week says what its counts stand on",
-          "reader stamps: 2\n" in said and "posts opening For in the week: 1\n" in said, said)
+          "reader stamps: 3\n" in said and "posts opening For in the week: 3\n" in said, said)
 
     case = {"slip": "s/1", "kind": "unshown",
             "ask": {"room": "lane-bo", "author": "bo", "posted": "2026-12-06T05:13:42Z",
