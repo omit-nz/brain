@@ -216,9 +216,17 @@ fn an_app_sign_places_last_and_never_a_terminal_or_editor() {
     };
     let by_web = placed("a", Some("site"), Rule::Web);
     assert_eq!(classify(&page, &web, &Signals::default()), by_web);
-    // A page with no host is no site's, whatever a domain or url sign holds.
+    // Two clients signing one app decide nothing.
+    let talk = project("talk", "a", &[(SignKind::App, "com.example.chat")]);
+    dir.projects.push(talk);
+    assert_eq!(of(&dir, AppType::Other, chat, "inbox"), Decision::default());
+}
+
+/// A page with no host is no site's, whatever a domain or url sign holds.
+#[test]
+fn a_page_with_no_host_is_no_sites() {
     let hostless = seg(AppType::Browser, "inbox", "https:///x", 0, 1);
-    for domain in [".", ":443", "/"] {
+    for domain in [".", ":443", "/", "./"] {
         let mut odd = two();
         odd.clients[0].domains = vec![domain.into()];
         let got = classify(&hostless, &odd, &Signals::default());
@@ -228,10 +236,6 @@ fn an_app_sign_places_last_and_never_a_terminal_or_editor() {
     slash.projects = vec![project("slash", "b", &[(SignKind::Url, "/")])];
     let got = classify(&hostless, &slash, &Signals::default());
     assert_eq!(got, Decision::default());
-    // Two clients signing one app decide nothing.
-    let talk = project("talk", "a", &[(SignKind::App, "com.example.chat")]);
-    dir.projects.push(talk);
-    assert_eq!(of(&dir, AppType::Other, chat, "inbox"), Decision::default());
 }
 
 #[test]
