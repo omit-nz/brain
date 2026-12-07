@@ -48,7 +48,7 @@ brain is pre-1.0 and early. Things still change between releases. [docs/install.
 Your notes, the search and the index.
 
 - Your notes are plain files in a folder you own. The search runs on your computer.
-- Claude only sees the notes a search hands it.
+- Claude only sees what brain's tools hand it: what a search finds, and your clients and hours when it asks for them.
 - omit looks at usage, never at notes. brain sends one report a day of counts of its own use, and never note text, titles, questions or paths. [docs/usage.md](docs/usage.md) lists every field and how to stop it. Sending is on by default.
 - brain downloads the model that runs its search from Hugging Face on first use, and checks GitHub for updates.
 
