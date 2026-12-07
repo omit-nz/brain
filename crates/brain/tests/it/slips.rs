@@ -206,3 +206,102 @@ fn a_slips_room_that_is_no_room_name_is_refused_on_load() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("[rooms] slips"), "{err}");
 }
+
+#[test]
+fn a_reported_slip_does_not_stop_the_daemons() {
+    let h = home();
+    slips_room(&h, "chief-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    let rel = ask(&h, FIRST, "For ana, from bo: the export is in.");
+    let rel = rel.lines().next().unwrap();
+    let said = at(
+        &h,
+        "2026-12-06T06:00:00Z",
+        &[
+            "slips",
+            "report",
+            "--room",
+            "lane-bo",
+            "--post",
+            rel,
+            "--owes",
+            "ana",
+            "--what",
+            "no word yet",
+        ],
+    );
+    assert_eq!(said.trim(), "slip 1");
+    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "1 slip posted");
+    let listed = h.run(&["slips"]);
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines.len(), 2, "{listed}");
+    assert!(
+        lines[0].contains("unshown  bo [f0807d] asked ana in lane-bo"),
+        "{listed}"
+    );
+    assert!(lines[1].contains("reported (cli)"), "{listed}");
+    assert!(lines[1].contains("no word yet"), "{listed}");
+}
+
+#[test]
+fn a_shadow_slip_is_listed_and_never_posted() {
+    let h = home();
+    slips_room(&h, "chief-inbox");
+    two_asks(&h);
+    at(
+        &h,
+        "2026-12-06T05:30:00Z",
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    assert_eq!(tick(&h, "2026-12-06T18:00:00Z").trim(), "0 slips posted");
+    assert!(slips_in(&h, "chief-inbox").is_empty());
+    let listed = h.run(&["slips"]);
+    assert_eq!(
+        listed.matches("unanswered (shadow, not posted)").count(),
+        2,
+        "{listed}"
+    );
+}
+
+#[test]
+fn slip_cases_into_a_file_add_each_once() {
+    let h = home();
+    slips_room(&h, "chief-inbox");
+    two_asks(&h);
+    tick(&h, "2026-12-06T07:32:00Z");
+    let file = h.user.path().join("slips.jsonl");
+    let into = file.to_str().unwrap();
+    assert_eq!(
+        h.run(&["slips", "cases", "--into", into]).trim(),
+        format!("added 2 cases to {into}")
+    );
+    assert_eq!(
+        h.run(&["slips", "cases", "--into", into]).trim(),
+        format!("added 0 cases to {into}")
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    let cases: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(cases.len(), 2);
+    let first = &cases[0];
+    assert_eq!(first["kind"], "unshown");
+    assert_eq!(first["owes"], "ana");
+    assert_eq!(first["ask"]["room"], "lane-bo");
+    assert_eq!(first["ask"]["author"], "bo [f0807d]");
+    assert_eq!(first["ask"]["title"], "For ana, from bo: the export is in.");
+    assert_eq!(first["copies"][0]["room"], "lane-ana");
+    assert_eq!(first["readers"][0]["room"], "lane-ana");
+    assert_eq!(first["readers"][0]["last"], ANA_READ);
+    // The second ask came after the first, in its room.
+    let later = first["later"].as_array().unwrap();
+    assert!(
+        later.iter().any(
+            |p| p["title"] == "For ana, from bo: next job, viral formats adapted to our niche."
+        ),
+        "{later:?}"
+    );
+    assert!(first["slip"].as_str().unwrap().ends_with("/1"), "{first}");
+}

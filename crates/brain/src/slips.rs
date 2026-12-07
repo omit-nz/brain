@@ -7,6 +7,7 @@ use brain_index::activity::{Activity, NewSlip, Slip};
 use brain_note::Vault;
 use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
+use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::{asks, room};
@@ -199,6 +200,147 @@ fn post(
         &[(room::SLIP_OF, &slip.ask), (room::OWES, &slip.owes)],
     )?;
     Ok(true)
+}
+
+/// An ask a session says slipped.
+pub struct Report<'a> {
+    /// The room the ask was posted in.
+    pub room: &'a str,
+    /// The ask's id or its path in the vault.
+    pub post: &'a str,
+    pub owes: &'a str,
+    pub what: Option<&'a str>,
+}
+
+/// Keeps a slip a session reported, from `source`, its door; returns its number, the one it was
+/// kept under already when it was reported before. It never stops the daemon raising its own.
+pub fn report(
+    vault: &Vault,
+    activity: &Activity,
+    now: Timestamp,
+    source: &str,
+    r: &Report,
+) -> anyhow::Result<i64> {
+    room::check_room(r.room)?;
+    let found = room::posts_since(vault, r.room, Timestamp::MIN)?
+        .into_iter()
+        .find_map(|p| {
+            let m = p.read.ok()?;
+            (p.rel == r.post || m.id == r.post).then_some((p.file, p.rel, m))
+        });
+    let Some((file, rel, m)) = found else {
+        anyhow::bail!("no post {} in {}", r.post, r.room);
+    };
+    let owes = asks::name(r.owes);
+    let asked_at = room::time_of(&file)
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(now);
+    let slip = NewSlip {
+        source,
+        kind: "reported",
+        ask: &m.id,
+        room: r.room,
+        asker: &m.author,
+        owes: &owes,
+        asked_at,
+        title: &m.title,
+        rel: &rel,
+        what: r.what,
+    };
+    if let Some(n) = activity.record_slip(now, &slip)? {
+        return Ok(n);
+    }
+    let kept = activity
+        .slips()?
+        .into_iter()
+        .find(|s| s.kind == "reported" && s.ask == m.id && s.owes == owes);
+    Ok(kept.map(|s| s.id).unwrap_or_default())
+}
+
+/// A slip as `brain slips --json` lists it.
+pub fn row(s: &Slip) -> Value {
+    json!({
+        "id": s.id,
+        "at": s.at.to_string(),
+        "source": s.source,
+        "kind": s.kind,
+        "ask": s.ask,
+        "room": s.room,
+        "asker": s.asker,
+        "owes": s.owes,
+        "asked_at": s.asked_at.to_string(),
+        "title": s.title,
+        "rel": s.rel,
+        "what": s.what,
+        "posted": s.posted.map(|t| t.to_string()),
+    })
+}
+
+/// Every slip as a case, oldest first, leaving out those `held` (a cases file's text) has
+/// already: the slip, its ask, the copies brain made of it, the posts after it in those rooms up
+/// to the slip, and when its addressee last read each room it reads.
+pub fn cases(
+    activity: &Activity,
+    vault: &Vault,
+    data: &Path,
+    held: &str,
+) -> anyhow::Result<Vec<Value>> {
+    let store = activity.store_id()?;
+    let old: Vec<Value> = held
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let folded: Vec<&str> = old.iter().filter_map(|c| c["slip"].as_str()).collect();
+    let mut out = Vec::new();
+    for s in activity.slips()?.iter().rev() {
+        let key = format!("{store}/{}", s.id);
+        if folded.contains(&key.as_str()) {
+            continue;
+        }
+        // Every post from the ask to the slip, in any room.
+        let mut window = Vec::new();
+        for r in room::list(vault)? {
+            for p in room::posts_since(vault, &r.name, s.asked_at)? {
+                let at = room::time_of(&p.file).and_then(|t| t.parse::<Timestamp>().ok());
+                if let Ok(m) = p.read
+                    && at.is_some_and(|t| t <= s.at)
+                {
+                    window.push((p.file, p.rel, m));
+                }
+            }
+        }
+        let seen = |(_, rel, m): &(String, String, room::Message)| json!({"id": m.id, "room": m.room, "author": m.author, "posted": m.posted, "title": m.title, "rel": rel});
+        let ask = window.iter().find(|p| p.2.id == s.ask);
+        let copies: Vec<_> = window
+            .iter()
+            .filter(|p| p.2.copy_of.as_deref() == Some(s.ask.as_str()))
+            .collect();
+        let rooms: Vec<&str> = std::iter::once(s.room.as_str())
+            .chain(copies.iter().map(|p| p.2.room.as_str()))
+            .collect();
+        let later: Vec<_> = window
+            .iter()
+            .filter(|p| p.2.id != s.ask && p.2.copy_of.as_deref() != Some(s.ask.as_str()))
+            .filter(|p| rooms.contains(&p.2.room.as_str()))
+            .map(seen)
+            .collect();
+        let readers: Vec<_> = asks::readers(vault, data, &s.owes)?
+            .iter()
+            .map(|r| {
+                json!({"room": r.room, "reader": r.reader,
+                       "last": r.last.map(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())})
+            })
+            .collect();
+        let mut case = row(s);
+        case["slip"] = key.into();
+        case["ask"] = ask.map(seen).unwrap_or(Value::Null);
+        case["copies"] = copies.into_iter().map(seen).collect();
+        case["later"] = later.into();
+        case["readers"] = readers.into();
+        out.push(case);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

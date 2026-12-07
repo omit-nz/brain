@@ -1,6 +1,7 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Sixteen tools: search my brain, search
-//! the company, capture, correct, due, confirm, share and share_off, room_post, room_new, room_join, room_read
-//! and room_list for the person's sessions to talk through a room, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Eighteen tools: search my brain, search
+//! the company, capture, correct, due, confirm, share and share_off, room_post, room_new, room_join,
+//! room_read and room_list for the person's sessions to talk through a room, report_miss and
+//! report_slip, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
@@ -47,6 +48,7 @@ use crate::out::terminal;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
 use crate::share;
+use crate::slips;
 use crate::tutorial;
 use crate::usage;
 
@@ -680,6 +682,20 @@ struct ReportMissArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct ReportSlipArgs {
+    /// The room the ask was posted in.
+    room: String,
+    /// The ask's id or its path in the vault.
+    #[serde(serialize_with = "calls::counted")]
+    post: String,
+    /// Who the ask was for.
+    owes: String,
+    /// What went wrong: never seen, never answered, or what was said instead.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    what: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct TutorialArgs {
     /// The step wanted, 1 to 4: the next one unless given.
     step: Option<u8>,
@@ -1039,6 +1055,28 @@ impl Server {
                 reply.push_str(&format!("\nNot copied to {to}: {why}."));
             }
             Ok(reply)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Tell brain an ask slipped: a post for someone that was never seen or never answered. Recorded as a slip; no need to ask."
+    )]
+    async fn report_slip(
+        &self,
+        Parameters(a): Parameters<ReportSlipArgs>,
+    ) -> Result<String, String> {
+        self.blocking("report_slip", a, |s, a| {
+            let (vault, _) = s.current()?;
+            let r = slips::Report {
+                room: &a.room,
+                post: &a.post,
+                owes: &a.owes,
+                what: a.what.as_deref(),
+            };
+            let activity = Activity::open(&s.activity)?;
+            let n = slips::report(&vault, &activity, s.clock.now(), s.door.as_str(), &r)?;
+            Ok(format!("Recorded as slip {n}."))
         })
         .await
     }

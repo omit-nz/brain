@@ -116,9 +116,21 @@ fn no_note_text_is_kept() {
         json!({"query": "amber vole", "kind": "wrong", "expected": "teal", "truth": "umber",
                "source": "plan.md", "shown": "plan.md"}),
     );
+    let file = std::fs::read_dir(h.vault.path().join("rooms/squads"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let posted = format!("rooms/squads/{}", file.to_str().unwrap());
+    ok(
+        &mut m,
+        "report_slip",
+        json!({"room": "squads", "post": posted, "owes": "ana", "what": "never seen"}),
+    );
     drop(m);
     let held = calls(&h);
-    assert_eq!(held.len(), 9, "{held:?}");
+    assert_eq!(held.len(), 10, "{held:?}");
     let of = |tool: &str| held.iter().find(|c| c["tool"] == tool).unwrap();
     assert_eq!(
         of("capture")["args"],
@@ -132,6 +144,11 @@ fn no_note_text_is_kept() {
         of("report_miss")["args"],
         json!({"query": "10 characters", "kind": "wrong", "expected": "4 characters",
                "truth": "5 characters", "source": "7 characters", "shown": "7 characters"})
+    );
+    assert_eq!(
+        of("report_slip")["args"],
+        json!({"room": "squads", "post": format!("{} characters", posted.len()),
+               "owes": "ana", "what": "10 characters"})
     );
     assert_eq!(
         of("room_post")["args"],
