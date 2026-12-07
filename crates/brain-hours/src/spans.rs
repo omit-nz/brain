@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use brain_platform::clock::{day_after, week_start};
 use jiff::Timestamp;
+use jiff::civil::Date;
 use rusqlite::{OptionalExtension, params};
 
 use crate::store::Hours;
@@ -221,14 +222,19 @@ impl Hours {
         week_start(t, &self.tz).as_millisecond()
     }
 
+    /// The week `ms` is in as its row is kept: by its Monday's date, which a change of time zone
+    /// leaves alone where the instant of Monday 04:00 moves.
+    fn week_key(&self, ms: i64) -> String {
+        let start = Timestamp::from_millisecond(self.week_of(ms)).unwrap_or(Timestamp::UNIX_EPOCH);
+        start.to_zoned(self.tz.clone()).date().to_string()
+    }
+
     /// Whether either end of `start..end` lies in a locked week.
     fn locked(&self, start: i64, end: i64) -> anyhow::Result<bool> {
-        let mut weeks = vec![self.week_of(start)];
-        weeks.push(self.week_of(end - 1));
-        for w in weeks {
+        for week in [self.week_key(start), self.week_key(end - 1)] {
             let locked: bool = self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM weeks WHERE start_ms = ?1 AND locked_at_ms IS NOT NULL)",
-                [w],
+                "SELECT EXISTS(SELECT 1 FROM weeks WHERE monday = ?1 AND locked_at_ms IS NOT NULL)",
+                [week],
                 |r| r.get(0),
             )?;
             if locked {
@@ -248,8 +254,8 @@ impl Hours {
 
     fn asked(&self, start: i64) -> anyhow::Result<bool> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM weeks WHERE start_ms = ?1 AND asked_at_ms IS NOT NULL)",
-            [self.week_of(start)],
+            "SELECT EXISTS(SELECT 1 FROM weeks WHERE monday = ?1 AND asked_at_ms IS NOT NULL)",
+            [self.week_key(start)],
             |r| r.get(0),
         )?)
     }
@@ -329,19 +335,19 @@ impl Hours {
 
     pub fn week_asked(&self, week: i64, at_ms: i64) -> anyhow::Result<()> {
         self.conn.execute(
-            "INSERT INTO weeks(start_ms, asked_at_ms) VALUES (?1, ?2)
-             ON CONFLICT(start_ms) DO UPDATE SET asked_at_ms = excluded.asked_at_ms",
-            params![self.week_of(week), at_ms],
+            "INSERT INTO weeks(monday, asked_at_ms) VALUES (?1, ?2)
+             ON CONFLICT(monday) DO UPDATE SET asked_at_ms = excluded.asked_at_ms",
+            params![self.week_key(week), at_ms],
         )?;
         Ok(())
     }
 
     pub fn lock_week(&self, week: i64, at_ms: i64) -> anyhow::Result<()> {
         self.conn.execute(
-            "INSERT INTO weeks(start_ms, asked_at_ms, locked_at_ms) VALUES (?1, ?2, ?2)
-             ON CONFLICT(start_ms) DO UPDATE SET locked_at_ms = excluded.locked_at_ms,
+            "INSERT INTO weeks(monday, asked_at_ms, locked_at_ms) VALUES (?1, ?2, ?2)
+             ON CONFLICT(monday) DO UPDATE SET locked_at_ms = excluded.locked_at_ms,
                  asked_at_ms = coalesce(weeks.asked_at_ms, excluded.asked_at_ms)",
-            params![self.week_of(week), at_ms],
+            params![self.week_key(week), at_ms],
         )?;
         Ok(())
     }
@@ -521,24 +527,23 @@ impl Hours {
     /// Asks for the reviewed week `at_ms` is in to be opened again, which only the person's yes
     /// in a window does. `false` when the week is not reviewed, so there is nothing to ask.
     pub fn reopen_ask(&self, at_ms: i64) -> anyhow::Result<bool> {
-        let week = self.week_of(at_ms);
-        if !self.locked(week, week + 1)? {
+        if !self.locked(at_ms, at_ms + 1)? {
             return Ok(false);
         }
-        self.set_setting(REOPEN, Some(&week.to_string()))?;
+        self.set_setting(REOPEN, Some(&self.week_key(at_ms)))?;
         Ok(true)
     }
 
-    /// The week waiting for the person's answer, by its start.
-    pub fn reopen_waiting(&self) -> anyhow::Result<Option<i64>> {
-        Ok(self.setting(REOPEN)?.and_then(|ms| ms.parse().ok()))
+    /// The week waiting for the person's answer, by its Monday.
+    pub fn reopen_waiting(&self) -> anyhow::Result<Option<Date>> {
+        Ok(self.setting(REOPEN)?.and_then(|monday| monday.parse().ok()))
     }
 
     /// The person's answer: a yes opens the week, and either way nothing waits.
     pub fn reopen_answer(&self, yes: bool) -> anyhow::Result<()> {
-        if let (true, Some(week)) = (yes, self.reopen_waiting()?) {
+        if let (true, Some(week)) = (yes, self.setting(REOPEN)?) {
             self.conn.execute(
-                "UPDATE weeks SET locked_at_ms = NULL WHERE start_ms = ?1",
+                "UPDATE weeks SET locked_at_ms = NULL WHERE monday = ?1",
                 [week],
             )?;
         }

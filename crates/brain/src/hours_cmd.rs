@@ -286,12 +286,11 @@ pub fn tool_reopen(dirs: &Dirs, now: Timestamp, day: Option<&str>) -> anyhow::Re
     })
 }
 
-fn reopen_question(week_ms: i64) -> anyhow::Result<String> {
-    let monday = day_of(week_ms, &TimeZone::system())?;
-    Ok(format!(
+fn reopen_question(monday: jiff::civil::Date) -> String {
+    format!(
         "Open your hours for the week of {} again, so they can be changed?",
         monday.strftime("%-d %B %Y")
-    ))
+    )
 }
 
 enum Asked {
@@ -359,7 +358,7 @@ impl Turn {
             let (text, yes) = loosen_question(&req.name, req.kind);
             (Asked::Loosen(req.id), text, yes)
         } else if let Some(week) = hours.reopen_waiting()? {
-            (Asked::Reopen, reopen_question(week)?, "Open it")
+            (Asked::Reopen, reopen_question(week), "Open it")
         } else if source && hours.switch()? == Switch::Unasked {
             (Asked::Switch, question(sessions_on(dirs, now)), YES)
         } else {

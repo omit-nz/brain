@@ -433,12 +433,10 @@ fn bridge_skips_locked_weeks() {
         seg("locked", "test.chat", "Acme", T - 14 * DAY, 60),
         seg("open", "test.chat", "Acme", T, 60),
     ]);
-    let at = jiff::Timestamp::from_second(T - 14 * DAY).unwrap();
-    let week = brain_platform::clock::week_start(at, &jiff::tz::TimeZone::system());
     b.hours()
         .execute(
-            "INSERT INTO weeks(start_ms, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",
-            [week.as_millisecond()],
+            "INSERT INTO weeks(monday, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",
+            [week_of(T - 14 * DAY)],
         )
         .unwrap();
     assert_eq!(b.pass(NOW), "hours: segments 2, pieces 1, placed 1");
@@ -723,12 +721,11 @@ fn hours_windows_wait_for_a_running_pass() {
     use crate::clients::window::{shown, stub};
 
     let b = Bridge::with(&[]);
-    let week = (T - 18 * 3_600) * 1000;
     b.hours()
-        .execute_batch(&format!(
-            "INSERT INTO weeks(start_ms, asked_at_ms, locked_at_ms) VALUES ({week}, 1, 1);
-             INSERT INTO settings(key, value) VALUES ('reopen', '{week}');"
-        ))
+        .execute_batch(
+            "INSERT INTO weeks(monday, asked_at_ms, locked_at_ms) VALUES ('2026-11-02', 1, 1);
+             INSERT INTO settings(key, value) VALUES ('reopen', '2026-11-02');",
+        )
         .unwrap();
     let yes = stub(&b.h, 0, 0);
     let (d, waiting) = held(&b, &[("BRAIN_TEST_DIALOG", &yes)]);
@@ -749,9 +746,12 @@ fn on_site(uid: &'static str, title: &'static str, start: i64) -> Seg {
     }
 }
 
-fn week_of(seconds: i64) -> i64 {
+/// The Monday of the week `seconds` is in, as `hours.db` keeps a week.
+fn week_of(seconds: i64) -> String {
+    let tz = jiff::tz::TimeZone::system();
     let at = jiff::Timestamp::from_second(seconds).unwrap();
-    brain_platform::clock::week_start(at, &jiff::tz::TimeZone::system()).as_millisecond()
+    let start = brain_platform::clock::week_start(at, &tz);
+    start.to_zoned(tz).date().to_string()
 }
 
 /// A repository named as a project's sign after its hours were counted places them at the next
@@ -834,7 +834,7 @@ fn recompute_leaves_model_person_import_and_locked() {
     assert_eq!(b.pass(NOW), "hours: segments 2, pieces 2, placed 0");
     let conn = b.hours();
     conn.execute(
-        "INSERT INTO weeks(start_ms, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",
+        "INSERT INTO weeks(monday, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",
         [week_of(T - 14 * DAY)],
     )
     .unwrap();
@@ -880,7 +880,7 @@ fn recompute_keeps_frozen_first_client() {
     assert_eq!(b.pass(NOW), "hours: segments 2, pieces 2, placed 2");
     b.hours()
         .execute(
-            "INSERT INTO weeks(start_ms, asked_at_ms) VALUES (?1, 1)",
+            "INSERT INTO weeks(monday, asked_at_ms) VALUES (?1, 1)",
             [week_of(T - 14 * DAY)],
         )
         .unwrap();

@@ -131,6 +131,37 @@ fn put_span_refuses_a_locked_week() {
     assert_eq!(minutes(&h, "a"), 0);
 }
 
+/// A reviewed week is the week of a date, so it is the same week after the computer's clock moves
+/// to another time zone: Monday 04:00 there is another instant.
+#[test]
+fn a_reviewed_week_stays_reviewed_in_another_zone() {
+    let (dir, h) = hours();
+    // Wednesday, well inside the week in any zone.
+    let wednesday = 2 * 24 * 60;
+    let inside = span("k", wednesday, wednesday + 10, Some("a"), Source::Person);
+    h.week_asked(monday(), 1).unwrap();
+    h.lock_week(monday(), 2).unwrap();
+    assert!(h.reopen_ask(inside.start_ms).unwrap());
+    drop(h);
+
+    let berlin = TimeZone::get("Europe/Berlin").unwrap();
+    let h = Hours::open_in(dir.path(), berlin).unwrap();
+    assert_eq!(h.put_span(&inside).unwrap(), Put::Locked);
+    assert!(h.week(inside.start_ms).unwrap().reviewed);
+    // Asked about in one zone and answered in the other: the week asked about opens.
+    h.reopen_answer(true).unwrap();
+    assert_eq!(h.put_span(&inside).unwrap(), Put::Written);
+    // It was asked about, so the client first placed stays.
+    let rules = span("r", wednesday, wednesday + 10, Some("a"), Source::Rules);
+    h.put_span(&rules).unwrap();
+    h.put_span(&Span {
+        client_id: Some("b".into()),
+        ..rules
+    })
+    .unwrap();
+    assert_eq!(h.first_client("r").unwrap(), Some("a".into()));
+}
+
 #[test]
 fn first_client_frozen_once_asked() {
     let (_d, h) = hours();
