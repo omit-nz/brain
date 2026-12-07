@@ -217,8 +217,7 @@ fn lines<'a>(signals: &Signals, dir: &'a Directory) -> Vec<Fit<'a>> {
 /// The client `seg` was for, by the first rule that decides: what the person's sessions quote
 /// them deciding, the repository the person typed into, that session's branch, the page's
 /// address, the window title's words, the app. A quote, and what was typed into a session, place
-/// only a terminal or an editor; the app never does, so a terminal with nothing typed stays
-/// unassigned.
+/// only a terminal or an editor; the app never places either.
 pub fn classify(seg: &Segment, dir: &Directory, signals: &Signals) -> Decision {
     if seg.private {
         return Decision::default();
