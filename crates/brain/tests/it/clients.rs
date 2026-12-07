@@ -90,12 +90,14 @@ pub(crate) mod window {
         window(h, code, &format!("sleep {secs}"))
     }
 
-    /// A stand-in like `stub` that answers only once `release` is there, and takes it away.
+    /// A stand-in like `stub` that answers only once `release` is there, and takes it away; it
+    /// gives up once the home is gone, so a failed test leaves no window waiting.
     pub(crate) fn held(h: &Home, code: u8) -> (String, PathBuf) {
         let release = h.home.path().join("release");
         let wait = format!(
-            "until [ -e '{0}' ]; do sleep 0.1; done; rm -f '{0}'",
-            release.display()
+            "until [ -e '{0}' ] || [ ! -d '{1}' ]; do sleep 0.1; done; rm -f '{0}'",
+            release.display(),
+            h.home.path().display()
         );
         (window(h, code, &wait), release)
     }

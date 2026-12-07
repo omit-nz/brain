@@ -153,6 +153,19 @@ fn a_long_post_costs_what_it_weighs() {
     std::thread::spawn(move || tx.send(of(&"Ana 09:14 ".repeat(100_000))).unwrap());
     let read = rx.recv_timeout(std::time::Duration::from_secs(20));
     assert_eq!(read.expect("a megabyte read in 20 s"), vec![]);
+    // Sentences over the cap before a long run of space: each is let go at the cap, and the
+    // space is not walked again for each.
+    let over = format!("Ana 09:14 {};", "x".repeat(1100)).repeat(1800);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(of(&format!("{over}{}", " ".repeat(2_000_000))))
+            .unwrap()
+    });
+    let read = rx.recv_timeout(std::time::Duration::from_secs(20));
+    assert_eq!(
+        read.expect("over-long sentences before space read in 20 s"),
+        vec![]
+    );
 }
 
 /// A sentence of 1,000 bytes quotes its minute however it ends; one byte more quotes nobody.
@@ -172,6 +185,7 @@ fn a_sentence_at_the_cap_is_read_whatever_ends_it() {
             format!("{}\t\r\nmore", words(bytes)),
             format!("{} ;more", words(bytes)),
             format!("{} ", words(bytes)),
+            format!("{}   ;more", words(bytes)),
         ] {
             assert_eq!(of(&body).len(), held, "{bytes} bytes: {:?}", &body[990..]);
         }
