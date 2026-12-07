@@ -707,8 +707,8 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
 
 const USAGE_RS: &str = "crates/brain/src/usage.rs";
 
-/// No code calls a model: no API host or endpoint, no file that names the `claude` program and
-/// a flag that prints an answer, and no HTTP client but the usage report's. A model stage comes
+/// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
+/// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no HTTP client but the usage report's. A model stage comes
 /// only with the person's yes in a window, so the first one fails here until its own spec moves
 /// this rule. It reads text: a name in one file and its flag in another get past it, which
 /// `http_clients` does not need to care about, since a crate with no client reaches no host.
@@ -720,7 +720,9 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
                 out.push(format!("{}: names {door}", s.path));
             }
         }
-        if s.text.contains("\"claude\"")
+        if ["\"claude\"", "/claude\"", "/claude-code\""]
+            .iter()
+            .any(|n| s.text.contains(n))
             && ["\"-p\"", "\"--print\""].iter().any(|f| s.text.contains(f))
         {
             out.push(format!("{}: runs claude to print an answer", s.path));
@@ -753,7 +755,11 @@ fn http_clients(manifests: &[(String, toml::Table)]) -> Vec<String> {
                 continue;
             };
             if key.ends_with("dependencies") {
-                out.extend(inner.keys().cloned());
+                // A dependency renamed is the crate its `package` names.
+                out.extend(inner.iter().map(|(dep, spec)| {
+                    let package = spec.get("package").and_then(toml::Value::as_str);
+                    package.unwrap_or(dep).to_string()
+                }));
             } else {
                 listed(inner, out);
             }
@@ -786,8 +792,12 @@ fn only_brain_lists_an_http_client() {
             "[target.'cfg(unix)'.dependencies]\nhyper = \"1\"",
         ),
         manifest("brain", "[dependencies]\nisahc = \"1\""),
+        manifest(
+            "brain-hours",
+            "[dependencies]\nweb = { package = \"reqwest\", version = \"0.13\" }",
+        ),
     ];
-    assert_eq!(http_clients(&planted).len(), 4);
+    assert_eq!(http_clients(&planted).len(), 5);
     let kept = [manifest(
         "brain",
         "[dependencies]\nreqwest.workspace = true\nserde = \"1\"",
@@ -830,8 +840,19 @@ fn no_model_endpoint_in_sources() {
             "crates/brain/src/f.rs",
             "const CLAUDE: &str = \"claude\";\nCommand::new(CLAUDE).arg(flag(\"-p\"))",
         ),
+        // By the path it is installed at, as the daemon must, and through npx.
+        src(
+            "brain",
+            "crates/brain/src/g.rs",
+            "Command::new(home.join(\".local/bin/claude\")).args([\"-p\", q])",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/h.rs",
+            "Command::new(\"npx\").args([\"@anthropic-ai/claude-code\", \"--print\", q])",
+        ),
     ];
-    assert_eq!(model_doors(&planted).len(), 6);
+    assert_eq!(model_doors(&planted).len(), 8);
     let kept = [
         src(
             "brain",
