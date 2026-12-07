@@ -185,7 +185,7 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     };
     // Read before the directory is: a change that lands during the pass leaves the counts apart.
     let version = hours.setting(DIRECTORY)?.unwrap_or_default();
-    let placing_by = format!("{version} {}", old.display());
+    let placing_by = format!("{version} {} {:?}", old.display(), config.hours.terminals);
     let placed_by = hours.setting(PLACED_BY)?;
     let since = hours
         .setting(SINCE)?

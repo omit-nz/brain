@@ -244,6 +244,7 @@ fn the_app_rule_is_read_back_as_the_last_rule() {
     let (_d, h) = hours();
     let rules = |client: Option<&str>, rule| Span {
         rule,
+        app_type: AppType::Other,
         ..span("k", 0, 10, client, Source::Rules)
     };
     h.put_span(&rules(Some("a"), Some(Rule::App))).unwrap();
@@ -252,6 +253,34 @@ fn the_app_rule_is_read_back_as_the_last_rule() {
     let title = rules(Some("b"), Some(Rule::Title));
     assert_eq!(h.put_span(&title).unwrap(), Put::Replaced);
     assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (0, 10));
+}
+
+/// A span is kept on a weaker reading only while the rule that placed it may still place a span
+/// of its kind: the app's time, once the app is a terminal, and a terminal's time placed by what
+/// was typed, once it is another app, are read again. A title places any kind.
+#[test]
+fn a_span_whose_kind_its_rule_no_longer_places_is_read_again() {
+    let (_d, h) = hours();
+    let rules = |client: Option<&str>, rule, app_type| Span {
+        rule,
+        app_type,
+        ..span("k", 0, 10, client, Source::Rules)
+    };
+    for (rule, was, now) in [
+        (Rule::App, AppType::Other, AppType::Terminal),
+        (Rule::App, AppType::Other, AppType::Editor),
+        (Rule::Repository, AppType::Terminal, AppType::Other),
+        (Rule::Line, AppType::Editor, AppType::Browser),
+    ] {
+        h.put_span(&rules(Some("a"), Some(rule), was)).unwrap();
+        let again = rules(None, None, now);
+        assert_eq!(h.put_span(&again).unwrap(), Put::Replaced, "{rule:?}");
+        assert_eq!(minutes(&h, "a"), 0, "{rule:?}");
+    }
+    h.put_span(&rules(Some("a"), Some(Rule::Title), AppType::Other))
+        .unwrap();
+    let again = rules(None, None, AppType::Terminal);
+    assert_eq!(h.put_span(&again).unwrap(), Put::Kept);
 }
 
 /// Time the person placed on a client since removed is theirs to place again, not a client

@@ -103,6 +103,17 @@ impl Rule {
             Rule::App => "app",
         }
     }
+
+    /// Whether this rule may place a span of `app_type`: a quote and what was typed place only a
+    /// terminal or an editor, the app never places either, and the rest place any kind.
+    pub fn places(self, app_type: AppType) -> bool {
+        let at_keys = matches!(app_type, AppType::Terminal | AppType::Editor);
+        match self {
+            Rule::Line | Rule::Repository | Rule::Branch => at_keys,
+            Rule::App => !at_keys,
+            Rule::Web | Rule::Title => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,7 +273,8 @@ impl Hours {
     /// first placed follows the rewrite until its week is asked about and is kept from then on,
     /// and a rewrite decided by a rule further down the order than the one that placed the span,
     /// or by none, leaves it: what placed it may be gone (a session no longer kept), and that is
-    /// not a reason against its client. A client removed or no longer worked for holds nothing.
+    /// not a reason against its client. A client removed or no longer worked for holds nothing,
+    /// nor does a span whose kind of app the rule that placed it no longer places.
     pub fn put_span(&self, span: &Span) -> anyhow::Result<Put> {
         anyhow::ensure!(span.end_ms > span.start_ms, "a span ends after it starts");
         if !self.is_on()? {
@@ -286,6 +298,7 @@ impl Hours {
             && let Some((_, _, Some(client), Some(rule))) = &before
             && let Some(placed_by) = Rule::ALL.into_iter().find(|r| r.as_str() == rule)
             && span.rule.is_none_or(|rule| rule > placed_by)
+            && placed_by.places(span.app_type)
             && self.works_for(client)?
         {
             return Ok(Put::Kept);

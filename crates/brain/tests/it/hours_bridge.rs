@@ -494,6 +494,43 @@ fn bridge_reads_no_text_table() {
     }
 }
 
+/// Time the app rule placed is read again when the app becomes a terminal, whether the capture
+/// types it so or the config names it.
+#[test]
+fn an_app_that_becomes_a_terminal_loses_what_its_sign_placed() {
+    let b = Bridge::with(&[
+        seg("chat", "test.chat", "inbox", T, 60),
+        seg("browser", "test.browser", "inbox", T + 300, 60),
+    ]);
+    b.h.run(&["clients", "project", "p2", "c2", "Borealis chat"]);
+    for app in ["test.chat", "test.browser"] {
+        b.h.run(&["clients", "sign", "p2", "app", app]);
+    }
+    b.pass(NOW);
+    let placed = |uid: &str| b.placed().into_iter().find(|(u, _)| u == uid).unwrap().1;
+    assert_eq!(placed("chat"), Some("c2".into()));
+    assert_eq!(placed("browser"), Some("c2".into()));
+    let path = b.h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let named = config.replace(
+        r#"terminals = ["test.mux"]"#,
+        r#"terminals = ["test.mux", "test.chat"]"#,
+    );
+    assert_ne!(named, config);
+    fs::write(&path, named).unwrap();
+    b.pass(NOW);
+    assert_eq!(placed("chat"), None);
+    b.capture()
+        .execute(
+            "UPDATE screen_apps SET type = 'terminal' WHERE bundle_id = 'test.browser'",
+            [],
+        )
+        .unwrap();
+    b.h.run(&["clients", "add", "c3", "Cirrus"]);
+    b.pass(NOW);
+    assert_eq!(placed("browser"), None);
+}
+
 /// A segment of an app whose kind the capture kept in a form no kind has is left out and said,
 /// so an app sign never places it as an app of no kind. The rest read as the capture's own join
 /// would: an app of no kind is no terminal, an app row with no bundle id is no segment's, and an
