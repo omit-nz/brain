@@ -296,7 +296,7 @@ fn reopen_question(monday: jiff::civil::Date) -> String {
 enum Asked {
     Switch,
     Loosen(i64),
-    Reopen,
+    Reopen(jiff::civil::Date),
 }
 
 /// The daemon's look at hours' windows, once a turn; it never waits.
@@ -339,7 +339,7 @@ impl Turn {
                             hours.set_switch(if yes { Switch::On } else { Switch::Off })?
                         }
                         Asked::Loosen(id) => hours.loosen_answer(id, yes)?,
-                        Asked::Reopen => hours.reopen_answer(yes)?,
+                        Asked::Reopen(week) => hours.reopen_answer(week, yes)?,
                     }
                 }
                 failed => {
@@ -358,7 +358,7 @@ impl Turn {
             let (text, yes) = loosen_question(&req.name, req.kind);
             (Asked::Loosen(req.id), text, yes)
         } else if let Some(week) = hours.reopen_waiting()? {
-            (Asked::Reopen, reopen_question(week), "Open it")
+            (Asked::Reopen(week), reopen_question(week), "Open it")
         } else if source && hours.switch()? == Switch::Unasked {
             (Asked::Switch, question(sessions_on(dirs, now)), YES)
         } else {

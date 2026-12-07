@@ -149,7 +149,8 @@ fn a_reviewed_week_stays_reviewed_in_another_zone() {
     assert_eq!(h.put_span(&inside).unwrap(), Put::Locked);
     assert!(h.week(inside.start_ms).unwrap().reviewed);
     // Asked about in one zone and answered in the other: the week asked about opens.
-    h.reopen_answer(true).unwrap();
+    let asked = h.reopen_waiting().unwrap().unwrap();
+    h.reopen_answer(asked, true).unwrap();
     assert_eq!(h.put_span(&inside).unwrap(), Put::Written);
     // It was asked about, so the client first placed stays.
     let rules = span("r", wednesday, wednesday + 10, Some("a"), Source::Rules);
@@ -253,6 +254,106 @@ fn a_removed_clients_time_is_unassigned() {
     let stretches = h.week(monday()).unwrap().unassigned;
     assert_eq!(stretches.len(), 1);
     assert_eq!(stretches[0].start_ms, monday());
+}
+
+const WEEK: i64 = 7 * 24 * 60;
+
+/// A span that starts before a reviewed week and ends after it lies over it all the same.
+#[test]
+fn a_span_over_a_reviewed_week_is_refused() {
+    let (_d, h) = hours();
+    h.lock_week(monday() + WEEK * MIN, 1).unwrap();
+    let over = span("k", 60, 2 * WEEK + 60, Some("a"), Source::Person);
+    assert_eq!(h.put_span(&over).unwrap(), Put::Locked);
+    assert_eq!(
+        h.move_range(over.start_ms, over.end_ms, None, 2).unwrap(),
+        Put::Locked
+    );
+    // The weeks either side are open.
+    let before = span("b", 60, 120, Some("a"), Source::Person);
+    assert_eq!(h.put_span(&before).unwrap(), Put::Written);
+    let after = span(
+        "a",
+        2 * WEEK + 60,
+        2 * WEEK + 120,
+        Some("a"),
+        Source::Person,
+    );
+    assert_eq!(h.put_span(&after).unwrap(), Put::Written);
+}
+
+/// The person's yes is to the week their window named, whatever was asked for since.
+#[test]
+fn a_yes_opens_the_week_it_was_asked_about() {
+    let (_d, h) = hours();
+    let next = monday() + WEEK * MIN;
+    h.lock_week(monday(), 1).unwrap();
+    h.lock_week(next, 1).unwrap();
+    assert!(h.reopen_ask(monday()).unwrap());
+    let shown = h.reopen_waiting().unwrap().unwrap();
+    // Another week is asked for while the window is open.
+    assert!(h.reopen_ask(next).unwrap());
+    let later = h.reopen_waiting().unwrap().unwrap();
+    assert_ne!(shown, later);
+
+    h.reopen_answer(shown, true).unwrap();
+    assert!(!h.week(monday()).unwrap().reviewed);
+    assert!(h.week(next).unwrap().reviewed);
+    // The other week still waits for its own window.
+    assert_eq!(h.reopen_waiting().unwrap(), Some(later));
+    h.reopen_answer(later, false).unwrap();
+    assert!(h.week(next).unwrap().reviewed);
+    assert_eq!(h.reopen_waiting().unwrap(), None);
+}
+
+/// Removing a client is the one way to take back a wrong domain or sign: what the rules placed
+/// on it is unplaced there and then, so adding the client again before the next reading does
+/// not keep it.
+#[test]
+fn a_removed_client_keeps_nothing_when_added_again() {
+    let (_d, h) = hours();
+    let web = |key: &str, at: i64, client: Option<&str>, rule: Option<Rule>| Span {
+        rule,
+        ..span(key, at, at + 10, client, Source::Rules)
+    };
+    let acme = Client {
+        id: "a".into(),
+        name: "Acme".into(),
+        active: true,
+        no_ai: false,
+    };
+    h.put_span(&web("open", 0, Some("a"), Some(Rule::Web)))
+        .unwrap();
+    h.put_span(&web("reviewed", WEEK, Some("a"), Some(Rule::Web)))
+        .unwrap();
+    h.put_span(&span("said", 30, 40, Some("a"), Source::Person))
+        .unwrap();
+    h.lock_week(monday() + WEEK * MIN, 1).unwrap();
+
+    h.client_remove("a", 2).unwrap();
+    h.client_add(&acme).unwrap();
+    // The reading again finds nothing for the site, now that its domain went with the client.
+    assert_eq!(
+        h.put_span(&web("open", 0, None, None)).unwrap(),
+        Put::Replaced
+    );
+    assert_eq!(minutes(&h, "a"), 10, "the person's own word stays");
+    // A reviewed week is as the person left it.
+    let reviewed = h.day_totals(monday() + WEEK * MIN).unwrap();
+    assert_eq!(reviewed.clients[0].client_id, "a");
+
+    // A marked client goes by the person's yes, and keeps nothing either.
+    h.put_span(&web("marked", 60, Some("a"), Some(Rule::Web)))
+        .unwrap();
+    h.client_mark("a", true, 3).unwrap();
+    h.client_remove("a", 4).unwrap();
+    let asked = h.loosen_waiting().unwrap().unwrap();
+    h.loosen_answer(asked.id, true).unwrap();
+    h.client_add(&acme).unwrap();
+    assert_eq!(
+        h.put_span(&web("marked", 60, None, None)).unwrap(),
+        Put::Replaced
+    );
 }
 
 #[test]
