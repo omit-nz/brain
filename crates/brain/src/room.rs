@@ -370,7 +370,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
 
 /// Where `reader`'s seen set for `room` lives, under brain's data folder: named by a hash, so
 /// any name is a safe file name and two pairs never share a file.
-fn seen_file(room: &str, reader: &str) -> PathBuf {
+pub(crate) fn seen_file(room: &str, reader: &str) -> PathBuf {
     Path::new(ROOMS).join(reader_key(room, reader))
 }
 

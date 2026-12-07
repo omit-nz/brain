@@ -418,7 +418,7 @@ pub fn cases(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brain_platform::fs::{Privacy, rename_within, write_atomic};
+    use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
 
     const ASK: &str = "For ana, from bo: next job, the spring catalogue laid out for print.";
 
@@ -632,9 +632,11 @@ mod tests {
     #[test]
     fn a_seen_set_that_cannot_be_read_raises_no_slip() {
         let (_d, data, vault) = two_asks();
-        // Where the seen sets live is a file, so no seen set can be read.
-        rename_within(data.path(), Path::new("rooms"), Path::new("set-aside")).unwrap();
-        write_atomic(data.path(), Path::new("rooms"), b"", Privacy::Private).unwrap();
+        // ana's seen set where the copies are is a folder, which no platform reads as a file; a
+        // path through a file would read as not found on Windows, an empty set.
+        let seen = room::seen_file("lane-ana", "ana");
+        rename_within(data.path(), &seen, Path::new("set-aside")).unwrap();
+        create_dir_private(&data.path().join(&seen)).unwrap();
         let none = due(
             &vault,
             data.path(),
