@@ -1,9 +1,15 @@
 //! The client list hours are placed on, for `brain clients` and the `clients` tool alike: both
 //! reach `apply`, so an agent can add and tighten exactly as the person can, and loosen as little.
 
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, bail};
 use brain_hours::{Client, Hours, Loosen, LoosenKind, SignKind};
+use brain_index::db;
 use brain_platform::dialog;
+use rusqlite::OptionalExtension;
+use serde::Deserialize;
 
 /// One change to the list, or a look at it.
 pub enum Action {
@@ -39,6 +45,9 @@ pub enum Action {
         kind: String,
         value: String,
     },
+    ImportOld {
+        file: PathBuf,
+    },
     List,
 }
 
@@ -73,7 +82,7 @@ pub fn apply(hours: &Hours, action: Action, now_ms: i64) -> anyhow::Result<Strin
             kind,
             value,
         } => fits(&[project, kind, value])?,
-        Action::List => {}
+        Action::ImportOld { .. } | Action::List => {}
     }
     Ok(match action {
         Action::Add { id, name, no_ai } => {
@@ -119,6 +128,7 @@ pub fn apply(hours: &Hours, action: Action, now_ms: i64) -> anyhow::Result<Strin
             hours.sign_add(&project, k, &value)?;
             format!("clients: a {kind} sign of {project} is kept")
         }
+        Action::ImportOld { file } => import_old(hours, &file)?,
         Action::List => list(hours)?,
     })
 }
@@ -149,6 +159,176 @@ fn loosen(
             "clients: {name} is marked no-ai, so a window asks the person before brain does it"
         ),
     })
+}
+
+/// The row of the old capture's client file that holds its list, as that app names it.
+const OLD_LIST: &str = "match-index:5";
+
+/// The old capture's client list, of which only what a client list here keeps is read.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldList {
+    #[serde(default)]
+    emails: Vec<OldEmail>,
+    #[serde(default)]
+    domains: Vec<OldDomain>,
+    #[serde(default)]
+    companies: Vec<OldCompany>,
+    #[serde(default)]
+    contacts: Vec<OldContact>,
+    /// The clients kept from AI, with their sites and people; one release called it `nda`.
+    #[serde(alias = "nda")]
+    no_ai: Option<Vec<OldNoAi>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldEmail {
+    email: String,
+    name: Option<String>,
+    company_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldDomain {
+    domain: String,
+    company_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldCompany {
+    id: String,
+    #[serde(default)]
+    name: String,
+    ai_context_cap: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldContact {
+    company_id: Option<String>,
+    phone: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldNoAi {
+    company_id: String,
+    #[serde(default)]
+    domains: Vec<String>,
+    #[serde(default)]
+    contact_names: Vec<String>,
+    #[serde(default)]
+    contact_emails: Vec<String>,
+}
+
+/// Adds the clients in the old capture's client file that the list does not hold, each under
+/// the id it had, with its sites, its people and its no-ai mark. A client already here keeps its
+/// name and its mark, and gains a mark the old list gives it: nothing is loosened. A file that
+/// does not say which clients are kept from AI adds nothing.
+fn import_old(hours: &Hours, file: &Path) -> anyhow::Result<String> {
+    let conn = db::open_read_only(file)?
+        .with_context(|| format!("there is no file at {}", file.display()))?;
+    let unreadable = || {
+        format!(
+            "{} holds no client list this brain can read",
+            file.display()
+        )
+    };
+    let row = "SELECT json FROM entries WHERE key = ?1";
+    let json: Option<String> = conn
+        .query_row(row, [OLD_LIST], |r| r.get(0))
+        .optional()
+        .with_context(unreadable)?;
+    let list: OldList =
+        serde_json::from_str(&json.with_context(unreadable)?).with_context(unreadable)?;
+    let Some(kept) = &list.no_ai else {
+        bail!(
+            "{} does not say which clients are kept from AI, so nothing is added: the list cannot be checked",
+            file.display()
+        );
+    };
+    let capped = list
+        .companies
+        .iter()
+        .filter(|c| c.ai_context_cap.as_deref() == Some("none"));
+    let marked: BTreeSet<&str> = capped
+        .map(|c| c.id.as_str())
+        .chain(kept.iter().map(|k| k.company_id.as_str()))
+        .collect();
+
+    let before = hours.directory()?;
+    let (mut added, mut added_marked, mut unnamed) = (0, 0, 0);
+    for c in list
+        .companies
+        .iter()
+        .filter(|c| before.client(&c.id).is_none())
+    {
+        if fits(&[&c.id, &c.name]).is_err() {
+            unnamed += 1;
+            continue;
+        }
+        let no_ai = marked.contains(c.id.as_str());
+        hours.client_add(&Client {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            active: true,
+            no_ai,
+        })?;
+        added += 1;
+        added_marked += usize::from(no_ai);
+    }
+    let mut more_marked = 0;
+    for c in before
+        .clients
+        .iter()
+        .filter(|c| !c.no_ai && marked.contains(c.id.as_str()))
+    {
+        hours.client_mark(&c.id, true, 0)?;
+        more_marked += 1;
+    }
+
+    let now = hours.directory()?;
+    let here = |id: &str, value: &str| now.client(id).is_some() && fits(&[value]).is_ok();
+    let sites = list.domains.iter().map(|d| (&d.company_id, &d.domain));
+    let kept_sites = kept
+        .iter()
+        .flat_map(|k| k.domains.iter().map(|d| (&k.company_id, d)));
+    for (id, domain) in sites.chain(kept_sites).filter(|(id, d)| here(id, d)) {
+        hours.domain_add(id, domain)?;
+    }
+    let mut people: Vec<(&String, &String)> = Vec::new();
+    for e in &list.emails {
+        let Some(id) = &e.company_id else { continue };
+        people.push((id, &e.email));
+        people.extend(e.name.iter().map(|name| (id, name)));
+    }
+    for c in &list.contacts {
+        if let (Some(id), Some(phone)) = (&c.company_id, &c.phone) {
+            people.push((id, phone));
+        }
+    }
+    for k in kept {
+        let theirs = k.contact_names.iter().chain(&k.contact_emails);
+        people.extend(theirs.map(|contact| (&k.company_id, contact)));
+    }
+    for (id, contact) in people.into_iter().filter(|(id, c)| here(id, c)) {
+        hours.contact_add(id, contact)?;
+    }
+
+    let mut said = match added {
+        0 => "clients: nothing new in the old list".to_string(),
+        n => format!("clients: {n} added from the old list, {added_marked} of them marked no-ai"),
+    };
+    if more_marked > 0 {
+        said.push_str(&format!("; {more_marked} more marked no-ai"));
+    }
+    if unnamed > 0 {
+        said.push_str(&format!("; {unnamed} left out for its name"));
+    }
+    Ok(said)
 }
 
 fn list(hours: &Hours) -> anyhow::Result<String> {

@@ -228,3 +228,150 @@ mod window {
         );
     }
 }
+
+/// The old capture's client cache, holding `index` as its match index.
+fn old_list(h: &Home, key: &str, index: &serde_json::Value) -> String {
+    let path = h.user.path().join("crm.sqlite");
+    let _ = fs::remove_file(&path);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE entries (key TEXT PRIMARY KEY, json TEXT NOT NULL,
+             dirty INTEGER NOT NULL DEFAULT 0, fetched_at INTEGER NOT NULL);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO entries(key, json, fetched_at) VALUES (?1, ?2, 0)",
+        [key, &index.to_string()],
+    )
+    .unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// Acme, Hush, which is kept from AI under the list's key `marks`, and Capped, which is by its
+/// own cap alone.
+fn old_index(marks: &str) -> serde_json::Value {
+    let overlong = format!("{}.example.test", "d".repeat(200));
+    json!({
+        "emails": [
+            {"email": "ana@acme.example.test", "contactId": "p1", "name": "Ana Example",
+             "companyId": "c1", "trackMail": true},
+            {"email": "stray@other.example.test", "contactId": "p9", "name": null,
+             "companyId": null, "trackMail": false},
+        ],
+        "domains": [
+            {"domain": "Acme.example.test", "companyId": "c1"},
+            {"domain": "gone.example.test", "companyId": "c404"},
+            {"domain": overlong, "companyId": "c1"},
+        ],
+        "companies": [
+            {"id": "c1", "name": "Acme", "status": "client", "trackMail": true,
+             "engagement": null, "aiContextCap": null, "openDeal": false},
+            {"id": "c2", "name": "Hush", "status": "client", "trackMail": false,
+             "engagement": null, "aiContextCap": null, "openDeal": false},
+            {"id": "c3", "name": "", "status": null, "trackMail": false},
+            {"id": "c4", "name": "Capped", "aiContextCap": "none"},
+        ],
+        "contacts": [{"id": "p1", "companyId": "c1", "phone": "+64 20 555 0100"}],
+        marks: [
+            {"companyId": "c2", "name": "Hush", "domains": ["hush.example.test"],
+             "contactNames": ["Quinn Example"], "contactEmails": ["quinn@hush.example.test"]},
+        ],
+        "optedOut": [],
+        "ownDomains": ["own.example.test"],
+    })
+}
+
+#[test]
+fn import_old_clients_round_trip() {
+    // The list's key for clients kept from AI, and the name one release gave it.
+    for marks in ["noAi", "nda"] {
+        let h = Home::new();
+        h.init();
+        let file = old_list(&h, "match-index:5", &old_index(marks));
+        let said = h.run(&["clients", "import-old", &file]);
+        assert_eq!(
+            said.trim(),
+            "clients: 3 added from the old list, 2 of them marked no-ai; 1 left out for its name"
+        );
+        let list = h.run(&["clients"]);
+        let want = "c1  Acme  acme.example.test  3 contacts\n\
+                    c2  Hush  no-ai  hush.example.test  2 contacts\n\
+                    c4  Capped  no-ai";
+        assert_eq!(list.trim(), want);
+        // Again, nothing is added twice.
+        let said = h.run(&["clients", "import-old", &file]);
+        assert_eq!(
+            said.trim(),
+            "clients: nothing new in the old list; 1 left out for its name"
+        );
+        assert_eq!(h.run(&["clients"]).trim(), want);
+    }
+}
+
+#[test]
+fn import_old_never_loosens() {
+    let h = Home::new();
+    h.init();
+    // The person's own list: Acme renamed and marked, a client the old list does not know.
+    h.run(&["clients", "add", "c1", "Acme Ltd", "--no-ai"]);
+    h.run(&["clients", "add", "mine", "Mine"]);
+    let file = old_list(&h, "match-index:5", &old_index("noAi"));
+    h.run(&["clients", "import-old", &file]);
+    let list = h.run(&["clients"]);
+    assert!(
+        list.contains("c1  Acme Ltd  no-ai  acme.example.test  3 contacts"),
+        "{list}"
+    );
+    assert!(list.lines().any(|l| l == "mine  Mine"), "{list}");
+    // A list that no longer marks Hush leaves its mark, and marks what it newly names.
+    let mut index = old_index("noAi");
+    index["noAi"] = json!([{"companyId": "mine", "name": "Mine", "domains": [],
+        "contactNames": [], "contactEmails": []}]);
+    let file = old_list(&h, "match-index:5", &index);
+    let said = h.run(&["clients", "import-old", &file]);
+    assert_eq!(
+        said.trim(),
+        "clients: nothing new in the old list; 1 more marked no-ai; 1 left out for its name"
+    );
+    let list = h.run(&["clients"]);
+    assert!(list.contains("c2  Hush  no-ai"), "{list}");
+    assert!(list.contains("mine  Mine  no-ai"), "{list}");
+}
+
+#[test]
+fn import_old_without_no_ai_list_imports_nothing() {
+    let h = Home::new();
+    h.init();
+    let refused = |file: &str| {
+        let out = h
+            .brain()
+            .args(["clients", "import-old", file])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(h.run(&["clients"]).trim(), "clients: none yet");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let mut index = old_index("noAi");
+    index.as_object_mut().unwrap().remove("noAi");
+    let why = refused(&old_list(&h, "match-index:5", &index));
+    assert!(
+        why.contains("does not say which clients are kept from AI"),
+        "{why}"
+    );
+    // A list of another shape, text that is not a list, and no file at all.
+    let why = refused(&old_list(&h, "match-index:4", &old_index("noAi")));
+    assert!(
+        why.contains("holds no client list this brain can read"),
+        "{why}"
+    );
+    let why = refused(&old_list(&h, "match-index:5", &json!("words")));
+    assert!(
+        why.contains("holds no client list this brain can read"),
+        "{why}"
+    );
+    let missing = h.user.path().join("nowhere.sqlite");
+    let why = refused(&missing.to_string_lossy());
+    assert!(why.contains("there is no file at"), "{why}");
+    assert!(!missing.exists());
+}
