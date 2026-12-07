@@ -1676,11 +1676,15 @@ fn clear_review_dates(
     let mut ledger = Ledger::load(dirs)?;
     let mut archive = Archive::load(dirs)?;
     let of = VaultId::of(dirs, &vault)?;
+    let confirmed = store::Store::open(&dirs.data)
+        .and_then(|s| s.confirmed_paths(&vault))
+        .unwrap_or_default();
     let plan = import::plan_clearing(
         &vault,
         &of,
         &ledger,
         &archive,
+        &confirmed,
         &a.imported_on,
         today,
         config.review_days(),

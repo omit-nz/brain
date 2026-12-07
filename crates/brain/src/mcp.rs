@@ -5,6 +5,7 @@
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -13,7 +14,7 @@ use std::time::SystemTime;
 use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
-use brain_index::store::{Lost, Updating};
+use brain_index::store::{Lost, Store, Updating};
 use brain_index::{Due, Hit, Index, Made, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Status, Vault};
@@ -303,6 +304,8 @@ struct State {
     gaps: Mutex<Vec<usage::Logged>>,
     /// Held while a save judges the gaps, so the next save finds them again.
     judging: Mutex<()>,
+    /// The hash of the words the record held for each note a reply named, which a confirm checks.
+    shown: Mutex<HashMap<String, [u8; 32]>>,
 }
 
 impl State {
@@ -322,6 +325,21 @@ impl State {
         let now = self.clock.now();
         usage::withdraw(&self.activity, now, self.door, &mut held, &written.indexed);
         self.gaps().append(&mut held);
+    }
+
+    /// Keeps what the record holds of each note a reply names, so a confirm that follows can tell
+    /// whether the words changed since.
+    fn show<'a>(&self, notes: impl Iterator<Item = (uuid::Uuid, &'a str)>) {
+        let Ok(store) = Store::open(&self.dirs.data) else {
+            return;
+        };
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        for (id, path) in notes {
+            if let Ok(hash) = store.words_hash_of(&id) {
+                shown.insert(id.to_string(), hash);
+                shown.insert(path.to_string(), hash);
+            }
+        }
     }
 
     /// The vault and the owner's name, as configured now.
@@ -444,6 +462,7 @@ impl State {
             out.push(format!("{NO_DAEMON}{}.", service::HOW_TO_START));
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
+        self.show(shown.iter().map(|h| (h.note, h.path.as_str())));
         if is_gap(&found) {
             out.push(GAP.to_string());
             if !shown.is_empty() {
@@ -556,6 +575,7 @@ struct CaptureArgs {
     kind: Option<KindArg>,
     /// open for a task still to do, done for one finished. Kept by brain, never written into the
     /// note.
+    #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<String>,
 }
 
@@ -817,17 +837,24 @@ impl Server {
         self.blocking("confirm", a, |s, a| {
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;
+            let shown = s
+                .shown
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&a.target)
+                .copied();
             let (note, review) = capture::confirm(
                 &s.dirs,
                 &vault,
-                &*s.index_of(&vault)?,
                 &config.me,
                 s.clock.today(),
                 config.review_days(),
                 &a.target,
+                shown,
+                s.clock.now(),
             )?;
             Ok(format!(
-                "Confirmed: {}. brain asks again on {review}.",
+                "Confirmed: {}. The file is unchanged. brain asks again on {review}.",
                 fence_ref(note.note, &note.path, &note.title, None)
             ))
         })
@@ -847,6 +874,7 @@ impl Server {
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
+            s.show(due.iter().map(|d| (d.note, d.path.as_str())));
             Ok(due_reply(&due, today, within, &open, &lost))
         })
         .await
@@ -1115,6 +1143,7 @@ pub fn run(
         records: calls::Records::start()?,
         gaps: Mutex::default(),
         judging: Mutex::default(),
+        shown: Mutex::default(),
     };
     let server = Server {
         state: Arc::new(state),

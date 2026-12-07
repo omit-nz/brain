@@ -7,13 +7,12 @@
 //! come before a note is written, so nothing is ever left half done, and running it again is a
 //! plain run. The caller holds the import lock.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use brain_note::{Entry, Split, Vault, rel_key, text_of};
-use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, rename_within, replace_unchanged, set_modified};
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -67,13 +66,16 @@ pub struct Plan {
     pub days: BTreeMap<Date, usize>,
 }
 
-/// Reads every note, the archived copies too, for a date an import on one of `days` wrote.
-/// Nothing is written.
+/// Reads every note, the archived copies too, for a date an import on one of `days` wrote. A note
+/// whose record is `confirmed`, as well as one whose file says so, is the person's. Nothing is
+/// written.
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     vault: &Vault,
     of: &VaultId,
     ledger: &Ledger,
     archive: &Archive,
+    confirmed: &HashSet<String>,
     days: &[Date],
     today: Date,
     review_days: i64,
@@ -111,7 +113,10 @@ pub fn plan(
         };
         // An import wrote the bare date: anything added to the line is the person's, and so is
         // a date they confirmed.
-        if !fm.holds_only("review", &review.to_string()) || fm.get("confirmed").is_some() {
+        if !fm.holds_only("review", &review.to_string())
+            || fm.get("confirmed").is_some()
+            || confirmed.contains(&rel_key(&rel))
+        {
             out.other += 1;
             continue;
         }
@@ -204,41 +209,6 @@ pub struct Outcome {
     pub done: Vec<String>,
     pub left: Vec<Left>,
     pub stopped: anyhow::Result<()>,
-}
-
-/// Rewrites one note as `write` does, under the import lock the caller holds. A write that did
-/// not happen leaves the records as they were, so the note stays followed and a later try is
-/// recorded as the first was.
-pub fn rewrite_one(
-    dirs: &Dirs,
-    vault: &Vault,
-    rel: PathBuf,
-    raw: String,
-    text: String,
-) -> anyhow::Result<()> {
-    let (before, before_archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
-    let (mut ledger, mut archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
-    let of = VaultId::of(dirs, vault)?;
-    let change = [Change::new(rel, raw, text)];
-    let out = write_over(
-        vault,
-        &of,
-        &change,
-        &mut ledger,
-        &mut archive,
-        &mut |ledger| ledger.save(dirs),
-        &mut |archive| archive.save(dirs),
-    );
-    if out.done.is_empty() {
-        before.save(dirs)?;
-        before_archive.save(dirs)?;
-        out.stopped?;
-        match out.left.into_iter().next() {
-            Some(Left::Refused(path, why)) => anyhow::bail!("{path} could not be written: {why}"),
-            _ => anyhow::bail!("{} changed since it was read; try again", change[0].path()),
-        }
-    }
-    out.stopped
 }
 
 /// `write`, for changes planned from the notes as they are now: first each note's own record
@@ -409,6 +379,7 @@ mod tests {
             &at(&vault),
             &Ledger::default(),
             &Archive::default(),
+            &HashSet::new(),
             &[],
             today,
             REVIEW_DAYS,
@@ -438,6 +409,7 @@ mod tests {
                 &at(&vault),
                 &ledger,
                 &Archive::default(),
+                &HashSet::new(),
                 &[day],
                 day,
                 REVIEW_DAYS,
