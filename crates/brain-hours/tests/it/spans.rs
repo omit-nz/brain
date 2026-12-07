@@ -236,6 +236,25 @@ fn a_weaker_reading_leaves_a_placed_span() {
     assert_eq!(h.put_span(&person).unwrap(), Put::Replaced);
 }
 
+/// Time the person placed on a client since removed is theirs to place again, not a client
+/// with no name.
+#[test]
+fn a_removed_clients_time_is_unassigned() {
+    let (_d, h) = hours();
+    h.put_span(&span("p", 0, 10, Some("a"), Source::Person))
+        .unwrap();
+    h.put_span(&span("i", 20, 30, Some("b"), Source::Import))
+        .unwrap();
+    h.client_remove("a", 1).unwrap();
+    let day = h.day_totals(monday()).unwrap();
+    let names: Vec<&str> = day.clients.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Bolt"]);
+    assert_eq!((day.unassigned_minutes, day.active_minutes), (10, 20));
+    let stretches = h.week(monday()).unwrap().unassigned;
+    assert_eq!(stretches.len(), 1);
+    assert_eq!(stretches[0].start_ms, monday());
+}
+
 #[test]
 fn union_counts_overlap_once() {
     let (_d, h) = hours();
