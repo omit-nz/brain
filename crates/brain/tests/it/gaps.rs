@@ -312,3 +312,19 @@ fn a_gap_taken_back_while_a_recheck_holds_it_is_not_counted_filled() {
         "{filled:?}"
     );
 }
+
+/// A save indexes its own note, so the next pass finds nothing new; the older gaps are still
+/// searched again.
+#[test]
+fn a_capture_fills_an_older_gap() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    h.run(&["index"]);
+    h.run(&["search", "zeppelin"]);
+    assert_eq!(open_gaps(&h).len(), 1);
+    h.run(&["add", "the zeppelin is moored at the north field"]);
+    let out = h.run(&["index"]);
+    assert!(out.contains("1 gap filled"), "{out}");
+    assert_eq!(open_gaps(&h).len(), 0);
+}

@@ -78,16 +78,6 @@ pub fn after_write(
                 Ok(store) => store,
                 Err(e) => return unrecorded(e),
             };
-            // A first command in a vault finds no record of it until a pass has made one.
-            match store.vault_here(&vault.root) {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    if let Err(e) = idx.reindex(vault, now) {
-                        return unrecorded(e);
-                    }
-                }
-                Err(e) => return unrecorded(e),
-            }
             // Recorded before the pass, so identity matching never hands this new file to a
             // record that last held its path.
             if let Err(e) = store.saved(vault, made, now, today) {
