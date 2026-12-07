@@ -157,7 +157,8 @@ fn app<'a>(seg: &Segment, dir: &'a Directory) -> Vec<Fit<'a>> {
 }
 
 fn web<'a>(url: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
-    let Some((host, path)) = split_web_url(url) else {
+    // A page with no host is no site's, whatever a rule left blank would match.
+    let Some((host, path)) = split_web_url(url).filter(|(host, _)| !host.is_empty()) else {
         return Vec::new();
     };
     let path = path.trim_start_matches('/').to_ascii_lowercase();
