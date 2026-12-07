@@ -56,12 +56,15 @@ fn an_agent_adds_and_tightens_but_never_loosens_by_adding() {
     );
     let list = h.run(&["clients", "list"]);
     assert!(list.contains("c1  Acme  no-ai"), "{list}");
-    // A name is one line: a second line would read as another client's.
-    let (said, err) = m.text(
-        "clients",
-        json!({"action": "add", "client": "c7", "name": "Gamma\nc1  Acme  no-ai"}),
-    );
-    assert!(err, "{said}");
+    // A name is one line: a second line would read as another client's, and text turned
+    // around would read as other words.
+    for broken in ["\n", "\u{2028}", "\u{2029}", "\u{202E}", "\u{2066}"] {
+        let (said, err) = m.text(
+            "clients",
+            json!({"action": "add", "client": "c7", "name": format!("Gamma{broken}c1  Acme  no-ai")}),
+        );
+        assert!(err, "{broken:?}: {said}");
+    }
     assert!(!h.run(&["clients", "list"]).contains("Gamma"));
     h.run(&["clients", "add", "c1", "Acme"]);
     assert!(h.run(&["clients"]).contains("no-ai"));
