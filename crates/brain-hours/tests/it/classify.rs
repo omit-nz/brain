@@ -480,9 +480,19 @@ fn long_segment_takes_each_block_signal() {
     );
     assert_eq!(*asked.borrow(), [5, 10, 14]);
     assert_eq!(minutes(&h, monday()), (3, 9, 0));
-    // The same segment again replaces its pieces.
-    record(&terminal, "seg", &h.directory().unwrap(), &h, 2, none).unwrap();
-    assert_eq!(minutes(&h, monday()), (0, 0, 12));
+    // The same segment again replaces its pieces, and one read with nothing to go by leaves them.
+    let bolts = |_| Ok(typed_in(&bolt, None));
+    record(&terminal, "seg", &h.directory().unwrap(), &h, 2, bolts).unwrap();
+    assert_eq!(minutes(&h, monday()), (0, 12, 0));
+    let got = record(&terminal, "seg", &h.directory().unwrap(), &h, 3, none).unwrap();
+    assert_eq!(
+        got,
+        Recorded {
+            pieces: 3,
+            placed: 3
+        }
+    );
+    assert_eq!(minutes(&h, monday()), (0, 12, 0));
     assert_eq!(BLOCK_MS, 5 * MIN);
 }
 

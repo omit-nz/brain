@@ -257,7 +257,7 @@ pub fn tool_move(
         now.as_millisecond(),
     )?;
     match put {
-        Put::Written | Put::Replaced => {}
+        Put::Written | Put::Replaced | Put::Kept => {}
         Put::Locked => bail!("that week is reviewed; reopen asks the person to open it again"),
         Put::Off => bail!("hours are off, so nothing is counted or moved"),
     }

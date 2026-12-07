@@ -188,10 +188,9 @@ mod tests {
     fn repo_rule_off_when_sessions_off() {
         let h = Home::new();
         h.typed("09:12");
-        assert_eq!(h.pass().0, PLACED);
         let off = brain_index::sessions::Switch::Off;
         h.sessions_on().set_switch(off).unwrap();
-        assert_eq!(h.pass().0, UNPLACED);
+        assert_eq!(h.pass(), (UNPLACED, None));
     }
 
     #[test]

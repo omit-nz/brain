@@ -71,8 +71,8 @@ impl Source {
     }
 }
 
-/// The rule that placed a `rules` span.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The rule that placed a `rules` span, in the order they decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rule {
     Line,
     Repository,
@@ -82,6 +82,14 @@ pub enum Rule {
 }
 
 impl Rule {
+    const ALL: [Rule; 5] = [
+        Rule::Line,
+        Rule::Repository,
+        Rule::Branch,
+        Rule::Web,
+        Rule::Title,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Rule::Line => "line",
@@ -113,6 +121,8 @@ pub struct Span {
 pub enum Put {
     Written,
     Replaced,
+    /// The span there stands: this reading had less to go by than the one that placed it.
+    Kept,
     /// Its week is locked: the person said it was right.
     Locked,
     /// Hours are off.
@@ -228,6 +238,14 @@ impl Hours {
         Ok(false)
     }
 
+    fn works_for(&self, client: &str) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clients WHERE id = ?1 AND active)",
+            [client],
+            |r| r.get(0),
+        )?)
+    }
+
     fn asked(&self, start: i64) -> anyhow::Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM weeks WHERE start_ms = ?1 AND asked_at_ms IS NOT NULL)",
@@ -236,8 +254,11 @@ impl Hours {
         )?)
     }
 
-    /// Writes `span`, or replaces the one with its key. The client first placed follows a `rules`
-    /// rewrite of a `rules` span until its week is asked about, and is kept from then on.
+    /// Writes `span`, or replaces the one with its key. Between two `rules` spans, the client
+    /// first placed follows the rewrite until its week is asked about and is kept from then on,
+    /// and a rewrite decided by a rule further down the order than the one that placed the span,
+    /// or by none, leaves it: what placed it may be gone (a session no longer kept), and that is
+    /// not a reason against its client. A client removed or no longer worked for holds nothing.
     pub fn put_span(&self, span: &Span) -> anyhow::Result<Put> {
         anyhow::ensure!(span.end_ms > span.start_ms, "a span ends after it starts");
         if !self.is_on()? {
@@ -246,22 +267,27 @@ impl Hours {
         if self.locked(span.start_ms, span.end_ms)? {
             return Ok(Put::Locked);
         }
-        let before: Option<(Option<String>, String)> = self
+        type Before = (Option<String>, String, Option<String>, Option<String>);
+        let before: Option<Before> = self
             .conn
             .query_row(
-                "SELECT first_client, source FROM hour_spans WHERE key = ?1",
+                "SELECT first_client, source, client_id, rule FROM hour_spans WHERE key = ?1",
                 [&span.key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
+        let rules_again = span.source == Source::Rules
+            && matches!(&before, Some((_, source, ..)) if Source::parse(source) == Source::Rules);
+        if rules_again
+            && let Some((_, _, Some(client), Some(rule))) = &before
+            && let Some(placed_by) = Rule::ALL.into_iter().find(|r| r.as_str() == rule)
+            && span.rule.is_none_or(|rule| rule > placed_by)
+            && self.works_for(client)?
+        {
+            return Ok(Put::Kept);
+        }
         let first = match &before {
-            Some((first, source))
-                if !(Source::parse(source) == Source::Rules
-                    && span.source == Source::Rules
-                    && !self.asked(span.start_ms)?) =>
-            {
-                first.clone()
-            }
+            Some((first, ..)) if !(rules_again && !self.asked(span.start_ms)?) => first.clone(),
             _ => span.client_id.clone(),
         };
         self.conn.execute(

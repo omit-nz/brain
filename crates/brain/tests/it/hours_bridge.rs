@@ -568,6 +568,54 @@ fn bridge_places_a_terminal_by_the_typed_into_folder() {
     );
 }
 
+/// Hours placed by where the person typed stay placed once that can no longer be read: reading
+/// sessions is switched off, and then a change to the client list has every segment read again.
+#[test]
+fn placed_hours_outlive_what_placed_them() {
+    let typed = ago(2 * 3_600);
+    let start = (typed.as_second() / 300 + 1) * 300;
+    let b = Bridge::with(&[seg("term", "test.term", "zsh", start, 20)]);
+    b.h.run(&["clients", "project", "kiln", "c2", "Kiln"]);
+    b.h.run(&["clients", "sign", "kiln", "repo", &work("kiln")]);
+    b.h.run(&["transcripts", "on"]);
+    let text = [
+        turn(
+            "s1",
+            "u1",
+            &work("kiln"),
+            ago(3 * 3_600),
+            "start here",
+            "ok",
+        ),
+        turn("s1", "u2", &work("kiln"), typed, "and now this", "done"),
+    ]
+    .concat();
+    session(&b.h, "-work-kiln", "s1", &text);
+    b.h.run(&["transcripts", "run"]);
+    let now = ago(0).as_second();
+    let placed = "hours: segments 1, pieces 1, placed 1";
+    assert_eq!(b.pass(now), placed);
+    let kiln = vec![("term".to_string(), Some("c2".to_string()))];
+    assert_eq!(b.placed(), kiln);
+
+    b.h.run(&["transcripts", "off"]);
+    assert_eq!(b.pass(now), placed);
+    assert_eq!(b.placed(), kiln);
+    b.h.run(&["clients", "add", "c3", "Corvid"]);
+    assert_eq!(b.pass(now), placed);
+    assert_eq!(b.placed(), kiln);
+    let first: Option<String> = b
+        .hours()
+        .query_row("SELECT first_client FROM hour_spans", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(first.as_deref(), Some("c2"));
+
+    // The client itself gone, nothing holds the hours to it.
+    b.h.run(&["clients", "remove", "c2"]);
+    assert_eq!(b.pass(now), "hours: segments 1, pieces 1, placed 0");
+    assert_eq!(b.placed(), vec![("term".to_string(), None)]);
+}
+
 #[cfg(unix)]
 mod links {
     use std::os::unix::fs::symlink;
