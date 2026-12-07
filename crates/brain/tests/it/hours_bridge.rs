@@ -12,10 +12,10 @@ use crate::daemon::{Daemon, until};
 use crate::sessions::{ago, session, turn, work};
 
 /// 2 November 2026, 22:00 UTC, in seconds: a five-minute mark.
-const T: i64 = 1_793_656_800;
-const DAY: i64 = 86_400;
+pub(crate) const T: i64 = 1_793_656_800;
+pub(crate) const DAY: i64 = 86_400;
 /// When the first pass of most tests runs: a week and two hours after `T`.
-const NOW: i64 = T + 7 * DAY + 7_200;
+pub(crate) const NOW: i64 = T + 7 * DAY + 7_200;
 
 /// The capture's tables as it made them. Its text table is a view of a table that is not there,
 /// so a query that touched it would fail.
@@ -33,17 +33,23 @@ INSERT INTO screen_apps(bundle_id, name, type) VALUES
 ";
 
 /// One row of the capture's segments: times in seconds, as it keeps them.
-struct Seg {
-    uid: &'static str,
-    app: Option<&'static str>,
-    title: &'static str,
-    url: &'static str,
-    start: i64,
-    end: Option<i64>,
-    private: Option<bool>,
+pub(crate) struct Seg {
+    pub(crate) uid: &'static str,
+    pub(crate) app: Option<&'static str>,
+    pub(crate) title: &'static str,
+    pub(crate) url: &'static str,
+    pub(crate) start: i64,
+    pub(crate) end: Option<i64>,
+    pub(crate) private: Option<bool>,
 }
 
-fn seg(uid: &'static str, app: &'static str, title: &'static str, start: i64, secs: i64) -> Seg {
+pub(crate) fn seg(
+    uid: &'static str,
+    app: &'static str,
+    title: &'static str,
+    start: i64,
+    secs: i64,
+) -> Seg {
     Seg {
         uid,
         app: Some(app),
@@ -55,7 +61,7 @@ fn seg(uid: &'static str, app: &'static str, title: &'static str, start: i64, se
     }
 }
 
-fn add(conn: &Connection, s: &Seg) {
+pub(crate) fn add(conn: &Connection, s: &Seg) {
     conn.execute(
         "INSERT INTO screen_segments(uid, device, bundle_id, title, url, started_at, ended_at,
              private) VALUES (?1, 'mac', ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -64,7 +70,7 @@ fn add(conn: &Connection, s: &Seg) {
     .unwrap();
 }
 
-fn stamp(seconds: i64) -> String {
+pub(crate) fn stamp(seconds: i64) -> String {
     jiff::Timestamp::from_second(seconds).unwrap().to_string()
 }
 
@@ -81,13 +87,13 @@ type Span = (
 
 /// Hours switched on for Acme (c1, with its site) and Borealis (c2), and the capture's file
 /// named in the config with one more app to count as a terminal.
-struct Bridge {
-    h: Home,
-    old: PathBuf,
+pub(crate) struct Bridge {
+    pub(crate) h: Home,
+    pub(crate) old: PathBuf,
 }
 
 impl Bridge {
-    fn new() -> Bridge {
+    pub(crate) fn new() -> Bridge {
         let h = Home::new();
         h.init();
         h.run(&["clients", "add", "c1", "Acme"]);
@@ -115,12 +121,12 @@ impl Bridge {
         fs::write(&path, text).unwrap();
     }
 
-    fn hours(&self) -> Connection {
+    pub(crate) fn hours(&self) -> Connection {
         Connection::open(self.h.home.path().join("data/hours.db")).unwrap()
     }
 
     /// The person's answer to hours' own question, as the window would keep it.
-    fn switch(&self, answer: &str) {
+    pub(crate) fn switch(&self, answer: &str) {
         self.hours()
             .execute(
                 "INSERT OR REPLACE INTO settings(key, value) VALUES ('hours', ?1)",
@@ -130,7 +136,7 @@ impl Bridge {
     }
 
     /// The capture's file made again, with no segment.
-    fn fresh(&self) -> Connection {
+    pub(crate) fn fresh(&self) -> Connection {
         let _ = fs::remove_file(&self.old);
         let conn = Connection::open(&self.old).unwrap();
         conn.execute_batch(SCHEMA).unwrap();
@@ -138,11 +144,11 @@ impl Bridge {
     }
 
     /// The capture's file, opened as the capture itself would.
-    fn capture(&self) -> Connection {
+    pub(crate) fn capture(&self) -> Connection {
         Connection::open(&self.old).unwrap()
     }
 
-    fn with(rows: &[Seg]) -> Bridge {
+    pub(crate) fn with(rows: &[Seg]) -> Bridge {
         let b = Bridge::new();
         let conn = b.capture();
         for row in rows {
@@ -152,7 +158,7 @@ impl Bridge {
     }
 
     /// `brain hours bridge` at `now`: what it printed, both streams.
-    fn pass(&self, now: i64) -> String {
+    pub(crate) fn pass(&self, now: i64) -> String {
         let out = self
             .h
             .brain()

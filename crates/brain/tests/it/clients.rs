@@ -59,7 +59,7 @@ fn an_agent_adds_and_tightens_but_never_loosens_by_adding() {
 }
 
 #[cfg(unix)]
-mod window {
+pub(crate) mod window {
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
@@ -68,7 +68,7 @@ mod window {
 
     /// A stand-in for the window that notes each text it shows, takes `secs` to answer, and
     /// answers `code`; while it is open a file says so, and a second one open at once is noted.
-    fn stub(h: &Home, code: u8, secs: u32) -> String {
+    pub(crate) fn stub(h: &Home, code: u8, secs: u32) -> String {
         let path = h.home.path().join(format!("window-{code}"));
         let home = h.home.path().display();
         let script = format!(
@@ -80,7 +80,7 @@ mod window {
         path.to_str().unwrap().to_string()
     }
 
-    fn shown(h: &Home) -> Vec<String> {
+    pub(crate) fn shown(h: &Home) -> Vec<String> {
         fs::read_to_string(h.home.path().join("shown"))
             .unwrap_or_default()
             .split("\n---\n")
@@ -89,7 +89,7 @@ mod window {
             .collect()
     }
 
-    fn daemon(h: &Home, stub: &str) -> Daemon {
+    pub(crate) fn daemon(h: &Home, stub: &str) -> Daemon {
         Daemon::start_with(
             h,
             &[

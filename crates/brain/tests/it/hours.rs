@@ -22,14 +22,13 @@ fn brain(b: &Bridge, args: &[&str]) -> String {
 }
 
 fn brain_at(b: &Bridge, now: i64, args: &[&str]) -> String {
-    let out = b
-        .h
-        .brain()
-        .args(["--now", &stamp(now)])
-        .args(args)
-        .env(UTC.0, UTC.1)
-        .output()
-        .unwrap();
+    let out =
+        b.h.brain()
+            .args(["--now", &stamp(now)])
+            .args(args)
+            .env(UTC.0, UTC.1)
+            .output()
+            .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "brain {args:?}: {err}");
     String::from_utf8(out.stdout).unwrap()
@@ -163,8 +162,23 @@ fn move_writes_person_spans() {
         let (said, err) = moved(&mut m, start, end, to);
         assert!(err && said.contains(why), "{said}");
     }
-    let (said, err) = m.text("hours", json!({"action": "move", "start": stamp(T), "to": "c1"}));
+    let (said, err) = m.text(
+        "hours",
+        json!({"action": "move", "start": stamp(T), "to": "c1"}),
+    );
     assert!(err && said.contains("move needs end"), "{said}");
+    let (said, err) = m.text(
+        "hours",
+        json!({"action": "move", "start": "monday", "end": stamp(T), "to": "c1"}),
+    );
+    assert!(err && said.contains("start is not a time"), "{said}");
+    assert_eq!(week(&b), got);
+
+    // With hours off nothing is moved, and the tool says so.
+    b.switch("off");
+    let (said, err) = moved(&mut m, T + 120, T + 180, "c2");
+    assert!(err && said.contains("hours are off"), "{said}");
+    b.switch("on");
     assert_eq!(week(&b), got);
 }
 
@@ -279,13 +293,25 @@ fn hours_outputs_carry_no_screen_metadata() {
             format!("Acme {canary}"),
             format!("https://acme.example.test/{canary}"),
         ),
-        ("term", term.as_str(), format!("{canary} zsh"), String::new()),
+        (
+            "term",
+            term.as_str(),
+            format!("{canary} zsh"),
+            String::new(),
+        ),
     ];
     for (n, (uid, app, title, url)) in rows.iter().enumerate() {
         conn.execute(
             "INSERT INTO screen_segments(uid, device, bundle_id, title, url, started_at, ended_at,
                  private) VALUES (?1, 'mac', ?2, ?3, ?4, ?5, ?6, 0)",
-            rusqlite::params![uid, app, title, url, T + 300 * n as i64, T + 300 * n as i64 + 120],
+            rusqlite::params![
+                uid,
+                app,
+                title,
+                url,
+                T + 300 * n as i64,
+                T + 300 * n as i64 + 120
+            ],
         )
         .unwrap();
     }
@@ -333,8 +359,88 @@ fn a_gap_is_shown_never_a_zero() {
         last,
         "nothing counted since 2026-11-10T00:00:00Z: the capture's file is not there"
     );
+    let (said, err) = tool(&b).text("hours", json!({"action": "week", "week": "soon"}));
+    assert!(err && said.contains("soon is not a day"), "{said}");
     // The file back, the next pass counts and the gap is gone.
     add(&b.fresh(), &seg("again", "test.chat", "Acme", NOW, 60));
     b.pass(NOW + 7_200);
     assert_eq!(week(&b)["gap"], Value::Null);
+
+    // A gap before anything was ever counted has no time to name.
+    let b = Bridge::new();
+    fs::remove_file(&b.old).unwrap();
+    b.pass(NOW);
+    let gap = json!({"since": null, "why": "the capture's file is not there"});
+    assert_eq!(week(&b)["gap"], gap);
+    assert_eq!(
+        brain(&b, &["hours"]),
+        "hours: the week of 2026-11-09, not reviewed\nnothing counted\n\
+         nothing counted: the capture's file is not there\n"
+    );
+}
+
+/// Where no window can open, a reviewed week stays shut and nothing is left waiting to ask.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn reopen_is_refused_where_no_window_opens() {
+    let b = counted();
+    lock(&b);
+    let mut m = tool(&b);
+    let (said, err) = m.text("hours", json!({"action": "reopen", "week": WEEK}));
+    assert!(
+        err && said.contains("this computer cannot open one"),
+        "{said}"
+    );
+    let waiting: i64 = b
+        .hours()
+        .query_row(
+            "SELECT count(*) FROM settings WHERE key = 'reopen'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(waiting, 0);
+    let (said, err) = m.text("hours", json!({"action": "reopen", "week": "2026-11-09"}));
+    assert!(!err, "{said}");
+    assert_eq!(said, "hours: that week is not reviewed, so it is open");
+}
+
+/// A week of many short stretches: the tool shows the longest, and says how many it left out.
+#[test]
+fn the_tool_shows_the_longest_stretches_of_many() {
+    let b = Bridge::new();
+    let conn = b.capture();
+    let uids: Vec<String> = (0..52).map(|n| format!("s{n}")).collect();
+    for (n, uid) in uids.iter().enumerate() {
+        let n = n as i64;
+        // A minute each, ten minutes apart; the last two are longer, the very last the longest.
+        let secs = 60 + (n - 49).max(0) * 30;
+        conn.execute(
+            "INSERT INTO screen_segments(uid, device, bundle_id, title, url, started_at, ended_at,
+                 private) VALUES (?1, 'mac', 'test.term', 'zsh', '', ?2, ?3, 0)",
+            rusqlite::params![uid, T + 600 * n, T + 600 * n + secs],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    b.pass(NOW);
+    let mut m = tool(&b);
+    let (said, err) = m.text("hours", json!({"action": "week", "week": WEEK}));
+    assert!(!err, "{said}");
+    let shown: Value = serde_json::from_str(&said).unwrap();
+    let stretches = shown["unassigned"].as_array().unwrap();
+    assert_eq!(stretches.len(), 50);
+    assert_eq!(shown["unassigned_left_out"], 2);
+    let at = |n: i64, secs: i64| {
+        json!({
+            "start": format!("{}+00:00", stamp(T + 600 * n).trim_end_matches('Z')),
+            "end": format!("{}+00:00", stamp(T + 600 * n + secs).trim_end_matches('Z')),
+            "app_type": "terminal",
+        })
+    };
+    // The longest first, then the rest in time order: the two newest of a minute are left out.
+    assert_eq!(stretches[0], at(51, 120));
+    assert_eq!(stretches[1], at(50, 90));
+    assert_eq!(stretches[2], at(0, 60));
+    assert_eq!(stretches[49], at(47, 60));
 }

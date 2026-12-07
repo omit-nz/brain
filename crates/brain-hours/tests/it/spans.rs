@@ -1,4 +1,4 @@
-use brain_hours::{AppType, Client, Hours, Put, Source, Span, Switch};
+use brain_hours::{Accuracy, AppType, Client, Hours, Put, Source, Span, Stretch, Switch};
 use brain_platform::clock::{day_start, week_start};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -301,4 +301,104 @@ fn drop_unlocked_trims_partial() {
     h.drop_unlocked(monday() + 420 * MIN, monday() + 430 * MIN)
         .unwrap();
     assert_eq!(minutes(&h, "a"), 140);
+}
+
+#[test]
+fn accuracy_counts_against_first_client() {
+    let (_d, h) = hours();
+    let put = |s: Span| h.put_span(&s).unwrap();
+    put(span("k1", 0, 10, Some("a"), Source::Rules));
+    put(span("k2", 10, 20, None, Source::Rules));
+    put(span("k3", 20, 30, Some("b"), Source::Rules));
+    let week = h.week(monday() + 5 * MIN).unwrap();
+    assert_eq!(week.start_ms, monday());
+    assert!(!week.reviewed);
+    let accuracy = |attributed, moved, unassigned, active| Accuracy {
+        attributed_minutes: attributed,
+        moved_minutes: moved,
+        unassigned_minutes: unassigned,
+        active_minutes: active,
+    };
+    assert_eq!(week.accuracy, accuracy(20, 0, 10, 30));
+    assert_eq!(
+        week.unassigned,
+        vec![Stretch {
+            start_ms: monday() + 10 * MIN,
+            end_ms: monday() + 20 * MIN,
+            app_type: AppType::Terminal,
+        }]
+    );
+
+    // Four of Acme's minutes were Bolt's, and five of Bolt's were nobody's: nine moved.
+    put(span("p1", 0, 4, Some("b"), Source::Person));
+    put(Span {
+        out: true,
+        ..span("p2", 20, 25, Some("b"), Source::Person)
+    });
+    // Placing what the machine left unassigned is not a move, and the machine still left it.
+    put(span("p3", 10, 15, Some("a"), Source::Person));
+    // The same client from another source moves nothing.
+    put(span("i1", 25, 30, Some("b"), Source::Import));
+    // Time the machine saw nothing in is not its to get right.
+    put(span("p4", 40, 50, Some("a"), Source::Person));
+    let week = h.week(monday()).unwrap();
+    assert_eq!(week.accuracy, accuracy(20, 9, 10, 30));
+    assert_eq!(
+        week.unassigned,
+        vec![Stretch {
+            start_ms: monday() + 15 * MIN,
+            end_ms: monday() + 20 * MIN,
+            app_type: AppType::Terminal,
+        }]
+    );
+    assert_eq!(week.days.len(), 7);
+    assert_eq!(week.days[0].0, monday());
+    assert_eq!(week.days[0].1, h.day_totals(monday()).unwrap());
+
+    // Once the week is asked about, the first client stays: a later rewrite by the rules is a move.
+    h.week_asked(monday(), 1).unwrap();
+    put(span("k1", 0, 10, Some("b"), Source::Rules));
+    assert_eq!(h.week(monday()).unwrap().accuracy, accuracy(20, 15, 10, 30));
+    h.lock_week(monday(), 2).unwrap();
+    assert!(h.week(monday()).unwrap().reviewed);
+}
+
+#[test]
+fn unassigned_stretches_join_across_pieces_of_one_kind() {
+    let (_d, h) = hours();
+    let put = |s: Span| h.put_span(&s).unwrap();
+    put(span("k1", 0, 5, None, Source::Rules));
+    put(span("k2", 5, 10, None, Source::Rules));
+    put(Span {
+        app_type: AppType::Browser,
+        ..span("k3", 10, 12, None, Source::Rules)
+    });
+    put(span("k4", 13, 14, None, Source::Rules));
+    // Two unassigned spans over one minute: the kind is the newer one's.
+    put(Span {
+        app_type: AppType::Browser,
+        written_at_ms: 5,
+        ..span("k5", 13, 14, None, Source::Rules)
+    });
+    // The same kind after a gap is its own stretch.
+    put(span("k6", 16, 17, None, Source::Rules));
+    // Across 04:00, where one day's sweep ends and the next begins, it is still one stretch.
+    put(span("k7", 24 * 60 - 5, 24 * 60 + 5, None, Source::Rules));
+    let stretch = |from: i64, to: i64, app_type| Stretch {
+        start_ms: monday() + from * MIN,
+        end_ms: monday() + to * MIN,
+        app_type,
+    };
+    assert_eq!(
+        h.week(monday()).unwrap().unassigned,
+        vec![
+            stretch(0, 10, AppType::Terminal),
+            stretch(10, 12, AppType::Browser),
+            stretch(13, 14, AppType::Browser),
+            stretch(16, 17, AppType::Terminal),
+            stretch(24 * 60 - 5, 24 * 60 + 5, AppType::Terminal),
+        ]
+    );
+    assert_eq!(AppType::parse("editor"), AppType::Editor);
+    assert_eq!(AppType::parse("chat"), AppType::Other);
 }

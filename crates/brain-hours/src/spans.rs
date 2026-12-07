@@ -27,6 +27,14 @@ impl AppType {
             AppType::Other => "other",
         }
     }
+
+    /// A kind by its name; any other name is `Other`.
+    pub fn parse(s: &str) -> AppType {
+        [AppType::Terminal, AppType::Editor, AppType::Browser]
+            .into_iter()
+            .find(|k| k.as_str() == s)
+            .unwrap_or(AppType::Other)
+    }
 }
 
 /// Who placed a span, lowest first: where spans of two clients overlap, the higher source wins.
@@ -128,17 +136,70 @@ pub struct Day {
     pub active_minutes: u32,
 }
 
+/// Time nothing placed, for the person to place: when, and the kind of app in front of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stretch {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub app_type: AppType,
+}
+
+/// How right the machine was over a week, in minutes: of the time it saw, what it placed, what of
+/// that now stands with another client or with none, and what it left unassigned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Accuracy {
+    pub attributed_minutes: u32,
+    pub moved_minutes: u32,
+    pub unassigned_minutes: u32,
+    pub active_minutes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Week {
+    /// Its Monday at 04:00.
+    pub start_ms: i64,
+    /// Its seven days, each by its start.
+    pub days: Vec<(i64, Day)>,
+    /// The person said it was right.
+    pub reviewed: bool,
+    pub accuracy: Accuracy,
+    pub unassigned: Vec<Stretch>,
+}
+
 /// One span as the sweep reads it.
 struct Cover {
     start: i64,
     end: i64,
     client: Option<String>,
+    first: Option<String>,
     out: bool,
     source: Source,
     written: i64,
+    app_type: AppType,
+}
+
+/// What a day's sweep counted. The machine's time is in milliseconds, as `Accuracy` names it:
+/// attributed, moved, unassigned, active.
+struct Swept {
+    day: Day,
+    stretches: Vec<Stretch>,
+    machine: [i64; 4],
+}
+
+/// Adds a stretch, as one with the last when it follows it at once in the same kind of app.
+fn join(stretches: &mut Vec<Stretch>, next: Stretch) {
+    match stretches.last_mut() {
+        Some(last) if last.end_ms == next.start_ms && last.app_type == next.app_type => {
+            last.end_ms = next.end_ms;
+        }
+        _ => stretches.push(next),
+    }
 }
 
 const MINUTE_MS: i64 = 60_000;
+
+/// The settings key of the reviewed week the person is asked to open again.
+const REOPEN: &str = "reopen";
 
 fn minutes(ms: i64) -> u32 {
     u32::try_from(ms / MINUTE_MS).unwrap_or(u32::MAX)
@@ -263,11 +324,51 @@ impl Hours {
     /// highest source covering it (the newest among equals); a span moved out wins its instants
     /// for nobody, and an unassigned one only counts where nothing assigned covers it.
     pub fn day_totals(&self, day_start_ms: i64) -> anyhow::Result<Day> {
+        Ok(self.sweep(day_start_ms)?.day)
+    }
+
+    /// The week `at_ms` is in: its days, the stretches nothing placed, and how right the machine
+    /// was, which is its own spans (rules and model, by the client each first placed) against
+    /// what stands at each instant.
+    pub fn week(&self, at_ms: i64) -> anyhow::Result<Week> {
+        let start_ms = self.week_of(at_ms);
+        let mut week = Week {
+            start_ms,
+            days: Vec::new(),
+            reviewed: self.locked(start_ms, start_ms + 1)?,
+            accuracy: Accuracy::default(),
+            unassigned: Vec::new(),
+        };
+        let mut machine = [0i64; 4];
+        let mut day = Timestamp::from_millisecond(start_ms)?;
+        for _ in 0..7 {
+            let swept = self.sweep(day.as_millisecond())?;
+            week.days.push((day.as_millisecond(), swept.day));
+            for stretch in swept.stretches {
+                join(&mut week.unassigned, stretch);
+            }
+            for (sum, ms) in machine.iter_mut().zip(swept.machine) {
+                *sum += ms;
+            }
+            day = day_after(day, &self.tz);
+        }
+        let [attributed, moved, unassigned, active] = machine.map(minutes);
+        week.accuracy = Accuracy {
+            attributed_minutes: attributed,
+            moved_minutes: moved,
+            unassigned_minutes: unassigned,
+            active_minutes: active,
+        };
+        Ok(week)
+    }
+
+    fn sweep(&self, day_start_ms: i64) -> anyhow::Result<Swept> {
         let start = day_start_ms;
         let day = Timestamp::from_millisecond(start)?;
         let end = day_after(day, &self.tz).as_millisecond();
         let mut stmt = self.conn.prepare(
-            "SELECT start_ms, end_ms, client_id, out, source, written_at_ms FROM hour_spans
+            "SELECT start_ms, end_ms, client_id, out, source, written_at_ms, first_client, app_type
+             FROM hour_spans
              WHERE end_ms > ?1 AND start_ms < ?2",
         )?;
         let covers: Vec<Cover> = stmt
@@ -279,6 +380,8 @@ impl Hours {
                     out: r.get(3)?,
                     source: Source::parse(&r.get::<_, String>(4)?),
                     written: r.get(5)?,
+                    first: r.get(6)?,
+                    app_type: AppType::parse(&r.get::<_, String>(7)?),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -287,6 +390,8 @@ impl Hours {
         edges.dedup();
         let mut by_client: BTreeMap<String, [i64; 4]> = BTreeMap::new();
         let (mut unassigned, mut active) = (0i64, 0i64);
+        let mut stretches = Vec::new();
+        let mut machine = [0i64; 4];
         for pair in edges.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             let here: Vec<&Cover> = covers
@@ -304,11 +409,36 @@ impl Hours {
                     by_client.entry(client).or_default()[c.source.slot()] += b - a;
                     active += b - a;
                 }
-                None if !here.is_empty() => {
-                    unassigned += b - a;
-                    active += b - a;
+                None => {
+                    if let Some(newest) = here.iter().max_by_key(|c| c.written) {
+                        unassigned += b - a;
+                        active += b - a;
+                        let stretch = Stretch {
+                            start_ms: a,
+                            end_ms: b,
+                            app_type: newest.app_type,
+                        };
+                        join(&mut stretches, stretch);
+                    }
                 }
-                None => {}
+            }
+            let own = here
+                .iter()
+                .filter(|c| matches!(c.source, Source::Rules | Source::Model))
+                .max_by_key(|c| (c.source, c.written));
+            if let Some(own) = own {
+                let [attributed, moved, unplaced, seen] = &mut machine;
+                *seen += b - a;
+                match &own.first {
+                    None => *unplaced += b - a,
+                    Some(first) => {
+                        *attributed += b - a;
+                        let stands = winner.filter(|c| !c.out).and_then(|c| c.client.as_ref());
+                        if stands != Some(first) {
+                            *moved += b - a;
+                        }
+                    }
+                }
             }
         }
         let names: BTreeMap<String, String> = self
@@ -326,11 +456,67 @@ impl Hours {
                 client_id,
             })
             .collect();
-        Ok(Day {
-            clients,
-            unassigned_minutes: minutes(unassigned),
-            active_minutes: minutes(active),
+        Ok(Swept {
+            day: Day {
+                clients,
+                unassigned_minutes: minutes(unassigned),
+                active_minutes: minutes(active),
+            },
+            stretches,
+            machine,
         })
+    }
+
+    /// The person's own placing of `start..end`: on a client, or out of the count with none.
+    pub fn move_range(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+        client: Option<&str>,
+        now_ms: i64,
+    ) -> anyhow::Result<Put> {
+        if let Some(id) = client {
+            self.known_client(id)?;
+        }
+        self.put_span(&Span {
+            key: format!("person:{start_ms}:{end_ms}"),
+            start_ms,
+            end_ms,
+            client_id: client.map(String::from),
+            project_id: None,
+            out: client.is_none(),
+            app_type: AppType::Other,
+            source: Source::Person,
+            rule: None,
+            written_at_ms: now_ms,
+        })
+    }
+
+    /// Asks for the reviewed week `at_ms` is in to be opened again, which only the person's yes
+    /// in a window does. `false` when the week is not reviewed, so there is nothing to ask.
+    pub fn reopen_ask(&self, at_ms: i64) -> anyhow::Result<bool> {
+        let week = self.week_of(at_ms);
+        if !self.locked(week, week + 1)? {
+            return Ok(false);
+        }
+        self.set_setting(REOPEN, Some(&week.to_string()))?;
+        Ok(true)
+    }
+
+    /// The week waiting for the person's answer, by its start.
+    pub fn reopen_waiting(&self) -> anyhow::Result<Option<i64>> {
+        Ok(self.setting(REOPEN)?.and_then(|ms| ms.parse().ok()))
+    }
+
+    /// The person's answer: a yes opens the week, and either way nothing waits.
+    pub fn reopen_answer(&self, yes: bool) -> anyhow::Result<()> {
+        if let (true, Some(week)) = (yes, self.reopen_waiting()?) {
+            self.conn.execute(
+                "UPDATE weeks SET locked_at_ms = NULL WHERE start_ms = ?1",
+                [week],
+            )?;
+        }
+        self.set_setting(REOPEN, None)
     }
 
     /// Takes `start..end` out of every span in an unlocked week: a span inside goes, one across an

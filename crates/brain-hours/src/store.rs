@@ -218,7 +218,7 @@ impl Hours {
     }
 
     /// Whether the client is marked no-ai; an unknown id is an error.
-    fn known_client(&self, id: &str) -> anyhow::Result<bool> {
+    pub(crate) fn known_client(&self, id: &str) -> anyhow::Result<bool> {
         match self
             .conn
             .query_row("SELECT no_ai FROM clients WHERE id = ?1", [id], |r| {

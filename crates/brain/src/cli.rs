@@ -121,10 +121,16 @@ enum Command {
         #[command(subcommand)]
         action: Option<ClientsAction>,
     },
-    /// Hours per client, kept from what is in front of you: turn them on or off.
+    /// Hours per client, kept from what is in front of you: a week's, or turn them on or off.
     Hours {
         #[command(subcommand)]
-        action: HoursAction,
+        action: Option<HoursAction>,
+        /// The week a day is in, as 2026-11-02: this week unless given.
+        #[arg(long, num_args = 0..=1)]
+        week: Option<Option<String>>,
+        /// For another program: minutes per client per day, by source, and the accuracy counts.
+        #[arg(long)]
+        json: bool,
     },
     /// What brain counts about its own use, and whether the day's counts go to omit.
     Usage {
@@ -582,11 +588,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
-        Command::Hours { action } => {
+        Command::Hours { action, week, json } => {
             let said = match action {
-                HoursAction::On => hours_cmd::on(dirs, clock.now())?,
-                HoursAction::Off => hours_cmd::off(dirs)?,
-                HoursAction::Bridge => {
+                None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
+                Some(HoursAction::On) => hours_cmd::on(dirs, clock.now())?,
+                Some(HoursAction::Off) => hours_cmd::off(dirs)?,
+                Some(HoursAction::Bridge) => {
                     let vault = Vault::open(&Config::load(dirs)?.vault)?;
                     hours_bridge::pass(dirs, &vault, clock.now())?.said()
                 }
