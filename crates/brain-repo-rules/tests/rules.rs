@@ -673,6 +673,55 @@ fn only_main_rs_names_cargo_bin() {
     assert_eq!(names(&stray), ["crates/brain/tests/it/x.rs"]);
 }
 
+/// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
+/// depth (specs and plans are read on review), and every file under a crate's test fixtures.
+fn deep_pages(root: &Path) -> Vec<(PathBuf, String)> {
+    fn walk(dir: &Path, md_only: bool, out: &mut Vec<(PathBuf, String)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, md_only, out);
+            } else if !md_only || path.extension().is_some_and(|e| e == "md") {
+                let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+                out.push((path, text));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root.join("docs"), true, &mut out);
+    for krate in fs::read_dir(root.join("crates")).into_iter().flatten() {
+        walk(
+            &krate.unwrap().path().join("tests/fixtures"),
+            false,
+            &mut out,
+        );
+    }
+    out
+}
+
+#[test]
+fn the_dash_scan_reaches_nested_docs_and_fixtures() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |rel: &str, text: &str| {
+        let p = dir.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    put("docs/omit/plans/a.md", "a \u{2014} b");
+    put("docs/omit/plans/b.txt", "not read \u{2014}");
+    put("crates/x/tests/fixtures/s/c.jsonl", "{\"t\": \"\u{2013}\"}");
+    let mut found: Vec<String> = deep_pages(dir.path())
+        .into_iter()
+        .filter(|(_, t)| t.contains(['\u{2013}', '\u{2014}']))
+        .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    assert_eq!(found, ["a.md", "c.jsonl"]);
+}
+
 #[test]
 fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
     let bad = |c: char| {
@@ -698,7 +747,7 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
     .iter()
     .map(|page| root().join(page))
     .collect();
-    for (dir, ending) in [("docs", "md"), ("pkg/scripts", ""), ("scripts", "sh")] {
+    for (dir, ending) in [("pkg/scripts", ""), ("scripts", "sh")] {
         for entry in fs::read_dir(root().join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if ending.is_empty() || path.extension().is_some_and(|e| e == ending) {
@@ -710,6 +759,7 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         let text = fs::read_to_string(&path).unwrap();
         (path, text)
     }));
+    files.extend(deep_pages(&root()));
     assert_eq!(holding(&files, bad), Vec::<String>::new());
     let strays = [
         (PathBuf::from("a"), "a \u{2014} b".to_string()),
