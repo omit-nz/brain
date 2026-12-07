@@ -74,12 +74,14 @@ impl Hours {
     }
 
     /// Adds a client, or updates one with this id; a no-ai mark it has is kept whatever `client`
-    /// says, since only the person loosens a mark.
+    /// says, since only the person loosens a mark, and so is a marked client's name: it is what
+    /// the person knows the mark by, and what their window asks about.
     pub fn client_add(&self, client: &Client) -> anyhow::Result<()> {
         self.conn.execute(
             "INSERT INTO clients(id, name, active, no_ai) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, active = excluded.active,
-                 no_ai = clients.no_ai OR excluded.no_ai",
+             ON CONFLICT(id) DO UPDATE SET
+                 name = CASE WHEN clients.no_ai THEN clients.name ELSE excluded.name END,
+                 active = excluded.active, no_ai = clients.no_ai OR excluded.no_ai",
             params![client.id, client.name, client.active, client.no_ai],
         )?;
         Ok(())

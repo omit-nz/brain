@@ -66,8 +66,17 @@ fn add_never_loosens() {
     h.client_add(&client("c1", "Acme Ltd", false)).unwrap();
     let dir = h.directory().unwrap();
     let c = dir.client("c1").unwrap();
-    assert_eq!(c.name, "Acme Ltd");
     assert!(c.no_ai, "an add over a marked client kept the mark");
+    // The name is what the person knows the mark by, and their window asks about it: it stays
+    // too.
+    assert_eq!(c.name, "Acme");
+    h.client_mark("c1", false, 1).unwrap();
+    let asked = h.loosen_waiting().unwrap().unwrap();
+    assert_eq!(asked.name, "Acme");
+    h.loosen_answer(asked.id, true).unwrap();
+    h.client_add(&client("c1", "Acme Ltd", false)).unwrap();
+    let dir = h.directory().unwrap();
+    assert_eq!(dir.client("c1").unwrap().name, "Acme Ltd");
 }
 
 #[test]
