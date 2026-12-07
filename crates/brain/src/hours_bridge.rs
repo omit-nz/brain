@@ -49,14 +49,18 @@ pub enum Gap {
     /// The capture's file was read, and the pass failed after: on the rooms, the sessions or
     /// hours' own store.
     Failed,
+    /// Hours are on and the config names no capture's file: the 0.8.0 release drops `[hours]`
+    /// when it saves the config.
+    Unnamed,
 }
 
 impl Gap {
-    const ALL: [(Gap, &str); 4] = [
+    const ALL: [(Gap, &str); 5] = [
         (Gap::Missing, "missing"),
         (Gap::Locked, "locked"),
         (Gap::Unreadable, "unreadable"),
         (Gap::Failed, "failed"),
+        (Gap::Unnamed, "unnamed"),
     ];
 
     fn word(self) -> &'static str {
@@ -70,12 +74,17 @@ impl Gap {
             Gap::Locked => "the capture's file is in use",
             Gap::Unreadable => "the capture's file cannot be read",
             Gap::Failed => "the last count failed",
+            Gap::Unnamed => "no capture's file is named",
         }
     }
 }
 
-/// The gap hours are in: why the last pass counted nothing, and when a pass last counted.
+/// The gap hours are in while they are on: why the last pass counted nothing, and when a pass
+/// last counted.
 pub fn kept_gap(hours: &Hours) -> anyhow::Result<Option<(Option<Timestamp>, Gap)>> {
+    if !hours.is_on()? {
+        return Ok(None);
+    }
     let Some(word) = hours.setting(GAP)? else {
         return Ok(None);
     };
@@ -101,7 +110,7 @@ pub struct Counted {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Passed {
-    /// The config names no capture's file.
+    /// The config names no capture's file, and hours were never asked about.
     Unnamed,
     /// Hours are off, so the file was not opened.
     Off,
@@ -162,17 +171,17 @@ impl Passed {
 /// All of a pass is kept or none of it.
 pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed> {
     let config = Config::load(dirs)?;
-    let Some(old) = &config.hours.old_capture else {
-        // A gap was about a file that is no longer counted from.
-        if dirs.data.join(FILE).is_file() {
-            Hours::open(&dirs.data)?.set_setting(GAP, None)?;
-        }
+    if config.hours.old_capture.is_none() && !dirs.data.join(FILE).is_file() {
         return Ok(Passed::Unnamed);
-    };
+    }
     let hours = Hours::open(&dirs.data)?;
     if !hours.is_on()? {
         return Ok(Passed::Off);
     }
+    let Some(old) = &config.hours.old_capture else {
+        hours.set_setting(GAP, Some(Gap::Unnamed.word()))?;
+        return Ok(Passed::Gap(Gap::Unnamed));
+    };
     // Read before the directory is: a change that lands during the pass leaves the counts apart.
     let version = hours.setting(DIRECTORY)?.unwrap_or_default();
     let placing_by = format!("{version} {}", old.display());

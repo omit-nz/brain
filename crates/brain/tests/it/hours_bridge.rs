@@ -401,7 +401,7 @@ fn bridge_stops_at_switch() {
     add(&b.capture(), &seg("two", "test.chat", "Acme", NOW, 60));
     assert_eq!(
         b.pass(NOW + 3_600),
-        "hours: no capture's file is named to count from"
+        "hours: nothing counted: no capture's file is named"
     );
     assert_eq!(b.spans(), once);
 }
@@ -547,20 +547,33 @@ fn bridge_leaves_a_row_with_times_that_cannot_be() {
     );
 }
 
-/// A gap is about the capture's file the config names: once none is named, no gap is shown.
+/// The 0.8.0 release drops `[hours]` from the config when it saves it. While hours are on, a
+/// capture no longer named is a gap hours say, where counting nothing quietly would read as a
+/// week with no work; off, nothing is said.
 #[test]
-fn a_gap_goes_when_no_capture_is_named() {
-    let b = Bridge::new();
+fn a_capture_no_longer_named_is_said_while_hours_are_on() {
+    let b = Bridge::with(&[seg("one", "test.chat", "Acme", T, 60)]);
+    assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 1");
     fs::remove_file(&b.old).unwrap();
-    let gap = "nothing counted: the capture's file is not there";
-    assert_eq!(b.pass(NOW), format!("hours: {gap}"));
-    assert!(b.h.run(&["hours"]).contains(gap));
+    assert_eq!(
+        b.pass(NOW + 60),
+        "hours: nothing counted: the capture's file is not there"
+    );
     let path = b.h.home.path().join("config/config.toml");
     let config = fs::read_to_string(&path).unwrap();
     fs::write(&path, config.split("\n[hours]").next().unwrap()).unwrap();
-    b.pass(NOW + 3_600);
+    let gap = "no capture's file is named";
+    assert_eq!(
+        b.pass(NOW + 3_600),
+        format!("hours: nothing counted: {gap}")
+    );
     let shown = b.h.run(&["hours"]);
+    assert!(shown.ends_with(&format!(": {gap}\n")), "{shown}");
     assert!(!shown.contains("the capture's file"), "{shown}");
+    b.switch("off");
+    assert_eq!(b.pass(NOW + 7_200), "hours: off; nothing is counted");
+    let shown = b.h.run(&["hours"]);
+    assert!(!shown.contains(gap), "{shown}");
 }
 
 /// A pass where nothing is named to count from makes no hours store.
