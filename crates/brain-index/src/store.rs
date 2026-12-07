@@ -351,7 +351,7 @@ impl Store {
     /// Replaces the paths of each of `ids` that is gone, purged and no longer named, in its record
     /// and its history, by their hashes, so it can still return by its bytes. How many.
     pub fn hash_gone_paths(&self, ids: &[Uuid], now: Timestamp) -> anyhow::Result<usize> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let due: Vec<Lost> = gone(&tx, "notes")?
             .into_iter()
             .filter(|g| g.purged && !g.named(now) && ids.contains(&g.lost.id))
