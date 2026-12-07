@@ -166,6 +166,39 @@ fn title_word_needs_exactly_one() {
 }
 
 #[test]
+fn an_app_sign_places_last_and_never_a_terminal_or_editor() {
+    let mut dir = two();
+    dir.projects = vec![project("chat", "b", &[(SignKind::App, "com.example.Chat")])];
+    let of = |dir: &Directory, app_type, bundle: &str, title: &str| {
+        let s = Segment {
+            bundle_id: bundle.into(),
+            ..seg(app_type, title, "", 0, 1)
+        };
+        classify(&s, dir, &Signals::default())
+    };
+    let chat = "com.example.Chat";
+    let bolt = placed("b", Some("chat"), Rule::App);
+    assert_eq!(of(&dir, AppType::Other, chat, "inbox"), bolt);
+    assert_eq!(
+        of(&dir, AppType::Browser, "COM.EXAMPLE.CHAT", "inbox"),
+        bolt
+    );
+    // A title naming a client is the stronger sign.
+    let acme = placed("a", None, Rule::Title);
+    assert_eq!(of(&dir, AppType::Other, chat, "Acme thread"), acme);
+    let other = of(&dir, AppType::Other, "com.example.Chatter", "inbox");
+    assert_eq!(other, Decision::default());
+    // Terminal and editor time is told apart by what was typed, so nothing typed stays unassigned.
+    for app_type in [AppType::Terminal, AppType::Editor] {
+        assert_eq!(of(&dir, app_type, chat, "inbox"), Decision::default());
+    }
+    // Two clients signing one app decide nothing.
+    let talk = project("talk", "a", &[(SignKind::App, "com.example.chat")]);
+    dir.projects.push(talk);
+    assert_eq!(of(&dir, AppType::Other, chat, "inbox"), Decision::default());
+}
+
+#[test]
 fn a_client_or_project_switched_off_places_nothing() {
     let mut dir = two();
     dir.clients[0].active = false;

@@ -35,7 +35,7 @@ CREATE TABLE projects(
 -- prefix), a word in a window title, or a branch name prefix.
 CREATE TABLE project_signs(
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    kind       TEXT NOT NULL CHECK (kind IN ('repo', 'url', 'word', 'branch')),
+    kind       TEXT NOT NULL CHECK (kind IN ('repo', 'url', 'word', 'branch', 'app')),
     value      TEXT NOT NULL,
     PRIMARY KEY(project_id, kind, value)
 );

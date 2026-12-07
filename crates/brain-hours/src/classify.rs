@@ -149,6 +149,12 @@ fn branch<'a>(typed: &Typed, dir: &'a Directory) -> Vec<Fit<'a>> {
     signs.map(|(p, prefix)| fit(prefix.len(), p)).collect()
 }
 
+fn app<'a>(seg: &Segment, dir: &'a Directory) -> Vec<Fit<'a>> {
+    let signs = signs(dir, SignKind::App);
+    let signs = signs.filter(|(_, app)| app.eq_ignore_ascii_case(&seg.bundle_id));
+    signs.map(|(p, _)| fit(0, p)).collect()
+}
+
 fn web<'a>(url: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
     let Some((host, path)) = split_web_url(url) else {
         return Vec::new();
@@ -208,8 +214,9 @@ fn lines<'a>(signals: &Signals, dir: &'a Directory) -> Vec<Fit<'a>> {
 
 /// The client `seg` was for, by the first rule that decides: what the person's sessions quote
 /// them deciding, the repository the person typed into, that session's branch, the page's
-/// address, the window title's words. A quote, and what was typed into a session, place only a
-/// terminal or an editor.
+/// address, the window title's words, the app. A quote, and what was typed into a session, place
+/// only a terminal or an editor; the app never does, so a terminal with nothing typed stays
+/// unassigned.
 pub fn classify(seg: &Segment, dir: &Directory, signals: &Signals) -> Decision {
     if seg.private {
         return Decision::default();
@@ -222,6 +229,7 @@ pub fn classify(seg: &Segment, dir: &Directory, signals: &Signals) -> Decision {
         .or_else(|| by(branch(typed?, dir), Rule::Branch))
         .or_else(|| by(web(&seg.url, dir), Rule::Web))
         .or_else(|| by(named(&fold(&seg.title), dir), Rule::Title))
+        .or_else(|| by((!at_keys).then(|| app(seg, dir))?, Rule::App))
         .unwrap_or_default()
 }
 
