@@ -1,0 +1,304 @@
+//! Asks: a room post whose first line opens "For <name>" is addressed to that reader. The address
+//! is read from the text, never from a tag, so no session has to remember to mark one.
+
+use std::io::ErrorKind;
+use std::path::Path;
+
+use anyhow::Context;
+use brain_note::Vault;
+use jiff::{SignedDuration, Timestamp};
+
+use crate::room;
+
+/// A reader's, author's or addressee's name as brain compares them: lowercased, without a
+/// leading "the", a trailing " lane", or anything a session adds after its name (a bracketed or
+/// bare session id, a parenthesis), so `bo [f0807d]` and `The BO` are one name.
+pub fn name(raw: &str) -> String {
+    let mut n = raw.to_lowercase();
+    if let Some(at) = n.find(['(', '[']) {
+        n.truncate(at);
+    }
+    let mut n = n.trim_matches(|c: char| c.is_whitespace() || ".,;:-".contains(c));
+    if let Some((before, id)) = n.rsplit_once(' ')
+        && id.len() >= 6
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && id.bytes().any(|b| b.is_ascii_digit())
+    {
+        n = before.trim_end();
+    }
+    let n = n.strip_prefix("the ").unwrap_or(n);
+    n.strip_suffix(" lane").unwrap_or(n).trim().to_string()
+}
+
+/// The names a post's body is addressed to, normalised, each once, in order: its first
+/// non-empty line opens "For ", and the address runs to the first `:`, `,` or `. ` and is split
+/// on " and ".
+pub fn addressees(body: &str) -> Vec<String> {
+    let line = body.lines().map(str::trim).find(|l| !l.is_empty());
+    let Some(rest) = line.and_then(|l| {
+        l.get(..4)
+            .filter(|f| f.eq_ignore_ascii_case("for "))
+            .map(|_| l[4..].to_lowercase())
+    }) else {
+        return Vec::new();
+    };
+    let end = [rest.find(':'), rest.find(','), rest.find(". ")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(rest.len());
+    let mut names: Vec<String> = Vec::new();
+    for n in rest[..end].split(" and ").map(name) {
+        if !n.is_empty() && !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    names
+}
+
+/// How long since its last read a reader still counts as there.
+pub const LIVE: SignedDuration = SignedDuration::from_hours(2);
+
+/// One room a reader reads: its name as it read, and when it last read there, unknown for a
+/// reader on a brain that kept no stamp.
+#[derive(Debug)]
+pub struct Reading {
+    pub room: String,
+    pub reader: String,
+    pub last: Option<Timestamp>,
+}
+
+/// Every room a reader named `name` (as `name` compares) reads, the most recently read first.
+/// Stamps are found by one listing of the readers' folder; a reader that left only its lock is
+/// found by hashing `name` itself against each room.
+pub fn readers(vault: &Vault, data: &Path, name: &str) -> anyhow::Result<Vec<Reading>> {
+    let want = self::name(name);
+    let dir = data.join(room::READERS);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e.collect::<Result<Vec<_>, _>>()?,
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    };
+    let mut found = Vec::new();
+    for e in entries {
+        if e.path().extension().is_none_or(|x| x != "read") {
+            continue;
+        }
+        // A stamp half written or damaged only loses this reader one room.
+        let Ok(text) = std::fs::read_to_string(e.path()) else {
+            continue;
+        };
+        let mut lines = text.lines();
+        let (Some(at), Some(room), Some(reader)) = (lines.next(), lines.next(), lines.next())
+        else {
+            continue;
+        };
+        if self::name(reader) == want
+            && let Ok(at) = at.parse()
+        {
+            found.push(Reading {
+                room: room.to_string(),
+                reader: reader.to_string(),
+                last: Some(at),
+            });
+        }
+    }
+    found.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.room.cmp(&b.room)));
+    // Rooms read only on a brain that kept no stamp come last, the most recently locked first:
+    // a lock's time is when its reader last read there, as near as brain can tell.
+    let mut locked = Vec::new();
+    for r in room::list(vault)? {
+        if found.iter().any(|f| f.room == r.name) {
+            continue;
+        }
+        let lock = data.join(room::reader_file(&r.name, &want, "lock"));
+        if let Ok(m) = std::fs::metadata(&lock) {
+            locked.push((m.modified().ok(), r.name));
+        }
+    }
+    locked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    found.extend(locked.into_iter().map(|(_, room)| Reading {
+        room,
+        reader: want.clone(),
+        last: None,
+    }));
+    Ok(found)
+}
+
+/// When a reader last read any room, if any of its rooms kept a stamp.
+pub fn last_read(readings: &[Reading]) -> Option<Timestamp> {
+    readings.iter().filter_map(|r| r.last).max()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ask_names_its_addressee() {
+        assert_eq!(
+            addressees("For ana, from bo: next job, viral formats adapted to our niche."),
+            ["ana"]
+        );
+    }
+
+    #[test]
+    fn addresses_drop_suffixes_and_punctuation() {
+        for (body, want) in [
+            ("For bo [f0807d]: x", "bo"),
+            ("For the ana. two things", "ana"),
+            ("For the ana.", "ana"),
+            ("For deck review 71b12df9: x", "deck review"),
+            ("For the facade team: x", "facade team"),
+            ("For brain facade: x", "brain facade"),
+            ("For the ana (from the review, x): y", "ana"),
+            ("For the deck lane, x", "deck"),
+        ] {
+            assert_eq!(addressees(body), [want], "{body}");
+        }
+    }
+
+    #[test]
+    fn a_joint_address_names_each() {
+        assert_eq!(addressees("For ana and the bo: x"), ["ana", "bo"]);
+        assert_eq!(addressees("For bo and bo: x"), ["bo"]);
+    }
+
+    #[test]
+    fn only_the_first_line_opening_for_is_an_address() {
+        assert_eq!(addressees("\n\nfor bo: x"), ["bo"]);
+        assert!(addressees("Hello, for bo").is_empty());
+        assert!(addressees("Format: x").is_empty());
+        assert!(addressees("Fore bo: x").is_empty());
+        assert!(addressees("x\nFor bo: y").is_empty());
+    }
+
+    fn ts(t: &str) -> Timestamp {
+        t.parse().unwrap()
+    }
+
+    fn read(vault: &Vault, data: &Path, room: &str, reader: &str, at: &str) {
+        crate::room::read_new(
+            vault,
+            data,
+            room,
+            reader,
+            ts(at),
+            crate::room::keep_all,
+            |_| ((), 0),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_read_stamps_the_reader_newest_room_first() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        read(
+            &vault,
+            data.path(),
+            "lane-bo",
+            "bo [f0807d]",
+            "2026-12-06T04:51:53Z",
+        );
+        read(
+            &vault,
+            data.path(),
+            "inbox",
+            "The BO",
+            "2026-12-06T05:00:00Z",
+        );
+        read(
+            &vault,
+            data.path(),
+            "lane-other",
+            "other",
+            "2026-12-06T06:00:00Z",
+        );
+        let found = readers(&vault, data.path(), "bo").unwrap();
+        let got: Vec<(&str, &str, Option<Timestamp>)> = found
+            .iter()
+            .map(|r| (r.room.as_str(), r.reader.as_str(), r.last))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("inbox", "The BO", Some(ts("2026-12-06T05:00:00Z"))),
+                ("lane-bo", "bo [f0807d]", Some(ts("2026-12-06T04:51:53Z"))),
+            ]
+        );
+        assert_eq!(last_read(&found), Some(ts("2026-12-06T05:00:00Z")));
+    }
+
+    #[test]
+    fn a_reader_with_only_a_lock_is_known_but_never_timed() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        crate::room::post(
+            &vault,
+            "lane-bo",
+            "x",
+            ts("2026-12-06T04:00:00Z"),
+            "hi",
+            None,
+        )
+        .unwrap();
+        // What a 0.8.0 reader leaves: its lock, no stamp.
+        brain_platform::fs::write_atomic(
+            data.path(),
+            &crate::room::reader_file("lane-bo", "bo", "lock"),
+            b"",
+            brain_platform::fs::Privacy::Private,
+        )
+        .unwrap();
+        let found = readers(&vault, data.path(), "bo").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].room.as_str(), found[0].last), ("lane-bo", None));
+        assert_eq!(last_read(&found), None);
+        assert!(readers(&vault, data.path(), "nobody").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unstamped_reader_calls_its_last_locked_room_home() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        for room in ["a-room", "b-room"] {
+            crate::room::post(&vault, room, "x", ts("2026-12-06T04:00:00Z"), "hi", None).unwrap();
+        }
+        for room in ["a-room", "b-room"] {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            brain_platform::fs::write_atomic(
+                data.path(),
+                &crate::room::reader_file(room, "bo", "lock"),
+                b"",
+                brain_platform::fs::Privacy::Private,
+            )
+            .unwrap();
+        }
+        let rooms: Vec<String> = readers(&vault, data.path(), "bo")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.room)
+            .collect();
+        assert_eq!(rooms, ["b-room", "a-room"]);
+    }
+
+    #[test]
+    fn a_stamp_that_cannot_be_written_never_stops_a_read() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        brain_platform::fs::create_dir_private(
+            &data
+                .path()
+                .join(crate::room::reader_file("r", "bo", "read")),
+        )
+        .unwrap();
+        read(&vault, data.path(), "r", "bo", "2026-12-06T04:51:53Z");
+    }
+
+    #[test]
+    fn authors_normalise_the_same() {
+        assert_eq!(name("bo [f0807d]"), name("The BO"));
+        assert_eq!(name("ana"), "ana");
+    }
+}

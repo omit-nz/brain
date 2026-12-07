@@ -1044,9 +1044,15 @@ impl Server {
                 .reader
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
-            room::read_new(&vault, &s.data, name, reader, room::keep_all, |page| {
-                new_reply(name, page, REPLY_BYTES)
-            })
+            room::read_new(
+                &vault,
+                &s.data,
+                name,
+                reader,
+                s.clock.now(),
+                room::keep_all,
+                |page| new_reply(name, page, REPLY_BYTES),
+            )
         })
         .await
     }
@@ -1064,7 +1070,7 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             let named = a.named == Some(true);
             let keep = |p: &Post| !named || crate::room_watch::keep(p, reader, true);
-            let new = room::read_new(&vault, &s.data, name, reader, keep, |page| {
+            let new = room::read_new(&vault, &s.data, name, reader, s.clock.now(), keep, |page| {
                 new_reply(name, page, REPLY_BYTES - JOIN_BYTES)
             })?;
             let exe = undeleted(std::env::current_exe()?);

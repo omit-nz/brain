@@ -532,3 +532,39 @@ fn a_watch_refuses_a_bad_room_name() {
     assert_eq!(out.status.code(), Some(1));
     assert!(!h.vault.path().join("rooms").exists());
 }
+
+/// The time each `.read` stamp under the data folder holds.
+fn stamps(h: &Home) -> Vec<String> {
+    let readers = h.home.path().join("data/room-readers");
+    let mut out: Vec<String> = fs::read_dir(&readers)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "read"))
+        .map(|p| {
+            fs::read_to_string(p)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn an_open_watch_keeps_its_reader_stamped() {
+    let h = home();
+    let _w = Watch::start(&h, &["--as", "reader"], &[("BRAIN_TEST_REREAD_MS", "200")]);
+    let first = stamps(&h);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let end = std::time::Instant::now() + BOUND;
+    while stamps(&h) == first {
+        assert!(
+            std::time::Instant::now() < end,
+            "the watch never read again"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

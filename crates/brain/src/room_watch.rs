@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use brain_note::Vault;
+use brain_platform::clock::Clock;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 use notify::{EventKindMask, RecursiveMode, Watcher};
 
@@ -63,6 +64,7 @@ pub fn watch(
     reader: &str,
     named: bool,
     once: bool,
+    clock: &dyn Clock,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     room::check_room(name)?;
@@ -128,6 +130,7 @@ pub fn watch(
                 data,
                 name,
                 reader,
+                clock.now(),
                 |p| {
                     let wait = !settled(vault, p);
                     unsettled.set(unsettled.get() || wait);
@@ -283,6 +286,7 @@ fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_platform::clock::SystemClock;
 
     /// Takes one line, then fails, as a pipe whose reader left does.
     struct OneLine(bool);
@@ -316,17 +320,26 @@ mod tests {
             "me",
             false,
             false,
+            &SystemClock,
             &mut OneLine(false),
         )
         .unwrap();
-        let left = room::read_new(&vault, data.path(), "r", "me", room::keep_all, |page| {
-            let bodies: Vec<String> = page
-                .posts
-                .iter()
-                .map(|p| p.read.as_ref().unwrap().body.trim().to_string())
-                .collect();
-            (bodies, 0)
-        })
+        let left = room::read_new(
+            &vault,
+            data.path(),
+            "r",
+            "me",
+            jiff::Timestamp::now(),
+            room::keep_all,
+            |page| {
+                let bodies: Vec<String> = page
+                    .posts
+                    .iter()
+                    .map(|p| p.read.as_ref().unwrap().body.trim().to_string())
+                    .collect();
+                (bodies, 0)
+            },
+        )
         .unwrap();
         assert_eq!(left, ["two", "three"]);
     }

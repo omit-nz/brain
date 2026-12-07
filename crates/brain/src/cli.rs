@@ -1123,8 +1123,14 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         }
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);
-            let text =
-                room::read_new(&vault, &dirs.data, &name, &reader, room::keep_all, |page| {
+            let text = room::read_new(
+                &vault,
+                &dirs.data,
+                &name,
+                &reader,
+                clock.now(),
+                room::keep_all,
+                |page| {
                     let mut lines = post_lines(page);
                     if page.posts.is_empty() {
                         lines.push(format!("nothing new in {name}"));
@@ -1136,7 +1142,8 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                         ));
                     }
                     (lines.join("\n"), page.posts.len())
-                })?;
+                },
+            )?;
             println!("{}", terminal(&text));
         }
         RoomAction::Read { room: name, last } => {
@@ -1178,6 +1185,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &reader,
                 named,
                 once,
+                clock,
                 &mut std::io::stdout().lock(),
             )?;
         }

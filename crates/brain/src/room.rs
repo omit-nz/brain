@@ -17,6 +17,8 @@ use crate::capture::slug;
 
 pub const DEFAULT_ROOM: &str = "squads";
 pub(crate) const ROOMS: &str = "rooms";
+/// Where each reader of a room keeps its lock, its watch mark and its last-read stamp.
+pub(crate) const READERS: &str = "room-readers";
 const TITLE_CHARS: usize = 80;
 const MAX_TITLE_CHARS: usize = 200;
 /// Posts shown by one `new`.
@@ -279,7 +281,7 @@ fn reader_key(room: &str, reader: &str) -> String {
 /// A file of one reader of one room's own, under brain's data folder, apart from its seen set
 /// so a seen set that cannot be written never stops a reader taking its lock.
 pub(crate) fn reader_file(room: &str, reader: &str, kind: &str) -> PathBuf {
-    Path::new("room-readers").join(format!("{}.{kind}", reader_key(room, reader)))
+    Path::new(READERS).join(format!("{}.{kind}", reader_key(room, reader)))
 }
 
 fn lock_file(room: &str, reader: &str) -> PathBuf {
@@ -298,11 +300,14 @@ pub fn keep_all(_: &Post) -> bool {
 /// unseen. A set rather than a last-seen mark, so a post written late in a second already read is
 /// still new. One read at a time for each reader of a room: two sessions under one name would
 /// otherwise both be shown the same page, while a reader slow to take its reply holds up no other.
+/// Each read stamps the reader with `now`, so an addressed post can tell a reader still there,
+/// a watch included, from one long gone.
 pub fn read_new<T>(
     vault: &Vault,
     data: &Path,
     room: &str,
     reader: &str,
+    now: Timestamp,
     keep: impl Fn(&Post) -> bool,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
@@ -310,7 +315,15 @@ pub fn read_new<T>(
     check_name(reader)?;
     create_dir_private(data)?;
     let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
-    let seen = read_seen(data, room, reader)?;
+    let stamp = format!("{}\n{room}\n{reader}\n", now.strftime("%Y-%m-%dT%H:%M:%SZ"));
+    // A stamp that cannot be written costs only how live this reader looks, never its read.
+    let _ = write_atomic(
+        data,
+        &reader_file(room, reader, "read"),
+        stamp.as_bytes(),
+        Privacy::Private,
+    );
+    let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
     let mut posts: Vec<Post> = names
         .iter()
@@ -344,7 +357,7 @@ pub fn mark_seen(
         return Ok(());
     }
     let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
-    let seen = read_seen(data, room, reader)?;
+    let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
     save_seen(
         data,
@@ -356,7 +369,7 @@ pub fn mark_seen(
     )
 }
 
-fn read_seen(data: &Path, room: &str, reader: &str) -> anyhow::Result<BTreeSet<String>> {
+pub(crate) fn seen_by(data: &Path, room: &str, reader: &str) -> anyhow::Result<BTreeSet<String>> {
     let at = data.join(seen_file(room, reader));
     // Read as far as it goes: a damaged line only means its post is shown again.
     match fs::read(&at) {
@@ -488,14 +501,22 @@ mod tests {
         reader: &str,
         keep: impl Fn(&Post) -> bool,
     ) -> (Vec<String>, usize) {
-        read_new(vault, data, "r", reader, keep, |page| {
-            let names = page
-                .posts
-                .iter()
-                .map(|p| p.read.as_ref().unwrap().author.clone())
-                .collect();
-            ((names, page.more), page.posts.len())
-        })
+        read_new(
+            vault,
+            data,
+            "r",
+            reader,
+            AT.parse().unwrap(),
+            keep,
+            |page| {
+                let names = page
+                    .posts
+                    .iter()
+                    .map(|p| p.read.as_ref().unwrap().author.clone())
+                    .collect();
+                ((names, page.more), page.posts.len())
+            },
+        )
         .unwrap()
     }
 
@@ -558,7 +579,7 @@ mod tests {
         let (root, d) = (v.root.clone(), data.path().to_path_buf());
         let one = std::thread::spawn(move || {
             let v = Vault::open(&root).unwrap();
-            read_new(&v, &d, "r", "one", keep_all, |page| {
+            read_new(&v, &d, "r", "one", AT.parse().unwrap(), keep_all, |page| {
                 inside.send(()).unwrap();
                 released.recv().unwrap();
                 ((), page.posts.len())
