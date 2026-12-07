@@ -18,7 +18,7 @@ use crate::config::Config;
 use crate::{hours_bridge, sessions};
 
 const TITLE: &str = "brain";
-const QUESTION: &str = "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves? You check them once a week.";
+const QUESTION: &str = "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves?";
 const SESSIONS_OFF: &str = "Reading your Claude Code sessions is off, so terminal work is placed only from your decisions in rooms.";
 const YES: &str = "Keep my hours";
 

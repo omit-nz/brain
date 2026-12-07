@@ -221,7 +221,7 @@ pub(crate) mod window {
         assert_eq!(
             shown(&h),
             vec![
-                "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves? You check them once a week.\n\nReading your Claude Code sessions is off, so terminal work is placed only from your decisions in rooms."
+                "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves?\n\nReading your Claude Code sessions is off, so terminal work is placed only from your decisions in rooms."
             ],
             "asked once, and a no is not asked again"
         );
