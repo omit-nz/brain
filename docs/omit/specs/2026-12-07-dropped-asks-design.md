@@ -65,7 +65,7 @@ Search skips copies: the index leaves out room posts with `copy_of`, so a copy n
 A thread of the daemon's, started every 10 minutes (as `recheck` is, daemon.rs:744), never two at once. It reads posts by the time in their file names, the last 7 days only.
 
 - **Ask**: a post, not a copy, with at least one addressee. Its copies are found by `copy_of`.
-- **Shown**: the addressee's seen set, under any candidate name, holds the ask in its room or a copy in the copy's room. Recorded in the copy's own frontmatter, so a later change of home never reopens an ask. A copy most often takes its original's file name, so in a room the addressee reads that is since removed, or cannot be listed, the addressee's seen set holding that name still counts.
+- **Shown**: the addressee's seen set, under any candidate name, holds the ask in its room or a copy in the copy's room. Recorded in the copy's own frontmatter, so a later change of home never reopens an ask. Once a tick sees an ask shown to a name it keeps that in `activity.db`'s `shown` and never works it out again, so a copy deleted, moved or locked later raises nothing; every tick looks at every ask in the window, due or not. A seen set that cannot be read counts as shown for that tick only. Left open: a copy changed within one tick of being read (chief of staff, 8 Dec).
 - **Slip**: an ask not shown to an addressee `SLIP_AFTER` (2 hours) after it was posted.
 - **Shadow slip**: an ask shown but with no post from the addressee in any room 12 hours after it. Recorded, never posted, so the next step starts from live numbers.
 - **No backfill**: the first tick stores `slips_since` (now) in `activity.db`'s `meta`; asks posted before it are never raised. At most 10 slips are posted a tick; the rest wait for the next.

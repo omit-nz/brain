@@ -439,6 +439,9 @@ fn the_count_asked_for_is_of_calls() {
 fn a_name_that_is_none_is_kept_as_its_length() {
     let h = one_note();
     let mut m = Mcp::start(&h);
+    let report = json!({"room": "squads", "post": "none", "owes": "the otter owes money"});
+    let (said, err) = m.text("report_slip", report);
+    assert!(err, "{said}");
     for args in [
         json!({"room": "Ferret text of a message", "text": "t"}),
         json!({"as": "gibbon line one\ngibbon line two", "text": "t"}),
@@ -463,8 +466,9 @@ fn a_name_that_is_none_is_kept_as_its_length() {
         json!({"room": "12 characters", "as": "2 characters"})
     );
     assert_eq!(held[3]["args"]["room"], "24 characters");
+    assert_eq!(held[4]["args"]["owes"], "20 characters");
     let kept = kept(&h);
-    for words in ["Ferret", "gibbon", "Marmot", "stoat"] {
+    for words in ["Ferret", "gibbon", "Marmot", "stoat", "otter"] {
         assert!(!kept.contains(words), "{words} was kept");
     }
 }

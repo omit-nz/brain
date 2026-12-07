@@ -641,3 +641,39 @@ fn a_case_waits_for_its_asks_file() {
     mode(0o644);
     assert_eq!(h.run(&["slips", "cases"]).lines().count(), 2);
 }
+
+/// Seen shown on a tick before the ask was due, and remembered: what happens to the copy
+/// afterwards says nothing about what its reader was shown.
+#[test]
+fn a_copy_deleted_after_it_was_shown_raises_no_slip() {
+    let h = home();
+    two_asks(&h);
+    at(
+        &h,
+        "2026-12-06T05:22:36Z",
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    assert_eq!(tick(&h, "2026-12-06T05:30:00Z").trim(), "0 slips posted");
+    for entry in fs::read_dir(h.vault.path().join("rooms/lane-ana")).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::read_to_string(&path).unwrap().contains("copy_of: ") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+/// What was shown is kept only while its ask can still be raised.
+#[test]
+fn what_was_shown_is_forgotten_with_its_ask() {
+    let h = home();
+    shown_both(&h);
+    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let held = || -> i64 {
+        db.query_row("SELECT count(*) FROM shown", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(held(), 2);
+    tick(&h, "2026-12-14T07:24:36Z");
+    assert_eq!(held(), 0);
+}

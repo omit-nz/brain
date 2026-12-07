@@ -20,3 +20,12 @@ CREATE TABLE slips (
     posted TEXT,
     UNIQUE (ask, owes, kind)
 );
+
+-- An ask a tick has seen shown to a name it owes: never worked out again, and dropped once the
+-- ask is too old to raise.
+CREATE TABLE shown (
+    ask TEXT NOT NULL,
+    owes TEXT NOT NULL,
+    asked_at TEXT NOT NULL,
+    PRIMARY KEY (ask, owes)
+);

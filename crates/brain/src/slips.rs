@@ -1,6 +1,7 @@
 //! Slips: an ask its addressee was never shown. brain finds them itself from the rooms and each
 //! reader's seen set, so no session has to remember to check that an ask reached anyone.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
@@ -56,17 +57,13 @@ pub fn due(
     me: &str,
     now: Timestamp,
     since: Timestamp,
+    known: &mut Shown,
 ) -> anyhow::Result<Vec<Due>> {
     let from = since.max(now - WINDOW);
     // Every post in the window: (time, room, post), oldest first.
     let mut posts = Vec::new();
-    let mut listed = std::collections::HashSet::new();
     for r in room::list(vault)? {
-        let Some(in_room) = posts_in(vault, &r.name, from) else {
-            continue;
-        };
-        listed.insert(r.name.clone());
-        for p in in_room {
+        for p in posts_in(vault, &r.name, from).into_iter().flatten() {
             let Some(at) = room::posted_at(&p.file) else {
                 continue;
             };
@@ -77,11 +74,11 @@ pub fn due(
     }
     posts.sort_by_key(|p| p.0);
     // Each seen set is read once a tick, however many asks look in it.
-    let mut seen = std::collections::HashMap::new();
+    let mut seen = HashMap::new();
     let mut out = Vec::new();
     for (at, room_name, file, rel, m) in &posts {
         // A post with no id (written by hand) cannot be told apart from another: no ask.
-        if m.id.is_empty() || m.copy_of.is_some() || now.duration_since(*at) < SLIP_AFTER {
+        if m.id.is_empty() || m.copy_of.is_some() {
             continue;
         }
         for owes in asks::addressees(&m.body, me) {
@@ -97,29 +94,35 @@ pub fn due(
                     .filter(|p| p.4.copy_of.as_deref() == Some(m.id.as_str()))
                     .map(|p| (p.1.as_str(), p.2.as_str())),
             );
-            // A copy in a room since removed, or one that cannot be listed, is not among the
-            // posts. It most often has its original's file name, so there the reader's own set
-            // still says it was shown.
-            let unlisted: Vec<_> = (readings.iter())
-                .filter(|r| !listed.contains(&r.room))
-                .map(|r| (r.room.as_str(), file.as_str()))
-                .collect();
-            delivered.extend(unlisted);
-            let mut shown = false;
+            // Once seen shown, never worked out again: a copy deleted, moved or locked since says
+            // nothing about what its reader was shown. Looked at from the first tick, so before
+            // anything is likely to have happened to it.
+            let key = (m.id.clone(), owes.clone());
+            let (mut seen_shown, mut unread) = (known.contains_key(&key), false);
             for (r, f) in &delivered {
                 // The asker's own read shows its ask to nobody, a handoff to its own name too.
                 for reading in readings.iter().filter(|r| r.reader != m.author) {
-                    let key = (r.to_string(), reading.reader.clone());
-                    // A seen set that cannot be read counts as shown: a slip is raised on what
-                    // brain knows, never on a read that failed.
-                    let seen = seen.entry(key).or_insert_with(|| {
+                    let at = (r.to_string(), reading.reader.clone());
+                    let seen = seen.entry(at).or_insert_with(|| {
                         room::seen_by(data, r, &reading.reader)
                             .map_err(|e| eprintln!("slips: {e:#}"))
                             .ok()
                     });
-                    shown |= seen.as_ref().is_none_or(|s| s.contains(*f));
+                    match seen {
+                        Some(s) => seen_shown |= s.contains(*f),
+                        None => unread = true,
+                    }
                 }
             }
+            if seen_shown {
+                known.insert(key, *at);
+            }
+            if now.duration_since(*at) < SLIP_AFTER {
+                continue;
+            }
+            // A seen set that cannot be read counts as shown, for this tick only: a slip is
+            // raised on what brain knows, never on a read that failed.
+            let shown = seen_shown || unread;
             let answered = || {
                 posts
                     .iter()
@@ -146,6 +149,9 @@ pub fn due(
     }
     Ok(out)
 }
+
+/// Each ask and name it owes that a tick has seen shown, with when it was asked.
+pub type Shown = HashMap<(String, String), Timestamp>;
 
 /// The posts of `room` from `from`, or none for a room that cannot be read, which is said: it
 /// costs its own asks, never every slip.
@@ -174,7 +180,9 @@ pub fn tick(
     }
     // Every stamp read once a tick, however many asks look and slips post.
     let readers = asks::Readers::load(vault, data)?;
-    let due = due(vault, data, &readers, &config.me, now, since)?;
+    let mut shown = activity.shown()?;
+    let due = due(vault, data, &readers, &config.me, now, since, &mut shown)?;
+    activity.keep_shown(&shown, now - WINDOW)?;
     for d in &due {
         activity.record_slip(
             now,
@@ -469,6 +477,7 @@ mod tests {
             "",
             now,
             since,
+            &mut Shown::new(),
         )
     }
 
@@ -751,6 +760,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(due.len(), 2, "{due:?}");
+    }
+
+    /// A set that could not be read counts as shown for that tick, and is not remembered.
+    #[test]
+    fn a_failed_read_of_a_seen_set_is_never_remembered() {
+        let (_d, data, vault) = two_asks();
+        let seen = room::seen_file("lane-ana", "ana");
+        rename_within(data.path(), &seen, Path::new("set-aside")).unwrap();
+        create_dir_private(&data.path().join(&seen)).unwrap();
+        let mut shown = Shown::new();
+        let none = due(
+            &vault,
+            data.path(),
+            &asks::Readers::load(&vault, data.path()).unwrap(),
+            "",
+            ts("2026-12-06T07:52:36Z"),
+            ts("2026-12-06T04:52:36Z"),
+            &mut shown,
+        )
+        .unwrap();
+        assert!(none.is_empty(), "{none:?}");
+        assert!(shown.is_empty(), "{shown:?}");
     }
 
     /// Stamps in the readers' folder.

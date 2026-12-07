@@ -3,6 +3,7 @@
 //! is kept when the index is rebuilt. Counts hold names and numbers only; a gap's question stays
 //! in `gaps`, which no report reads.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use brain_report::{Door, Event};
@@ -419,6 +420,36 @@ impl Activity {
         let mut out = self.slips_where("kind = 'unshown' AND posted IS NULL")?;
         out.reverse();
         Ok(out)
+    }
+
+    /// Each ask and name it owes kept as shown, with when it was asked.
+    pub fn shown(&self) -> anyhow::Result<HashMap<(String, String), Timestamp>> {
+        let mut st = self.conn.prepare("SELECT ask, owes, asked_at FROM shown")?;
+        let rows = st.query_map([], |r| {
+            let at = r.get::<_, String>(2)?.parse().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(e))
+            })?;
+            Ok(((r.get(0)?, r.get(1)?), at))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Keeps what was seen shown, and drops what was asked before `from`, which no tick raises.
+    pub fn keep_shown(
+        &self,
+        shown: &HashMap<(String, String), Timestamp>,
+        from: Timestamp,
+    ) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for ((ask, owes), asked_at) in shown {
+            tx.execute(
+                "INSERT OR IGNORE INTO shown(ask, owes, asked_at) VALUES (?1, ?2, ?3)",
+                params![ask, owes, asked_at.to_string()],
+            )?;
+        }
+        tx.execute("DELETE FROM shown WHERE asked_at < ?1", [from.to_string()])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Kept before a slip's post is written, so a later tick knows where to look for it, and
