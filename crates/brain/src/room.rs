@@ -174,7 +174,12 @@ fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
     };
     let mut names = Vec::new();
     for e in entries {
-        let e = e?;
+        // macOS lists a folder removed mid-listing as NotFound: the room went.
+        let e = match e {
+            Ok(e) => e,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", rel_key(&dir))),
+        };
         let Ok(name) = e.file_name().into_string() else {
             continue;
         };
@@ -571,5 +576,46 @@ mod tests {
         release.send(()).unwrap();
         one.join().unwrap();
         assert_eq!(got.expect("reader two waited on reader one"), ["a"]);
+    }
+
+    /// macOS's readdir answers NotFound now and then when the folder goes while it is listed:
+    /// the room is then as gone as one never made, not an error that ends a watch.
+    #[test]
+    fn a_room_removed_while_it_is_listed_holds_no_posts() {
+        let (_dir, vault) = vault();
+        let room = vault.root.join(folder("r"));
+        brain_platform::fs::create_dir_private(room.parent().unwrap()).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let churn: Vec<_> = (0..8)
+            .map(|_| {
+                let (room, stop) = (room.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = brain_platform::fs::create_dir_private(&room);
+                        let _ = brain_platform::fs::remove_any(&room);
+                    }
+                })
+            })
+            .collect();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        // Windows denies a folder while it is deleted instead, which the watch reads again.
+        let going = |e: &anyhow::Error| {
+            e.chain().any(|c| {
+                c.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == ErrorKind::PermissionDenied)
+            })
+        };
+        let mut listed = Ok(Vec::new());
+        while std::time::Instant::now() < end {
+            listed = post_names(&vault, "r");
+            if listed.as_ref().is_err_and(|e| !going(e)) {
+                break;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        churn.into_iter().for_each(|t| t.join().unwrap());
+        if let Err(e) = listed.as_ref() {
+            assert!(going(e), "{e:#}");
+        }
     }
 }
