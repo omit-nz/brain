@@ -1,5 +1,6 @@
-use brain_index::activity::{Activity, Reported};
+use brain_index::activity::{Activity, NewSlip, Reported};
 use brain_report::{Door, Event};
+use jiff::Timestamp;
 use jiff::civil::date;
 
 fn store() -> (tempfile::TempDir, Activity) {
@@ -323,4 +324,49 @@ fn each_store_names_itself_once() {
     assert_eq!(Activity::open(&path).unwrap().store_id().unwrap(), named);
     let (_other, b) = store();
     assert_ne!(b.store_id().unwrap(), named);
+}
+
+fn slip<'a>(ask: &'a str, kind: &'a str) -> NewSlip<'a> {
+    NewSlip {
+        source: "daemon",
+        kind,
+        ask,
+        room: "lane-bo",
+        asker: "bo [f0807d]",
+        owes: "ana",
+        asked_at: "2026-12-06T05:22:23Z".parse().unwrap(),
+        title: "For ana: a job",
+        rel: "rooms/lane-bo/x.md",
+        what: None,
+    }
+}
+
+#[test]
+fn slips_are_recorded_once() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-06T07:30:00Z".parse().unwrap();
+    let first = a.record_slip(at, &slip("ask-1", "unshown")).unwrap();
+    assert!(first.is_some());
+    assert_eq!(a.record_slip(at, &slip("ask-1", "unshown")).unwrap(), None);
+    assert!(
+        a.record_slip(at, &slip("ask-1", "reported"))
+            .unwrap()
+            .is_some()
+    );
+    let all = a.slips().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].owes, "ana");
+    let unposted = a.unposted_slips().unwrap();
+    assert_eq!(unposted.len(), 1, "only unshown slips are posted");
+    a.mark_slip_posted(unposted[0].id, at).unwrap();
+    assert!(a.unposted_slips().unwrap().is_empty());
+}
+
+#[test]
+fn slips_since_is_set_once() {
+    let (_d, a) = store();
+    let first: Timestamp = "2026-12-06T05:00:00Z".parse().unwrap();
+    assert_eq!(a.slips_since(first).unwrap(), first);
+    let later: Timestamp = "2026-12-07T05:00:00Z".parse().unwrap();
+    assert_eq!(a.slips_since(later).unwrap(), first);
 }

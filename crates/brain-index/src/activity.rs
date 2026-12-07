@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/activity/0002_sends.sql"),
     include_str!("../migrations/activity/0003_misses.sql"),
     include_str!("../migrations/activity/0004_one_gap_a_question.sql"),
+    include_str!("../migrations/activity/0005_slips.sql"),
 ];
 
 pub struct Activity {
@@ -56,6 +57,41 @@ pub struct Reported<'a> {
     pub truth: &'a str,
     pub source: &'a str,
     pub shown: Option<&'a str>,
+}
+
+/// An ask that slipped, as it is raised: who asked whom, in which post, and when.
+pub struct NewSlip<'a> {
+    /// `daemon`, or the door of the session that reported it.
+    pub source: &'a str,
+    /// `unshown`, `unanswered` or `reported`.
+    pub kind: &'a str,
+    /// The ask's post id.
+    pub ask: &'a str,
+    pub room: &'a str,
+    pub asker: &'a str,
+    pub owes: &'a str,
+    pub asked_at: Timestamp,
+    pub title: &'a str,
+    pub rel: &'a str,
+    pub what: Option<&'a str>,
+}
+
+/// A slip as kept, and when it was posted, if it was.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slip {
+    pub id: i64,
+    pub at: Timestamp,
+    pub source: String,
+    pub kind: String,
+    pub ask: String,
+    pub room: String,
+    pub asker: String,
+    pub owes: String,
+    pub asked_at: Timestamp,
+    pub title: String,
+    pub rel: String,
+    pub what: Option<String>,
+    pub posted: Option<Timestamp>,
 }
 
 /// A day's report as ledgered: the bytes sent, their signature and what came of sending them.
@@ -343,6 +379,101 @@ impl Activity {
                 truth: r.get(6)?,
                 source: r.get(7)?,
                 shown: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Keeps a slip, once for its ask, owner and kind: `None` when it was kept already.
+    pub fn record_slip(&self, at: Timestamp, s: &NewSlip) -> anyhow::Result<Option<i64>> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO slips(at, source, kind, ask, room, asker, owes, asked_at, title,
+                                         rel, what)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                at.to_string(),
+                s.source,
+                s.kind,
+                s.ask,
+                s.room,
+                s.asker,
+                s.owes,
+                s.asked_at.to_string(),
+                s.title,
+                s.rel,
+                s.what
+            ],
+        )?;
+        Ok((n > 0).then(|| self.conn.last_insert_rowid()))
+    }
+
+    /// Every slip, newest first.
+    pub fn slips(&self) -> anyhow::Result<Vec<Slip>> {
+        self.slips_where("1")
+    }
+
+    /// The unshown slips not yet posted, oldest first.
+    pub fn unposted_slips(&self) -> anyhow::Result<Vec<Slip>> {
+        let mut out = self.slips_where("kind = 'unshown' AND posted IS NULL")?;
+        out.reverse();
+        Ok(out)
+    }
+
+    pub fn mark_slip_posted(&self, id: i64, at: Timestamp) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE slips SET posted = ?2 WHERE id = ?1 AND posted IS NULL",
+            params![id, at.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// When brain began raising slips, set by the first call: asks from before it are never
+    /// raised, so an update never floods its first tick with old asks.
+    pub fn slips_since(&self, now: Timestamp) -> anyhow::Result<Timestamp> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('slips_since', ?1)",
+            [now.to_string()],
+        )?;
+        let at: String = self.conn.query_row(
+            "SELECT value FROM meta WHERE key = 'slips_since'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(at.parse()?)
+    }
+
+    fn slips_where(&self, only: &str) -> anyhow::Result<Vec<Slip>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT id, at, source, kind, ask, room, asker, owes, asked_at, title, rel, what, posted
+             FROM slips WHERE {only} ORDER BY at DESC, id DESC"
+        ))?;
+        let time = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<Timestamp> {
+            r.get::<_, String>(i)?
+                .parse()
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, Type::Text, Box::new(e)))
+        };
+        let rows = st.query_map([], |r| {
+            Ok(Slip {
+                id: r.get(0)?,
+                at: time(r, 1)?,
+                source: r.get(2)?,
+                kind: r.get(3)?,
+                ask: r.get(4)?,
+                room: r.get(5)?,
+                asker: r.get(6)?,
+                owes: r.get(7)?,
+                asked_at: time(r, 8)?,
+                title: r.get(9)?,
+                rel: r.get(10)?,
+                what: r.get(11)?,
+                posted: r
+                    .get::<_, Option<String>>(12)?
+                    .map(|t| {
+                        t.parse().map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(12, Type::Text, Box::new(e))
+                        })
+                    })
+                    .transpose()?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
