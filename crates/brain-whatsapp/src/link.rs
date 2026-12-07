@@ -487,23 +487,23 @@ impl Link {
     }
 
     /// Acts on the answer about a hold, or about what an unlink left. A window that could not ask
-    /// is a no: nothing is destroyed or read again.
+    /// is a no: nothing is destroyed or read again. What came of it is kept before the answer
+    /// ends the ask, so whoever sees the ask gone can read it.
     fn hold_answered(
         &self,
         pane: Pane,
         answer: io::Result<Option<Vec<usize>>>,
     ) -> anyhow::Result<()> {
+        if let Err(why) = &answer {
+            self.say(&format!("brain could not ask you in a window: {why}"))?;
+        }
         let yes = matches!(answer, Ok(Some(_)));
         let store = self.store()?;
         match pane {
-            Pane::Delete { chats, .. } => store.wa_answer_delete(&chats, yes, self.now())?,
-            Pane::Lift { lifts, .. } => store.wa_answer_lift(&lifts, yes)?,
-            Pane::Erase { .. } => store.wa_answer_erase(yes, self.now())?,
-            Pane::Question | Pane::Code | Pane::Chats { .. } | Pane::Notice => {}
-        }
-        match answer {
-            Err(why) => self.say(&format!("brain could not ask you in a window: {why}")),
-            Ok(_) => Ok(()),
+            Pane::Delete { chats, .. } => store.wa_answer_delete(&chats, yes, self.now()),
+            Pane::Lift { lifts, .. } => store.wa_answer_lift(&lifts, yes),
+            Pane::Erase { .. } => store.wa_answer_erase(yes, self.now()),
+            Pane::Question | Pane::Code | Pane::Chats { .. } | Pane::Notice => Ok(()),
         }
     }
 
