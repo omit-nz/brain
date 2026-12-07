@@ -1047,6 +1047,7 @@ fn key_and_session_bytes_appear_nowhere_in_the_vault() {
 }
 
 /// A linked account that has the daemon unlink it, as the person's command asks.
+#[cfg(unix)]
 fn unlink_with_the_daemon(h: &Home, dialog: &str) -> Daemon {
     sql(
         h,
