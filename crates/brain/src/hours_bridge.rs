@@ -20,6 +20,11 @@ use crate::{hours_lines, sessions};
 /// oldest segment.
 const SINCE: &str = "bridge_since";
 
+/// The directory's count of its changes, which the store keeps, and the count the last pass
+/// placed by: while they differ, a pass reads from the oldest segment again.
+const DIRECTORY: &str = "directory_version";
+const PLACED_BY: &str = "bridge_directory";
+
 /// Why the last pass counted nothing, until one counts again.
 const GAP: &str = "bridge_gap";
 
@@ -143,7 +148,13 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     if !hours.is_on()? {
         return Ok(Passed::Off);
     }
-    let since = hours.setting(SINCE)?.and_then(|ms| ms.parse().ok());
+    // Read before the directory is: a change that lands during the pass leaves the counts apart.
+    let version = hours.setting(DIRECTORY)?;
+    let placed_by = hours.setting(PLACED_BY)?;
+    let since = hours
+        .setting(SINCE)?
+        .filter(|_| version == placed_by)
+        .and_then(|ms| ms.parse().ok());
     let segments = match read(old, since, &config.hours.terminals) {
         Ok(segments) => segments,
         Err(gap) => {
@@ -173,6 +184,7 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
         }
         hours.set_setting(SINCE, Some(&now_ms.to_string()))?;
         hours.set_setting(GAP, None)?;
+        hours.set_setting(PLACED_BY, version.as_deref())?;
         Ok(Passed::Counted(counted))
     })
 }
