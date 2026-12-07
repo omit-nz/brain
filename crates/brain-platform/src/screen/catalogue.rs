@@ -1,5 +1,5 @@
-/// A host as it is compared: no port, no brackets round an IPv6 address, no closing dot,
-/// lowercase.
+/// A host as it is compared: no port, no closing dot, lowercase, and an IPv6 address without
+/// its brackets in its shortest form, as a browser shows it.
 pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
         Some((h, port))
@@ -14,7 +14,10 @@ pub fn normalise_host(host: &str) -> String {
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
-    host.trim_end_matches('.').to_ascii_lowercase()
+    match host.parse::<std::net::Ipv6Addr>() {
+        Ok(address) => address.to_string(),
+        Err(_) => host.trim_end_matches('.').to_ascii_lowercase(),
+    }
 }
 
 /// Whether `host` is `rule` or a host under it.
