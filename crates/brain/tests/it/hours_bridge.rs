@@ -495,24 +495,50 @@ fn bridge_reads_no_text_table() {
 }
 
 /// A segment of an app whose kind the capture kept in a form no kind has is left out and said,
-/// so an app sign never places it as an app of no kind.
+/// so an app sign never places it as an app of no kind. The rest read as the capture's own join
+/// would: an app of no kind is no terminal, an app row with no bundle id is no segment's, and an
+/// app the config names is a terminal whatever its kind is kept as.
 #[test]
 fn bridge_counts_a_segment_of_an_app_it_cannot_read_as_unread() {
-    let b = Bridge::with(&[seg("blob", "test.blob", "inbox", T, 60)]);
-    b.capture()
+    let b = Bridge::with(&[
+        seg("blob", "test.blob", "inbox", T, 60),
+        seg("null", "test.null", "inbox", T + 300, 60),
+        seg("mux", "test.mux", "inbox", T + 600, 60),
+    ]);
+    let capture = b.capture();
+    let app = "INSERT INTO screen_apps(bundle_id, name, type) VALUES (?1, 'App', ?2)";
+    let blob = |text: &str| rusqlite::types::Value::Blob(text.as_bytes().to_vec());
+    let text = |text: &str| rusqlite::types::Value::Text(text.into());
+    capture
+        .execute(app, rusqlite::params![text("test.blob"), blob("terminal")])
+        .unwrap();
+    capture
         .execute(
-            "INSERT INTO screen_apps(bundle_id, name, type) VALUES ('test.blob', 'Blob', ?1)",
-            [b"terminal".to_vec()],
+            app,
+            rusqlite::params![text("test.null"), rusqlite::types::Null],
+        )
+        .unwrap();
+    capture
+        .execute(app, rusqlite::params![blob("test.gone"), text("chat")])
+        .unwrap();
+    capture
+        .execute(
+            "UPDATE screen_apps SET type = ?1 WHERE bundle_id = 'test.mux'",
+            [blob("other")],
         )
         .unwrap();
     b.h.run(&["clients", "project", "p2", "c2", "Borealis chat"]);
-    b.h.run(&["clients", "sign", "p2", "app", "test.blob"]);
-    let said = b.pass(NOW);
-    assert!(
-        said.ends_with("segments that could not be read 1"),
-        "{said}"
+    for app in ["test.blob", "test.null", "test.mux"] {
+        b.h.run(&["clients", "sign", "p2", "app", app]);
+    }
+    assert_eq!(
+        b.pass(NOW),
+        "hours: segments 2, pieces 2, placed 1; segments that could not be read 1"
     );
-    assert!(b.placed().is_empty(), "{:?}", b.placed());
+    let placed = |uid: &str| b.placed().into_iter().find(|(u, _)| u == uid).map(|p| p.1);
+    assert_eq!(placed("blob"), None);
+    assert_eq!(placed("null"), Some(Some("c2".into())));
+    assert_eq!(placed("mux"), Some(None));
 }
 
 /// One row the capture kept in a form no segment has is left out and said, and the rest count.
