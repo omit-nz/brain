@@ -20,7 +20,7 @@ Later parts of brain add answers from a colleague's note, notes due and reviewed
 
 Note text, titles, search or prompt text, names, email addresses, file paths, app or window names, URLs and screen text. No count carries a person's identity. omit sees how many people were active, never who. WhatsApp has no count of its own, and no count carries a message, a chat's name or a number from it.
 
-A question no note answered is kept as a gap, with its words, so brain can tell you when a note answers it later. Gaps stay in `activity.db` on your machine; no report reads them.
+A question no note answered is kept as a gap, with its words, so brain can tell you when a note answers it later. From the next release, a question asked again while its gap is open, however cased or spaced and from whichever AI tool, is the same gap, listed once under the day it was last asked and counted once, on the day it was first asked. Gaps stay in `activity.db` on your machine; no report reads them.
 
 When an AI session finds that brain missed, buried, misdated or got wrong something, its `report_miss` call keeps a miss in `activity.db` too: the search, what the session expected, what was true and where the truth lives, in the session's words. Misses stay on your machine until you delete `activity.db`, no report reads them, and they change no note. `brain misses` lists them, and `brain misses cases` turns them into search test cases.
 

@@ -386,8 +386,6 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
-    /// Held while a save judges the gaps, so the next save finds them again.
-    judging: Mutex<()>,
 }
 
 impl State {
@@ -395,18 +393,18 @@ impl State {
         self.gaps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes back the gaps the note just written answers. The list is judged unlocked, so a
-    /// search made meanwhile does not wait.
+    /// Takes back the gaps the note just written answers. A copy of the list is judged, unlocked,
+    /// so a search made meanwhile does not wait, and it and a second save find the gaps still held.
     fn withdraw(&self, written: &capture::Written) {
-        let _one = self.judging.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut held = std::mem::take(&mut *self.gaps());
+        let mut kept = self.gaps().clone();
+        let judged: Vec<i64> = kept.iter().map(|g| g.id).collect();
         // A test that sends a second save meanwhile sets this.
         if let Some(pause) = daemon::test_ms("BRAIN_TEST_JUDGING_PAUSE_MS") {
             std::thread::sleep(pause);
         }
         let now = self.clock.now();
-        usage::withdraw(&self.activity, now, self.door, &mut held, &written.indexed);
-        self.gaps().append(&mut held);
+        usage::withdraw(&self.activity, now, self.door, &mut kept, &written.indexed);
+        usage::let_go(&mut self.gaps(), &judged, &kept);
     }
 
     /// The vault and the owner's name, as configured now.
@@ -522,7 +520,7 @@ impl State {
         let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
         // A save lands in the inbox, which a shared-only search may never read.
         if let (Scope::Mine, Some(gap)) = (scope, gap) {
-            self.gaps().push(gap);
+            gap.hold(&mut self.gaps());
         }
         let mut out = Vec::new();
         if !daemon::running(&self.dirs) {
@@ -1353,7 +1351,6 @@ pub fn run(
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
-        judging: Mutex::default(),
     };
     let server = Server {
         state: Arc::new(state),
