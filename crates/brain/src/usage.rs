@@ -60,11 +60,37 @@ pub fn latency(ms: u128) -> Event {
 }
 
 /// A gap this process logged, kept so a save that answers it can take it back.
+#[derive(Clone)]
 pub struct Logged {
     pub id: i64,
     pub day: Date,
     pub at: Timestamp,
     pub query: String,
+}
+
+/// The gap a search fell in: one it logged, or one already open that it asked again.
+pub struct Asked {
+    gap: Logged,
+    new: bool,
+}
+
+impl Asked {
+    /// Keeps the gap in `held` if this process logged it. Asked again, a gap it holds was last
+    /// asked now, so a save soon after the latest asking still takes it back; one another
+    /// process logged is not this one's to take back.
+    pub fn hold(self, held: &mut Vec<Logged>) {
+        match held.iter_mut().find(|h| h.id == self.gap.id) {
+            Some(h) => h.at = self.gap.at,
+            None if self.new => held.push(self.gap),
+            None => {}
+        }
+    }
+}
+
+/// Lets go of the gaps a save `judged` and did not keep. The save judged a copy, so a gap asked
+/// meanwhile is still in `held`, as it was asked.
+pub fn let_go(held: &mut Vec<Logged>, judged: &[i64], kept: &[Logged]) {
+    held.retain(|h| !judged.contains(&h.id) || kept.iter().any(|k| k.id == h.id));
 }
 
 /// What every door records after a search: the question and its speed, and either the gap (its
@@ -76,9 +102,9 @@ pub fn searched(
     query: &str,
     found: &Found,
     ms: u128,
-) -> Option<Logged> {
+) -> Option<Asked> {
     let today = clock.today();
-    let mut logged = None;
+    let mut asked = None;
     record(store, |a| {
         a.count(today, Event::Question, Some(door))?;
         a.count(today, latency(ms), Some(door))?;
@@ -89,14 +115,22 @@ pub fn searched(
                 &found.hits
             };
             let area = gaps::area(shown);
-            let id = a.log_gap(clock.now(), door, query, area.as_deref())?;
-            logged = Some(Logged {
-                id,
-                day: today,
-                at: clock.now(),
-                query: query.to_string(),
+            let at = clock.now();
+            let (id, new) = a.log_gap(at, door, query, area.as_deref())?;
+            asked = Some(Asked {
+                gap: Logged {
+                    id,
+                    day: today,
+                    at,
+                    query: query.to_string(),
+                },
+                new,
             });
-            a.count(today, Event::GapLogged, Some(door))
+            // A question whose gap is already open is that gap asked again, not a new one.
+            if new {
+                a.count(today, Event::GapLogged, Some(door))?;
+            }
+            Ok(())
         } else if found
             .hits
             .iter()
@@ -107,7 +141,7 @@ pub fn searched(
             Ok(())
         }
     });
-    logged
+    asked
 }
 
 /// How long after a search a save still takes its gap back: a longer wait was a real miss.
@@ -379,6 +413,41 @@ pub fn set(dirs: &Dirs, clock: &dyn Clock, send: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_gap_asked_again_was_last_asked_then_and_anothers_gap_is_not_held() {
+        let at = |s: &str| s.parse::<Timestamp>().unwrap();
+        let asked = |id, t, new| Asked {
+            gap: Logged {
+                id,
+                day: "2026-12-07".parse().unwrap(),
+                at: at(t),
+                query: "who signs the lease".into(),
+            },
+            new,
+        };
+        let mut held = Vec::new();
+        asked(1, "2026-12-07T10:00:00Z", true).hold(&mut held);
+        asked(1, "2026-12-07T10:30:00Z", false).hold(&mut held);
+        asked(2, "2026-12-07T10:40:00Z", false).hold(&mut held);
+        // A save judges a copy and keeps gap 1; asked again and joined by gap 3 meanwhile, the
+        // list holds both as they were asked.
+        let (judged, kept) = (vec![1], held.clone());
+        asked(1, "2026-12-07T10:50:00Z", false).hold(&mut held);
+        asked(3, "2026-12-07T10:55:00Z", true).hold(&mut held);
+        let_go(&mut held, &judged, &kept);
+        let times: Vec<_> = held.iter().map(|h| (h.id, h.at)).collect();
+        assert_eq!(
+            times,
+            vec![
+                (1, at("2026-12-07T10:50:00Z")),
+                (3, at("2026-12-07T10:55:00Z"))
+            ]
+        );
+        // One the save took back leaves.
+        let_go(&mut held, &[1, 3], &kept);
+        assert_eq!(held.len(), 1);
+    }
 
     #[test]
     fn latency_buckets_split_at_100_300_and_1000() {

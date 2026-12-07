@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_index::activity::Activity;
+use brain_index::activity::{Activity, Reported};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
 use brain_note::{Kind, Vault};
@@ -31,6 +31,7 @@ use crate::inbox::{self, Dest};
 use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
+use crate::misses;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -83,6 +84,15 @@ enum Command {
     Gaps {
         #[arg(long)]
         json: bool,
+    },
+    /// What sessions reported brain missed, buried or showed wrong, newest first; or report one, or
+    /// fold them into a search test set.
+    #[command(args_conflicts_with_subcommands = true)]
+    Misses {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<MissesAction>,
     },
     /// Your recorded meetings, newest first: when, and how long.
     Meetings {
@@ -344,6 +354,21 @@ enum RoomAction {
     },
     /// The rooms, with how many posts each holds and when the newest came.
     List,
+    /// Each new post as one line as it lands, until the reader goes; the reader's own posts are
+    /// passed over.
+    Watch {
+        #[arg(long, default_value = room::DEFAULT_ROOM)]
+        room: String,
+        /// Who is reading; the name brain was set up with unless given.
+        #[arg(long = "as")]
+        reader: Option<String>,
+        /// Only posts that name the reader.
+        #[arg(long)]
+        named: bool,
+        /// Stop after the first wake that prints a post.
+        #[arg(long)]
+        once: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -417,6 +442,36 @@ enum TrimAction {
     Off,
     /// Put every moved line back in its index, and turn trimming off.
     Undo,
+}
+
+#[derive(Subcommand)]
+enum MissesAction {
+    /// Report a search that missed, buried, misdated or got wrong what was true.
+    Report {
+        /// The search, as asked.
+        #[arg(long)]
+        query: String,
+        #[arg(long, value_enum)]
+        kind: misses::Kind,
+        /// What the search should have given.
+        #[arg(long)]
+        expected: String,
+        /// What was true.
+        #[arg(long)]
+        truth: String,
+        /// Where the truth lives: a note's id or path, a file or a link.
+        #[arg(long)]
+        source: String,
+        /// A note the search showed that was out of date or wrong.
+        #[arg(long)]
+        shown: Option<String>,
+    },
+    /// Every report as a search test case, one JSON line each; with --into, append those the
+    /// file does not have yet.
+    Cases {
+        #[arg(long)]
+        into: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -535,6 +590,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s),
         Command::Gaps { json } => list_gaps(dirs, &*clock, json),
         Command::Calls { last, json } => list_calls(dirs, last, json),
+        Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action),
         Command::Meetings { action } => {
             let config = Config::load(dirs)?;
             match action {
@@ -877,6 +933,94 @@ pub fn activity(dirs: &Dirs) -> anyhow::Result<Activity> {
     Activity::open(&dirs.data.join("activity.db"))
 }
 
+fn misses_cmd(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    as_json: bool,
+    action: Option<MissesAction>,
+) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    let a = activity(dirs)?;
+    match action {
+        None => {
+            let misses = a.misses()?;
+            if as_json {
+                let rows: Vec<_> = misses
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "id": m.id,
+                            "at": m.at.to_string(),
+                            "door": m.door.as_str(),
+                            "kind": m.kind,
+                            "query": m.query,
+                            "expected": m.expected,
+                            "truth": m.truth,
+                            "source": m.source,
+                            "shown": m.shown,
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
+            let mut lines: Vec<String> = misses
+                .iter()
+                .map(|m| {
+                    let day = m.at.to_zoned(jiff::tz::TimeZone::system()).date();
+                    format!("{day}  {}  {}  {}", m.door.as_str(), m.kind, m.query)
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push("no misses reported".into());
+            }
+            println!("{}", terminal(&lines.join("\n")));
+        }
+        Some(MissesAction::Report {
+            query,
+            kind,
+            expected,
+            truth,
+            source,
+            shown,
+        }) => {
+            let r = Reported {
+                kind: kind.as_str(),
+                query: &query,
+                expected: &expected,
+                truth: &truth,
+                source: &source,
+                shown: shown.as_deref(),
+            };
+            println!("miss {}", a.report_miss(clock.now(), Door::Cli, &r)?);
+        }
+        Some(MissesAction::Cases { into }) => {
+            let vault = Vault::open(&config.vault)?;
+            let index = reader(dirs, &config)?;
+            let held = match &into {
+                Some(path) => match std::fs::read_to_string(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    read => read?,
+                },
+                None => String::new(),
+            };
+            let cases = misses::cases(&a, &vault, &index, &held)?;
+            match into {
+                Some(path) => {
+                    misses::append(&path, &held, &cases)?;
+                    println!("added {} cases to {}", cases.len(), path.display());
+                }
+                None => {
+                    for case in cases {
+                        println!("{case}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool) -> anyhow::Result<()> {
     Config::load(dirs)?;
     let a = activity(dirs)?;
@@ -1090,19 +1234,20 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         }
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);
-            let text = room::read_new(&vault, &dirs.data, &name, &reader, |page| {
-                let mut lines = post_lines(page);
-                if page.posts.is_empty() {
-                    lines.push(format!("nothing new in {name}"));
-                }
-                if page.more > 0 {
-                    lines.push(format!(
-                        "{} more not shown; run brain room new again",
-                        page.more
-                    ));
-                }
-                (lines.join("\n"), page.posts.len())
-            })?;
+            let text =
+                room::read_new(&vault, &dirs.data, &name, &reader, room::keep_all, |page| {
+                    let mut lines = post_lines(page);
+                    if page.posts.is_empty() {
+                        lines.push(format!("nothing new in {name}"));
+                    }
+                    if page.more > 0 {
+                        lines.push(format!(
+                            "{} more not shown; run brain room new again",
+                            page.more
+                        ));
+                    }
+                    (lines.join("\n"), page.posts.len())
+                })?;
             println!("{}", terminal(&text));
         }
         RoomAction::Read { room: name, last } => {
@@ -1129,6 +1274,23 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 };
                 println!("{}", terminal(&line));
             }
+        }
+        RoomAction::Watch {
+            room: name,
+            reader,
+            named,
+            once,
+        } => {
+            let reader = reader.unwrap_or(config.me);
+            crate::room_watch::watch(
+                &vault,
+                &dirs.data,
+                &name,
+                &reader,
+                named,
+                once,
+                &mut std::io::stdout().lock(),
+            )?;
         }
     }
     Ok(())

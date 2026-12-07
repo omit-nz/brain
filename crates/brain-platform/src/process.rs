@@ -1,4 +1,4 @@
-//! Handing this process over to another program.
+//! Handing this process over to another program, and whether whoever reads it is still there.
 
 use std::ffi::OsString;
 use std::io;
@@ -31,4 +31,24 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
             Err(e) => e,
         }
     }
+}
+
+/// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked
+/// without waiting and without writing.
+#[cfg(unix)]
+pub fn reader_gone(fd: impl std::os::fd::AsFd) -> bool {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+    let now = rustix::event::Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    poll(&mut fds, Some(&now)).is_ok()
+        && fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR)
+}
+
+/// Windows says a reader has gone only when a write fails.
+#[cfg(not(unix))]
+pub fn reader_gone<T>(_: T) -> bool {
+    false
 }

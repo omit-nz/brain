@@ -242,6 +242,22 @@ for name, cases, why in (
     code, said, _ = run(cases, good, good)
     check(f"{name} is refused", code != 0 and why in said and "gone.md" not in said, said)
 
+code, said, _ = run([case(1, ["new.md"], report="s/1"), case(2, ["old.md"], report="s/1")],
+                    good, good)
+check("one report folded twice is refused", code != 0 and "case 1: report used twice" in said, said)
+moved = one + [case(2, ["gone.md"], report="s/1")]
+code, said, _ = run(moved, good, good)
+check("a reported case whose note moved is not measured and the gate goes on",
+      code == 0 and "case 1: pass" in said and "gone.md" not in said and
+      "case 2: not measured (its note has moved)" in said, said)
+
+code, said, _ = run(one + [case(2, ["gone.md"], report="s/1", required_for="0.2.6")], good, good)
+check("a required reported case whose note moved stops the gate",
+      code != 0 and "case 2: names a note" in said and "gone.md" not in said, said)
+code, said, _ = run([case(1, ["secret-note.md"], ["gone.md"], report="s/1")], good, good)
+check("a reported case whose shown note moved is still measured on its expected one",
+      code == 0 and "case 1: pass" in said, said)
+
 for name, index in (
         ("skipped embeddings", "1 added\nembeddings skipped, search uses words and links: x"),
         ("pending embeddings", "1 added\n3 embedded, 0 failed, 5 pending"),
