@@ -32,8 +32,9 @@ pub fn name(raw: &str) -> String {
 }
 
 /// The names a post's body is addressed to, normalised, each once, in order: its first
-/// non-empty line opens "For ", and the address runs to the first `:`, `,` or `. ` and is split
-/// on " and ". The person's own name, `me`, is never one.
+/// non-empty line opens "For ", and the address runs to the first `:`, `. ` or " from " (the
+/// sender) and is split on `,` and " and ". What a bracket holds is an aside, and names nobody.
+/// The person's own name, `me`, is never one.
 pub fn addressees(body: &str, me: &str) -> Vec<String> {
     let line = body.lines().map(str::trim).find(|l| !l.is_empty());
     let Some(rest) = line.and_then(|l| {
@@ -43,7 +44,23 @@ pub fn addressees(body: &str, me: &str) -> Vec<String> {
     }) else {
         return Vec::new();
     };
-    let end = [rest.find(':'), rest.find(','), rest.find(". ")]
+    // Each aside shrinks to the bracket that opened it, where `name` cuts.
+    let mut depth = 0usize;
+    let rest: String = rest
+        .chars()
+        .filter(|c| match c {
+            '(' | '[' => {
+                depth += 1;
+                depth == 1
+            }
+            ')' | ']' if depth > 0 => {
+                depth -= 1;
+                false
+            }
+            _ => depth == 0,
+        })
+        .collect();
+    let end = [rest.find(':'), rest.find(". "), rest.find(" from ")]
         .into_iter()
         .flatten()
         .min()
@@ -51,7 +68,9 @@ pub fn addressees(body: &str, me: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     // The person is not a session that can be gone: asks for them travel through `due`.
     let me = name(me);
-    for n in rest[..end].split(" and ").map(name) {
+    let parts = rest[..end].split(',').flat_map(|p| p.split(" and "));
+    // "ana, bo, and carol" leaves an "and" on the last part.
+    for n in parts.map(|p| name(p.trim().trim_start_matches("and "))) {
         if !n.is_empty() && n != me && !names.contains(&n) {
             names.push(n);
         }
@@ -246,7 +265,7 @@ mod tests {
             ("For the facade team: x", "facade team"),
             ("For brain facade: x", "brain facade"),
             ("For the ana (from the review, x): y", "ana"),
-            ("For the deck lane, x", "deck"),
+            ("For the deck lane. x", "deck"),
         ] {
             assert_eq!(addressees(body, ""), [want], "{body}");
         }
@@ -259,6 +278,24 @@ mod tests {
         assert_eq!(
             addressees("For ana and Robin: x", "robin [c4e2a9]"),
             ["ana"]
+        );
+    }
+
+    #[test]
+    fn a_list_names_every_one_up_to_the_sender() {
+        for body in [
+            "For ana, bo and carol:",
+            "For ana, bo, and carol: x",
+            "For ana (the draft, then dan), bo and carol: x",
+            "For ana, bo and carol, from dan and eve: x",
+            "For ana, bo and carol from dan and eve. x",
+        ] {
+            assert_eq!(addressees(body, ""), ["ana", "bo", "carol"], "{body}");
+        }
+        // Words after a comma are candidates too: one nobody reads is no address.
+        assert_eq!(
+            addressees("For the deck lane, ship it", ""),
+            ["deck", "ship it"]
         );
     }
 

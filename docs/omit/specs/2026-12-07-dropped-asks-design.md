@@ -35,8 +35,8 @@ On one person's rooms, about 200 rooms and 8,200 posts, a quarter of them openin
 
 Read from the body's first non-empty line, never from a tag:
 
-- It opens `For ` (any case). The address runs to the first `:`, `,` or `. `, or the line's end.
-- It is split on ` and `. Each part is normalised by `asks::name`: lowercased; a trailing `[...]`, a trailing hex run of 6 or more, and a trailing `(...)` (closed or left open) dropped; a leading `the ` and a trailing ` lane` dropped; trailing punctuation trimmed. `asks::name` also normalises authors, so `ana [f0807d]` is `ana`.
+- It opens `For ` (any case). The address runs to the first `:`, `. ` or ` from ` (the sender), or the line's end. What a bracket holds, closed or left open, names nobody.
+- It is split on `,` and ` and `, so every name in a list is addressed: "For ana, bo and carol:" is for all three (chief of staff, 8 Dec). A part that is no reader's name is not an address, as below. Each part is normalised by `asks::name`: lowercased; a trailing `[...]`, a trailing hex run of 6 or more, and a trailing `(...)` (closed or left open) dropped; a leading `the ` and a trailing ` lane` dropped; trailing punctuation trimmed. `asks::name` also normalises authors, so `ana [f0807d]` is `ana`.
 - A name is an **addressee** when a reader by that name exists (below). A name nobody reads (`every lane`, a typo, a lane room with no reader) is not an address and the post is taken as today. A lane room alone is never evidence. The person's own name (`config.me`, which the terminal and unnamed sessions read under) is never an addressee: the person is not a session that can be gone, and asks for them travel through `due` (chief of staff, 8 Dec).
 
 ### 2. Readers
