@@ -818,6 +818,17 @@ mod links {
                 .unwrap();
         assert_eq!(out.status.code(), Some(1));
         assert_eq!(b.spans(), vec![]);
+        // A pass that failed is a gap like a file that could not be read: hours say so, where
+        // the days counted before would read as current.
+        let hours = || b.h.run(&["--now", &stamp(NOW), "hours"]);
+        assert!(
+            hours().ends_with("nothing counted: the last count failed\n"),
+            "{}",
+            hours()
+        );
+        fs::remove_file(b.h.vault.path().join("rooms")).unwrap();
+        assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 1");
+        assert!(!hours().contains("failed"), "{}", hours());
     }
 }
 
