@@ -2,11 +2,15 @@
 //! that search finds it before the command replies. A command indexes the note itself when
 //! `writer.lock` is free and otherwise leaves it to the daemon, which it waits for briefly.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use brain_index::Index;
+use anyhow::Context;
+use sha2::{Digest, Sha256};
+
 use brain_index::Made;
 use brain_index::store::{Store, Updating};
+use brain_index::{Index, Noted};
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -121,4 +125,40 @@ fn waited(dirs: &Dirs, made: &Made<'_>) -> bool {
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// A note the person named, as brain has read it just now.
+pub struct Fresh {
+    pub noted: Noted,
+    /// The file's text, which the index row holds.
+    pub bytes: String,
+}
+
+/// The note `target` names, read after brain has: a command that acts on a note's words first
+/// indexes it when `writer.lock` is free, and otherwise waits for the daemon to.
+pub fn fresh(dirs: &Dirs, vault: &Vault, target: &str, now: Timestamp) -> anyhow::Result<Fresh> {
+    if let Some(_held) = Lock::try_acquire(&daemon::writer_lock(dirs))? {
+        let mut idx = daemon::writer_index(dirs, vault, now)?;
+        let r = idx.reindex(vault, now)?;
+        daemon::forget(dirs, &r, now);
+    }
+    let index = Index::open(&dirs.data)?;
+    index.check(&vault.root)?;
+    let noted = index
+        .lookup(target)?
+        .with_context(|| format!("no note is {target}"))?;
+    let bytes = vault
+        .read(Path::new(&noted.path))
+        .map_err(|why| anyhow::anyhow!("{}: {}", noted.path, why.describe()))?;
+    let hash: [u8; 32] = Sha256::digest(bytes.as_bytes()).into();
+    let until = Instant::now() + daemon::test_ms("BRAIN_TEST_SAVE_WAIT_MS").unwrap_or(WAIT);
+    while !index.holds(&noted.note, &hash)? {
+        anyhow::ensure!(
+            Instant::now() < until,
+            "brain has not read the latest changes to {} yet; try again in a moment",
+            noted.path
+        );
+        std::thread::sleep(POLL);
+    }
+    Ok(Fresh { noted, bytes })
 }

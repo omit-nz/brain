@@ -187,6 +187,26 @@ impl Store {
             .with_context(|| format!("brain has no record {id}"))
     }
 
+    /// Who the record says owns the note.
+    pub fn owner_of(&self, id: &Uuid) -> anyhow::Result<Option<String>> {
+        self.column(id, "owner")
+    }
+
+    /// The paths of the records in `vault` the person has confirmed.
+    pub fn confirmed_paths(
+        &self,
+        vault: &Vault,
+    ) -> anyhow::Result<std::collections::HashSet<String>> {
+        let source = self.home(vault)?;
+        let mut q = self.conn.prepare(
+            "SELECT path FROM notes WHERE source = ?1 AND here = 1 AND confirmed IS NOT NULL",
+        )?;
+        let paths = q
+            .query_map([source], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(paths)
+    }
+
     /// Whether a save is owed a search of the older gaps, which this takes.
     pub fn take_recheck(&mut self) -> anyhow::Result<bool> {
         Ok(self
