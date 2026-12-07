@@ -54,7 +54,7 @@ All addressees are resolved before anything is written. Per addressee:
 
 - **Reads this room**: nothing more.
 - **Gone**: its last read is older than `LIVE` (2 hours). The whole post is refused, nothing is written, and the error names the rooms the addressee reads and when it last read: "<name> has read nothing since <time> (it reads <rooms>); nobody would see this."
-- **Reads elsewhere, live or unknown**: after the original is written, a copy goes into its **home**, the room it read most recently (by `.read`, else its `.lock`'s modified time). Same author, title and body; frontmatter `copy_of: <id>` and `posted_in: <room>`. A home whose folder is gone gets no copy (a removed room stays removed).
+- **Reads elsewhere, live or unknown**: after the original is written, a copy goes into its **home**, the room it read most recently (by `.read`, else its `.lock`'s modified time). Same author, title and body; frontmatter `copy_of: <id>` and `posted_in: <room>`. A home whose folder is gone gets no copy (a removed room stays removed). That includes a home never posted in, since a watch makes no folder and brain cannot tell never made from removed: the ask becomes a slip at 2 hours (chief of staff, 7 Dec; a lane's first post in its room makes the folder).
 
 Order: refuse, else write the original, then the copies. A copy that fails leaves the original posted and the reply says which copy failed, never an error, so a retry never posts twice. The reply names each room copied to.
 
