@@ -2,6 +2,8 @@
 //! says which client the minute it names was for. Its words are held for one pass and never
 //! written anywhere.
 
+use std::collections::BTreeSet;
+
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -10,6 +12,10 @@ use crate::classify::SIGNAL_WINDOW_MS;
 
 /// How much later than its post a quoted time may be and still be that day's: clocks differ.
 const SKEW: SignedDuration = SignedDuration::from_mins(5);
+
+/// A longer sentence quotes nobody. A decision line is a sentence of a few hundred bytes, and a
+/// post is anyone's to write: a megabyte with no sentence end in it is not one.
+const SENTENCE_BYTES: usize = 1000;
 
 /// One quote of the person at a minute.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,15 +29,19 @@ pub struct Line {
 
 /// The lines in `posts`, each a post's time, room and body, that quote `name` at a time of day.
 /// A time is on the post's day in `tz`, or the day before when that would be after the post. A
-/// post quoting one minute twice gives one line.
+/// post quoting one minute twice gives one line, which holds each sentence once.
 pub fn lines(posts: &[(Timestamp, &str, &str)], name: &str, tz: &TimeZone) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
     for (posted, room, body) in posts {
         let from = out.len();
+        let mut held = BTreeSet::new();
         for (hour, minute, text) in stamps(body, name) {
             let Some(at_ms) = minute_of(*posted, hour, minute, tz) else {
                 continue;
             };
+            if !held.insert((at_ms, text.as_ptr())) {
+                continue;
+            }
             match out[from..].iter_mut().find(|l| l.at_ms == at_ms) {
                 Some(line) => {
                     line.text.push(' ');
@@ -53,9 +63,16 @@ pub fn lines(posts: &[(Timestamp, &str, &str)], name: &str, tz: &TimeZone) -> Ve
 fn stamps<'a>(body: &'a str, name: &str) -> Vec<(i8, i8, &'a str)> {
     let mut out = Vec::new();
     let mut before = None;
+    // Where the sentence being read starts, and where it ends once that was looked for: `None`
+    // when it runs past `SENTENCE_BYTES`. Looked for once a sentence, so a post is read once.
+    let mut from = 0;
+    let mut sentence = None;
     for (at, c) in body.char_indices() {
-        let starts_word = !before.is_some_and(char::is_alphanumeric);
-        before = Some(c);
+        let starts_word = !before.is_some_and(|(_, b)| char::is_alphanumeric(b));
+        if before.is_some_and(|(i, b)| ends_sentence(body, i, b)) {
+            from = at;
+        }
+        before = Some((at, c));
         if !starts_word {
             continue;
         }
@@ -63,16 +80,24 @@ fn stamps<'a>(body: &'a str, name: &str) -> Vec<(i8, i8, &'a str)> {
             continue;
         };
         let end = body.len() - rest.len();
-        let from = body[..at]
-            .char_indices()
-            .rev()
-            .find(|(i, c)| ends_sentence(body, *i, *c))
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let to = rest
-            .char_indices()
-            .find(|(i, c)| ends_sentence(body, end + i, *c))
-            .map_or(body.len(), |(i, c)| end + i + usize::from(c == '.'));
-        out.push((hour, minute, body[from..to].trim()));
+        let to = match sentence {
+            Some((start, to)) if start == from => to,
+            _ => {
+                let limit = from + SENTENCE_BYTES;
+                let to = rest
+                    .char_indices()
+                    .map(|(i, c)| (end + i, c))
+                    .take_while(|(i, _)| *i < limit)
+                    .find(|(i, c)| ends_sentence(body, *i, *c))
+                    .map(|(i, c)| i + usize::from(c == '.'))
+                    .or((body.len() <= limit).then_some(body.len()));
+                sentence = Some((from, to));
+                to
+            }
+        };
+        if let Some(to) = to {
+            out.push((hour, minute, body[from..to].trim()));
+        }
     }
     out
 }

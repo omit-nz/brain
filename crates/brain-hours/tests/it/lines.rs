@@ -114,6 +114,41 @@ fn line_parse_shapes() {
     assert_eq!(rooms, ["r1", "r2"]);
 }
 
+/// A post is anyone's to write and may be megabytes: what a pass holds of it grows with the
+/// post, not with the post times its quotes.
+#[test]
+fn a_long_post_costs_what_it_weighs() {
+    // One sentence quoting its minute twice is held once.
+    let twice = "Ana 09:14 said Acme, and Ana 09:14 said it again";
+    assert_eq!(of(twice), one("07 09:14", twice));
+    // A run with no sentence end, longer than any sentence a person is quoted in, quotes nobody.
+    assert_eq!(of(&"Ana 09:14 ".repeat(300)), vec![]);
+    let long = format!("{} Then, briefly: Ana 09:20 picks Bolt.", "x".repeat(3000));
+    assert_eq!(of(&long), vec![]);
+    // The sentence after it is read as ever.
+    let after = format!("{}\nAna 09:20 picks Bolt.", "Ana 09:14 ".repeat(300));
+    assert_eq!(of(&after), one("07 09:20", "Ana 09:20 picks Bolt."));
+    // A post at the size limit, all quotes, each of another minute, in sentences a line long.
+    let minutes = (0..1440).cycle().take(40_000);
+    let full: String = minutes
+        .map(|m| {
+            format!(
+                "Ana {:02}:{:02} and Ana {:02}:{:02} of {m}\n",
+                m / 60,
+                m % 60,
+                m / 60,
+                m % 60
+            )
+        })
+        .collect();
+    let held: usize = of(&full).iter().map(|(_, text)| text.len()).sum();
+    assert!(
+        held <= 2 * full.len(),
+        "{held} bytes held of {}",
+        full.len()
+    );
+}
+
 #[test]
 fn line_minute_is_local_on_the_post_day() {
     let quoted = |posted: &str, body: &str| {
