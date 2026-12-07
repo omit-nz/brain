@@ -147,6 +147,28 @@ fn a_long_post_costs_what_it_weighs() {
         "{held} bytes held of {}",
         full.len()
     );
+    // A megabyte on one line, all quotes, is read once: looking back from each quote for where
+    // its sentence starts takes minutes over it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(of(&"Ana 09:14 ".repeat(100_000))).unwrap());
+    let read = rx.recv_timeout(std::time::Duration::from_secs(20));
+    assert_eq!(read.expect("a megabyte read in 20 s"), vec![]);
+}
+
+/// A sentence of 1,000 bytes quotes its minute however it ends; one byte more quotes nobody.
+#[test]
+fn a_sentence_at_the_cap_is_read_whatever_ends_it() {
+    for (bytes, held) in [(1000, 1), (1001, 0)] {
+        let words = |n: usize| format!("Ana 09:14 {}", "x".repeat(n - 10));
+        for body in [
+            format!("{}\nmore", words(bytes)),
+            format!("{};more", words(bytes)),
+            format!("{}. more", words(bytes - 1)),
+            words(bytes),
+        ] {
+            assert_eq!(of(&body).len(), held, "{bytes} bytes: {:?}", &body[990..]);
+        }
+    }
 }
 
 #[test]
