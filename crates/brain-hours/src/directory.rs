@@ -6,7 +6,6 @@ pub struct Client {
     pub id: String,
     pub name: String,
     pub active: bool,
-    pub no_ai: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,7 +66,6 @@ pub struct DirectoryClient {
     pub id: String,
     pub name: String,
     pub active: bool,
-    pub no_ai: bool,
     pub domains: Vec<String>,
     pub contacts: Vec<String>,
 }

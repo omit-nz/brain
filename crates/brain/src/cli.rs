@@ -383,23 +383,13 @@ enum RoomAction {
 
 #[derive(Subcommand)]
 enum ClientsAction {
-    /// Add a client, or rename one; a no-ai mark it has stays.
-    Add {
-        id: String,
-        name: String,
-        /// Keep this client's screens and name from any AI model.
-        #[arg(long)]
-        no_ai: bool,
-    },
+    /// Add a client, or rename one.
+    Add { id: String, name: String },
     /// A site of the client's, such as their own domain.
     Domain { client: String, domain: String },
     /// A name or address of the client's people, kept only to keep it out of a model.
     Contact { client: String, contact: String },
-    /// Keep a client's screens and name from any AI model.
-    Mark { client: String },
-    /// Let a model read a client's screens again; a window asks you first.
-    Unmark { client: String },
-    /// Take a client off the list; a window asks you first when it is marked no-ai.
+    /// Take a client off the list.
     Remove { client: String },
     /// A project of a client's.
     Project {
@@ -679,7 +669,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Clients { action } => {
             let hours = brain_hours::Hours::open(&dirs.data)?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
-            let said = clients_cmd::apply(&hours, action, clock.now().as_millisecond())?;
+            let said = clients_cmd::apply(&hours, action)?;
             println!("{}", terminal(&said));
             Ok(())
         }
@@ -1323,11 +1313,9 @@ fn post_lines(page: &room::Page) -> Vec<String> {
 fn clients_action(action: ClientsAction) -> clients_cmd::Action {
     use clients_cmd::Action;
     match action {
-        ClientsAction::Add { id, name, no_ai } => Action::Add { id, name, no_ai },
+        ClientsAction::Add { id, name } => Action::Add { id, name },
         ClientsAction::Domain { client, domain } => Action::Domain { client, domain },
         ClientsAction::Contact { client, contact } => Action::Contact { client, contact },
-        ClientsAction::Mark { client } => Action::Mark { client },
-        ClientsAction::Unmark { client } => Action::Unmark { client },
         ClientsAction::Remove { client } => Action::Remove { client },
         ClientsAction::Project { id, client, name } => Action::Project { id, client, name },
         ClientsAction::Sign {

@@ -94,7 +94,6 @@ mod tests {
                 id: "a".into(),
                 name: "Acme".into(),
                 active: true,
-                no_ai: false,
             };
             hours.client_add(&acme).unwrap();
             hours.project_add("kiln", "a", "Kiln").unwrap();

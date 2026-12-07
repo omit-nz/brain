@@ -27,7 +27,6 @@ fn client(id: &str, name: &str) -> DirectoryClient {
         id: id.into(),
         name: name.into(),
         active: true,
-        no_ai: false,
         domains: Vec::new(),
         contacts: Vec::new(),
     }
@@ -107,7 +106,6 @@ fn hours() -> (TempDir, Hours) {
             id: id.into(),
             name: name.into(),
             active: true,
-            no_ai: false,
         })
         .unwrap();
     }
