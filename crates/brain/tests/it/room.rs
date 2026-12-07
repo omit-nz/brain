@@ -666,6 +666,32 @@ fn a_reader_last_read_1h59_ago_gets_a_copy() {
 }
 
 #[test]
+fn an_ask_for_the_person_is_never_copied_or_refused() {
+    let h = home();
+    // The terminal reads as the person's own name, robin, three hours before.
+    room(
+        &h,
+        "2026-12-06T02:14:59Z",
+        &["post", "--room", "lane-robin", "--as", "x", "up"],
+    );
+    room(&h, "2026-12-06T02:14:59Z", &["new", "--room", "lane-robin"]);
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For robin: the export is in.",
+        ],
+    );
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-robin").len(), 1);
+}
+
+#[test]
 fn a_gone_reader_is_said_to_read_each_room_it_last_read_once() {
     let h = home();
     reads(&h, "lane-old", "ana", "2026-12-03T03:13:58Z");

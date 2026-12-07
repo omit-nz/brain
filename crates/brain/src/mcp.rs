@@ -1075,6 +1075,7 @@ impl Server {
                 &s.data,
                 name,
                 author,
+                &me,
                 s.clock.now(),
                 &a.text,
                 a.title.as_deref(),

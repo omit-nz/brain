@@ -1354,12 +1354,13 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
         } => {
-            let author = author.unwrap_or(config.me);
+            let author = author.unwrap_or_else(|| config.me.clone());
             let p = room::post(
                 &vault,
                 &dirs.data,
                 &name,
                 &author,
+                &config.me,
                 clock.now(),
                 &text,
                 title.as_deref(),

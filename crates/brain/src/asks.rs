@@ -33,8 +33,8 @@ pub fn name(raw: &str) -> String {
 
 /// The names a post's body is addressed to, normalised, each once, in order: its first
 /// non-empty line opens "For ", and the address runs to the first `:`, `,` or `. ` and is split
-/// on " and ".
-pub fn addressees(body: &str) -> Vec<String> {
+/// on " and ". The person's own name, `me`, is never one.
+pub fn addressees(body: &str, me: &str) -> Vec<String> {
     let line = body.lines().map(str::trim).find(|l| !l.is_empty());
     let Some(rest) = line.and_then(|l| {
         l.get(..4)
@@ -49,8 +49,10 @@ pub fn addressees(body: &str) -> Vec<String> {
         .min()
         .unwrap_or(rest.len());
     let mut names: Vec<String> = Vec::new();
+    // The person is not a session that can be gone: asks for them travel through `due`.
+    let me = name(me);
     for n in rest[..end].split(" and ").map(name) {
-        if !n.is_empty() && !names.contains(&n) {
+        if !n.is_empty() && n != me && !names.contains(&n) {
             names.push(n);
         }
     }
@@ -226,7 +228,10 @@ mod tests {
     #[test]
     fn an_ask_names_its_addressee() {
         assert_eq!(
-            addressees("For ana, from bo: next job, the spring catalogue laid out for print."),
+            addressees(
+                "For ana, from bo: next job, the spring catalogue laid out for print.",
+                ""
+            ),
             ["ana"]
         );
     }
@@ -243,23 +248,27 @@ mod tests {
             ("For the ana (from the review, x): y", "ana"),
             ("For the deck lane, x", "deck"),
         ] {
-            assert_eq!(addressees(body), [want], "{body}");
+            assert_eq!(addressees(body, ""), [want], "{body}");
         }
     }
 
     #[test]
     fn a_joint_address_names_each() {
-        assert_eq!(addressees("For ana and the bo: x"), ["ana", "bo"]);
-        assert_eq!(addressees("For bo and bo: x"), ["bo"]);
+        assert_eq!(addressees("For ana and the bo: x", ""), ["ana", "bo"]);
+        assert_eq!(addressees("For bo and bo: x", ""), ["bo"]);
+        assert_eq!(
+            addressees("For ana and Robin: x", "robin [c4e2a9]"),
+            ["ana"]
+        );
     }
 
     #[test]
     fn only_the_first_line_opening_for_is_an_address() {
-        assert_eq!(addressees("\n\nfor bo: x"), ["bo"]);
-        assert!(addressees("Hello, for bo").is_empty());
-        assert!(addressees("Format: x").is_empty());
-        assert!(addressees("Fore bo: x").is_empty());
-        assert!(addressees("x\nFor bo: y").is_empty());
+        assert_eq!(addressees("\n\nfor bo: x", ""), ["bo"]);
+        assert!(addressees("Hello, for bo", "").is_empty());
+        assert!(addressees("Format: x", "").is_empty());
+        assert!(addressees("Fore bo: x", "").is_empty());
+        assert!(addressees("x\nFor bo: y", "").is_empty());
     }
 
     fn ts(t: &str) -> Timestamp {
@@ -352,6 +361,7 @@ mod tests {
             data.path(),
             "inbox",
             "cy",
+            "",
             now,
             "For ana and bo: x",
             None,

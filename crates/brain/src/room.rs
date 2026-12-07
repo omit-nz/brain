@@ -98,12 +98,13 @@ pub fn post(
     data: &Path,
     room: &str,
     author: &str,
+    me: &str,
     now: Timestamp,
     text: &str,
     title: Option<&str>,
 ) -> anyhow::Result<Posted> {
     let mut homes: Vec<String> = Vec::new();
-    let names = asks::addressees(text);
+    let names = asks::addressees(text, me);
     // Read once a post, not once an addressee; a post with none reads nothing.
     let readers = (!names.is_empty())
         .then(|| asks::Readers::load(vault, data))

@@ -52,6 +52,7 @@ pub struct Due {
 pub fn due(
     vault: &Vault,
     data: &Path,
+    me: &str,
     now: Timestamp,
     since: Timestamp,
 ) -> anyhow::Result<Vec<Due>> {
@@ -78,7 +79,7 @@ pub fn due(
         if m.id.is_empty() || m.copy_of.is_some() || now.duration_since(*at) < SLIP_AFTER {
             continue;
         }
-        for owes in asks::addressees(&m.body) {
+        for owes in asks::addressees(&m.body, me) {
             let readings = readers.of(data, &owes);
             if readings.is_empty() {
                 continue;
@@ -150,7 +151,7 @@ pub fn tick(
     if let Err(e) = asks::prune(vault, data, now - WINDOW) {
         eprintln!("slips: stamps not pruned: {e:#}");
     }
-    let due = due(vault, data, now, since)?;
+    let due = due(vault, data, &config.me, now, since)?;
     for d in &due {
         activity.record_slip(
             now,
@@ -441,7 +442,7 @@ mod tests {
     }
 
     fn post(vault: &Vault, data: &Path, room: &str, author: &str, at: &str, text: &str) {
-        room::post(vault, data, room, author, ts(at), text, None).unwrap();
+        room::post(vault, data, room, author, "", ts(at), text, None).unwrap();
     }
 
     /// Two asks for ana posted where ana does not read, half an hour after ana last read.
@@ -483,10 +484,10 @@ mod tests {
     fn an_ask_unshown_for_two_hours_is_a_slip() {
         let (_d, data, vault) = two_asks();
         let since = ts("2026-12-06T04:52:36Z");
-        let one = due(&vault, data.path(), ts("2026-12-06T07:14:58Z"), since).unwrap();
+        let one = due(&vault, data.path(), "", ts("2026-12-06T07:14:58Z"), since).unwrap();
         assert_eq!(kinds(&one), [("unshown", "ana", "lane-bo")]);
         assert_eq!(one[0].asker, "bo [c4e2a9]");
-        let two = due(&vault, data.path(), ts("2026-12-06T07:15:00Z"), since).unwrap();
+        let two = due(&vault, data.path(), "", ts("2026-12-06T07:15:00Z"), since).unwrap();
         assert_eq!(two.len(), 2);
         assert_eq!(
             two[1].title,
@@ -510,6 +511,7 @@ mod tests {
         let none = due(
             &vault,
             data.path(),
+            "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -532,6 +534,7 @@ mod tests {
         let none = due(
             &vault,
             data.path(),
+            "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -566,6 +569,7 @@ mod tests {
         let one = due(
             &vault,
             data.path(),
+            "",
             ts("2026-12-06T07:44:00Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -588,11 +592,11 @@ mod tests {
         .unwrap();
         let since = ts("2026-12-06T04:52:36Z");
         assert!(
-            due(&vault, data.path(), ts("2026-12-06T17:13:41Z"), since)
+            due(&vault, data.path(), "", ts("2026-12-06T17:13:41Z"), since)
                 .unwrap()
                 .is_empty()
         );
-        let shadow = due(&vault, data.path(), ts("2026-12-06T17:13:43Z"), since).unwrap();
+        let shadow = due(&vault, data.path(), "", ts("2026-12-06T17:13:43Z"), since).unwrap();
         assert_eq!(kinds(&shadow), [("unanswered", "ana", "lane-bo")]);
     }
 
@@ -622,6 +626,7 @@ mod tests {
         let none = due(
             &vault,
             data.path(),
+            "",
             ts("2026-12-07T04:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -640,6 +645,7 @@ mod tests {
         let none = due(
             &vault,
             data.path(),
+            "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -711,6 +717,7 @@ mod tests {
         let none = due(
             &vault,
             data.path(),
+            "",
             ts("2026-12-06T08:00:00Z"),
             ts("2026-12-06T05:00:00Z"),
         )
@@ -724,6 +731,7 @@ mod tests {
         let late = due(
             &vault,
             data.path(),
+            "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T05:14:36Z"),
         )
@@ -732,6 +740,7 @@ mod tests {
         let old = due(
             &vault,
             data.path(),
+            "",
             ts("2026-12-13T05:15:36Z"),
             ts("2026-11-30T23:52:36Z"),
         )
