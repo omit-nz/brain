@@ -286,6 +286,21 @@ fn snippet(body: &str) -> String {
     }
 }
 
+/// Moves a room's posts after its best one below every other hit, in order: a room is one
+/// conversation, and its talk about a thing must not bury the note that records it.
+fn one_post_per_room(hits: &mut Vec<Hit>) {
+    let mut rooms = HashSet::new();
+    let (first, rest): (Vec<Hit>, Vec<Hit>) = std::mem::take(hits).into_iter().partition(|h| {
+        let room = h
+            .path
+            .strip_prefix("rooms/")
+            .and_then(|p| p.split_once('/'));
+        room.is_none_or(|(room, _)| rooms.insert(room.to_owned()))
+    });
+    *hits = first;
+    hits.extend(rest);
+}
+
 fn stem(path: &str) -> String {
     Path::new(path)
         .file_stem()
@@ -355,6 +370,7 @@ impl Index {
             found.near.clear();
             &mut found.hits
         };
+        one_post_per_room(shown);
         self.mark_overtaken(shown, q)?;
         shown.truncate(q.limit);
         Ok(found)

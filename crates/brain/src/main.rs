@@ -14,8 +14,10 @@ mod inbox;
 mod mcp;
 mod meetings;
 mod memory_trim;
+mod misses;
 mod offer;
 mod open;
+mod people;
 mod plugin;
 mod post_write;
 mod room;
@@ -35,10 +37,15 @@ use brain_platform::dirs::Dirs;
 use clap::Parser;
 
 fn main() -> ExitCode {
-    // A hook is taken before anything that could exit non-zero or load a model.
+    // A hook, and the call recorder's questions about people, are taken before anything that
+    // could exit another way or load a model.
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == "hook") {
-        return hook::main(args.next().and_then(|a| a.into_string().ok()));
+    match args.next() {
+        Some(a) if a == "hook" => {
+            return hook::main(args.next().and_then(|a| a.into_string().ok()));
+        }
+        Some(a) if a == "people" => return people::main(args.collect()),
+        _ => {}
     }
     let result = Dirs::resolve().and_then(|dirs| {
         runtime::prepare(&dirs)?;

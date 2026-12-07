@@ -282,6 +282,8 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "tokenizers",
+ "unicode-general-category",
+ "unicode-normalization",
  "uuid",
 ]
 

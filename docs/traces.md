@@ -16,7 +16,7 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   tool, the door it came by, when it was answered, what it asked, how long the reply was, whether
   it failed, and the ids of the notes the reply named. The folder a `share` call names is kept as asked,
   as every argument is. No reply is kept. A capture, a correction,
-  a room post, their titles, the note a correction names and the room and session names of a call
+  a room post, their titles, the text of a `report_miss` call (its kind is kept as asked), the note a correction names and the room and session names of a call
   that failed are kept as their length, and so is anything over 2,000 characters. A question is kept as asked, so it holds whatever words were put
   in it. A call refused before it reaches its tool is not recorded, nor is one brain fails inside,
   and one can be missed when the store stays busy or brain is ended. `brain calls` reads them
@@ -47,4 +47,5 @@ that named a session it deletes.
 
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
 counts only and reads neither. To remove everything brain has recorded, delete the two files and
-their `-wal` and `-shm` neighbours.
+their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
+reported ([usage.md](usage.md)).
