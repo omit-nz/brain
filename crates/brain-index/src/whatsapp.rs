@@ -2621,14 +2621,17 @@ impl Store {
         })
     }
 
-    /// The folders on record of the held chats of the vault `vault`, each with its name on record
-    /// and its path in the vault.
+    /// The folders on record of the held chats of the vault `vault` that a gone folder may leave
+    /// the record of, each with its name on record and its path in the vault: not those of a chat
+    /// whose delete still waits for a yes, which queues the folder's place in the archive from
+    /// the record.
     pub fn wa_held_folders(&self, vault: &str) -> anyhow::Result<Vec<(String, String)>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT DISTINCT f.dir, {FOLDER}
              FROM wa_holds o JOIN wa_folders f ON f.jid_hash = o.jid_hash
                  JOIN vaults v ON v.id = f.vault
-             WHERE f.vault = ?1 AND {FOLDER} IS NOT NULL"
+             WHERE f.vault = ?1 AND {FOLDER} IS NOT NULL AND NOT EXISTS(
+                 SELECT 1 FROM wa_holds w WHERE w.jid_hash = f.jid_hash AND w.delete_pending = 1)"
         ))?;
         let rows = st.query_map([vault], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)

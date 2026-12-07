@@ -1542,8 +1542,96 @@ fn a_held_chats_folder_is_not_on_record_once_the_folder_is_gone() {
     assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Bea"]);
 }
 
-/// The name leaves the log with the row, and a look that drops nothing leaves the log alone. A
-/// folder's place under a file, as the person may leave it, is gone too.
+/// A hold whose delete waits for a yes keeps the row that queues the folder's place in the archive,
+/// whatever becomes of the live folder meanwhile: the row goes with the yes, once nothing is
+/// owed, and no empty folder in the archive keeps the chat's name.
+#[test]
+fn a_folder_removed_while_a_delete_waits_for_a_yes_leaves_none_of_its_name_after_the_yes() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    let archived = format!("_archive/{ANA}");
+    h.put(&archived);
+    hold(&h, 1, HeldBy::Person, Delete::OnAYes);
+    remove_any(&h.vault.root.join("0-inbox/whatsapp/Ana")).unwrap();
+
+    look(&h);
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders"),
+        ["Ana"],
+        "while it waits"
+    );
+
+    h.store()
+        .wa_answer_delete(&[address(1).to_vec()], true, Timestamp::UNIX_EPOCH)
+        .unwrap();
+    look(&h);
+    look(&h);
+
+    assert!(!there(&h, "_archive/0-inbox/whatsapp/Ana"));
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders"),
+        Vec::<String>::new()
+    );
+}
+
+/// A no ends what the row was kept for, so a folder that is gone leaves the record then.
+#[test]
+fn a_folder_removed_while_a_delete_waited_leaves_the_record_after_a_no() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    hold(&h, 1, HeldBy::Person, Delete::OnAYes);
+    remove_any(&h.vault.root.join("0-inbox/whatsapp/Ana")).unwrap();
+    look(&h);
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+
+    h.store()
+        .wa_answer_delete(&[address(1).to_vec()], false, Timestamp::UNIX_EPOCH)
+        .unwrap();
+    look(&h);
+
+    assert_eq!(
+        texts(&h, "SELECT dir FROM wa_folders"),
+        Vec::<String>::new()
+    );
+}
+
+/// An empty stand-in for the notes folder (an unmounted drive's mount point) holds no folder of
+/// chats, so it says nothing of a held chat's folder: the record stays through any number of
+/// looks, and the folder, back with the drive, is still out of search.
+#[test]
+fn an_empty_stand_in_for_the_notes_folder_drops_no_held_chats_folder() {
+    let h = chats();
+    let ana = chat(&h, 1, "Ana");
+    line(&h, ana, "07:00", "one");
+    write(&h, ana);
+    let mine = "0-inbox/whatsapp/Ana/mine.md";
+    h.put(mine);
+    hold(&h, 1, HeldBy::Person, Delete::Now);
+    look(&h);
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+
+    let root = h.vault.root.clone();
+    let (parent, name) = (root.parent().unwrap(), Path::new(root.file_name().unwrap()));
+    let away = name.with_extension("away");
+    rename_within(parent, name, &away).unwrap();
+    create_dir_private(&root).unwrap();
+    for _ in 0..3 {
+        crate::whatsapp::forget_gone_folders(&h.store(), &h.vault).unwrap();
+    }
+    remove_any(&root).unwrap();
+    rename_within(parent, &away, name).unwrap();
+
+    look(&h);
+    assert_eq!(texts(&h, "SELECT dir FROM wa_folders"), ["Ana"]);
+    assert!(there(&h, mine));
+    assert!(!found(&h, mine), "the drive came back with the chat found");
+}
+
+/// The name leaves the log with the row, and a look that drops nothing leaves the log alone.
 #[test]
 fn a_folder_dropped_from_the_record_leaves_the_log_and_one_not_dropped_leaves_it_be() {
     let h = chats();
@@ -1564,15 +1652,7 @@ fn a_folder_dropped_from_the_record_leaves_the_log_and_one_not_dropped_leaves_it
     crate::whatsapp::forget_gone_folders(&store, &h.vault).unwrap();
     assert_ne!(log(), 0, "a look that dropped nothing emptied the log");
 
-    let chats = h.vault.root.join("0-inbox/whatsapp");
-    remove_any(&chats).unwrap();
-    write_atomic(
-        &h.vault.root,
-        Path::new("0-inbox/whatsapp"),
-        b"mine",
-        Privacy::Normal,
-    )
-    .unwrap();
+    remove_any(&h.vault.root.join("0-inbox/whatsapp/Ana")).unwrap();
     crate::whatsapp::forget_gone_folders(&store, &h.vault).unwrap();
 
     assert_eq!(

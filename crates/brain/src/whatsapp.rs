@@ -281,10 +281,7 @@ pub fn purge(
             // what brain had said it would do settles nothing. brain makes that folder first.
             Err(e)
                 if e.kind() == ErrorKind::NotFound
-                    && !path
-                        .ancestors()
-                        .nth(2)
-                        .is_some_and(|chats| is_folder(&vault.root.join(chats))) => {}
+                    && !chats_folder_stands(&vault.root, path.ancestors().nth(2)) => {}
             // brain was deleting it, and did.
             Err(e) if e.kind() == ErrorKind::NotFound && (day.removing || day.left.removes()) => {
                 store.wa_day_removed(day.id, now)?;
@@ -389,24 +386,31 @@ pub fn tend(
     Ok(())
 }
 
+/// Whether the folder of chats `chats`, relative to the notes folder `root`, is there. Where it
+/// is not, an empty stand-in for the person's notes folder (an unmounted drive's mount point)
+/// looks as the real one does with nothing of brain's in it, and a missing file or folder settles
+/// nothing.
+fn chats_folder_stands(root: &Path, chats: Option<&Path>) -> bool {
+    chats.is_some_and(|chats| is_folder(&root.join(chats)))
+}
+
 /// Drops from the record the folder of each held chat that is gone, a folder that stood on after a
-/// hold, for a file of the person's, included: its name is the chat's, and none outlives it.
+/// hold, for a file of the person's, included: its name is the chat's, and none outlives it. A
+/// folder whose chat's delete still waits for a yes stays on record for the yes, which queues its
+/// place in the archive from it.
 fn forget_gone_folders(store: &Store, vault: &Vault) -> anyhow::Result<()> {
-    // A notes folder that is away has its folders still.
-    if !is_folder(&vault.root) {
-        return Ok(());
-    }
     let Some(id) = store.vault_here(&vault.root)? else {
         return Ok(());
     };
     let (mut gone, mut failed) = (Vec::new(), false);
     for (dir, path) in store.wa_held_folders(&id)? {
+        if !chats_folder_stands(&vault.root, Path::new(&path).parent()) {
+            continue;
+        }
         match std::fs::symlink_metadata(vault.root.join(path)) {
             Ok(found) if found.is_dir() => {}
             Ok(_) => gone.push(dir),
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                gone.push(dir);
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound => gone.push(dir),
             Err(_) => failed = true,
         }
     }
