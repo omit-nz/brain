@@ -6,7 +6,7 @@
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
@@ -14,9 +14,9 @@ use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::store::{Lost, Updating};
-use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
+use brain_index::{Due, Hit, Index, Made, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
-use brain_note::{Kind, Vault};
+use brain_note::{Kind, Status, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::{process, service};
@@ -43,6 +43,7 @@ use crate::open::{self, Open};
 use crate::out::terminal;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
+use crate::save;
 use crate::share;
 use crate::tutorial;
 use crate::usage;
@@ -279,6 +280,11 @@ pub fn fence_post(p: &Post) -> String {
 /// The import ledger as last read, with the file's time and size then. A server searches again and
 /// again, and the ledger holds a record for every copy.
 type Read = (SystemTime, u64, Arc<Ledger>);
+
+/// What a save adds to a reply: a space and the line, none when search finds the note.
+fn said(settled: &save::Settled) -> String {
+    settled.line().map(|l| format!(" {l}")).unwrap_or_default()
+}
 
 struct State {
     ledger: Mutex<Option<Read>>,
@@ -548,6 +554,9 @@ struct CaptureArgs {
     /// knowledge (a fact or how a job is done), rule (a standing rule or preference) or history
     /// (what happened).
     kind: Option<KindArg>,
+    /// open for a task still to do, done for one finished. Kept by brain, never written into the
+    /// note.
+    status: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -715,6 +724,11 @@ impl Server {
     )]
     async fn capture(&self, Parameters(a): Parameters<CaptureArgs>) -> Result<String, String> {
         self.blocking("capture", a, |s, a| {
+            let status = match a.status.as_deref().map(Status::parse) {
+                None => None,
+                Some(None) => return Err(anyhow::anyhow!("status is open or done")),
+                Some(parsed) => parsed,
+            };
             let kind = a.kind.map(|k| match k {
                 KindArg::Knowledge => Kind::Knowledge,
                 KindArg::Rule => Kind::Rule,
@@ -730,6 +744,14 @@ impl Server {
                 corrects: None,
             };
             let w = capture::write(&vault, &me, s.clock.today(), config.review_days(), &c)?;
+            let made = Made {
+                rel: Path::new(&w.rel),
+                id: w.id,
+                hash: w.hash,
+                status,
+                corrects: None,
+            };
+            let settled = save::after_write(&s.dirs, &vault, &made, s.clock.now(), s.clock.today());
             s.withdraw(&w);
             usage::count(
                 &s.activity,
@@ -738,8 +760,9 @@ impl Server {
                 Some(s.door),
             );
             Ok(format!(
-                "Saved to the inbox: {}{told}",
-                fence_ref(w.id, &w.rel, &w.title, kind)
+                "Saved to the inbox: {}{told}{}",
+                fence_ref(w.id, &w.rel, &w.title, kind),
+                said(&settled)
             ))
         })
         .await
@@ -762,6 +785,14 @@ impl Server {
                 &a.target,
                 &correction,
             )?;
+            let made = Made {
+                rel: Path::new(&w.rel),
+                id: w.id,
+                hash: w.hash,
+                status: None,
+                corrects: Some(wrong.note),
+            };
+            let settled = save::after_write(&s.dirs, &vault, &made, s.clock.now(), s.clock.today());
             s.withdraw(&w);
             usage::count(
                 &s.activity,
@@ -770,9 +801,10 @@ impl Server {
                 Some(s.door),
             );
             Ok(format!(
-                "Saved the correction to the inbox: {}, correcting {}{told}",
+                "Saved the correction to the inbox: {}, correcting {}{told}{}",
                 fence_ref(w.id, &w.rel, &w.title, Some(wrong.kind)),
-                fence_ref(wrong.note, &wrong.path, &wrong.title, None)
+                fence_ref(wrong.note, &wrong.path, &wrong.title, None),
+                said(&settled)
             ))
         })
         .await

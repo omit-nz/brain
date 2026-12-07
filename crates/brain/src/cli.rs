@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use brain_index::activity::Activity;
 use brain_index::store::{self, Updating};
-use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
-use brain_note::{Kind, Vault};
+use brain_index::{Index, Made, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
+use brain_note::{Kind, Status, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -32,6 +32,7 @@ use crate::open;
 use crate::out::terminal;
 use crate::plugin;
 use crate::room;
+use crate::save;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
@@ -100,6 +101,10 @@ enum Command {
         title: Option<String>,
         #[arg(long, value_enum)]
         kind: Option<KindArg>,
+        /// Whether the note is a task still open or done; recorded by brain, never written into
+        /// the note.
+        #[arg(long, value_parser = ["open", "done"])]
+        status: Option<String>,
     },
     /// Write a note that corrects another note, which is left as it is.
     Correct {
@@ -457,7 +462,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Add { text, title, kind } => {
+        Command::Add {
+            text,
+            title,
+            kind,
+            status,
+        } => {
             let config = Config::load(dirs)?;
             let vault = Vault::open(&config.vault)?;
             let c = Capture {
@@ -469,6 +479,18 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let days = config.review_days();
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
             println!("{}", terminal(&w.rel));
+            let made = Made {
+                rel: Path::new(&w.rel),
+                id: w.id,
+                hash: w.hash,
+                status: status.as_deref().and_then(Status::parse),
+                corrects: None,
+            };
+            if let Some(line) =
+                save::after_write(dirs, &vault, &made, clock.now(), clock.today()).line()
+            {
+                eprintln!("{}", terminal(&line));
+            }
             let cli = Some(Door::Cli);
             usage::count(
                 &usage::store(dirs),
@@ -484,8 +506,19 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let today = clock.today();
             let idx = reader(dirs, &config)?;
             let days = config.review_days();
-            let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
+            let (w, wrong) =
+                capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
             println!("{}", terminal(&w.rel));
+            let made = Made {
+                rel: Path::new(&w.rel),
+                id: w.id,
+                hash: w.hash,
+                status: None,
+                corrects: Some(wrong.note),
+            };
+            if let Some(line) = save::after_write(dirs, &vault, &made, clock.now(), today).line() {
+                eprintln!("{}", terminal(&line));
+            }
             usage::count(
                 &usage::store(dirs),
                 today,
@@ -743,7 +776,9 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
             None
         }
     };
-    if r.added + r.changed + r.removed > 0 {
+    // Taken whether or not this pass found anything: a save indexed its own note.
+    let owed = store::Store::open(&dirs.data)?.take_recheck()?;
+    if r.added + r.changed + r.removed > 0 || owed {
         // This process ends here, so it has no earlier scores to start from.
         let scores = &mut Scores::default();
         let filled = gaps::recheck(&idx, &activity(dirs)?, provider.as_deref(), clock, scores)?;

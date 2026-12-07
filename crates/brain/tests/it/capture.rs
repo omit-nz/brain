@@ -204,3 +204,177 @@ fn a_quoted_title_is_searched_as_written() {
     let v = h.json(&["search", "--json", "zebra"]);
     assert_eq!(v["hits"][0]["title"], "say \"hi\": now", "{v}");
 }
+
+fn store(h: &Home) -> rusqlite::Connection {
+    rusqlite::Connection::open(h.store_db()).unwrap()
+}
+
+fn sha256(bytes: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).to_vec()
+}
+
+/// `brain` with `args`, and what it said on each stream.
+fn said(h: &Home, args: &[&str], env: &[(&str, &str)]) -> (String, String) {
+    let out = h
+        .brain()
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn a_capture_is_found_by_words_before_the_reply_with_no_daemon() {
+    let h = Home::new();
+    h.init();
+    h.run(&[
+        "add",
+        "pelicans fly low over the bay",
+        "--title",
+        "Pelicans",
+    ]);
+    let v = h.json(&["search", "--json", "pelicans"]);
+    assert_eq!(v["hits"][0]["title"], "Pelicans", "{v}");
+    // A shared search over a vault with nothing shared never finds it.
+    h.share_all();
+    let shared = h.json(&["search", "--json", "--shared-only", "pelicans"]);
+    assert_eq!(shared["hits"], serde_json::json!([]), "{shared}");
+}
+
+#[test]
+fn capture_add_and_correct_record_the_hash_they_wrote() {
+    let h = Home::new();
+    h.init();
+    let rel = h.run(&["add", "bins go out on Monday", "--title", "Bins"]);
+    let rel = rel.trim();
+    let made = |rel: &str| -> Vec<u8> {
+        store(&h)
+            .query_row("SELECT made_hash FROM notes WHERE path = ?1", [rel], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let bytes = fs::read(h.vault.path().join(rel)).unwrap();
+    assert_eq!(made(rel), sha256(&bytes));
+    let id = ids_in_inbox(&h).remove(0);
+    let fix = h.run(&["correct", &id, "bins go out on Tuesday"]);
+    let fix = fix.trim();
+    let bytes = fs::read(h.vault.path().join(fix)).unwrap();
+    assert_eq!(made(fix), sha256(&bytes));
+}
+
+#[test]
+fn a_correction_adds_its_row() {
+    let h = Home::new();
+    h.init();
+    h.run(&["add", "bins go out on Monday", "--title", "Bins"]);
+    let id = ids_in_inbox(&h).remove(0);
+    let fix = h.run(&["correct", &id, "bins go out on Tuesday"]);
+    let kind: String = store(&h)
+        .query_row(
+            "SELECT s.kind FROM supersessions s JOIN notes f ON f.id = s.from_note
+             JOIN notes t ON t.id = s.to_note
+             WHERE f.path = ?1 AND t.id = ?2 AND s.state = 'accepted'",
+            [fix.trim(), &id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind, "corrects");
+}
+
+#[test]
+fn a_status_given_at_capture_writes_no_line() {
+    let h = Home::new();
+    h.init();
+    let rel = h.run(&["add", "ring the plumber", "--status", "open"]);
+    let text = fs::read_to_string(h.vault.path().join(rel.trim())).unwrap();
+    assert!(!text.contains("status"), "{text}");
+    let status: String = store(&h)
+        .query_row(
+            "SELECT status FROM notes WHERE path = ?1",
+            [rel.trim()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "open");
+}
+
+#[test]
+fn a_save_nobody_indexes_says_so() {
+    let h = Home::new();
+    h.init();
+    let data = h.home.path().join("data");
+    let _held = brain_platform::fs::Lock::try_acquire(&data.join(brain_index::files::WRITER_LOCK))
+        .unwrap()
+        .unwrap();
+    let (out, err) = said(
+        &h,
+        &["add", "a note nobody indexes"],
+        &[("BRAIN_TEST_SAVE_WAIT_MS", "50")],
+    );
+    assert_eq!(out, "0-inbox/a-note-nobody-indexes.md\n");
+    assert!(
+        err.contains("Saved. Search will find it once brain has indexed it."),
+        "{err}"
+    );
+    assert!(
+        err.contains("brain start") || err.contains("brain daemon"),
+        "{err}"
+    );
+    let v = h.json(&["search", "--json", "nobody"]);
+    assert_eq!(v["hits"], serde_json::json!([]), "{v}");
+}
+
+#[test]
+fn a_save_that_cannot_record_still_saves() {
+    let h = Home::new();
+    h.init();
+    let db = h.store_db();
+    fs::remove_file(&db).unwrap();
+    fs::create_dir(&db).unwrap();
+    let (out, err) = said(&h, &["add", "kept anyway"], &[]);
+    assert_eq!(out, "0-inbox/kept-anyway.md\n");
+    assert!(
+        err.contains("Saved, but brain could not record it"),
+        "{err}"
+    );
+    assert_eq!(h.inbox().len(), 1);
+}
+
+#[test]
+fn a_save_over_a_deleted_notes_path_is_a_new_note() {
+    let h = Home::new();
+    h.init();
+    h.run(&["add", "first words", "--title", "Same", "--status", "open"]);
+    let old = ids_in_inbox(&h).remove(0);
+    fs::remove_file(h.vault.path().join("0-inbox/same.md")).unwrap();
+    h.run(&["add", "second words", "--title", "Same"]);
+    let new = ids_in_inbox(&h).remove(0);
+    assert_ne!(old, new);
+    let (missed, status): (i64, Option<String>) = store(&h)
+        .query_row(
+            "SELECT n.missed, n.status FROM notes n WHERE n.id = ?1",
+            [&new],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((missed, status), (0, None));
+    let set_aside: bool = store(&h)
+        .query_row(
+            "SELECT here = 0 OR missed = 1 FROM notes WHERE id = ?1",
+            [&old],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(set_aside, "the old record still holds the path");
+}

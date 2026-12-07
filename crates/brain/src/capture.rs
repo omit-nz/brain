@@ -12,6 +12,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
 use jiff::ToSpan;
 use jiff::civil::Date;
+use sha2::{Digest, Sha256};
 
 use crate::import;
 use crate::room;
@@ -49,6 +50,8 @@ pub struct Written {
     pub title: String,
     /// The title and body as the index will read them.
     pub indexed: (String, String),
+    /// Of the bytes written.
+    pub hash: [u8; 32],
 }
 
 /// Writes `c` as a new inbox note owned by `me`. Its name is the slug of its title (or text),
@@ -111,6 +114,7 @@ pub fn write(
             Ok(()) => {
                 let title = Note::parse(&rel, &note, Place::Inbox).title;
                 return Ok(Written {
+                    hash: Sha256::digest(note.as_bytes()).into(),
                     indexed: (title, body.clone()),
                     rel: rel_key(&rel),
                     id,

@@ -560,7 +560,11 @@ fn serve(
                     // And a pass comes when that falls due, however dear passes are.
                     let wait = wait.min(retries_every.saturating_sub(tidied.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
-                    changed |= r.added + r.changed + r.removed > 0;
+                    // Taken whether or not this pass found anything: a save indexed its own note.
+                    let owed = Store::open(&dirs.data)
+                        .and_then(|mut s| s.take_recheck())
+                        .unwrap_or(false);
+                    changed |= r.added + r.changed + r.removed > 0 || owed;
                 }
                 Some(Err(e)) => {
                     passes += 1;

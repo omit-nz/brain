@@ -1066,14 +1066,26 @@ fn a_search_without_the_daemon_says_the_index_may_be_behind() {
 }
 
 #[test]
-fn the_mcp_server_never_writes_the_index() {
+fn a_read_never_writes_the_index_and_a_save_indexes() {
     let h = indexed(&[("a.md", "mailbox\n")]);
     let mut m = Mcp::start(&h);
-    m.text("capture", json!({"text": "a new note about the mailbox"}));
+    // A note made by hand is not indexed by a search.
+    h.put("b.md", "mailbox of the neighbour\n");
     m.text("search_my_brain", json!({"query": "mailbox"}));
     assert_eq!(h.json(&["status", "--json"])["notes"], 1);
-    h.run(&["index"]);
-    assert_eq!(h.json(&["status", "--json"])["notes"], 2);
+    // A save is: found before the reply, with the other note still waiting for a pass.
+    let (reply, _) = m.text("capture", json!({"text": "a new note about the mailbox"}));
+    assert!(!reply.contains("Search will find it"), "{reply}");
+    assert_eq!(h.json(&["status", "--json"])["notes"], 3);
+}
+
+#[test]
+fn a_capture_refuses_a_status_it_does_not_know() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let (reply, failed) = m.text("capture", json!({"text": "x", "status": "later"}));
+    assert!(failed && reply.contains("open or done"), "{reply}");
+    assert!(h.inbox().is_empty());
 }
 
 /// The notice names a command that runs on this platform: `brain start` refuses outside macOS.
