@@ -11,6 +11,15 @@ use brain_platform::fs::{
     replace_file, replace_unchanged, stable_ids, write_atomic,
 };
 
+#[cfg(unix)]
+#[test]
+fn a_closed_pipe_reader_is_gone() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    assert!(!brain_platform::process::reader_gone(&writer));
+    drop(reader);
+    assert!(brain_platform::process::reader_gone(&writer));
+}
+
 #[test]
 fn create_new_never_replaces_a_file() {
     let root = tempfile::tempdir().unwrap();
