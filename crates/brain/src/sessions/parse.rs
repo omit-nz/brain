@@ -64,20 +64,15 @@ struct Record {
     is_meta: bool,
     is_sidechain: bool,
     is_compact_summary: bool,
+    // Read as whatever they hold: one in a shape not known here leaves the turn untyped, where
+    // a typed field would drop the record and its words.
     turn_origin: Value,
-    turn_position: Option<Position>,
-    prompt_source: Option<String>,
-    entrypoint: Option<String>,
+    turn_position: Value,
+    prompt_source: Value,
+    entrypoint: Value,
     message: Option<Message>,
     custom_title: Option<String>,
     ai_title: Option<String>,
-}
-
-/// Which prompt of its session a turn is, counted from 1; one given on the command line is 0.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Position {
-    prompt_index: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -272,16 +267,20 @@ impl Reading {
             let human = match origin {
                 Some(origin) => origin == HUMAN,
                 None => {
-                    let source = record.prompt_source.as_deref();
-                    source.is_none_or(|s| SENT.contains(&s))
-                        && record.entrypoint.as_deref().is_none_or(|e| e == TERMINAL)
+                    let is = |field: &Value, known: &[&str]| {
+                        field.is_null() || field.as_str().is_some_and(|s| known.contains(&s))
+                    };
+                    is(&record.prompt_source, &SENT) && is(&record.entrypoint, &[TERMINAL])
                 }
             };
             // The prompt a session starts with is pasted by what started it as often as typed.
             let first = !agent && self.begun.insert(session.clone());
-            let launch = match record.turn_position.and_then(|p| p.prompt_index) {
-                Some(index) => index <= 1,
-                None => first,
+            // Which prompt of its session the turn is, counted from 1; one given on the command
+            // line is 0.
+            let position = &record.turn_position;
+            let launch = match position.get("promptIndex") {
+                Some(index) if !index.is_null() => index.as_u64().is_none_or(|i| i <= 1),
+                _ => first || !(position.is_null() || position.is_object()),
             };
             typed = human && !agent && !launch;
         }
@@ -1051,6 +1050,37 @@ mod tests {
                 ("u3", false),
                 ("u4", true),
                 ("u5", true)
+            ]
+        );
+    }
+
+    /// A later Claude Code may write one of these fields in another shape: the record's words
+    /// are still read, and nothing says the person typed them.
+    #[test]
+    fn a_field_in_another_shape_keeps_the_record_untyped() {
+        let later = |uuid: &str, index: Value| {
+            let mut record = user(uuid, "words");
+            record["turnPosition"] = json!({"promptIndex": index, "turnIndex": 3});
+            record
+        };
+        let third = |uuid: &str| later(uuid, json!(3));
+        let out = read(&[
+            third("u0"),
+            with(third("u1"), "promptSource", json!({"kind": "typed"})),
+            with(third("u2"), "entrypoint", json!(3)),
+            later("u3", json!(-1)),
+            later("u4", json!(1.5)),
+            with(third("u5"), "turnPosition", json!("third")),
+        ]);
+        assert_eq!(
+            typed(&out),
+            [
+                ("u0", true),
+                ("u1", false),
+                ("u2", false),
+                ("u3", false),
+                ("u4", false),
+                ("u5", false)
             ]
         );
     }
