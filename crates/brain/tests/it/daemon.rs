@@ -1536,6 +1536,16 @@ fn a_folder_moved_into_the_trash_is_not_followed() {
 }
 
 #[test]
+fn a_slip_tick_while_the_folder_is_away_is_no_failure() {
+    let (h, root) = movable();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "100")]);
+    d.wait_for_passes(1);
+    fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
+    said_waiting(&d);
+    assert!(!d.stderr().contains("slips failed"), "{}", d.stderr());
+}
+
+#[test]
 fn a_daemon_waiting_for_its_folder_takes_a_new_one() {
     let (h, root) = movable();
     h.run(&["index"]);
@@ -1903,4 +1913,94 @@ fn a_doubt_a_later_pass_settles_is_not_said_after() {
         "{}",
         d.stderr()
     );
+}
+
+/// The daemon raises an ask nobody was shown on its own clock, with no session asking it to.
+#[test]
+fn the_daemon_raises_a_slip_on_its_own() {
+    let h = Home::new();
+    h.init();
+    let ago =
+        |hours: i64| (SystemClock.now() - jiff::SignedDuration::from_hours(hours)).to_string();
+    let run = |now: String, args: &[&str]| {
+        let mut all = vec!["--now", now.as_str()];
+        all.extend_from_slice(args);
+        h.run(&all)
+    };
+    run(ago(4), &["slips", "tick"]);
+    run(
+        ago(4),
+        &["room", "post", "--room", "lane-ana", "--as", "ana", "up"],
+    );
+    run(
+        ago(4),
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    let posted = run(
+        ago(3),
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For ana: the export is in.",
+        ],
+    );
+    assert!(posted.contains("copied to lane-ana"), "{posted}");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "200")]);
+    let slips = || {
+        fs::read_dir(h.vault.path().join("rooms/lane-bo"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            // The daemon's temporary files come and go while it writes.
+            .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+            .filter(|p| fs::read_to_string(p).unwrap().contains("slip_of: "))
+            .count()
+    };
+    until("a slip", || slips() == 1, || d.stderr());
+    // Ticks go on every 200 ms, and raise it once.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(slips(), 1, "{}", d.stderr());
+    assert_eq!(
+        d.stderr().matches("slips: 1 posted").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+/// CPU seconds `pid` has used, as `ps` prints them (`1:02.50` on macOS, `00:01:02` on Linux).
+#[cfg(unix)]
+fn cpu_seconds(pid: u32) -> f64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .trim()
+        .split(':')
+        .fold(0.0, |total, part| {
+            total * 60.0 + part.parse::<f64>().unwrap()
+        })
+}
+
+/// A tick that runs past the next is waited on, not spun for: the loop sleeps until something
+/// else is due.
+#[cfg(unix)]
+#[test]
+fn a_tick_held_up_costs_the_daemon_no_cpu() {
+    let h = Home::new();
+    h.init();
+    let data = h.home.path().join("data");
+    let _held = brain_platform::fs::Lock::acquire(&data.join("slips.lock")).unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "100")]);
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(1));
+    let before = cpu_seconds(d.child.id());
+    std::thread::sleep(Duration::from_secs(3));
+    let used = cpu_seconds(d.child.id()) - before;
+    assert!(used < 1.0, "{used} CPU seconds in 3: {}", d.stderr());
 }

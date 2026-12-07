@@ -40,6 +40,7 @@ use crate::room;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
+use crate::slips;
 use crate::usage;
 
 #[derive(Parser)]
@@ -120,6 +121,15 @@ enum Command {
         /// The note's id or its path in the vault.
         target: String,
         text: String,
+    },
+    /// Asks posted for someone who was never shown them or never answered, newest first; or
+    /// report one, or fold them into a cases file.
+    #[command(args_conflicts_with_subcommands = true)]
+    Slips {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<SlipsAction>,
     },
     /// Post to a room, or read what is new in it, for your other sessions.
     Room {
@@ -475,6 +485,34 @@ enum MissesAction {
 }
 
 #[derive(Subcommand)]
+enum SlipsAction {
+    /// Report an ask that slipped: a post for someone that was never seen or never answered.
+    Report {
+        /// The room the ask was posted in.
+        #[arg(long)]
+        room: String,
+        /// The ask's id or its path in the vault.
+        #[arg(long)]
+        post: String,
+        /// Who the ask was for.
+        #[arg(long)]
+        owes: String,
+        /// What went wrong.
+        #[arg(long)]
+        what: Option<String>,
+    },
+    /// Every slip as a case, one JSON line each; with --into, append those the file does not
+    /// have yet.
+    Cases {
+        #[arg(long)]
+        into: Option<PathBuf>,
+    },
+    /// Raise the slips due now, as the daemon does every ten minutes.
+    #[command(hide = true)]
+    Tick,
+}
+
+#[derive(Subcommand)]
 enum MeetingsAction {
     /// Open one in TextEdit: the newest, or the number `brain meetings` gives it.
     Open {
@@ -637,6 +675,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
             let hours = brain_hours::Hours::open(&dirs.data)?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
@@ -1021,6 +1060,93 @@ fn misses_cmd(
     Ok(())
 }
 
+fn slips_cmd(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    as_json: bool,
+    action: Option<SlipsAction>,
+) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    let vault = Vault::open(&config.vault)?;
+    let a = activity(dirs)?;
+    match action {
+        None => {
+            let slips = a.slips()?;
+            if as_json {
+                let rows: Vec<_> = slips.iter().map(slips::row).collect();
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
+            let mut lines: Vec<String> = slips
+                .iter()
+                .map(|s| {
+                    let day = s.at.to_zoned(jiff::tz::TimeZone::system()).date();
+                    let kind = match s.kind.as_str() {
+                        slips::UNANSWERED => "unanswered (shadow, not posted)".to_string(),
+                        slips::REPORTED => format!("reported ({})", s.source),
+                        k => k.to_string(),
+                    };
+                    let mut line = format!(
+                        "{day}  {kind}  {} asked {} in {}: {}",
+                        s.asker, s.owes, s.room, s.title
+                    );
+                    if let Some(what) = &s.what {
+                        line.push_str(&format!("  ({what})"));
+                    }
+                    line
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push("no slips".into());
+            }
+            println!("{}", terminal(&lines.join("\n")));
+        }
+        Some(SlipsAction::Report {
+            room,
+            post,
+            owes,
+            what,
+        }) => {
+            let source = Door::Cli.as_str();
+            let r = slips::Report {
+                room: &room,
+                post: &post,
+                owes: &owes,
+                what: what.as_deref(),
+            };
+            let n = slips::report(&vault, &a, clock.now(), source, &r)?;
+            println!("slip {n}");
+        }
+        Some(SlipsAction::Cases { into }) => {
+            let held = match &into {
+                Some(path) => match std::fs::read_to_string(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    read => read?,
+                },
+                None => String::new(),
+            };
+            let cases = slips::cases(&a, &vault, &dirs.data, &held)?;
+            match into {
+                Some(path) => {
+                    misses::append(&path, &held, &cases)?;
+                    println!("added {} cases to {}", cases.len(), path.display());
+                }
+                None => {
+                    for case in cases {
+                        println!("{case}");
+                    }
+                }
+            }
+        }
+        Some(SlipsAction::Tick) => {
+            let store = usage::store(dirs);
+            let n = slips::tick(&dirs.data, &store, &vault, &config, clock.now())?;
+            println!("{} posted", plural(n, "slip"));
+        }
+    }
+    Ok(())
+}
+
 fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool) -> anyhow::Result<()> {
     Config::load(dirs)?;
     let a = activity(dirs)?;
@@ -1228,14 +1354,35 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
         } => {
-            let author = author.unwrap_or(config.me);
-            let p = room::post(&vault, &name, &author, clock.now(), &text, title.as_deref())?;
+            let author = author.unwrap_or_else(|| config.me.clone());
+            let p = room::post(
+                &vault,
+                &dirs.data,
+                &name,
+                &author,
+                &config.me,
+                clock.now(),
+                &text,
+                title.as_deref(),
+            )?;
             println!("{}", terminal(&p.rel));
+            for to in &p.copies {
+                println!("{}", terminal(&format!("copied to {to}")));
+            }
+            for (to, why) in &p.failed {
+                println!("{}", terminal(&format!("not copied to {to}: {why}")));
+            }
         }
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);
-            let text =
-                room::read_new(&vault, &dirs.data, &name, &reader, room::keep_all, |page| {
+            let text = room::read_new(
+                &vault,
+                &dirs.data,
+                &name,
+                &reader,
+                clock.now(),
+                room::keep_all,
+                |page| {
                     let mut lines = post_lines(page);
                     if page.posts.is_empty() {
                         lines.push(format!("nothing new in {name}"));
@@ -1247,7 +1394,8 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                         ));
                     }
                     (lines.join("\n"), page.posts.len())
-                })?;
+                },
+            )?;
             println!("{}", terminal(&text));
         }
         RoomAction::Read { room: name, last } => {
@@ -1289,6 +1437,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &reader,
                 named,
                 once,
+                clock,
                 &mut std::io::stdout().lock(),
             )?;
         }

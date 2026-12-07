@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use brain_note::Vault;
+use brain_platform::clock::Clock;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 use notify::{EventKindMask, RecursiveMode, Watcher};
 
 use crate::daemon::test_ms;
 use crate::mcp::fence_post;
 use crate::room::{self, Post};
+use crate::slips;
 
 /// How long a watch sleeps with no event before it reads the room again.
 const REREAD: Duration = Duration::from_secs(60);
@@ -24,20 +26,30 @@ const REREAD: Duration = Duration::from_secs(60);
 /// unreadable: a sync tool or a notes app may write a file in more than one go.
 const SETTLE: Duration = Duration::from_secs(2);
 
+/// A slip is written as `brain`, and is nobody's own, even a reader of that name.
 fn own(p: &Post, reader: &str) -> bool {
-    matches!(&p.read, Ok(m) if m.author == reader)
+    matches!(&p.read, Ok(m) if m.slip_of.is_none() && m.author == reader)
 }
 
 /// What a watch takes from the unseen posts: one it cannot read, so it is named; its reader's
 /// own, to be marked seen unprinted; and any other with words in it that, under `named`, names
-/// the reader. A post still empty is left for the write that fills it.
+/// the reader or is addressed to it, so a reader watching as `ana [c4e2a9]` keeps "For ana", and
+/// a slip naming it by any session's suffix, since an asker's later session carries the ask on. A
+/// post still empty is left for the write that fills it.
 pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
     match &p.read {
         Err(_) => true,
         Ok(m) => {
-            m.author == reader
+            own(p, reader)
                 || (!m.body.trim().is_empty()
-                    && (!named || room::names(&m.title, reader) || room::names(&m.body, reader)))
+                    && (!named
+                        || room::names(&m.title, reader)
+                        || room::names(&m.body, reader)
+                        || crate::asks::addressees(&m.body, "")
+                            .contains(&crate::asks::name(reader))
+                        || (m.slip_of.is_some()
+                            && !crate::asks::name(reader).is_empty()
+                            && room::names(&m.body, &crate::asks::name(reader)))))
         }
     }
 }
@@ -56,6 +68,7 @@ fn settled(vault: &Vault, p: &Post) -> bool {
 /// `once`, a line was written. A post is marked seen only once its line is written, and the
 /// lines are written outside the reader's lock, so a reader that stops draining holds up no
 /// newer watch under its name.
+#[allow(clippy::too_many_arguments)]
 pub fn watch(
     vault: &Vault,
     data: &Path,
@@ -63,6 +76,7 @@ pub fn watch(
     reader: &str,
     named: bool,
     once: bool,
+    clock: &dyn Clock,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     room::check_room(name)?;
@@ -122,25 +136,27 @@ pub fn watch(
                 gave_way();
                 return Ok(());
             }
-            // Each post's file and its line; a post of the reader's own has none.
+            // Each post's file, its line and the ask it puts to the reader; a post of the
+            // reader's own has no line.
             let read = room::read_new(
                 vault,
                 data,
                 name,
                 reader,
+                clock.now(),
                 |p| {
                     let wait = !settled(vault, p);
                     unsettled.set(unsettled.get() || wait);
                     !wait && keep(p, reader, named)
                 },
                 |page| {
-                    let lines: Vec<(String, Option<String>)> = page
+                    let lines: Vec<_> = page
                         .posts
                         .iter()
                         .map(|p| {
                             let line =
                                 (!own(p, reader)).then(|| fence_post(p).replace('\n', "&#10;"));
-                            (p.file.clone(), line)
+                            (p.file.clone(), line, slips::asked_of(p, reader))
                         })
                         .collect();
                     ((lines, page.more), 0)
@@ -173,10 +189,11 @@ pub fn watch(
                 Err(e) => return Err(e),
             };
             let mut written = Vec::new();
+            let mut asked = Vec::new();
             let mut gone = false;
             let mut lost = false;
-            for (file, line) in &lines {
-                if let Some(line) = line {
+            for (file, line, ask) in lines {
+                if let Some(line) = &line {
                     if !ours() {
                         lost = true;
                         break;
@@ -188,9 +205,17 @@ pub fn watch(
                     printed = true;
                 }
                 written.push(file);
+                asked.extend(ask);
             }
+            slips::keep_asked(data, asked.into_iter());
             // A post whose mark Windows denied while the room is deleted is shown again: at least once.
-            match room::mark_seen(vault, data, name, reader, &written) {
+            match room::mark_seen(
+                vault,
+                data,
+                name,
+                reader,
+                &written.iter().collect::<Vec<_>>(),
+            ) {
                 Err(e) if !denied(&e) => return Err(e),
                 _ => {}
             }
@@ -283,6 +308,7 @@ fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_platform::clock::SystemClock;
 
     /// Takes one line, then fails, as a pipe whose reader left does.
     struct OneLine(bool);
@@ -300,6 +326,32 @@ mod tests {
         }
     }
 
+    /// An ask a watch could not write was not shown, and is still to be raised.
+    #[test]
+    fn a_failed_write_keeps_only_the_ask_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        for (s, t) in [(0, "For ana: one"), (1, "For ana: two")] {
+            let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
+            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
+        }
+        watch(
+            &vault,
+            data.path(),
+            "r",
+            "ana",
+            false,
+            false,
+            &SystemClock,
+            &mut OneLine(false),
+        )
+        .unwrap();
+        let store = data.path().join("activity.db");
+        let activity = brain_index::activity::Activity::open(&store).unwrap();
+        assert_eq!(activity.shown().unwrap().len(), 1);
+    }
+
     #[test]
     fn a_failed_write_marks_only_what_was_written() {
         let dir = tempfile::tempdir().unwrap();
@@ -307,7 +359,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         for (s, t) in [(0, "one"), (1, "two"), (2, "three")] {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
-            room::post(&vault, "r", "w", at, t, None).unwrap();
+            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
         }
         watch(
             &vault,
@@ -316,17 +368,26 @@ mod tests {
             "me",
             false,
             false,
+            &SystemClock,
             &mut OneLine(false),
         )
         .unwrap();
-        let left = room::read_new(&vault, data.path(), "r", "me", room::keep_all, |page| {
-            let bodies: Vec<String> = page
-                .posts
-                .iter()
-                .map(|p| p.read.as_ref().unwrap().body.trim().to_string())
-                .collect();
-            (bodies, 0)
-        })
+        let left = room::read_new(
+            &vault,
+            data.path(),
+            "r",
+            "me",
+            SystemClock.now(),
+            room::keep_all,
+            |page| {
+                let bodies: Vec<String> = page
+                    .posts
+                    .iter()
+                    .map(|p| p.read.as_ref().unwrap().body.trim().to_string())
+                    .collect();
+                (bodies, 0)
+            },
+        )
         .unwrap();
         assert_eq!(left, ["two", "three"]);
     }
