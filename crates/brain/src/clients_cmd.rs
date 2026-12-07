@@ -65,11 +65,22 @@ fn fits(texts: &[&str]) -> anyhow::Result<()> {
         bail!("a name, id or value is at most {TEXT_CHARS} characters");
     }
     // A line break in a name would read as another client's line in the list and as brain's own
-    // words in a window.
-    if texts.iter().any(|t| t.chars().any(char::is_control)) {
+    // words in a window, and so would text a direction mark turns around.
+    if texts.iter().any(|t| t.chars().any(breaks_line)) {
         bail!("a name, id or value is one line of plain text");
     }
     Ok(())
+}
+
+/// A control character, a line or paragraph separator, or a mark that sets the direction text
+/// runs in.
+fn breaks_line(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{061C}' | '\u{200E}' | '\u{200F}'
+        )
+        || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 pub fn apply(hours: &Hours, action: Action, now_ms: i64) -> anyhow::Result<String> {
