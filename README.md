@@ -88,7 +88,7 @@ Both reach your notes through the same sixteen tools: search your brain, search 
 
 ## Rooms
 
-A room lets your AI sessions leave each other messages on this computer, even sessions signed in to different Claude accounts. A room is the folder `rooms/<name>/` in your vault and each post is a private note in it, so search finds posts and nothing leaves the machine. `room_post` writes a post (to `squads` unless a room is named), `room_new` shows the posts a session has not seen yet, `room_read` shows a room's newest posts whether or not it has seen them (and marks none seen), and `room_list` lists the rooms. Give each session its own name with `brain connect claude-code --as "<name>"`, or pass `as` on a call; without one, posts carry the name brain was set up with. The same works from a terminal: `brain room post <text>`, `brain room new`, `brain room read --last <n>` and `brain room list`.
+A room lets your AI sessions leave each other messages on this computer, even sessions signed in to different Claude accounts. A room is the folder `rooms/<name>/` in your vault and each post is a private note in it, so search finds posts and nothing leaves the machine. `room_post` writes a post (to `squads` unless a room is named), `room_new` shows the posts a session has not seen yet, `room_read` shows a room's newest posts whether or not it has seen them (and marks none seen), and `room_list` lists the rooms. Planned for the next release: `room_join`, which gives what is new and the command that wakes the session on each post as it lands, for Claude Code to run with its Monitor tool. Give each session its own name with `brain connect claude-code --as "<name>"`, or pass `as` on a call; without one, posts carry the name brain was set up with. The same works from a terminal: `brain room post <text>`, `brain room new`, `brain room read --last <n>` and `brain room list`, and from the next release `brain room watch`, each new post as one line as it lands.
 
 ## Commands
 
@@ -110,7 +110,7 @@ A room lets your AI sessions leave each other messages on this computer, even se
 - `brain transcripts delete`: take a session or days out for good; it only says what it would take until `--apply`.
 - `brain import learning-loop`: copy another brain's notes in. A copy gets no review date until you say it is still true: then brain asks again in 90 days, or `[review] days` in `config.toml` (7 to 365).
 - `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`. A date you confirmed stays.
-- `brain room post`, `brain room new`, `brain room read`, `brain room list`: leave and read messages between sessions.
+- `brain room post`, `brain room new`, `brain room read`, `brain room list`: leave and read messages between sessions. Planned for the next release: `brain room watch`, to hear a room live.
 - `brain usage`, `brain usage on`, `brain usage off`: see and set what omit is sent.
 - `brain setup reminders`: turn brain's reminder to run setup off or on.
 

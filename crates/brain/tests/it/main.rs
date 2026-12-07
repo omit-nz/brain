@@ -24,6 +24,7 @@ mod people_cli;
 mod post_write;
 mod record;
 mod room;
+mod room_watch;
 mod service;
 mod sessions;
 mod setup;
