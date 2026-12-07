@@ -15,7 +15,7 @@ use ll_core::scoring::fts_escape_or;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::db::Newer;
-use crate::search::{every_word, is_topic};
+use crate::search::{every_word, holds_alone, is_topic};
 use crate::{RERANK_FLOOR, db};
 
 const MIGRATIONS: &[&str] = &[
@@ -154,9 +154,16 @@ impl Sessions {
     /// it first drops what now looks like holding one.
     pub fn open(path: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
         let mut conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
-        let tx = write(&mut conn)?;
-        fill_folders(&tx)?;
-        tx.commit()?;
+        let unfilled: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM exchanges WHERE folder IS NULL)",
+            [],
+            |r| r.get(0),
+        )?;
+        if unfilled {
+            let tx = write(&mut conn)?;
+            fill_folders(&tx)?;
+            tx.commit()?;
+        }
         let mut sessions = Sessions { conn, now };
         if meta(&sessions.conn, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
@@ -332,16 +339,23 @@ impl Sessions {
             return Ok(Vec::new());
         }
         let mut st = self.conn.prepare(
-            // A session nobody named is titled by the first question still held.
+            // A question about who is working on something asks about sessions: each session
+            // once, by its best exchange, so one long session never fills every place. A session
+            // nobody named is titled by the first question still held.
             "SELECT e.session, e.cwd,
                     ifnull(t.title, (SELECT f.title FROM exchanges f
                                      WHERE f.session = e.session AND f.title IS NOT NULL
                                      ORDER BY f.at LIMIT 1)),
-                    e.at, e.agent, e.text, e.id
-             FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
+                    e.at, e.agent, e.text, e.id, e.folder
+             FROM (SELECT id, words, row_number() OVER (PARTITION BY session
+                                                       ORDER BY words, at DESC) AS nth
+                   FROM (SELECT e.id, e.session, e.at, bm25(exchanges_fts) AS words
+                         FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
+                         WHERE exchanges_fts MATCH ?1 AND e.session IS NOT ?3)) best
+             JOIN exchanges e ON e.id = best.id
              LEFT JOIN titles t ON t.session = e.session
-             WHERE exchanges_fts MATCH ?1 AND e.session IS NOT ?3
-             ORDER BY bm25(exchanges_fts), e.at DESC LIMIT ?2",
+             WHERE best.nth = 1
+             ORDER BY best.words, e.at DESC LIMIT ?2",
         )?;
         let rows = st.query_map(params![words, JUDGED as i64, asking], |r| {
             Ok((
@@ -356,13 +370,16 @@ impl Sessions {
                 },
                 r.get::<_, i64>(3)?,
                 r.get::<_, i64>(6)?,
+                r.get::<_, Option<String>>(7)?,
             ))
         })?;
         let mut hits = Vec::new();
         let mut ids = Vec::new();
+        let mut folders = Vec::new();
         for row in rows {
-            let (mut hit, at, id) = row?;
+            let (mut hit, at, id, folder) = row?;
             ids.push(id);
+            folders.push(folder);
             hit.at = Timestamp::from_millisecond(at)?;
             hits.push(hit);
         }
@@ -386,10 +403,10 @@ impl Sessions {
             };
             // A cross-encoder that scored nothing leaves the word order, unjudged.
             if !order.is_empty() {
-                let named: Vec<bool> = hits
+                let named = folders
                     .iter()
-                    .map(|h| names_folder(query, h.cwd.as_deref()))
-                    .collect();
+                    .map(|f| names_folder(query, f.as_deref()))
+                    .collect::<anyhow::Result<Vec<bool>>>()?;
                 let mut found: Vec<Option<Hit>> = hits.into_iter().map(Some).collect();
                 hits = order
                     .iter()
@@ -405,10 +422,6 @@ impl Sessions {
                     .collect();
             }
         }
-        // A question about who is working on something asks about sessions: each session once,
-        // by its best exchange, so one long session never fills every place.
-        let mut listed = HashSet::new();
-        hits.retain(|h| listed.insert(h.session.clone()));
         hits.truncate(limit);
         Ok(hits)
     }
@@ -732,16 +745,18 @@ fn fill_folders(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `query` holds every word of the folder an exchange was said in: a question naming
-/// the work a folder is named for asks about the sessions there, whatever was said in them.
-fn names_folder(query: &str, cwd: Option<&str>) -> bool {
-    let asked: HashSet<String> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .map(str::to_lowercase)
-        .collect();
-    let folder = folder_words(Path::new(cwd.unwrap_or_default())).to_lowercase();
-    let mut words = folder.split_whitespace().peekable();
-    words.peek().is_some() && words.all(|w| asked.contains(w))
+/// Whether `query` holds every word of the folder an exchange was said in, matched as the index
+/// matches words: a question naming the work a folder is named for asks about the sessions there,
+/// whatever was said in them. A folder named in one word is a common word (crates, kiln,
+/// Documents), not the name of a piece of work.
+fn names_folder(query: &str, folder: Option<&str>) -> anyhow::Result<bool> {
+    match folder
+        .and_then(every_word)
+        .filter(|every| every.split_whitespace().count() > 1)
+    {
+        Some(every) => holds_alone(&every, "", query),
+        None => Ok(false),
+    }
 }
 
 /// The words a session's folder names its work by: its name split on `-` and `_`, so

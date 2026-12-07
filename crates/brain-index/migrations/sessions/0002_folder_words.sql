@@ -1,6 +1,7 @@
 -- The words of the folder a session worked in, searched with what was said there. NULL until
 -- worked out; '' for a folder that names no work (home, the temp folder, a repo's main checkout).
 ALTER TABLE exchanges ADD COLUMN folder TEXT;
+CREATE INDEX exchanges_unfilled ON exchanges(id) WHERE folder IS NULL;
 
 DROP TRIGGER exchanges_added;
 DROP TRIGGER exchanges_removed;

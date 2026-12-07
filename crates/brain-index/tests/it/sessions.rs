@@ -209,6 +209,26 @@ fn a_question_naming_a_folder_finds_the_session_working_in_it() {
     );
 }
 
+/// A folder's words are matched as the index matches words, marks and endings aside.
+#[test]
+fn a_folder_is_named_as_the_index_reads_words() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        in_folder(
+            "café-roster",
+            &[(
+                "c0",
+                "building",
+                20,
+                "Plan approved, so I'm running it inline, 13 tasks. Baseline: 102 of 102 tests pass.",
+            )],
+        ),
+    );
+    let found = judged(&t, "who is working on the cafe rosters right now");
+    assert_eq!(found, ["building"]);
+}
+
 /// A long question naming no folder keeps the floor: an exchange it judges off-topic stays out.
 #[test]
 fn a_question_naming_no_folder_keeps_the_floor() {
@@ -238,6 +258,57 @@ fn a_folder_named_in_a_question_ranks_below_what_answers_it() {
         "{found:?}"
     );
     assert!(found.contains(&"building".to_string()), "{found:?}");
+}
+
+/// A folder named in one word is a common word, not the name of a piece of work: a question
+/// holding it keeps the floor, in a project folder as in a checkout's subfolder.
+#[test]
+fn a_one_word_folder_named_in_a_question_keeps_the_floor() {
+    let mut t = Store::new();
+    let mut crates = ex("u2", "s2", 20, "the tests pass on main, merging now");
+    crates.cwd = Some("/work/glaze-repo/crates".into());
+    t.take(
+        "a.jsonl",
+        vec![
+            ex(
+                "u1",
+                "s1",
+                20,
+                "what colour should the kiln shed door be\n\ngreen would suit it",
+            ),
+            crates,
+        ],
+    );
+    assert_eq!(
+        judged(&t, "which rust crates fire the glaze in the kiln"),
+        Vec::<String>::new()
+    );
+}
+
+/// Each session is listed by its best exchange before the candidates are cut, so a long session
+/// in a folder never pushes another session there out of the list.
+#[test]
+fn a_long_session_leaves_room_for_another() {
+    let mut t = Store::new();
+    let mut said: Vec<Exchange> = (0..40)
+        .map(|n| {
+            ex(
+                &format!("a{n}"),
+                "long",
+                20,
+                "deck process, deck process, the deck process",
+            )
+        })
+        .collect();
+    said.push(ex("b0", "other", 1, "working on the deck process"));
+    t.take("a.jsonl", said);
+    let mut found: Vec<String> = t
+        .find("deck process")
+        .into_iter()
+        .map(|h| h.session)
+        .collect();
+    found.sort();
+    assert_eq!(found, ["long", "other"]);
 }
 
 /// A session never finds itself: what it is asking now is not an answer to it.
@@ -275,26 +346,21 @@ fn an_unrelated_exchange_falls_below_the_floor() {
         "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
     );
     let mut t = Store::new();
-    // Said in a folder the question does not name, which would keep it under the floor.
-    let studio = |mut e: Exchange| {
-        e.cwd = Some("/work/studio".into());
-        e
-    };
     t.take(
         "a.jsonl",
         vec![
-            studio(ex(
+            ex(
                 "u1",
                 "s1",
                 20,
                 "how hot does the kiln get for a glaze firing\n\n1240 degrees",
-            )),
-            studio(ex(
+            ),
+            ex(
                 "u2",
                 "s2",
                 20,
                 "what colour should the kiln shed door be\n\ngreen would suit it",
-            )),
+            ),
         ],
     );
     let hits =
