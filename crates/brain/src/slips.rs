@@ -167,6 +167,10 @@ pub fn tick(
             },
         )?;
     }
+    // A slips room that is no room name posts nothing, and is never looked in; status says so.
+    if (config.rooms.slips.as_deref()).is_some_and(|r| room::check_room(r).is_err()) {
+        return Ok(0);
+    }
     // Only a slip still due: one held back by the cap or a failed post may have been shown since.
     let still = |s: &Slip| {
         due.iter()

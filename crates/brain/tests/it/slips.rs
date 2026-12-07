@@ -199,14 +199,28 @@ fn at_most_ten_slips_a_tick() {
 
 #[test]
 fn a_slips_room_that_is_no_room_name_is_said_and_stops_nothing_else() {
-    let h = home();
-    slips_room(&h, "Slips");
-    two_asks(&h);
-    assert!(
-        h.run(&["status"])
-            .contains("[rooms] slips = \"Slips\" is no room name"),
-    );
-    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "0 slips posted");
+    for name in ["Slips", "../.."] {
+        let h = home();
+        slips_room(&h, name);
+        two_asks(&h);
+        let status = h.run(&["status"]);
+        assert!(
+            status.contains(&format!("[rooms] slips = \"{name}\" is no room name")),
+            "{status}"
+        );
+        let out = h
+            .brain()
+            .args(["--now", "2026-12-06T07:32:00Z", "slips", "tick"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "0 slips posted"
+        );
+        // Said once by status, not once a slip a tick.
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("not posted"), "{err}");
+    }
 }
 
 #[test]
