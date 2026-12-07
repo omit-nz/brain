@@ -23,8 +23,8 @@ For power users and scripts. Nobody needs one to use brain day to day.
 - `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`. A date you confirmed stays.
 - `brain room post`, `brain room new`, `brain room read`, `brain room list`: leave and read messages between sessions. Planned for the next release: `brain room watch`, to hear a room live.
 - `brain clients`, `brain clients add`, `brain clients domain`, `brain clients contact`, `brain clients project`, `brain clients sign`, `brain clients list`: planned for the next release. The clients hours are placed on, and how their work is told apart.
-- `brain clients mark`, `brain clients unmark`, `brain clients remove`: planned for the next release. Keep a client from AI models; loosening that asks you in a window.
-- `brain clients import-old`: planned for the next release. Add the clients in a client file an earlier app on this computer kept, with their no-ai marks; it loosens nothing.
+- `brain clients remove`: planned for the next release. Take a client off the list.
+- `brain clients import-old`: planned for the next release. Add the clients in a client file an earlier app on this computer kept.
 - `brain hours`, `brain hours on`, `brain hours off`: planned for the next release. A week's minutes per client per day (`--week` with a day names another week, `--json` is for other programs), and whether hours are kept; on asks you in a window.
 - `brain hours bridge`: planned for the next release. Count hours now from the file the config's `[hours] old_capture` names, read only; the daemon does this every hour while hours are on.
 - `brain usage`, `brain usage on`, `brain usage off`: see and set what omit is sent.

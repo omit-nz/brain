@@ -1,4 +1,4 @@
-use brain_hours::{Client, Hours, Loosen, LoosenKind, SignKind, Switch};
+use brain_hours::{Client, Hours, SignKind, Switch};
 use tempfile::TempDir;
 
 fn hours() -> (TempDir, Hours) {
@@ -7,20 +7,19 @@ fn hours() -> (TempDir, Hours) {
     (dir, h)
 }
 
-fn client(id: &str, name: &str, no_ai: bool) -> Client {
+fn client(id: &str, name: &str) -> Client {
     Client {
         id: id.into(),
         name: name.into(),
         active: true,
-        no_ai,
     }
 }
 
 #[test]
 fn directory_round_trip() {
     let (_d, h) = hours();
-    h.client_add(&client("c1", "Acme", false)).unwrap();
-    h.client_add(&client("c2", "Bolt & Co", true)).unwrap();
+    h.client_add(&client("c1", "Acme")).unwrap();
+    h.client_add(&client("c2", "Bolt & Co")).unwrap();
     h.domain_add("c1", "acme.example.test").unwrap();
     h.contact_add("c2", "ana@bolt.example.test").unwrap();
     h.project_add("p1", "c1", "Acme app").unwrap();
@@ -33,7 +32,6 @@ fn directory_round_trip() {
     let acme = dir.client("c1").unwrap();
     assert_eq!(acme.name, "Acme");
     assert_eq!(acme.domains, vec!["acme.example.test"]);
-    assert!(dir.client("c2").unwrap().no_ai);
     assert_eq!(
         dir.client("c2").unwrap().contacts,
         vec!["ana@bolt.example.test"]
@@ -63,7 +61,7 @@ fn a_sign_on_an_unknown_project_is_refused() {
 #[test]
 fn a_blank_sign_or_domain_is_refused() {
     let (_d, h) = hours();
-    h.client_add(&client("c1", "Acme", false)).unwrap();
+    h.client_add(&client("c1", "Acme")).unwrap();
     h.project_add("p1", "c1", "Acme app").unwrap();
     let before = h.directory().unwrap();
     for kind in SignKind::ALL {
@@ -74,97 +72,53 @@ fn a_blank_sign_or_domain_is_refused() {
 }
 
 #[test]
-fn add_never_loosens() {
+fn a_client_is_renamed_by_adding_it_again_and_removed_at_once() {
     let (_d, h) = hours();
-    h.client_add(&client("c1", "Acme", true)).unwrap();
-    h.client_add(&client("c1", "Acme Ltd", false)).unwrap();
-    let dir = h.directory().unwrap();
-    let c = dir.client("c1").unwrap();
-    assert!(c.no_ai, "an add over a marked client kept the mark");
-    // The name is what the person knows the mark by, and their window asks about it: it stays
-    // too.
-    assert_eq!(c.name, "Acme");
-    h.client_mark("c1", false, 1).unwrap();
-    let asked = h.loosen_waiting().unwrap().unwrap();
-    assert_eq!(asked.name, "Acme");
-    h.loosen_answer(asked.id, true).unwrap();
-    h.client_add(&client("c1", "Acme Ltd", false)).unwrap();
-    let dir = h.directory().unwrap();
-    assert_eq!(dir.client("c1").unwrap().name, "Acme Ltd");
-}
-
-#[test]
-fn tightening_needs_no_window() {
-    let (_d, h) = hours();
-    h.client_add(&client("c1", "Acme", false)).unwrap();
-    assert_eq!(h.client_mark("c1", true, 1).unwrap(), Loosen::Done);
-    assert!(h.directory().unwrap().client("c1").unwrap().no_ai);
-    h.client_add(&client("c2", "Bolt", false)).unwrap();
-    assert_eq!(h.client_remove("c2", 1).unwrap(), Loosen::Done);
-    assert!(h.directory().unwrap().client("c2").is_none());
-    assert!(h.loosen_waiting().unwrap().is_none());
-}
-
-#[test]
-fn loosening_waits_for_an_answer() {
-    let (_d, h) = hours();
-    h.client_add(&client("c1", "Acme", true)).unwrap();
-    assert_eq!(h.client_mark("c1", false, 5).unwrap(), Loosen::Asked);
-    // Asking again while the first waits adds nothing.
-    assert_eq!(h.client_mark("c1", false, 6).unwrap(), Loosen::Asked);
-    assert!(h.directory().unwrap().client("c1").unwrap().no_ai);
-    let req = h.loosen_waiting().unwrap().unwrap();
+    h.client_add(&client("c1", "Acme")).unwrap();
+    h.client_add(&client("c1", "Acme Ltd")).unwrap();
     assert_eq!(
-        (req.client_id.as_str(), req.name.as_str(), req.kind),
-        ("c1", "Acme", LoosenKind::Unmark)
+        h.directory().unwrap().client("c1").unwrap().name,
+        "Acme Ltd"
     );
-
-    h.loosen_answer(req.id, false).unwrap();
-    assert!(h.directory().unwrap().client("c1").unwrap().no_ai);
-    assert!(h.loosen_waiting().unwrap().is_none());
-
-    assert_eq!(h.client_remove("c1", 7).unwrap(), Loosen::Asked);
-    let req = h.loosen_waiting().unwrap().unwrap();
-    assert_eq!(req.kind, LoosenKind::Remove);
-    h.loosen_answer(req.id, true).unwrap();
-    assert!(h.directory().unwrap().client("c1").is_none());
-
-    h.client_add(&client("c2", "Bolt", true)).unwrap();
-    h.client_mark("c2", false, 8).unwrap();
-    let req = h.loosen_waiting().unwrap().unwrap();
-    h.loosen_answer(req.id, true).unwrap();
-    assert!(!h.directory().unwrap().client("c2").unwrap().no_ai);
-}
-
-/// A client removed while its removal's window is open: the yes finds nothing left to do.
-#[test]
-fn a_yes_after_its_client_went_is_no_error() {
-    let (_d, h) = hours();
-    h.client_add(&client("c1", "Acme", true)).unwrap();
-    h.client_mark("c1", false, 5).unwrap();
-    h.client_remove("c1", 6).unwrap();
-    let unmark = h.loosen_waiting().unwrap().unwrap();
-    h.loosen_answer(unmark.id, true).unwrap();
-    let remove = h.loosen_waiting().unwrap().unwrap();
-    assert_eq!(remove.kind, LoosenKind::Remove);
-    assert_eq!(h.client_remove("c1", 7).unwrap(), Loosen::Done);
-    h.loosen_answer(remove.id, true).unwrap();
-    assert!(h.directory().unwrap().client("c1").is_none());
-}
-
-#[test]
-fn a_yes_to_a_client_marked_again_since_unmarks_only_what_was_asked() {
-    let (_d, h) = hours();
-    h.client_add(&client("c1", "Acme", true)).unwrap();
-    h.client_mark("c1", false, 5).unwrap();
-    let req = h.loosen_waiting().unwrap().unwrap();
-    h.client_remove("c1", 6).unwrap();
-    h.loosen_answer(req.id, true).unwrap();
-    // The removal is still its own question.
-    assert!(h.directory().unwrap().client("c1").is_some());
+    h.client_remove("c1").unwrap();
+    assert!(h.directory().unwrap().clients.is_empty());
     assert_eq!(
-        h.loosen_waiting().unwrap().unwrap().kind,
-        LoosenKind::Remove
+        h.client_remove("c1").unwrap_err().to_string(),
+        "no client c1"
+    );
+}
+
+#[test]
+fn hours_db_has_nowhere_to_keep_a_client_from_ai() {
+    let (d, _h) = hours();
+    let kept: Vec<String> = rusqlite::Connection::open(d.path().join("hours.db"))
+        .unwrap()
+        .prepare(
+            "SELECT name FROM pragma_table_info('clients')
+             UNION ALL SELECT name FROM sqlite_schema WHERE type = 'table'
+             ORDER BY 1",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        kept,
+        [
+            "active",
+            "client_contacts",
+            "client_domains",
+            "clients",
+            "hour_spans",
+            "id",
+            "meta",
+            "name",
+            "project_signs",
+            "projects",
+            "settings",
+            "weeks",
+        ]
     );
 }
 
@@ -203,7 +157,7 @@ fn the_switch_starts_unasked_and_keeps_its_answer() {
 fn a_failed_transaction_keeps_nothing() {
     let (_d, h) = hours();
     let failed: anyhow::Result<()> = h.transaction(|| {
-        h.client_add(&client("c1", "Acme", false))?;
+        h.client_add(&client("c1", "Acme"))?;
         h.set_setting("mark", Some("1"))?;
         anyhow::bail!("stopped half way")
     });
@@ -212,7 +166,7 @@ fn a_failed_transaction_keeps_nothing() {
     assert_eq!(h.setting("mark").unwrap(), None);
 
     let kept = h.transaction(|| {
-        h.client_add(&client("c1", "Acme", false))?;
+        h.client_add(&client("c1", "Acme"))?;
         h.set_setting("mark", Some("1"))?;
         Ok(7)
     });
@@ -222,7 +176,7 @@ fn a_failed_transaction_keeps_nothing() {
 }
 
 /// What places hours is counted as it changes, so hours already placed can be read again; what
-/// places nothing (a contact, a mark, the same thing said twice) is not.
+/// places nothing (a contact, the same thing said twice) is not.
 #[test]
 fn a_directory_change_is_counted_and_nothing_else_is() {
     let (_d, h) = hours();
@@ -230,34 +184,29 @@ fn a_directory_change_is_counted_and_nothing_else_is() {
     assert_eq!(version().as_deref(), Some("0"));
     let quiet = Client {
         active: false,
-        ..client("c1", "Acme Ltd", false)
+        ..client("c1", "Acme Ltd")
     };
     type Write<'a> = Box<dyn Fn() + 'a>;
     let writes: Vec<(&str, bool, Write)> = vec![
         (
             "a client",
             true,
-            Box::new(|| h.client_add(&client("c1", "Acme", false)).unwrap()),
+            Box::new(|| h.client_add(&client("c1", "Acme")).unwrap()),
         ),
         (
             "the same client",
             false,
-            Box::new(|| h.client_add(&client("c1", "Acme", false)).unwrap()),
+            Box::new(|| h.client_add(&client("c1", "Acme")).unwrap()),
         ),
         (
             "its name",
             true,
-            Box::new(|| h.client_add(&client("c1", "Acme Ltd", false)).unwrap()),
+            Box::new(|| h.client_add(&client("c1", "Acme Ltd")).unwrap()),
         ),
         (
             "no longer active",
             true,
             Box::new(|| h.client_add(&quiet).unwrap()),
-        ),
-        (
-            "a mark",
-            false,
-            Box::new(|| assert_eq!(h.client_mark("c1", true, 1).unwrap(), Loosen::Done)),
         ),
         (
             "a contact",
@@ -300,37 +249,20 @@ fn a_directory_change_is_counted_and_nothing_else_is() {
             Box::new(|| h.sign_add("p1", SignKind::Word, "kiln").unwrap()),
         ),
         (
-            "a removal asked for",
-            false,
-            Box::new(|| assert_eq!(h.client_remove("c1", 2).unwrap(), Loosen::Asked)),
-        ),
-        (
-            "a no",
-            false,
-            Box::new(|| {
-                let req = h.loosen_waiting().unwrap().unwrap();
-                h.loosen_answer(req.id, false).unwrap();
-            }),
-        ),
-        (
-            "a yes",
+            "a removal with its domain and project",
             true,
-            Box::new(|| {
-                h.client_remove("c1", 3).unwrap();
-                let req = h.loosen_waiting().unwrap().unwrap();
-                h.loosen_answer(req.id, true).unwrap();
-            }),
+            Box::new(|| h.client_remove("c1").unwrap()),
         ),
         (
             "another client",
             true,
-            Box::new(|| h.client_add(&client("c2", "Borealis", false)).unwrap()),
+            Box::new(|| h.client_add(&client("c2", "Borealis")).unwrap()),
         ),
         (
             "its project's client",
             true,
             Box::new(|| {
-                h.client_add(&client("c3", "Corvid", false)).unwrap();
+                h.client_add(&client("c3", "Corvid")).unwrap();
                 h.project_add("p2", "c2", "Kiln").unwrap();
                 let before = version();
                 h.project_add("p2", "c3", "Kiln").unwrap();
@@ -340,7 +272,7 @@ fn a_directory_change_is_counted_and_nothing_else_is() {
         (
             "a removal",
             true,
-            Box::new(|| assert_eq!(h.client_remove("c2", 4).unwrap(), Loosen::Done)),
+            Box::new(|| h.client_remove("c2").unwrap()),
         ),
     ];
     for (what, counted, write) in writes {

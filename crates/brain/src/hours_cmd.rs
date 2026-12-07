@@ -1,13 +1,13 @@
 //! Hours as the person and their agent see them: a week's minutes per client, the person's
 //! fixes, the switch, and the windows only the person answers (whether hours are kept at all,
-//! whether a client marked no-ai is loosened, whether a reviewed week is opened again). `brain
-//! hours on` asks the same window the daemon does; an agent has no door to a yes.
+//! whether a reviewed week is opened again). `brain hours on` asks the same window the daemon
+//! does; an agent has no door to a yes.
 
 use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail};
-use brain_hours::{FILE, Hours, LoosenKind, Put, Switch, Week};
+use brain_hours::{FILE, Hours, Put, Switch, Week};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use jiff::Timestamp;
@@ -28,21 +28,6 @@ pub fn question(sessions_on: bool) -> String {
         QUESTION.to_string()
     } else {
         format!("{QUESTION}\n\n{SESSIONS_OFF}")
-    }
-}
-
-pub fn loosen_question(name: &str, kind: LoosenKind) -> (String, &'static str) {
-    match kind {
-        LoosenKind::Unmark => (
-            format!("Let an AI model read screens about {name} when it sorts your hours?"),
-            "Let it",
-        ),
-        LoosenKind::Remove => (
-            format!(
-                "Take {name} off your client list? It is marked to keep it from AI models, and the mark goes with it."
-            ),
-            "Take it off",
-        ),
     }
 }
 
@@ -295,7 +280,6 @@ fn reopen_question(monday: jiff::civil::Date) -> String {
 
 enum Asked {
     Switch,
-    Loosen(i64),
     Reopen(jiff::civil::Date),
 }
 
@@ -312,9 +296,9 @@ impl Turn {
         self.asking.is_some()
     }
 
-    /// Takes the open window's answer, or opens the next one: a waiting loosen request first,
-    /// then a reviewed week asked to be opened again, then the switch when it was never answered and there is something to count from. Opens
-    /// nothing while `another_window` is open.
+    /// Takes the open window's answer, or opens the next one: a reviewed week asked to be opened
+    /// again first, then the switch when it was never answered and there is something to count
+    /// from. Opens nothing while `another_window` is open.
     pub fn turn(
         &mut self,
         dirs: &Dirs,
@@ -338,7 +322,6 @@ impl Turn {
                         Asked::Switch => {
                             hours.set_switch(if yes { Switch::On } else { Switch::Off })?
                         }
-                        Asked::Loosen(id) => hours.loosen_answer(id, yes)?,
                         Asked::Reopen(week) => hours.reopen_answer(week, yes)?,
                     }
                 }
@@ -354,10 +337,7 @@ impl Turn {
         if another_window || self.no_window || !dialog::can_ask() {
             return Ok(());
         }
-        let (asked, text, yes) = if let Some(req) = hours.loosen_waiting()? {
-            let (text, yes) = loosen_question(&req.name, req.kind);
-            (Asked::Loosen(req.id), text, yes)
-        } else if let Some(week) = hours.reopen_waiting()? {
+        let (asked, text, yes) = if let Some(week) = hours.reopen_waiting()? {
             (Asked::Reopen(week), reopen_question(week), "Open it")
         } else if source && hours.switch()? == Switch::Unasked {
             (Asked::Switch, question(sessions_on(dirs, now)), YES)

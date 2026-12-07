@@ -1,4 +1,4 @@
-//! `hours.db`: the client directory, the requests to loosen a no-ai mark, and the switch.
+//! `hours.db`: the client directory and the switch.
 
 use std::path::Path;
 
@@ -17,37 +17,6 @@ pub struct Hours {
     pub(crate) conn: Connection,
     /// Where days and weeks start: 04:00 and Monday 04:00 here.
     pub(crate) tz: TimeZone,
-}
-
-/// What came of a change to a no-ai mark.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Loosen {
-    Done,
-    /// It loosens a mark, so it waits for the person's yes in a window.
-    Asked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoosenKind {
-    Unmark,
-    Remove,
-}
-
-impl LoosenKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            LoosenKind::Unmark => "unmark",
-            LoosenKind::Remove => "remove",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoosenRequest {
-    pub id: i64,
-    pub client_id: String,
-    pub name: String,
-    pub kind: LoosenKind,
 }
 
 /// Whether hours are kept: never asked, or the person's last answer.
@@ -73,16 +42,12 @@ impl Hours {
         })
     }
 
-    /// Adds a client, or updates one with this id; a no-ai mark it has is kept whatever `client`
-    /// says, since only the person loosens a mark, and so is a marked client's name: it is what
-    /// the person knows the mark by, and what their window asks about.
+    /// Adds a client, or updates one with this id.
     pub fn client_add(&self, client: &Client) -> anyhow::Result<()> {
         self.conn.execute(
-            "INSERT INTO clients(id, name, active, no_ai) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET
-                 name = CASE WHEN clients.no_ai THEN clients.name ELSE excluded.name END,
-                 active = excluded.active, no_ai = clients.no_ai OR excluded.no_ai",
-            params![client.id, client.name, client.active, client.no_ai],
+            "INSERT INTO clients(id, name, active) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, active = excluded.active",
+            params![client.id, client.name, client.active],
         )?;
         Ok(())
     }
@@ -141,152 +106,58 @@ impl Hours {
         Ok(())
     }
 
-    /// Marks a client no-ai at once; unmarking a marked one waits for the person's yes.
-    pub fn client_mark(&self, id: &str, no_ai: bool, now_ms: i64) -> anyhow::Result<Loosen> {
-        let marked = self.known_client(id)?;
-        if no_ai {
-            self.conn
-                .execute("UPDATE clients SET no_ai = 1 WHERE id = ?1", [id])?;
-            return Ok(Loosen::Done);
-        }
-        if !marked {
-            return Ok(Loosen::Done);
-        }
-        self.ask(id, LoosenKind::Unmark, now_ms)
-    }
-
-    /// Removes a client at once; removing a marked one waits for the person's yes.
-    pub fn client_remove(&self, id: &str, now_ms: i64) -> anyhow::Result<Loosen> {
-        if self.known_client(id)? {
-            return self.ask(id, LoosenKind::Remove, now_ms);
-        }
-        self.transaction(|| self.remove(id))?;
-        Ok(Loosen::Done)
-    }
-
     /// Takes a client off the list, and off what the rules placed on it in weeks still open: a
     /// domain or a sign added in error goes only with its client, so that time is read afresh
     /// even when the client is back on the list by the next reading.
-    fn remove(&self, id: &str) -> anyhow::Result<()> {
-        let placed: Vec<(String, i64, i64)> = self
-            .conn
-            .prepare(
-                "SELECT key, start_ms, end_ms FROM hour_spans
-                 WHERE client_id = ?1 AND source = 'rules'",
-            )?
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        for (key, start, end) in placed {
-            if !self.locked(start, end)? {
-                self.conn.execute(
-                    "UPDATE hour_spans SET client_id = NULL, project_id = NULL, rule = NULL
-                     WHERE key = ?1",
-                    [key],
-                )?;
-            }
-        }
-        // A request still waiting was about this client, not one added back under its id.
-        self.conn.execute(
-            "DELETE FROM loosen_requests WHERE client_id = ?1 AND answer IS NULL",
-            [id],
-        )?;
-        self.conn
-            .execute("DELETE FROM clients WHERE id = ?1", [id])?;
-        Ok(())
-    }
-
-    fn ask(&self, id: &str, kind: LoosenKind, now_ms: i64) -> anyhow::Result<Loosen> {
-        self.conn.execute(
-            "INSERT INTO loosen_requests(client_id, kind, at_ms)
-             SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM loosen_requests
-                 WHERE client_id = ?1 AND kind = ?2 AND answer IS NULL)",
-            params![id, kind.as_str(), now_ms],
-        )?;
-        Ok(Loosen::Asked)
-    }
-
-    /// The oldest request still waiting for an answer, about a client still there.
-    pub fn loosen_waiting(&self) -> anyhow::Result<Option<LoosenRequest>> {
-        Ok(self.loosen_all_waiting()?.into_iter().next())
-    }
-
-    /// Every request still waiting for an answer, about a client still there, oldest first.
-    pub fn loosen_all_waiting(&self) -> anyhow::Result<Vec<LoosenRequest>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT r.id, r.client_id, c.name, r.kind FROM loosen_requests r
-             JOIN clients c ON c.id = r.client_id
-             WHERE r.answer IS NULL ORDER BY r.id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(LoosenRequest {
-                id: r.get(0)?,
-                client_id: r.get(1)?,
-                name: r.get(2)?,
-                kind: if r.get::<_, String>(3)? == "remove" {
-                    LoosenKind::Remove
-                } else {
-                    LoosenKind::Unmark
-                },
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// The person's answer to a request: only a yes carries it out.
-    pub fn loosen_answer(&self, request: i64, yes: bool) -> anyhow::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        let Some((client_id, kind)) = tx
-            .query_row(
-                "SELECT client_id, kind FROM loosen_requests WHERE id = ?1 AND answer IS NULL",
-                [request],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()?
-        else {
-            // Answered already, or its client removed while the window was open.
-            return Ok(());
-        };
-        tx.execute(
-            "UPDATE loosen_requests SET answer = ?2 WHERE id = ?1",
-            params![request, if yes { "yes" } else { "no" }],
-        )?;
-        if yes {
-            match kind.as_str() {
-                "remove" => self.remove(&client_id)?,
-                _ => {
-                    tx.execute("UPDATE clients SET no_ai = 0 WHERE id = ?1", [&client_id])?;
+    pub fn client_remove(&self, id: &str) -> anyhow::Result<()> {
+        self.known_client(id)?;
+        self.transaction(|| {
+            let placed: Vec<(String, i64, i64)> = self
+                .conn
+                .prepare(
+                    "SELECT key, start_ms, end_ms FROM hour_spans
+                     WHERE client_id = ?1 AND source = 'rules'",
+                )?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            for (key, start, end) in placed {
+                if !self.locked(start, end)? {
+                    self.conn.execute(
+                        "UPDATE hour_spans SET client_id = NULL, project_id = NULL, rule = NULL
+                         WHERE key = ?1",
+                        [key],
+                    )?;
                 }
             }
-        }
-        tx.commit()?;
-        Ok(())
+            self.conn
+                .execute("DELETE FROM clients WHERE id = ?1", [id])?;
+            Ok(())
+        })
     }
 
-    /// Whether the client is marked no-ai; an unknown id is an error.
-    pub(crate) fn known_client(&self, id: &str) -> anyhow::Result<bool> {
-        match self
-            .conn
-            .query_row("SELECT no_ai FROM clients WHERE id = ?1", [id], |r| {
-                r.get::<_, bool>(0)
-            })
-            .optional()?
-        {
-            Some(marked) => Ok(marked),
-            None => bail!("no client {id}"),
+    /// Refuses an id no client has.
+    pub(crate) fn known_client(&self, id: &str) -> anyhow::Result<()> {
+        let known: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clients WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !known {
+            bail!("no client {id}");
         }
+        Ok(())
     }
 
     pub fn directory(&self) -> anyhow::Result<Directory> {
         let mut clients = Vec::new();
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, active, no_ai FROM clients ORDER BY id")?;
+            .prepare("SELECT id, name, active FROM clients ORDER BY id")?;
         for row in stmt.query_map([], |r| {
             Ok(DirectoryClient {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 active: r.get(2)?,
-                no_ai: r.get(3)?,
                 domains: Vec::new(),
                 contacts: Vec::new(),
             })

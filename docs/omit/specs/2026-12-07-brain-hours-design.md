@@ -2,6 +2,8 @@
 
 Status: designed, not built. 7 December 2026. Written against brain `origin/main` at `42a9a6d` and the screen port on `origin/menu-bar-1a-store` at `d554c30` (draft PR #47). The capture this builds on is specified in `docs/specs/2026-12-02-brain-menu-bar.md` on that branch ("the menu bar spec" below) and planned in `docs/plans/2026-12-02-brain-menu-bar.md` there ("the menu bar plan"). One spec review folded (`.omit/reviews/spec-reviewer-1.md`, local): four blockers, twelve important, nine minor, all taken.
 
+2026-12-08: the client no-ai mark was removed before release, so no client is opted out of AI.
+
 ## Questions for the chief
 
 1. Open question: **a bridge for the first weeks.** brain's own capture needs the port, the macOS probe, the menu and the switch before it may run (the menu bar spec: "No indicator, no capture", and its slice 4 runs on the person's go). The capture the port comes from is running today and keeps window metadata in its own file. Recommended: slice 3 classifies hours from a read-only open of that file's segment rows (app, title, URL, times; never its text table), so hours are logged from the first day they are needed. It reads the person's real screen metadata before the switch, so it needs their go, as the switch does. Without it, hours start with slice 5.
@@ -14,7 +16,6 @@ Status: designed, not built. 7 December 2026. Written against brain `origin/main
 - **No screen text is kept beyond the block it classified** (chief of staff, 7 December: this applies to the ported capture too). This amends the menu bar spec: the port stores no text table, and history moved at the switch comes across without its text (its call 1 moves segments only).
 - **Hours are never final without the person's review of the week.**
 - **Off until the person says yes,** in one plain window.
-- **Only the person loosens a no-ai mark** (the menu bar spec's condition for any spec that opens an AI door, its "What waits"). Unmarking a client, or removing a client that is marked, happens only on the person's yes in a window. An agent may add and tighten, never loosen.
 
 ## Vision
 
@@ -24,7 +25,7 @@ The numbers are the principles of `VISION.md`.
 - Never in the way (2): classifying runs in the daemon's loop. Nothing waits on it, and time the daemon could not place stays unassigned for the review.
 - No commands for the person (3): the normal path is one window to turn hours on, one window a week to say they look right, and an agent tool to fix what does not. `brain hours` exists for power users, tests and other programs.
 - Make it work first (4): metadata rules first, measured on a real week, before any model stage.
-- Local first, and no-ai holds (5): spans and totals stay on the Mac. A model sees one filtered block at a time, over the API, on a separate yes. A client marked no-ai is counted like any other client; no block that names it, and not its name, reaches a model.
+- Local first (5): spans and totals stay on the Mac. A model sees one filtered block at a time, over the API, on a separate yes.
 - Consent comes first (6): capture, hours and the model stage are each off until the person's yes. Contact names are used only to keep text out.
 - Say only what a release does (8): designed, not built.
 
@@ -94,11 +95,11 @@ What is captured does not change; the filter of section 4 applies on the way to 
 
 In the hours store:
 
-- `clients` (core-style company id, name, active, no-ai), `client_domains`, `client_contacts`, as the port defined them.
+- `clients` (core-style company id, name, active), `client_domains`, `client_contacts`, as the port defined them.
 - `projects`: id, client id, name, active.
 - `project_signs`: project id, kind (`repo` for a git remote URL or a path prefix, `url` for a host and path prefix, `word` for a word in a window title), value.
 
-Filled once from the old capture's client list where there is one (menu bar call 4, at the switch), then kept with the `clients` agent tool (the normal path: the person tells Claude "Acme's repo is the acme-app folder") and `brain clients` (power users). Both may add clients, signs and contacts and may mark a client no-ai. Unmarking or removing a no-ai client asks the person in a window ("Let an AI model read screens about Acme when it sorts your hours?"), and only their yes acts. Contacts never go to a model.
+Filled once from the old capture's client list where there is one (menu bar call 4, at the switch), then kept with the `clients` agent tool (the normal path: the person tells Claude "Acme's repo is the acme-app folder") and `brain clients` (power users). Both may add and remove clients, and add signs and contacts. Contacts never go to a model.
 
 ### 4. Classifying: rules first
 
@@ -124,18 +125,17 @@ A block goes to a model only if every segment in it passes. A block with any of 
 
 - a private or gated segment (secure input, a private window, a disabled app or domain);
 - a password manager, a bank, payment or accounting app or site (additions to the catalogue's existing finance entries), a personal chat, a mail app or webmail, so no mail subject or body goes;
-- a no-ai client matched by the old filter's rules (company, domain, name, a contact's name or email in the title, URL or text), ported with their tests;
 - a folder the person names as private, matched on the cwd of the session the repository rule looked at and on window titles;
 - an unreadable hours store or directory: every block is held, never sent on a partial list.
 
-Text that does go is scrubbed by the port's secret, card, code, key and token scrubbing (strict for terminals and editors), then every contact name, email address and phone number in the directory is replaced by a placeholder. No-ai clients are left out of the directory sent.
+Text that does go is scrubbed by the port's secret, card, code, key and token scrubbing (strict for terminals and editors), then every contact name, email address and phone number in the directory is replaced by a placeholder.
 
 ### 6. The model stage
 
 Off until slice 6 and the person's yes.
 
 - **When:** after a block closes, if it holds at least 60 undecided active seconds and passed the filter. A block whose windows (app, title, host) are the same as the previous classified block's takes that block's answer without a call, so a call happens only on a window change. At most one call per block.
-- **What goes:** client ids, client names and project names (no contacts, no no-ai clients); the block's segments as app name, scrubbed title, host and seconds; filtered text up to 6,000 characters. The answer is a client id or none, and a confidence.
+- **What goes:** client ids, client names and project names (no contacts); the block's segments as app name, scrubbed title, host and seconds; filtered text up to 6,000 characters. The answer is a client id or none, and a confidence.
 - **What is kept:** the client id, the confidence, tokens in and out, cost. A confidence under 0.7 leaves the block unassigned. The request body is built in memory, sent, and dropped; no logging layer sees it.
 - **How:** the Anthropic Messages API with the current Haiku model, over the `reqwest` client the usage report already uses. The API key is kept in the Keychain beside the store's key (the menu bar plan's S1b.T1 helper), put there with `brain hours key` (power users). No Claude Code or consumer login is ever used.
 - **Cost:** at the Haiku 5.5 list price reported as US$0.10 per million input and US$0.50 per million output tokens (to be checked against Anthropic's price page in slice 6), a block of about 4,000 tokens costs under US$0.001; every 5-minute block of a 12-hour day sent would be about US$0.06. My call: a hard cap of US$1 a day, after which blocks stay unassigned and the cap is reported.
@@ -161,7 +161,7 @@ One window, after screen context is on: "Let brain keep track of which client yo
 Each is one PR, tests first, synthetic fixtures only until a live run. Releases ask the chief. A new mechanism (the bridge reader, the model call path) gets a cold review before its PR is queued.
 
 1. **Take over #47.** Rebase onto main, credit it in the PR, finish menu bar slice 1a with the changes above: no text table, client tables out, `company_seconds` out, the one-door rule and canary proof (with the hours store added to the canary check).
-2. **Hours store, directory and rules.** `hours.db`, `projects`, `project_signs`, `brain clients`, the `clients` agent tool with the person-only loosening window, the rules on fake segments, fixture session records and room posts (the repository rule spiked first), `hour_spans` with keys and overlaps, `brain hours`.
+2. **Hours store, directory and rules.** `hours.db`, `projects`, `project_signs`, `brain clients`, the `clients` agent tool, the rules on fake segments, fixture session records and room posts (the repository rule spiked first), `hour_spans` with keys and overlaps, `brain hours`.
 3. **The bridge** (question 1). Every hour, a read-only open of the old capture's segment rows (never its text table), classified in memory by slice 2's rules into `hour_spans`, source `rules`, key the old segment's uid. Titles and URLs never leave memory. A missing, locked or unknown-schema file writes nothing that hour and shows as a gap in `brain hours`, never as zero. The bridge stops at the switch (slice 5): it covers time up to the switch, brain's capture covers time after. Its live run reads counts only.
 4. **Review.** The weekly window, the `hours` agent tool, locking and reopening, accuracy counts, `brain hours import`.
 5. **Capture on a Mac and the switch.** Menu bar slices 1b, 3 and 4 (Keychain, probe, permission, daemon thread, the menu, the switch from the old capture), with section 2's catalogue change, classification inside the capture module, and the hours question. A live run on the person's Mac reports counts only.
