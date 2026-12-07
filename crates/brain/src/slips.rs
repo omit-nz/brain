@@ -485,6 +485,28 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_seen_under_one_session_of_two_in_its_room_closes_the_ask() {
+        let (_d, data, vault) = two_asks();
+        let read = |reader: &str, at: &str, keep: fn(&room::Post) -> bool| {
+            room::read_new(&vault, data.path(), "lane-ana", reader, ts(at), keep, |p| {
+                ((), p.posts.len())
+            })
+            .unwrap();
+        };
+        read("ana [b2]", "2026-12-06T05:22:36Z", room::keep_all);
+        // The newer session read the room too, but was shown nothing in it.
+        read("ana [a1]", "2026-12-06T05:32:36Z", |_| false);
+        let none = due(
+            &vault,
+            data.path(),
+            ts("2026-12-06T07:52:36Z"),
+            ts("2026-12-06T04:52:36Z"),
+        )
+        .unwrap();
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
     fn a_shown_ask_unanswered_for_twelve_hours_is_a_shadow_slip() {
         let (_d, data, vault) = two_asks();
         room::read_new(
