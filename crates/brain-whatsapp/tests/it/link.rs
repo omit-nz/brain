@@ -703,10 +703,10 @@ async fn window_text_names_the_ban_risk_and_what_is_read() {
     let mut serving = start(&h, Chain::default(), Network::default());
     h.ask(WaRequest::Link, &serving.clock);
     let said = serving.screen.window(0, "confirm").await.text;
-    // The ban risk, which the README says in the same words.
+    // The ban risk, which the WhatsApp page of the docs says in the same words.
     let risk = "WhatsApp's terms bar unofficial apps like this one. Your account can be warned, \
                 restricted or banned, and brain cannot promise otherwise.";
-    assert!(include_str!("../../../../README.md").contains(risk));
+    assert!(include_str!("../../../../docs/whatsapp.md").contains(risk));
     for words in [
         risk,
         // What is read, and what is not done.
