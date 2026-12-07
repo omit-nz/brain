@@ -100,9 +100,11 @@ CREATE TABLE hour_spans(
 );
 CREATE INDEX hour_spans_start ON hour_spans(start_ms);
 
--- A week by its Monday 04:00: when the person was asked about it, and when they said it was right.
+-- A week by its Monday's date, not the instant it starts at, which is another one once the
+-- computer's time zone changes: when the person was asked about it, and when they said it was
+-- right.
 CREATE TABLE weeks(
-    start_ms     INTEGER PRIMARY KEY,
+    monday       TEXT PRIMARY KEY,
     asked_at_ms  INTEGER,
     locked_at_ms INTEGER
 );

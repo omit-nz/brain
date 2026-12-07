@@ -13,8 +13,6 @@ use crate::mcp::Mcp;
 const UTC: (&str, &str) = ("TZ", "UTC");
 /// The week `T` is in, by its Monday.
 const WEEK: &str = "2026-11-02";
-/// That Monday at 04:00 UTC, in milliseconds.
-const WEEK_MS: i64 = (T - 18 * 3_600) * 1000;
 
 /// `brain <args>` at `NOW`, with days counted in UTC: what it printed.
 fn brain(b: &Bridge, args: &[&str]) -> String {
@@ -202,8 +200,8 @@ fn the_tool_shows_a_week_with_its_unassigned_stretches() {
 fn lock(b: &Bridge) {
     b.hours()
         .execute(
-            "INSERT INTO weeks(start_ms, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",
-            [WEEK_MS],
+            "INSERT INTO weeks(monday, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",
+            [WEEK],
         )
         .unwrap();
 }
