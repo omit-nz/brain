@@ -345,3 +345,31 @@ fn a_slip_posted_before_a_crash_is_not_posted_again_after_its_asker_moves() {
     assert_eq!(slips_in(&h, "bo-home").len(), 1);
     assert!(slips_in(&h, "bo-two").is_empty());
 }
+
+#[test]
+fn a_slip_posted_in_the_ask_room_before_a_crash_is_not_posted_again() {
+    let h = home();
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    // Bo reads no room, so the slip goes to the room it asked in.
+    ask(&h, FIRST, "For ana, from bo: the export is in.");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
+    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+    assert_eq!(slips_in(&h, "lane-bo").len(), 1);
+}
+
+#[test]
+fn a_slip_never_makes_the_askers_removed_room_again() {
+    let h = home();
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "bo-home", "bo [c4e2a9]", "2026-12-06T05:02:36Z");
+    ask(&h, FIRST, "For ana, from bo: the export is in.");
+    let gone = h.vault.path().join("rooms/bo-home");
+    fs::remove_dir_all(&gone).unwrap();
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert!(!gone.exists(), "the slip made bo-home again");
+    assert_eq!(slips_in(&h, "lane-bo").len(), 1);
+}
