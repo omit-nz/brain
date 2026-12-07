@@ -37,7 +37,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_cmd, plugin, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -57,6 +57,7 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 /// Between two batches of a backlog, so a long first read leaves the computer some of itself.
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
+const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
@@ -540,6 +541,9 @@ fn serve(
     let mut trim_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
+    let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
+    let mut last_bridge: Option<Instant> = None;
+    let mut bridge_said = None;
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
@@ -719,6 +723,17 @@ fn serve(
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
             hours_said = said;
+            if last_bridge.is_none_or(|t: Instant| t.elapsed() >= bridge_every) {
+                last_bridge = Some(Instant::now());
+                let said = match hours_bridge::pass(dirs, &vault, clock.now()) {
+                    Ok(passed) => passed.trouble(),
+                    Err(e) => Some(format!("hours: {e:#}")),
+                };
+                if said.is_some() && said != bridge_said {
+                    eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+                }
+                bridge_said = said;
+            }
         }
         if polled {
             last_request = Some(Instant::now());

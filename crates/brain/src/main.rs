@@ -10,8 +10,8 @@ mod daemon;
 mod extension;
 mod gaps;
 mod hook;
+mod hours_bridge;
 mod hours_cmd;
-#[allow(dead_code)]
 mod hours_lines;
 mod import;
 mod inbox;

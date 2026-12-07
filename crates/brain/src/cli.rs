@@ -24,6 +24,7 @@ use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
 use crate::gaps;
+use crate::hours_bridge;
 use crate::hours_cmd;
 use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
@@ -383,6 +384,8 @@ enum HoursAction {
     On,
     /// Stop keeping hours; what was counted stays.
     Off,
+    /// Count hours now from the capture's file the config names; the daemon does this hourly.
+    Bridge,
 }
 
 #[derive(Subcommand)]
@@ -583,6 +586,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let said = match action {
                 HoursAction::On => hours_cmd::on(dirs, clock.now())?,
                 HoursAction::Off => hours_cmd::off(dirs)?,
+                HoursAction::Bridge => {
+                    let vault = Vault::open(&Config::load(dirs)?.vault)?;
+                    hours_bridge::pass(dirs, &vault, clock.now())?.said()
+                }
             };
             println!("{}", terminal(&said));
             Ok(())

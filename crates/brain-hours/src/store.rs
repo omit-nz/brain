@@ -299,14 +299,37 @@ impl Hours {
         Ok(Directory { clients, projects })
     }
 
+    /// Runs `work` as one change: everything it writes is kept, or on a failure none of it.
+    pub fn transaction<T>(&self, work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = work()?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// One kept value, by its key.
+    pub fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
+        let value = "SELECT value FROM settings WHERE key = ?1";
+        Ok(self.conn.query_row(value, [key], |r| r.get(0)).optional()?)
+    }
+
+    /// Keeps `value` under `key`, or forgets the key.
+    pub fn set_setting(&self, key: &str, value: Option<&str>) -> anyhow::Result<()> {
+        match value {
+            None => self
+                .conn
+                .execute("DELETE FROM settings WHERE key = ?1", [key])?,
+            Some(value) => self.conn.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?,
+        };
+        Ok(())
+    }
+
     pub fn switch(&self) -> anyhow::Result<Switch> {
-        let value: Option<String> = self
-            .conn
-            .query_row("SELECT value FROM settings WHERE key = ?1", [SWITCH], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        Ok(match value.as_deref() {
+        Ok(match self.setting(SWITCH)?.as_deref() {
             Some("on") => Switch::On,
             Some(_) => Switch::Off,
             None => Switch::Unasked,
@@ -319,16 +342,13 @@ impl Hours {
 
     /// Keeps the person's answer. `Unasked` forgets it, so the window may ask again.
     pub fn set_switch(&self, switch: Switch) -> anyhow::Result<()> {
-        match switch {
-            Switch::Unasked => self
-                .conn
-                .execute("DELETE FROM settings WHERE key = ?1", [SWITCH])?,
-            Switch::On | Switch::Off => self.conn.execute(
-                "INSERT INTO settings(key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![SWITCH, if switch == Switch::On { "on" } else { "off" }],
-            )?,
-        };
-        Ok(())
+        self.set_setting(
+            SWITCH,
+            match switch {
+                Switch::Unasked => None,
+                Switch::On => Some("on"),
+                Switch::Off => Some("off"),
+            },
+        )
     }
 }
