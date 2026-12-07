@@ -48,11 +48,11 @@ that named a session it deletes.
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
 counts only and reads neither. To remove everything brain has recorded, delete the two files and
 their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
-reported and, from the next release, the slips and which asks brain showed to whom, by the ask's id
+reported, the slips and which asks brain showed to whom, by the ask's id
 and the session name, written at the read and dropped by the daemon after a week
 ([usage.md](usage.md)).
 
-From the next release, each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
+Each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
 when the reader last read, the room and the reader's name, so a post addressed to it can tell where
 it reads and whether it is still there. The file stays on your machine and is replaced at the next
 read; the daemon deletes one older than a week unless it is the newest of its reader's name. If you
