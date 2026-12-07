@@ -181,3 +181,132 @@ fn a_failed_transaction_keeps_nothing() {
     assert_eq!(h.directory().unwrap().clients.len(), 1);
     assert_eq!(h.setting("mark").unwrap().as_deref(), Some("1"));
 }
+
+/// What places hours is counted as it changes, so hours already placed can be read again; what
+/// places nothing (a contact, a mark, the same thing said twice) is not.
+#[test]
+fn a_directory_change_is_counted_and_nothing_else_is() {
+    let (_d, h) = hours();
+    let version = || h.setting("directory_version").unwrap();
+    assert_eq!(version().as_deref(), Some("0"));
+    let quiet = Client {
+        active: false,
+        ..client("c1", "Acme Ltd", false)
+    };
+    type Write<'a> = Box<dyn Fn() + 'a>;
+    let writes: Vec<(&str, bool, Write)> = vec![
+        (
+            "a client",
+            true,
+            Box::new(|| h.client_add(&client("c1", "Acme", false)).unwrap()),
+        ),
+        (
+            "the same client",
+            false,
+            Box::new(|| h.client_add(&client("c1", "Acme", false)).unwrap()),
+        ),
+        (
+            "its name",
+            true,
+            Box::new(|| h.client_add(&client("c1", "Acme Ltd", false)).unwrap()),
+        ),
+        (
+            "no longer active",
+            true,
+            Box::new(|| h.client_add(&quiet).unwrap()),
+        ),
+        (
+            "a mark",
+            false,
+            Box::new(|| assert_eq!(h.client_mark("c1", true, 1).unwrap(), Loosen::Done)),
+        ),
+        (
+            "a contact",
+            false,
+            Box::new(|| h.contact_add("c1", "ana@acme.example.test").unwrap()),
+        ),
+        (
+            "a domain",
+            true,
+            Box::new(|| h.domain_add("c1", "acme.example.test").unwrap()),
+        ),
+        (
+            "the same domain",
+            false,
+            Box::new(|| h.domain_add("c1", "acme.example.test").unwrap()),
+        ),
+        (
+            "a project",
+            true,
+            Box::new(|| h.project_add("p1", "c1", "App").unwrap()),
+        ),
+        (
+            "the same project",
+            false,
+            Box::new(|| h.project_add("p1", "c1", "App").unwrap()),
+        ),
+        (
+            "its name",
+            true,
+            Box::new(|| h.project_add("p1", "c1", "The app").unwrap()),
+        ),
+        (
+            "a sign",
+            true,
+            Box::new(|| h.sign_add("p1", SignKind::Word, "kiln").unwrap()),
+        ),
+        (
+            "the same sign",
+            false,
+            Box::new(|| h.sign_add("p1", SignKind::Word, "kiln").unwrap()),
+        ),
+        (
+            "a removal asked for",
+            false,
+            Box::new(|| assert_eq!(h.client_remove("c1", 2).unwrap(), Loosen::Asked)),
+        ),
+        (
+            "a no",
+            false,
+            Box::new(|| {
+                let req = h.loosen_waiting().unwrap().unwrap();
+                h.loosen_answer(req.id, false).unwrap();
+            }),
+        ),
+        (
+            "a yes",
+            true,
+            Box::new(|| {
+                h.client_remove("c1", 3).unwrap();
+                let req = h.loosen_waiting().unwrap().unwrap();
+                h.loosen_answer(req.id, true).unwrap();
+            }),
+        ),
+        (
+            "another client",
+            true,
+            Box::new(|| h.client_add(&client("c2", "Borealis", false)).unwrap()),
+        ),
+        (
+            "its project's client",
+            true,
+            Box::new(|| {
+                h.client_add(&client("c3", "Corvid", false)).unwrap();
+                h.project_add("p2", "c2", "Kiln").unwrap();
+                let before = version();
+                h.project_add("p2", "c3", "Kiln").unwrap();
+                assert_ne!(version(), before, "a project moved to another client");
+            }),
+        ),
+        (
+            "a removal",
+            true,
+            Box::new(|| assert_eq!(h.client_remove("c2", 4).unwrap(), Loosen::Done)),
+        ),
+    ];
+    for (what, counted, write) in writes {
+        let before = version();
+        write();
+        assert_eq!(version() != before, counted, "{what}");
+    }
+}

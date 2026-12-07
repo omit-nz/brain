@@ -689,3 +689,164 @@ fn hours_windows_wait_for_a_running_pass() {
     fs::remove_file(&waiting).unwrap();
     until("the window", || shown(&b.h).len() == 1, || d.stderr());
 }
+
+/// Two days after `NOW`: a pass then reads again only what ended after `NOW - DAY`, unless the
+/// directory changed.
+const LATER: i64 = NOW + 2 * DAY;
+
+fn on_site(uid: &'static str, title: &'static str, start: i64) -> Seg {
+    Seg {
+        url: "https://corvid.example.test/board",
+        ..seg(uid, "test.browser", title, start, 60)
+    }
+}
+
+fn week_of(seconds: i64) -> i64 {
+    let at = jiff::Timestamp::from_second(seconds).unwrap();
+    brain_platform::clock::week_start(at, &jiff::tz::TimeZone::system()).as_millisecond()
+}
+
+/// A repository named as a project's sign after its hours were counted places them at the next
+/// pass, however old they are.
+#[test]
+fn adding_a_repo_sign_reclaims_unassigned() {
+    let typed = ago(3 * DAY);
+    let start = (typed.as_second() / 300 + 1) * 300;
+    let b = Bridge::with(&[seg("term", "test.term", "zsh", start, 20)]);
+    b.h.run(&["transcripts", "on"]);
+    let text = [
+        turn(
+            "s1",
+            "u1",
+            &work("kiln"),
+            ago(3 * DAY + 3_600),
+            "start here",
+            "ok",
+        ),
+        turn("s1", "u2", &work("kiln"), typed, "and now this", "done"),
+    ]
+    .concat();
+    session(&b.h, "-work-kiln", "s1", &text);
+    b.h.run(&["transcripts", "run"]);
+    let now = ago(0).as_second();
+    assert_eq!(b.pass(now), "hours: segments 1, pieces 1, placed 0");
+    // Nothing changed, so what ended days ago is not read again.
+    assert_eq!(b.pass(now), "hours: segments 0, pieces 0, placed 0");
+
+    b.h.run(&["clients", "project", "kiln", "c2", "Kiln"]);
+    b.h.run(&["clients", "sign", "kiln", "repo", &work("kiln")]);
+    assert_eq!(b.pass(now), "hours: segments 1, pieces 1, placed 1");
+    assert_eq!(
+        b.placed(),
+        vec![("term".to_string(), Some("c2".to_string()))]
+    );
+    assert_eq!(b.pass(now), "hours: segments 0, pieces 0, placed 0");
+}
+
+/// A room's client line naming a client the list did not have yet places its lines once the
+/// client is added.
+#[test]
+fn adding_a_client_reclaims_its_room_lines() {
+    let b = Bridge::with(&[seg("mux", "test.mux", "zsh", T, 120)]);
+    let local = jiff::Timestamp::from_second(T + 60)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::system());
+    let quote = format!("robin {}: yes, ship it.", local.strftime("%H:%M"));
+    for (at, text) in [(T - 3_600, "client: c3"), (T + 200, quote.as_str())] {
+        let now = stamp(at);
+        b.h.run(&[
+            "--now",
+            &now,
+            "room",
+            "post",
+            "--room",
+            "lane-kiln",
+            "--as",
+            "chief",
+            text,
+        ]);
+    }
+    assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 0");
+    b.h.run(&["clients", "add", "c3", "Corvid"]);
+    assert_eq!(b.pass(LATER), "hours: segments 1, pieces 1, placed 1");
+    assert_eq!(
+        b.placed(),
+        vec![("mux".to_string(), Some("c3".to_string()))]
+    );
+}
+
+/// Reading again after a directory change rewrites what the rules placed in open weeks and
+/// nothing else: not a reviewed week, and not what a model, the person or an import placed.
+#[test]
+fn recompute_leaves_model_person_import_and_locked() {
+    let b = Bridge::with(&[
+        on_site("locked", "Home", T - 14 * DAY),
+        on_site("open", "Home", T),
+    ]);
+    assert_eq!(b.pass(NOW), "hours: segments 2, pieces 2, placed 0");
+    let conn = b.hours();
+    conn.execute(
+        "INSERT INTO weeks(start_ms, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",
+        [week_of(T - 14 * DAY)],
+    )
+    .unwrap();
+    for (n, source) in ["model", "person", "import"].into_iter().enumerate() {
+        let start = (T + 600 * (n as i64 + 1)) * 1000;
+        conn.execute(
+            "INSERT INTO hour_spans(key, start_ms, end_ms, client_id, app_type, source,
+                 first_client, written_at_ms) VALUES (?1, ?2, ?3, 'c1', 'other', ?1, 'c1', 5)",
+            rusqlite::params![source, start, start + 60_000],
+        )
+        .unwrap();
+    }
+    let others = |b: &Bridge| -> Vec<Span> {
+        let spans = b.spans().into_iter();
+        spans.filter(|s| !s.0.starts_with("seg:")).collect()
+    };
+    let before = others(&b);
+    assert_eq!(before.len(), 3);
+
+    b.h.run(&["clients", "domain", "c2", "corvid.example.test"]);
+    assert_eq!(b.pass(LATER), "hours: segments 2, pieces 1, placed 1");
+    let want = vec![
+        ("locked".to_string(), None),
+        ("open".to_string(), Some("c2".to_string())),
+    ];
+    let spans = b.spans().into_iter();
+    let segments: Vec<_> = spans
+        .filter(|s| s.0.starts_with("seg:"))
+        .map(|s| (s.0.split(':').nth(2).unwrap().to_string(), s.3))
+        .collect();
+    assert_eq!(segments, want);
+    assert_eq!(others(&b), before);
+}
+
+/// The client first placed follows a reading again until the person was asked about the week, and
+/// stays from then on, so a move the directory made after the ask counts as one.
+#[test]
+fn recompute_keeps_frozen_first_client() {
+    let b = Bridge::with(&[
+        on_site("asked", "Acme", T - 14 * DAY),
+        on_site("fresh", "Acme", T),
+    ]);
+    assert_eq!(b.pass(NOW), "hours: segments 2, pieces 2, placed 2");
+    b.hours()
+        .execute(
+            "INSERT INTO weeks(start_ms, asked_at_ms) VALUES (?1, 1)",
+            [week_of(T - 14 * DAY)],
+        )
+        .unwrap();
+    b.h.run(&["clients", "domain", "c2", "corvid.example.test"]);
+    assert_eq!(b.pass(LATER), "hours: segments 2, pieces 2, placed 2");
+    let conn = b.hours();
+    let mut stmt = conn
+        .prepare("SELECT client_id, first_client FROM hour_spans ORDER BY start_ms")
+        .unwrap();
+    let placed: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let pair = |now: &str, first: &str| (now.to_string(), first.to_string());
+    assert_eq!(placed, vec![pair("c2", "c1"), pair("c2", "c2")]);
+}

@@ -51,6 +51,34 @@ CREATE TABLE loosen_requests(
 
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
+-- Whatever places hours, counted as it changes: hours already placed are read again once the
+-- count has moved. A contact and a no-ai mark place nothing. A client's domains, projects and
+-- signs go only with the client.
+INSERT INTO settings(key, value) VALUES ('directory_version', '0');
+CREATE TRIGGER client_added AFTER INSERT ON clients BEGIN
+    UPDATE settings SET value = value + 1 WHERE key = 'directory_version';
+END;
+CREATE TRIGGER client_removed AFTER DELETE ON clients BEGIN
+    UPDATE settings SET value = value + 1 WHERE key = 'directory_version';
+END;
+CREATE TRIGGER client_changed AFTER UPDATE OF name, active ON clients
+WHEN old.name IS NOT new.name OR old.active IS NOT new.active BEGIN
+    UPDATE settings SET value = value + 1 WHERE key = 'directory_version';
+END;
+CREATE TRIGGER domain_added AFTER INSERT ON client_domains BEGIN
+    UPDATE settings SET value = value + 1 WHERE key = 'directory_version';
+END;
+CREATE TRIGGER project_added AFTER INSERT ON projects BEGIN
+    UPDATE settings SET value = value + 1 WHERE key = 'directory_version';
+END;
+CREATE TRIGGER project_changed AFTER UPDATE OF client_id, name ON projects
+WHEN old.client_id IS NOT new.client_id OR old.name IS NOT new.name BEGIN
+    UPDATE settings SET value = value + 1 WHERE key = 'directory_version';
+END;
+CREATE TRIGGER sign_added AFTER INSERT ON project_signs BEGIN
+    UPDATE settings SET value = value + 1 WHERE key = 'directory_version';
+END;
+
 -- Time placed on a client, or left unassigned for the person's review. A key names where the
 -- span came from (a segment piece, an import's own id), so writing it again replaces it.
 CREATE TABLE hour_spans(
