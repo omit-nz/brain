@@ -31,7 +31,8 @@ fn own(p: &Post, reader: &str) -> bool {
 
 /// What a watch takes from the unseen posts: one it cannot read, so it is named; its reader's
 /// own, to be marked seen unprinted; and any other with words in it that, under `named`, names
-/// the reader or is addressed to it, so a reader watching as `ana [c4e2a9]` keeps "For ana". A
+/// the reader or is addressed to it, so a reader watching as `ana [c4e2a9]` keeps "For ana", and
+/// a slip naming it by any session's suffix, since an asker's later session carries the ask on. A
 /// post still empty is left for the write that fills it.
 pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
     match &p.read {
@@ -42,7 +43,9 @@ pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
                     && (!named
                         || room::names(&m.title, reader)
                         || room::names(&m.body, reader)
-                        || crate::asks::addressees(&m.body).contains(&crate::asks::name(reader))))
+                        || crate::asks::addressees(&m.body).contains(&crate::asks::name(reader))
+                        || (m.slip_of.is_some()
+                            && room::names(&m.body, &crate::asks::name(reader)))))
         }
     }
 }

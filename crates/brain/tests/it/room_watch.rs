@@ -219,6 +219,22 @@ fn a_named_watch_under_a_suffixed_name_keeps_a_post_for_it() {
 }
 
 #[test]
+fn a_named_watch_keeps_a_slip_for_an_earlier_session_of_its_name() {
+    let h = home();
+    put(
+        &h,
+        "20261206T072436Z-slip.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    let w = Watch::start(&h, &["--as", "bo [d1e2f3]", "--named"], &[]);
+    assert!(
+        w.next(BOUND)
+            .unwrap()
+            .contains("Slip: bo [c4e2a9] asked ana")
+    );
+}
+
+#[test]
 fn an_empty_post_is_read_again_once_written() {
     let h = home();
     let w = Watch::start(&h, &["--as", "reader"], &[]);
