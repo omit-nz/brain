@@ -10,13 +10,15 @@ brain keeps a folder of your Markdown notes searchable on your own computer, and
 - Rooms, so AI sessions on one computer can leave each other messages, hear a room live, and have a post for a session reach the room it reads; an ask that session was never shown is raised (`brain slips`) ([rooms.md](rooms.md)).
 - Sharing: nothing is shared until you choose one folder, which a window asks you to confirm (macOS only at first); `search_company` finds only what is in it. Nothing is sent to anyone yet.
 - What a search missed or showed wrong, reported by a session or by you (`brain misses`).
-- Your clients, and a week's hours per client (`brain clients`, `brain hours`). Hours turn on only on macOS for now, and are counted from the file an earlier app on this computer kept: brain records no time itself yet. Your AI can put any stretch of time on a client, or take it out of the count.
+- Your clients, and a week's hours per client (`brain clients`, `brain hours`). Hours turn on only on macOS for now, and are counted from the file an earlier app on this computer kept, once you name it as `[hours] old_capture` in `config.toml`: brain records no time itself yet. Your AI can put any stretch of time on a client, or take it out of the count.
 - A Claude Code plugin: a session starts with the notes due for review and the memory indexes you name. What brain reads and decides at each hook is kept on your computer ([docs/traces.md](traces.md) says what, and when it is dropped); the check of a written note keeps nothing.
 - Note guards: when Claude Code writes a note, brain says what the write put wrong and offers the fix. It never stops a save. This needs the plugin, which `brain connect claude-code` installs.
 - Your past Claude Code sessions, read into a store of their own and searched after your notes ([sessions.md](sessions.md)).
 - Copies of Claude Code's auto-memory that follow their sources (`brain memory follow`), and, once you say yes, memory indexes kept short enough to load ([memory.md](memory.md)).
 - Import of a learning-loop vault.
 - `brain setup`, and `/brain:setup` in Claude Code: your notes folder, the index and the settings in one step.
+- A list of your recorded meetings, and opening one (`brain meetings`). Recording takes the meet extension, built from a checkout ([commands.md](commands.md)).
+- A daily count of brain's own use, sent to omit unless you turn it off ([usage.md](usage.md)).
 - Signed releases and updates.
 
 brain is pre-1.0 and early. A Mac with Apple silicon is the platform it is used on. Linux and Windows builds are published and tested in CI; connecting an AI tool is not supported on Windows yet.

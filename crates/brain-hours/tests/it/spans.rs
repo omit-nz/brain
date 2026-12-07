@@ -24,7 +24,6 @@ fn hours() -> (TempDir, Hours) {
             id: id.into(),
             name: name.into(),
             active: true,
-            no_ai: false,
         })
         .unwrap();
     }
@@ -219,7 +218,6 @@ fn a_weaker_reading_leaves_a_placed_span() {
         id: "a".into(),
         name: "Acme".into(),
         active: false,
-        no_ai: false,
     };
     h.client_add(&acme).unwrap();
     assert_eq!(h.put_span(&rules(None, None)).unwrap(), Put::Replaced);
@@ -228,7 +226,7 @@ fn a_weaker_reading_leaves_a_placed_span() {
     acme.active = true;
     h.client_add(&acme).unwrap();
     h.put_span(&line).unwrap();
-    h.client_remove("a", 1).unwrap();
+    h.client_remove("a").unwrap();
     assert_eq!(h.put_span(&rules(None, None)).unwrap(), Put::Replaced);
 
     // Only the rules' own reading is held to this: the person's word replaces what it names.
@@ -244,6 +242,7 @@ fn the_app_rule_is_read_back_as_the_last_rule() {
     let (_d, h) = hours();
     let rules = |client: Option<&str>, rule| Span {
         rule,
+        app_type: AppType::Other,
         ..span("k", 0, 10, client, Source::Rules)
     };
     h.put_span(&rules(Some("a"), Some(Rule::App))).unwrap();
@@ -252,6 +251,38 @@ fn the_app_rule_is_read_back_as_the_last_rule() {
     let title = rules(Some("b"), Some(Rule::Title));
     assert_eq!(h.put_span(&title).unwrap(), Put::Replaced);
     assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (0, 10));
+}
+
+/// The app's time is read again once the app is a terminal or an editor: the capture and the
+/// sign that placed it are still there to read. Time placed by what was typed, or by a title,
+/// is kept through a change of kind and back, since what was typed may be gone.
+#[test]
+fn an_app_span_whose_app_is_now_a_terminal_is_read_again() {
+    let (_d, h) = hours();
+    let rules = |client: Option<&str>, rule, app_type| Span {
+        rule,
+        app_type,
+        ..span("k", 0, 10, client, Source::Rules)
+    };
+    for now in [AppType::Terminal, AppType::Editor] {
+        h.put_span(&rules(Some("a"), Some(Rule::App), AppType::Other))
+            .unwrap();
+        let again = rules(None, None, now);
+        assert_eq!(h.put_span(&again).unwrap(), Put::Replaced, "{now:?}");
+        assert_eq!(minutes(&h, "a"), 0, "{now:?}");
+    }
+    for (rule, was, now) in [
+        (Rule::Repository, AppType::Terminal, AppType::Other),
+        (Rule::Line, AppType::Editor, AppType::Browser),
+        (Rule::Title, AppType::Other, AppType::Terminal),
+    ] {
+        h.put_span(&rules(Some("a"), Some(rule), was)).unwrap();
+        for app_type in [now, was] {
+            let again = rules(None, None, app_type);
+            assert_eq!(h.put_span(&again).unwrap(), Put::Kept, "{rule:?}");
+            assert_eq!(minutes(&h, "a"), 10, "{rule:?}");
+        }
+    }
 }
 
 /// Time the person placed on a client since removed is theirs to place again, not a client
@@ -263,7 +294,7 @@ fn a_removed_clients_time_is_unassigned() {
         .unwrap();
     h.put_span(&span("i", 20, 30, Some("b"), Source::Import))
         .unwrap();
-    h.client_remove("a", 1).unwrap();
+    h.client_remove("a").unwrap();
     let day = h.day_totals(monday()).unwrap();
     let names: Vec<&str> = day.clients.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["Bolt"]);
@@ -337,7 +368,6 @@ fn a_removed_client_keeps_nothing_when_added_again() {
         id: "a".into(),
         name: "Acme".into(),
         active: true,
-        no_ai: false,
     };
     h.put_span(&web("open", 0, Some("a"), Some(Rule::Web)))
         .unwrap();
@@ -347,7 +377,7 @@ fn a_removed_client_keeps_nothing_when_added_again() {
         .unwrap();
     h.lock_week(monday() + WEEK * MIN, 1).unwrap();
 
-    h.client_remove("a", 2).unwrap();
+    h.client_remove("a").unwrap();
     h.client_add(&acme).unwrap();
     // The reading again finds nothing for the site, now that its domain went with the client.
     assert_eq!(
@@ -358,26 +388,27 @@ fn a_removed_client_keeps_nothing_when_added_again() {
     // A reviewed week is as the person left it.
     let reviewed = h.day_totals(monday() + WEEK * MIN).unwrap();
     assert_eq!(reviewed.clients[0].client_id, "a");
+}
 
-    // A marked client goes by the person's yes, and keeps nothing either.
-    h.put_span(&web("marked", 60, Some("a"), Some(Rule::Web)))
-        .unwrap();
-    h.client_mark("a", true, 3).unwrap();
-    h.client_remove("a", 4).unwrap();
-    // An unmark asked while the removal waits is about the client removed, not one added back.
-    h.client_mark("a", false, 5).unwrap();
-    let asked = h.loosen_waiting().unwrap().unwrap();
-    h.loosen_answer(asked.id, true).unwrap();
-    h.client_add(&Client {
-        no_ai: true,
-        ..acme.clone()
+/// A removal is one change: where the client cannot be taken off the list, its time stays on it.
+#[test]
+fn a_removal_that_fails_leaves_the_time_placed() {
+    let (d, h) = hours();
+    h.put_span(&Span {
+        rule: Some(Rule::Web),
+        ..span("open", 0, 10, Some("a"), Source::Rules)
     })
     .unwrap();
-    assert_eq!(
-        h.put_span(&web("marked", 60, None, None)).unwrap(),
-        Put::Replaced
-    );
-    assert_eq!(h.loosen_waiting().unwrap(), None);
+    rusqlite::Connection::open(d.path().join("hours.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stays BEFORE DELETE ON clients BEGIN
+                 SELECT RAISE(ABORT, 'it stays');
+             END;",
+        )
+        .unwrap();
+    assert!(h.client_remove("a").is_err());
+    assert_eq!(minutes(&h, "a"), 10);
 }
 
 #[test]

@@ -768,9 +768,11 @@ struct HoursArgs {
     to: Option<String>,
 }
 
+// An argument it does not take is refused, so no agent believes brain kept it.
 #[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ClientsArgs {
-    /// add, domain, contact, mark, unmark, remove, project, sign or list.
+    /// add, domain, contact, remove, project, sign or list.
     action: String,
     /// The client's id: for add, the id their own records give it.
     client: Option<String>,
@@ -784,8 +786,6 @@ struct ClientsArgs {
     /// The domain, the contact, or the sign's value.
     #[serde(serialize_with = "calls::counted_if_given")]
     value: Option<String>,
-    /// For add: keep this client's screens and name from any AI model.
-    no_ai: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1307,7 +1307,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The clients this person's hours are placed on: add one, its domains, contacts, projects and signs (repo, url, word, branch, app), mark it no-ai, or list them. Unmarking or removing a no-ai client asks the person in a window."
+        description = "The clients this person's hours are placed on: add one, its domains, contacts, projects and signs (repo, url, word, branch, app), remove one, or list them."
     )]
     async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
         self.blocking("clients", a, |s, a| {
@@ -1319,7 +1319,6 @@ impl Server {
                 "add" => Action::Add {
                     id: need(a.client.clone(), "client")?,
                     name: need(a.name.clone(), "name")?,
-                    no_ai: a.no_ai.unwrap_or(false),
                 },
                 "domain" => Action::Domain {
                     client: need(a.client.clone(), "client")?,
@@ -1328,12 +1327,6 @@ impl Server {
                 "contact" => Action::Contact {
                     client: need(a.client.clone(), "client")?,
                     contact: need(a.value.clone(), "value")?,
-                },
-                "mark" => Action::Mark {
-                    client: need(a.client.clone(), "client")?,
-                },
-                "unmark" => Action::Unmark {
-                    client: need(a.client.clone(), "client")?,
                 },
                 "remove" => Action::Remove {
                     client: need(a.client.clone(), "client")?,
@@ -1350,11 +1343,11 @@ impl Server {
                 },
                 "list" => Action::List,
                 other => anyhow::bail!(
-                    "{other} is not an action: add, domain, contact, mark, unmark, remove, project, sign or list"
+                    "{other} is not an action: add, domain, contact, remove, project, sign or list"
                 ),
             };
             let hours = brain_hours::Hours::open(&s.dirs.data)?;
-            crate::clients_cmd::apply(&hours, action, s.clock.now().as_millisecond())
+            crate::clients_cmd::apply(&hours, action)
         })
         .await
     }

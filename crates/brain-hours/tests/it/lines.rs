@@ -298,7 +298,6 @@ fn client(id: &str, name: &str) -> DirectoryClient {
         id: id.into(),
         name: name.into(),
         active: true,
-        no_ai: false,
         domains: Vec::new(),
         contacts: Vec::new(),
     }
@@ -512,7 +511,6 @@ fn line_text_never_reaches_hours_db() {
         id: "a".into(),
         name: "Acme".into(),
         active: true,
-        no_ai: false,
     })
     .unwrap();
     let canary = "plover-quartz-seven";

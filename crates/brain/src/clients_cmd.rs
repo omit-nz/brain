@@ -1,13 +1,11 @@
 //! The client list hours are placed on, for `brain clients` and the `clients` tool alike: both
-//! reach `apply`, so an agent can add and tighten exactly as the person can, and loosen as little.
+//! reach `apply`, so an agent can do with it what the person can.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use brain_hours::{Client, Hours, Loosen, LoosenKind, SignKind};
+use brain_hours::{Client, Hours, SignKind};
 use brain_index::db;
-use brain_platform::dialog;
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
 
@@ -16,7 +14,6 @@ pub enum Action {
     Add {
         id: String,
         name: String,
-        no_ai: bool,
     },
     Domain {
         client: String,
@@ -25,12 +22,6 @@ pub enum Action {
     Contact {
         client: String,
         contact: String,
-    },
-    Mark {
-        client: String,
-    },
-    Unmark {
-        client: String,
     },
     Remove {
         client: String,
@@ -64,8 +55,8 @@ fn fits(texts: &[&str]) -> anyhow::Result<()> {
     if texts.iter().any(|t| t.chars().count() > TEXT_CHARS) {
         bail!("a name, id or value is at most {TEXT_CHARS} characters");
     }
-    // A line break in a name would read as another client's line in the list and as brain's own
-    // words in a window, and so would text a direction mark turns around.
+    // A line break in a name would read as another client's line in the list, and text a
+    // direction mark turns around would read as other words.
     if texts.iter().any(|t| t.chars().any(breaks_line)) {
         bail!("a name, id or value is one line of plain text");
     }
@@ -83,15 +74,13 @@ fn breaks_line(c: char) -> bool {
         || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-pub fn apply(hours: &Hours, action: Action, now_ms: i64) -> anyhow::Result<String> {
+pub fn apply(hours: &Hours, action: Action) -> anyhow::Result<String> {
     match &action {
-        Action::Add { id, name, .. } => fits(&[id, name])?,
+        Action::Add { id, name } => fits(&[id, name])?,
         Action::Domain { client, domain: v } | Action::Contact { client, contact: v } => {
             fits(&[client, v])?
         }
-        Action::Mark { client } | Action::Unmark { client } | Action::Remove { client } => {
-            fits(&[client])?
-        }
+        Action::Remove { client } => fits(&[client])?,
         Action::Project { id, client, name } => fits(&[id, client, name])?,
         Action::Sign {
             project,
@@ -101,24 +90,13 @@ pub fn apply(hours: &Hours, action: Action, now_ms: i64) -> anyhow::Result<Strin
         Action::ImportOld { .. } | Action::List => {}
     }
     Ok(match action {
-        Action::Add { id, name, no_ai } => {
+        Action::Add { id, name } => {
             hours.client_add(&Client {
                 id: id.clone(),
                 name: name.clone(),
                 active: true,
-                no_ai,
             })?;
-            let dir = hours.directory()?;
-            match dir
-                .client(&id)
-                .map(|c| &c.name)
-                .filter(|kept| **kept != name)
-            {
-                None => format!("clients: {name} ({id}) is on the list"),
-                Some(kept) => format!(
-                    "clients: {kept} ({id}) is on the list; it is marked no-ai, so it keeps its name"
-                ),
-            }
+            format!("clients: {name} ({id}) is on the list")
         }
         Action::Domain { client, domain } => {
             hours.domain_add(&client, &domain)?;
@@ -128,16 +106,14 @@ pub fn apply(hours: &Hours, action: Action, now_ms: i64) -> anyhow::Result<Strin
             hours.contact_add(&client, &contact)?;
             format!("clients: a contact of {client} is kept, to keep it out of a model")
         }
-        Action::Mark { client } => {
-            hours.client_mark(&client, true, now_ms)?;
-            format!("clients: {client} is marked no-ai")
+        Action::Remove { client } => {
+            let dir = hours.directory()?;
+            let c = dir
+                .client(&client)
+                .with_context(|| format!("no client {client}"))?;
+            hours.client_remove(&client)?;
+            format!("clients: {} is off the list", c.name)
         }
-        Action::Unmark { client } => loosen(hours, &client, "unmark", |h| {
-            h.client_mark(&client, false, now_ms)
-        })?,
-        Action::Remove { client } => loosen(hours, &client, "remove", |h| {
-            h.client_remove(&client, now_ms)
-        })?,
         Action::Project { id, client, name } => {
             hours.project_add(&id, &client, &name)?;
             format!("clients: project {name} ({id}) is {client}'s")
@@ -159,34 +135,6 @@ pub fn apply(hours: &Hours, action: Action, now_ms: i64) -> anyhow::Result<Strin
     })
 }
 
-/// Carries out a change that loosens a mark only through the person's window: on a computer
-/// with no window it is refused, not left waiting.
-fn loosen(
-    hours: &Hours,
-    client: &str,
-    verb: &str,
-    act: impl FnOnce(&Hours) -> anyhow::Result<Loosen>,
-) -> anyhow::Result<String> {
-    let dir = hours.directory()?;
-    let c = dir
-        .client(client)
-        .with_context(|| format!("no client {client}"))?;
-    if c.no_ai && !dialog::can_ask() {
-        bail!(
-            "{} is marked no-ai, and only the person's yes in a window may {verb} it; this computer cannot open one",
-            c.name
-        );
-    }
-    let name = c.name.clone();
-    Ok(match act(hours)? {
-        Loosen::Done if verb == "remove" => format!("clients: {name} is off the list"),
-        Loosen::Done => format!("clients: {name} is not marked no-ai"),
-        Loosen::Asked => format!(
-            "clients: {name} is marked no-ai, so a window asks the person before brain does it"
-        ),
-    })
-}
-
 /// The row of the old capture's client file that holds its list, as that app names it.
 const OLD_LIST: &str = "match-index:5";
 
@@ -198,12 +146,12 @@ struct OldList {
     emails: Vec<OldEmail>,
     #[serde(default)]
     domains: Vec<OldDomain>,
-    #[serde(default)]
     companies: Vec<OldCompany>,
     #[serde(default)]
     contacts: Vec<OldContact>,
-    /// The clients kept from AI, with their sites and people; one release called it `nda`.
-    #[serde(alias = "nda")]
+    /// The clients the old app kept from AI, read for their sites and people, some of which are
+    /// listed nowhere else; one release called it `nda`.
+    #[serde(alias = "nda", deserialize_with = "Option::deserialize")]
     no_ai: Option<Vec<OldNoAi>>,
 }
 
@@ -228,7 +176,6 @@ struct OldCompany {
     id: String,
     #[serde(default)]
     name: String,
-    ai_context_cap: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -251,9 +198,8 @@ struct OldNoAi {
 }
 
 /// Adds the clients in the old capture's client file that the list does not hold, each under
-/// the id it had, with its sites, its people and its no-ai mark. A client already here keeps its
-/// name and its mark, and gains a mark the old list gives it: nothing is loosened. A file that
-/// does not say which clients are kept from AI adds nothing.
+/// the id it had, with its sites and its people. A client already here keeps its name, and gains
+/// the sites and people the file has for it.
 fn import_old(hours: &Hours, file: &Path) -> anyhow::Result<String> {
     let conn = db::open_read_only(file)?
         .with_context(|| format!("there is no file at {}", file.display()))?;
@@ -270,23 +216,11 @@ fn import_old(hours: &Hours, file: &Path) -> anyhow::Result<String> {
         .with_context(unreadable)?;
     let list: OldList =
         serde_json::from_str(&json.with_context(unreadable)?).with_context(unreadable)?;
-    let Some(kept) = &list.no_ai else {
-        bail!(
-            "{} does not say which clients are kept from AI, so nothing is added: the list cannot be checked",
-            file.display()
-        );
-    };
-    let capped = list
-        .companies
-        .iter()
-        .filter(|c| c.ai_context_cap.as_deref() == Some("none"));
-    let marked: BTreeSet<&str> = capped
-        .map(|c| c.id.as_str())
-        .chain(kept.iter().map(|k| k.company_id.as_str()))
-        .collect();
+    // The old app writes `null` when its server sent it no such list.
+    let kept = list.no_ai.as_deref().unwrap_or_default();
 
     let before = hours.directory()?;
-    let (mut added, mut added_marked, mut unnamed) = (0, 0, 0);
+    let (mut added, mut unnamed) = (0, 0);
     for c in list
         .companies
         .iter()
@@ -296,24 +230,12 @@ fn import_old(hours: &Hours, file: &Path) -> anyhow::Result<String> {
             unnamed += 1;
             continue;
         }
-        let no_ai = marked.contains(c.id.as_str());
         hours.client_add(&Client {
             id: c.id.clone(),
             name: c.name.clone(),
             active: true,
-            no_ai,
         })?;
         added += 1;
-        added_marked += usize::from(no_ai);
-    }
-    let mut more_marked = 0;
-    for c in before
-        .clients
-        .iter()
-        .filter(|c| !c.no_ai && marked.contains(c.id.as_str()))
-    {
-        hours.client_mark(&c.id, true, 0)?;
-        more_marked += 1;
     }
 
     let now = hours.directory()?;
@@ -346,11 +268,8 @@ fn import_old(hours: &Hours, file: &Path) -> anyhow::Result<String> {
 
     let mut said = match added {
         0 => "clients: nothing new in the old list".to_string(),
-        n => format!("clients: {n} added from the old list, {added_marked} of them marked no-ai"),
+        n => format!("clients: {n} added from the old list"),
     };
-    if more_marked > 0 {
-        said.push_str(&format!("; {more_marked} more marked no-ai"));
-    }
     if unnamed > 0 {
         said.push_str(&format!("; {unnamed} left out for its name"));
     }
@@ -362,19 +281,9 @@ fn list(hours: &Hours) -> anyhow::Result<String> {
     if dir.clients.is_empty() {
         return Ok("clients: none yet".into());
     }
-    let waiting = hours.loosen_all_waiting()?;
     let mut lines = Vec::new();
     for c in &dir.clients {
         let mut line = format!("{}  {}", c.id, c.name);
-        if c.no_ai {
-            line.push_str("  no-ai");
-        }
-        for r in waiting.iter().filter(|r| r.client_id == c.id) {
-            line.push_str(match r.kind {
-                LoosenKind::Unmark => "  unmark waits for your yes",
-                LoosenKind::Remove => "  removal waits for your yes",
-            });
-        }
         if !c.domains.is_empty() {
             line.push_str(&format!("  {}", c.domains.join(" ")));
         }
@@ -415,11 +324,10 @@ mod tests {
             let add = Action::Add {
                 id: format!("c{n}"),
                 name: "n".repeat(190),
-                no_ai: false,
             };
-            apply(&hours, add, 0).unwrap();
+            apply(&hours, add).unwrap();
         }
-        let said = apply(&hours, Action::List, 0).unwrap();
+        let said = apply(&hours, Action::List).unwrap();
         assert!(said.len() <= LIST_BYTES, "{} bytes", said.len());
         assert!(
             said.ends_with("more lines not shown"),
@@ -435,10 +343,9 @@ mod tests {
         let add = |name: String| Action::Add {
             id: "c1".into(),
             name,
-            no_ai: false,
         };
-        assert!(apply(&hours, add("n".repeat(201)), 0).is_err());
-        assert!(apply(&hours, add(" ".into()), 0).is_err());
-        assert!(apply(&hours, add("n".repeat(200)), 0).is_ok());
+        assert!(apply(&hours, add("n".repeat(201))).is_err());
+        assert!(apply(&hours, add(" ".into())).is_err());
+        assert!(apply(&hours, add("n".repeat(200))).is_ok());
     }
 }
