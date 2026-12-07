@@ -598,12 +598,24 @@ mod tests {
             })
             .collect();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        // Windows denies a folder while it is deleted instead, which the watch reads again.
+        let going = |e: &anyhow::Error| {
+            e.chain().any(|c| {
+                c.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == ErrorKind::PermissionDenied)
+            })
+        };
         let mut listed = Ok(Vec::new());
-        while listed.is_ok() && std::time::Instant::now() < end {
+        while std::time::Instant::now() < end {
             listed = post_names(&vault, "r");
+            if listed.as_ref().is_err_and(|e| !going(e)) {
+                break;
+            }
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         churn.into_iter().for_each(|t| t.join().unwrap());
-        listed.unwrap();
+        if let Err(e) = listed.as_ref() {
+            assert!(going(e), "{e:#}");
+        }
     }
 }
