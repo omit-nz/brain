@@ -290,7 +290,7 @@ fn a_reopen_window_answers_for_the_week_it_showed() {
             [NEXT],
         )
         .unwrap();
-    let slow = stub(&b.h, 0, 3);
+    let slow = stub(&b.h, 0, 6);
     let reopen = |week: &str| {
         let mut m = Mcp::start_with(&b.h, &[UTC, ("BRAIN_TEST_DIALOG", &slow)]);
         m.text("hours", json!({"action": "reopen", "week": week}))
@@ -306,6 +306,11 @@ fn a_reopen_window_answers_for_the_week_it_showed() {
     until("the window", || shown(&b.h).len() == 1, || d.stderr());
     assert!(shown(&b.h)[0].contains("2 November 2026"));
     reopen(NEXT);
+    // The race this test is for: the later week asked for while the first window is open.
+    assert!(
+        locked(WEEK) && shown(&b.h).len() == 1,
+        "the first window had closed"
+    );
     until(
         "a week opened",
         || !locked(WEEK) || !locked(NEXT),

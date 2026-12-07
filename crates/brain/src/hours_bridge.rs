@@ -110,7 +110,7 @@ pub struct Counted {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Passed {
-    /// The config names no capture's file, and hours were never asked about.
+    /// The config names no capture's file, and there is no hours store.
     Unnamed,
     /// Hours are off, so the file was not opened.
     Off,

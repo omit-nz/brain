@@ -58,7 +58,10 @@ fn an_agent_adds_and_tightens_but_never_loosens_by_adding() {
     assert!(list.contains("c1  Acme  no-ai"), "{list}");
     // A name is one line: a second line would read as another client's, and text turned
     // around would read as other words.
-    for broken in ["\n", "\u{2028}", "\u{2029}", "\u{202E}", "\u{2066}"] {
+    let separators = ['\n', '\u{2028}', '\u{2029}'];
+    let marks = ['\u{061C}', '\u{200E}', '\u{200F}'];
+    let runs = ('\u{202A}'..='\u{202E}').chain('\u{2066}'..='\u{2069}');
+    for broken in separators.into_iter().chain(marks).chain(runs) {
         let (said, err) = m.text(
             "clients",
             json!({"action": "add", "client": "c7", "name": format!("Gamma{broken}c1  Acme  no-ai")}),
@@ -344,7 +347,7 @@ fn import_old_never_loosens() {
     index["companies"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id": "c9", "name": "Two\nlines", "status": "client"}));
+        .push(json!({"id": "c9", "name": "Two\u{2028}lines", "status": "client"}));
     let file = old_list(&h, "match-index:5", &index);
     let said = h.run(&["clients", "import-old", &file]);
     assert_eq!(
