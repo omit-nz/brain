@@ -44,6 +44,22 @@ pub struct Config {
     pub review: ReviewConfig,
     #[serde(default, skip_serializing_if = "GuardsConfig::is_default")]
     pub guards: GuardsConfig,
+    #[serde(default, skip_serializing_if = "RoomsConfig::is_default")]
+    pub rooms: RoomsConfig,
+}
+
+/// Where brain posts in rooms of its own accord.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomsConfig {
+    /// The room slips go to; unset, each goes to the room its asker reads.
+    pub slips: Option<String>,
+}
+
+impl RoomsConfig {
+    fn is_default(&self) -> bool {
+        *self == RoomsConfig::default()
+    }
 }
 
 /// The checks of a written note that are off until asked for.
@@ -239,6 +255,7 @@ impl Config {
             meetings: MeetingsConfig::default(),
             review: ReviewConfig::default(),
             guards: GuardsConfig::default(),
+            rooms: RoomsConfig::default(),
         }
     }
 
@@ -283,9 +300,13 @@ impl Config {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        toml::from_str(&text)
-            .map(Some)
-            .with_context(|| format!("reading {}", path.display()))
+        let config: Config =
+            toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+        if let Some(room) = &config.rooms.slips {
+            crate::room::check_room(room)
+                .with_context(|| format!("[rooms] slips in {}", path.display()))?;
+        }
+        Ok(Some(config))
     }
 
     pub fn load(dirs: &Dirs) -> anyhow::Result<Config> {

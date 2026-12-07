@@ -3,9 +3,12 @@
 
 use std::path::Path;
 
+use brain_index::activity::{Activity, NewSlip, Slip};
 use brain_note::Vault;
+use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
 
+use crate::config::Config;
 use crate::{asks, room};
 
 /// How long an ask may go unshown before it is a slip.
@@ -15,6 +18,12 @@ pub const SLIP_AFTER: SignedDuration = SignedDuration::from_hours(2);
 pub const UNANSWERED_AFTER: SignedDuration = SignedDuration::from_hours(12);
 /// How far back a tick looks for asks.
 pub const WINDOW: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// How often the daemon ticks.
+pub const EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// The most slips one tick posts; the rest wait for the next.
+pub const MOST_POSTED: usize = 10;
+/// Held across a whole tick, so two never run at once.
+const LOCK: &str = "slips.lock";
 
 /// A slip found and not yet kept.
 #[derive(Debug, PartialEq)]
@@ -52,7 +61,7 @@ pub fn due(
             }
         }
     }
-    posts.sort_by(|a, b| a.0.cmp(&b.0));
+    posts.sort_by_key(|p| p.0);
     let mut out = Vec::new();
     for (at, room_name, file, rel, m) in &posts {
         if m.copy_of.is_some() || now.duration_since(*at) < SLIP_AFTER {
@@ -102,6 +111,94 @@ pub fn due(
         }
     }
     Ok(out)
+}
+
+/// Keeps every slip due at `now`, then posts up to `MOST_POSTED` unshown slips not yet posted,
+/// each as author `brain`; returns how many it posted. A slip whose post a crash left unmarked is
+/// marked, not posted again. A post that fails is said and the rest go on.
+pub fn tick(
+    data: &Path,
+    store: &Path,
+    vault: &Vault,
+    config: &Config,
+    now: Timestamp,
+) -> anyhow::Result<usize> {
+    let _one_tick = Lock::acquire(&data.join(LOCK))?;
+    let activity = Activity::open(store)?;
+    let since = activity.slips_since(now)?;
+    for d in due(vault, data, now, since)? {
+        activity.record_slip(
+            now,
+            &NewSlip {
+                source: "daemon",
+                kind: d.kind,
+                ask: &d.ask,
+                room: &d.room,
+                asker: &d.asker,
+                owes: &d.owes,
+                asked_at: d.asked_at,
+                title: &d.title,
+                rel: &d.rel,
+                what: None,
+            },
+        )?;
+    }
+    let mut posted = 0;
+    for slip in activity.unposted_slips()?.into_iter().take(MOST_POSTED) {
+        match post(vault, data, config, now, &slip) {
+            Ok(wrote) => {
+                activity.mark_slip_posted(slip.id, now)?;
+                posted += usize::from(wrote);
+            }
+            Err(e) => eprintln!("slip {} not posted: {e:#}", slip.id),
+        }
+    }
+    Ok(posted)
+}
+
+/// Posts `slip` to the slips room, unless that room holds its post already: true when it wrote.
+fn post(
+    vault: &Vault,
+    data: &Path,
+    config: &Config,
+    now: Timestamp,
+    slip: &Slip,
+) -> anyhow::Result<bool> {
+    let to = match &config.rooms.slips {
+        Some(r) => r.clone(),
+        // Where the asker hears it: the room it read last that is still there.
+        None => asks::readers(vault, data, &slip.asker)?
+            .into_iter()
+            .map(|r| r.room)
+            .find(|r| vault.root.join(room::folder(r)).is_dir())
+            .unwrap_or_else(|| slip.room.clone()),
+    };
+    let key = Some((slip.ask.clone(), slip.owes.clone()));
+    for p in room::posts_since(vault, &to, slip.asked_at)? {
+        if p.read.is_ok_and(|m| m.slip_of == key) {
+            return Ok(false);
+        }
+    }
+    let text = format!(
+        "Slip: {} asked {} in {} at {}, and {} has not been shown it. {}. Post: {}",
+        slip.asker,
+        slip.owes,
+        slip.room,
+        slip.asked_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        slip.owes,
+        slip.title.trim_end_matches('.'),
+        slip.rel
+    );
+    room::write(
+        vault,
+        &to,
+        "brain",
+        now,
+        &text,
+        None,
+        &[(room::SLIP_OF, &slip.ask), (room::OWES, &slip.owes)],
+    )?;
+    Ok(true)
 }
 
 #[cfg(test)]

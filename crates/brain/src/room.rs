@@ -25,6 +25,10 @@ const MAX_TITLE_CHARS: usize = 200;
 /// Posts shown by one `new`.
 pub const PAGE: usize = 50;
 
+/// The frontmatter keys of a slip brain posts: the ask's id, and who was not shown it.
+pub(crate) const SLIP_OF: &str = "slip_of";
+pub(crate) const OWES: &str = "owes";
+
 /// A room name: `^[a-z0-9][a-z0-9-]{0,39}$`. Anything else is refused, never rewritten, so a
 /// name can never reach outside `rooms/`.
 pub fn check_room(name: &str) -> anyhow::Result<()> {
@@ -289,6 +293,8 @@ pub struct Message {
     pub body: String,
     /// The id of the post this one is brain's copy of, for a copy.
     pub copy_of: Option<String>,
+    /// For a slip brain posted: the ask's id, and who was not shown it.
+    pub slip_of: Option<(String, String)>,
 }
 
 pub struct Post {
@@ -338,6 +344,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         },
         body: split.body.to_string(),
         copy_of: Some(get(COPY_OF)).filter(|c| !c.is_empty()),
+        slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
     })
 }
 

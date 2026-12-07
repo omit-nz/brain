@@ -37,6 +37,7 @@ use crate::room;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
+use crate::slips;
 use crate::usage;
 
 #[derive(Parser)]
@@ -117,6 +118,12 @@ enum Command {
         /// The note's id or its path in the vault.
         target: String,
         text: String,
+    },
+    /// Asks brain raised because their addressee was never shown them.
+    #[command(hide = true)]
+    Slips {
+        #[command(subcommand)]
+        action: SlipsAction,
     },
     /// Post to a room, or read what is new in it, for your other sessions.
     Room {
@@ -408,6 +415,13 @@ enum MissesAction {
 }
 
 #[derive(Subcommand)]
+enum SlipsAction {
+    /// Raise the slips due now, as the daemon does every ten minutes.
+    #[command(hide = true)]
+    Tick,
+}
+
+#[derive(Subcommand)]
 enum MeetingsAction {
     /// Open one in TextEdit: the newest, or the number `brain meetings` gives it.
     Open {
@@ -570,6 +584,16 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Slips {
+            action: SlipsAction::Tick,
+        } => {
+            let config = Config::load(dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            let store = usage::store(dirs);
+            let n = slips::tick(&dirs.data, &store, &vault, &config, clock.now())?;
+            println!("{} posted", plural(n, "slip"));
+            Ok(())
+        }
         Command::Setup { args, action: None } => setup::run(dirs, &*clock, args),
         Command::Setup {
             action: Some(SetupAction::Reminders { state }),

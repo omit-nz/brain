@@ -1904,3 +1904,60 @@ fn a_doubt_a_later_pass_settles_is_not_said_after() {
         d.stderr()
     );
 }
+
+/// The daemon raises an ask nobody was shown on its own clock, with no session asking it to.
+#[test]
+fn the_daemon_raises_a_slip_on_its_own() {
+    let h = Home::new();
+    h.init();
+    let ago =
+        |hours: i64| (SystemClock.now() - jiff::SignedDuration::from_hours(hours)).to_string();
+    let run = |now: String, args: &[&str]| {
+        let mut all = vec!["--now", now.as_str()];
+        all.extend_from_slice(args);
+        h.run(&all)
+    };
+    run(ago(4), &["slips", "tick"]);
+    run(
+        ago(4),
+        &["room", "post", "--room", "lane-ana", "--as", "ana", "up"],
+    );
+    run(
+        ago(4),
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    let posted = run(
+        ago(3),
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For ana: the export is in.",
+        ],
+    );
+    assert!(posted.contains("copied to lane-ana"), "{posted}");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "200")]);
+    let slips = || {
+        fs::read_dir(h.vault.path().join("rooms/lane-bo"))
+            .unwrap()
+            .filter(|e| {
+                fs::read_to_string(e.as_ref().unwrap().path())
+                    .unwrap()
+                    .contains("slip_of: ")
+            })
+            .count()
+    };
+    until("a slip", || slips() == 1, || d.stderr());
+    // Ticks go on every 200 ms, and raise it once.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(slips(), 1, "{}", d.stderr());
+    assert_eq!(
+        d.stderr().matches("slips: 1 posted").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}

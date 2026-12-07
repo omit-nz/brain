@@ -1,0 +1,208 @@
+//! Slips: asks posted for someone who was never shown them, raised by `brain slips tick` and the
+//! daemon. The fixture is the case that started it: two asks for ana posted two minutes apart
+//! into lane-bo, a room ana does not read, half an hour after ana last read.
+
+use std::fs;
+
+use super::Home;
+
+const ANA_READ: &str = "2026-12-06T04:51:53Z";
+const FIRST: &str = "2026-12-06T05:21:06Z";
+const SECOND: &str = "2026-12-06T05:22:23Z";
+/// Before the asks, so `slips_since` sits before them.
+const START: &str = "2026-12-06T05:00:00Z";
+
+fn home() -> Home {
+    let h = Home::new();
+    h.init();
+    h
+}
+
+/// Slips go to `room` rather than the asker's home.
+fn slips_room(h: &Home, room: &str) {
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{config}\n[rooms]\nslips = \"{room}\"\n")).unwrap();
+}
+
+fn at(h: &Home, now: &str, args: &[&str]) -> String {
+    let mut all = vec!["--now", now];
+    all.extend_from_slice(args);
+    h.run(&all)
+}
+
+/// `reader` reads `room`, which holds a post so its folder is there.
+fn reads(h: &Home, room: &str, reader: &str, now: &str) {
+    at(
+        h,
+        now,
+        &["room", "post", "--room", room, "--as", reader, "up"],
+    );
+    at(h, now, &["room", "new", "--room", room, "--as", reader]);
+}
+
+fn ask(h: &Home, now: &str, text: &str) -> String {
+    at(
+        h,
+        now,
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo [f0807d]",
+            text,
+        ],
+    )
+}
+
+fn tick(h: &Home, now: &str) -> String {
+    at(h, now, &["slips", "tick"])
+}
+
+/// The posts in `room`, as text, oldest first.
+fn posts(h: &Home, room: &str) -> Vec<String> {
+    let dir = h.vault.path().join("rooms").join(room);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
+    names.sort();
+    names
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect()
+}
+
+fn slips_in(h: &Home, room: &str) -> Vec<String> {
+    posts(h, room)
+        .into_iter()
+        .filter(|p| p.contains("slip_of: "))
+        .collect()
+}
+
+/// The case: ana reads lane-ana, and bo asks ana twice in lane-bo, each copied to lane-ana.
+fn two_asks(h: &Home) {
+    tick(h, START);
+    reads(h, "lane-ana", "ana", ANA_READ);
+    let first = ask(h, FIRST, "For ana, from bo: the export is in.");
+    assert!(first.contains("copied to lane-ana"), "{first}");
+    let second = ask(
+        h,
+        SECOND,
+        "For ana, from bo: next job, viral formats adapted to our niche.",
+    );
+    assert!(second.contains("copied to lane-ana"), "{second}");
+}
+
+#[test]
+fn two_unshown_asks_raise_two_slips_after_two_hours() {
+    let h = home();
+    slips_room(&h, "chief-inbox");
+    two_asks(&h);
+    assert_eq!(tick(&h, "2026-12-06T07:00:00Z").trim(), "0 slips posted");
+    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "2 slips posted");
+    let slips = slips_in(&h, "chief-inbox");
+    assert_eq!(slips.len(), 2, "{slips:?}");
+    for s in &slips {
+        assert!(s.contains("author: brain"), "{s}");
+        assert!(s.contains("owes: ana"), "{s}");
+        assert!(
+            s.contains("Slip: bo [f0807d] asked ana in lane-bo at 2026-12-06T05:2"),
+            "{s}"
+        );
+        assert!(s.contains("and ana has not been shown it."), "{s}");
+        assert!(s.contains("Post: rooms/lane-bo/"), "{s}");
+    }
+    assert!(slips[1].contains("viral formats adapted to our niche. Post:"));
+}
+
+#[test]
+fn a_slip_is_posted_once_across_two_ticks_and_a_crash() {
+    let h = home();
+    slips_room(&h, "chief-inbox");
+    two_asks(&h);
+    tick(&h, "2026-12-06T07:32:00Z");
+    assert_eq!(tick(&h, "2026-12-06T07:42:00Z").trim(), "0 slips posted");
+    assert_eq!(slips_in(&h, "chief-inbox").len(), 2);
+    // A crash after posting and before marking leaves the rows unposted.
+    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 2);
+    assert_eq!(tick(&h, "2026-12-06T07:52:00Z").trim(), "0 slips posted");
+    assert_eq!(slips_in(&h, "chief-inbox").len(), 2);
+    let unmarked: i64 = db
+        .query_row("SELECT count(*) FROM slips WHERE posted IS NULL", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(unmarked, 0, "a post already there marks its row");
+}
+
+#[test]
+fn asks_before_the_first_tick_are_never_raised() {
+    let h = home();
+    slips_room(&h, "chief-inbox");
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    ask(&h, FIRST, "For ana, from bo: the export is in.");
+    ask(&h, SECOND, "For ana: one more.");
+    assert_eq!(tick(&h, "2026-12-06T08:00:00Z").trim(), "0 slips posted");
+    // Ana moves on to another room, and bo asks again.
+    reads(&h, "elsewhere", "ana", "2026-12-06T08:05:00Z");
+    let later = ask(&h, "2026-12-06T08:10:00Z", "For ana: a later ask.");
+    assert!(later.contains("copied to elsewhere"), "{later}");
+    assert_eq!(tick(&h, "2026-12-06T10:20:00Z").trim(), "1 slip posted");
+    let slips = slips_in(&h, "chief-inbox");
+    assert_eq!(slips.len(), 1);
+    assert!(slips[0].contains("For ana: a later ask."), "{}", slips[0]);
+}
+
+#[test]
+fn with_no_slips_room_a_slip_goes_to_the_askers_room() {
+    let h = home();
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "bo-home", "bo [f0807d]", "2026-12-06T05:10:00Z");
+    ask(&h, FIRST, "For ana, from bo: the export is in.");
+    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "1 slip posted");
+    assert_eq!(slips_in(&h, "bo-home").len(), 1);
+    assert!(slips_in(&h, "lane-bo").is_empty());
+}
+
+#[test]
+fn with_no_room_for_the_asker_a_slip_goes_to_the_asks_room() {
+    let h = home();
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    ask(&h, FIRST, "For ana, from bo: the export is in.");
+    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "1 slip posted");
+    assert_eq!(slips_in(&h, "lane-bo").len(), 1);
+}
+
+#[test]
+fn at_most_ten_slips_a_tick() {
+    let h = home();
+    slips_room(&h, "chief-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    for i in 0..12 {
+        ask(
+            &h,
+            &format!("2026-12-06T05:21:{i:02}Z"),
+            &format!("For ana: ask {i}."),
+        );
+    }
+    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "10 slips posted");
+    assert_eq!(tick(&h, "2026-12-06T07:42:00Z").trim(), "2 slips posted");
+    assert_eq!(slips_in(&h, "chief-inbox").len(), 12);
+}
+
+#[test]
+fn a_slips_room_that_is_no_room_name_is_refused_on_load() {
+    let h = home();
+    slips_room(&h, "../out");
+    let out = h.brain().args(["slips", "tick"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("[rooms] slips"), "{err}");
+}
