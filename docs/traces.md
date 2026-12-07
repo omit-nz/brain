@@ -53,4 +53,5 @@ reported and the slips ([usage.md](usage.md)).
 From the next release, each read of a room writes `room-readers/<hash>.read` in the data folder:
 when the reader last read, the room and the reader's name, so a post addressed to it can tell where
 it reads and whether it is still there. The file stays on your machine and is replaced at the next
-read; deleting it only makes brain take that reader as one it has not seen.
+read; the daemon deletes one older than a week unless it is the newest of its reader's name, and
+deleting it yourself only makes brain take that reader as one it has not seen.

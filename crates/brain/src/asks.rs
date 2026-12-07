@@ -152,6 +152,37 @@ impl Readers {
     }
 }
 
+/// Drops the stamps last written before `before`, keeping each name's newest, so a name that
+/// stopped reading can still be told gone: stamps grow by one a room a session suffix reads, and
+/// every addressed post reads them all. Returns how many it dropped.
+pub fn prune(vault: &Vault, data: &Path, before: Timestamp) -> anyhow::Result<usize> {
+    let readers = Readers::load(vault, data)?;
+    let mut newest: std::collections::HashMap<String, Timestamp> = Default::default();
+    for r in &readers.stamps {
+        let at = newest
+            .entry(self::name(&r.reader))
+            .or_insert(Timestamp::MIN);
+        *at = (*at).max(r.last.unwrap_or(Timestamp::MIN));
+    }
+    let mut dropped = 0;
+    for r in &readers.stamps {
+        let last = r.last.unwrap_or(Timestamp::MIN);
+        if last >= before || newest.get(&self::name(&r.reader)) == Some(&last) {
+            continue;
+        }
+        let path = data.join(room::reader_file(&r.room, &r.reader, "read"));
+        // Read again just before: a reader that read since keeps its stamp.
+        let still = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| t.lines().next().and_then(|at| at.parse::<Timestamp>().ok()));
+        if still.is_some_and(|at| at < before) {
+            brain_platform::fs::remove(&path)?;
+            dropped += 1;
+        }
+    }
+    Ok(dropped)
+}
+
 /// When a reader last read any room, if any of its rooms kept a stamp.
 pub fn last_read(readings: &[Reading]) -> Option<Timestamp> {
     readings.iter().filter_map(|r| r.last).max()

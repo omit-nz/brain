@@ -143,6 +143,7 @@ pub fn tick(
     let _one_tick = Lock::acquire(&data.join(LOCK))?;
     let activity = Activity::open(store)?;
     let since = activity.slips_since(now)?;
+    asks::prune(vault, data, now - WINDOW)?;
     for d in due(vault, data, now, since)? {
         activity.record_slip(
             now,
@@ -538,6 +539,49 @@ mod tests {
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
+    }
+
+    /// Stamps in the readers' folder.
+    fn stamps(data: &Path) -> usize {
+        std::fs::read_dir(data.join(room::READERS))
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "read")
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_tick_drops_stamps_older_than_the_window_but_each_names_newest() {
+        let (dir, data, vault) = home();
+        for (n, room) in ["one", "two", "three"].into_iter().enumerate() {
+            let at = format!("2026-11-2{n}T08:00:00Z");
+            reads(&vault, data.path(), room, &format!("ana [a1b2c{n}]"), &at);
+        }
+        reads(&vault, data.path(), "four", "bo", "2026-11-20T08:00:00Z");
+        reads(&vault, data.path(), "five", "bo", "2026-12-05T08:00:00Z");
+        assert_eq!(stamps(data.path()), 5);
+        let store = data.path().join("activity.db");
+        let config = Config::new(dir.path().to_path_buf(), "me".into());
+        tick(
+            data.path(),
+            &store,
+            &vault,
+            &config,
+            ts("2026-12-06T08:00:00Z"),
+        )
+        .unwrap();
+        // Ana's newest stays, though old, so ana can still be told gone; bo's old one goes.
+        assert_eq!(stamps(data.path()), 2);
+        let ana = asks::readers(&vault, data.path(), "ana").unwrap();
+        assert_eq!(ana[0].room, "three");
+        assert_eq!(ana[0].last, Some(ts("2026-11-22T08:00:00Z")));
+        let bo = asks::readers(&vault, data.path(), "bo").unwrap();
+        assert_eq!(bo[0].room, "five");
     }
 
     #[test]
