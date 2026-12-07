@@ -138,13 +138,14 @@ impl Readers {
             })
             .collect();
         found.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.room.cmp(&b.room)));
-        // Rooms read only on a brain that kept no stamp come last, the most recently locked first:
-        // a lock's time is when its reader last read there, as near as brain can tell.
+        // A name that kept no stamp read on a brain that wrote none: its rooms are its locks, the
+        // most recently locked first, as near as brain can tell when it last read there. A name
+        // with a stamp never falls back, so a room whose stamp was pruned is no longer read.
+        if !found.is_empty() {
+            return found;
+        }
         let mut locked = Vec::new();
         for room in &self.rooms {
-            if found.iter().any(|f| &f.room == room) {
-                continue;
-            }
             let lock = data.join(room::reader_file(room, &want, "lock"));
             if let Ok(m) = std::fs::metadata(&lock) {
                 locked.push((m.modified().ok(), room.clone()));
@@ -336,6 +337,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(STAMP_READS.with(|n| n.get()), 2);
+    }
+
+    #[test]
+    fn a_room_whose_stamp_was_pruned_is_no_longer_read() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        for room in ["lane-ana", "lane-bo"] {
+            crate::room::write(
+                &vault,
+                room,
+                "x",
+                ts("2026-11-06T04:00:00Z"),
+                "up",
+                None,
+                &[],
+            )
+            .unwrap();
+        }
+        read(
+            &vault,
+            data.path(),
+            "lane-bo",
+            "ana",
+            "2026-11-06T04:00:00Z",
+        );
+        read(
+            &vault,
+            data.path(),
+            "lane-ana",
+            "ana",
+            "2026-12-06T04:00:00Z",
+        );
+        let week = SignedDuration::from_hours(7 * 24);
+        assert_eq!(
+            prune(&vault, data.path(), ts("2026-12-06T04:30:00Z") - week).unwrap(),
+            1
+        );
+        let rooms: Vec<String> = readers(&vault, data.path(), "ana")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.room)
+            .collect();
+        assert_eq!(rooms, ["lane-ana"]);
     }
 
     #[test]
