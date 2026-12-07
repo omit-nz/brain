@@ -6,6 +6,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_note::Vault;
+use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::room;
@@ -179,8 +180,14 @@ pub fn prune(vault: &Vault, data: &Path, before: Timestamp) -> anyhow::Result<us
         if last >= before || newest.get(&self::name(&r.reader)) == Some(&last) {
             continue;
         }
+        // Under the reader's own lock, which a read holds while it stamps: a reader reading now
+        // keeps its stamp, and one that read since is seen by reading the stamp again.
+        let Some(_reading) =
+            Lock::try_acquire(&data.join(room::reader_file(&r.room, &r.reader, "lock")))?
+        else {
+            continue;
+        };
         let path = data.join(room::reader_file(&r.room, &r.reader, "read"));
-        // Read again just before: a reader that read since keeps its stamp.
         let still = std::fs::read_to_string(&path)
             .ok()
             .and_then(|t| t.lines().next().and_then(|at| at.parse::<Timestamp>().ok()));
@@ -394,6 +401,40 @@ mod tests {
             .map(|r| r.room)
             .collect();
         assert_eq!(rooms, ["lane-ana"]);
+    }
+
+    #[test]
+    fn a_prune_leaves_the_stamp_of_a_reader_reading_now() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        read(
+            &vault,
+            data.path(),
+            "lane-bo",
+            "ana",
+            "2026-11-06T04:00:00Z",
+        );
+        read(
+            &vault,
+            data.path(),
+            "lane-ana",
+            "ana",
+            "2026-12-06T04:00:00Z",
+        );
+        let lock = data
+            .path()
+            .join(room::reader_file("lane-bo", "ana", "lock"));
+        let _reading = Lock::acquire(&lock).unwrap();
+        let week = SignedDuration::from_hours(7 * 24);
+        assert_eq!(
+            prune(&vault, data.path(), ts("2026-12-06T04:30:00Z") - week).unwrap(),
+            0
+        );
+        assert!(
+            data.path()
+                .join(room::reader_file("lane-bo", "ana", "read"))
+                .exists()
+        );
     }
 
     #[test]
