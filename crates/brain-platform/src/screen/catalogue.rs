@@ -1,9 +1,19 @@
-/// A host as it is compared: no port, no closing dot, lowercase.
+/// A host as it is compared: no port, no brackets round an IPv6 address, no closing dot,
+/// lowercase.
 pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
-        Some((h, port)) if !h.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        Some((h, port))
+            if (h.ends_with(']') || !h.contains(':'))
+                && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            h
+        }
         _ => host,
     };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
     host.trim_end_matches('.').to_ascii_lowercase()
 }
 
@@ -24,6 +34,5 @@ pub fn split_web_url(url: &str) -> Option<(String, &str)> {
     }
     let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
     let (authority, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
-    let host = authority.rsplit('@').next()?.split(':').next()?;
-    Some((host.trim_end_matches('.').to_ascii_lowercase(), path))
+    Some((normalise_host(authority.rsplit('@').next()?), path))
 }
