@@ -1050,33 +1050,6 @@ mod tests {
         assert!(h.found("celadon"));
     }
 
-    /// Words stay owed while a file cannot be read: it may quote them, and is read with them once
-    /// it can be.
-    #[cfg(unix)]
-    #[test]
-    fn quoted_words_are_owed_until_a_file_that_could_not_be_read_is_read() {
-        use std::os::unix::fs::PermissionsExt;
-        let h = Home::new();
-        h.session("s1", "celadon", 3);
-        h.session("s2", "tenmoku", 1);
-        let words = ["the tenmoku glaze"];
-        let file = h.dir.path().join("projects/p/s2.jsonl");
-        let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
-        mode(0o000);
-
-        let done = h.forget(&words, 1 << 20);
-        mode(0o600);
-
-        assert!(!done, "the words were let go with a file unread");
-        assert!(!h.found("tenmoku"));
-        assert!(h.forget(&words, 1 << 20));
-        assert!(
-            !h.found("tenmoku"),
-            "the file was read with the words in it"
-        );
-        assert!(h.found("celadon"));
-    }
-
     #[test]
     fn a_store_that_is_not_there_is_not_made_to_take_words_from() {
         let dir = tempfile::tempdir().unwrap();

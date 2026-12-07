@@ -839,6 +839,92 @@ fn words_are_owed_while_another_program_holds_the_sessions_log() {
     );
 }
 
+/// A session file that cannot be opened may quote the chat, and is read with the words in it
+/// once it can be, so the words stay owed until it is read.
+#[cfg(unix)]
+#[test]
+fn a_session_file_that_cannot_be_read_keeps_the_words_owed_until_it_can_be() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = home();
+    sessions_read(&h);
+    let quoted = turn(
+        "s3",
+        "u3",
+        &work("kiln"),
+        ago(7200),
+        "what did Zebra say",
+        &format!("Zebra said {SECRET}"),
+    );
+    let file = session(&h, "-work-kiln", "s3", &quoted);
+    let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+    let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
+    // What was read is taken at once, and what could not be opened keeps the words owed.
+    until(
+        "the exchange to go",
+        || !recalled(&h, SECRET).contains(SECRET),
+        || daemon.stderr(),
+    );
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(stored(&h, "wa_quoted"), 1);
+
+    mode(0o600);
+    until(
+        "the queue",
+        || stored(&h, "wa_quoted") == 0,
+        || daemon.stderr(),
+    );
+    assert!(!recalled(&h, SECRET).contains(SECRET));
+}
+
+/// A held chat's folder, and so its name, is on record while a file of the person's keeps it
+/// standing and gone from it once it is not; a look that cannot tell whether it stands says so
+/// without a path or a name, and leaves the record as it is.
+#[cfg(unix)]
+#[test]
+fn a_held_chats_folder_leaves_the_record_when_it_is_gone_and_stays_while_it_cannot_be_looked_for() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = home();
+    h.put(&format!("{FOLDER}/mine.md"), "walrus kept beside it\n");
+    let folders = || stored(&h, "wa_folders");
+    let chats = h.vault.path().join("0-inbox/whatsapp");
+    let mode = |mode| fs::set_permissions(&chats, fs::Permissions::from_mode(mode)).unwrap();
+
+    h.run(&["whatsapp", "hold", "Zebra Person"]);
+    let daemon = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_DIALOG", "false"),
+        ],
+    );
+    until("the deleting", || owed(&h) == 0, || daemon.stderr());
+    assert_eq!(
+        folders(),
+        1,
+        "the folder stands with a file of the person's"
+    );
+
+    mode(0o000);
+    let said = "brain could not look for the folder of a held chat";
+    until(
+        "the look to be said",
+        || daemon.stderr().contains(said),
+        || daemon.stderr(),
+    );
+    assert_eq!(folders(), 1);
+    let log = daemon.stderr();
+    assert!(!log.contains("zebra") && !log.contains("Zebra"), "{log}");
+    mode(0o755);
+
+    fs::remove_dir_all(h.vault.path().join(FOLDER)).unwrap();
+    until("the name to go", || folders() == 0, || daemon.stderr());
+}
+
 /// A yes in the window is the hold taking effect, and takes what sessions quoted; a no keeps it.
 #[cfg(unix)]
 #[test]

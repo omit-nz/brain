@@ -1582,10 +1582,9 @@ fn a_folder_dropped_from_the_record_leaves_the_log_and_one_not_dropped_leaves_it
     assert_eq!(log(), 0, "the dropped name stays in the log");
 }
 
-/// Nothing says a folder is gone while the notes folder is away, or while a look at it fails: the
-/// name stays on record and the failure is said without a path or a name.
+/// Nothing says a folder is gone while the notes folder is away.
 #[test]
-fn a_folder_that_cannot_be_looked_for_is_not_dropped() {
+fn a_folder_is_not_dropped_while_the_notes_folder_is_away() {
     let h = chats();
     let ana = chat(&h, 1, "Ana");
     line(&h, ana, "07:00", "one");
@@ -1601,22 +1600,6 @@ fn a_folder_that_cannot_be_looked_for_is_not_dropped() {
     crate::whatsapp::forget_gone_folders(&h.store(), &h.vault).unwrap();
     rename_within(parent, &away, name).unwrap();
     assert_eq!(dirs(), ["Ana"], "the notes folder was away");
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let chats = root.join("0-inbox/whatsapp");
-        let mode = |mode| fs::set_permissions(&chats, fs::Permissions::from_mode(mode)).unwrap();
-        mode(0o000);
-        let said = crate::whatsapp::forget_gone_folders(&h.store(), &h.vault);
-        mode(0o755);
-        let said = format!("{:#}", said.unwrap_err());
-        assert_eq!(
-            said,
-            "brain could not look for the folder of a held chat; it tries again"
-        );
-        assert_eq!(dirs(), ["Ana"], "the look failed");
-    }
 }
 
 /// A day whose file was the person's before brain would have written it is recorded and stopped,

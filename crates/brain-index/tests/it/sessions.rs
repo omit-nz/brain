@@ -461,6 +461,31 @@ fn deleting_words_finds_a_line_only_as_whole_words() {
     assert!(t.holds("bathe"));
 }
 
+/// A limit: a day note escapes a backslash, a `[` and a `<` of a message, which the brain crate's
+/// test `nothing_in_anothers_words_is_live_markdown` pins, so a session that quotes the note has
+/// the escapes in it, and the words as typed are not found there.
+#[test]
+fn deleting_words_does_not_find_a_line_quoted_with_the_notes_escapes() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            ex("u1", "s1", 20, "she wrote: meet \\<here> at nine"),
+            ex("u2", "s2", 20, "she wrote: meet <here> at nine"),
+        ],
+    );
+
+    let gone =
+        t.s.delete(
+            &quoting(&["meet <here> at nine"]),
+            &Default::default(),
+            at(28),
+        )
+        .unwrap();
+
+    assert_eq!(gone.sessions, ["s2"]);
+}
+
 /// SQLite reads a NUL as the end of a string, so a line with one is looked for as two.
 #[test]
 fn a_nul_in_words_parts_them_as_a_space() {
