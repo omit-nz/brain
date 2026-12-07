@@ -312,10 +312,18 @@ fn a_reopen_window_answers_for_the_week_it_showed() {
         || d.stderr(),
     );
     assert!(!locked(WEEK), "the yes was to the week of 2 November");
-    assert!(
-        locked(NEXT),
-        "nobody was asked about the week of 9 November"
+    // The week asked for while the window was open gets a window of its own.
+    until(
+        "the second window",
+        || shown(&b.h).len() == 2,
+        || d.stderr(),
     );
+    assert!(
+        shown(&b.h)[1].contains("9 November 2026"),
+        "{:?}",
+        shown(&b.h)
+    );
+    until("the later week opened", || !locked(NEXT), || d.stderr());
 }
 
 #[test]
