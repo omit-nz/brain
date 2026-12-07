@@ -129,6 +129,17 @@ fn a_question_has_one_open_gap_whichever_door_asks() {
         .unwrap();
     assert_eq!(again, None);
     assert_eq!(a.open_gaps(10).unwrap().len(), 1);
+    // Asked again later, it is the newest gap once more, under the id it had: a recheck reads the
+    // newest gaps only, and a question still being asked must stay among them.
+    let later: jiff::Timestamp = "2026-12-07T02:00:00Z".parse().unwrap();
+    let latest: jiff::Timestamp = "2026-12-07T03:00:00Z".parse().unwrap();
+    a.log_gap(later, Door::Cli, "what is the wifi password", None)
+        .unwrap();
+    a.log_gap(latest, Door::ClaudeCode, "WHO SIGNS THE LEASE", None)
+        .unwrap();
+    let newest = a.open_gaps(1).unwrap().remove(0);
+    assert_eq!((Some(newest.id), newest.at), (first, latest));
+    assert_eq!(newest.query, "who signs the lease");
     // Once it is filled, the same question unanswered is a new gap.
     assert!(a.fill_gap(first.unwrap(), at).unwrap());
     assert!(
@@ -157,14 +168,19 @@ fn an_activity_store_with_a_question_open_twice_keeps_its_first_gap() {
                 (1, '2026-12-01T01:00:00Z', 'cli', 'who signs the lease', '2026-12-02T01:00:00Z'),
                 (2, '2026-12-03T01:00:00Z', 'cli', 'who signs the lease', NULL),
                 (3, '2026-12-04T01:00:00Z', 'claude_code', ' Who signs the lease', NULL),
-                (4, '2026-12-05T01:00:00Z', 'other', 'who signs the lease', NULL),
+                (4, '2026-12-07T01:00:00Z', 'other', 'who signs the lease', NULL),
                 (5, '2026-12-06T01:00:00Z', 'cli', 'what is the wifi password', NULL);",
         )
         .unwrap();
     }
     let a = Activity::open(&path).unwrap();
     let open: Vec<i64> = a.open_gaps(10).unwrap().iter().map(|g| g.id).collect();
-    assert_eq!(open, vec![5, 2]);
+    assert_eq!(open, vec![2, 5]);
+    // The one kept was last asked when its latest repeat was.
+    assert_eq!(
+        a.open_gaps(1).unwrap()[0].at.to_string(),
+        "2026-12-07T01:00:00Z"
+    );
     // The gaps closed as repeats were never filled, and the one that was keeps its time.
     let since: jiff::Timestamp = "2026-12-01T00:00:00Z".parse().unwrap();
     assert_eq!(a.filled_since(since).unwrap(), 1);

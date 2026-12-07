@@ -214,7 +214,8 @@ impl Activity {
     }
 
     /// Logs a gap and gives its id, or `None` when the question's gap is already open
-    /// (`gaps_one_open`): asked again, it is the same gap.
+    /// (`gaps_one_open`): asked again, it is the same gap, last asked `at`, so a question still
+    /// being asked stays among the newest a recheck reads.
     pub fn log_gap(
         &self,
         at: Timestamp,
@@ -227,7 +228,15 @@ impl Activity {
              ON CONFLICT DO NOTHING",
             params![at.to_string(), door.as_str(), query, area],
         )?;
-        Ok((logged > 0).then(|| self.conn.last_insert_rowid()))
+        if logged > 0 {
+            return Ok(Some(self.conn.last_insert_rowid()));
+        }
+        self.conn.execute(
+            "UPDATE gaps SET at = ?1 WHERE filled_at IS NULL
+             AND lower(trim(query)) = lower(trim(?2))",
+            params![at.to_string(), query],
+        )?;
+        Ok(None)
     }
 
     /// Takes back a gap still open, and its count on `day`: it was no miss. Its row stays, so its
