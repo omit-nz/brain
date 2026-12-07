@@ -24,7 +24,7 @@ use crate::{hours_lines, sessions};
 const SINCE: &str = "bridge_since";
 
 /// The directory's count of its changes, which the store keeps, and what the last pass placed
-/// by: that count, the capture's file and the apps a rule tells apart by kind. While any differs,
+/// by: that count, the capture's file and every app of a kind other than other. While any differs,
 /// a pass reads from the oldest segment again.
 const DIRECTORY: &str = "directory_version";
 const PLACED_BY: &str = "bridge_placed_by";
@@ -191,12 +191,11 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     let read = || {
         let conn = open(old)?;
         let kinds = kinds(&conn, &config.hours.terminals).map_err(|e| gap(Some(&e)))?;
-        // Only a terminal, an editor and a kind that cannot be read are told apart by a rule (or
-        // leave a segment unread): a new app of another kind, or a change between two such, places
-        // nothing differently.
+        // An app of kind other reads as an app the capture has no row for, so a new one, or one
+        // retyped between those two, changes nothing a pass reads.
         let mut hash = DefaultHasher::new();
         for (bundle_id, kind) in &kinds {
-            if matches!(kind, None | Some(AppType::Terminal | AppType::Editor)) {
+            if *kind != Some(AppType::Other) {
                 (bundle_id, kind.map(AppType::as_str)).hash(&mut hash);
             }
         }

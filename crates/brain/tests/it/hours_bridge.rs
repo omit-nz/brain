@@ -531,6 +531,55 @@ fn an_app_that_becomes_a_terminal_loses_what_its_sign_placed() {
     assert_eq!(placed("browser"), None);
 }
 
+/// Every change to how the bridge reads an app's kind is read again, with nothing else changed:
+/// an app the capture types an editor, a kind it could not read that it now can, and a kind
+/// the hours show for time nothing placed.
+#[test]
+fn every_change_to_a_kind_the_bridge_reads_is_read_again() {
+    let b = Bridge::with(&[
+        seg("chat", "test.chat", "inbox", T, 60),
+        seg("blob", "test.blob", "inbox", T + 300, 60),
+        seg("plain", "test.plain", "inbox", T + 600, 60),
+    ]);
+    let capture = b.capture();
+    capture
+        .execute(
+            "INSERT INTO screen_apps(bundle_id, name, type) VALUES ('test.blob', 'Blob', ?1),
+                 ('test.plain', 'Plain', 'other')",
+            [b"chat".to_vec()],
+        )
+        .unwrap();
+    b.h.run(&["clients", "project", "p2", "c2", "Borealis chat"]);
+    for app in ["test.chat", "test.blob"] {
+        b.h.run(&["clients", "sign", "p2", "app", app]);
+    }
+    b.pass(NOW);
+    let placed = |uid: &str| b.placed().into_iter().find(|(u, _)| u == uid).map(|p| p.1);
+    assert_eq!(placed("chat"), Some(Some("c2".into())));
+    assert_eq!(placed("blob"), None);
+    let retype = |app: &str, kind: &str| {
+        capture
+            .execute(
+                "UPDATE screen_apps SET type = ?2 WHERE bundle_id = ?1",
+                [app, kind],
+            )
+            .unwrap();
+        b.pass(NOW);
+    };
+    retype("test.chat", "editor");
+    assert_eq!(placed("chat"), Some(None));
+    retype("test.blob", "chat");
+    assert_eq!(placed("blob"), Some(Some("c2".into())));
+    retype("test.plain", "browser");
+    let kind = b
+        .spans()
+        .into_iter()
+        .find(|s| s.0.contains(":plain:"))
+        .unwrap()
+        .5;
+    assert_eq!(kind, "browser");
+}
+
 /// A new app, or an app retyped between kinds no rule tells apart, is no reason to read every
 /// segment again.
 #[test]
