@@ -65,7 +65,7 @@ What carries over: one write path every surface goes through, versioned writes r
 - **The store** (`crates/brain-index/migrations/store/`): uuid v7 text ids, migrations only add, an upgrade fixture per released schema, seven daily copies, `db::open` the one opener. `history` (`0001_store.sql:69`) records note changes only.
 - **People** (`0003_people.sql`): `people(id, display_name, kind, made_by, created_at)` with closed CHECKs on `kind` (`self`, `person`) and `made_by` (`source`, `user`, `proposal`); `person_names` with a folded form; `person_facts`, append only, open `scope` and `source`. `note_decline` and `may_record` live in `crates/brain-index/src/people/consent.rs`; the decision takes each source's latest fact, and a `told` grant newest of all allows.
 - **People slice 2** (open branch): `person` and `person_tell`; a lift as a request file the daemon turns into one window. `person` leaves out anyone with an `ai` decline.
-- **The window** (`brain_platform::dialog`): Yes, or No for "Not now", a close or the 300-second give-up, which it cannot tell apart. macOS only. `share` drops a request file whose state moved before the yes; the lift and hours' loosen requests work the same way.
+- **The window** (`brain_platform::dialog`): Yes, or No for "Not now", a close or the 300-second give-up, which it cannot tell apart. macOS only. `share` drops a request file older than ten minutes, and the lift drops one whose newest fact moved before the yes.
 - **The only-writer repo rule** precedent: `only_the_daemon_grants_a_share` in `crates/brain-repo-rules`.
 - **hours' client directory** (`hours.db`, its own file): `clients(id, name, active, no_ai)` keyed by "a CRM's company id, or any word"; `client_domains`, `client_contacts`, `projects` and `project_signs` delete with their client; a span's first client is never rewritten. The `clients` tool and `brain clients` write it, and only the window loosens a no-ai mark.
 - **Agent identity.** `CLAUDE_CODE_SESSION_ID`, read in `crates/brain/src/sessions/mod.rs` (`asking()`), which the MCP server calls.
@@ -92,10 +92,10 @@ A company has the same shape as a person, in its own tables. Ruling: two tables 
 - `companies(id, display_name, created_at, version)`.
 - `company_names(id, company, name, folded, origin)`. The folded form is the people fold, and drops a trailing legal word (`limited`, `ltd`, `llc`, `inc`, `pty`, `gmbh` and the like, a closed list in code) for matching only.
 - `person_handles(id, person, kind, value, origin)` and `company_handles(id, company, kind, value, origin)`. Kinds are open, read through an enum with an unknown arm. Person kinds: `email`, `phone`, `profile`. Company kinds: `domain`, `profile`, `registry`. `value` is only what the handle parser returns: an email lowercased, a domain lowercased without `www.`, a profile URL as host and path, a phone in E.164 under the people spec's region rule. A handle is not unique: two live records holding one handle is a proposal (Q2).
-- `links(id, record_kind, record, system, external_id)`.
+- `links(id, record_kind, record, system, external_id)`, unique on `(system, external_id)` by index: a merged loser's links move to the winner and an archived record keeps its own, so every row is live.
 - `note_links(id, record_kind, record, note)`: a note that is about a record.
 - `archived(record_kind, record, at)`: a record is archived while it has a row here.
-- People gain `version` through a new side table `person_versions(person, version)`, since `people` cannot change shape safely in place; a missing row reads as version 0.
+- `people` gains a `version` column (`ALTER TABLE ... ADD`, default 0).
 
 Who made a record and when is read from the batch that created it (Q6), not from a column; `people.made_by` stays as the people spec uses it, and a person a CRM write creates is `made_by = 'user'`.
 
@@ -105,11 +105,11 @@ The code is generic: one `Names`, one `Handles`, one merge, over a record kind.
 
 The people spec's ordered rules, widened to companies:
 
-1. **Exact handle.** A handle equal to one live record's handle of the same kind is that record. A handle held by two live records returns both and proposes the pair.
+1. **Exact handle.** A handle equal to one live record's handle of the same kind is that record. A handle held by two live records returns both; the daemon's pass proposes the pair.
 2. **Folded name.** Every record with an equal folded name is returned as a candidate. A name never grants consent, merges, or adds a handle. It may deny (the people spec's rule) and it may propose a pair (below), which changes nothing until the person accepts.
 3. **A domain is a company's.** An email whose domain exactly one live company holds makes that company the person's candidate employer, shown with the person; it writes nothing. Free mail domains (a closed list in code) name no company.
 4. **Two values block an automatic proposal.** Two records each holding a different live value of a single-valued handle kind (a phone for people, a registry number for companies) are never proposed by a rule or the model; a person or agent may still propose them by hand.
-5. **Finding only reads.** Making a record is a separate write.
+5. **Finding only reads.** Making a record, and filing a proposal, are separate writes.
 
 **Creating never duplicates silently.** An agent creating a record with a handle one live record holds gets that record back and nothing is written. One whose folded name equals another's is written and a proposal for the pair is filed in the same batch. Ruling: create and propose, over refusing a name match. Reason: two real companies share names, and refusing teaches agents to reach for the wrong verb (lesson 3). The import (Q10) differs on purpose: it keeps the old CRM's records as they were, and proposes what rule 1 or 2 finds.
 
@@ -132,9 +132,9 @@ A person's current companies are their memberships with no `until`.
 - `deal_people(id, deal, person, role)`: who is on the deal.
 - `deal_moves(id, deal, stage, at)`, append only. A deal's stage is its latest move.
 
-A company may hold any number of open deals. Adding, renaming and reordering stages are free. A stage's `role` is set when the stage is made and changes only by a guarded change, and a stage with deals in it cannot be removed until they are moved. A new person gets one pipeline with stages `new`, `talking`, `proposed` (open), `won` and `lost`, which they reshape at will.
+A company may hold any number of open deals. Adding, renaming and reordering stages are free. A stage's `role` is set when the stage is made and changes only by a guarded change, and a stage with deals in it cannot be removed until they are moved. A store with no pipeline gets one, written by the daemon at first use, with stages `new`, `talking`, `proposed` (open), `won` and `lost`, which the person reshapes at will. `pipelines` carries a `version` that any change to its stages raises.
 
-Moving a deal into a `won` stage starts an engagement in the same batch (Q5). Every move into or out of a `won` or `lost` stage is guarded (Q7).
+Moving a deal into a `won` stage starts an engagement in the same batch (Q5); a deal with no company cannot move into `won` until it has one. Every move into or out of a `won` or `lost` stage is guarded (Q7).
 
 ### Q5. Client state, worked out from facts
 
@@ -150,17 +150,19 @@ An engagement starts from a deal moved to `won`, from a service fact such as a s
 
 ### Q6. Every write: who, batch and the way back
 
-CRM writes go through one function, `crm::write(writer, changes)`, in one store transaction, and it is the only code that writes the CRM tables: every table this spec adds, and `people`, `person_names` and `person_versions` when a CRM verb writes them. A repo rule in the shape of `only_the_daemon_grants_a_share` holds every `INSERT`, `UPDATE` and `DELETE` on the tables this spec adds to it.
+CRM writes go through one function, `crm::write(writer, changes)`, in one store transaction, and it is the only code that writes the CRM tables: every table this spec adds except the fact tables, and `people` and `person_names` when a CRM verb writes them. A repo rule in the shape of `only_the_daemon_grants_a_share` holds every `INSERT`, `UPDATE` and `DELETE` on those tables to it.
 
-Consent facts are not CRM writes. `person_facts` rows of scope `record` and `ai`, and the people that `note_decline` makes, are written by the people code as today, outside any batch, and no undo ever touches them.
+**Facts are not batch writes.** Every fact (`person_facts` of any scope, `handle_facts`, `company_facts`) is written by the people fact writer, as `note_decline` writes today, outside any batch, and no undo ever touches one. An agent may record a person's or company's outreach decline, or a no-ai mark, through it on the person's word; a bridge or the import may write the outreach facts Q9 and Q10 allow. A person `note_decline` makes is made by the people code as today.
+
+**The outbox.** `outbox(seq, record_kind, record)` gains a row whenever `crm::write` changes a record or the fact writer writes a fact about one, in the same transaction. It is what the bridge reads (Q9), so a new opt-out or `ai` decline is sent like any change.
 
 - `batches(id, writer_kind, writer, at, label, request, undoes)`. `writer_kind` is `person`, `agent`, `bridge`, `import` or `daemon`; `writer` is the agent's session id, the bridge's name, or empty for the person. `request` names the request an approved batch carried out. An agent with no session id writes as an unknown agent, which can undo nothing freely.
 - `changes(id, batch, record_kind, record, verb, before, after)`: each row before and after as JSON, in write order.
 - A change to a record, or to any row hanging off it (a name, handle, link, membership, deal tie, move), raises the record's `version`. A write naming an older version is refused with the record as it now is.
 
-**Undo** writes a new batch of the inverses in reverse order, with `undoes` set. Nothing in the log is deleted. Undo is refused, naming the record, when a later batch changed a row the old batch wrote. Undoing a create never deletes a person or company that holds a consent or outreach fact, or that another batch has touched since; that record is archived instead.
+**Undo** writes a new batch of the inverses in reverse order, with `undoes` set. The inverse of a row the batch added is its removal, including the append-only rows a batch adds (`deal_moves`, `engagements`): undoing a won move removes the move and the engagement it started, so the company reads as it did before. Nothing in the log is deleted. Undo is refused, naming the record, when a later batch changed a row the old batch wrote. Undoing a create never deletes a person or company that holds a consent or outreach fact, or that another batch has touched since; that record is archived instead. An undo that would remove a membership of a company holding an outreach decline is guarded, since it would make the person contactable.
 
-**Who may undo.** An agent may undo a batch whose writer is its own session and that carried out no request. An approved request's batch has the person as its writer (Q7), so undoing it is a request too. Undoing any other writer's batch is guarded.
+**Who may undo.** An agent may undo a batch whose writer is its own session and that carried out no request. A batch that carried out a request (its `request` is set: an approved change, or the import) is undone only by another request. Undoing any other writer's batch is guarded.
 
 **Verbs, not fields.** Each verb is named with its guard (Q7). A verb not named is refused to agents. Ruling: verbs over a field list. Reason: the guard follows what a change means, not which column it touches.
 
@@ -170,7 +172,9 @@ An agent asking for a guarded change gets a request, never a bare refusal. `requ
 
 - A request carries the exact changes and the versions they were made against; `hash` is over both. One request may carry many changes, so six duplicates are one yes.
 - On yes brain rechecks every version. If any record moved since, the request is `stale`, nothing is written, and the agent is told to ask again. Otherwise the changes are written as one batch with writer `person` and `request` set, and the request is `done`.
-- Requests never expire. Ruling, departing from `share` and the lift, which drop a request whose state moved: a request is kept and marked `stale`, so the agent can read what happened. Reason: lesson 7.
+- Requests never expire. Ruling, departing from `share` (dropped after ten minutes) and the lift (dropped when its fact moved): a request is kept and marked `stale`, so the agent can read what happened. Reason: lesson 7.
+- Lifting a decline and loosening a no-ai mark are asked by an agent and decided only in the window on the Mac, never through the approver.
+- Where no window can open and no approver is connected, a guarded change waits until one is; the agent's reply says so, and the README says so.
 - The agent reads its requests' states, and `approved`, `refused`, `stale` and `withdrawn` are told apart. It may withdraw its own waiting request.
 
 **Where it is answered.**
@@ -180,14 +184,19 @@ An agent asking for a guarded change gets a request, never a bare refusal. `requ
 
 **What is guarded** (Ruling. Reason: destructive changes and status changes need the person's yes; an agent undoes its own work freely):
 
+This table is the whole list of verbs; a verb not in it is refused to agents.
+
 | Free to an agent | Guarded |
 |---|---|
-| create a record; add a name, handle, link or note link | archive or unarchive |
-| start a membership; end one where no outreach decline is held (Q8) | merge, or undo a merge |
-| make and move deals between `open` stages; add, rename, reorder stages | any move into or out of `won` or `lost`; change a stage's role |
-| propose a pair; refuse a proposal it made | start or end an engagement by word; add or end a relation |
-| undo its own batch (Q6) | undo another writer's batch, or an approved one |
-| archive records its own session made that no other batch touched | forget |
+| create a record; rename one; add a name, handle, link or note link | archive or unarchive |
+| remove a name, handle, link or note link that carries no decline | merge, or undo a merge |
+| start or end a membership; set its role | an undo that removes a membership of a company holding an outreach decline (Q6) |
+| make a deal; set its title, value, currency or company; add or remove a person on it | any move into or out of `won` or `lost` |
+| move a deal between `open` stages | change a stage's role |
+| make a pipeline; add, rename, reorder or remove an empty stage | start or end an engagement by word; add or end a relation |
+| propose a pair; refuse a proposal it made | undo another writer's batch, or one that carried out a request |
+| record an outreach decline or a no-ai mark on the person's word (fact writer) | forget |
+| undo its own batch (Q6); archive records its own session made that no other batch touched | |
 
 Never to an agent: lifting a decline of any scope, loosening a no-ai mark, removing a handle that carries an outreach decline. Those are the person's alone, in the window.
 
@@ -209,8 +218,8 @@ brain owns the records. A service that must act while the Mac is off (refusing a
 
 **The bridge** is one program, added by a window that names exactly what leaves.
 
-- **Out.** From this closed list only: a company's id, names, domains, client state and no-ai mark; a person's id, name, email handles and current companies; outreach facts; deal ids, company and stage role. Nothing else leaves: no notes, deal titles or values, relations, or recording and `ai` facts. brain gives the bridge, on standard input, one line per record changed since its out cursor (a position in `batches`), as the record now is, with its links. A merge is sent as the loser's id pointing at the winner's; an archived record as archived; a person with an `ai` decline is sent with id, email handles and outreach facts only, so the service can still honour an opt-out.
-- **In.** The bridge prints lines, each with its own id at the service, taken through `crm::write` as one batch per run with writer `bridge`; a line whose id was taken before changes nothing.
+- **Out.** From this closed list only: a company's id, names, domains, client state and no-ai mark; a person's id, name, email handles and current companies; outreach facts; deal ids, company and stage role. Nothing else leaves: no notes, deal titles or values, relations, or recording and `ai` facts. brain gives the bridge, on standard input, one line per record in `outbox` past its cursor, as the record now is, with its links. A merge is sent as the loser's id pointing at the winner's; an archived record as archived; a person with an `ai` decline is sent with id, email handles and outreach facts only, so the service can still honour an opt-out. A forgotten person is sent as `forgotten` with their id: the service drops all it holds of them except an address that carries an outreach decline, which it keeps so a send to it is still refused.
+- **In.** The bridge prints lines, each with its own id at the service, taken in one transaction per run, records through `crm::write` as one batch with writer `bridge` and facts through the fact writer with source `bridge`; `bridge_lines(bridge, line_id)`, its primary key both, keeps every line id taken, and a line taken before changes nothing.
   - an outreach decline on a handle or a company;
   - an engagement started, with evidence (a signature);
   - a new person or company by handle, from a form or a reply, through Q2's create;
@@ -228,7 +237,7 @@ A one-time import reads a file of record lines in the bridge's in format, widene
 
 1. A dry run writes nothing and reports counts, the pairs Q2's rules would propose, and every line it would refuse.
 2. Committing is one guarded request, never expiring.
-3. On yes the file is one batch, writer `import`. Each record keeps its old id as a link, `system` the name the person gave the import. Records the old CRM kept apart stay apart, and every pair Q2's rules find is proposed, never merged. Archived records come in archived. The old CRM's client and past labels come in as engagement facts with source `import` (client: started; past: started then ended), a partner label as a relation.
+3. On yes the records are one batch, writer `import`, its `request` set; its outreach and no-ai facts go through the fact writer with source `import`. Each record keeps its old id as a link, `system` the name the person gave the import. Records the old CRM kept apart stay apart, and every pair Q2's rules find is proposed, never merged. Archived records come in archived. The old CRM's client and past labels come in as engagement facts with source `import` (client: started; past: started then ended), a partner label as a relation.
 4. Notes and research from the old CRM come in as notes brain writes into its own import folder, each linked by `note_links`. Ruling: brain-made notes over text in the store. Reason: search reads notes, and brain made the files, so principle 5 holds.
 5. Undoing the import batch removes its records, and moves the import folder's notes to brain's archive, not the bin.
 
@@ -236,17 +245,22 @@ What the service still holds (sent mail, pitches, marketing, agreements, logins)
 
 ### Q11. hours, sources and the no-ai mark
 
-**The no-ai mark** is a company fact: `company_facts` with scope `ai`, state `declined` or `granted`, read by the people decision. A marked company's names, handles, notes and deals are left out of every agent reply, and its members' words are withheld as hours and sources withhold a no-ai client's. An agent or the bridge may add a mark (it only narrows); only the person loosens one, in the window. The import carries marks. The person's own practice may be to mark none; the capability stays because principle 5 promises it.
+**The no-ai mark** is a company fact: `company_facts` with scope `ai`, state `declined` or `granted`, read by the people decision. A marked company's names, handles, notes and deals are left out of every agent reply, and its members' words are withheld as hours and sources withhold a no-ai client's. An agent may add a mark through the fact writer (it only narrows); only the person loosens one, in the window. The import carries marks; a bridge does not write them. Until hours moves over (slice 7), a company whose id or a link matches an hours client marked `no_ai` is treated as marked, from slice 1. The person's own practice may be to mark none; the capability stays because principle 5 promises it.
 
 **hours.** One list, the CRM's, once hours is moved over (slice 7):
 
 - hours' `clients` keeps one row per company hours places time on, any client state, keyed by the id it already has. A row's id is the company's id or one of the company's links; neither is rewritten, so no span's first client changes.
-- A client's name, domains and contacts are read from the company (its names, `domain` handles, and its members' names and email handles). `client_domains` and `client_contacts` stop being written; their rows move once into company handles and memberships.
+- A client whose id matches no company or link gets a company made for it, with a link `system = hours` holding that id.
+- A client's name and domains are read from the company (its names and `domain` handles), opening the store read only beside `hours.db`. `client_domains` stops being written; its rows move once into company handles.
+- `client_contacts` stays hours' own: it is a list of words to keep out of a model, not people, and nothing in it becomes a person.
 - hours' `no_ai` column moves once into company facts and is no longer read.
-- The `clients` tool and `brain clients` keep projects, signs and which companies hours places time on; adding a domain, a contact or a mark goes through `crm_tell`.
+- hours' recompute key becomes its own `directory_version` together with a store counter `crm::write` raises whenever a company's names or `domain` handles change, so a domain added through `crm_tell` places hours.
+- The `clients` tool and `brain clients` keep projects, signs, contacts and which companies hours places time on; adding a domain or a mark goes through `crm_tell` and the fact writer.
 - Ending an engagement removes no hours row, so no project or sign is deleted.
 
-**Sources.** A source's `company` key ties to a company by its `domain` handle, by hours' longest-suffix rule.
+**Sources.** A source's `company` key ties to a company by its `domain` handle, by hours' longest-suffix rule, and its no-ai check reads the company fact.
+
+These change two other specs, listed for their owners: the hours spec's "open only this store" (hours also reads brain's store, read only) and its directory being hours' own list; the sources spec's ties and no-ai checks through hours' directory, which go through companies.
 
 ### Q12. The tools
 
@@ -264,6 +278,10 @@ Ruling: `person` and `person_tell` cover people; two new tools, `crm` and `crm_t
 - Anti-goal "A person's words, handles or names reaching a hosted model through this feature": names and handles of people with no `ai` decline reach the agent through `crm` and `person`, so the agent can work the CRM. A person with an `ai` decline, and a no-ai company, still reach no model.
 - Q6, the CRM bridge writing `ai` declines with source `crm`: replaced. The bridge writes outreach facts only; a no-ai mark is a company fact the person or an agent adds.
 - Call 3, "Two scopes": three, with `outreach`, which `may_record` ignores.
+- Handles, "one handle to one live person": a handle may sit on two records, and that is a proposal (Q2 rule 1).
+- Q2 rule 2, a name match "used only to deny": it may also propose a pair, which changes nothing until accepted.
+- The planned `person_links`, `person_notes`, `person_merges`, `person_pairs` tables become `links`, `note_links`, `merges` and `pairs` over both kinds; `person_notes`' `via` and `state` are dropped, since a note link here says only that a note is about a record. `person_tombstones` and forget stay as the people spec designs them, with the rewrites of slice 3 added.
+- The live `Source::Crm` in `consent.rs` is no longer written by any bridge; a fact already held with it keeps counting.
 
 ## Tests
 
@@ -273,25 +291,25 @@ Written first, each shown red. Made-up names only (`Ana Example`, `ana@example.t
 - Merge then undo restores every moved row, compared table by table; facts are read across the merge; two links in a bridged system refuse the merge, in an unbridged one both move.
 - Moving a person changes no deal's `company` and no note link.
 - Client state: each row of Q5's table, read by a function with no stored state; a deal moved to `won` starts an engagement in the same batch.
-- Undo: an agent undoes its own batch; undo of an approved batch or another's is a request; undo refused after a later change, naming the record; undoing a create of a person who has since been declined archives them.
+- Undo: an agent undoes its own batch; undo of a batch that carried out a request, or of another's, is a request; undo refused after a later change, naming the record; undoing a create of a person who has since been declined archives them; undoing a won move leaves the company a prospect again.
 - The repo rule fails on a planted `INSERT` into a CRM table outside `crm::write`.
 - Requests: a stale version writes nothing on yes and reads `stale`; an approver's old hash decides nothing; a request a week old still waits; window No leaves it waiting; `approved` and `refused` read apart.
-- Outreach: a handle decline survives merge and unmerge; a company decline covers a member who left after it; ending that membership is guarded; `may_record` ignores outreach; a declined handle cannot be removed; forget keeps the hash.
-- Forget: no handle or name of the forgotten record is readable in `changes` afterwards.
-- No-ai: a marked company is in no `crm` reply; an agent's unmark is refused; the import carries the mark.
+- Outreach: a handle decline survives merge and unmerge; a company decline covers a member who left after it; undoing the batch that started that membership is a request; a new opt-out reaches the bridge's next run; `may_record` ignores outreach; a declined handle cannot be removed; forget keeps the hash.
+- Forget: no handle or name of the forgotten record is readable in `changes`, `requests` or `pairs` afterwards; the bridge sends `forgotten`.
+- No-ai: a marked company is in no `crm` reply; a company an hours mark covers is in none from slice 1; an agent's unmark is refused; a bridge line marking is refused; the import carries the mark.
 - Bridge: out carries only the closed list (a planted note body, deal title and recording fact never appear); an archiving line is refused and the rest taken; a line sent twice is taken once.
-- Import: dry run writes nothing; commit is one batch; undo removes it whole and archives its notes; every old id resolves through links.
+- Import: dry run writes nothing; commit is one batch; undo removes its records except those holding a fact, which it archives, and archives its notes; every old id resolves through links.
 - hours: a company that ends its engagement keeps its hours row and projects; a client's domain added through `crm_tell` places hours; no span's first client changes in the move.
 
 ## Slices
 
 Each slice is one lane and one release, in this order. An existing CRM's screens are retired only after slice 6, and hours moves last.
 
-1. **Records and the log.** Companies, names, handles, links, note links, archived, memberships; `crm::write` with batches, changes, versions, the repo rule and undo of an agent's own batch; Q2's finding and creating; `crm`, `crm_tell`, and the person tool verbs for these. Needs people slice 2 merged.
-2. **Requests.** The guard table, requests, the window, the program runner (the sources runner if merged by then, else built to the sources contract), the approver contract and a test approver.
-3. **Proposals, merge and forget.** Pairs, merge and its undo, the model's proposal seam, forget. Forget rewrites every `before` and `after` in `changes` that names the forgotten record to a keyed hash, and any undo through those rows is refused from then on.
+1. **Records and the log.** Companies, names, handles, links, note links, archived, memberships; `crm::write` with batches, changes, versions, the outbox, the repo rule and undo of an agent's own batch; the fact writer and the company no-ai fact, with hours' marks honoured; Q2's finding and creating; `crm`, `crm_tell`, and the person tool verbs for these. Needs people slice 2 merged.
+2. **Requests.** The guard table, requests, the window, the program runner, the approver contract and a test approver. The runner shares the sources contract's rules (no shell, own credentials, a time limit, a window to add) and differs in two named ways: it writes lines to the program's standard input, and a bad line refuses that line only.
+3. **Proposals, merge and forget.** Pairs, merge and its undo, the model's proposal seam, forget. Forget keeps the people spec's tombstones and keyed hashes, truncates the store's log, and rewrites every name and handle of the forgotten record to its keyed hash wherever this spec keeps one (`changes`, `requests.changes`, `pairs.evidence`); any undo through those rows is refused from then on.
 4. **Deals and client state.** Pipelines, stages, deals, moves, engagements, relations.
-5. **Outreach, no-ai and the bridge.** Handle, person and company outreach facts; the company no-ai fact; the bridge contract both ways and a test bridge.
+5. **Outreach and the bridge.** Handle, person and company outreach facts; the bridge contract both ways and a test bridge.
 6. **Import.** The import file, dry run, commit as a request, notes into the import folder.
 7. **hours reads companies.** The one-time move of hours' directory and the `clients` tool's narrowing (Q11).
 
