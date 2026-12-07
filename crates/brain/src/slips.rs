@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use anyhow::Context;
 use brain_index::activity::{Activity, NewSlip, Slip};
 use brain_note::Vault;
 use brain_platform::fs::Lock;
@@ -263,22 +264,48 @@ pub fn report(
     r: &Report,
 ) -> anyhow::Result<i64> {
     room::check_room(r.room)?;
-    let found = room::posts_since(vault, r.room, Timestamp::MIN)?
-        .into_iter()
-        .find_map(|p| {
-            let m = p.read.ok()?;
-            (p.rel == r.post || (!m.id.is_empty() && m.id == r.post)).then_some((p.file, p.rel, m))
-        });
-    let Some((file, rel, m)) = found else {
+    let find = |room: &str, hit: &dyn Fn(&str, &room::Message) -> bool| {
+        anyhow::Ok(
+            room::posts_since(vault, room, Timestamp::MIN)?
+                .into_iter()
+                .find_map(|p| {
+                    let m = p.read.ok()?;
+                    hit(&p.rel, &m).then(|| (room.to_string(), p.file, p.rel, m))
+                }),
+        )
+    };
+    let found = find(r.room, &|rel, m| {
+        rel == r.post || (!m.id.is_empty() && m.id == r.post)
+    })?;
+    let Some(mut found) = found else {
         anyhow::bail!("no post {} in {}", r.post, r.room);
     };
+    // A post with no id (written by hand) cannot be told apart from another: no ask, as in `due`.
+    anyhow::ensure!(
+        !found.3.id.is_empty(),
+        "{} has no id, so it is no ask brain can keep a slip for",
+        r.post
+    );
+    // A session where its addressee reads sees brain's copy; the slip is the ask's.
+    if let Some(of) = found.3.copy_of.clone() {
+        let mut original = None;
+        for other in room::list(vault)? {
+            original = find(&other.name, &|_, m| m.id == of)?;
+            if original.is_some() {
+                break;
+            }
+        }
+        found = original
+            .with_context(|| format!("{} is a copy of {of}, which no room holds now", r.post))?;
+    }
+    let (asked_in, file, rel, m) = found;
     let owes = asks::name(r.owes);
     let asked_at = room::posted_at(&file).unwrap_or(now);
     let slip = NewSlip {
         source,
         kind: REPORTED,
         ask: &m.id,
-        room: r.room,
+        room: &asked_in,
         asker: &m.author,
         owes: &owes,
         asked_at,

@@ -2535,6 +2535,62 @@ fn report_slip_records_and_lists() {
     assert_eq!(listed[0]["rel"], rel.as_str());
 }
 
+/// A session in the addressee's room is shown brain's copy, so it reports the copy's id: the
+/// slip is kept for the ask, in the room it was asked in. A post with no id is no ask.
+#[test]
+fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
+    let h = indexed(&[]);
+    h.run(&["room", "post", "--room", "lane-ana", "--as", "ana", "up"]);
+    h.run(&["room", "new", "--room", "lane-ana", "--as", "ana"]);
+    let posted = h.run(&[
+        "room",
+        "post",
+        "--room",
+        "lane-bo",
+        "--as",
+        "bo",
+        "For ana: the export is in.",
+    ]);
+    assert!(posted.contains("copied to lane-ana"), "{posted}");
+    let ask = posted.lines().next().unwrap().to_string();
+    let copy_id = fs::read_dir(h.vault.path().join("rooms/lane-ana"))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .find(|t| t.contains("\ncopy_of: "))
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("id: ").map(str::to_string))
+        })
+        .unwrap();
+    fs::write(
+        h.vault
+            .path()
+            .join("rooms/lane-bo/20261207T000000Z-by-hand.md"),
+        "For ana: written by hand.\n",
+    )
+    .unwrap();
+    let mut m = Mcp::start(&h);
+    assert_eq!(
+        m.text(
+            "report_slip",
+            json!({"room": "lane-ana", "post": copy_id, "owes": "ana"})
+        ),
+        ("Recorded as slip 1.".to_string(), false)
+    );
+    let (said, failed) = m.text(
+        "report_slip",
+        json!({"room": "lane-bo", "post": "rooms/lane-bo/20261207T000000Z-by-hand.md", "owes": "ana"}),
+    );
+    assert!(failed && said.contains("has no id"), "{said}");
+    drop(m);
+    let listed = h.json(&["slips", "--json"]);
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["room"], "lane-bo");
+    assert_eq!(listed[0]["rel"], ask.as_str());
+    assert_eq!(listed[0]["asker"], "bo");
+}
+
 /// A report needs only the activity store, so one made while brain rebuilds its record is kept.
 #[test]
 fn a_miss_reported_while_the_record_is_rebuilt_is_kept() {
