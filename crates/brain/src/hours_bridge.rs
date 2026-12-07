@@ -264,16 +264,21 @@ fn segments(
     now: Timestamp,
     terminals: &[String],
 ) -> rusqlite::Result<(Vec<Segment>, usize)> {
-    // The kind of each app, by its bundle id in lowercase, as the capture compares them. An app
-    // row with no bundle id or no kind gives none.
+    // The kind of each app, by its bundle id in lowercase, as the capture compares them; `None`
+    // for a kind kept in a form no kind has, which leaves that app's segments unread.
     let mut apps = conn.prepare("SELECT bundle_id, type FROM screen_apps")?;
+    let rows = apps.query_map([], |r| {
+        let app_type = r.get::<_, Option<String>>(1).map(Option::unwrap_or_default);
+        Ok((r.get::<_, String>(0)?, app_type.ok()))
+    })?;
     let mut types = HashMap::new();
-    for row in apps.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+    for row in rows {
         match row {
             Ok((bundle_id, app_type)) => {
                 types.insert(bundle_id.to_ascii_lowercase(), app_type);
             }
             Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
+            // An app row with no bundle id is no segment's.
             Err(_) => {}
         }
     }
@@ -290,10 +295,13 @@ fn segments(
         let app_type = if terminals.iter().any(|t| t.eq_ignore_ascii_case(&bundle_id)) {
             AppType::Terminal
         } else {
-            let app_type = types.get(&bundle_id.to_ascii_lowercase());
-            AppType::parse(app_type.map_or("", String::as_str))
+            match types.get(&bundle_id.to_ascii_lowercase()) {
+                Some(None) => return Ok(None),
+                Some(Some(app_type)) => AppType::parse(app_type),
+                None => AppType::parse(""),
+            }
         };
-        Ok(Segment {
+        Ok(Some(Segment {
             uid: r.get(0)?,
             bundle_id,
             title: text(2)?,
@@ -303,15 +311,15 @@ fn segments(
             // A segment that does not say whether it is private is taken as private.
             private: r.get::<_, Option<bool>>(6)?.unwrap_or(true),
             app_type,
-        })
+        }))
     })?;
     let (mut segments, mut unreadable) = (Vec::new(), 0);
     for row in rows {
         match row {
-            Ok(segment) => segments.push(segment),
+            Ok(Some(segment)) => segments.push(segment),
             // The file failed, not one row of it.
             Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
-            Err(_) => unreadable += 1,
+            Ok(None) | Err(_) => unreadable += 1,
         }
     }
     Ok((segments, unreadable))

@@ -494,6 +494,27 @@ fn bridge_reads_no_text_table() {
     }
 }
 
+/// A segment of an app whose kind the capture kept in a form no kind has is left out and said,
+/// so an app sign never places it as an app of no kind.
+#[test]
+fn bridge_counts_a_segment_of_an_app_it_cannot_read_as_unread() {
+    let b = Bridge::with(&[seg("blob", "test.blob", "inbox", T, 60)]);
+    b.capture()
+        .execute(
+            "INSERT INTO screen_apps(bundle_id, name, type) VALUES ('test.blob', 'Blob', ?1)",
+            [b"terminal".to_vec()],
+        )
+        .unwrap();
+    b.h.run(&["clients", "project", "p2", "c2", "Borealis chat"]);
+    b.h.run(&["clients", "sign", "p2", "app", "test.blob"]);
+    let said = b.pass(NOW);
+    assert!(
+        said.ends_with("segments that could not be read 1"),
+        "{said}"
+    );
+    assert!(b.placed().is_empty(), "{:?}", b.placed());
+}
+
 /// One row the capture kept in a form no segment has is left out and said, and the rest count.
 #[test]
 fn bridge_counts_past_a_row_it_cannot_read() {
