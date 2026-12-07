@@ -18,7 +18,10 @@ pub use crate::db::Newer;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/sessions/0001_sessions.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/sessions/0001_sessions.sql"),
+    include_str!("../migrations/sessions/0002_folder_words.sql"),
+];
 
 /// Days kept when the person has set none, and the least and most they can set.
 pub const DAYS: u16 = 90;
@@ -150,7 +153,10 @@ impl Sessions {
     /// The store at `path`. Opened by another `version` of brain, whose rule may know more keys,
     /// it first drops what now looks like holding one.
     pub fn open(path: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
-        let conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
+        let mut conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
+        let tx = write(&mut conn)?;
+        fill_folders(&tx)?;
+        tx.commit()?;
         let mut sessions = Sessions { conn, now };
         if meta(&sessions.conn, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
@@ -264,6 +270,7 @@ impl Sessions {
                  withheld = excluded.withheld",
             params![key(file), state.0 as i64, state.1, read.withheld as i64],
         )?;
+        fill_folders(&tx)?;
         tx.commit()?;
         Ok(Taken::Read { stored, refused })
     }
@@ -379,10 +386,16 @@ impl Sessions {
             };
             // A cross-encoder that scored nothing leaves the word order, unjudged.
             if !order.is_empty() {
+                let named: Vec<bool> = hits
+                    .iter()
+                    .map(|h| names_folder(query, h.cwd.as_deref()))
+                    .collect();
                 let mut found: Vec<Option<Hit>> = hits.into_iter().map(Some).collect();
                 hits = order
                     .iter()
-                    .filter(|r| r.score >= RERANK_FLOOR || holding.contains(&ids[r.index]))
+                    .filter(|r| {
+                        r.score >= RERANK_FLOOR || holding.contains(&ids[r.index]) || named[r.index]
+                    })
                     .filter_map(|r| {
                         found[r.index].take().map(|mut h| {
                             h.score = Some(r.score as f32);
@@ -392,6 +405,10 @@ impl Sessions {
                     .collect();
             }
         }
+        // A question about who is working on something asks about sessions: each session once,
+        // by its best exchange, so one long session never fills every place.
+        let mut listed = HashSet::new();
+        hits.retain(|h| listed.insert(h.session.clone()));
         hits.truncate(limit);
         Ok(hits)
     }
@@ -700,6 +717,50 @@ impl Refusals {
     }
 }
 
+/// Gives each exchange whose folder is not yet worked out the words of the folder it was said in.
+fn fill_folders(conn: &Connection) -> anyhow::Result<()> {
+    let cwds = conn
+        .prepare("SELECT DISTINCT ifnull(cwd, '') FROM exchanges WHERE folder IS NULL")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for cwd in cwds {
+        conn.execute(
+            "UPDATE exchanges SET folder = ?2 WHERE folder IS NULL AND ifnull(cwd, '') = ?1",
+            params![cwd, folder_words(Path::new(&cwd))],
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether `query` holds every word of the folder an exchange was said in: a question naming
+/// the work a folder is named for asks about the sessions there, whatever was said in them.
+fn names_folder(query: &str, cwd: Option<&str>) -> bool {
+    let asked: HashSet<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .collect();
+    let folder = folder_words(Path::new(cwd.unwrap_or_default())).to_lowercase();
+    let mut words = folder.split_whitespace().peekable();
+    words.peek().is_some() && words.all(|w| asked.contains(w))
+}
+
+/// The words a session's folder names its work by: its name split on `-` and `_`, so
+/// `deck-process` reads as `deck process`. None for a folder that names no work: home, the temp
+/// folder, or a repository's main checkout, which holds a `.git` folder where a worktree holds a
+/// `.git` file, so every session there would match the repository's name.
+fn folder_words(cwd: &Path) -> String {
+    let generic = [Some(std::env::temp_dir()), std::env::home_dir()]
+        .into_iter()
+        .flatten()
+        .chain(["/tmp", "/private/tmp"].map(PathBuf::from))
+        .any(|p| p == cwd)
+        || cwd.join(".git").is_dir();
+    match cwd.file_name() {
+        Some(name) if !generic => name.to_string_lossy().replace(['-', '_'], " "),
+        _ => String::new(),
+    }
+}
+
 /// Stores `exchange`, or only what it was seen with when the stored one holds records it lacks:
 /// a fork may hold a shorter copy under another session id.
 fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
@@ -741,7 +802,8 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
     if replaces {
         conn.execute(
             "UPDATE exchanges SET session = ?2, cwd = ?3, branch = ?4, at = ?5, agent = ?6,
-                 text = ?7, until = ?8, title = ?9
+                 text = ?7, until = ?8, title = ?9,
+                 folder = CASE WHEN cwd IS ?3 THEN folder END
              WHERE id = ?1",
             params![
                 id,

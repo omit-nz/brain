@@ -105,6 +105,141 @@ fn an_exchange_is_found_by_one_of_its_words() {
     assert_eq!(hit.score, None);
 }
 
+/// The folder a session works in names the work, so its name is found with what was said there;
+/// a repo's main checkout names only the repo, so its name is not.
+#[test]
+fn a_session_is_found_by_the_name_of_its_folder() {
+    let mut t = Store::new();
+    let repo = t.dir.path().join("glaze-repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let mut worktree = ex("u1", "s1", 20, "plan approved, running its thirteen tasks");
+    worktree.cwd = Some("/work/.claude/worktrees/deck-process".into());
+    let mut checkout = ex("u2", "s2", 21, "the tests pass on main");
+    checkout.cwd = Some(repo.to_string_lossy().into_owned());
+    t.take("a.jsonl", vec![worktree, checkout]);
+    let sessions = |q| t.find(q).into_iter().map(|h| h.session).collect::<Vec<_>>();
+    assert_eq!(sessions("who is on the deck process"), ["s1"]);
+    assert!(sessions("glaze repo").is_empty());
+}
+
+/// An exchange read again from another folder is found by that folder's name, not the old one's.
+#[test]
+fn an_exchange_read_from_another_folder_takes_its_name() {
+    let mut t = Store::new();
+    let mut first = ex("u1", "s1", 20, "plan approved");
+    first.cwd = Some("/work/.claude/worktrees/deck-process".into());
+    t.take("a.jsonl", vec![first.clone()]);
+    first.cwd = Some("/work/.claude/worktrees/glaze_chart".into());
+    t.take("a.jsonl", vec![first]);
+    assert!(t.find("deck process").is_empty());
+    assert_eq!(t.texts("glaze chart"), ["plan approved"]);
+}
+
+/// Exchanges said in `folder`, one session each, for the judged searches below.
+fn in_folder(folder: &str, said: &[(&str, &str, i8, &str)]) -> Vec<Exchange> {
+    said.iter()
+        .map(|&(uuid, session, on, text)| {
+            let mut e = ex(uuid, session, on, text);
+            e.cwd = Some(format!("/work/.claude/worktrees/{folder}"));
+            e
+        })
+        .collect()
+}
+
+fn judged(t: &Store, query: &str) -> Vec<String> {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    t.s.search(query, 10, true, None)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.session)
+        .collect()
+}
+
+/// Two sessions in a folder talking about its work, and one that only says what it is doing.
+fn deck_process() -> Store {
+    let mut t = Store::new();
+    let mut said = Vec::new();
+    for n in 0..7 {
+        let uuid = format!("a{n}");
+        said.push((
+            uuid,
+            "talk",
+            1 + n,
+            "the deck process spec: the price is one slide in the main deck",
+        ));
+    }
+    for n in 0..6 {
+        let uuid = format!("b{n}");
+        said.push((
+            uuid,
+            "chief",
+            8 + n,
+            "the deck process walk is done and the plan is on its way",
+        ));
+    }
+    let mut said: Vec<(&str, &str, i8, &str)> = said
+        .iter()
+        .map(|(u, s, on, text)| (u.as_str(), *s, *on, *text))
+        .collect();
+    said.push((
+        "c0",
+        "building",
+        20,
+        "Plan approved, so I'm running it inline, 13 tasks. The branch is behind main, so I'm \
+         merging main first.\n\nBaseline: 102 of 102 slides tests pass.",
+    ));
+    t.take("a.jsonl", in_folder("deck-process", &said));
+    t
+}
+
+/// Case 26: the session building in a folder is found by a question naming the folder, though
+/// nothing said in it names the work, and the folder's longer sessions do not fill every place.
+#[test]
+fn a_question_naming_a_folder_finds_the_session_working_in_it() {
+    let t = deck_process();
+    let found = judged(&t, "who is working on deck process right now");
+    assert!(found.contains(&"building".to_string()), "{found:?}");
+    assert_eq!(
+        found.iter().filter(|s| *s == "talk").count(),
+        1,
+        "{found:?}"
+    );
+}
+
+/// A long question naming no folder keeps the floor: an exchange it judges off-topic stays out.
+#[test]
+fn a_question_naming_no_folder_keeps_the_floor() {
+    let t = deck_process();
+    let found = judged(&t, "which tests are failing on the slides branch today");
+    assert!(!found.contains(&"talk".to_string()), "{found:?}");
+}
+
+/// A question naming a folder and more lists the folder's sessions below an exchange that says
+/// the rest of it.
+#[test]
+fn a_folder_named_in_a_question_ranks_below_what_answers_it() {
+    let mut t = deck_process();
+    t.take(
+        "b.jsonl",
+        vec![ex(
+            "p0",
+            "pricing",
+            21,
+            "what did we decide about deck process pricing\n\n5% of net revenue with a $1,500 floor",
+        )],
+    );
+    let found = judged(&t, "what did we decide about deck process pricing");
+    assert_eq!(
+        found.first().map(String::as_str),
+        Some("pricing"),
+        "{found:?}"
+    );
+    assert!(found.contains(&"building".to_string()), "{found:?}");
+}
+
 /// A session never finds itself: what it is asking now is not an answer to it.
 #[test]
 fn a_search_leaves_out_the_session_asking() {
@@ -140,21 +275,26 @@ fn an_unrelated_exchange_falls_below_the_floor() {
         "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
     );
     let mut t = Store::new();
+    // Said in a folder the question does not name, which would keep it under the floor.
+    let studio = |mut e: Exchange| {
+        e.cwd = Some("/work/studio".into());
+        e
+    };
     t.take(
         "a.jsonl",
         vec![
-            ex(
+            studio(ex(
                 "u1",
                 "s1",
                 20,
                 "how hot does the kiln get for a glaze firing\n\n1240 degrees",
-            ),
-            ex(
+            )),
+            studio(ex(
                 "u2",
                 "s2",
                 20,
                 "what colour should the kiln shed door be\n\ngreen would suit it",
-            ),
+            )),
         ],
     );
     let hits =
