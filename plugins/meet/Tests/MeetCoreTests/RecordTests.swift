@@ -9,7 +9,7 @@ private let consent = "Has everyone on the call agreed to being recorded? [y/N] 
 private let who = "Who else is on the call? (names, comma separated, or Enter) "
 
 private func run(_ folders: Folders, _ terminal: FakeTerminal, _ capture: FakeCapture, _ finisher: FakeFinisher, clock: Clock = Clock()) async -> Int32 {
-    await record(env: folders.env, terminal: terminal, capture: capture, finisher: finisher, source: nil, now: clock.now, steady: seconds(clock), tick: .milliseconds(5))
+    await record(env: folders.env, terminal: terminal, capture: capture, finisher: finisher, source: nil, people: nil, now: clock.now, steady: seconds(clock), tick: .milliseconds(5))
 }
 
 @Test(arguments: [["", ""], ["n", ""], ["maybe", ""], ["yes", ""], []])
@@ -304,7 +304,7 @@ private func run(
     _ answers: [(clean: Bool, why: Why?)?], clock: Clock = Clock()
 ) async -> Int32 {
     await record(
-        env: folders.env, terminal: terminal, capture: capture, finisher: finisher, source: Answers(clock, answers),
+        env: folders.env, terminal: terminal, capture: capture, finisher: finisher, source: Answers(clock, answers), people: nil,
         now: clock.now, steady: seconds(clock), tick: .milliseconds(5))
 }
 
@@ -362,7 +362,7 @@ private func run(
     clock.advance(60)
     let code = await record(
         env: folders.env, terminal: terminal, capture: FakeCapture(), finisher: FakeFinisher(),
-        source: Answers(stale, [clean]), now: clock.now, steady: seconds(clock), tick: .milliseconds(5))
+        source: Answers(stale, [clean]), people: nil, now: clock.now, steady: seconds(clock), tick: .milliseconds(5))
     #expect(code == 1)
     #expect(terminal.said.first == question)
 }
@@ -399,7 +399,7 @@ private struct Withdrawn: ConsentSource {
     let capture = FakeCapture()
     #expect(await record(
         env: env, terminal: FakeTerminal(["y", "y", ""]), capture: capture, finisher: FakeFinisher(),
-        source: Withdrawn(clock: clock), now: clock.now, steady: seconds(clock), tick: .milliseconds(5)) == 1)
+        source: Withdrawn(clock: clock), people: nil, now: clock.now, steady: seconds(clock), tick: .milliseconds(5)) == 1)
     #expect(capture.starts == 0)
     let cut = try Session.read(folder)
     #expect(cut.ended == started + 4)
@@ -415,7 +415,7 @@ private struct Withdrawn: ConsentSource {
     let terminal = FakeTerminal(["y", "y", ""])
     let source = Answers(Clock(), [clean])
     let code = await record(
-        env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), source: source,
+        env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), source: source, people: nil,
         now: Clock().now, steady: seconds(Clock()), tick: .milliseconds(5))
     #expect(code == 1)
     #expect(terminal.said == ["A call is already being recorded on this computer, so this does not start."])
@@ -486,7 +486,7 @@ private final class Probe: Terminal, Finisher, @unchecked Sendable {
     }
     #expect(
         await record(
-            env: folders.env, terminal: probe, capture: Audible(), finisher: probe, source: source, now: clock.now,
+            env: folders.env, terminal: probe, capture: Audible(), finisher: probe, source: source, people: nil, now: clock.now,
             steady: seconds(clock), tick: .milliseconds(5), poll: .milliseconds(1)) == 0)
     #expect(probe.seen == ["question held", "write up free", "question held", "question held", "recording held", "write up free"])
 }
@@ -501,4 +501,61 @@ private final class Probe: Terminal, Finisher, @unchecked Sendable {
     #expect(finisher.finished.count == 1)
     #expect(capture.starts == 0)
     #expect(terminal.said.last == asked)
+}
+
+/// Answers as told, and keeps the names it was asked about.
+private final class Asked: People, @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [[String]] = []
+    let verdict: Verdict
+    init(_ verdict: Verdict) { self.verdict = verdict }
+    var asked: [[String]] { lock.withLock { seen } }
+    func mayRecord(_ guests: [Seat]) async -> Verdict {
+        lock.withLock { seen.append(guests.compactMap(\.label)) }
+        return verdict
+    }
+    func noteDecline(room: String, name: String) async -> Bool { true }
+}
+
+private func hand(_ people: Asked, _ answers: [String]) async throws -> (Int32, FakeCapture, FakeTerminal, Folders) {
+    let folders = try Folders()
+    let (capture, terminal, clock) = (FakeCapture(), FakeTerminal(answers), Clock())
+    let code = await record(
+        env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), source: nil, people: people,
+        now: clock.now, steady: seconds(clock), tick: .milliseconds(5))
+    return (code, capture, terminal, folders)
+}
+
+@Test func aHandRunWithADeclinedGuestRecordsNothing() async throws {
+    let (code, capture, terminal, folders) = try await hand(Asked(.deny(["0"])), ["y", "\(name), Ana"])
+    #expect(code == 0)
+    #expect(capture.starts == 0)
+    #expect(folders.sessions.isEmpty)
+    #expect(terminal.said.contains("Not recording: someone on this call asked not to be recorded."))
+}
+
+@Test func aHandRunWhoseCheckFailsRecordsNothingAndSaysSo() async throws {
+    let (code, capture, terminal, folders) = try await hand(Asked(.failed), ["y", name])
+    #expect(code == 1)
+    #expect(capture.starts == 0)
+    #expect(folders.sessions.isEmpty)
+    #expect(terminal.said.contains("Not recording: brain could not check whether someone on this call asked not to be recorded."))
+}
+
+@Test func aHandRunWithEveryGuestAllowedRecords() async throws {
+    let (_, capture, _, _) = try await hand(Asked(.allow), ["y", name])
+    #expect(capture.starts == 1)
+}
+
+@Test func aHandRunAsksByTheNamesItWasGiven() async throws {
+    let people = Asked(.allow)
+    _ = try await hand(people, ["y", "\(name), Ana ,"])
+    #expect(people.asked == [[name, "Ana"]])
+}
+
+@Test func aHandRunWithNoGuestNamesAsksNothing() async throws {
+    let people = Asked(.deny(["0"]))
+    let (_, capture, _, _) = try await hand(people, ["y", ""])
+    #expect(people.asked.isEmpty)
+    #expect(capture.starts == 1)
 }

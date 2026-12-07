@@ -97,7 +97,7 @@ case "watch":
             people: BrainPeople(env, terminal: terminal, spawn: spawnProgram), now: { Date() }, steady: steadySeconds()))
 default:
     let activity = stayAwake()
-    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, source: consent(env), now: { Date() }, steady: steadySeconds())
+    let code = await record(env: env, terminal: terminal, capture: MacCapture(), finisher: engines, source: consent(env), people: BrainPeople(env, terminal: terminal, spawn: spawnProgram), now: { Date() }, steady: steadySeconds())
     ProcessInfo.processInfo.endActivity(activity)
     exit(code)
 }

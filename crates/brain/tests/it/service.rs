@@ -14,12 +14,12 @@ use super::update::{archive, key, public};
 /// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`.
 /// `print` answers the daemon as loaded until a `bootout` with no `bootstrap` after it, and the
 /// meeting watch as loaded only once `watch_loaded` says so.
-struct Stub {
+pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
 
 impl Stub {
-    fn new() -> Stub {
+    pub(crate) fn new() -> Stub {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("launchctl");
         fs::write(
@@ -45,7 +45,7 @@ impl Stub {
         Stub { dir }
     }
 
-    fn path(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> PathBuf {
         self.dir.path().join("launchctl")
     }
 
@@ -54,7 +54,7 @@ impl Stub {
         fs::write(self.dir.path().join("watch-loaded"), "").unwrap();
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         fs::read_to_string(self.dir.path().join("calls"))
             .unwrap_or_default()
             .lines()
@@ -244,6 +244,18 @@ fn a_brain_meet_that_cannot_settle_is_said_and_the_daemon_still_stops() {
         let bootout = format!("bootout gui/{uid}/{label}");
         assert!(s.stub.calls().contains(&bootout), "{label}");
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_typed_start_forgets_an_old_no_to_the_offer() {
+    let s = Setup::new(true);
+    s.h.init();
+    let marker = s.h.home.path().join("data/updating-declined");
+    fs::write(&marker, "").unwrap();
+    let out = s.brain(&["start"]);
+    assert!(out.status.success());
+    assert!(!marker.exists());
 }
 
 #[cfg(target_os = "macos")]

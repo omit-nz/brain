@@ -559,7 +559,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
         },
-        Command::Start => start(dirs),
+        Command::Start => {
+            println!("{}", terminal(&started(&start(dirs)?)));
+            Ok(())
+        }
         Command::Stop => {
             let agent = launchctl()?;
             // A scratch brain is refused before anything is asked of launchd.
@@ -668,11 +671,12 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
 /// person, so a dev build never registers a launch agent.
 pub(crate) fn start_daemon(dirs: &Dirs) {
     if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
-        if let Err(e) = start(dirs) {
-            eprintln!(
+        match start(dirs) {
+            Ok(log) => println!("{}", terminal(&started(&log))),
+            Err(e) => eprintln!(
                 "{}",
                 terminal(&format!("brain's daemon did not start: {e:#}"))
-            );
+            ),
         }
     } else {
         println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
@@ -1193,8 +1197,9 @@ pub(crate) fn load_agent(
 }
 
 /// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
-/// handed a daemon that exits at once and restarts every ten seconds.
-fn start(dirs: &Dirs) -> anyhow::Result<()> {
+/// handed a daemon that exits at once and restarts every ten seconds. Returns its log and prints
+/// nothing, for the caller to say: the MCP server's standard output is its protocol.
+pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(
         service::SUPPORTED,
         "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
@@ -1209,14 +1214,15 @@ fn start(dirs: &Dirs) -> anyhow::Result<()> {
     let log = load_agent(service::LABEL, "daemon.log", |log, brain_home| {
         service::plist(&exe, log, brain_home)
     })?;
-    println!(
-        "{}",
-        terminal(&format!(
-            "brain's daemon is running and starts at every login; its log is {}",
-            log.display()
-        ))
-    );
-    Ok(())
+    offer::updating_started(&dirs.data);
+    Ok(log)
+}
+
+fn started(log: &Path) -> String {
+    format!(
+        "brain's daemon is running and starts at every login; its log is {}",
+        log.display()
+    )
 }
 
 /// Only the new release holds the new plugin files, so it is the one that writes them.
@@ -1300,7 +1306,7 @@ fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Resu
         println!("{}", share::OFF);
         return Ok(());
     }
-    if let Some(failed) = share::last_failure(dirs)? {
+    if let Some(failed) = share::last_failure(dirs, share::RESULT)? {
         println!("{}", terminal(&failed));
     }
     share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
@@ -1367,8 +1373,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
-        for (kind, _) in &unsaid {
-            if let Err(e) = idx.said(kind, store::Door::Status) {
+        for (kind, text) in &unsaid {
+            if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
             }
         }
@@ -1409,6 +1415,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             let v = json!({
                 "daemon": daemon,
                 "index": why,
+                "notices": notices,
                 "setup_unreadable": aside,
                 "store_unreadable": aside_stores,
                 "vault": config.vault,
@@ -1421,10 +1428,12 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 config.vault.display(),
                 if daemon { "running" } else { "not running" }
             )];
+            lines.extend(notices.iter().map(|n| n.to_string()));
             lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
         }
+        said();
         return Ok(());
     }
     if as_json {
@@ -1473,7 +1482,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
-    lines.extend(share::last_failure(dirs).ok().flatten());
+    lines.extend(share::last_failure(dirs, share::RESULT).ok().flatten());
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));

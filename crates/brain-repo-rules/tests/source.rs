@@ -11,6 +11,7 @@ const LAYERS: &[&str] = &[
     "brain-platform",
     "brain-note",
     "brain-index",
+    "brain-release",
     "brain-reflex",
     "brain",
     "brain-usage",
@@ -700,4 +701,613 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
         ),
     ];
     assert_eq!(folder_compares(&fine), Vec::<String>::new());
+}
+
+/// Why a shipped source file is not a capture source, or the call a capture source must make.
+enum Kind {
+    /// A source of what other people say or write: its text must hold this call, as code.
+    Call(&'static str),
+    Not(&'static str),
+}
+use Kind::{Call, Not};
+
+const OWN_WORDS: &str =
+    "what it reads is the user's own notes, sessions or memory, which brain never gates";
+const BRAIN_INTERNAL: &str =
+    "brain's own store, index, notes or platform: it reads no one else's words";
+const NO_PEOPLE: &str = "a command, tool or service that reads no one else's words";
+const GATED_BY_CALLER: &str =
+    "it handles audio or text only after record or watch asked brain about the guests";
+
+/// Every source file brain ships, as a capture source with the call it must make, or as not one.
+/// A new file is red until it is listed here.
+const SOURCES: &[(&str, Kind)] = &[
+    ("crates/brain-index/src/activity.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/db.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/embed.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/files.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/identity.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/lib.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/links.rs", Not(BRAIN_INTERNAL)),
+    (
+        "crates/brain-index/src/people/consent.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    ("crates/brain-index/src/people/lift.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/people/mod.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/people/name.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/recent.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/reindex.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/search.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/sessions.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/sharing.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/store.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/upgrade.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/vaults.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/dates.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/disclosure.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/frontmatter.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/gate.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/guard.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/lib.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/links.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/mark.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/memory_trim.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/no_ai.rs", Not(OWN_WORDS)),
+    ("crates/brain-note/src/note.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/prose.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/sharing.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-note/src/vault.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/account.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/clock.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/codesign.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/dialog.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/dirs.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/editor.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/fs.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/lib.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/process.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-platform/src/service.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-reflex/src/cx.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-reflex/src/fire.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-reflex/src/lib.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-reflex/src/store.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-release/src/lib.rs", Not(OWN_WORDS)),
+    ("crates/brain-release/src/passage.rs", Not(OWN_WORDS)),
+    ("crates/brain-release/src/release.rs", Not(OWN_WORDS)),
+    ("crates/brain-repo-rules/src/lib.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-report/src/lib.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-usage/src/lib.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-usage/src/shell.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain/src/brief.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/calls.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/capture.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/cli.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/config.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/connect.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/daemon.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/extension.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/fence.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/gaps.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/hook.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/import/archived.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/import/blocklist.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/import/follow.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/import/hashes.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/import/memory.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/import/mod.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/import/report.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/import/review.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/import/vault.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/inbox.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/lib.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/main.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/lift.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/mcp.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/meetings.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/memory_trim.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/offer.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/open.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/out.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/people.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/plugin.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/post_write.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/room.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/runtime.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/sessions/mod.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/sessions/parse.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/setup.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/share.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/tutorial.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/update.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/usage.rs", Not(NO_PEOPLE)),
+    ("plugins/meet/Sources/MeetCore/Check.swift", Not(NO_PEOPLE)),
+    (
+        "plugins/meet/Sources/MeetCore/Consent.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/MeetCore/Finish.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/MeetCore/Label.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/MeetCore/Level.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/MeetCore/Note.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    ("plugins/meet/Sources/MeetCore/People.swift", Not(NO_PEOPLE)),
+    (
+        "plugins/meet/Sources/MeetCore/Record.swift",
+        Call("people.mayRecord("),
+    ),
+    (
+        "plugins/meet/Sources/MeetCore/Revival.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/MeetCore/Session.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/MeetCore/TrackWriter.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/MeetCore/Trim.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/MeetCore/Watch.swift",
+        Call("people.mayRecord("),
+    ),
+    (
+        "plugins/meet/Sources/brain-meet/CoreAudio.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/brain-meet/Engines.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/brain-meet/MacCapture.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/brain-meet/PeopleProcess.swift",
+        Not(NO_PEOPLE),
+    ),
+    (
+        "plugins/meet/Sources/brain-meet/SystemAudio.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    (
+        "plugins/meet/Sources/brain-meet/Terminal.swift",
+        Not(NO_PEOPLE),
+    ),
+    (
+        "plugins/meet/Sources/brain-meet/URLSessionTransport.swift",
+        Not(GATED_BY_CALLER),
+    ),
+    ("plugins/meet/Sources/brain-meet/main.swift", Not(NO_PEOPLE)),
+];
+
+/// Every `.rs` under a crate's `src` and every `.swift` under a plugin's `Sources`, from the repo
+/// root with `/`, with its text.
+fn shipped_files() -> Vec<(String, String)> {
+    let root = root();
+    let mut out: Vec<(String, String)> = repo_sources()
+        .into_iter()
+        .map(|s| (s.path, s.text))
+        .collect();
+    for plugin in fs::read_dir(root.join("plugins")).unwrap() {
+        let sources = plugin.unwrap().path().join("Sources");
+        if sources.is_dir() {
+            swift_files(&sources, &root, &mut out);
+        }
+    }
+    out
+}
+
+fn swift_files(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            swift_files(&path, root, out);
+        } else if path.extension().is_some_and(|e| e == "swift") {
+            let rel = path.strip_prefix(root).unwrap();
+            let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+            out.push((rel.join("/"), fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+/// The files that are not in `table` once, and the listed ones that are not shipped.
+fn unlisted(files: &[(String, String)], table: &[(&str, Kind)]) -> Vec<String> {
+    let mut found: Vec<String> = files
+        .iter()
+        .filter(|(path, _)| table.iter().filter(|(listed, _)| listed == path).count() != 1)
+        .map(|(path, _)| format!("{path}: not listed once"))
+        .collect();
+    found.extend(
+        table
+            .iter()
+            .filter(|(listed, _)| !files.iter().any(|(path, _)| path == listed))
+            .map(|(listed, _)| format!("{listed}: listed but not shipped")),
+    );
+    found.extend(
+        table
+            .iter()
+            .filter(|(_, kind)| matches!(kind, Not(reason) if reason.trim().is_empty()))
+            .map(|(listed, _)| format!("{listed}: no reason")),
+    );
+    found
+}
+
+/// The capture sources whose code does not make their call. A comment is not a call.
+fn without_its_call(files: &[(String, String)], table: &[(&str, Kind)]) -> Vec<String> {
+    table
+        .iter()
+        .filter_map(|(listed, kind)| match kind {
+            Call(token) => {
+                let text = &files.iter().find(|(path, _)| path == listed)?.1;
+                let code = text
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .any(|line| line.contains(token));
+                (!code).then(|| format!("{listed}: no call to {token}"))
+            }
+            Not(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_shipped_source_file_is_listed_once() {
+    let files = shipped_files();
+    assert!(files.len() > 100, "{}", files.len());
+    assert_eq!(unlisted(&files, SOURCES), Vec::<String>::new());
+}
+
+#[test]
+fn a_new_source_file_goes_red_until_listed() {
+    let new = [("crates/brain/src/whatsapp.rs".to_string(), String::new())];
+    assert_eq!(
+        unlisted(&new, &[]),
+        ["crates/brain/src/whatsapp.rs: not listed once"]
+    );
+    let gone = [("a.rs", Not(NO_PEOPLE))];
+    assert_eq!(unlisted(&[], &gone), ["a.rs: listed but not shipped"]);
+    let blank = [("a.rs", Not(" "))];
+    let files = [("a.rs".to_string(), String::new())];
+    assert_eq!(unlisted(&files, &blank), ["a.rs: no reason"]);
+}
+
+#[test]
+fn every_capture_source_makes_its_call() {
+    assert_eq!(
+        without_its_call(&shipped_files(), SOURCES),
+        Vec::<String>::new()
+    );
+    assert!(SOURCES.iter().any(|(_, kind)| matches!(kind, Call(_))));
+}
+
+#[test]
+fn a_capture_source_without_its_call_is_caught() {
+    let table = [("A.swift", Call("people.mayRecord("))];
+    let comment = [(
+        "A.swift".to_string(),
+        "// people.mayRecord(x)\n".to_string(),
+    )];
+    assert_eq!(
+        without_its_call(&comment, &table),
+        ["A.swift: no call to people.mayRecord("]
+    );
+    let real = [(
+        "A.swift".to_string(),
+        "await people.mayRecord(g)\n".to_string(),
+    )];
+    assert_eq!(without_its_call(&real, &table), Vec::<String>::new());
+}
+
+#[test]
+fn main_passes_people_to_the_recorder() {
+    let main =
+        fs::read_to_string(root().join("plugins/meet/Sources/brain-meet/main.swift")).unwrap();
+    let call = main
+        .split("await record(")
+        .nth(1)
+        .expect("main calls record");
+    let call = call.lines().next().unwrap();
+    assert!(call.contains("people: BrainPeople("), "{call}");
+}
+
+/// `text` as code, lowercased with its whitespace collapsed: comment lines are not code.
+fn code(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    lines
+        .join(" ")
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether `code` calls or renames something named `lift`, on any path or receiver. Its own
+/// definition is not a call.
+fn calls_lift(code: &str) -> bool {
+    code.contains("lift as ")
+        || code.match_indices("lift(").any(|(at, _)| {
+            let before = &code[..at];
+            let word = before
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !word && !before.ends_with("fn ")
+        })
+}
+
+/// The production files that write a grant fact or call the lift outside the files that may: only
+/// the daemon lifts a no, and nothing writes a grant in a guest's name.
+fn lifting(sources: &[Source]) -> Vec<String> {
+    const DAEMON: &str = "crates/brain/src/daemon.rs";
+    const LIFT_RS: &str = "crates/brain-index/src/people/lift.rs";
+    const CONSENT_RS: &str = "crates/brain-index/src/people/consent.rs";
+    sources
+        .iter()
+        .filter(|s| {
+            let text = code(&s.text);
+            let calls = calls_lift(&text);
+            // Whatever a statement that adds a fact (insert, insert or ignore, replace) goes on
+            // to say, up to its end.
+            let inserts: Vec<&str> = [
+                "into person_facts",
+                "update person_facts",
+                "delete from person_facts",
+            ]
+            .iter()
+            .flat_map(|verb| text.match_indices(verb))
+            .map(|(at, _)| text[at..].split(';').next().unwrap_or_default())
+            .collect();
+            let writes = inserts
+                .iter()
+                .any(|i| i.contains("granted") || i.contains("'told'"));
+            let adds = !inserts.is_empty() && s.path != LIFT_RS && s.path != CONSENT_RS;
+            (calls && s.path != DAEMON && s.path != LIFT_RS)
+                || (writes && s.path != LIFT_RS)
+                || adds
+        })
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+#[test]
+fn only_the_daemon_lifts_a_no() {
+    assert_eq!(lifting(&repo_sources()), Vec::<String>::new());
+    let planted = [
+        src(
+            "brain",
+            "crates/brain/src/mcp.rs",
+            "brain_index::people::lift(&store, p);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/cli.rs",
+            "INSERT INTO person_facts VALUES ('x', 'told', 'granted')",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/daemon.rs",
+            "people::lift(&store, p);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/share.rs",
+            "use brain_index::people::lift; fn f() { lift(&s, p, c, n, t); }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/room.rs",
+            "conn.execute(\"INSERT INTO person_facts(person, source, state) VALUES (?1, ?2, ?3)\", params![p, \"told\", \"granted\"]);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/a.rs",
+            "conn.execute(\"INSERT OR IGNORE INTO person_facts(person) VALUES (?1)\", p);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/b.rs",
+            "conn.execute(\"replace into person_facts(person) VALUES (?1)\", p);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/c.rs",
+            "use brain_index::people::lift as grant; fn f() { grant(&s); }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/d.rs",
+            "conn.execute(\"UPDATE person_facts SET state = 'granted'\", []);",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/e.rs",
+            "conn.execute(\"DELETE FROM person_facts\", []);",
+        ),
+        src("brain", "crates/brain/src/ok.rs", "fn lift(x: u8) {}"),
+        src(
+            "brain",
+            "crates/brain/src/note.rs",
+            "// then people::lift(&store, p) runs in the daemon\nfn f() {}",
+        ),
+    ];
+    assert_eq!(
+        lifting(&planted),
+        [
+            "crates/brain/src/mcp.rs",
+            "crates/brain/src/cli.rs",
+            "crates/brain/src/share.rs",
+            "crates/brain/src/room.rs",
+            "crates/brain/src/a.rs",
+            "crates/brain/src/b.rs",
+            "crates/brain/src/c.rs",
+            "crates/brain/src/d.rs",
+            "crates/brain/src/e.rs"
+        ]
+    );
+}
+
+#[test]
+fn nothing_writes_a_meet_grant() {
+    let swift = shipped_files()
+        .into_iter()
+        .filter(|(path, _)| path.ends_with(".swift"))
+        .filter(|(_, text)| text.contains("granted"))
+        .map(|(path, _)| path)
+        .collect::<Vec<_>>();
+    assert_eq!(swift, Vec::<String>::new());
+    // A grant is written by the lift alone, which writes the `told` source; the scan above is for
+    // the recorder, and `only_the_daemon_lifts_a_no` holds every Rust file that adds a fact.
+    assert!(
+        repo_sources()
+            .iter()
+            .filter(|s| s.path != "crates/brain-index/src/people/lift.rs")
+            .all(|s| !s.text.contains("'meet', 'granted'")
+                && !s.text.contains("Source::Meet, \"granted\"")),
+    );
+}
+
+/// Code in a language the scan does not read, which a crate's `src` may not hold.
+const FOREIGN: &[&str] = &[
+    "ts",
+    "tsx",
+    "mts",
+    "cts",
+    "js",
+    "jsx",
+    "mjs",
+    "cjs",
+    "py",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "go",
+    "kt",
+    "kts",
+    "java",
+    "rb",
+    "c",
+    "cc",
+    "cpp",
+    "h",
+    "hpp",
+    "m",
+    "mm",
+    "cs",
+    "php",
+    "lua",
+    "ps1",
+    "bat",
+    "applescript",
+    "scpt",
+];
+
+/// What a plugin may hold outside its `Tests` and the build folder: Swift, and the files that
+/// describe a Swift package. Anything else is code, or a file to list.
+const PLUGIN_FILES: &[&str] = &["swift", "plist", "resolved"];
+
+fn foreign_files(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, foreign: &dyn Fn(&Path) -> bool, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "Tests" && name != ".build" {
+                    walk(&path, root, foreign, out);
+                }
+            } else if name != ".gitignore" && foreign(&path) {
+                let rel = path.strip_prefix(root).unwrap();
+                let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+                out.push(rel.join("/"));
+            }
+        }
+    }
+    let ext = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let mut out = Vec::new();
+    for member in fs::read_dir(root.join("plugins"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let not_swift = |p: &Path| !PLUGIN_FILES.contains(&ext(p).as_str());
+        walk(&member.path(), root, &not_swift, &mut out);
+    }
+    for member in fs::read_dir(root.join("crates"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let code = |p: &Path| FOREIGN.contains(&ext(p).as_str());
+        walk(&member.path().join("src"), root, &code, &mut out);
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn no_shipped_source_is_in_a_language_the_scan_does_not_read() {
+    assert_eq!(foreign_files(&root()), Vec::<String>::new());
+}
+
+#[test]
+fn a_plugin_in_another_language_is_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |rel: &str| {
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    };
+    for rel in [
+        "plugins/whatsapp/src/index.ts",
+        "plugins/whatsapp/index.py",
+        "plugins/x/Sources/a.mts",
+        "plugins/x/Sources/run",
+        "plugins/x/Sources/.run.sh",
+        "plugins/x/Tests/ok.js",
+        "plugins/x/.build/ok.js",
+        "plugins/x/Sources/ok.swift",
+        "plugins/x/.gitignore",
+        "crates/x/src/helper.PY",
+        "crates/x/src/lib.rs",
+        "crates/x/src/keys/release.pub",
+    ] {
+        put(rel);
+    }
+    assert_eq!(
+        foreign_files(dir.path()),
+        [
+            "crates/x/src/helper.PY",
+            "plugins/whatsapp/index.py",
+            "plugins/whatsapp/src/index.ts",
+            "plugins/x/Sources/.run.sh",
+            "plugins/x/Sources/a.mts",
+            "plugins/x/Sources/run"
+        ]
+    );
 }

@@ -699,11 +699,11 @@ fn a_notice_said_at_one_door_is_still_unsaid_at_the_other() {
     old_brain(&f, &[("bare.md", "no frontmatter\n")]);
     upgrade(&f);
     let idx = Index::open(f.data.path()).unwrap();
-    assert!(idx.notice(SILENT_SHARED, Door::Status).unwrap().is_some());
-    idx.said(SILENT_SHARED, Door::Status).unwrap();
+    let text = idx.notice(SILENT_SHARED, Door::Status).unwrap().unwrap();
+    idx.said(SILENT_SHARED, Door::Status, &text).unwrap();
     assert_eq!(idx.notice(SILENT_SHARED, Door::Status).unwrap(), None);
     assert!(idx.notice(SILENT_SHARED, Door::Session).unwrap().is_some());
-    idx.said(SILENT_SHARED, Door::Session).unwrap();
+    idx.said(SILENT_SHARED, Door::Session, &text).unwrap();
     assert_eq!(idx.notice(SILENT_SHARED, Door::Session).unwrap(), None);
 }
 

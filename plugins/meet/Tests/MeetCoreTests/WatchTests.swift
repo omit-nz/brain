@@ -1110,7 +1110,7 @@ private final class Untyped: Terminal, Sendable {
     #expect(rig.meet.polls.count >= 3)
     let byHand = FakeCapture()
     let code = await record(
-        env: env, terminal: FakeTerminal(["y", ""]), capture: byHand, finisher: FakeFinisher(), source: source,
+        env: env, terminal: FakeTerminal(["y", ""]), capture: byHand, finisher: FakeFinisher(), source: source, people: nil,
         now: { clock.now() }, steady: seconds(clock), tick: .milliseconds(5))
     watching.cancel()
     _ = await watching.value
@@ -1400,7 +1400,7 @@ private func byHand(
         return script(at)
     }
     let code = await record(
-        env: rig.env, terminal: terminal, capture: rig.capture, finisher: finisher, source: rig.meet.source,
+        env: rig.env, terminal: terminal, capture: rig.capture, finisher: finisher, source: rig.meet.source, people: nil,
         now: { clock.now() + wall.step }, steady: seconds(clock), tick: .milliseconds(5), poll: .milliseconds(1))
     return (code, terminal)
 }
@@ -1602,7 +1602,7 @@ func `a hand run ends when a meet call starts and keeps what came before it`(agr
     }
     let clock = rig.clock
     _ = await record(
-        env: rig.env, terminal: terminal, capture: rig.capture, finisher: FakeFinisher(), source: rig.meet.source,
+        env: rig.env, terminal: terminal, capture: rig.capture, finisher: FakeFinisher(), source: rig.meet.source, people: nil,
         now: { clock.now() }, steady: seconds(clock), tick: .milliseconds(5), poll: .milliseconds(10))
     stop.cancel()
     // The first ask, then one every fifteen polls' worth.
@@ -1917,7 +1917,7 @@ func `a hand run ended by a key keeps nothing past its last empty read less the 
     rig.capture.offset = nil
     let finisher = FakeFinisher()
     let clock = rig.clock
-    #expect(await record(env: rig.env, terminal: terminal, capture: rig.capture, finisher: finisher, source: nil, now: { clock.now() }, steady: seconds(clock), tick: .milliseconds(5)) == 0)
+    #expect(await record(env: rig.env, terminal: terminal, capture: rig.capture, finisher: finisher, source: nil, people: nil, now: { clock.now() }, steady: seconds(clock), tick: .milliseconds(5)) == 0)
     #expect(finisher.finished.count == 1)
 }
 

@@ -1,0 +1,22 @@
+[package]
+name = "brain-release"
+description = "A release of approved notes: its signed manifest and the rules for accepting one. No files, network or clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+brain-note = { path = "../brain-note" }
+ed25519-dalek.workspace = true
+jiff = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

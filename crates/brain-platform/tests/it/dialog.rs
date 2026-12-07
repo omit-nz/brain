@@ -23,6 +23,49 @@ fn the_script_does_not_depend_on_the_text() {
     );
 }
 
+/// The words a guest typed reach the script as data on stdin: quotes, backslashes and a newline
+/// come out of its parse as they went in, and the script itself holds none of them.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_windows_script_is_fixed() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use brain_platform::dialog::private_args;
+
+    let args = private_args();
+    assert_eq!(args[..3], ["-l", "JavaScript", "-e"]);
+    let read = args[3].split("const app").next().unwrap();
+    let name = "Ana \"Q\" \\ Example\nline two";
+    let words = serde_json::json!({"title": "t", "text": name, "yes": "y"}).to_string();
+    let mut child = Command::new("/usr/bin/osascript")
+        .args([
+            "-l",
+            "JavaScript",
+            "-e",
+            &format!("{read}\nconsole.log(words.text);"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(words.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(said.trim_end_matches('\n'), name, "{said}");
+    assert!(!args.iter().any(|a| a.contains("Example")));
+}
+
 #[test]
 fn a_window_is_supported_on_macos_only() {
     assert_eq!(supported(), cfg!(target_os = "macos"));
@@ -50,7 +93,7 @@ mod stubbed {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use brain_platform::dialog::{Answer, run};
+    use brain_platform::dialog::{Answer, run, run_with};
 
     fn stub(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("stub");
@@ -107,5 +150,54 @@ mod stubbed {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
         assert!(!dir.path().join("pwned").exists());
         assert!(!std::path::Path::new("pwned").exists());
+    }
+
+    #[test]
+    fn a_windows_text_is_on_stdin_not_in_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let (args, input) = (dir.path().join("args"), dir.path().join("input"));
+        let program = stub(
+            dir.path(),
+            &format!(
+                "echo \"$@\" > '{}'; cat > '{}'",
+                args.display(),
+                input.display()
+            ),
+        );
+        let name = "Ana Example";
+        let words = format!(r#"{{"text":"{name}"}}"#);
+        run_with(&program, &[], true, Some(words.as_bytes())).unwrap();
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), words);
+        assert!(!std::fs::read_to_string(&args).unwrap().contains(name));
+    }
+
+    #[test]
+    fn a_private_window_answers_by_exit_status() {
+        let words = Some(&b"{}"[..]);
+        let dir = tempfile::tempdir().unwrap();
+        let program = |code: &str| stub(dir.path(), &format!("cat > /dev/null; {code}"));
+        assert_eq!(
+            run_with(&program("exit 0"), &[], true, words).unwrap(),
+            Answer::Yes
+        );
+        assert_eq!(
+            run_with(&program("exit 1"), &[], true, words).unwrap(),
+            Answer::No
+        );
+        // A real program ends with 1 only when the person gave up, and says so.
+        assert!(run_with(&program("exit 1"), &[], false, words).is_err());
+        let err = run_with(&program("echo boom >&2; exit 2"), &[], true, words).unwrap_err();
+        assert!(err.to_string().contains("boom"), "{err}");
+    }
+
+    #[test]
+    fn a_stand_in_that_never_reads_stdin_is_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = stub(dir.path(), "exit 0");
+        let big = vec![b'x'; 1 << 20];
+        assert_eq!(
+            run_with(&program, &[], true, Some(&big)).unwrap(),
+            Answer::Yes
+        );
     }
 }

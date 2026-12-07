@@ -532,7 +532,7 @@ fn the_callers_environment_switches_nothing_on() {
         ran(&h
             .brain()
             .args(["meet", "retry"])
-            .env("BRAIN_PEOPLE", "1")
+            .env("BRAIN_PEOPLE", "0")
             .env("BRAIN_WATCH_URL", "https://other.example.test")
             .env("BRAIN_WATCH_TOKEN_FILE", "/elsewhere")
             .output()
@@ -540,12 +540,13 @@ fn the_callers_environment_switches_nothing_on() {
         given(&h)
     };
     let env = run();
-    for name in ["BRAIN_PEOPLE", "BRAIN_WATCH_URL", "BRAIN_WATCH_TOKEN_FILE"] {
+    for name in ["BRAIN_WATCH_URL", "BRAIN_WATCH_TOKEN_FILE"] {
         assert_eq!(env.get(name), None, "{name}");
     }
+    assert_eq!(env["BRAIN_PEOPLE"], "1");
     watching(&h);
     let env = run();
-    assert_eq!(env.get("BRAIN_PEOPLE"), None);
+    assert_eq!(env["BRAIN_PEOPLE"], "1");
     assert_eq!(env["BRAIN_WATCH_URL"], "https://consent.example.test/meet");
 }
 
@@ -566,8 +567,7 @@ fn every_meet_run_is_given_the_held_folder_and_brain() {
         brain.canonicalize().unwrap(),
         super::built().canonicalize().unwrap()
     );
-    // brain has no people commands yet, and says nothing that would have them run.
-    assert_eq!(env.get("BRAIN_PEOPLE"), None);
+    assert_eq!(env["BRAIN_PEOPLE"], "1");
 }
 
 #[test]

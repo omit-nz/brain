@@ -19,6 +19,11 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod offer;
+mod people_cli;
+mod people_copy;
+#[cfg(unix)]
+mod people_lift;
+mod people_tools;
 mod post_write;
 mod record;
 mod room;
@@ -80,6 +85,14 @@ impl Home {
             vault: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
         }
+    }
+
+    /// A binary where brain's install folder is, so a stopped reply may offer to turn updating
+    /// on: that is only offered where it can work.
+    fn install(&self) {
+        let current = self.home.path().join("data/bin/brain-current");
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join(brain::update::exe_name()), "binary").unwrap();
     }
 
     fn brain(&self) -> Command {

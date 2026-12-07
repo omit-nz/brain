@@ -4,6 +4,7 @@
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Context;
 use brain_note::mark;
@@ -30,8 +31,11 @@ pub(crate) const RESTORED_GAP: &str = "restored.gap";
 pub const SILENT_SHARED: &str = "silent_shared";
 /// The notice that the daemon followed the notes folder to a new place.
 pub const MOVED: &str = "moved";
+/// The notice that a pass cannot tell which folder is the vault, so no note is read until a
+/// person says.
+pub const DOUBT: &str = "doubt";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 2] = [SILENT_SHARED, MOVED];
+pub const NOTICES: [&str; 3] = [SILENT_SHARED, MOVED, DOUBT];
 
 /// A place a notice is said, once at each.
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +61,7 @@ pub(crate) fn said_key(kind: &str, door: Door) -> String {
 pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/store/0001_store.sql"),
     include_str!("../migrations/store/0002_shown.sql"),
+    include_str!("../migrations/store/0003_people.sql"),
 ];
 
 /// The store does not exist yet: brain is still making it.
@@ -147,7 +152,7 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Store {
@@ -156,6 +161,13 @@ impl Store {
     pub fn open(data: &Path) -> anyhow::Result<Store> {
         let conn = db::open_existing(&data.join(files::STORE), MIGRATIONS, Durability::Full)?
             .ok_or(Updating)?;
+        Ok(Store { conn })
+    }
+
+    /// The store as it is, for a caller that must neither make nor migrate it and cannot wait
+    /// long: a missing one or one behind is `Updating`, and a lock held past `busy` is an error.
+    pub fn open_current(data: &Path, busy: Duration) -> anyhow::Result<Store> {
+        let conn = db::open_current(&data.join(files::STORE), MIGRATIONS, busy)?;
         Ok(Store { conn })
     }
 
@@ -213,6 +225,28 @@ impl Store {
         )?;
         self.set_meta(&notice_key(kind), text)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Leaves the notice `kind` unless it already says `text`, so a pass that fails the same way
+    /// every few seconds is said once.
+    pub fn raise(&self, kind: &str, text: &str) -> anyhow::Result<()> {
+        if self.meta(&notice_key(kind))?.as_deref() == Some(text) {
+            return Ok(());
+        }
+        self.notify(kind, text)
+    }
+
+    /// Takes the notice `kind` back, said or not: what it told no longer holds.
+    pub fn withdraw(&self, kind: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE key IN (?1, ?2, ?3)",
+            [
+                notice_key(kind),
+                said_key(kind, Door::Status),
+                said_key(kind, Door::Session),
+            ],
+        )?;
         Ok(())
     }
 
@@ -316,12 +350,31 @@ impl Store {
             .optional()?)
     }
 
+    /// Empties `key` only if it still holds `value`, so what was written since is kept.
+    pub fn clear_meta_if(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE meta SET value = '' WHERE key = ?1 AND value = ?2",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [key, value],
         )?;
+        Ok(())
+    }
+
+    /// Sets several keys in one commit, so a stop leaves all of them or none.
+    pub fn set_metas(&self, pairs: &[(&str, &str)]) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (key, value) in pairs {
+            self.set_meta(key, value)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -419,6 +472,20 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
         remove(&old.path)?;
     }
     Ok(made)
+}
+
+/// Brings the copy dated `today` up to date in place, or makes one when none is: so a no told
+/// after the day's first copy is in a copy too, and no run of them pushes an earlier day's copy
+/// out of the seven kept.
+pub fn refresh_today(data: &Path, today: Date) -> anyhow::Result<()> {
+    let dir = data.join(files::COPIES);
+    match copies(&dir)?.into_iter().next() {
+        Some(newest) if newest.day == today => {
+            db::vacuum_into(&Store::open(data)?.conn, &newest.path)
+                .context("copying brain's record of your notes")
+        }
+        _ => copy_today(data, today).map(|_| ()),
+    }
 }
 
 /// A copy of the store, named `<number>.<day>.db`.

@@ -13,13 +13,29 @@ use crate::daemon::{Daemon, until};
 use crate::mcp::Mcp;
 
 /// A home over a vault with a note in `work` and one in `other`, indexed, nothing shared.
-fn two() -> Home {
+pub(crate) fn two() -> Home {
     let h = Home::new();
     h.init();
     h.put("work/a.md", "quokka alpha\n");
     h.put("other/b.md", "quokka bravo\n");
+    aged(&h, "work/a.md");
     h.run(&["index"]);
     h
+}
+
+/// Makes the note at `rel` look written ten minutes ago: a note left a moment ago is not one a
+/// person pointed to.
+pub(crate) fn aged(h: &Home, rel: &str) {
+    let old = std::time::SystemTime::from(
+        brain_platform::clock::Clock::now(&brain_platform::clock::SystemClock)
+            - jiff::SignedDuration::from_mins(10),
+    );
+    fs::File::options()
+        .write(true)
+        .open(h.vault.path().join(rel))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
 }
 
 fn shared_folder(h: &Home) -> Option<String> {
@@ -29,7 +45,7 @@ fn shared_folder(h: &Home) -> Option<String> {
         .unwrap()
 }
 
-fn requests(h: &Home) -> std::path::PathBuf {
+pub(crate) fn requests(h: &Home) -> std::path::PathBuf {
     h.home.path().join("data").join("requests")
 }
 
@@ -71,7 +87,7 @@ fn a_daemon_waiting_for_a_writer_is_running() {
 }
 
 /// Holds the daemon's lock, as a running daemon does.
-fn daemon_lock(h: &Home) -> Lock {
+pub(crate) fn daemon_lock(h: &Home) -> Lock {
     Lock::acquire(
         &h.home
             .path()
@@ -311,7 +327,7 @@ fn status_and_the_next_ask_say_a_window_that_did_not_work() {
 /// A stand-in for the system window: it adds the title, text and button of each run to `shown`,
 /// on one line, then runs `then`.
 #[cfg(unix)]
-fn window(h: &Home, then: &str) -> String {
+pub(crate) fn window(h: &Home, then: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     let stub = h.home.path().join("window");
     let shown = h.home.path().join("shown");
@@ -327,7 +343,7 @@ fn window(h: &Home, then: &str) -> String {
 
 /// A window that says yes once the file returned is there, and waits half a minute for it at most.
 #[cfg(unix)]
-fn held_window(h: &Home) -> (std::path::PathBuf, String) {
+pub(crate) fn held_window(h: &Home) -> (std::path::PathBuf, String) {
     let gate = h.home.path().join("answer");
     let then = format!(
         "n=0; while [ ! -f '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; exit 0",
@@ -337,7 +353,7 @@ fn held_window(h: &Home) -> (std::path::PathBuf, String) {
 }
 
 #[cfg(unix)]
-fn shown(h: &Home) -> Vec<String> {
+pub(crate) fn shown(h: &Home) -> Vec<String> {
     fs::read_to_string(h.home.path().join("shown"))
         .unwrap_or_default()
         .lines()
@@ -346,7 +362,7 @@ fn shown(h: &Home) -> Vec<String> {
 }
 
 #[cfg(unix)]
-fn asking(h: &Home, stub: &str, more: &[(&str, &str)]) -> Daemon {
+pub(crate) fn asking(h: &Home, stub: &str, more: &[(&str, &str)]) -> Daemon {
     let mut env = vec![
         ("BRAIN_TEST_DIALOG", stub),
         ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
@@ -366,7 +382,7 @@ fn leave_raw(h: &Home, raw: &str) {
 
 /// A request as `brain share` writes it for this home's notes folder, asked at `at`.
 #[cfg(unix)]
-fn leave(h: &Home, folder: &str, at: jiff::Timestamp) {
+pub(crate) fn leave(h: &Home, folder: &str, at: jiff::Timestamp) {
     leave_for(h, h.vault.path(), folder, at);
 }
 
@@ -478,13 +494,16 @@ fn a_share_asked_with_no_daemon_leaves_an_earlier_grant() {
 #[test]
 fn a_session_cannot_grant_a_share() {
     let h = two();
+    h.install();
     let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
     assert!(err, "{reply}");
     assert_eq!(
         reply,
-        "brain's background updating is not running, so it cannot ask them on their screen, and \
-         what is shared has not changed. Say so in plain words. Do not start it yourself, and give \
-         no command unless the person asks how to turn it back on; then they can run brain start."
+        format!(
+            "brain's background updating is not running, so it cannot ask them on their screen, \
+             and what is shared has not changed. Say so in plain words. {}",
+            super::record::stopped_tail()
+        )
     );
     assert_eq!(request(&h), None);
     let d = asking(&h, &window(&h, "exit 1"), &[]);

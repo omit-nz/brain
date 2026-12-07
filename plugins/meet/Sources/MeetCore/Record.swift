@@ -52,7 +52,7 @@ private let sayThis = "Say this to them: \"\(consentLine)\""
 /// consent source it records only while the source says nobody is on a meet call, and keeps only
 /// what the source vouched for: a meet call is watch's to record.
 public func record(
-    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, source: ConsentSource?,
+    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, source: ConsentSource?, people: People?,
     now: @escaping @Sendable () -> Date, steady: @escaping @Sendable () -> TimeInterval, tick: Duration = .seconds(1),
     poll: Duration = .seconds(Tracker.poll)
 ) async -> Int32 {
@@ -91,6 +91,19 @@ public func record(
     let consentAt = time()
     let names = (terminal.ask("Who else is on the call? (names, comma separated, or Enter) ") ?? "")
         .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    // brain remembers who asked not to be recorded; a guest named here is asked about before anything starts.
+    if let people, !names.isEmpty {
+        let seats = names.enumerated().map { Seat(pid: String($0.offset), ok: true, here: true, label: $0.element) }
+        switch await people.mayRecord(seats) {
+        case .allow: break
+        case .deny:
+            terminal.say("Not recording: someone on this call asked not to be recorded.")
+            return 0
+        case .failed:
+            terminal.say("Not recording: brain could not check whether someone on this call asked not to be recorded.")
+            return 1
+        }
+    }
 
     let folder: URL
     let lock: FileLock

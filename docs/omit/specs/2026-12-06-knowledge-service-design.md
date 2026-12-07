@@ -119,7 +119,7 @@ A note left out that the current release serves is therefore removed by the next
 
 ### Ruling 4: what is served is a passage, never rewritten
 
-Each note's body is cut into passages: at headings (outside code fences); a section too long at blank lines, then line ends, then sentence ends, then spaces. A passage with its title and heading is at most 380 tokens of the embedding model's tokenizer, and a question at most 120, so the two fit the 512 the models read. A test holds the cross-encoder to the same bound. A single word over the limit stops the publish and names the note. A passage's text is an exact slice of the approved note. Frontmatter is never served.
+Each note's body is cut into passages: at headings (outside code fences); a section too long at blank lines, then line ends, then sentence ends, then spaces (and in Chinese and Japanese, which write none, between characters). A passage with its title and heading is at most 380 tokens of the embedding model's tokenizer, and a question at most 120, so the two fit the 512 the models read. A test holds the cross-encoder to the same bound. A single word over the limit stops the publish and names the note. A passage's text is an exact slice of the approved note. Frontmatter is never served.
 
 The cut lives in `brain-release`, so the computer and the service cut alike. The service writes each release's passages into a folder of its own and indexes it with `brain_index`. Search, vectors, the cross-encoder and its floor are brain's. This is a rule for the service, not the long-notes spec brain still owes its own search. Both models are English.
 
