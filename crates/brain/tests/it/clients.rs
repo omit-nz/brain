@@ -386,38 +386,21 @@ fn import_old_keeps_the_persons_own_list() {
 
 #[test]
 fn import_old_needs_no_list_of_clients_kept_from_ai() {
-    // The old app writes the key with nothing in it when its server sent no such list; a file
-    // with no key at all is laid out some other way, and its sites and people would be lost.
-    {
-        let h = Home::new();
-        h.init();
-        let mut index = old_index("noAi");
-        index.as_object_mut().unwrap().remove("noAi");
-        let file = old_list(&h, "match-index:5", &index);
-        let out = h
-            .brain()
-            .args(["clients", "import-old", &file])
-            .output()
-            .unwrap();
-        assert!(!out.status.success(), "{out:?}");
-        assert_eq!(h.run(&["clients"]).trim(), "clients: none yet");
-    }
-    {
-        let h = Home::new();
-        h.init();
-        let mut index = old_index("noAi");
-        index["noAi"] = json!(null);
-        let file = old_list(&h, "match-index:5", &index);
-        let said = h.run(&["clients", "import-old", &file]);
-        assert_eq!(
-            said.trim(),
-            "clients: 3 added from the old list; 1 left out for its name"
-        );
-        assert_eq!(
-            h.run(&["clients"]).trim(),
-            "c1  Acme  acme.example.test  3 contacts\nc2  Hush\nc4  Capped"
-        );
-    }
+    // The old app writes the key with nothing in it when its server sent no such list.
+    let h = Home::new();
+    h.init();
+    let mut index = old_index("noAi");
+    index["noAi"] = json!(null);
+    let file = old_list(&h, "match-index:5", &index);
+    let said = h.run(&["clients", "import-old", &file]);
+    assert_eq!(
+        said.trim(),
+        "clients: 3 added from the old list; 1 left out for its name"
+    );
+    assert_eq!(
+        h.run(&["clients"]).trim(),
+        "c1  Acme  acme.example.test  3 contacts\nc2  Hush\nc4  Capped"
+    );
 }
 
 #[test]
@@ -441,12 +424,16 @@ fn import_old_refuses_what_it_cannot_read() {
             "{why}"
         );
     };
-    // A list of another version, text that is not a list, a list laid out with no companies, and
-    // no file at all.
+    // A list of another version, text that is not a list, a list laid out with no companies or
+    // with no key for the clients kept from AI (its sites and people would be lost), and no file
+    // at all.
     unreadable("match-index:4", &old_index("noAi"));
     unreadable("match-index:5", &json!("words"));
     let mut index = old_index("noAi");
     index.as_object_mut().unwrap().remove("companies");
+    unreadable("match-index:5", &index);
+    let mut index = old_index("noAi");
+    index.as_object_mut().unwrap().remove("noAi");
     unreadable("match-index:5", &index);
     let missing = h.user.path().join("nowhere.sqlite");
     let why = refused(&missing.to_string_lossy());
