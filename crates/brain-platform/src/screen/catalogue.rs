@@ -10,13 +10,14 @@ pub fn normalise_host(host: &str) -> String {
         }
         _ => host,
     };
+    let host = host.trim_end_matches('.');
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
     match host.parse::<std::net::Ipv6Addr>() {
         Ok(address) => address.to_string(),
-        Err(_) => host.trim_end_matches('.').to_ascii_lowercase(),
+        Err(_) => host.to_ascii_lowercase(),
     }
 }
 

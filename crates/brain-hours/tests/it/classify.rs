@@ -274,7 +274,10 @@ fn an_ipv6_rule_is_its_address_however_it_is_written() {
     dir.projects = vec![project(
         "kiln",
         "b",
-        &[(SignKind::Url, "[2001:0DB8:0:0:0:0:0:1]:443/bolt")],
+        &[
+            (SignKind::Url, "[2001:0DB8:0:0:0:0:0:1]:443/bolt"),
+            (SignKind::Url, "2001:0db8::2./x"),
+        ],
     )];
     let page = |url: &str| {
         classify(
@@ -286,6 +289,10 @@ fn an_ipv6_rule_is_its_address_however_it_is_written() {
     assert_eq!(page("http://[::1]/x"), placed("a", None, Rule::Web));
     assert_eq!(
         page("https://[2001:db8::1]/bolt/kiln"),
+        placed("b", Some("kiln"), Rule::Web)
+    );
+    assert_eq!(
+        page("http://[2001:db8::2]/x/y"),
         placed("b", Some("kiln"), Rule::Web)
     );
 }
