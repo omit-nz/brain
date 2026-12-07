@@ -192,6 +192,30 @@ fn an_app_sign_places_last_and_never_a_terminal_or_editor() {
     for app_type in [AppType::Terminal, AppType::Editor] {
         assert_eq!(of(&dir, app_type, chat, "inbox"), Decision::default());
     }
+    // A segment with no app is in no sign's app, a blank one included.
+    let blank = Directory {
+        projects: vec![project("blank", "a", &[(SignKind::App, "")])],
+        ..two()
+    };
+    assert_eq!(of(&blank, AppType::Other, "", "inbox"), Decision::default());
+    // A browser's address is the stronger sign.
+    let mut web = two();
+    web.projects = vec![
+        project("chat", "b", &[(SignKind::App, chat)]),
+        project("site", "a", &[(SignKind::Url, "acme.example.test")]),
+    ];
+    let page = Segment {
+        bundle_id: chat.into(),
+        ..seg(
+            AppType::Browser,
+            "inbox",
+            "https://acme.example.test/x",
+            0,
+            1,
+        )
+    };
+    let by_web = placed("a", Some("site"), Rule::Web);
+    assert_eq!(classify(&page, &web, &Signals::default()), by_web);
     // Two clients signing one app decide nothing.
     let talk = project("talk", "a", &[(SignKind::App, "com.example.chat")]);
     dir.projects.push(talk);

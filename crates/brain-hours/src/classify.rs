@@ -151,7 +151,8 @@ fn branch<'a>(typed: &Typed, dir: &'a Directory) -> Vec<Fit<'a>> {
 
 fn app<'a>(seg: &Segment, dir: &'a Directory) -> Vec<Fit<'a>> {
     let signs = signs(dir, SignKind::App);
-    let signs = signs.filter(|(_, app)| app.eq_ignore_ascii_case(&seg.bundle_id));
+    let signs =
+        signs.filter(|(_, app)| !app.is_empty() && app.eq_ignore_ascii_case(&seg.bundle_id));
     signs.map(|(p, _)| fit(0, p)).collect()
 }
 

@@ -32,7 +32,7 @@ CREATE TABLE projects(
 );
 
 -- What tells a project's work apart: a repository (remote or path prefix), a site (host and path
--- prefix), a word in a window title, or a branch name prefix.
+-- prefix), a word in a window title, a branch name prefix, or an app's bundle id.
 CREATE TABLE project_signs(
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     kind       TEXT NOT NULL CHECK (kind IN ('repo', 'url', 'word', 'branch', 'app')),

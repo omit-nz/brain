@@ -1092,3 +1092,30 @@ fn recompute_keeps_frozen_first_client() {
     let pair = |now: &str, first: &str| (now.to_string(), first.to_string());
     assert_eq!(placed, vec![pair("c2", "c1"), pair("c2", "c2")]);
 }
+
+/// An app sign places a chat app's time, even time counted before the sign was added, and never a
+/// terminal: not one the capture calls a terminal, nor one the config names.
+#[test]
+fn bridge_places_an_app_by_its_sign_but_never_a_terminal() {
+    let b = Bridge::with(&[
+        seg("chat", "test.chat", "inbox", T, 60),
+        seg("term", "test.term", "inbox", T + 300, 60),
+        seg("mux", "test.mux", "inbox", T + 600, 60),
+        Seg {
+            app: None,
+            ..seg("none", "", "inbox", T + 900, 60)
+        },
+    ]);
+    b.pass(NOW);
+    assert!(b.placed().iter().all(|(_, client)| client.is_none()));
+    b.h.run(&["clients", "project", "p2", "c2", "Borealis chat"]);
+    for app in ["TEST.CHAT", "test.term", "test.mux"] {
+        b.h.run(&["clients", "sign", "p2", "app", app]);
+    }
+    b.pass(NOW);
+    let placed = |uid: &str| b.placed().into_iter().find(|(u, _)| u == uid).unwrap().1;
+    assert_eq!(placed("chat"), Some("c2".into()));
+    for uid in ["term", "mux", "none"] {
+        assert_eq!(placed(uid), None, "{uid}");
+    }
+}
