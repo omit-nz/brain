@@ -494,6 +494,176 @@ fn bridge_reads_no_text_table() {
     }
 }
 
+/// One row the capture kept in a form no segment has is left out and said, and the rest count.
+#[test]
+fn bridge_counts_past_a_row_it_cannot_read() {
+    let b = Bridge::with(&[seg("good", "test.chat", "Acme", T, 60)]);
+    let conn = b.capture();
+    let row = "INSERT INTO screen_segments(uid, device, bundle_id, title, url, started_at,
+        ended_at, private) VALUES (?1, 'mac', 'test.chat', 'Acme', '', ?2, ?3, ?4)";
+    // An end that is not a whole number of seconds, and a private flag that is a word.
+    conn.execute(
+        row,
+        rusqlite::params!["real", T + 300, 0.5 + (T + 360) as f64, 0],
+    )
+    .unwrap();
+    conn.execute(row, rusqlite::params!["word", T + 600, T + 660, "maybe"])
+        .unwrap();
+    assert_eq!(
+        b.pass(NOW),
+        "hours: segments 1, pieces 1, placed 1; segments that could not be read 2"
+    );
+    assert_eq!(
+        b.placed(),
+        vec![("good".to_string(), Some("c1".to_string()))]
+    );
+    // The pass counted, so the next reads on from it.
+    add(&conn, &seg("next", "test.chat", "Acme", NOW + 600, 60));
+    assert_eq!(b.pass(NOW + 3_600), "hours: segments 1, pieces 1, placed 1");
+}
+
+/// Times no closed segment has: in milliseconds, an end before the start, an end still to come.
+/// None is read, where the first would be cut into two hundred pieces far in the future.
+#[test]
+fn bridge_leaves_a_row_with_times_that_cannot_be() {
+    let b = Bridge::with(&[
+        seg("good", "test.chat", "Acme", T, 60),
+        seg("millis", "test.chat", "Acme", T * 1000, 60_000),
+        Seg {
+            end: Some(T + 900 - 60),
+            ..seg("backwards", "test.chat", "Acme", T + 900, 0)
+        },
+        Seg {
+            end: Some(T + 1_200),
+            ..seg("huge", "test.chat", "Acme", i64::MAX, 0)
+        },
+        seg("ahead", "test.chat", "Acme", NOW + 3_600, 60),
+        seg("ancient", "test.chat", "Acme", i64::MIN + 10, 60),
+    ]);
+    assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 1");
+    assert_eq!(
+        b.placed(),
+        vec![("good".to_string(), Some("c1".to_string()))]
+    );
+}
+
+/// A gap is about the capture's file the config names: once none is named, no gap is shown.
+#[test]
+fn a_gap_goes_when_no_capture_is_named() {
+    let b = Bridge::new();
+    fs::remove_file(&b.old).unwrap();
+    let gap = "nothing counted: the capture's file is not there";
+    assert_eq!(b.pass(NOW), format!("hours: {gap}"));
+    assert!(b.h.run(&["hours"]).contains(gap));
+    let path = b.h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, config.split("\n[hours]").next().unwrap()).unwrap();
+    b.pass(NOW + 3_600);
+    let shown = b.h.run(&["hours"]);
+    assert!(!shown.contains("the capture's file"), "{shown}");
+}
+
+/// A pass where nothing is named to count from makes no hours store.
+#[test]
+fn a_pass_with_no_capture_named_makes_no_store() {
+    let h = Home::new();
+    h.init();
+    let said = h.run(&["hours", "bridge"]);
+    assert_eq!(
+        said.trim(),
+        "hours: no capture's file is named to count from"
+    );
+    assert!(!h.home.path().join("data/hours.db").exists());
+}
+
+/// Another file named as the capture's is read from its oldest segment, whenever the last pass
+/// over the file before it ran.
+#[test]
+fn another_capture_file_is_read_from_its_oldest() {
+    let b = Bridge::with(&[seg("recent", "test.chat", "Acme", NOW - 7_200, 60)]);
+    assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 1");
+    let other = b.old.with_file_name("restored.db");
+    let conn = Connection::open(&other).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    add(
+        &conn,
+        &seg("old", "test.chat", "Borealis", T - 40 * DAY, 60),
+    );
+    let path = b.h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let (from, to) = (b.old.display().to_string(), other.display().to_string());
+    assert!(config.contains(&from));
+    fs::write(&path, config.replace(&from, &to)).unwrap();
+    assert_eq!(b.pass(LATER), "hours: segments 1, pieces 1, placed 1");
+    let want = vec![
+        ("old".to_string(), Some("c2".to_string())),
+        ("recent".to_string(), Some("c1".to_string())),
+    ];
+    assert_eq!(b.placed(), want);
+    assert_eq!(b.pass(LATER), "hours: segments 0, pieces 0, placed 0");
+}
+
+/// `brain hours bridge` held where it has read everything and written nothing, while `meanwhile`
+/// runs: what the pass printed once let go.
+fn pass_held(b: &Bridge, now: i64, meanwhile: impl FnOnce()) -> String {
+    let gate = b.h.user.path().join("pass-gate");
+    fs::write(&gate, "").unwrap();
+    let pass =
+        b.h.command()
+            .args(["--now", &stamp(now), "hours", "bridge"])
+            .env("BRAIN_TEST_BRIDGE_GATE", &gate)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+    let waiting = gate.with_extension("waiting");
+    until("the held pass", || waiting.exists(), String::new);
+    meanwhile();
+    fs::remove_file(&waiting).unwrap();
+    let out = pass.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}{err}");
+    format!("{said}{err}").trim().to_string()
+}
+
+/// Hours switched off while a pass reads: it writes nothing and is not a pass, so what it owed
+/// is still owed once hours are on again.
+#[test]
+fn hours_switched_off_during_a_pass_is_no_pass() {
+    let b = Bridge::with(&[seg("old", "test.chat", "Acme", T - 40 * DAY, 60)]);
+    let said = pass_held(&b, NOW, || b.switch("off"));
+    assert_eq!(said, "hours: off; nothing is counted");
+    assert_eq!(b.spans(), vec![]);
+    let kept: i64 = b
+        .hours()
+        .query_row(
+            "SELECT count(*) FROM settings WHERE key LIKE 'bridge%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0);
+    b.switch("on");
+    assert_eq!(b.pass(LATER), "hours: segments 1, pieces 1, placed 1");
+}
+
+/// A change to the client list while a pass reads is not lost: that pass placed by the list as
+/// it was, and the next reads everything again.
+#[test]
+fn a_change_during_a_pass_is_read_at_the_next() {
+    let b = Bridge::with(&[on_site("site", "Home", T - 40 * DAY)]);
+    let said = pass_held(&b, NOW, || {
+        b.h.run(&["clients", "domain", "c2", "corvid.example.test"]);
+    });
+    assert_eq!(said, "hours: segments 1, pieces 1, placed 0");
+    assert_eq!(b.pass(LATER), "hours: segments 1, pieces 1, placed 1");
+    assert_eq!(
+        b.placed(),
+        vec![("site".to_string(), Some("c2".to_string()))]
+    );
+}
+
 /// The person's decision quoted in a lane's room, the room's client line, and an app counted as
 /// a terminal by the config: the line rule end to end, under the name `brain init` was given.
 #[test]

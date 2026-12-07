@@ -864,7 +864,6 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
 fn bridge(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<Option<String>> {
     let (dirs, root) = (dirs.clone(), root.to_path_buf());
     std::thread::spawn(move || {
-        wait_at_gate("BRAIN_TEST_BRIDGE_GATE");
         let passed =
             Vault::open(&root).and_then(|vault| hours_bridge::pass(&dirs, &vault, clock.now()));
         match passed {
