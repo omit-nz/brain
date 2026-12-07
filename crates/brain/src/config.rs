@@ -46,6 +46,8 @@ pub struct Config {
     pub guards: GuardsConfig,
     #[serde(default, skip_serializing_if = "RoomsConfig::is_default")]
     pub rooms: RoomsConfig,
+    #[serde(default, skip_serializing_if = "HoursConfig::is_default")]
+    pub hours: HoursConfig,
 }
 
 /// Where brain posts in rooms of its own accord.
@@ -59,6 +61,22 @@ pub struct RoomsConfig {
 impl RoomsConfig {
     fn is_default(&self) -> bool {
         *self == RoomsConfig::default()
+    }
+}
+
+/// Where hours come from before brain's own capture runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HoursConfig {
+    /// The segment file of a screen capture already running on this computer, read only.
+    pub old_capture: Option<PathBuf>,
+    /// Apps to count as a terminal, by bundle id, besides those that capture calls one.
+    pub terminals: Vec<String>,
+}
+
+impl HoursConfig {
+    fn is_default(&self) -> bool {
+        *self == HoursConfig::default()
     }
 }
 
@@ -256,6 +274,7 @@ impl Config {
             review: ReviewConfig::default(),
             guards: GuardsConfig::default(),
             rooms: RoomsConfig::default(),
+            hours: HoursConfig::default(),
         }
     }
 

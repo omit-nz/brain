@@ -54,7 +54,7 @@ pub fn due(
     let mut posts = Vec::new();
     for r in room::list(vault)? {
         for p in room::posts_since(vault, &r.name, from)? {
-            let Some(at) = room::time_of(&p.file).and_then(|t| t.parse::<Timestamp>().ok()) else {
+            let Some(at) = room::posted_at(&p.file) else {
                 continue;
             };
             if let Ok(m) = p.read {
@@ -232,9 +232,7 @@ pub fn report(
         anyhow::bail!("no post {} in {}", r.post, r.room);
     };
     let owes = asks::name(r.owes);
-    let asked_at = room::time_of(&file)
-        .and_then(|t| t.parse().ok())
-        .unwrap_or(now);
+    let asked_at = room::posted_at(&file).unwrap_or(now);
     let slip = NewSlip {
         source,
         kind: "reported",
@@ -302,7 +300,7 @@ pub fn cases(
         let mut window = Vec::new();
         for r in room::list(vault)? {
             for p in room::posts_since(vault, &r.name, s.asked_at)? {
-                let at = room::time_of(&p.file).and_then(|t| t.parse::<Timestamp>().ok());
+                let at = room::posted_at(&p.file);
                 if let Ok(m) = p.read
                     && at.is_some_and(|t| t <= s.at)
                 {

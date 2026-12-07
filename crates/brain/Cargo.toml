@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+brain-hours = { path = "../brain-hours" }
 brain-index = { path = "../brain-index" }
 brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform" }
@@ -32,6 +33,7 @@ notify.workspace = true
 notify-debouncer-full.workspace = true
 reqwest.workspace = true
 rmcp.workspace = true
+rusqlite.workspace = true
 rustls.workspace = true
 schemars.workspace = true
 serde.workspace = true
@@ -46,7 +48,6 @@ uuid.workspace = true
 assert_cmd.workspace = true
 flate2.workspace = true
 omit-agent-trace.workspace = true
-rusqlite.workspace = true
 serde_json.workspace = true
 tar.workspace = true
 tempfile.workspace = true

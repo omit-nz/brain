@@ -1,0 +1,304 @@
+//! The bridge: hours from the segments a capture already running on this computer keeps in its
+//! own file, until brain's own capture takes over. That file is opened to read only, and of it
+//! only the segment rows and the kind of each app: a title or an address is held for the pass
+//! and written nowhere.
+
+use std::path::Path;
+
+use brain_hours::{AppType, FILE, Hours, Segment, record};
+use brain_index::db;
+use brain_note::Vault;
+use brain_platform::dirs::Dirs;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use rusqlite::{Connection, ErrorCode};
+
+use crate::config::Config;
+use crate::import::wait_at_gate;
+use crate::{hours_lines, sessions};
+
+/// When the last pass that counted ran, in milliseconds. Until one has, a pass reads from the
+/// oldest segment.
+const SINCE: &str = "bridge_since";
+
+/// The directory's count of its changes, which the store keeps, and what the last pass placed
+/// by, that count and the capture's file: while either differs, a pass reads from the oldest
+/// segment again.
+const DIRECTORY: &str = "directory_version";
+const PLACED_BY: &str = "bridge_placed_by";
+
+/// Why the last pass counted nothing, until one counts again.
+const GAP: &str = "bridge_gap";
+
+/// A pass reads again what ended this long before the last one: a session is read once it is
+/// quiet, and a decision is quoted after its minute.
+const AGAIN_MS: i64 = 24 * 3_600_000;
+
+/// The capture closes a segment after two idle minutes, so one longer than a day is a bad row,
+/// not time at the screen, and so is one that ends before it starts or after now (its times are
+/// in another unit): it is left unread, where cutting it would write a piece for every five
+/// minutes of it.
+const LONGEST_S: i64 = 24 * 3_600;
+
+/// Why a pass counted nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gap {
+    Missing,
+    Locked,
+    Unreadable,
+    /// The capture's file was read, and the pass failed after: on the rooms, the sessions or
+    /// hours' own store.
+    Failed,
+    /// Hours are on and the config names no capture's file: the 0.8.0 release drops `[hours]`
+    /// when it saves the config.
+    Unnamed,
+}
+
+impl Gap {
+    const ALL: [(Gap, &str); 5] = [
+        (Gap::Missing, "missing"),
+        (Gap::Locked, "locked"),
+        (Gap::Unreadable, "unreadable"),
+        (Gap::Failed, "failed"),
+        (Gap::Unnamed, "unnamed"),
+    ];
+
+    fn word(self) -> &'static str {
+        let (_, word) = Gap::ALL[self as usize];
+        word
+    }
+
+    pub fn why(self) -> &'static str {
+        match self {
+            Gap::Missing => "the capture's file is not there",
+            Gap::Locked => "the capture's file is in use",
+            Gap::Unreadable => "the capture's file cannot be read",
+            Gap::Failed => "the last count failed",
+            Gap::Unnamed => "no capture's file is named",
+        }
+    }
+}
+
+/// The gap hours are in while they are on: why the last pass counted nothing, and when a pass
+/// last counted.
+pub fn kept_gap(hours: &Hours) -> anyhow::Result<Option<(Option<Timestamp>, Gap)>> {
+    if !hours.is_on()? {
+        return Ok(None);
+    }
+    let Some(word) = hours.setting(GAP)? else {
+        return Ok(None);
+    };
+    let since = hours
+        .setting(SINCE)?
+        .and_then(|ms| Timestamp::from_millisecond(ms.parse().ok()?).ok());
+    Ok(Gap::ALL
+        .into_iter()
+        .find(|(_, w)| *w == word)
+        .map(|(gap, _)| (since, gap)))
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    /// Closed segments read, the private ones among them.
+    pub segments: usize,
+    pub pieces: u32,
+    pub placed: u32,
+    /// Rows the capture kept in a form no segment has, left out.
+    pub unreadable_segments: usize,
+    pub unreadable_posts: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Passed {
+    /// The config names no capture's file, and there is no hours store.
+    Unnamed,
+    /// Hours are off, so the file was not opened.
+    Off,
+    Gap(Gap),
+    Counted(Counted),
+}
+
+impl Passed {
+    pub fn said(&self) -> String {
+        match self {
+            Passed::Unnamed => "hours: no capture's file is named to count from".into(),
+            Passed::Off => "hours: off; nothing is counted".into(),
+            Passed::Gap(gap) => format!("hours: nothing counted: {}", gap.why()),
+            Passed::Counted(c) => {
+                let Counted {
+                    segments,
+                    pieces,
+                    placed,
+                    ..
+                } = c;
+                let mut said =
+                    format!("hours: segments {segments}, pieces {pieces}, placed {placed}");
+                if let Some(unread) = self.unread() {
+                    said.push_str(&format!("; {unread}"));
+                }
+                said
+            }
+        }
+    }
+
+    fn unread(&self) -> Option<String> {
+        let Passed::Counted(c) = self else {
+            return None;
+        };
+        let unread = [
+            ("segments that could not be read", c.unreadable_segments),
+            ("rooms or posts that could not be read", c.unreadable_posts),
+        ];
+        let said: Vec<String> = unread
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(what, n)| format!("{what} {n}"))
+            .collect();
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+
+    /// What of a pass needs someone: a gap, or what it could not read.
+    pub fn trouble(&self) -> Option<String> {
+        match self {
+            Passed::Gap(_) => Some(self.said()),
+            _ => self.unread().map(|unread| format!("hours: {unread}")),
+        }
+    }
+}
+
+/// One pass: the capture's closed segments since the day before the last pass, each cut into
+/// pieces and placed by the rules, with the person's decisions in rooms and where they typed.
+/// All of a pass is kept or none of it.
+pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed> {
+    let config = Config::load(dirs)?;
+    if config.hours.old_capture.is_none() && !dirs.data.join(FILE).is_file() {
+        return Ok(Passed::Unnamed);
+    }
+    let hours = Hours::open(&dirs.data)?;
+    if !hours.is_on()? {
+        return Ok(Passed::Off);
+    }
+    let Some(old) = &config.hours.old_capture else {
+        hours.set_setting(GAP, Some(Gap::Unnamed.word()))?;
+        return Ok(Passed::Gap(Gap::Unnamed));
+    };
+    // Read before the directory is: a change that lands during the pass leaves the counts apart.
+    let version = hours.setting(DIRECTORY)?.unwrap_or_default();
+    let placing_by = format!("{version} {}", old.display());
+    let placed_by = hours.setting(PLACED_BY)?;
+    let since = hours
+        .setting(SINCE)?
+        .filter(|_| placed_by.as_ref() == Some(&placing_by))
+        .and_then(|ms| ms.parse().ok());
+    let (segments, unreadable_segments) = match read(old, since, now, &config.hours.terminals) {
+        Ok(read) => read,
+        Err(gap) => {
+            hours.set_setting(GAP, Some(gap.word()))?;
+            return Ok(Passed::Gap(gap));
+        }
+    };
+    let counted = (|| {
+        let (lines, unreadable_posts) = hours_lines::read(vault, &config.me, &TimeZone::system())?;
+        let sessions = sessions::typing(dirs, now)?;
+        let signals = hours_lines::signals(&lines, sessions.as_ref());
+        let directory = hours.directory()?;
+        let now_ms = now.as_millisecond();
+        wait_at_gate("BRAIN_TEST_BRIDGE_GATE");
+        hours.transaction(|| {
+            // Switched off while the pass read: nothing is written, so it is no pass.
+            if !hours.is_on()? {
+                return Ok(Passed::Off);
+            }
+            let mut counted = Counted {
+                segments: segments.len(),
+                unreadable_segments,
+                unreadable_posts,
+                ..Counted::default()
+            };
+            for segment in &segments {
+                let wrote = record(segment, "seg:old", &directory, &hours, now_ms, &signals)?;
+                counted.pieces += wrote.pieces;
+                counted.placed += wrote.placed;
+            }
+            hours.set_setting(SINCE, Some(&now_ms.to_string()))?;
+            hours.set_setting(GAP, None)?;
+            hours.set_setting(PLACED_BY, Some(&placing_by))?;
+            Ok(Passed::Counted(counted))
+        })
+    })();
+    // What was counted before is not current, and hours say so.
+    if counted.is_err() {
+        hours.set_setting(GAP, Some(Gap::Failed.word()))?;
+    }
+    counted
+}
+
+fn read(
+    old: &Path,
+    since_ms: Option<i64>,
+    now: Timestamp,
+    terminals: &[String],
+) -> Result<(Vec<Segment>, usize), Gap> {
+    let conn = match db::open_read_only(old) {
+        Ok(Some(conn)) => conn,
+        Ok(None) => return Err(Gap::Missing),
+        Err(e) => return Err(gap(e.downcast_ref())),
+    };
+    segments(&conn, since_ms, now, terminals).map_err(|e| gap(Some(&e)))
+}
+
+fn gap(e: Option<&rusqlite::Error>) -> Gap {
+    match e.and_then(rusqlite::Error::sqlite_error_code) {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Gap::Locked,
+        _ => Gap::Unreadable,
+    }
+}
+
+/// The closed segments that ended since the day before `since_ms`, and how many rows were left
+/// out because a value in them is not what a segment keeps. The capture keeps seconds; hours
+/// keep milliseconds.
+fn segments(
+    conn: &Connection,
+    since_ms: Option<i64>,
+    now: Timestamp,
+    terminals: &[String],
+) -> rusqlite::Result<(Vec<Segment>, usize)> {
+    let from = since_ms.map_or(0, |ms| (ms - AGAIN_MS).div_euclid(1000));
+    let mut stmt = conn.prepare(
+        "SELECT s.uid, s.bundle_id, s.title, s.url, s.started_at, s.ended_at, s.private, a.type
+         FROM screen_segments s LEFT JOIN screen_apps a ON a.bundle_id = s.bundle_id
+         WHERE s.ended_at BETWEEN ?1 AND ?3 AND s.ended_at - s.started_at BETWEEN 0 AND ?2",
+    )?;
+    let rows = stmt.query_map([from, LONGEST_S, now.as_second()], |r| {
+        let text = |column| {
+            Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.unwrap_or_default())
+        };
+        let bundle_id = text(1)?;
+        let app_type = if terminals.contains(&bundle_id) {
+            AppType::Terminal
+        } else {
+            AppType::parse(&text(7)?)
+        };
+        Ok(Segment {
+            uid: r.get(0)?,
+            bundle_id,
+            title: text(2)?,
+            url: text(3)?,
+            started_at_ms: r.get::<_, i64>(4)? * 1000,
+            ended_at_ms: r.get::<_, i64>(5)? * 1000,
+            // A segment that does not say whether it is private is taken as private.
+            private: r.get::<_, Option<bool>>(6)?.unwrap_or(true),
+            app_type,
+        })
+    })?;
+    let (mut segments, mut unreadable) = (Vec::new(), 0);
+    for row in rows {
+        match row {
+            Ok(segment) => segments.push(segment),
+            // The file failed, not one row of it.
+            Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
+            Err(_) => unreadable += 1,
+        }
+    }
+    Ok((segments, unreadable))
+}

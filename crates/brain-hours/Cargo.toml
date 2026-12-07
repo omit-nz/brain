@@ -1,0 +1,22 @@
+[package]
+name = "brain-hours"
+description = "Hours per client: the client directory and the spans, in hours.db, classified from metadata."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brain-index = { path = "../brain-index" }
+brain-platform = { path = "../brain-platform" }
+jiff.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

@@ -353,6 +353,10 @@ pub struct Trimmer {
 }
 
 impl Trimmer {
+    pub fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
     /// One look, which never waits: the open window's answer, then a pass where there is a yes,
     /// or else the question when it is due. Says what there is to say.
     pub fn turn(

@@ -37,7 +37,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, plugin, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -57,6 +57,7 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 /// Between two batches of a backlog, so a long first read leaves the computer some of itself.
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
+const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
@@ -541,6 +542,12 @@ fn serve(
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
     let mut trim_said = None;
+    let mut hours = hours_cmd::Turn::default();
+    let mut hours_said = None;
+    let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
+    let mut last_bridge: Option<Instant> = None;
+    let mut bridging: Option<JoinHandle<Option<String>>> = None;
+    let mut bridge_said = None;
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
@@ -706,12 +713,41 @@ fn serve(
             }
             follow_said = said;
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some())
+                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
             trim_said = said;
+            if bridging.as_ref().is_some_and(JoinHandle::is_finished)
+                && let Some(pass) = bridging.take()
+            {
+                let said = pass
+                    .join()
+                    .unwrap_or_else(|_| Some("hours: the pass stopped part-way".into()));
+                if said.is_some() && said != bridge_said {
+                    eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+                }
+                bridge_said = said;
+            }
+            if bridging.is_none()
+                && last_bridge.is_none_or(|t: Instant| t.elapsed() >= bridge_every)
+            {
+                last_bridge = Some(Instant::now());
+                bridging = Some(bridge(dirs, &vault.root, clock.clone()));
+            }
+            // Not while a pass runs: it holds the store an answer is written to, and an answer
+            // taken from its window and not kept would be asked for again.
+            if bridging.is_none() {
+                let said = hours
+                    .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                    .err()
+                    .map(|e| format!("{e:#}"));
+                if said.is_some() && said != hours_said {
+                    eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+                }
+                hours_said = said;
+            }
         }
         if polled {
             last_request = Some(Instant::now());
@@ -831,6 +867,21 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
     )?;
     watcher.watch(&vault.root, RecursiveMode::Recursive)?;
     Ok((vault, idx, provider, rx, watcher))
+}
+
+/// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
+/// weeks of segments it takes a minute, and every save would wait for it. What it gives back is
+/// what of the pass needs someone.
+fn bridge(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<Option<String>> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    std::thread::spawn(move || {
+        let passed =
+            Vault::open(&root).and_then(|vault| hours_bridge::pass(&dirs, &vault, clock.now()));
+        match passed {
+            Ok(passed) => passed.trouble(),
+            Err(e) => Some(format!("hours: {e:#}")),
+        }
+    })
 }
 
 /// Searches the open gaps again beside the daemon's loop, on its own read of the index: each is a
