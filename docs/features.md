@@ -17,7 +17,7 @@ brain keeps a folder of your Markdown notes searchable on your own computer, and
 - Copies of Claude Code's auto-memory that follow their sources (`brain memory follow`), and, once you say yes, memory indexes kept short enough to load ([memory.md](memory.md)).
 - Import of a learning-loop vault.
 - `brain setup`, and `/brain:setup` in Claude Code: your notes folder, the index and the settings in one step.
-- A list of your recorded meetings, and opening one (`brain meetings`). Recording takes the meet extension, built from a checkout ([commands.md](commands.md)).
+- A list of your recorded meetings (`brain meetings`) and, on macOS, opening one. Recording takes the meet extension, built from a checkout (macOS 26 on Apple silicon; [commands.md](commands.md)).
 - A daily count of brain's own use, sent to omit unless you turn it off ([usage.md](usage.md)).
 - Signed releases and updates.
 
