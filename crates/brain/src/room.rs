@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::asks;
 use crate::capture::slug;
+use crate::slips;
 
 pub const DEFAULT_ROOM: &str = "squads";
 pub(crate) const ROOMS: &str = "rooms";
@@ -445,8 +446,13 @@ pub fn read_new<T>(
     posts.truncate(PAGE);
     let page = Page { posts, more };
     let (out, shown) = render(&page);
-    let shown: BTreeSet<&String> = page.posts[..shown].iter().map(|p| &p.file).collect();
-    save_seen(data, room, reader, &names, &seen, &shown)?;
+    let shown = &page.posts[..shown];
+    let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
+    save_seen(data, room, reader, &names, &seen, &files)?;
+    slips::keep_asked(
+        data,
+        shown.iter().filter_map(|p| slips::asked_of(p, reader)),
+    );
     Ok(out)
 }
 

@@ -6,6 +6,8 @@ use std::process::{Child, ChildStderr, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use brain_platform::clock::{Clock, SystemClock};
+
 use super::Home;
 
 const T: &str = "2026-11-26T08:00:00Z";
@@ -264,6 +266,43 @@ fn a_watch_as_brain_hears_a_slip_that_names_it_and_no_other() {
     let line = w.next(BOUND).expect("its own slip was not printed");
     assert!(line.contains("Slip: brain asked ana"), "{line}");
     assert_eq!(w.next(Duration::from_secs(1)), None);
+}
+
+/// A watch keeps what it printed, as any read does: the copy may be gone before the next tick.
+#[test]
+fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
+    let h = home();
+    let now = SystemClock.now();
+    let ago = |hours: i64| (now - jiff::SignedDuration::from_hours(hours)).to_string();
+    let at = |t: &str, args: &[&str]| h.run(&[&["--now", t], args].concat());
+    at(&ago(2), &["slips", "tick"]);
+    let ana = ["--room", "lane-ana", "--as", "ana"];
+    at(&ago(1), &[&["room", "post", "up"][..], &ana].concat());
+    at(&ago(1), &[&["room", "new"][..], &ana].concat());
+    let asked = at(
+        &ago(1),
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For ana: the export is in.",
+        ],
+    );
+    assert!(asked.contains("copied to lane-ana"), "{asked}");
+    let mut w = Watch::start(&h, &["--room", "lane-ana", "--as", "ana", "--once"], &[]);
+    assert!(w.next(BOUND).unwrap().contains("the export is in"));
+    assert!(w.exits_within(BOUND).expect("it kept watching").success());
+    for entry in fs::read_dir(h.vault.path().join("rooms/lane-ana")).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::read_to_string(&path).unwrap().contains("copy_of: ") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    let tick = at(&ago(-3), &["slips", "tick"]);
+    assert_eq!(tick.trim(), "0 slips posted");
 }
 
 #[test]

@@ -17,6 +17,7 @@ use notify::{EventKindMask, RecursiveMode, Watcher};
 use crate::daemon::test_ms;
 use crate::mcp::fence_post;
 use crate::room::{self, Post};
+use crate::slips;
 
 /// How long a watch sleeps with no event before it reads the room again.
 const REREAD: Duration = Duration::from_secs(60);
@@ -135,7 +136,8 @@ pub fn watch(
                 gave_way();
                 return Ok(());
             }
-            // Each post's file and its line; a post of the reader's own has none.
+            // Each post's file, its line and the ask it puts to the reader; a post of the
+            // reader's own has no line.
             let read = room::read_new(
                 vault,
                 data,
@@ -148,13 +150,13 @@ pub fn watch(
                     !wait && keep(p, reader, named)
                 },
                 |page| {
-                    let lines: Vec<(String, Option<String>)> = page
+                    let lines: Vec<_> = page
                         .posts
                         .iter()
                         .map(|p| {
                             let line =
                                 (!own(p, reader)).then(|| fence_post(p).replace('\n', "&#10;"));
-                            (p.file.clone(), line)
+                            (p.file.clone(), line, slips::asked_of(p, reader))
                         })
                         .collect();
                     ((lines, page.more), 0)
@@ -187,10 +189,11 @@ pub fn watch(
                 Err(e) => return Err(e),
             };
             let mut written = Vec::new();
+            let mut asked = Vec::new();
             let mut gone = false;
             let mut lost = false;
-            for (file, line) in &lines {
-                if let Some(line) = line {
+            for (file, line, ask) in lines {
+                if let Some(line) = &line {
                     if !ours() {
                         lost = true;
                         break;
@@ -202,9 +205,17 @@ pub fn watch(
                     printed = true;
                 }
                 written.push(file);
+                asked.extend(ask);
             }
+            slips::keep_asked(data, asked.into_iter());
             // A post whose mark Windows denied while the room is deleted is shown again: at least once.
-            match room::mark_seen(vault, data, name, reader, &written) {
+            match room::mark_seen(
+                vault,
+                data,
+                name,
+                reader,
+                &written.iter().collect::<Vec<_>>(),
+            ) {
                 Err(e) if !denied(&e) => return Err(e),
                 _ => {}
             }

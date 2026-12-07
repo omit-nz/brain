@@ -49,7 +49,8 @@ pub struct Due {
 
 /// Every ask posted from `since` (and within `WINDOW` of `now`) that is a slip at `now`: one its
 /// addressee was not shown, in its room or as brain's copy, `SLIP_AFTER` after it was posted;
-/// or one shown with no post from its addressee in any room `UNANSWERED_AFTER` after it.
+/// or one shown with no post from its addressee in any room `UNANSWERED_AFTER` after it. With
+/// them, what is now known shown: what `kept` gave and what this look adds.
 pub fn due(
     vault: &Vault,
     data: &Path,
@@ -57,8 +58,8 @@ pub fn due(
     me: &str,
     now: Timestamp,
     since: Timestamp,
-    known: &mut Shown,
-) -> anyhow::Result<Vec<Due>> {
+    kept: impl FnOnce() -> anyhow::Result<Shown>,
+) -> anyhow::Result<(Vec<Due>, Shown)> {
     let from = since.max(now - WINDOW);
     // Every post in the window: (time, room, post), oldest first.
     let mut posts = Vec::new();
@@ -73,6 +74,9 @@ pub fn due(
         }
     }
     posts.sort_by_key(|p| p.0);
+    // Asked for only once the posts are listed: a copy already gone from that list had its read
+    // kept before it went.
+    let mut known = kept()?;
     // Each seen set is read once a tick, however many asks look in it.
     let mut seen = HashMap::new();
     let mut out = Vec::new();
@@ -152,11 +156,38 @@ pub fn due(
             });
         }
     }
-    Ok(out)
+    Ok((out, known))
 }
 
-/// Each ask and name it owes that a tick has seen shown, with when it was asked.
+/// Each ask and name it owes that was seen shown, with when it was asked.
 pub type Shown = HashMap<(String, String), Timestamp>;
+
+/// The ask `p` puts to `reader`, as `Shown` keeps it; a copy stands for its original.
+pub(crate) fn asked_of(p: &room::Post, reader: &str) -> Option<((String, String), Timestamp)> {
+    let m = p.read.as_ref().ok()?;
+    let owes = asks::name(reader);
+    let ask = m.copy_of.as_ref().unwrap_or(&m.id);
+    if ask.is_empty() || !asks::addressees(&m.body, "").contains(&owes) {
+        return None;
+    }
+    Some(((ask.clone(), owes), room::posted_at(&p.file)?))
+}
+
+/// Keeps what a reader was just shown, at the read, so what happens to a copy before the next
+/// tick says nothing. One that cannot be kept is said, and left to the tick's look at the seen
+/// set.
+pub(crate) fn keep_asked(data: &Path, asked: impl Iterator<Item = ((String, String), Timestamp)>) {
+    let asked: Shown = asked.collect();
+    if asked.is_empty() {
+        return;
+    }
+    // Nothing is dropped here: only the tick forgets.
+    if let Err(e) =
+        Activity::open(&data.join("activity.db")).and_then(|a| a.keep_shown(&asked, Timestamp::MIN))
+    {
+        eprintln!("slips: what was shown is not kept: {e:#}");
+    }
+}
 
 /// The posts of `room` from `from`, or none for a room that cannot be read, which is said: it
 /// costs its own asks, never every slip.
@@ -185,8 +216,8 @@ pub fn tick(
     }
     // Every stamp read once a tick, however many asks look and slips post.
     let readers = asks::Readers::load(vault, data)?;
-    let mut shown = activity.shown()?;
-    let due = due(vault, data, &readers, &config.me, now, since, &mut shown)?;
+    let kept = || activity.shown();
+    let (due, shown) = due(vault, data, &readers, &config.me, now, since, kept)?;
     activity.keep_shown(&shown, now - WINDOW)?;
     for d in &due {
         activity.record_slip(
@@ -482,8 +513,9 @@ mod tests {
             "",
             now,
             since,
-            &mut Shown::new(),
+            || Ok(Shown::new()),
         )
+        .map(|(due, _)| due)
     }
 
     fn ts(t: &str) -> Timestamp {
@@ -832,15 +864,14 @@ mod tests {
         let seen = room::seen_file("lane-ana", "ana");
         rename_within(data.path(), &seen, Path::new("set-aside")).unwrap();
         create_dir_private(&data.path().join(&seen)).unwrap();
-        let mut shown = Shown::new();
-        let none = due(
+        let (none, shown) = due(
             &vault,
             data.path(),
             &asks::Readers::load(&vault, data.path()).unwrap(),
             "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
-            &mut shown,
+            || Ok(Shown::new()),
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
