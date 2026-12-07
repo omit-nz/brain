@@ -349,8 +349,15 @@ impl Sessions {
 
     /// The exchanges that answer `query`, best first: those sharing a word, judged by the
     /// cross-encoder when `judge` asks. As in a search of notes, a query that names a topic also
-    /// keeps the judged exchanges holding every word of it that names something.
-    pub fn search(&self, query: &str, limit: usize, judge: bool) -> anyhow::Result<Vec<Hit>> {
+    /// keeps the judged exchanges holding every word of it that names something. The session
+    /// named `asking` is left out: what it is asking now is no answer to it.
+    pub fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        judge: bool,
+        asking: Option<&str>,
+    ) -> anyhow::Result<Vec<Hit>> {
         if judge {
             crate::embed::runtime().context("reranking needs ONNX Runtime")?;
         }
@@ -369,9 +376,10 @@ impl Sessions {
                     e.at, e.agent, e.text, e.id
              FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
              LEFT JOIN titles t ON t.session = e.session
-             WHERE exchanges_fts MATCH ?1 ORDER BY bm25(exchanges_fts), e.at DESC LIMIT ?2",
+             WHERE exchanges_fts MATCH ?1 AND e.session IS NOT ?3
+             ORDER BY bm25(exchanges_fts), e.at DESC LIMIT ?2",
         )?;
-        let rows = st.query_map(params![words, JUDGED as i64], |r| {
+        let rows = st.query_map(params![words, JUDGED as i64, asking], |r| {
             Ok((
                 Hit {
                     session: r.get(0)?,
