@@ -361,6 +361,9 @@ enum RoomAction {
         /// How many posts, 1 to 50.
         #[arg(long, default_value_t = room::READ_DEFAULT)]
         last: usize,
+        /// Who is reading: an ask for this name among the posts printed then counts as shown.
+        #[arg(long = "as")]
+        reader: Option<String>,
     },
     /// The rooms, with how many posts each holds and when the newest came.
     List,
@@ -1398,7 +1401,12 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             )?;
             println!("{}", terminal(&text));
         }
-        RoomAction::Read { room: name, last } => {
+        RoomAction::Read {
+            room: name,
+            last,
+            reader,
+        } => {
+            reader.as_deref().map(room::check_name).transpose()?;
             let page = room::read_last(&vault, &name, last)?;
             let mut lines = post_lines(&page);
             if page.posts.is_empty() {
@@ -1408,6 +1416,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 lines.push(format!("{} older not shown", page.more));
             }
             println!("{}", terminal(&lines.join("\n")));
+            if let Some(reader) = reader {
+                slips::read_by(&dirs.data, &reader, &page.posts);
+            }
         }
         RoomAction::List => {
             let rooms = room::list(&vault)?;

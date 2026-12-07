@@ -749,6 +749,9 @@ struct RoomReadArgs {
     room: Option<String>,
     /// How many of the newest posts, 1 to 50: 10 unless given.
     last: Option<u32>,
+    /// Who is reading, when this session reads under a name of its own.
+    #[serde(rename = "as")]
+    reader: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1181,6 +1184,9 @@ impl Server {
             let (vault, _) = s.current()?;
             let name = a.room.as_deref().unwrap_or(room::DEFAULT_ROOM);
             let last = a.last.map_or(room::READ_DEFAULT, |n| n as usize);
+            // Only a read that names its reader says who was shown: no name is guessed.
+            let reader = a.reader.as_deref().or(s.name.as_deref());
+            reader.map(room::check_name).transpose()?;
             let page = room::read_last(&vault, name, last)?;
             if page.posts.is_empty() {
                 return Ok(format!("Nothing in {}.", escape(name)));
@@ -1209,6 +1215,9 @@ impl Server {
                 } else {
                     "."
                 });
+            }
+            if let Some(reader) = reader {
+                slips::read_by(&s.data, reader, &page.posts[page.posts.len() - shown..]);
             }
             Ok(out)
         })

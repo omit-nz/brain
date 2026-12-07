@@ -4,7 +4,10 @@
 
 use std::fs;
 
+use serde_json::json;
+
 use super::Home;
+use super::mcp::Mcp;
 
 const ANA_READ: &str = "2026-12-06T04:44:29Z";
 const FIRST: &str = "2026-12-06T05:13:42Z";
@@ -696,4 +699,78 @@ fn what_was_shown_is_forgotten_with_its_ask() {
     assert_eq!(held(), 2);
     tick(&h, "2026-12-14T07:24:36Z");
     assert_eq!(held(), 0);
+}
+
+/// What each way of reading the newest posts leaves for the tick, over the same two asks.
+fn after_reading(read: impl FnOnce(&Home)) -> String {
+    let h = home();
+    two_asks(&h);
+    read(&h);
+    tick(&h, "2026-12-06T07:24:36Z").trim().to_string()
+}
+
+#[test]
+fn an_ask_read_by_name_through_room_read_raises_no_slip() {
+    let said = after_reading(|h| {
+        h.run(&["room", "read", "--room", "lane-ana", "--as", "ana [c4e2a9]"]);
+    });
+    assert_eq!(said, "0 slips posted");
+}
+
+#[test]
+fn an_ask_read_with_no_name_still_counts_as_unshown() {
+    let said = after_reading(|h| {
+        h.run(&["room", "read", "--room", "lane-ana"]);
+    });
+    assert_eq!(said, "2 slips posted");
+}
+
+#[test]
+fn an_ask_older_than_what_a_read_showed_still_counts_as_unshown() {
+    let said = after_reading(|h| {
+        h.run(&[
+            "room", "read", "--room", "lane-ana", "--as", "ana", "--last", "1",
+        ]);
+    });
+    assert_eq!(said, "1 slip posted");
+}
+
+#[test]
+fn an_ask_read_through_the_room_read_tool_as_a_name_raises_no_slip() {
+    let said = after_reading(|h| {
+        let mut m = Mcp::start(h);
+        let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana"}));
+        assert!(!err, "{text}");
+    });
+    assert_eq!(said, "0 slips posted");
+}
+
+#[test]
+fn a_session_started_under_a_name_reads_as_it_through_room_read() {
+    let said = after_reading(|h| {
+        let mut m = Mcp::start_as(h, "ana");
+        let (text, err) = m.text("room_read", json!({"room": "lane-ana"}));
+        assert!(!err, "{text}");
+    });
+    assert_eq!(said, "0 slips posted");
+}
+
+#[test]
+fn an_ask_cut_from_a_room_read_reply_still_counts_as_unshown() {
+    let said = after_reading(|h| {
+        // Newer posts that fill the reply, so both asks are left out of it.
+        for n in 0..10 {
+            h.put(
+                &format!("rooms/lane-ana/20261206T0600{n:02}Z-long.md"),
+                &format!("---\nauthor: bo\n---\n{}\n", "long ".repeat(8_000)),
+            );
+        }
+        let mut m = Mcp::start(h);
+        let (text, err) = m.text(
+            "room_read",
+            json!({"room": "lane-ana", "as": "ana", "last": 50}),
+        );
+        assert!(!err && text.contains("older not shown"));
+    });
+    assert_eq!(said, "2 slips posted");
 }
