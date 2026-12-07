@@ -16,7 +16,7 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   tool, the door it came by, when it was answered, what it asked, how long the reply was, whether
   it failed, and the ids of the notes the reply named. The folder a `share` call names is kept as asked,
   as every argument is. No reply is kept. A capture, a correction,
-  a room post, their titles, the text of a `report_miss` call (its kind is kept as asked), the note a correction names and the room and session names (a `report_slip`'s `owes` among them) of a call
+  a room post, their titles, the text of a `report_miss` call (its kind is kept as asked), the note a correction names, the post and what of a `report_slip` and the room and session names (a `report_slip`'s `owes` among them) of a call
   that failed are kept as their length, and so is anything over 2,000 characters. A question is kept as asked, so it holds whatever words were put
   in it. A call refused before it reaches its tool is not recorded, nor is one brain fails inside,
   and one can be missed when the store stays busy or brain is ended. `brain calls` reads them
@@ -51,7 +51,7 @@ their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps, the
 reported, the slips and, for a week, which asks brain saw shown to whom, by the ask's id and the
 session name ([usage.md](usage.md)).
 
-From the next release, each read of a room writes `room-readers/<hash>.read` in the data folder:
+From the next release, each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
 when the reader last read, the room and the reader's name, so a post addressed to it can tell where
 it reads and whether it is still there. The file stays on your machine and is replaced at the next
 read; the daemon deletes one older than a week unless it is the newest of its reader's name. If you

@@ -246,6 +246,26 @@ fn a_named_watch_whose_name_is_only_a_suffix_keeps_no_slip() {
     assert_eq!(w.next(Duration::from_secs(2)), None);
 }
 
+/// A slip is written as `brain`, which is no session's own post, even one that reads as `brain`.
+#[test]
+fn a_watch_as_brain_hears_a_slip_that_names_it_and_no_other() {
+    let h = home();
+    put(
+        &h,
+        "20261206T072436Z-other.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    put(
+        &h,
+        "20261206T072437Z-mine.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000003\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000004\nowes: ana\n---\nSlip: brain asked ana in lane-brain at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    let w = Watch::start(&h, &["--as", "brain", "--named"], &[]);
+    let line = w.next(BOUND).expect("its own slip was not printed");
+    assert!(line.contains("Slip: brain asked ana"), "{line}");
+    assert_eq!(w.next(Duration::from_secs(1)), None);
+}
+
 #[test]
 fn an_empty_post_is_read_again_once_written() {
     let h = home();

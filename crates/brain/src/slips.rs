@@ -128,9 +128,10 @@ pub fn due(
             // raised on what brain knows, never on a read that failed.
             let shown = seen_shown || unread;
             let answered = || {
+                // A slip is brain's own writing, no reply from a session named `brain`.
                 posts
                     .iter()
-                    .any(|p| p.0 > *at && asks::name(&p.4.author) == owes)
+                    .any(|p| p.0 > *at && p.4.slip_of.is_none() && asks::name(&p.4.author) == owes)
             };
             let kind = if !shown {
                 UNSHOWN
@@ -607,26 +608,23 @@ mod tests {
     #[test]
     fn a_handoff_to_ones_own_name_is_never_a_slip() {
         let (_d, data, vault) = home();
-        reads(
-            &vault,
-            data.path(),
-            "lane-ana",
-            "ana",
-            "2026-12-06T04:44:29Z",
-        );
-        let ask = "For ana: next session, resume the export.";
+        for (room, reader) in [("lane-ana", "ana"), ("lane-bo", "bo")] {
+            reads(&vault, data.path(), room, reader, "2026-12-06T04:44:29Z");
+        }
+        // The rest of the list is still owed it.
+        let ask = "For ana and bo: next session, resume the export.";
         post(
             &vault,
             data.path(),
             "lane-ana",
-            "ana",
+            "ana [a1b2c3]",
             "2026-12-06T05:13:42Z",
             ask,
         );
         let due_at =
             |now| due_of(&vault, data.path(), ts(now), ts("2026-12-06T04:52:36Z")).unwrap();
         let unread = due_at("2026-12-06T07:44:00Z");
-        assert!(unread.is_empty(), "{unread:?}");
+        assert_eq!(kinds(&unread), [("unshown", "bo", "lane-ana")]);
         reads(
             &vault,
             data.path(),
@@ -635,7 +633,7 @@ mod tests {
             "2026-12-06T07:50:00Z",
         );
         let read = due_at("2026-12-06T18:00:00Z");
-        assert!(read.is_empty(), "{read:?}");
+        assert!(read.iter().all(|d| d.owes == "bo"), "{read:?}");
     }
 
     #[test]
@@ -692,6 +690,56 @@ mod tests {
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
+    }
+
+    /// A slip is written as `brain`, so it is no reply from a session of that name.
+    #[test]
+    fn a_slip_is_no_answer_from_a_session_named_brain() {
+        let (_d, data, vault) = home();
+        reads(
+            &vault,
+            data.path(),
+            "lane-brain",
+            "brain",
+            "2026-12-06T04:44:29Z",
+        );
+        let ask = "For brain: the export is in.";
+        post(
+            &vault,
+            data.path(),
+            "lane-bo",
+            "bo",
+            "2026-12-06T05:13:42Z",
+            ask,
+        );
+        room::read_new(
+            &vault,
+            data.path(),
+            "lane-brain",
+            "brain",
+            ts("2026-12-06T05:22:36Z"),
+            room::keep_all,
+            |p| ((), p.posts.len()),
+        )
+        .unwrap();
+        room::write(
+            &vault,
+            "elsewhere",
+            "brain",
+            ts("2026-12-06T07:52:36Z"),
+            "Slip: ana asked cy in lane-ana, and cy has not been shown it.",
+            None,
+            &[(room::SLIP_OF, "another-ask"), (room::OWES, "cy")],
+        )
+        .unwrap();
+        let shadow = due_of(
+            &vault,
+            data.path(),
+            ts("2026-12-06T17:13:43Z"),
+            ts("2026-12-06T04:52:36Z"),
+        )
+        .unwrap();
+        assert_eq!(kinds(&shadow), [("unanswered", "brain", "lane-bo")]);
     }
 
     #[test]

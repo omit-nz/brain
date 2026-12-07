@@ -25,8 +25,9 @@ const REREAD: Duration = Duration::from_secs(60);
 /// unreadable: a sync tool or a notes app may write a file in more than one go.
 const SETTLE: Duration = Duration::from_secs(2);
 
+/// A slip is written as `brain`, and is nobody's own, even a reader of that name.
 fn own(p: &Post, reader: &str) -> bool {
-    matches!(&p.read, Ok(m) if m.author == reader)
+    matches!(&p.read, Ok(m) if m.slip_of.is_none() && m.author == reader)
 }
 
 /// What a watch takes from the unseen posts: one it cannot read, so it is named; its reader's
@@ -38,7 +39,7 @@ pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
     match &p.read {
         Err(_) => true,
         Ok(m) => {
-            m.author == reader
+            own(p, reader)
                 || (!m.body.trim().is_empty()
                     && (!named
                         || room::names(&m.title, reader)
