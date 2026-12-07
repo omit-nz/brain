@@ -371,6 +371,8 @@ enum ClientsAction {
         kind: String,
         value: String,
     },
+    /// Add the clients an older screen capture on this computer kept, from its client file.
+    ImportOld { file: PathBuf },
     /// The list.
     List,
 }
@@ -1053,6 +1055,7 @@ fn clients_action(action: ClientsAction) -> clients_cmd::Action {
             kind,
             value,
         },
+        ClientsAction::ImportOld { file } => Action::ImportOld { file },
         ClientsAction::List => Action::List,
     }
 }
