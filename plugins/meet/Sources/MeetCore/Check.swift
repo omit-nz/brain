@@ -1,30 +1,9 @@
 import Foundation
 
-/// What each side has delivered during a check.
-private final class Levels: @unchecked Sendable {
-    private let lock = NSLock()
-    private var peaks: [Side: [Float]] = [:]
-    private var devices: [Side: String] = [:]
-
-    func note(_ event: CaptureEvent) {
-        lock.withLock {
-            switch event {
-            case .level(let side, let peak): peaks[side, default: []].append(peak)
-            case .device(let side, let name): devices[side] = name
-            case .started: break
-            }
-        }
-    }
-
-    func report(_ side: Side) -> (heard: Bool, device: String) {
-        lock.withLock { (heard(peaks[side] ?? []), devices[side] ?? "no device") }
-    }
-}
-
 /// `brain meet check`: records a few seconds while another program plays a sound, and says whether
 /// each side was heard. The audio is deleted however this ends.
 public func check(
-    terminal: Terminal, capture: Capture, prepare: @Sendable () async throws -> Void = {},
+    terminal: Terminal, capture: Capture, holder: String = "brain", outputAudible: @Sendable () -> Bool = { true }, prepare: @Sendable () async throws -> Void = {},
     playSound: @escaping @Sendable () async throws -> Void,
     pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 ) async -> Int32 {
@@ -39,6 +18,11 @@ public func check(
         terminal.say("brain meet check could not fetch what transcription needs: \(error.localizedDescription)")
         return 1
     }
+    guard outputAudible() else {
+        terminal.say("Your sound is off, so the check could not run. Turn it up and run it again.")
+        return 1
+    }
+    sweepLeftovers()
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("brain-meet-check-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
     let levels = Levels()
@@ -84,8 +68,7 @@ public func check(
         terminal.say(result.heard ? "\(side.rawValue): heard (\(result.device))" : "\(side.rawValue): SILENT (\(result.device))")
         good = good && result.heard
     }
-    if !good {
-        terminal.say("A silent side usually means this terminal lacks a permission: System Settings, Privacy & Security, Microphone, and Screen & System Audio Recording.")
-    }
+    // Only the call's side: the microphone is granted by the time a check records at all.
+    if !levels.report(.them).heard { terminal.say(Permission.systemAudio.missing(holder: holder)) }
     return good ? 0 : 1
 }

@@ -144,3 +144,120 @@ struct Folders {
         return folder
     }
 }
+
+/// Scripted permissions: what the microphone says, what a test of system audio finds, and the panes
+/// brain meet opened.
+final class FakePermissions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _mic = MicStatus.authorized
+    private var _verdict = Verdict.granted
+    private var _tests = 0
+    private var _opened: [Permission] = []
+    private var _requests = 0
+    /// What the microphone says once it has been asked.
+    var answer = MicStatus.authorized
+    var build = "build-1"
+    /// The app macOS charges: "brain" under its own app, a terminal's name otherwise.
+    var holder = "brain"
+
+    var mic: MicStatus {
+        get { lock.withLock { _mic } }
+        set { lock.withLock { _mic = newValue } }
+    }
+    var verdict: Verdict {
+        get { lock.withLock { _verdict } }
+        set { lock.withLock { _verdict = newValue } }
+    }
+    var tests: Int { lock.withLock { _tests } }
+    var requests: Int { lock.withLock { _requests } }
+    var opened: [Permission] { lock.withLock { _opened } }
+
+    var permissions: Permissions {
+        Permissions(
+            micStatus: { self.mic },
+            requestMicrophone: {
+                self.lock.withLock { self._requests += 1 }
+                return self.answer
+            },
+            testSystemAudio: {
+                self.lock.withLock { self._tests += 1 }
+                return self.verdict
+            },
+            openPane: { permission in self.lock.withLock { self._opened.append(permission) } },
+            holder: holder, build: build)
+    }
+}
+
+/// Notes, as a pass sees it: recordings it is told about, and how often it was asked for them.
+final class FakeSource: NotesSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [Recording]
+    private var reads = 0
+    private var toThrow: [SchemaChanged] = []
+    var fingerprintValue = "1"
+
+    init(_ recordings: [Recording] = []) { held = recordings }
+
+    var copies: Int { lock.withLock { reads } }
+    func set(_ recordings: [Recording]) { lock.withLock { held = recordings } }
+    func failNext(_ errors: [SchemaChanged]) { lock.withLock { toThrow = errors } }
+    func fingerprint() throws -> String { lock.withLock { fingerprintValue } }
+
+    func recordings() throws -> [Recording] {
+        try lock.withLock {
+            reads += 1
+            if !toThrow.isEmpty { throw toThrow.removeFirst() }
+            return held
+        }
+    }
+}
+
+/// Reports the tracks it is told to, and writes two empty files when there are two.
+final class FakeSplitter: TrackSplitter, @unchecked Sendable {
+    private let lock = NSLock()
+    var infos: [TrackInfo]
+    var fails = false
+    /// What the file holds decides the tracks, as it does for the real splitter.
+    var byContent: (@Sendable (Data) -> [TrackInfo])?
+
+    init(_ infos: [TrackInfo] = [TrackInfo(seconds: 60, peak: 0.5), TrackInfo(seconds: 60, peak: 0.5)]) { self.infos = infos }
+
+    func split(_ file: URL, into folder: URL) async throws -> [TrackInfo] {
+        var (infos, fails) = lock.withLock { (self.infos, self.fails) }
+        if let byContent, let data = try? Data(contentsOf: file) { infos = byContent(data) }
+        if fails { throw CocoaError(.fileReadCorruptFile) }
+        if infos.count == 2 {
+            for name in ["you.caf", "them.caf"] { try Data("x".utf8).write(to: folder.appendingPathComponent(name)) }
+        }
+        return infos
+    }
+}
+
+/// Speech by file name: what each track says, and the locales it was asked in.
+final class FakeSpeech: Transcriber, @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked: [(String, String)] = []
+    var says: [String: [Heard]] = [
+        "you.caf": [Heard(text: "I'll send it Friday.", start: 3, end: 5)],
+        "them.caf": [Heard(text: "Thanks.", start: 8, end: 9)],
+    ]
+
+    var requests: [(file: String, locale: String)] { lock.withLock { asked.map { (file: $0.0, locale: $0.1) } } }
+
+    func transcribe(_ audio: URL, locale: Locale) async throws -> [Heard] {
+        lock.withLock { asked.append((audio.lastPathComponent, locale.identifier)) }
+        return says[audio.lastPathComponent] ?? []
+    }
+}
+
+final class FakePeople: People, @unchecked Sendable {
+    private let lock = NSLock()
+    var answers: [String: PersonAnswer] = [:]
+    var unreadable = false
+
+    func answer(_ numbers: [String]) async throws -> [PersonAnswer] {
+        let (answers, unreadable) = lock.withLock { (self.answers, self.unreadable) }
+        if unreadable { throw CocoaError(.fileReadUnknown) }
+        return numbers.map { answers[$0] ?? PersonAnswer(found: false, recordAllowed: true, aiAllowed: true) }
+    }
+}
