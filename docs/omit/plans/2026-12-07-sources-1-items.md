@@ -607,7 +607,7 @@ git commit -m "feat: source_add asks in a window, source_personal narrows at onc
 ### Task 8: `source_remove` and the purges it owes
 
 **Files:**
-- Modify: `crates/brain/src/feeds.rs`, `crates/brain/src/daemon.rs:365-421`, `crates/brain/src/mcp.rs`, `crates/brain/tests/it/mcp.rs`, `crates/brain-index/src/items/mod.rs`, `crates/brain-index/src/activity.rs:290-332`
+- Modify: `crates/brain/src/feeds.rs`, `crates/brain/src/daemon.rs:365-421`, `crates/brain/src/mcp.rs`, `crates/brain/tests/it/mcp.rs`, `crates/brain-index/src/items/mod.rs`, `crates/brain-index/src/activity.rs:308-349`
 - Test: `crates/brain/tests/it/feeds.rs`, `crates/brain-index/tests/it/items.rs`
 
 **Interfaces:**
