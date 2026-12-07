@@ -1961,3 +1961,37 @@ fn the_daemon_raises_a_slip_on_its_own() {
         d.stderr()
     );
 }
+
+/// CPU seconds `pid` has used, as `ps` prints them (`1:02.50` on macOS, `00:01:02` on Linux).
+#[cfg(unix)]
+fn cpu_seconds(pid: u32) -> f64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .trim()
+        .split(':')
+        .fold(0.0, |total, part| {
+            total * 60.0 + part.parse::<f64>().unwrap()
+        })
+}
+
+/// A tick that runs past the next is waited on, not spun for: the loop sleeps until something
+/// else is due.
+#[cfg(unix)]
+#[test]
+fn a_tick_held_up_costs_the_daemon_no_cpu() {
+    let h = Home::new();
+    h.init();
+    let data = h.home.path().join("data");
+    let _held = brain_platform::fs::Lock::acquire(&data.join("slips.lock")).unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "100")]);
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(1));
+    let before = cpu_seconds(d.child.id());
+    std::thread::sleep(Duration::from_secs(3));
+    let used = cpu_seconds(d.child.id()) - before;
+    assert!(used < 1.0, "{used} CPU seconds in 3: {}", d.stderr());
+}

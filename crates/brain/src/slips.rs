@@ -17,6 +17,11 @@ pub const SLIP_AFTER: SignedDuration = SignedDuration::from_hours(2);
 /// How long a shown ask may go with no word from its addressee before it is kept as a shadow
 /// slip, counted and never posted.
 pub const UNANSWERED_AFTER: SignedDuration = SignedDuration::from_hours(12);
+/// The kinds of slip: not shown after `SLIP_AFTER`, shown and not answered after
+/// `UNANSWERED_AFTER`, and told to brain by a session.
+pub const UNSHOWN: &str = "unshown";
+pub const UNANSWERED: &str = "unanswered";
+pub const REPORTED: &str = "reported";
 /// How far back a tick looks for asks.
 pub const WINDOW: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// How often the daemon ticks.
@@ -63,13 +68,16 @@ pub fn due(
         }
     }
     posts.sort_by_key(|p| p.0);
+    let readers = asks::Readers::load(vault, data)?;
+    // Each seen set is read once a tick, however many asks look in it.
+    let mut seen = std::collections::HashMap::new();
     let mut out = Vec::new();
     for (at, room_name, file, rel, m) in &posts {
         if m.copy_of.is_some() || now.duration_since(*at) < SLIP_AFTER {
             continue;
         }
         for owes in asks::addressees(&m.body) {
-            let readings = asks::readers(vault, data, &owes)?;
+            let readings = readers.of(data, &owes);
             if readings.is_empty() {
                 continue;
             }
@@ -84,7 +92,15 @@ pub fn due(
             let mut shown = false;
             for (r, f) in &delivered {
                 for reading in &readings {
-                    shown |= room::seen_by(data, r, &reading.reader)?.contains(*f);
+                    let key = (r.to_string(), reading.reader.clone());
+                    // A seen set that cannot be read counts as shown: a slip is raised on what
+                    // brain knows, never on a read that failed.
+                    let seen = seen.entry(key).or_insert_with(|| {
+                        room::seen_by(data, r, &reading.reader)
+                            .map_err(|e| eprintln!("slips: {e:#}"))
+                            .ok()
+                    });
+                    shown |= seen.as_ref().is_none_or(|s| s.contains(*f));
                 }
             }
             let answered = || {
@@ -93,9 +109,9 @@ pub fn due(
                     .any(|p| p.0 > *at && asks::name(&p.4.author) == owes)
             };
             let kind = if !shown {
-                "unshown"
+                UNSHOWN
             } else if now.duration_since(*at) >= UNANSWERED_AFTER && !answered() {
-                "unanswered"
+                UNANSWERED
             } else {
                 continue;
             };
@@ -157,7 +173,8 @@ pub fn tick(
     Ok(posted)
 }
 
-/// Posts `slip` to the slips room, unless that room holds its post already: true when it wrote.
+/// Posts `slip` to the slips room, unless a room it may have gone to holds its post already: true
+/// when it wrote.
 fn post(
     vault: &Vault,
     data: &Path,
@@ -165,19 +182,27 @@ fn post(
     now: Timestamp,
     slip: &Slip,
 ) -> anyhow::Result<bool> {
+    // Where the asker hears it: the room it read last that is still there.
+    let homes: Vec<String> = asks::readers(vault, data, &slip.asker)?
+        .into_iter()
+        .map(|r| r.room)
+        .filter(|r| vault.root.join(room::folder(r)).is_dir())
+        .collect();
     let to = match &config.rooms.slips {
         Some(r) => r.clone(),
-        // Where the asker hears it: the room it read last that is still there.
-        None => asks::readers(vault, data, &slip.asker)?
-            .into_iter()
-            .map(|r| r.room)
-            .find(|r| vault.root.join(room::folder(r)).is_dir())
-            .unwrap_or_else(|| slip.room.clone()),
+        None => homes.first().unwrap_or(&slip.room).clone(),
     };
+    // Every room a post of it may have gone to on an earlier tick, as the asker or the config
+    // moved since: a crash between posting and marking never posts it twice.
     let key = Some((slip.ask.clone(), slip.owes.clone()));
-    for p in room::posts_since(vault, &to, slip.asked_at)? {
-        if p.read.is_ok_and(|m| m.slip_of == key) {
-            return Ok(false);
+    let mut rooms: Vec<&String> = config.rooms.slips.iter().chain(&homes).collect();
+    rooms.push(&slip.room);
+    rooms.dedup();
+    for r in rooms {
+        for p in room::posts_since(vault, r, slip.asked_at)? {
+            if p.read.is_ok_and(|m| m.slip_of == key) {
+                return Ok(false);
+            }
         }
     }
     let text = format!(
@@ -235,7 +260,7 @@ pub fn report(
     let asked_at = room::posted_at(&file).unwrap_or(now);
     let slip = NewSlip {
         source,
-        kind: "reported",
+        kind: REPORTED,
         ask: &m.id,
         room: r.room,
         asker: &m.author,
@@ -251,7 +276,7 @@ pub fn report(
     let kept = activity
         .slips()?
         .into_iter()
-        .find(|s| s.kind == "reported" && s.ask == m.id && s.owes == owes);
+        .find(|s| s.kind == REPORTED && s.ask == m.id && s.owes == owes);
     Ok(kept.map(|s| s.id).unwrap_or_default())
 }
 
@@ -344,6 +369,7 @@ pub fn cases(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_platform::fs::{Privacy, rename_within, write_atomic};
 
     const ASK: &str = "For ana, from bo: next job, viral formats adapted to our niche.";
 
@@ -492,6 +518,22 @@ mod tests {
             &vault,
             data.path(),
             ts("2026-12-07T05:00:00Z"),
+            ts("2026-12-06T05:00:00Z"),
+        )
+        .unwrap();
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn a_seen_set_that_cannot_be_read_raises_no_slip() {
+        let (_d, data, vault) = two_asks();
+        // Where the seen sets live is a file, so no seen set can be read.
+        rename_within(data.path(), Path::new("rooms"), Path::new("set-aside")).unwrap();
+        write_atomic(data.path(), Path::new("rooms"), b"", Privacy::Private).unwrap();
+        let none = due(
+            &vault,
+            data.path(),
+            ts("2026-12-06T08:00:00Z"),
             ts("2026-12-06T05:00:00Z"),
         )
         .unwrap();

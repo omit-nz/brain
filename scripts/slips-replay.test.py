@@ -84,6 +84,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("--week counts the unshown ask as posted where ana does not read",
           code == 0 and "asks unshown for two hours: 1\n" in said
           and "posted where the addressee does not read: 1\n" in said, said)
+    check("--week says what its counts stand on",
+          "reader stamps: 1\n" in said and "posts opening For in the week: 1\n" in said, said)
 
     case = {"slip": "s/1", "kind": "unshown",
             "ask": {"room": "lane-bo", "author": "bo", "posted": "2026-12-06T05:21:06Z",

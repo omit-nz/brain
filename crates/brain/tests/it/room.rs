@@ -718,7 +718,7 @@ fn no_copy_into_a_removed_room() {
 }
 
 #[test]
-fn a_silent_reader_with_an_open_watch_is_not_refused() {
+fn a_reader_silent_five_hours_whose_watch_has_just_read_is_not_refused() {
     let h = home();
     let back = (brain_platform::clock::Clock::now(&brain_platform::clock::SystemClock)
         - jiff::SignedDuration::from_hours(5))

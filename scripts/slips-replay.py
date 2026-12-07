@@ -198,6 +198,22 @@ def week(binary, root, rooms, data, now):
     for sub in ("room-readers", "rooms"):
         if (data / sub).is_dir():
             shutil.copytree(data / sub, b.data / sub, dirs_exist_ok=True)
+    # What the counts stand on: with no stamps every reader is on a brain that kept none, and
+    # an ask counts only where a reader's lock is found under the name it was addressed to.
+    stamps = len(list((b.data / "room-readers").glob("*.read")))
+    since = (now - timedelta(days=7)).strftime("%Y%m%dT%H%M%SZ")
+    addressed = 0
+    for post in (b.vault / "rooms").glob("*/*.md"):
+        if post.name[:16] < since:
+            continue
+        text = post.read_text(errors="replace")
+        if "\ncopy_of: " in text.split("\n---\n", 1)[0]:
+            continue
+        body = text.split("\n---\n", 1)[1] if text.startswith("---\n") and "\n---\n" in text else text
+        first = next((line.strip() for line in body.splitlines() if line.strip()), "")
+        addressed += first.lower().startswith("for ")
+    print(f"reader stamps: {stamps}{' (none: nothing below is measured)' if not stamps else ''}")
+    print(f"posts opening For in the week: {addressed}")
     b.ok(stamp(now - timedelta(days=7)), "slips", "tick")
     b.ok(stamp(now), "slips", "tick")
     cases = [json.loads(line) for line in b.ok(None, "slips", "cases").splitlines() if line]

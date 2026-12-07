@@ -797,14 +797,17 @@ fn serve(
         let wait = if embedding {
             Duration::ZERO
         } else {
-            let slipped = last_slips.map(|t| slips_every.saturating_sub(t.elapsed()));
+            // A tick still running is no reason to wake: the next starts only once it ends.
+            let slipped = last_slips
+                .filter(|_| slipping.as_ref().is_none_or(JoinHandle::is_finished))
+                .map(|t| slips_every.saturating_sub(t.elapsed()));
             let followed = last_follow.map(|t| follow_every().saturating_sub(t.elapsed()));
             let asked = last_request.map(|t| requests_every().saturating_sub(t.elapsed()));
             next.saturating_duration_since(Instant::now())
                 .min(followed.unwrap_or_default())
                 .min(asked.unwrap_or_default())
                 .min(next_sessions.saturating_duration_since(Instant::now()))
-                .min(slipped.unwrap_or_default())
+                .min(slipped.unwrap_or(Duration::MAX))
         };
         let mut events = Vec::new();
         match rx.recv_timeout(wait) {

@@ -305,3 +305,20 @@ fn slip_cases_into_a_file_add_each_once() {
     );
     assert!(first["slip"].as_str().unwrap().ends_with("/1"), "{first}");
 }
+
+#[test]
+fn a_slip_posted_before_a_crash_is_not_posted_again_after_its_asker_moves() {
+    let h = home();
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "bo-home", "bo [f0807d]", "2026-12-06T05:10:00Z");
+    ask(&h, FIRST, "For ana, from bo: the export is in.");
+    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "1 slip posted");
+    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
+    // Bo now reads another room, which would be the slips room for a slip not yet posted.
+    reads(&h, "bo-two", "bo [f0807d]", "2026-12-06T07:35:00Z");
+    assert_eq!(tick(&h, "2026-12-06T07:42:00Z").trim(), "0 slips posted");
+    assert_eq!(slips_in(&h, "bo-home").len(), 1);
+    assert!(slips_in(&h, "bo-two").is_empty());
+}

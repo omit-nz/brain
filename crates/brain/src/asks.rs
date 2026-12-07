@@ -69,60 +69,87 @@ pub struct Reading {
 }
 
 /// Every room a reader named `name` (as `name` compares) reads, the most recently read first.
-/// Stamps are found by one listing of the readers' folder; a reader that left only its lock is
-/// found by hashing `name` itself against each room.
 pub fn readers(vault: &Vault, data: &Path, name: &str) -> anyhow::Result<Vec<Reading>> {
-    let want = self::name(name);
-    let dir = data.join(room::READERS);
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e.collect::<Result<Vec<_>, _>>()?,
-        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
-    };
-    let mut found = Vec::new();
-    for e in entries {
-        if e.path().extension().is_none_or(|x| x != "read") {
-            continue;
-        }
-        // A stamp half written or damaged only loses this reader one room.
-        let Ok(text) = std::fs::read_to_string(e.path()) else {
-            continue;
+    Ok(Readers::load(vault, data)?.of(data, name))
+}
+
+/// Every reader's stamps and the rooms there are, read once, for whoever looks up many names: a
+/// tick asks for one per ask, and each look would otherwise read every stamp again.
+pub struct Readers {
+    stamps: Vec<Reading>,
+    rooms: Vec<String>,
+}
+
+impl Readers {
+    /// Stamps are found by one listing of the readers' folder.
+    pub fn load(vault: &Vault, data: &Path) -> anyhow::Result<Readers> {
+        let dir = data.join(room::READERS);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e.collect::<Result<Vec<_>, _>>()?,
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
         };
-        let mut lines = text.lines();
-        let (Some(at), Some(room), Some(reader)) = (lines.next(), lines.next(), lines.next())
-        else {
-            continue;
-        };
-        if self::name(reader) == want
-            && let Ok(at) = at.parse()
-        {
-            found.push(Reading {
-                room: room.to_string(),
-                reader: reader.to_string(),
-                last: Some(at),
-            });
+        let mut stamps = Vec::new();
+        for e in entries {
+            if e.path().extension().is_none_or(|x| x != "read") {
+                continue;
+            }
+            // A stamp half written or damaged only loses this reader one room.
+            let Ok(text) = std::fs::read_to_string(e.path()) else {
+                continue;
+            };
+            let mut lines = text.lines();
+            let (Some(at), Some(room), Some(reader)) = (lines.next(), lines.next(), lines.next())
+            else {
+                continue;
+            };
+            if let Ok(at) = at.parse() {
+                stamps.push(Reading {
+                    room: room.to_string(),
+                    reader: reader.to_string(),
+                    last: Some(at),
+                });
+            }
         }
+        let rooms = room::list(vault)?.into_iter().map(|r| r.name).collect();
+        Ok(Readers { stamps, rooms })
     }
-    found.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.room.cmp(&b.room)));
-    // Rooms read only on a brain that kept no stamp come last, the most recently locked first:
-    // a lock's time is when its reader last read there, as near as brain can tell.
-    let mut locked = Vec::new();
-    for r in room::list(vault)? {
-        if found.iter().any(|f| f.room == r.name) {
-            continue;
+
+    /// The rooms `name` reads, the most recently read first. A reader that left only its lock is
+    /// found by hashing `name` itself against each room.
+    pub fn of(&self, data: &Path, name: &str) -> Vec<Reading> {
+        let want = self::name(name);
+        let mut found: Vec<Reading> = self
+            .stamps
+            .iter()
+            .filter(|r| self::name(&r.reader) == want)
+            .map(|r| Reading {
+                room: r.room.clone(),
+                reader: r.reader.clone(),
+                last: r.last,
+            })
+            .collect();
+        found.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.room.cmp(&b.room)));
+        // Rooms read only on a brain that kept no stamp come last, the most recently locked first:
+        // a lock's time is when its reader last read there, as near as brain can tell.
+        let mut locked = Vec::new();
+        for room in &self.rooms {
+            if found.iter().any(|f| &f.room == room) {
+                continue;
+            }
+            let lock = data.join(room::reader_file(room, &want, "lock"));
+            if let Ok(m) = std::fs::metadata(&lock) {
+                locked.push((m.modified().ok(), room.clone()));
+            }
         }
-        let lock = data.join(room::reader_file(&r.name, &want, "lock"));
-        if let Ok(m) = std::fs::metadata(&lock) {
-            locked.push((m.modified().ok(), r.name));
-        }
+        locked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        found.extend(locked.into_iter().map(|(_, room)| Reading {
+            room,
+            reader: want.clone(),
+            last: None,
+        }));
+        found
     }
-    locked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    found.extend(locked.into_iter().map(|(_, room)| Reading {
-        room,
-        reader: want.clone(),
-        last: None,
-    }));
-    Ok(found)
 }
 
 /// When a reader last read any room, if any of its rooms kept a stamp.

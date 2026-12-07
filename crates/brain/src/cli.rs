@@ -1082,8 +1082,8 @@ fn slips_cmd(
                 .map(|s| {
                     let day = s.at.to_zoned(jiff::tz::TimeZone::system()).date();
                     let kind = match s.kind.as_str() {
-                        "unanswered" => "unanswered (shadow, not posted)".to_string(),
-                        "reported" => format!("reported ({})", s.source),
+                        slips::UNANSWERED => "unanswered (shadow, not posted)".to_string(),
+                        slips::REPORTED => format!("reported ({})", s.source),
                         k => k.to_string(),
                     };
                     let mut line = format!(
