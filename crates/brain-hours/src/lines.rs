@@ -83,7 +83,9 @@ fn stamps<'a>(body: &'a str, name: &str) -> Vec<(i8, i8, &'a str)> {
         let to = match sentence {
             Some((start, to)) if start == from => to,
             _ => {
-                let limit = from + SENTENCE_BYTES;
+                // The cap is on the words: what starts and ends a line is not counted.
+                let start = body.len() - body[from..].trim_start().len();
+                let limit = start + SENTENCE_BYTES;
                 let to = rest
                     .char_indices()
                     .map(|(i, c)| (end + i, c))
@@ -91,7 +93,7 @@ fn stamps<'a>(body: &'a str, name: &str) -> Vec<(i8, i8, &'a str)> {
                     .find(|(i, c)| ends_sentence(body, *i, *c))
                     .map(|(i, c)| i + usize::from(c == '.'))
                     .or(Some(body.len()))
-                    .filter(|to| to - from <= SENTENCE_BYTES);
+                    .filter(|to| to - start <= SENTENCE_BYTES);
                 sentence = Some((from, to));
                 to
             }
@@ -103,10 +105,10 @@ fn stamps<'a>(body: &'a str, name: &str) -> Vec<(i8, i8, &'a str)> {
     out
 }
 
-/// A line break, a semicolon, or a full stop that ends a word.
+/// A line break (either half of one written as two), a semicolon, or a full stop that ends a word.
 fn ends_sentence(body: &str, at: usize, c: char) -> bool {
     let next = body[at + c.len_utf8()..].chars().next();
-    matches!(c, '\n' | ';') || (c == '.' && next.is_none_or(char::is_whitespace))
+    matches!(c, '\n' | '\r' | ';') || (c == '.' && next.is_none_or(char::is_whitespace))
 }
 
 /// What follows `name`, in any case, at the start of `s`.
