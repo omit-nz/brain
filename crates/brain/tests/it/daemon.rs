@@ -1536,6 +1536,16 @@ fn a_folder_moved_into_the_trash_is_not_followed() {
 }
 
 #[test]
+fn a_slip_tick_while_the_folder_is_away_is_no_failure() {
+    let (h, root) = movable();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "100")]);
+    d.wait_for_passes(1);
+    fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
+    said_waiting(&d);
+    assert!(!d.stderr().contains("slips failed"), "{}", d.stderr());
+}
+
+#[test]
 fn a_daemon_waiting_for_its_folder_takes_a_new_one() {
     let (h, root) = movable();
     h.run(&["index"]);

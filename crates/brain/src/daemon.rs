@@ -927,6 +927,8 @@ fn raise_slips(dirs: &Dirs, root: &Path, store: &Path, clock: Arc<dyn Clock>) ->
         match raised {
             Ok(0) => {}
             Ok(n) => eprintln!("slips: {n} posted"),
+            // A folder that is away is waited for, and said once, by the loop.
+            Err(_) if !is_folder(&root) => {}
             Err(e) => eprintln!("{}", terminal(&format!("slips failed: {e:#}"))),
         }
     })
