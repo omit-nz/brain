@@ -531,6 +531,29 @@ fn an_app_that_becomes_a_terminal_loses_what_its_sign_placed() {
     assert_eq!(placed("browser"), None);
 }
 
+/// A new app, or an app retyped between kinds no rule tells apart, is no reason to read every
+/// segment again.
+#[test]
+fn a_new_app_or_a_kind_no_rule_tells_apart_reads_nothing_again() {
+    let b = Bridge::with(&[seg("chat", "test.chat", "inbox", T, 60)]);
+    b.pass(NOW);
+    let capture = b.capture();
+    capture
+        .execute(
+            "INSERT INTO screen_apps(bundle_id, name, type) VALUES ('test.new', 'New', 'other')",
+            [],
+        )
+        .unwrap();
+    capture
+        .execute(
+            "UPDATE screen_apps SET type = 'other' WHERE bundle_id = 'test.chat'",
+            [],
+        )
+        .unwrap();
+    let said = b.pass(NOW);
+    assert!(said.starts_with("hours: segments 0"), "{said}");
+}
+
 /// A segment of an app whose kind the capture kept in a form no kind has is left out and said,
 /// so an app sign never places it as an app of no kind. The rest read as the capture's own join
 /// would: an app of no kind is no terminal, an app row with no bundle id is no segment's, and an

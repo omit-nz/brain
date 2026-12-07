@@ -24,8 +24,8 @@ use crate::{hours_lines, sessions};
 const SINCE: &str = "bridge_since";
 
 /// The directory's count of its changes, which the store keeps, and what the last pass placed
-/// by, that count and the capture's file: while either differs, a pass reads from the oldest
-/// segment again.
+/// by: that count, the capture's file and the apps a rule tells apart by kind. While any differs,
+/// a pass reads from the oldest segment again.
 const DIRECTORY: &str = "directory_version";
 const PLACED_BY: &str = "bridge_placed_by";
 
@@ -188,13 +188,18 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     let version = hours.setting(DIRECTORY)?.unwrap_or_default();
     let placed_by = hours.setting(PLACED_BY)?;
     let since = hours.setting(SINCE)?;
-    // A pass reads from the oldest segment again when what places them has changed: the
-    // directory, the capture's file, or the kind of an app.
     let read = || {
         let conn = open(old)?;
         let kinds = kinds(&conn, &config.hours.terminals).map_err(|e| gap(Some(&e)))?;
+        // Only a terminal, an editor and a kind that cannot be read are told apart by a rule (or
+        // leave a segment unread): a new app of another kind, or a change between two such, places
+        // nothing differently.
         let mut hash = DefaultHasher::new();
-        kinds.hash(&mut hash);
+        for (bundle_id, kind) in &kinds {
+            if matches!(kind, None | Some(AppType::Terminal | AppType::Editor)) {
+                (bundle_id, kind.map(AppType::as_str)).hash(&mut hash);
+            }
+        }
         let placing_by = format!("{version} {} {:016x}", old.display(), hash.finish());
         let since = since
             .filter(|_| placed_by.as_ref() == Some(&placing_by))
@@ -266,10 +271,12 @@ fn gap(e: Option<&rusqlite::Error>) -> Gap {
 fn kinds(
     conn: &Connection,
     terminals: &[String],
-) -> rusqlite::Result<BTreeMap<String, Option<String>>> {
+) -> rusqlite::Result<BTreeMap<String, Option<AppType>>> {
     let mut apps = conn.prepare("SELECT bundle_id, type FROM screen_apps")?;
     let rows = apps.query_map([], |r| {
-        let app_type = r.get::<_, Option<String>>(1).map(Option::unwrap_or_default);
+        let app_type = r
+            .get::<_, Option<String>>(1)
+            .map(|t| AppType::parse(&t.unwrap_or_default()));
         Ok((r.get::<_, String>(0)?, app_type.ok()))
     })?;
     let mut kinds = BTreeMap::new();
@@ -284,7 +291,7 @@ fn kinds(
         }
     }
     for terminal in terminals {
-        kinds.insert(terminal.to_ascii_lowercase(), Some("terminal".into()));
+        kinds.insert(terminal.to_ascii_lowercase(), Some(AppType::Terminal));
     }
     Ok(kinds)
 }
@@ -296,7 +303,7 @@ fn segments(
     conn: &Connection,
     since_ms: Option<i64>,
     now: Timestamp,
-    kinds: &BTreeMap<String, Option<String>>,
+    kinds: &BTreeMap<String, Option<AppType>>,
 ) -> rusqlite::Result<(Vec<Segment>, usize)> {
     let from = since_ms.map_or(0, |ms| (ms - AGAIN_MS).div_euclid(1000));
     let mut stmt = conn.prepare(
@@ -310,8 +317,8 @@ fn segments(
         let bundle_id = text(1)?;
         let app_type = match kinds.get(&bundle_id.to_ascii_lowercase()) {
             Some(None) => return Ok(None),
-            Some(Some(app_type)) => AppType::parse(app_type),
-            None => AppType::parse(""),
+            Some(Some(app_type)) => *app_type,
+            None => AppType::Other,
         };
         Ok(Some(Segment {
             uid: r.get(0)?,
