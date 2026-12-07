@@ -61,15 +61,7 @@ pub fn due(
     // Every post in the window: (time, room, post), oldest first.
     let mut posts = Vec::new();
     for r in room::list(vault)? {
-        // A room that cannot be read costs its own asks, never every slip.
-        let in_room = match room::posts_since(vault, &r.name, from) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("slips: {e:#}");
-                continue;
-            }
-        };
-        for p in in_room {
+        for p in posts_in(vault, &r.name, from) {
             let Some(at) = room::posted_at(&p.file) else {
                 continue;
             };
@@ -142,6 +134,15 @@ pub fn due(
     Ok(out)
 }
 
+/// The posts of `room` from `from`. A room that cannot be read is said and holds none: it costs
+/// its own asks, never every slip.
+fn posts_in(vault: &Vault, room: &str, from: Timestamp) -> Vec<room::Post> {
+    room::posts_since(vault, room, from).unwrap_or_else(|e| {
+        eprintln!("slips: {e:#}");
+        Vec::new()
+    })
+}
+
 /// Keeps every slip due at `now`, then posts up to `MOST_POSTED` unshown slips not yet posted,
 /// each as author `brain`; returns how many it posted. A slip whose post a crash left unmarked is
 /// marked, not posted again. A post that fails is said and the rest go on.
@@ -189,12 +190,11 @@ pub fn tick(
             .any(|d| d.kind == UNSHOWN && d.ask == s.ask && d.owes == s.owes)
     };
     let mut posted = 0;
-    for slip in activity
-        .unposted_slips()?
-        .into_iter()
-        .filter(still)
-        .take(MOST_POSTED)
-    {
+    for slip in activity.unposted_slips()?.into_iter().filter(still) {
+        // The cap is on what is posted: one that fails takes no other's place.
+        if posted == MOST_POSTED {
+            break;
+        }
         match post(vault, data, &readers, config, now, &slip) {
             Ok(wrote) => {
                 activity.mark_slip_posted(slip.id, now)?;
@@ -234,7 +234,7 @@ fn post(
     rooms.push(&slip.room);
     rooms.dedup();
     for r in rooms {
-        for p in room::posts_since(vault, r, slip.asked_at)? {
+        for p in posts_in(vault, r, slip.asked_at) {
             if p.read.is_ok_and(|m| m.slip_of == key) {
                 return Ok(false);
             }
@@ -319,6 +319,7 @@ pub fn report(
     }
     let (asked_in, file, rel, m) = found;
     let owes = asks::name(r.owes);
+    anyhow::ensure!(!owes.is_empty(), "{} names nobody", r.owes);
     let asked_at = room::posted_at(&file).unwrap_or(now);
     let slip = NewSlip {
         source,
@@ -386,7 +387,7 @@ pub fn cases(
         // Every post from the ask to the slip, in any room.
         let mut window = Vec::new();
         for r in room::list(vault)? {
-            for p in room::posts_since(vault, &r.name, s.asked_at)? {
+            for p in posts_in(vault, &r.name, s.asked_at) {
                 let at = room::posted_at(&p.file);
                 if let Ok(m) = p.read
                     && at.is_some_and(|t| t <= s.at)
@@ -395,7 +396,7 @@ pub fn cases(
                 }
             }
         }
-        let seen = |(_, rel, m): &(String, String, room::Message)| json!({"id": m.id, "room": m.room, "author": m.author, "posted": m.posted, "title": m.title, "rel": rel});
+        let seen = |(_, rel, m): &(String, String, room::Message)| json!({"id": m.id, "room": m.room, "author": m.author, "posted": m.posted, "title": m.title, "first": asks::first_line(&m.body), "rel": rel});
         let ask = window.iter().find(|p| p.2.id == s.ask);
         let copies: Vec<_> = window
             .iter()

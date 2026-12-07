@@ -253,7 +253,7 @@ def replay_cases(binary, root, path):
             if r["last"]:
                 b.reads(r["room"], r["reader"], r["last"])
         done = b.run(ask["posted"], "room", "post", "--room", ask["room"], "--as", ask["author"],
-                     ask["title"])
+                     ask["first"])
         if done.returncode != 0:
             print(f"case {case['slip']}: refused: {done.stderr.strip()}")
         else:

@@ -1953,11 +1953,10 @@ fn the_daemon_raises_a_slip_on_its_own() {
     let slips = || {
         fs::read_dir(h.vault.path().join("rooms/lane-bo"))
             .unwrap()
-            .filter(|e| {
-                fs::read_to_string(e.as_ref().unwrap().path())
-                    .unwrap()
-                    .contains("slip_of: ")
-            })
+            .map(|e| e.unwrap().path())
+            // The daemon's temporary files come and go while it writes.
+            .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+            .filter(|p| fs::read_to_string(p).unwrap().contains("slip_of: "))
             .count()
     };
     until("a slip", || slips() == 1, || d.stderr());

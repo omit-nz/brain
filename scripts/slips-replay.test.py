@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     case = {"slip": "s/1", "kind": "unshown",
             "ask": {"room": "lane-bo", "author": "bo", "posted": "2026-12-06T05:13:42Z",
-                    "title": "For ana, from bo: the export is in."},
+                    "title": "Export ready", "first": "For ana, from bo: the export is in."},
             "readers": [{"room": "lane-ana", "reader": "ana", "last": "2026-12-06T04:44:29Z"}]}
     cases = root / "cases.jsonl"
     cases.write_text(json.dumps(case) + "\n")

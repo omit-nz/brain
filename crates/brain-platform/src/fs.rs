@@ -143,8 +143,11 @@ fn write_checked(
     }
     tmp.as_file().sync_all()?;
     check(&path)?;
-    tmp.persist(&path).map_err(|e| e.error)?;
-    Ok(())
+    let (file, from) = tmp.keep().map_err(|e| e.error)?;
+    drop(file);
+    replace_file(&from, &path).inspect_err(|_| {
+        let _ = fs::remove_file(&from);
+    })
 }
 
 /// Writes a new file at `rel`, whole or not at all, and never over one that exists: a file that

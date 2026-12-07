@@ -598,8 +598,9 @@ pub fn all_posts(vault: &Vault) -> anyhow::Result<AllPosts> {
         }
         for file in post_names(vault, &room)? {
             match (posted_at(&file), read_post(vault, &room, &file)) {
-                // A copy is its original again, as search leaves it out.
-                (Some(_), Ok(message)) if message.copy_of.is_some() => {}
+                // A copy is its original again, as search leaves it out, and a slip quotes one.
+                (Some(_), Ok(message))
+                    if message.copy_of.is_some() || message.slip_of.is_some() => {}
                 (Some(at), Ok(message)) => out.posts.push((at, message)),
                 _ => out.unreadable += 1,
             }
@@ -720,6 +721,26 @@ mod tests {
             bodies(&all),
             [said("kiln", EIGHT, "For deck: yes, ship it.")]
         );
+        assert_eq!(all.unreadable, 0);
+    }
+
+    #[test]
+    fn all_posts_leaves_out_a_slip() {
+        let (_dir, vault) = vault();
+        let at = EIGHT.parse().unwrap();
+        let of = [(SLIP_OF, "an id"), (OWES, "deck")];
+        write(
+            &vault,
+            "kiln",
+            "brain",
+            at,
+            "Slip: ana asked deck.",
+            None,
+            &of,
+        )
+        .unwrap();
+        let all = all_posts(&vault).unwrap();
+        assert!(bodies(&all).is_empty());
         assert_eq!(all.unreadable, 0);
     }
 

@@ -576,14 +576,9 @@ fn stamps(h: &Home) -> Vec<String> {
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "read"))
-        .map(|p| {
-            fs::read_to_string(p)
-                .unwrap()
-                .lines()
-                .next()
-                .unwrap()
-                .to_string()
-        })
+        // The watch replaces its stamp as it goes, and Windows refuses an open mid-replace.
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .map(|t| t.lines().next().unwrap().to_string())
         .collect();
     out.sort();
     out
@@ -596,7 +591,8 @@ fn an_open_watch_keeps_its_reader_stamped() {
     let first = stamps(&h);
     assert_eq!(first.len(), 1, "{first:?}");
     let end = std::time::Instant::now() + BOUND;
-    while stamps(&h) == first {
+    // One stamp, and a new one: a read that lost the race above is not a new stamp.
+    while !matches!(stamps(&h), now if now.len() == 1 && now != first) {
         assert!(
             std::time::Instant::now() < end,
             "the watch never read again"

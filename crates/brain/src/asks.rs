@@ -31,13 +31,17 @@ pub fn name(raw: &str) -> String {
     n.strip_suffix(" lane").unwrap_or(n).trim().to_string()
 }
 
+/// A body's first non-empty line, where its address is.
+pub fn first_line(body: &str) -> Option<&str> {
+    body.lines().map(str::trim).find(|l| !l.is_empty())
+}
+
 /// The names a post's body is addressed to, normalised, each once, in order: its first
 /// non-empty line opens "For ", and the address runs to the first `:`, `. ` or " from " (the
-/// sender) and is split on `,` and " and ". What a bracket holds is an aside, and names nobody.
+/// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names nobody.
 /// The person's own name, `me`, is never one.
 pub fn addressees(body: &str, me: &str) -> Vec<String> {
-    let line = body.lines().map(str::trim).find(|l| !l.is_empty());
-    let Some(rest) = line.and_then(|l| {
+    let Some(rest) = first_line(body).and_then(|l| {
         l.get(..4)
             .filter(|f| f.eq_ignore_ascii_case("for "))
             .map(|_| l[4..].to_lowercase())
@@ -68,9 +72,10 @@ pub fn addressees(body: &str, me: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     // The person is not a session that can be gone: asks for them travel through `due`.
     let me = name(me);
-    let parts = rest[..end].split(',').flat_map(|p| p.split(" and "));
-    // "ana, bo, and carol" leaves an "and" on the last part.
-    for n in parts.map(|p| name(p.trim().trim_start_matches("and "))) {
+    let parts = rest[..end].split([',', '&']).flat_map(|p| p.split(" and "));
+    // An aside before a name leaves its bracket there, which is not where the name is cut.
+    let opening = |c: char| c.is_whitespace() || "([".contains(c);
+    for n in parts.map(|p| name(p.trim_start_matches(opening))) {
         if !n.is_empty() && n != me && !names.contains(&n) {
             names.push(n);
         }
@@ -289,6 +294,9 @@ mod tests {
             "For ana (the draft, then dan), bo and carol: x",
             "For ana, bo and carol, from dan and eve: x",
             "For ana, bo and carol from dan and eve. x",
+            "For ana, bo & carol: x",
+            "For ana & bo, & carol: x",
+            "For (urgent) ana, [re the draft] bo and carol: x",
         ] {
             assert_eq!(addressees(body, ""), ["ana", "bo", "carol"], "{body}");
         }

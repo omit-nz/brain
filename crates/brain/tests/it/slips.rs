@@ -412,3 +412,118 @@ fn one_unreadable_room_stops_no_other_slip() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Makes `room` unlistable and unwritable until the returned guard drops.
+#[cfg(unix)]
+fn shut(h: &Home, room: &str) -> impl Drop + use<> {
+    use std::os::unix::fs::PermissionsExt;
+    struct Open(std::path::PathBuf);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let dir = h.vault.path().join("rooms").join(room);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    Open(dir)
+}
+
+/// A room the asker once read and the tick cannot look in holds up no slip.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_room_of_the_askers_holds_up_no_slip() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    reads(&h, "bo-old", "bo [c4e2a9]", ANA_READ);
+    two_asks(&h);
+    let _shut = shut(&h, "bo-old");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "2 slips posted");
+}
+
+/// Slips that cannot be posted take none of the tick's posts from the ones that can.
+#[cfg(unix)]
+#[test]
+fn slips_that_fail_to_post_use_up_no_cap() {
+    let h = home();
+    tick(&h, START);
+    reads(&h, "bo-home", "bo [c4e2a9]", ANA_READ);
+    reads(&h, "cy-home", "cy", ANA_READ);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    for i in 0..10 {
+        ask(&h, FIRST, &format!("For ana: export {i}."));
+    }
+    at(
+        &h,
+        SECOND,
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-cy",
+            "--as",
+            "cy",
+            "For ana: the proofs.",
+        ],
+    );
+    let _shut = shut(&h, "bo-home");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+}
+
+#[cfg(unix)]
+#[test]
+fn cases_pass_over_a_room_they_cannot_read() {
+    let h = home();
+    reads(&h, "lane-shut", "cy", ANA_READ);
+    two_asks(&h);
+    tick(&h, "2026-12-06T07:24:36Z");
+    let _shut = shut(&h, "lane-shut");
+    assert_eq!(h.run(&["slips", "cases"]).lines().count(), 2);
+}
+
+/// A titled ask is replayed from its first line, which the title does not hold.
+#[test]
+fn a_case_holds_the_asks_first_line() {
+    let h = home();
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    at(
+        &h,
+        FIRST,
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "--title",
+            "Export ready",
+            "For ana: the export is in.\nThe rest.",
+        ],
+    );
+    tick(&h, "2026-12-06T07:24:36Z");
+    let case: serde_json::Value = serde_json::from_str(h.run(&["slips", "cases"]).trim()).unwrap();
+    assert_eq!(case["ask"]["first"], "For ana: the export is in.");
+    assert_eq!(case["copies"][0]["first"], "For ana: the export is in.");
+}
+
+#[test]
+fn a_report_owed_by_no_name_is_refused() {
+    let h = home();
+    tick(&h, START);
+    let said = ask(&h, FIRST, "For ana: the export is in.");
+    let rel = said.lines().next().unwrap();
+    let out = h
+        .brain()
+        .args([
+            "slips", "report", "--room", "lane-bo", "--post", rel, "--owes", "(x)",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!h.run(&["slips"]).contains("reported"));
+}
