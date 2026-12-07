@@ -65,7 +65,7 @@ Search skips copies: the index leaves out room posts with `copy_of`, so a copy n
 A thread of the daemon's, started every 10 minutes (as `recheck` is, daemon.rs:744), never two at once. It reads posts by the time in their file names, the last 7 days only.
 
 - **Ask**: a post, not a copy, with at least one addressee. Its copies are found by `copy_of`.
-- **Shown**: the addressee's seen set, under any candidate name, holds the ask in its room or a copy in the copy's room. Recorded in the copy's own frontmatter, so a later change of home never reopens an ask. A copy takes its original's file name, so a copy in a room since removed, or one that cannot be listed, still counts where the addressee's seen set holds it.
+- **Shown**: the addressee's seen set, under any candidate name, holds the ask in its room or a copy in the copy's room. Recorded in the copy's own frontmatter, so a later change of home never reopens an ask. A copy most often takes its original's file name, so in a room the addressee reads that is since removed, or cannot be listed, the addressee's seen set holding that name still counts.
 - **Slip**: an ask not shown to an addressee `SLIP_AFTER` (2 hours) after it was posted.
 - **Shadow slip**: an ask shown but with no post from the addressee in any room 12 hours after it. Recorded, never posted, so the next step starts from live numbers.
 - **No backfill**: the first tick stores `slips_since` (now) in `activity.db`'s `meta`; asks posted before it are never raised. At most 10 slips are posted a tick; the rest wait for the next.
@@ -76,7 +76,7 @@ Each slip is raised once:
 2. posted, for kind `unshown` only, to the slips room as author `brain`, frontmatter `slip_of: <ask id>`: "Slip: <asker> asked <owes> in <room> at <asked_at>, and <owes> has not been shown it. <title>. Post: <rel>";
 3. `posted` set.
 
-The room is kept in `posting` before step 2. A tick posts a row with `posted` empty only if that room holds no post with its `slip_of`, and holds the row back while that room cannot be read, so a crash between 2 and 3 never posts twice.
+The room is kept in `posting` before step 2, and cleared when the write fails. A tick posts a row with `posted` empty only if that room holds no post with its `slip_of`, and holds the row back while that room cannot be read, so a crash between 2 and 3 never posts twice.
 
 **Slips room.** Config `[rooms] slips`. Unset, a slip goes to the asker's home, the room the asker reads most recently, so it lands where the asker hears it. A person with one inbox room for slips sets it. A 0.8.0 process that saves config drops keys it does not know (config.rs:318), so it is set after the update.
 

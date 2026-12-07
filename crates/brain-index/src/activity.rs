@@ -421,8 +421,9 @@ impl Activity {
         Ok(out)
     }
 
-    /// Kept before a slip's post is written, so a later tick knows where to look for it.
-    pub fn mark_slip_posting(&self, id: i64, room: &str) -> anyhow::Result<()> {
+    /// Kept before a slip's post is written, so a later tick knows where to look for it, and
+    /// cleared when the write fails.
+    pub fn mark_slip_posting(&self, id: i64, room: Option<&str>) -> anyhow::Result<()> {
         self.conn.execute(
             "UPDATE slips SET posting = ?2 WHERE id = ?1",
             params![id, room],

@@ -590,3 +590,54 @@ fn a_case_waits_for_its_asks_room() {
     drop(held);
     assert_eq!(h.run(&["slips", "cases"]).lines().count(), 2);
 }
+
+/// Nothing was written where the write failed, so the slip goes where it belongs now.
+#[test]
+fn a_slip_whose_write_failed_follows_a_corrected_config() {
+    let h = home();
+    slips_room(&h, "inbox");
+    two_asks(&h);
+    fs::write(h.vault.path().join("rooms/inbox"), "not a room").unwrap();
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let fixed = config.replace("slips = \"inbox\"", "slips = \"good\"");
+    fs::write(&path, fixed).unwrap();
+    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "2 slips posted");
+    assert_eq!(slips_in(&h, "good").len(), 2);
+}
+
+/// A crash can only be told apart from a slip never posted if the room is kept first.
+#[test]
+fn no_slip_is_written_before_its_room_is_kept() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    two_asks(&h);
+    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_mark BEFORE UPDATE OF posting ON slips
+         BEGIN SELECT RAISE(ABORT, 'no mark'); END",
+    )
+    .unwrap();
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert!(slips_in(&h, "slips-inbox").is_empty());
+}
+
+/// An ask file that cannot be read, in a room that lists, holds its case back too.
+#[cfg(unix)]
+#[test]
+fn a_case_waits_for_its_asks_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = home();
+    two_asks(&h);
+    tick(&h, "2026-12-06T07:24:36Z");
+    let mode = |m| {
+        for entry in fs::read_dir(h.vault.path().join("rooms/lane-bo")).unwrap() {
+            fs::set_permissions(entry.unwrap().path(), fs::Permissions::from_mode(m)).unwrap();
+        }
+    };
+    mode(0o000);
+    assert_eq!(h.run(&["slips", "cases"]), "");
+    mode(0o644);
+    assert_eq!(h.run(&["slips", "cases"]).lines().count(), 2);
+}

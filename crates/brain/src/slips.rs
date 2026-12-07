@@ -60,8 +60,13 @@ pub fn due(
     let from = since.max(now - WINDOW);
     // Every post in the window: (time, room, post), oldest first.
     let mut posts = Vec::new();
+    let mut listed = std::collections::HashSet::new();
     for r in room::list(vault)? {
-        for p in posts_in(vault, &r.name, from) {
+        let Some(in_room) = posts_in(vault, &r.name, from) else {
+            continue;
+        };
+        listed.insert(r.name.clone());
+        for p in in_room {
             let Some(at) = room::posted_at(&p.file) else {
                 continue;
             };
@@ -92,14 +97,16 @@ pub fn due(
                     .filter(|p| p.4.copy_of.as_deref() == Some(m.id.as_str()))
                     .map(|p| (p.1.as_str(), p.2.as_str())),
             );
-            // A copy takes its original's file name, so each room the addressee reads is looked
-            // in too: a copy shown in a room since removed, or one that cannot be listed, stays
-            // shown.
-            let rooms: std::collections::BTreeSet<&str> = (delivered.iter().map(|d| d.0))
-                .chain(readings.iter().map(|r| r.room.as_str()))
+            // A copy in a room since removed, or one that cannot be listed, is not among the
+            // posts. It most often has its original's file name, so there the reader's own set
+            // still says it was shown.
+            let unlisted: Vec<_> = (readings.iter())
+                .filter(|r| !listed.contains(&r.room))
+                .map(|r| (r.room.as_str(), file.as_str()))
                 .collect();
+            delivered.extend(unlisted);
             let mut shown = false;
-            for r in rooms {
+            for (r, f) in &delivered {
                 // The asker's own read shows its ask to nobody, a handoff to its own name too.
                 for reading in readings.iter().filter(|r| r.reader != m.author) {
                     let key = (r.to_string(), reading.reader.clone());
@@ -110,8 +117,7 @@ pub fn due(
                             .map_err(|e| eprintln!("slips: {e:#}"))
                             .ok()
                     });
-                    shown |= (seen.as_ref())
-                        .is_none_or(|s| delivered.iter().any(|(_, f)| s.contains(*f)));
+                    shown |= seen.as_ref().is_none_or(|s| s.contains(*f));
                 }
             }
             let answered = || {
@@ -141,13 +147,12 @@ pub fn due(
     Ok(out)
 }
 
-/// The posts of `room` from `from`. A room that cannot be read is said and holds none: it costs
-/// its own asks, never every slip.
-fn posts_in(vault: &Vault, room: &str, from: Timestamp) -> Vec<room::Post> {
-    room::posts_since(vault, room, from).unwrap_or_else(|e| {
-        eprintln!("slips: {e:#}");
-        Vec::new()
-    })
+/// The posts of `room` from `from`, or none for a room that cannot be read, which is said: it
+/// costs its own asks, never every slip.
+fn posts_in(vault: &Vault, room: &str, from: Timestamp) -> Option<Vec<room::Post>> {
+    room::posts_since(vault, room, from)
+        .map_err(|e| eprintln!("slips: {e:#}"))
+        .ok()
 }
 
 /// Keeps every slip due at `now`, then posts up to `MOST_POSTED` unshown slips not yet posted,
@@ -241,7 +246,7 @@ fn post(
             .find(|r| vault.root.join(room::folder(r)).is_dir())
             .unwrap_or_else(|| slip.room.clone()),
     };
-    activity.mark_slip_posting(slip.id, &to)?;
+    activity.mark_slip_posting(slip.id, Some(&to))?;
     let text = format!(
         "Slip: {} asked {} in {} at {}, and {} has not been shown it. {}. Post: {}",
         slip.asker,
@@ -252,7 +257,7 @@ fn post(
         slip.title.trim_end_matches('.'),
         slip.rel
     );
-    room::write(
+    let written = room::write(
         vault,
         &to,
         "brain",
@@ -260,8 +265,12 @@ fn post(
         &text,
         None,
         &[(room::SLIP_OF, &slip.ask), (room::OWES, &slip.owes)],
-    )?;
-    Ok(true)
+    );
+    if written.is_err() {
+        // Nothing is there, so the next tick looks nowhere and picks its room afresh.
+        activity.mark_slip_posting(slip.id, None)?;
+    }
+    written.map(|_| true)
 }
 
 /// An ask a session says slipped.
@@ -386,15 +395,19 @@ pub fn cases(
         if folded.contains(&key.as_str()) {
             continue;
         }
-        // A case is folded once: one whose ask cannot be read now waits for a later run.
-        if let Err(e) = room::posts_since(vault, &s.room, s.asked_at) {
-            eprintln!("slips: {e:#}");
+        // A case is folded once: one whose ask cannot be read now, its room or its file, waits
+        // for a later run.
+        let Some(asked_in) = posts_in(vault, &s.room, s.asked_at) else {
+            continue;
+        };
+        if let Some(Err(e)) = asked_in.iter().find(|p| p.rel == s.rel).map(|p| &p.read) {
+            eprintln!("slips: {}: {e}", s.rel);
             continue;
         }
         // Every post from the ask to the slip, in any room.
         let mut window = Vec::new();
         for r in room::list(vault)? {
-            for p in posts_in(vault, &r.name, s.asked_at) {
+            for p in posts_in(vault, &r.name, s.asked_at).into_iter().flatten() {
                 let at = room::posted_at(&p.file);
                 if let Ok(m) = p.read
                     && at.is_some_and(|t| t <= s.at)
@@ -682,6 +695,62 @@ mod tests {
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
+    }
+
+    /// Another post of the same words in the same second takes the same file name, and being
+    /// shown it shows nobody this ask.
+    #[test]
+    fn a_namesake_shown_in_the_readers_room_is_not_this_ask() {
+        let (_d, data, vault) = home();
+        let (at, line) = ("2026-12-06T05:13:42Z", "For ana: status?");
+        reads(
+            &vault,
+            data.path(),
+            "lane-ana",
+            "ana",
+            "2026-12-06T04:44:29Z",
+        );
+        post(&vault, data.path(), "lane-ana", "cy", at, line);
+        reads(
+            &vault,
+            data.path(),
+            "lane-ana",
+            "ana",
+            "2026-12-06T05:15:00Z",
+        );
+        post(&vault, data.path(), "lane-bo", "bo", at, line);
+        let due = due_of(
+            &vault,
+            data.path(),
+            ts("2026-12-06T07:52:36Z"),
+            ts("2026-12-06T04:52:36Z"),
+        )
+        .unwrap();
+        assert_eq!(kinds(&due), [("unshown", "ana", "lane-bo")]);
+    }
+
+    /// A set that cannot be read in a room the ask never went to says nothing about the ask.
+    #[test]
+    fn a_seen_set_unreadable_elsewhere_hides_no_slip() {
+        let (_d, data, vault) = two_asks();
+        reads(
+            &vault,
+            data.path(),
+            "old-room",
+            "ana",
+            "2026-12-06T01:00:00Z",
+        );
+        let seen = room::seen_file("old-room", "ana");
+        rename_within(data.path(), &seen, Path::new("set-aside")).unwrap();
+        create_dir_private(&data.path().join(&seen)).unwrap();
+        let due = due_of(
+            &vault,
+            data.path(),
+            ts("2026-12-06T07:52:36Z"),
+            ts("2026-12-06T04:52:36Z"),
+        )
+        .unwrap();
+        assert_eq!(due.len(), 2, "{due:?}");
     }
 
     /// Stamps in the readers' folder.
