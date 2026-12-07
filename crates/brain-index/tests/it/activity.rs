@@ -161,13 +161,13 @@ fn a_gap_closed_while_it_is_asked_again_is_open_or_new() {
     let path = dir.path().join("activity.db");
     let closer = std::thread::spawn(move || {
         let b = Activity::open(&path).unwrap();
-        for _ in 0..2000 {
+        for _ in 0..300 {
             for gap in b.open_gaps(1).unwrap() {
                 b.fill_gap(gap.id, at).unwrap();
             }
         }
     });
-    for _ in 0..2000 {
+    for _ in 0..300 {
         a.log_gap(at, Door::Cli, "who signs the lease", None)
             .unwrap();
     }

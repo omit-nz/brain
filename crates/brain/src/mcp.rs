@@ -343,8 +343,6 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
-    /// Held while a save judges the gaps, so the next save finds them again.
-    judging: Mutex<()>,
 }
 
 impl State {
@@ -353,9 +351,8 @@ impl State {
     }
 
     /// Takes back the gaps the note just written answers. A copy of the list is judged, unlocked,
-    /// so a search made meanwhile does not wait and finds the gaps it asks again.
+    /// so a search made meanwhile does not wait, and it and a second save find the gaps still held.
     fn withdraw(&self, written: &capture::Written) {
-        let _one = self.judging.lock().unwrap_or_else(PoisonError::into_inner);
         let mut kept = self.gaps().clone();
         let judged: Vec<i64> = kept.iter().map(|g| g.id).collect();
         // A test that sends a second save meanwhile sets this.
@@ -1248,7 +1245,6 @@ pub fn run(
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
-        judging: Mutex::default(),
     };
     let server = Server {
         state: Arc::new(state),
