@@ -59,9 +59,9 @@ fn a_sign_on_an_unknown_project_is_refused() {
     assert!(h.domain_add("nope", "acme.example.test").is_err());
 }
 
-/// A blank sign would match whatever a segment leaves blank, so the store keeps none, of any kind.
+/// A blank sign or domain would match whatever a segment leaves blank, so the store keeps none.
 #[test]
-fn a_blank_sign_is_refused() {
+fn a_blank_sign_or_domain_is_refused() {
     let (_d, h) = hours();
     h.client_add(&client("c1", "Acme", false)).unwrap();
     h.project_add("p1", "c1", "Acme app").unwrap();
@@ -69,6 +69,7 @@ fn a_blank_sign_is_refused() {
     for kind in SignKind::ALL {
         assert!(h.sign_add("p1", kind, " ").is_err(), "{kind:?}");
     }
+    assert!(h.domain_add("c1", " ").is_err());
     assert_eq!(h.directory().unwrap(), before);
 }
 

@@ -89,9 +89,14 @@ impl Hours {
 
     pub fn domain_add(&self, client_id: &str, domain: &str) -> anyhow::Result<()> {
         self.known_client(client_id)?;
+        // A blank domain would match a page whose address has no host.
+        let domain = domain.trim();
+        if domain.is_empty() {
+            bail!("a domain cannot be blank");
+        }
         self.conn.execute(
             "INSERT OR IGNORE INTO client_domains(client_id, domain) VALUES (?1, ?2)",
-            params![client_id, domain.trim().to_lowercase()],
+            params![client_id, domain.to_lowercase()],
         )?;
         Ok(())
     }
