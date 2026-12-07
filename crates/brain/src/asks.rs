@@ -80,6 +80,12 @@ pub struct Readers {
     rooms: Vec<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Stamp files read on this thread, so a test can count them.
+    static STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Readers {
     /// Stamps are found by one listing of the readers' folder.
     pub fn load(vault: &Vault, data: &Path) -> anyhow::Result<Readers> {
@@ -94,6 +100,8 @@ impl Readers {
             if e.path().extension().is_none_or(|x| x != "read") {
                 continue;
             }
+            #[cfg(test)]
+            STAMP_READS.with(|n| n.set(n.get() + 1));
             // A stamp half written or damaged only loses this reader one room.
             let Ok(text) = std::fs::read_to_string(e.path()) else {
                 continue;
@@ -287,6 +295,47 @@ mod tests {
             ]
         );
         assert_eq!(last_read(&found), Some(ts("2026-12-06T04:52:36Z")));
+    }
+
+    #[test]
+    fn an_addressed_post_reads_each_stamp_once_and_a_prune_bounds_them() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        read(
+            &vault,
+            data.path(),
+            "lane-ana",
+            "ana",
+            "2026-12-06T04:00:00Z",
+        );
+        read(&vault, data.path(), "lane-bo", "bo", "2026-12-06T04:00:00Z");
+        // Ten earlier sessions of bo, each in a room of its own a fortnight back.
+        for n in 0..10 {
+            let (room, reader) = (format!("old-{n}"), format!("bo [{n:06x}]"));
+            read(&vault, data.path(), &room, &reader, "2026-11-22T04:00:00Z");
+        }
+        let now = ts("2026-12-06T04:30:00Z");
+        assert_eq!(
+            prune(
+                &vault,
+                data.path(),
+                now - SignedDuration::from_hours(7 * 24)
+            )
+            .unwrap(),
+            10
+        );
+        STAMP_READS.with(|n| n.set(0));
+        room::post(
+            &vault,
+            data.path(),
+            "inbox",
+            "cy",
+            now,
+            "For ana and bo: x",
+            None,
+        )
+        .unwrap();
+        assert_eq!(STAMP_READS.with(|n| n.get()), 2);
     }
 
     #[test]
