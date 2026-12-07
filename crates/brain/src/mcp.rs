@@ -479,7 +479,7 @@ impl State {
         let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
         // A save lands in the inbox, which a shared-only search may never read.
         if let (Scope::Mine, Some(gap)) = (scope, gap) {
-            self.gaps().push(gap);
+            gap.hold(&mut self.gaps());
         }
         let mut out = Vec::new();
         if !daemon::running(&self.dirs) {

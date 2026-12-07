@@ -95,7 +95,7 @@ fn a_withdrawn_gap_is_neither_open_nor_filled_and_keeps_its_id() {
     let day: jiff::civil::Date = "2026-12-05".parse().unwrap();
     let door = brain_report::Door::Cli;
     let logged = |a: &Activity, query| {
-        let id = a.log_gap(at, door, query, None).unwrap().unwrap();
+        let (id, _) = a.log_gap(at, door, query, None).unwrap();
         a.count(day, brain_report::Event::GapLogged, Some(door))
             .unwrap();
         id
@@ -123,11 +123,11 @@ fn a_question_has_one_open_gap_whichever_door_asks() {
     let first = a
         .log_gap(at, Door::Cli, "who signs the lease", None)
         .unwrap();
-    assert!(first.is_some());
+    assert!(first.1);
     let again = a
         .log_gap(at, Door::ClaudeCode, " Who signs the lease ", None)
         .unwrap();
-    assert_eq!(again, None);
+    assert_eq!(again, (first.0, false));
     assert_eq!(a.open_gaps(10).unwrap().len(), 1);
     // Asked again later, it is the newest gap once more, under the id it had: a recheck reads the
     // newest gaps only, and a question still being asked must stay among them.
@@ -138,15 +138,18 @@ fn a_question_has_one_open_gap_whichever_door_asks() {
     a.log_gap(latest, Door::ClaudeCode, "WHO SIGNS THE LEASE", None)
         .unwrap();
     let newest = a.open_gaps(1).unwrap().remove(0);
-    assert_eq!((Some(newest.id), newest.at), (first, latest));
+    assert_eq!((newest.id, newest.at), (first.0, latest));
     assert_eq!(newest.query, "who signs the lease");
+    // A door whose clock is behind never moves it back.
+    a.log_gap(at, Door::Cli, "who signs the lease", None)
+        .unwrap();
+    assert_eq!(a.open_gaps(1).unwrap()[0].at, latest);
     // Once it is filled, the same question unanswered is a new gap.
-    assert!(a.fill_gap(first.unwrap(), at).unwrap());
-    assert!(
-        a.log_gap(at, Door::Cli, "who signs the lease", None)
-            .unwrap()
-            .is_some()
-    );
+    assert!(a.fill_gap(first.0, at).unwrap());
+    let after = a
+        .log_gap(at, Door::Cli, "who signs the lease", None)
+        .unwrap();
+    assert!(after.1 && after.0 != first.0);
 }
 
 #[test]
@@ -184,6 +187,40 @@ fn an_activity_store_with_a_question_open_twice_keeps_its_first_gap() {
     // The gaps closed as repeats were never filled, and the one that was keeps its time.
     let since: jiff::Timestamp = "2026-12-01T00:00:00Z".parse().unwrap();
     assert_eq!(a.filled_since(since).unwrap(), 1);
+    // Their rows stay, so no later gap takes an id a recheck or a session still holds.
+    drop(a);
+    let closed: Vec<i64> = rusqlite::Connection::open(&path)
+        .unwrap()
+        .prepare("SELECT id FROM gaps WHERE filled_at = '' ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(closed, vec![3, 4]);
+}
+
+/// The migration runs under the store's write lock, which every search waits on: a step that
+/// reads the whole table again for each open gap takes minutes on a store with thousands.
+#[test]
+fn closing_repeats_reads_the_gaps_once_not_once_for_each() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../../migrations/activity/0001_activity.sql"))
+        .unwrap();
+    for step in include_str!("../../migrations/activity/0004_one_gap_a_question.sql").split(";\n") {
+        if step.trim().is_empty() {
+            continue;
+        }
+        let plan: Vec<String> = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {step}"))
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(!plan.iter().any(|l| l.contains("CORRELATED")), "{plan:?}");
+        db.execute_batch(step).unwrap();
+    }
 }
 
 fn reported<'a>(query: &'a str, shown: Option<&'a str>) -> Reported<'a> {
