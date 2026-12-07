@@ -60,6 +60,7 @@ pub fn latency(ms: u128) -> Event {
 }
 
 /// A gap this process logged, kept so a save that answers it can take it back.
+#[derive(Clone)]
 pub struct Logged {
     pub id: i64,
     pub day: Date,
@@ -84,6 +85,12 @@ impl Asked {
             None => {}
         }
     }
+}
+
+/// Lets go of the gaps a save `judged` and did not keep. The save judged a copy, so a gap asked
+/// meanwhile is still in `held`, as it was asked.
+pub fn let_go(held: &mut Vec<Logged>, judged: &[i64], kept: &[Logged]) {
+    held.retain(|h| !judged.contains(&h.id) || kept.iter().any(|k| k.id == h.id));
 }
 
 /// What every door records after a search: the question and its speed, and either the gap (its
@@ -423,8 +430,23 @@ mod tests {
         asked(1, "2026-12-07T10:00:00Z", true).hold(&mut held);
         asked(1, "2026-12-07T10:30:00Z", false).hold(&mut held);
         asked(2, "2026-12-07T10:40:00Z", false).hold(&mut held);
-        let held: Vec<_> = held.iter().map(|h| (h.id, h.at)).collect();
-        assert_eq!(held, vec![(1, at("2026-12-07T10:30:00Z"))]);
+        // A save judges a copy and keeps gap 1; asked again and joined by gap 3 meanwhile, the
+        // list holds both as they were asked.
+        let (judged, kept) = (vec![1], held.clone());
+        asked(1, "2026-12-07T10:50:00Z", false).hold(&mut held);
+        asked(3, "2026-12-07T10:55:00Z", true).hold(&mut held);
+        let_go(&mut held, &judged, &kept);
+        let times: Vec<_> = held.iter().map(|h| (h.id, h.at)).collect();
+        assert_eq!(
+            times,
+            vec![
+                (1, at("2026-12-07T10:50:00Z")),
+                (3, at("2026-12-07T10:55:00Z"))
+            ]
+        );
+        // One the save took back leaves.
+        let_go(&mut held, &[1, 3], &kept);
+        assert_eq!(held.len(), 1);
     }
 
     #[test]

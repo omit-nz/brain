@@ -1,6 +1,6 @@
 -- A question has one open gap, however it is cased or spaced and whichever door asks it. A repeat
 -- already logged is closed as a withdrawn gap is, never counted as filled; the first one stays,
--- with the time the question was last asked.
+-- with the time the question was last asked. The counts of the days they were logged stay.
 
 UPDATE gaps SET at = latest.at FROM (
     SELECT lower(trim(query)) AS question, max(at) AS at FROM gaps

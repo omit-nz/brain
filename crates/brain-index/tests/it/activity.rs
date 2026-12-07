@@ -152,6 +152,28 @@ fn a_question_has_one_open_gap_whichever_door_asks() {
     assert!(after.1 && after.0 != first.0);
 }
 
+/// Another process may fill or take back the gap at any moment: a repeat still finds it open or
+/// logs it anew, never neither.
+#[test]
+fn a_gap_closed_while_it_is_asked_again_is_open_or_new() {
+    let (dir, a) = store();
+    let at: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let path = dir.path().join("activity.db");
+    let closer = std::thread::spawn(move || {
+        let b = Activity::open(&path).unwrap();
+        for _ in 0..2000 {
+            for gap in b.open_gaps(1).unwrap() {
+                b.fill_gap(gap.id, at).unwrap();
+            }
+        }
+    });
+    for _ in 0..2000 {
+        a.log_gap(at, Door::Cli, "who signs the lease", None)
+            .unwrap();
+    }
+    closer.join().unwrap();
+}
+
 #[test]
 fn an_activity_store_with_a_question_open_twice_keeps_its_first_gap() {
     let dir = tempfile::tempdir().unwrap();

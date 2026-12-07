@@ -352,18 +352,19 @@ impl State {
         self.gaps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes back the gaps the note just written answers. The list is judged unlocked, so a
-    /// search made meanwhile does not wait.
+    /// Takes back the gaps the note just written answers. A copy of the list is judged, unlocked,
+    /// so a search made meanwhile does not wait and finds the gaps it asks again.
     fn withdraw(&self, written: &capture::Written) {
         let _one = self.judging.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut held = std::mem::take(&mut *self.gaps());
+        let mut kept = self.gaps().clone();
+        let judged: Vec<i64> = kept.iter().map(|g| g.id).collect();
         // A test that sends a second save meanwhile sets this.
         if let Some(pause) = daemon::test_ms("BRAIN_TEST_JUDGING_PAUSE_MS") {
             std::thread::sleep(pause);
         }
         let now = self.clock.now();
-        usage::withdraw(&self.activity, now, self.door, &mut held, &written.indexed);
-        self.gaps().append(&mut held);
+        usage::withdraw(&self.activity, now, self.door, &mut kept, &written.indexed);
+        usage::let_go(&mut self.gaps(), &judged, &kept);
     }
 
     /// The vault and the owner's name, as configured now.
