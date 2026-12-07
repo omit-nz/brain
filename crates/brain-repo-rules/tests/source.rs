@@ -707,9 +707,11 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
 
 const USAGE_RS: &str = "crates/brain/src/usage.rs";
 
-/// No code calls a model: no API host or endpoint, no `claude` run to print an answer, and no
-/// HTTP client but the usage report's. A model stage comes only with the person's yes in a
-/// window, so the first one fails here until its own spec moves this rule.
+/// No code calls a model: no API host or endpoint, no file that names the `claude` program and
+/// a flag that prints an answer, and no HTTP client but the usage report's. A model stage comes
+/// only with the person's yes in a window, so the first one fails here until its own spec moves
+/// this rule. It reads text: a name in one file and its flag in another get past it, which
+/// `http_clients` does not need to care about, since a crate with no client reaches no host.
 fn model_doors(sources: &[Source]) -> Vec<String> {
     let mut out = Vec::new();
     for s in sources {
@@ -718,7 +720,7 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
                 out.push(format!("{}: names {door}", s.path));
             }
         }
-        if s.text.contains("Command::new(\"claude\")")
+        if s.text.contains("\"claude\"")
             && ["\"-p\"", "\"--print\""].iter().any(|f| s.text.contains(f))
         {
             out.push(format!("{}: runs claude to print an answer", s.path));
@@ -728,6 +730,69 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Crates that speak HTTP as a client.
+const HTTP_CLIENTS: [&str; 8] = [
+    "reqwest",
+    "ureq",
+    "hyper",
+    "isahc",
+    "attohttpc",
+    "minreq",
+    "surf",
+    "curl",
+];
+
+/// Only `brain` lists an HTTP client, and only the one its usage report is held to: no other
+/// crate can reach a host, whatever its code says.
+fn http_clients(manifests: &[(String, toml::Table)]) -> Vec<String> {
+    fn listed(table: &toml::Table, out: &mut Vec<String>) {
+        for (key, value) in table {
+            let Some(inner) = value.as_table() else {
+                continue;
+            };
+            if key.ends_with("dependencies") {
+                out.extend(inner.keys().cloned());
+            } else {
+                listed(inner, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (name, m) in manifests {
+        let mut deps = Vec::new();
+        listed(m, &mut deps);
+        for dep in deps.iter().filter(|d| HTTP_CLIENTS.contains(&d.as_str())) {
+            if name != "brain" || dep != "reqwest" {
+                out.push(format!("{name}: lists the HTTP client {dep}"));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn only_brain_lists_an_http_client() {
+    assert_eq!(http_clients(&repo_manifests()), Vec::<String>::new());
+    let planted = [
+        manifest("brain-hours", "[dependencies]\nureq = \"3\""),
+        manifest(
+            "brain-index",
+            "[dev-dependencies]\nreqwest.workspace = true",
+        ),
+        manifest(
+            "brain-platform",
+            "[target.'cfg(unix)'.dependencies]\nhyper = \"1\"",
+        ),
+        manifest("brain", "[dependencies]\nisahc = \"1\""),
+    ];
+    assert_eq!(http_clients(&planted).len(), 4);
+    let kept = [manifest(
+        "brain",
+        "[dependencies]\nreqwest.workspace = true\nserde = \"1\"",
+    )];
+    assert_eq!(http_clients(&kept), Vec::<String>::new());
 }
 
 #[test]
@@ -759,8 +824,14 @@ fn no_model_endpoint_in_sources() {
             "crates/brain-hours/src/e.rs",
             "reqwest::blocking::Client::new()",
         ),
+        // The program's name held apart from the call that runs it.
+        src(
+            "brain",
+            "crates/brain/src/f.rs",
+            "const CLAUDE: &str = \"claude\";\nCommand::new(CLAUDE).arg(flag(\"-p\"))",
+        ),
     ];
-    assert_eq!(model_doors(&planted).len(), 5);
+    assert_eq!(model_doors(&planted).len(), 6);
     let kept = [
         src(
             "brain",
