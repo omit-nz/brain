@@ -222,15 +222,15 @@ pub fn classify(seg: &Segment, dir: &Directory, signals: &Signals) -> Decision {
     if seg.private {
         return Decision::default();
     }
-    let at_keys = matches!(seg.app_type, AppType::Terminal | AppType::Editor);
-    let typed = signals.typed.as_ref().filter(|_| at_keys);
+    let places = |rule: Rule| rule.places(seg.app_type);
+    let typed = signals.typed.as_ref().filter(|_| places(Rule::Repository));
     let by = |fits, rule| longest(fits).map(|fit| decided(fit, rule));
-    None.or_else(|| by(at_keys.then(|| lines(signals, dir))?, Rule::Line))
+    None.or_else(|| by(places(Rule::Line).then(|| lines(signals, dir))?, Rule::Line))
         .or_else(|| by(repository(typed?, dir), Rule::Repository))
         .or_else(|| by(branch(typed?, dir), Rule::Branch))
         .or_else(|| by(web(&seg.url, dir), Rule::Web))
         .or_else(|| by(named(&fold(&seg.title), dir), Rule::Title))
-        .or_else(|| by((!at_keys).then(|| app(seg, dir))?, Rule::App))
+        .or_else(|| by(places(Rule::App).then(|| app(seg, dir))?, Rule::App))
         .unwrap_or_default()
 }
 
