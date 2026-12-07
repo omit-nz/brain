@@ -88,7 +88,7 @@ fn stamps<'a>(body: &'a str, name: &str) -> Vec<(i8, i8, &'a str)> {
                 let start = body.len() - body[from..].trim_start().len();
                 let limit = start + SENTENCE_BYTES;
                 let mut past = false;
-                let to = rest
+                let found = rest
                     .char_indices()
                     .map(|(i, c)| (end + i, c))
                     .take_while(|&(i, c)| {
@@ -97,8 +97,10 @@ fn stamps<'a>(body: &'a str, name: &str) -> Vec<(i8, i8, &'a str)> {
                         read
                     })
                     .find(|(i, c)| ends_sentence(body, *i, *c))
-                    .map(|(i, c)| i + usize::from(c == '.'))
-                    .or(Some(body.len()))
+                    .map(|(i, c)| i + usize::from(c == '.'));
+                // Read past the cap with no end found: over, and measured no further.
+                let to = found
+                    .or((!past).then_some(body.len()))
                     .filter(|to| body[start..*to].trim_end().len() <= SENTENCE_BYTES);
                 sentence = Some((from, to));
                 to
