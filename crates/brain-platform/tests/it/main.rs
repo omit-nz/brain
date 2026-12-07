@@ -850,3 +850,21 @@ fn a_write_under_a_folder_that_is_gone_makes_nothing() {
     write_atomic(dir.path(), rel, b"words\n", Privacy::Normal).unwrap();
     assert!(dir.path().join(rel).is_file());
 }
+
+/// A reader holding the old file, as the slip tick does with a seen set, delays a replace on
+/// Windows and never fails it.
+#[cfg(windows)]
+#[test]
+fn write_atomic_waits_for_a_reader_to_let_go() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("seen");
+    write_atomic(root.path(), rel, b"old", Privacy::Private).unwrap();
+    let held = fs::File::open(root.path().join(rel)).unwrap();
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(held);
+    });
+    write_atomic(root.path(), rel, b"new", Privacy::Private).unwrap();
+    reader.join().unwrap();
+    assert_eq!(fs::read(root.path().join(rel)).unwrap(), b"new");
+}
