@@ -283,6 +283,10 @@ def deliver(binary, root, rooms, data, posts, since, me, read_when_posting):
 
 
 def week(binary, root, rooms, data, now, me):
+    # With no reader nothing is an ask, and every count below would be a clean zero.
+    if not any((data / "room-readers").glob("*.lock")):
+        sys.exit(f"slips-replay: {data} holds no reader files (room-readers/): "
+                 "give a copy of brain's data folder")
     b = Brain(binary, root / "week", me)
     shutil.copytree(rooms, b.vault / "rooms")
     # Each reader's stamps and locks, and the seen sets, which live in a folder named as rooms.
@@ -329,7 +333,8 @@ def week(binary, root, rooms, data, now, me):
                   f"reads: {reached}")
     print("  a room a reader ever locked counts as read, as brain counts it for a session that "
           "kept no stamp, and a reader under a session id is not found: both counts run low")
-    print("  the estimate can also refuse a reader that was reading without posting")
+    print("  the estimate can also refuse a reader that was reading without posting, and never "
+          "refuses one that never posts")
 
 
 def replay_cases(binary, root, path):

@@ -153,6 +153,29 @@ with tempfile.TemporaryDirectory() as tmp:
           "  of the 3 asks not shown above, copied to a room the addressee reads: 2\n" in said,
           said)
 
+    code, said = replay(user, "--week", "--rooms", str(vault / "rooms"), "--data",
+                        str(root / "no-such-folder"), "--me", "sam")
+    check("a data folder with no reader files is refused, never counted as a quiet week",
+          code != 0 and "holds no reader files" in said, said)
+
+    # dan's only read is days old and dan never posts.
+    home = root / "stale-home"
+    vault = root / "stale-vault"
+    vault.mkdir()
+    env["BRAIN_HOME"] = str(home)
+    brain(None, "init", "--me", "replay", "--vault", str(vault))
+    brain(None, "usage", "off")
+    post(200, "lane-dan", "bo", "up")
+    post(170, "lane-bo", "bo", "For dan: are you there?")
+    brain(now - timedelta(days=3), "room", "new", "--room", "lane-dan", "--as", "dan")
+    code, said = replay(user, "--week", "--rooms", str(vault / "rooms"), "--data",
+                        str(home / "data"), "--me", "sam")
+    check("a refusal the reader files alone make is listed by title",
+          "by the reader files alone: copied 0, refused 1\n    refused in lane-bo: "
+          "For dan: are you there?\n" in said, said)
+    check("the estimate leaves the read stamps out",
+          "as if each reader read when it posted: copied 1, refused 0\n" in said, said)
+
     case = {"slip": "s/1", "kind": "unshown",
             "ask": {"room": "lane-bo", "author": "bo", "posted": "2026-12-06T05:13:42Z",
                     "title": "Export ready", "first": "For ana, from bo: the export is in."},
