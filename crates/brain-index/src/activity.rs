@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/activity/0001_activity.sql"),
     include_str!("../migrations/activity/0002_sends.sql"),
     include_str!("../migrations/activity/0003_misses.sql"),
+    include_str!("../migrations/activity/0004_one_gap_a_question.sql"),
 ];
 
 pub struct Activity {
@@ -212,18 +213,21 @@ impl Activity {
         Ok(day.map(|d| d.parse()).transpose()?)
     }
 
+    /// Logs a gap and gives its id, or `None` when the question's gap is already open
+    /// (`gaps_one_open`): asked again, it is the same gap.
     pub fn log_gap(
         &self,
         at: Timestamp,
         door: Door,
         query: &str,
         area: Option<&str>,
-    ) -> anyhow::Result<i64> {
-        self.conn.execute(
-            "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)",
+    ) -> anyhow::Result<Option<i64>> {
+        let logged = self.conn.execute(
+            "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO NOTHING",
             params![at.to_string(), door.as_str(), query, area],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        Ok((logged > 0).then(|| self.conn.last_insert_rowid()))
     }
 
     /// Takes back a gap still open, and its count on `day`: it was no miss. Its row stays, so its

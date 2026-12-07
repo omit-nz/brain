@@ -89,7 +89,10 @@ pub fn searched(
                 &found.hits
             };
             let area = gaps::area(shown);
-            let id = a.log_gap(clock.now(), door, query, area.as_deref())?;
+            // A question whose gap is already open is that gap asked again, not a new one.
+            let Some(id) = a.log_gap(clock.now(), door, query, area.as_deref())? else {
+                return Ok(());
+            };
             logged = Some(Logged {
                 id,
                 day: today,

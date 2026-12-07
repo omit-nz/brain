@@ -95,7 +95,7 @@ fn a_withdrawn_gap_is_neither_open_nor_filled_and_keeps_its_id() {
     let day: jiff::civil::Date = "2026-12-05".parse().unwrap();
     let door = brain_report::Door::Cli;
     let logged = |a: &Activity, query| {
-        let id = a.log_gap(at, door, query, None).unwrap();
+        let id = a.log_gap(at, door, query, None).unwrap().unwrap();
         a.count(day, brain_report::Event::GapLogged, Some(door))
             .unwrap();
         id
@@ -114,6 +114,60 @@ fn a_withdrawn_gap_is_neither_open_nor_filled_and_keeps_its_id() {
     a.withdraw_gap(second, day, door).unwrap();
     assert_eq!(a.filled_since(jiff::Timestamp::UNIX_EPOCH).unwrap(), 1);
     assert_eq!(a.day(day).unwrap().len(), 1);
+}
+
+#[test]
+fn a_question_has_one_open_gap_whichever_door_asks() {
+    let (_dir, a) = store();
+    let at: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let first = a
+        .log_gap(at, Door::Cli, "who signs the lease", None)
+        .unwrap();
+    assert!(first.is_some());
+    let again = a
+        .log_gap(at, Door::ClaudeCode, " Who signs the lease ", None)
+        .unwrap();
+    assert_eq!(again, None);
+    assert_eq!(a.open_gaps(10).unwrap().len(), 1);
+    // Once it is filled, the same question unanswered is a new gap.
+    assert!(a.fill_gap(first.unwrap(), at).unwrap());
+    assert!(
+        a.log_gap(at, Door::Cli, "who signs the lease", None)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn an_activity_store_with_a_question_open_twice_keeps_its_first_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.db");
+    {
+        let old = rusqlite::Connection::open(&path).unwrap();
+        for sql in [
+            include_str!("../../migrations/activity/0001_activity.sql"),
+            include_str!("../../migrations/activity/0002_sends.sql"),
+            include_str!("../../migrations/activity/0003_misses.sql"),
+        ] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.execute_batch(
+            "INSERT INTO meta(key, value) VALUES ('schema_version', '3');
+             INSERT INTO gaps(id, at, door, query, filled_at) VALUES
+                (1, '2026-12-01T01:00:00Z', 'cli', 'who signs the lease', '2026-12-02T01:00:00Z'),
+                (2, '2026-12-03T01:00:00Z', 'cli', 'who signs the lease', NULL),
+                (3, '2026-12-04T01:00:00Z', 'claude_code', ' Who signs the lease', NULL),
+                (4, '2026-12-05T01:00:00Z', 'other', 'who signs the lease', NULL),
+                (5, '2026-12-06T01:00:00Z', 'cli', 'what is the wifi password', NULL);",
+        )
+        .unwrap();
+    }
+    let a = Activity::open(&path).unwrap();
+    let open: Vec<i64> = a.open_gaps(10).unwrap().iter().map(|g| g.id).collect();
+    assert_eq!(open, vec![5, 2]);
+    // The gaps closed as repeats were never filled, and the one that was keeps its time.
+    let since: jiff::Timestamp = "2026-12-01T00:00:00Z".parse().unwrap();
+    assert_eq!(a.filled_since(since).unwrap(), 1);
 }
 
 fn reported<'a>(query: &'a str, shown: Option<&'a str>) -> Reported<'a> {

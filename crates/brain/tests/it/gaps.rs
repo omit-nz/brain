@@ -213,6 +213,22 @@ fn a_gap_names_the_nearest_area() {
     assert_eq!(gaps[0]["area"], "clients");
 }
 
+/// A question asked again while its gap is open is the same gap, listed and counted once, however
+/// it is cased or spaced.
+#[test]
+fn a_question_asked_again_is_one_gap() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    h.run(&["index"]);
+    h.run(&["search", "zeppelin hangar"]);
+    h.run(&["search", " Zeppelin Hangar "]);
+    let gaps = open_gaps(&h);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let usage = h.run(&["usage"]);
+    assert!(usage.contains("gap_logged  cli  1"), "{usage}");
+}
+
 #[test]
 fn a_gap_is_filled_when_a_note_answers_it() {
     let h = Home::new();
