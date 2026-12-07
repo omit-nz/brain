@@ -3,7 +3,7 @@
 
     scripts/slips-replay.py [--binary <path>]
     scripts/slips-replay.py --week --rooms <copy of rooms/> --data <copy of brain's data folder>
-        [--me <your name in brain>] [--now <time>] [--binary <path>]
+        --me <your name in brain> [--now <time>] [--binary <path>]
     scripts/slips-replay.py --cases <slips cases file> [--binary <path>]
 
 With no other argument it lays down a hand-written case (two asks for ana posted into lane-bo, a
@@ -215,6 +215,8 @@ def written(rooms):
     """Every post a session wrote, oldest first: (file time, room, fields, body)."""
     found = []
     for path in rooms.glob("*/*.md"):
+        if not re.match(r"\d{8}T\d{6}Z", path.name):
+            continue
         text = path.read_text(errors="replace")
         head, mark, body = text.partition("\n---\n")
         if not (text.startswith("---\n") and mark):
@@ -236,60 +238,48 @@ def opens_for(body):
     return body.lstrip().lower().startswith("for ")
 
 
-def rooms_read(data, rooms):
-    """The rooms each name with a stamp reads: those read within two hours of its newest."""
-    stamps = {}
-    for path in (data / "room-readers").glob("*.read"):
-        at, room, reader = path.read_text().splitlines()[:3]
-        stamps.setdefault(name(reader), []).append((parse(at), room))
-
-    def of(who):
-        if who in stamps:
-            newest = max(at for at, _ in stamps[who])
-            return [r for at, r in stamps[who] if newest - at <= timedelta(hours=2)]
-        key = lambda r: hashlib.sha256(f"{r}\0{who}".encode()).hexdigest()
-        return [r for r in rooms if (data / "room-readers" / f"{key(r)}.lock").exists()]
-
-    return of
+def reader_key(room, who):
+    return hashlib.sha256(f"{room}\0{who}".encode()).hexdigest()
 
 
-def deliver(binary, root, data, posts, since, me, read_when_posting):
+def deliver(binary, root, rooms, data, posts, since, me, read_when_posting):
     """Posts the week's asks again, in order, into an empty brain holding the reader files:
-    (the ids of the copied, the refused, how many could not be posted). Brain keeps only each
-    reader's last read, so no ask can be refused from the files alone. With `read_when_posting`
-    each reader's read times are instead the times it posted, which is an estimate."""
+    ((id, room) of each copy, the refused, how many could not be posted). Brain keeps only each
+    reader's last read, so the files cannot say who was gone when a post was made. With
+    `read_when_posting` the stamps are left out and a reader instead reads, in every room it holds
+    a lock in, whenever it posts: an estimate."""
     b = Brain(binary, root, me)
-    names = sorted({room for _, room, _, _ in posts})
+    names = [p.name for p in rooms.iterdir() if p.is_dir()]
     for room in names:
-        (b.vault / "rooms" / room).mkdir(parents=True, exist_ok=True)
-    skip = shutil.ignore_patterns("*.read") if read_when_posting else None
+        (b.vault / "rooms" / room).mkdir(parents=True)
+    readers = b.data / "room-readers"
     if (data / "room-readers").is_dir():
-        shutil.copytree(data / "room-readers", b.data / "room-readers", ignore=skip,
-                        dirs_exist_ok=True)
-    reads_in = rooms_read(data, names)
-    homes = {}
-    copied, refused, failed_posts = [], [], 0
+        skip = shutil.ignore_patterns("*.read") if read_when_posting else None
+        shutil.copytree(data / "room-readers", readers, ignore=skip, dirs_exist_ok=True)
+    readers.mkdir(parents=True, exist_ok=True)
+    locked = {}
+    copies, refused, failed_posts = set(), [], 0
     for at, room, fields, body in posts:
         when = stamp(datetime.strptime(at, "%Y%m%dT%H%M%SZ"))
         author = fields.get("author", "")
         if at >= since and opens_for(body):
             done = b.run(when, "room", "post", "--room", room, "--as", author, body)
             if done.returncode == 0:
-                if "copied to " in done.stdout:
-                    copied.append(fields.get("id"))
+                copies.update((fields.get("id"), line.removeprefix("copied to "))
+                              for line in done.stdout.splitlines()
+                              if line.startswith("copied to "))
             elif "nobody would see this" in done.stderr:
                 refused.append((room, fields.get("title", "")))
             else:
                 failed_posts += 1
         who = name(author)
         if read_when_posting and who:
-            if who not in homes:
-                homes[who] = reads_in(who)
-            for home in homes[who]:
-                key = hashlib.sha256(f"{home}\0{who}".encode()).hexdigest()
-                (b.data / "room-readers").mkdir(parents=True, exist_ok=True)
-                (b.data / "room-readers" / f"{key}.read").write_text(f"{when}\n{home}\n{who}\n")
-    return copied, refused, failed_posts
+            if who not in locked:
+                locked[who] = [r for r in names
+                               if (readers / f"{reader_key(r, who)}.lock").exists()]
+            for r in locked[who]:
+                (readers / f"{reader_key(r, who)}.read").write_text(f"{when}\n{r}\n{who}\n")
+    return copies, refused, failed_posts
 
 
 def week(binary, root, rooms, data, now, me):
@@ -305,7 +295,8 @@ def week(binary, root, rooms, data, now, me):
     since = (now - timedelta(days=7)).strftime("%Y%m%dT%H%M%SZ")
     posts = written(rooms)
     addressed = sum(at >= since and opens_for(body) for at, _, _, body in posts)
-    print(f"reader stamps: {stamps}{' (none: nothing below is measured)' if not stamps else ''}")
+    none = " (none: rooms read are taken from lock files, and no read has a time)"
+    print(f"reader stamps: {stamps}{'' if stamps else none}")
     print(f"posts opening For in the week: {addressed}")
     b.ok(stamp(now - timedelta(days=7)), "slips", "tick")
     b.ok(stamp(now), "slips", "tick")
@@ -323,18 +314,22 @@ def week(binary, root, rooms, data, now, me):
     print("delivery, the week's asks posted again over the reader files as they are now:")
     for label, posting in (("by the reader files alone", False),
                            ("as if each reader read when it posted", True)):
-        copied, refused, failed_posts = deliver(binary, root / f"deliver-{posting}", data, posts,
-                                                since, me, posting)
-        print(f"  {label}: copied {len(copied)}, refused {len(refused)}")
-        if not posting:
-            reached = sum((c["ask"] or {}).get("id") in copied for c in unshown)
-            print(f"  of the {len(unshown)} asks not shown above, in a post it copies: {reached}")
+        copies, refused, failed_posts = deliver(binary, root / f"deliver-{posting}", rooms, data,
+                                                posts, since, me, posting)
+        print(f"  {label}: copied {len({post for post, _ in copies})}, refused {len(refused)}")
         if failed_posts:
             print(f"    could not be posted again: {failed_posts}")
-    print("  the second is an estimate: a reader that reads without posting would not be refused")
-    for room, title in refused:
-        shown = "".join(c for c in title if c.isprintable())
-        print(f"  refused in {room}: {shown}")
+        for room, title in refused:
+            shown = "".join(c for c in title if c.isprintable())
+            print(f"    refused in {room}: {shown}")
+        if not posting:
+            reached = sum(any(((c["ask"] or {}).get("id"), r["room"]) in copies
+                              for r in c["readers"]) for c in unshown)
+            print(f"  of the {len(unshown)} asks not shown above, copied to a room the addressee "
+                  f"reads: {reached}")
+    print("  a room a reader ever locked counts as read, as brain counts it for a session that "
+          "kept no stamp, and a reader under a session id is not found: both counts run low")
+    print("  the estimate can also refuse a reader that was reading without posting")
 
 
 def replay_cases(binary, root, path):
@@ -367,11 +362,11 @@ def main():
     args.add_argument("--data", type=pathlib.Path)
     args.add_argument("--now")
     args.add_argument("--cases", type=pathlib.Path)
-    args.add_argument("--me", default="replay")
+    args.add_argument("--me")
     args = args.parse_args()
     refuse_real(args.rooms, args.data)
-    if args.week and not (args.rooms and args.data):
-        sys.exit("slips-replay: --week needs --rooms and --data")
+    if args.week and not (args.rooms and args.data and args.me):
+        sys.exit("slips-replay: --week needs --rooms, --data and --me")
     binary = args.binary
     if not binary:
         # The brain cargo built, wherever CARGO_TARGET_DIR puts it.
