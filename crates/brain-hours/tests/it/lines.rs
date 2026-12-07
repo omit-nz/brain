@@ -168,6 +168,10 @@ fn a_sentence_at_the_cap_is_read_whatever_ends_it() {
             format!("Hi. {}\nmore", words(bytes)),
             format!("  {}\nmore", words(bytes)),
             format!("{}\r\nmore", words(bytes)),
+            format!("{} \nmore", words(bytes)),
+            format!("{}\t\r\nmore", words(bytes)),
+            format!("{} ;more", words(bytes)),
+            format!("{} ", words(bytes)),
         ] {
             assert_eq!(of(&body).len(), held, "{bytes} bytes: {:?}", &body[990..]);
         }

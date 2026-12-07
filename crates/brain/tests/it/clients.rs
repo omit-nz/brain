@@ -78,6 +78,7 @@ fn an_agent_adds_and_tightens_but_never_loosens_by_adding() {
 #[cfg(unix)]
 pub(crate) mod window {
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use super::*;
@@ -86,11 +87,25 @@ pub(crate) mod window {
     /// A stand-in for the window that notes each text it shows, takes `secs` to answer, and
     /// answers `code`; while it is open a file says so, and a second one open at once is noted.
     pub(crate) fn stub(h: &Home, code: u8, secs: u32) -> String {
+        window(h, code, &format!("sleep {secs}"))
+    }
+
+    /// A stand-in like `stub` that answers only once `release` is there, and takes it away.
+    pub(crate) fn held(h: &Home, code: u8) -> (String, PathBuf) {
+        let release = h.home.path().join("release");
+        let wait = format!(
+            "until [ -e '{0}' ]; do sleep 0.1; done; rm -f '{0}'",
+            release.display()
+        );
+        (window(h, code, &wait), release)
+    }
+
+    fn window(h: &Home, code: u8, wait: &str) -> String {
         let path = h.home.path().join(format!("window-{code}"));
         let home = h.home.path().display();
         let script = format!(
             "#!/bin/sh\n[ -e '{home}/open' ] && echo twice >> '{home}/overlap'\ntouch '{home}/open'\n\
-             printf '%s\\n---\\n' \"$2\" >> '{home}/shown'\nsleep {secs}\nrm -f '{home}/open'\nexit {code}\n"
+             printf '%s\\n---\\n' \"$2\" >> '{home}/shown'\n{wait}\nrm -f '{home}/open'\nexit {code}\n"
         );
         fs::write(&path, script).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
