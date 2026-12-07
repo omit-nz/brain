@@ -27,6 +27,7 @@ mod runtime;
 mod sessions;
 mod setup;
 mod share;
+mod slips;
 mod tutorial;
 mod usage;
 

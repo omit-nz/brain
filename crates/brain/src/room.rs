@@ -287,6 +287,8 @@ pub struct Message {
     pub posted: String,
     pub title: String,
     pub body: String,
+    /// The id of the post this one is brain's copy of, for a copy.
+    pub copy_of: Option<String>,
 }
 
 pub struct Post {
@@ -335,6 +337,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
             title
         },
         body: split.body.to_string(),
+        copy_of: Some(get(COPY_OF)).filter(|c| !c.is_empty()),
     })
 }
 
@@ -481,6 +484,21 @@ fn save_seen(
     })
 }
 
+/// Every post in `room` whose file name dates it at or after `from`, in posting order, read: a
+/// window of a busy room without reading its older posts.
+pub(crate) fn posts_since(vault: &Vault, room: &str, from: Timestamp) -> anyhow::Result<Vec<Post>> {
+    let from = from.strftime("%Y%m%dT%H%M%SZ").to_string();
+    Ok(post_names(vault, room)?
+        .into_iter()
+        .filter(|n| n.get(..16).is_some_and(|t| t >= from.as_str()))
+        .map(|file| Post {
+            read: read_post(vault, room, &file),
+            rel: rel_key(&folder(room).join(&file)),
+            file,
+        })
+        .collect())
+}
+
 /// The last `last` posts in `room`, oldest of them first, whoever has been shown them: no
 /// reader's seen set is read or written, so a read takes nothing from `new`.
 pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page> {
@@ -511,7 +529,7 @@ pub struct RoomInfo {
 }
 
 /// `20261126T080000Z-...` as `2026-11-26T08:00:00Z`.
-fn time_of(file: &str) -> Option<String> {
+pub(crate) fn time_of(file: &str) -> Option<String> {
     let t = file.get(..16)?;
     let ts = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
         .ok()?
