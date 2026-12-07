@@ -2503,6 +2503,16 @@ fn report_slip_records_and_lists() {
         m.text("report_slip", args),
         ("Recorded as slip 1.".to_string(), false)
     );
+    // By the id a <post> fence shows, it is the same slip.
+    let text = fs::read_to_string(h.vault.path().join(&rel)).unwrap();
+    let id = text.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    assert_eq!(
+        m.text(
+            "report_slip",
+            json!({"room": "lane-bo", "post": id, "owes": "ana", "what": "never answered"})
+        ),
+        ("Recorded as slip 1.".to_string(), false)
+    );
     let (said, failed) = m.text(
         "report_slip",
         json!({"room": "lane-bo", "post": "rooms/lane-bo/none.md", "owes": "ana"}),
