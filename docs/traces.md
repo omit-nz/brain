@@ -50,8 +50,8 @@ counts only and reads neither. To remove everything brain has recorded, delete t
 their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
 reported, the slips and which asks brain showed to whom, by the ask's id
 and the session name, written at the read and dropped by the daemon after a week
-([usage.md](usage.md)). Your clients and hours are in `hours.db`, there too: each client's name, sites
-and signs, the contacts `brain clients import-old` brought in, and the hours counted; delete it and its
+([usage.md](usage.md)). Your clients and hours are in `hours.db`, there too: each client's name, sites,
+contacts, projects and signs, and the hours counted; delete it and its
 neighbours to remove them.
 
 Each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
