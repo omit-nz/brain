@@ -91,6 +91,17 @@ fn repo_sources() -> Vec<Source> {
     out
 }
 
+/// The root manifest's `[workspace.dependencies]`.
+fn workspace_dependencies() -> toml::Table {
+    let text = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    let mut root: toml::Table = text.parse().unwrap();
+    let workspace = root.remove("workspace").and_then(|w| w.as_table().cloned());
+    workspace
+        .and_then(|mut w| w.remove("dependencies"))
+        .and_then(|d| d.as_table().cloned())
+        .unwrap()
+}
+
 fn repo_manifests() -> Vec<(String, toml::Table)> {
     crate_dirs()
         .into_iter()
@@ -708,9 +719,9 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
 const USAGE_RS: &str = "crates/brain/src/usage.rs";
 
 /// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
-/// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no HTTP client but the usage report's. A model stage comes
-/// only with the person's yes in a window, so the first one fails here until its own spec moves
-/// this rule. It reads text: a name in one file and its flag in another get past it, which
+/// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no
+/// HTTP client but the usage report's. A model stage comes only with the person's yes in a
+/// window, so the first one fails here until its own spec moves this rule. It reads text: a name in one file and its flag in another get past it, which
 /// `http_clients` does not need to care about, since a crate with no client reaches no host.
 fn model_doors(sources: &[Source]) -> Vec<String> {
     let mut out = Vec::new();
@@ -746,29 +757,35 @@ const HTTP_CLIENTS: [&str; 8] = [
     "curl",
 ];
 
-/// Only `brain` lists an HTTP client, and only the one its usage report is held to: no other
-/// crate can reach a host, whatever its code says.
-fn http_clients(manifests: &[(String, toml::Table)]) -> Vec<String> {
-    fn listed(table: &toml::Table, out: &mut Vec<String>) {
+/// Only `brain` lists an HTTP client, and only the one its usage report is held to, by its name
+/// or renamed, in its own manifest or the workspace's table. A client another dependency brings
+/// along (self_update's, in `brain`) is not read here.
+fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) -> Vec<String> {
+    fn listed(workspace: &toml::Table, table: &toml::Table, out: &mut Vec<String>) {
         for (key, value) in table {
             let Some(inner) = value.as_table() else {
                 continue;
             };
             if key.ends_with("dependencies") {
-                // A dependency renamed is the crate its `package` names.
+                // A dependency renamed is the crate its `package` names, where it is declared.
                 out.extend(inner.iter().map(|(dep, spec)| {
-                    let package = spec.get("package").and_then(toml::Value::as_str);
+                    let inherited = spec.get("workspace").and_then(toml::Value::as_bool);
+                    let declared = match inherited {
+                        Some(true) => workspace.get(dep).unwrap_or(spec),
+                        _ => spec,
+                    };
+                    let package = declared.get("package").and_then(toml::Value::as_str);
                     package.unwrap_or(dep).to_string()
                 }));
             } else {
-                listed(inner, out);
+                listed(workspace, inner, out);
             }
         }
     }
     let mut out = Vec::new();
     for (name, m) in manifests {
         let mut deps = Vec::new();
-        listed(m, &mut deps);
+        listed(workspace, m, &mut deps);
         for dep in deps.iter().filter(|d| HTTP_CLIENTS.contains(&d.as_str())) {
             if name != "brain" || dep != "reqwest" {
                 out.push(format!("{name}: lists the HTTP client {dep}"));
@@ -780,7 +797,13 @@ fn http_clients(manifests: &[(String, toml::Table)]) -> Vec<String> {
 
 #[test]
 fn only_brain_lists_an_http_client() {
-    assert_eq!(http_clients(&repo_manifests()), Vec::<String>::new());
+    assert_eq!(
+        http_clients(&workspace_dependencies(), &repo_manifests()),
+        Vec::<String>::new()
+    );
+    let workspace: toml::Table = "web = { package = \"reqwest\", version = \"0.13\" }"
+        .parse()
+        .unwrap();
     let planted = [
         manifest("brain-hours", "[dependencies]\nureq = \"3\""),
         manifest(
@@ -796,13 +819,14 @@ fn only_brain_lists_an_http_client() {
             "brain-hours",
             "[dependencies]\nweb = { package = \"reqwest\", version = \"0.13\" }",
         ),
+        manifest("brain-index", "[dependencies]\nweb.workspace = true"),
     ];
-    assert_eq!(http_clients(&planted).len(), 5);
+    assert_eq!(http_clients(&workspace, &planted).len(), 6);
     let kept = [manifest(
         "brain",
         "[dependencies]\nreqwest.workspace = true\nserde = \"1\"",
     )];
-    assert_eq!(http_clients(&kept), Vec::<String>::new());
+    assert_eq!(http_clients(&workspace, &kept), Vec::<String>::new());
 }
 
 #[test]
