@@ -101,8 +101,16 @@ pub fn post(
     title: Option<&str>,
 ) -> anyhow::Result<Posted> {
     let mut homes: Vec<String> = Vec::new();
-    for name in asks::addressees(text) {
-        let readings = asks::readers(vault, data, &name)?;
+    let names = asks::addressees(text);
+    // Read once a post, not once an addressee; a post with none reads nothing.
+    let readers = (!names.is_empty())
+        .then(|| asks::Readers::load(vault, data))
+        .transpose()?;
+    for name in &names {
+        let readings = readers
+            .as_ref()
+            .map(|r| r.of(data, name))
+            .unwrap_or_default();
         if readings.is_empty() || readings.iter().any(|r| r.room == room) {
             continue;
         }
