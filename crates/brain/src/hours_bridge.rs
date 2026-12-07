@@ -265,8 +265,10 @@ fn segments(
 ) -> rusqlite::Result<(Vec<Segment>, usize)> {
     let from = since_ms.map_or(0, |ms| (ms - AGAIN_MS).div_euclid(1000));
     let mut stmt = conn.prepare(
-        "SELECT s.uid, s.bundle_id, s.title, s.url, s.started_at, s.ended_at, s.private, a.type
-         FROM screen_segments s LEFT JOIN screen_apps a ON a.bundle_id = s.bundle_id
+        "SELECT s.uid, s.bundle_id, s.title, s.url, s.started_at, s.ended_at, s.private,
+             (SELECT a.type FROM screen_apps a WHERE lower(a.bundle_id) = lower(s.bundle_id)
+              ORDER BY a.bundle_id = s.bundle_id DESC LIMIT 1)
+         FROM screen_segments s
          WHERE s.ended_at BETWEEN ?1 AND ?3 AND s.ended_at - s.started_at BETWEEN 0 AND ?2",
     )?;
     let rows = stmt.query_map([from, LONGEST_S, now.as_second()], |r| {
@@ -274,7 +276,7 @@ fn segments(
             Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.unwrap_or_default())
         };
         let bundle_id = text(1)?;
-        let app_type = if terminals.contains(&bundle_id) {
+        let app_type = if terminals.iter().any(|t| t.eq_ignore_ascii_case(&bundle_id)) {
             AppType::Terminal
         } else {
             AppType::parse(&text(7)?)
