@@ -25,7 +25,7 @@ pub const NAME: &str = "meet";
 const FOLDER: &str = "meetings";
 
 /// What brain-meet is asked to do besides record. None of these starts a call, so none asks.
-const NOT_RECORDING: [&str; 3] = ["check", "retry", "drop"];
+const NOT_RECORDING: [&str; 4] = ["check", "permissions", "retry", "drop"];
 
 const QUESTION: &str = "Is anyone on this call an omit client? [y/n] ";
 
