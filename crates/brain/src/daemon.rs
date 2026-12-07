@@ -543,6 +543,7 @@ fn serve(
     let mut hours_said = None;
     let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
     let mut last_bridge: Option<Instant> = None;
+    let mut bridging: Option<JoinHandle<Option<String>>> = None;
     let mut bridge_said = None;
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
@@ -715,24 +716,34 @@ fn serve(
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
             trim_said = said;
-            let said = hours
-                .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
-                .err()
-                .map(|e| format!("{e:#}"));
-            if said.is_some() && said != hours_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-            }
-            hours_said = said;
-            if last_bridge.is_none_or(|t: Instant| t.elapsed() >= bridge_every) {
-                last_bridge = Some(Instant::now());
-                let said = match hours_bridge::pass(dirs, &vault, clock.now()) {
-                    Ok(passed) => passed.trouble(),
-                    Err(e) => Some(format!("hours: {e:#}")),
-                };
+            if bridging.as_ref().is_some_and(JoinHandle::is_finished)
+                && let Some(pass) = bridging.take()
+            {
+                let said = pass
+                    .join()
+                    .unwrap_or_else(|_| Some("hours: the pass stopped part-way".into()));
                 if said.is_some() && said != bridge_said {
                     eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
                 }
                 bridge_said = said;
+            }
+            if bridging.is_none()
+                && last_bridge.is_none_or(|t: Instant| t.elapsed() >= bridge_every)
+            {
+                last_bridge = Some(Instant::now());
+                bridging = Some(bridge(dirs, &vault.root, clock.clone()));
+            }
+            // Not while a pass runs: it holds the store an answer is written to, and an answer
+            // taken from its window and not kept would be asked for again.
+            if bridging.is_none() {
+                let said = hours
+                    .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                    .err()
+                    .map(|e| format!("{e:#}"));
+                if said.is_some() && said != hours_said {
+                    eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+                }
+                hours_said = said;
             }
         }
         if polled {
@@ -845,6 +856,22 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
     )?;
     watcher.watch(&vault.root, RecursiveMode::Recursive)?;
     Ok((vault, idx, provider, rx, watcher))
+}
+
+/// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
+/// weeks of segments it takes a minute, and every save would wait for it. What it gives back is
+/// what of the pass needs someone.
+fn bridge(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<Option<String>> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    std::thread::spawn(move || {
+        wait_at_gate("BRAIN_TEST_BRIDGE_GATE");
+        let passed =
+            Vault::open(&root).and_then(|vault| hours_bridge::pass(&dirs, &vault, clock.now()));
+        match passed {
+            Ok(passed) => passed.trouble(),
+            Err(e) => Some(format!("hours: {e:#}")),
+        }
+    })
 }
 
 /// Searches the open gaps again beside the daemon's loop, on its own read of the index: each is a
