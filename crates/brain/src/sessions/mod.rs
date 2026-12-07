@@ -28,9 +28,10 @@ use crate::out::terminal;
 /// How much of the session files one pass reads: whole files until this is passed.
 pub const BATCH_BYTES: u64 = 8 * 1024 * 1024;
 
-/// A file is read once it has not changed for this long, so no half answer is taken and the
-/// question being asked now is never its own result.
-const QUIET: SignedDuration = SignedDuration::from_secs(10 * 60);
+/// A changed file is read again once the copy held is this old, so a session still being worked
+/// in is known to other sessions, and a long one is not read whole on every pass. A half answer
+/// held is replaced when its exchange is read again.
+const AGAIN: SignedDuration = SignedDuration::from_secs(5 * 60);
 
 const STORE: &str = "transcripts.db";
 
@@ -207,26 +208,26 @@ fn listed(projects: &Path, agents: bool, failed: &mut Vec<(PathBuf, String)>) ->
     files
 }
 
-/// The files due: in the window, unchanged for `quiet`, and not as they were when last read;
-/// newest first.
+/// The files due: in the window, not as they were when last read, and never read or read from a
+/// copy `again` old; newest first.
 fn due(
     store: &Sessions,
     settings: &Settings,
     projects: &Path,
     now: Timestamp,
-    quiet: SignedDuration,
+    again: SignedDuration,
     failed: &mut Vec<(PathBuf, String)>,
 ) -> anyhow::Result<Vec<SessionFile>> {
     let window = SignedDuration::from_hours(24 * i64::from(settings.days));
     let oldest = now.checked_sub(window)?.as_nanosecond();
-    let quiet = now.checked_sub(quiet)?.as_nanosecond();
+    let again = now.checked_sub(again)?.as_nanosecond();
     let mut files = Vec::new();
     for file in listed(projects, settings.agents, failed) {
-        let changed = i128::from(file.state.1);
-        if changed >= oldest
-            && changed <= quiet
-            && store.read_state(&file.path)? != Some(file.state)
-        {
+        if i128::from(file.state.1) < oldest {
+            continue;
+        }
+        let held = store.read_state(&file.path)?;
+        if held.is_none_or(|held| held != file.state && i128::from(held.1) <= again) {
             files.push(file);
         }
     }
@@ -245,15 +246,15 @@ fn reading(settings: &Settings) -> &'static str {
 /// One pass: what is older than the window is dropped, and then, when reading is on, the files
 /// due are read whole until `budget` bytes are passed, always at least one.
 pub fn pass(dirs: &Dirs, projects: &Path, now: Timestamp, budget: u64) -> anyhow::Result<Passed> {
-    read(dirs, projects, now, QUIET, budget)
+    read(dirs, projects, now, AGAIN, budget)
 }
 
-/// `pass`, with files due once they have been unchanged for `quiet`.
+/// `pass`, with a changed file read again once the copy held is `again` old.
 fn read(
     dirs: &Dirs,
     projects: &Path,
     now: Timestamp,
-    quiet: SignedDuration,
+    again: SignedDuration,
     budget: u64,
 ) -> anyhow::Result<Passed> {
     let mut store = open(dirs, now)?;
@@ -265,7 +266,7 @@ fn read(
     if reading(&settings) != "on" {
         return Ok(out);
     }
-    let files = due(&store, &settings, projects, now, quiet, &mut out.failed)?;
+    let files = due(&store, &settings, projects, now, again, &mut out.failed)?;
     let total = files.len();
     let mut bytes = 0;
     for (tried, file) in files.into_iter().enumerate() {
@@ -395,7 +396,7 @@ pub fn held(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Held> {
     let counts = store.counts()?;
     let reading = reading(&settings);
     let to_read = if reading == "on" {
-        due(&store, &settings, &projects()?, now, QUIET, &mut Vec::new())?.len()
+        due(&store, &settings, &projects()?, now, AGAIN, &mut Vec::new())?.len()
     } else {
         0
     };
@@ -606,7 +607,8 @@ fn purge_calls<'a>(dirs: &Dirs, sessions: impl Iterator<Item = &'a String>) -> a
 /// a delete is so that they are not read again, and the calls answered from their sessions out
 /// of the traces, which goes first so that a failure there leaves the exchanges to be found by
 /// the next try. A session still open may quote the chat, and would be read with the words in it
-/// once it ends, so the files not yet quiet are read first, `budget` bytes of them. Whether
+/// on its next read, so every file changed since its read is read first, however lately it was
+/// read, `budget` bytes of them. Whether
 /// nothing is owed any more: false while files are still to read or could not be read, or another
 /// program holds the store's log.
 pub fn forget_quoted(
@@ -876,9 +878,15 @@ fn run(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The Claude Code session brain runs in, as Claude Code names it to its tools: a search of
+/// past sessions leaves it out.
+pub fn asking() -> Option<String> {
+    std::env::var("CLAUDE_CODE_SESSION_ID").ok()
+}
+
 fn search(store: &Sessions, query: &str) -> anyhow::Result<String> {
     let judge = brain_index::embed::runtime().is_ok();
-    let hits = store.search(query, 10, judge)?;
+    let hits = store.search(query, 10, judge, asking().as_deref())?;
     if hits.is_empty() {
         return Ok("nothing said in a past session answers that.".into());
     }
@@ -968,7 +976,7 @@ mod tests {
             Home { dir, dirs, now }
         }
 
-        /// A session of one question about `word`, last changed `ago` hours ago.
+        /// A session of one question about `word`, last changed `ago` minutes ago.
         fn session(&self, name: &str, word: &str, ago: i64) {
             let rel = PathBuf::from(format!("projects/p/{name}.jsonl"));
             let record = json!({
@@ -980,7 +988,7 @@ mod tests {
             write_atomic(self.dir.path(), &rel, text.as_bytes(), Privacy::Private).unwrap();
             let at = self
                 .now
-                .checked_sub(SignedDuration::from_hours(ago))
+                .checked_sub(SignedDuration::from_mins(ago))
                 .unwrap();
             set_modified(self.dir.path(), &rel, at.into()).unwrap();
         }
@@ -992,7 +1000,7 @@ mod tests {
 
         fn found(&self, word: &str) -> bool {
             let store = open(&self.dirs, self.now).unwrap();
-            !store.search(word, 5, false).unwrap().is_empty()
+            !store.search(word, 5, false, None).unwrap().is_empty()
         }
     }
 
@@ -1015,9 +1023,9 @@ mod tests {
     #[test]
     fn newest_files_are_read_first() {
         let h = Home::new();
-        h.session("s1", "celadon", 3);
-        h.session("s2", "tenmoku", 1);
-        h.session("s3", "shino", 2);
+        h.session("s1", "celadon", 180);
+        h.session("s2", "tenmoku", 60);
+        h.session("s3", "shino", 120);
         let first = h.pass(1);
         assert_eq!((first.files, first.left), (1, 2));
         assert!(h.found("tenmoku") && !h.found("shino") && !h.found("celadon"));
@@ -1068,13 +1076,37 @@ mod tests {
     #[test]
     fn a_file_over_the_batch_is_read_and_the_pass_moves_on() {
         let h = Home::new();
-        h.session("s1", "celadon", 2);
-        h.session("s2", "tenmoku", 1);
+        h.session("s1", "celadon", 120);
+        h.session("s2", "tenmoku", 60);
         // Each is longer than the budget: one a pass, until none is left.
         assert_eq!(h.pass(10).files, 1);
         let second = h.pass(10);
         assert_eq!((second.files, second.left), (1, 0));
         let third = h.pass(10);
         assert_eq!((third.files, third.left), (0, 0));
+    }
+
+    /// A session still being worked in is read, so another session can learn of the work while
+    /// it goes on.
+    #[test]
+    fn a_live_session_is_read_before_it_goes_quiet() {
+        let h = Home::new();
+        h.session("live", "celadon", 1);
+        h.pass(BATCH_BYTES);
+        assert!(h.found("celadon"));
+    }
+
+    /// A live session read lately waits for its next read, so a long one is not read whole on
+    /// every pass; once that read is old enough, what was added since is read.
+    #[test]
+    fn a_live_session_is_read_again_once_its_read_is_old() {
+        let mut h = Home::new();
+        h.session("live", "celadon", 2);
+        h.pass(BATCH_BYTES);
+        h.session("live", "tenmoku", 1);
+        assert_eq!(h.pass(BATCH_BYTES).files, 0);
+        h.now = h.now.checked_add(SignedDuration::from_mins(5)).unwrap();
+        assert_eq!(h.pass(BATCH_BYTES).files, 1);
+        assert!(h.found("tenmoku"));
     }
 }

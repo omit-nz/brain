@@ -922,15 +922,9 @@ fn a_release_published_without_notes_is_found() {
     }
 }
 
-/// The limits in `readme` that no test pins: a bullet under `## Limits` naming none in its closing
-/// brackets, and a name there that is no `#[test]` or `#[tokio::test]` in `sources`.
-fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
-    let Some((_, rest)) = readme.split_once("\n## Limits\n") else {
-        return vec!["no `## Limits` section".into()];
-    };
-    let section = rest
-        .split_once("\n## ")
-        .map_or(rest, |(section, _)| section);
+/// The limits in `page` that no test pins: a bullet naming none in its closing brackets, and a
+/// name there that is no `#[test]` or `#[tokio::test]` in `sources`.
+fn unpinned(page: &str, sources: &[String]) -> Vec<String> {
     let is_test = |name: &str| {
         let head = format!("fn {name}(");
         sources.iter().any(|text| {
@@ -941,7 +935,7 @@ fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
         })
     };
     let mut out = Vec::new();
-    for bullet in section.lines().filter(|l| l.starts_with("- ")) {
+    for bullet in page.lines().filter(|l| l.starts_with("- ")) {
         let names: Vec<&str> = bullet
             .trim_end()
             .strip_suffix(')')
@@ -967,9 +961,9 @@ fn a_limit_without_its_test_is_found() {
         "#[test]\nfn kept() {}\n\nfn not_a_test() {}\n".to_string(),
         "#[tokio::test(flavor = \"multi_thread\")]\nasync fn kept_async() {}\n".to_string(),
     ];
-    let readme = "# x\n\n## Limits\n\n- One. (`kept`, `kept_async`)\n- Two.\n- Three. (`gone`, `not_a_test`)\n\n## Next\n\n- Four.\n";
+    let page = "# Limits\n\nA line.\n\n- One. (`kept`, `kept_async`)\n- Two.\n- Three. (`gone`, `not_a_test`)\n";
     assert_eq!(
-        unpinned(readme, &sources),
+        unpinned(page, &sources),
         [
             "names no test: - Two.",
             "no such test: gone",
@@ -979,8 +973,9 @@ fn a_limit_without_its_test_is_found() {
 }
 
 #[test]
-fn every_readme_limit_names_a_test_that_exists() {
-    let readme = fs::read_to_string(root().join("README.md")).unwrap();
+fn every_limit_names_a_test_that_exists() {
+    let limits = fs::read_to_string(root().join("docs/limits.md")).unwrap();
+    assert!(limits.lines().any(|l| l.starts_with("- ")), "no limits");
     let mut files = Vec::new();
     let mut dirs = vec![root().join("crates")];
     while let Some(dir) = dirs.pop() {
@@ -992,7 +987,7 @@ fn every_readme_limit_names_a_test_that_exists() {
             }
         }
     }
-    assert_eq!(unpinned(&readme, &files), Vec::<String>::new());
+    assert_eq!(unpinned(&limits, &files), Vec::<String>::new());
 }
 
 /// The release job checks the macOS build against what an installed brain asks of an update

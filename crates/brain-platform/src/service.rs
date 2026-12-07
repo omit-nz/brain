@@ -153,10 +153,12 @@ impl Launchctl {
         self.run(&["disable", &service])
     }
 
-    /// Restarts the agent when one is loaded; `Ok(false)` when none is, or on a system without
-    /// agents.
+    /// Restarts the agent when this home has a login item and one is loaded; `Ok(false)` when
+    /// either is missing, or on a system without agents. launchd knows the agent by its label
+    /// alone, so a brain in a home with no login item of its own would otherwise restart the
+    /// person's daemon.
     pub fn restart_if_loaded(&self) -> io::Result<bool> {
-        if !SUPPORTED {
+        if !SUPPORTED || !self.home.join(agent()).try_exists()? {
             return Ok(false);
         }
         self.check_owner()?;

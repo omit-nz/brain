@@ -668,59 +668,73 @@ fn a_hold_takes_what_a_past_session_quoted() {
     assert!(!said.contains(SECRET) && !said.contains("Zebra"), "{said}");
 }
 
-/// A session still being written when the chat is held may already quote it, and is read only
-/// ten minutes after its last word: the hold reads it now, so that it is not read later with the
+/// A session read lately is not read again until that read is five minutes old, and may quote
+/// the chat in what came since: the hold reads it now, so that it is not read later with the
 /// words in it.
 #[test]
-fn a_session_still_open_when_the_chat_is_held_is_purged_too() {
+fn a_session_read_lately_when_the_chat_is_held_is_purged_too() {
     let h = home();
-    h.run(&["transcripts", "on"]);
-    let open = turn(
-        "s1",
-        "u1",
-        &work("kiln"),
-        ago(30),
-        "what did Zebra say",
-        &format!("Zebra said {SECRET}"),
-    );
-    let file = session(&h, "-work-kiln", "s1", &open);
-    settle(&file, 30);
-    h.run(&["transcripts", "run"]);
-    assert!(!recalled(&h, SECRET).contains(SECRET), "not read yet");
+    let file = read_then_quoted(&h);
 
     h.run(&["whatsapp", "hold", "Zebra Person"]);
     let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
     until("the deleting", || owed(&h) == 0, || daemon.stderr());
 
-    // The session ends, and is read as it is: the exchange it quoted in is refused.
-    settle(&file, 3600);
+    // The session goes on in a fork, which brain has not read and reads at once: the exchange
+    // that quoted the chat was taken, so its copy there is refused.
+    session(
+        &h,
+        "-work-kiln",
+        "s1-fork",
+        &fs::read_to_string(&file).unwrap(),
+    );
     h.run(&["transcripts", "run"]);
     assert!(!recalled(&h, SECRET).contains(SECRET));
     assert_eq!(on_disk(&h, SECRET), Vec::<String>::new());
 }
 
-/// The hold reads an open session early only for the words it owes: a daemon with none owed
-/// leaves it for when it is quiet, as it always did.
+/// The hold reads a session early only for the words it owes: a daemon with none owed leaves a
+/// session read lately until that read is old enough, as it always did.
 #[test]
-fn a_session_still_open_is_not_read_early_when_nothing_is_owed() {
+fn a_session_read_lately_is_not_read_early_when_nothing_is_owed() {
     let h = home();
-    h.run(&["transcripts", "on"]);
-    let open = turn(
-        "s1",
-        "u1",
-        &work("kiln"),
-        ago(30),
-        "what did Zebra say",
-        &format!("Zebra said {SECRET}"),
-    );
-    let file = session(&h, "-work-kiln", "s1", &open);
-    settle(&file, 30);
+    read_then_quoted(&h);
     let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "100")]);
     daemon.wait_for_passes(1);
 
     std::thread::sleep(std::time::Duration::from_secs(2));
 
     assert!(!recalled(&h, SECRET).contains(SECRET));
+}
+
+/// A session brain read a minute ago, which has since quoted the chat: not yet read again.
+fn read_then_quoted(h: &Home) -> std::path::PathBuf {
+    h.run(&["transcripts", "on"]);
+    let first = turn(
+        "s1",
+        "u1",
+        &work("kiln"),
+        ago(90),
+        "how is the kiln",
+        "the kiln is fine",
+    );
+    let file = session(h, "-work-kiln", "s1", &first);
+    settle(&file, 60);
+    h.run(&["transcripts", "run"]);
+    assert!(recalled(h, "kiln").contains("the kiln is fine"), "not read");
+    let quoted = turn(
+        "s1",
+        "u2",
+        &work("kiln"),
+        ago(30),
+        "what did Zebra say",
+        &format!("Zebra said {SECRET}"),
+    );
+    fs::write(&file, format!("{first}{quoted}")).unwrap();
+    settle(&file, 30);
+    h.run(&["transcripts", "run"]);
+    assert!(!recalled(h, SECRET).contains(SECRET), "read again too soon");
+    file
 }
 
 /// A limit: with reading off when the chat is held, what was kept goes, and a session file brain

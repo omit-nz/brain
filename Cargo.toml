@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -49,3 +49,9 @@ getrandom = "0.3"
 # code never names rustls; it is a dependency for this feature.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+
+[profile.dev]
+# Incremental state is a third of each worktree's target/ and is never garbage-collected; with it
+# off sccache can cache workspace crates too. Opt back in for one shell with
+# CARGO_PROFILE_DEV_INCREMENTAL=true.
+incremental = false

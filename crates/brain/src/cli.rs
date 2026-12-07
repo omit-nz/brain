@@ -1993,7 +1993,19 @@ mod tests {
 
     use super::*;
 
-    const README: &str = include_str!("../../../README.md");
+    /// The pages that name commands: the README and the docs it sends a reader to.
+    const PAGES: &[&str] = &[
+        include_str!("../../../README.md"),
+        include_str!("../../../docs/commands.md"),
+        include_str!("../../../docs/features.md"),
+        include_str!("../../../docs/install.md"),
+        include_str!("../../../docs/limits.md"),
+        include_str!("../../../docs/memory.md"),
+        include_str!("../../../docs/rooms.md"),
+        include_str!("../../../docs/sessions.md"),
+        include_str!("../../../docs/whatsapp.md"),
+    ];
+    const COMMANDS: &str = include_str!("../../../docs/commands.md");
 
     /// Spans that name an installed extension, which clap does not know.
     const EXTENSIONS: &[&str] = &["brain meet"];
@@ -2068,15 +2080,15 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_names_the_commands_the_cli_has() {
+    fn the_docs_name_the_commands_the_cli_has() {
         let cli = Cli::command();
-        let unknown: Vec<&str> = spans(README)
+        let unknown: Vec<&str> = PAGES
+            .iter()
+            .flat_map(|page| spans(page))
             .filter(|s| !runs_an_extension(s) && named(&cli, s).is_none())
             .collect();
         assert_eq!(unknown, Vec::<&str>::new(), "named, and not a command");
-        let (_, rest) = README.split_once("\n## Commands\n").expect("## Commands");
-        let list = rest.split_once("\n## ").map_or(rest, |(list, _)| list);
-        let listed: Vec<String> = spans(list).filter_map(|s| named(&cli, s)).collect();
+        let listed: Vec<String> = spans(COMMANDS).filter_map(|s| named(&cli, s)).collect();
         let mut commands = Vec::new();
         runnable(&cli, "", &mut commands);
         commands.retain(|c| !listed.contains(c));
