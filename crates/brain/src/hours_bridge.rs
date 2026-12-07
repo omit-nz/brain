@@ -22,6 +22,9 @@ const SINCE: &str = "bridge_since";
 
 /// A pass reads again what ended this long before the last one: a session is read once it is
 /// quiet, and a decision is quoted after its minute.
+/// Why the last pass counted nothing, until one counts again.
+const GAP: &str = "bridge_gap";
+
 const AGAIN_MS: i64 = 24 * 3_600_000;
 
 /// The capture closes a segment after two idle minutes, so one longer than a day is a bad row,
@@ -35,6 +38,36 @@ pub enum Gap {
     Missing,
     Locked,
     Unreadable,
+}
+
+impl Gap {
+    const ALL: [(Gap, &str); 3] = [
+        (Gap::Missing, "missing"),
+        (Gap::Locked, "locked"),
+        (Gap::Unreadable, "unreadable"),
+    ];
+
+    pub fn why(self) -> &'static str {
+        match self {
+            Gap::Missing => "the capture's file is not there",
+            Gap::Locked => "the capture's file is in use",
+            Gap::Unreadable => "the capture's file cannot be read",
+        }
+    }
+}
+
+/// The gap hours are in: why the last pass counted nothing, and when a pass last counted.
+pub fn kept_gap(hours: &Hours) -> anyhow::Result<Option<(Option<Timestamp>, Gap)>> {
+    let Some(word) = hours.setting(GAP)? else {
+        return Ok(None);
+    };
+    let since = hours
+        .setting(SINCE)?
+        .and_then(|ms| Timestamp::from_millisecond(ms.parse().ok()?).ok());
+    Ok(Gap::ALL
+        .into_iter()
+        .find(|(_, w)| *w == word)
+        .map(|(gap, _)| (since, gap)))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -61,14 +94,7 @@ impl Passed {
         match self {
             Passed::Unnamed => "hours: no capture's file is named to count from".into(),
             Passed::Off => "hours: off; nothing is counted".into(),
-            Passed::Gap(gap) => {
-                let why = match gap {
-                    Gap::Missing => "is not there",
-                    Gap::Locked => "is in use",
-                    Gap::Unreadable => "cannot be read",
-                };
-                format!("hours: nothing counted: the capture's file {why}")
-            }
+            Passed::Gap(gap) => format!("hours: nothing counted: {}", gap.why()),
             Passed::Counted(c) => {
                 let Counted {
                     segments,
@@ -120,7 +146,14 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     let since = hours.setting(SINCE)?.and_then(|ms| ms.parse().ok());
     let segments = match read(old, since, &config.hours.terminals) {
         Ok(segments) => segments,
-        Err(gap) => return Ok(Passed::Gap(gap)),
+        Err(gap) => {
+            let word = Gap::ALL
+                .into_iter()
+                .find(|(g, _)| *g == gap)
+                .map(|(_, w)| w);
+            hours.set_setting(GAP, word)?;
+            return Ok(Passed::Gap(gap));
+        }
     };
     let (lines, unreadable_posts) = hours_lines::read(vault, &config.me, &TimeZone::system())?;
     let sessions = sessions::typing(dirs, now)?;
@@ -139,6 +172,7 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
             counted.placed += wrote.placed;
         }
         hours.set_setting(SINCE, Some(&now_ms.to_string()))?;
+        hours.set_setting(GAP, None)?;
         Ok(Passed::Counted(counted))
     })
 }
@@ -177,12 +211,10 @@ fn segments(
             Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.unwrap_or_default())
         };
         let bundle_id = text(1)?;
-        let app_type = match text(7)?.as_str() {
-            _ if terminals.contains(&bundle_id) => AppType::Terminal,
-            "terminal" => AppType::Terminal,
-            "editor" => AppType::Editor,
-            "browser" => AppType::Browser,
-            _ => AppType::Other,
+        let app_type = if terminals.contains(&bundle_id) {
+            AppType::Terminal
+        } else {
+            AppType::parse(&text(7)?)
         };
         Ok(Segment {
             uid: r.get(0)?,

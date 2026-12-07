@@ -1,7 +1,7 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Sixteen tools: search my brain, search
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Seventeen tools: search my brain, search
 //! the company, capture, correct, due, confirm, share and share_off, room_post, room_new, room_read
 //! and room_list for the person's sessions to talk through a room, clients for the client list
-//! hours are placed on, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
+//! hours are placed on, hours for a week of them and the person's fixes, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
@@ -662,6 +662,20 @@ struct RoomReadArgs {
 struct RoomListArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct HoursArgs {
+    /// week, move or reopen.
+    action: String,
+    /// A day in the week, as 2026-11-02, for week and reopen: this week unless given.
+    week: Option<String>,
+    /// For move: when the time range starts, as 2026-11-02T09:30:00+13:00.
+    start: Option<String>,
+    /// For move: when it ends.
+    end: Option<String>,
+    /// For move: the client's id, or out to take the time out of the count.
+    to: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct ClientsArgs {
     /// add, domain, contact, mark, unmark, remove, project, sign or list.
     action: String,
@@ -1147,6 +1161,32 @@ impl Server {
             };
             let hours = brain_hours::Hours::open(&s.dirs.data)?;
             crate::clients_cmd::apply(&hours, action, s.clock.now().as_millisecond())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "This person's hours per client, kept from what was in front of them. Call it when they ask about their hours or a timesheet, or say when they worked for whom. week: minutes per client per day, and the stretches nothing placed, each with the kind of app. move: put a time range on a client, or out of the count. reopen: ask the person, in a window, to open a reviewed week again."
+    )]
+    async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
+        self.blocking("hours", a, |s, a| {
+            use crate::hours_cmd;
+            let now = s.clock.now();
+            let need = |v: &Option<String>, what: &str| {
+                v.clone().with_context(|| format!("move needs {what}"))
+            };
+            match a.action.as_str() {
+                "week" => hours_cmd::tool_week(&s.dirs, now, a.week.as_deref()),
+                "move" => hours_cmd::tool_move(
+                    &s.dirs,
+                    now,
+                    &need(&a.start, "start")?,
+                    &need(&a.end, "end")?,
+                    &need(&a.to, "to")?,
+                ),
+                "reopen" => hours_cmd::tool_reopen(&s.dirs, now, a.week.as_deref()),
+                other => anyhow::bail!("{other} is not an action: week, move or reopen"),
+            }
         })
         .await
     }
