@@ -201,7 +201,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_nineteen_tools() {
+fn the_server_lists_the_twenty_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -218,6 +218,7 @@ fn the_server_lists_the_nineteen_tools() {
             "due",
             "hours",
             "report_miss",
+            "report_slip",
             "room_join",
             "room_list",
             "room_new",
@@ -1282,6 +1283,24 @@ fn the_embedder_is_loaded_when_the_server_starts() {
 }
 
 #[test]
+fn room_post_names_the_room_it_copied_to() {
+    let h = indexed(&[]);
+    let mut ana = Mcp::start_as(&h, "ana");
+    let mut bo = Mcp::start_as(&h, "bo");
+    ana.text("room_post", json!({"text": "up", "room": "lane-ana"}));
+    ana.text("room_new", json!({"room": "lane-ana"}));
+    let (text, err) = bo.text(
+        "room_post",
+        json!({"text": "For ana: a job", "room": "lane-bo"}),
+    );
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("\nCopied to lane-ana, the room its addressee reads."),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_room_post_reaches_another_reader_once() {
     let h = indexed(&[]);
     let mut chief = Mcp::start_as(&h, "chief");
@@ -1722,6 +1741,10 @@ fn no_tool_can_flood_a_session() {
             json!({"query": huge, "kind": "missing", "expected": huge, "truth": huge,
                    "source": huge, "shown": huge}),
         ),
+        (
+            "report_slip",
+            json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
+        ),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -1768,7 +1791,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 15] {
+fn each_tool(word: &str) -> [(&'static str, Value); 16] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1787,6 +1810,10 @@ fn each_tool(word: &str) -> [(&'static str, Value); 15] {
         (
             "report_miss",
             json!({"query": word, "kind": "missing", "expected": word, "truth": word, "source": word}),
+        ),
+        (
+            "report_slip",
+            json!({"room": "squads", "post": word, "owes": word}),
         ),
     ]
 }
@@ -2448,6 +2475,120 @@ fn report_miss_records_a_report_and_changes_no_note() {
     assert_eq!(listed[0]["door"], "claude_code");
     assert_eq!(listed[0]["kind"], "stale");
     assert_eq!(listed[0]["shown"], "gone.md");
+}
+
+/// A session that finds an ask slipped can say so; the slip is kept and changes no post.
+#[test]
+fn report_slip_records_and_lists() {
+    let h = indexed(&[]);
+    let posted = h.run(&[
+        "room",
+        "post",
+        "--room",
+        "lane-bo",
+        "--as",
+        "bo",
+        "For ana: the export is in.",
+    ]);
+    let rel = posted.lines().next().unwrap().to_string();
+    let before = snapshot(h.vault.path());
+    let mut m = Mcp::start(&h);
+    let args = json!({"room": "lane-bo", "post": rel, "owes": "ana", "what": "never answered"});
+    assert_eq!(
+        m.text("report_slip", args.clone()),
+        ("Recorded as slip 1.".to_string(), false)
+    );
+    // Said twice, it is one slip.
+    assert_eq!(
+        m.text("report_slip", args),
+        ("Recorded as slip 1.".to_string(), false)
+    );
+    // By the id a <post> fence shows, it is the same slip.
+    let text = fs::read_to_string(h.vault.path().join(&rel)).unwrap();
+    let id = text.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    assert_eq!(
+        m.text(
+            "report_slip",
+            json!({"room": "lane-bo", "post": id, "owes": "ana", "what": "never answered"})
+        ),
+        ("Recorded as slip 1.".to_string(), false)
+    );
+    let (said, failed) = m.text(
+        "report_slip",
+        json!({"room": "lane-bo", "post": "rooms/lane-bo/none.md", "owes": "ana"}),
+    );
+    assert!(failed, "{said}");
+    assert!(
+        said.contains("no post rooms/lane-bo/none.md in lane-bo"),
+        "{said}"
+    );
+    drop(m);
+    assert_eq!(snapshot(h.vault.path()), before);
+    let listed = h.json(&["slips", "--json"]);
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["kind"], "reported");
+    assert_eq!(listed[0]["source"], "claude_code");
+    assert_eq!(listed[0]["owes"], "ana");
+    assert_eq!(listed[0]["asker"], "bo");
+    assert_eq!(listed[0]["what"], "never answered");
+    assert_eq!(listed[0]["rel"], rel.as_str());
+}
+
+/// A session in the addressee's room is shown brain's copy, so it reports the copy's id: the
+/// slip is kept for the ask, in the room it was asked in. A post with no id is no ask.
+#[test]
+fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
+    let h = indexed(&[]);
+    h.run(&["room", "post", "--room", "lane-ana", "--as", "ana", "up"]);
+    h.run(&["room", "new", "--room", "lane-ana", "--as", "ana"]);
+    let posted = h.run(&[
+        "room",
+        "post",
+        "--room",
+        "lane-bo",
+        "--as",
+        "bo",
+        "For ana: the export is in.",
+    ]);
+    assert!(posted.contains("copied to lane-ana"), "{posted}");
+    let ask = posted.lines().next().unwrap().to_string();
+    let copy_id = fs::read_dir(h.vault.path().join("rooms/lane-ana"))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .find(|t| t.contains("\ncopy_of: "))
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("id: ").map(str::to_string))
+        })
+        .unwrap();
+    fs::write(
+        h.vault
+            .path()
+            .join("rooms/lane-bo/20261207T000000Z-by-hand.md"),
+        "For ana: written by hand.\n",
+    )
+    .unwrap();
+    let mut m = Mcp::start(&h);
+    assert_eq!(
+        m.text(
+            "report_slip",
+            json!({"room": "lane-ana", "post": copy_id, "owes": "ana"})
+        ),
+        ("Recorded as slip 1.".to_string(), false)
+    );
+    let (said, failed) = m.text(
+        "report_slip",
+        json!({"room": "lane-bo", "post": "rooms/lane-bo/20261207T000000Z-by-hand.md", "owes": "ana"}),
+    );
+    assert!(failed && said.contains("has no id"), "{said}");
+    drop(m);
+    let listed = h.json(&["slips", "--json"]);
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["room"], "lane-bo");
+    assert_eq!(listed[0]["rel"], ask.as_str());
+    assert_eq!(listed[0]["asker"], "bo");
 }
 
 /// A report needs only the activity store, so one made while brain rebuilds its record is kept.

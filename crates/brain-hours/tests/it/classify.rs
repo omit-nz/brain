@@ -312,6 +312,65 @@ fn web_longest_match_wins() {
 }
 
 #[test]
+fn an_ipv6_page_is_its_whole_address_with_or_without_a_port() {
+    let mut dir = two();
+    dir.clients[0].domains = vec!["[::1]".into()];
+    dir.projects = vec![project(
+        "kiln",
+        "b",
+        &[(SignKind::Url, "[2001:db8::1]/bolt")],
+    )];
+    let page = |url: &str| {
+        classify(
+            &seg(AppType::Browser, "a page", url, 0, 1),
+            &dir,
+            &Signals::default(),
+        )
+    };
+    assert_eq!(page("http://[::1]/x"), placed("a", None, Rule::Web));
+    assert_eq!(page("http://[::1]:8080/x"), placed("a", None, Rule::Web));
+    assert_eq!(
+        page("http://[2001:db8::1]:8080/bolt/kiln"),
+        placed("b", Some("kiln"), Rule::Web)
+    );
+    assert_eq!(
+        page("http://[2001:db8::1]:8080/boltcutters"),
+        Decision::default()
+    );
+    assert_eq!(page("http://[::2]/x"), Decision::default());
+}
+
+#[test]
+fn an_ipv6_rule_is_its_address_however_it_is_written() {
+    let mut dir = two();
+    dir.clients[0].domains = vec!["::1".into()];
+    dir.projects = vec![project(
+        "kiln",
+        "b",
+        &[
+            (SignKind::Url, "[2001:0DB8:0:0:0:0:0:1]:443/bolt"),
+            (SignKind::Url, "2001:0db8::2./x"),
+        ],
+    )];
+    let page = |url: &str| {
+        classify(
+            &seg(AppType::Browser, "a page", url, 0, 1),
+            &dir,
+            &Signals::default(),
+        )
+    };
+    assert_eq!(page("http://[::1]/x"), placed("a", None, Rule::Web));
+    assert_eq!(
+        page("https://[2001:db8::1]/bolt/kiln"),
+        placed("b", Some("kiln"), Rule::Web)
+    );
+    assert_eq!(
+        page("http://[2001:db8::2]/x/y"),
+        placed("b", Some("kiln"), Rule::Web)
+    );
+}
+
+#[test]
 fn two_clients_on_one_sign_place_nothing() {
     let mut dir = two();
     dir.clients[0].domains = vec!["example.test".into()];

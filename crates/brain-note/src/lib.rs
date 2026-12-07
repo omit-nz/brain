@@ -23,4 +23,4 @@ pub use links::wikilinks;
 pub use no_ai::kept_from_ai;
 pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};
-pub use vault::{Entry, Layout, MAX_NOTE_BYTES, Skip, Vault, Walk, under};
+pub use vault::{COPY_OF, Entry, Layout, MAX_NOTE_BYTES, Skip, Vault, Walk, is_room_copy, under};
