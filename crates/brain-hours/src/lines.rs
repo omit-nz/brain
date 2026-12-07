@@ -87,10 +87,11 @@ fn stamps<'a>(body: &'a str, name: &str) -> Vec<(i8, i8, &'a str)> {
                 let to = rest
                     .char_indices()
                     .map(|(i, c)| (end + i, c))
-                    .take_while(|(i, _)| *i < limit)
+                    .take_while(|(i, _)| *i <= limit)
                     .find(|(i, c)| ends_sentence(body, *i, *c))
                     .map(|(i, c)| i + usize::from(c == '.'))
-                    .or((body.len() <= limit).then_some(body.len()));
+                    .or(Some(body.len()))
+                    .filter(|to| to - from <= SENTENCE_BYTES);
                 sentence = Some((from, to));
                 to
             }
