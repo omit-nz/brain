@@ -154,9 +154,13 @@ with tempfile.TemporaryDirectory() as tmp:
           said)
 
     code, said = replay(user, "--week", "--rooms", str(vault / "rooms"), "--data",
-                        str(root / "no-such-folder"), "--me", "sam")
+                        str(home), "--me", "sam")
     check("a data folder with no reader files is refused, never counted as a quiet week",
           code != 0 and "holds no reader files" in said, said)
+    code, said = replay(user, "--week", "--rooms", str(vault), "--data", str(home / "data"),
+                        "--me", "sam")
+    check("a rooms folder with no posts is refused too",
+          code != 0 and "holds no room posts" in said, said)
 
     # dan's only read is days old and dan never posts.
     home = root / "stale-home"

@@ -287,6 +287,9 @@ def week(binary, root, rooms, data, now, me):
     if not any((data / "room-readers").glob("*.lock")):
         sys.exit(f"slips-replay: {data} holds no reader files (room-readers/): "
                  "give a copy of brain's data folder")
+    posts = written(rooms)
+    if not posts:
+        sys.exit(f"slips-replay: {rooms} holds no room posts: give a copy of the rooms/ folder")
     b = Brain(binary, root / "week", me)
     shutil.copytree(rooms, b.vault / "rooms")
     # Each reader's stamps and locks, and the seen sets, which live in a folder named as rooms.
@@ -297,7 +300,6 @@ def week(binary, root, rooms, data, now, me):
     # an ask counts only where a reader's lock is found under the name it was addressed to.
     stamps = len(list((b.data / "room-readers").glob("*.read")))
     since = (now - timedelta(days=7)).strftime("%Y%m%dT%H%M%SZ")
-    posts = written(rooms)
     addressed = sum(at >= since and opens_for(body) for at, _, _, body in posts)
     none = " (none: rooms read are taken from lock files, and no read has a time)"
     print(f"reader stamps: {stamps}{'' if stamps else none}")
