@@ -132,7 +132,7 @@ fn minute_of(posted: Timestamp, hour: i8, minute: i8, tz: &TimeZone) -> Option<i
 /// The client a post names for its room when its whole body is `client: <id or name>`.
 pub fn client_line(body: &str) -> Option<&str> {
     let value = body.trim().strip_prefix("client: ")?.trim();
-    (!value.is_empty() && !value.contains('\n')).then_some(value)
+    (!value.contains('\n')).then_some(value)
 }
 
 /// One pass's lines, and each room's client lines: room, when posted, value.
@@ -155,11 +155,17 @@ impl Lines {
         let Some(newest) = inside.map(|l| l.at_ms).max() else {
             return Default::default();
         };
-        let lines: Vec<Line> = self.lines.iter().filter(|l| l.at_ms == newest).cloned().collect();
+        let lines: Vec<Line> = self
+            .lines
+            .iter()
+            .filter(|l| l.at_ms == newest)
+            .cloned()
+            .collect();
         let client = |room: &str| {
-            let by_then = self.clients.iter().filter(|(r, posted, _)| {
-                r == room && *posted < newest + 60_000
-            });
+            let by_then = self
+                .clients
+                .iter()
+                .filter(|(r, posted, _)| r == room && *posted < newest + 60_000);
             let newest = by_then.max_by_key(|(_, posted, _)| *posted)?;
             Some((room.to_string(), newest.2.clone()))
         };

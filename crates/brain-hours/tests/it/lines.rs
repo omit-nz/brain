@@ -4,8 +4,8 @@ use brain_hours::{
     AppType, Client, Decision, Directory, DirectoryClient, Hours, Line, Lines, Project, Rule,
     Segment, Sign, SignKind, Signals, Switch, Typed, classify, client_line, lines, record,
 };
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
 use tempfile::TempDir;
 
 const MIN: i64 = 60_000;
@@ -15,7 +15,8 @@ fn tz() -> TimeZone {
 }
 
 fn at(local: &str) -> Timestamp {
-    format!("{local}[Pacific/Auckland]").parse().unwrap()
+    let zoned: Zoned = format!("{local}[Pacific/Auckland]").parse().unwrap();
+    zoned.timestamp()
 }
 
 fn ms(local: &str) -> i64 {
@@ -88,12 +89,29 @@ fn line_parse_shapes() {
         "Ana 09:60",
         "Ana 0914",
         "Ana 109:14",
+        "Ana 009:14",
+        "Ana +9:14",
+        "Ana 09:+5",
         "Ana\n09:14",
         "Ana said at 09:14",
     ] {
         assert_eq!(of(none), [], "{none}");
     }
-    assert_eq!(lines(&[(at("2026-12-07T10:30"), "r", "Ana 09:14")], "", &tz()), []);
+    assert_eq!(
+        lines(&[(at("2026-12-07T10:30"), "r", "Ana  09:14")], "", &tz()),
+        []
+    );
+    // The same minute quoted by two posts is a line each.
+    let posted = at("2026-12-07T10:30");
+    let relayed = [
+        (posted, "r1", "Ana 09:14: go"),
+        (posted, "r2", "Ana 09:14: go"),
+    ];
+    let rooms: Vec<String> = lines(&relayed, "ana", &tz())
+        .into_iter()
+        .map(|l| l.room)
+        .collect();
+    assert_eq!(rooms, ["r1", "r2"]);
 }
 
 #[test]
@@ -172,12 +190,26 @@ fn line_older_than_window_decides_nothing() {
 fn newest_client_line_before_the_minute_wins() {
     let clients = vec![
         ("r1".to_string(), 50 * MIN, "acme".to_string()),
-        ("r1".to_string(), 100 * MIN + 59_999, "bolt".to_string()),
+        ("r1".to_string(), 100 * MIN + 59_998, "bolt".to_string()),
         ("r1".to_string(), 101 * MIN, "later".to_string()),
-        ("r2".to_string(), 60 * MIN, "other-room".to_string()),
+        (
+            "r2".to_string(),
+            100 * MIN + 59_999,
+            "other-room".to_string(),
+        ),
     ];
     let all = Lines::new(vec![line(100, "r1", "said")], clients.clone());
-    assert_eq!(all.at(105 * MIN).1, [("r1".to_string(), "bolt".to_string())]);
+    assert_eq!(
+        all.at(105 * MIN).1,
+        [("r1".to_string(), "bolt".to_string())]
+    );
+    // One posted in the last millisecond of the minute is by then.
+    let last = vec![("r1".to_string(), 100 * MIN + 59_999, "acme".to_string())];
+    let all = Lines::new(vec![line(100, "r1", "said")], last);
+    assert_eq!(
+        all.at(105 * MIN).1,
+        [("r1".to_string(), "acme".to_string())]
+    );
     // A room with no client line by then names none.
     let all = Lines::new(vec![line(40, "r1", "said")], clients);
     assert!(all.at(45 * MIN).1.is_empty());
@@ -289,24 +321,42 @@ fn client_none_clears() {
 fn unknown_client_id_leaves_it_unplaced() {
     let said = [line(100, "r1", "Ana 09:14: yes, ship it")];
     assert_eq!(decided(&said, &[("r1", "zeta-9")]), Decision::default());
+    // Nor does a client no longer worked for, by its id or its name.
+    let mut dir = directory();
+    dir.clients[0].active = false;
+    for value in ["a", "Acme"] {
+        let signals = Signals {
+            lines: said.to_vec(),
+            room_clients: vec![("r1".into(), value.into())],
+            typed: None,
+        };
+        assert_eq!(classify(&terminal(), &dir, &signals), Decision::default());
+    }
 }
 
 #[test]
 fn client_line_by_name_folded() {
     let said = [line(100, "r1", "Ana 09:14: yes, ship it")];
     for value in ["Bolt & Co", "bolt and co", "BOLT &  CO."] {
-        assert_eq!(decided(&said, &[("r1", value)]), by_line("b", None), "{value}");
+        assert_eq!(
+            decided(&said, &[("r1", value)]),
+            by_line("b", None),
+            "{value}"
+        );
     }
     // An id is taken as written, before any name.
     let mut dir = directory();
-    dir.clients.push(client("acme", "Bolt"));
-    dir.clients.push(client("z", "acme"));
+    dir.clients.push(client("depot", "Bolt Yard"));
+    dir.clients.push(client("z", "Depot"));
     let signals = Signals {
         lines: said.to_vec(),
-        room_clients: vec![("r1".into(), "acme".into())],
+        room_clients: vec![("r1".into(), "depot".into())],
         typed: None,
     };
-    assert_eq!(classify(&terminal(), &dir, &signals), by_line("acme", None));
+    assert_eq!(
+        classify(&terminal(), &dir, &signals),
+        by_line("depot", None)
+    );
 }
 
 #[test]
@@ -335,13 +385,19 @@ fn line_rule_skips_browser_segments() {
             app_type: app,
             ..terminal()
         };
-        assert_eq!(classify(&window, &directory(), &signals), Decision::default());
+        assert_eq!(
+            classify(&window, &directory(), &signals),
+            Decision::default()
+        );
     }
     let editor = Segment {
         app_type: AppType::Editor,
         ..terminal()
     };
-    assert_eq!(classify(&editor, &directory(), &signals), by_line("a", None));
+    assert_eq!(
+        classify(&editor, &directory(), &signals),
+        by_line("a", None)
+    );
 }
 
 #[test]
@@ -360,7 +416,10 @@ fn a_line_decides_before_the_repository() {
             branch: None,
         }),
     };
-    assert_eq!(classify(&terminal(), &directory, &signals), by_line("a", None));
+    assert_eq!(
+        classify(&terminal(), &directory, &signals),
+        by_line("a", None)
+    );
     signals.lines.clear();
     let got = classify(&terminal(), &directory, &signals);
     assert_eq!(got.rule, Some(Rule::Repository));
@@ -381,7 +440,11 @@ fn line_text_never_reaches_hours_db() {
     let canary = "plover-quartz-seven";
     let signals = |_: i64| {
         Ok(Signals {
-            lines: vec![line(100, "room-plover", &format!("Ana 09:14: Acme, {canary}"))],
+            lines: vec![line(
+                100,
+                "room-plover",
+                &format!("Ana 09:14: Acme, {canary}"),
+            )],
             room_clients: vec![("room-plover".into(), "a".into())],
             typed: None,
         })
