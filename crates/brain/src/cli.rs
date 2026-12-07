@@ -335,6 +335,21 @@ enum RoomAction {
     },
     /// The rooms, with how many posts each holds and when the newest came.
     List,
+    /// Each new post as one line as it lands, until the reader goes; the reader's own posts are
+    /// passed over.
+    Watch {
+        #[arg(long, default_value = room::DEFAULT_ROOM)]
+        room: String,
+        /// Who is reading; the name brain was set up with unless given.
+        #[arg(long = "as")]
+        reader: Option<String>,
+        /// Only posts that name the reader.
+        #[arg(long)]
+        named: bool,
+        /// Stop after the first wake that prints a post.
+        #[arg(long)]
+        once: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1108,19 +1123,20 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         }
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);
-            let text = room::read_new(&vault, &dirs.data, &name, &reader, |page| {
-                let mut lines = post_lines(page);
-                if page.posts.is_empty() {
-                    lines.push(format!("nothing new in {name}"));
-                }
-                if page.more > 0 {
-                    lines.push(format!(
-                        "{} more not shown; run brain room new again",
-                        page.more
-                    ));
-                }
-                (lines.join("\n"), page.posts.len())
-            })?;
+            let text =
+                room::read_new(&vault, &dirs.data, &name, &reader, room::keep_all, |page| {
+                    let mut lines = post_lines(page);
+                    if page.posts.is_empty() {
+                        lines.push(format!("nothing new in {name}"));
+                    }
+                    if page.more > 0 {
+                        lines.push(format!(
+                            "{} more not shown; run brain room new again",
+                            page.more
+                        ));
+                    }
+                    (lines.join("\n"), page.posts.len())
+                })?;
             println!("{}", terminal(&text));
         }
         RoomAction::Read { room: name, last } => {
@@ -1147,6 +1163,23 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 };
                 println!("{}", terminal(&line));
             }
+        }
+        RoomAction::Watch {
+            room: name,
+            reader,
+            named,
+            once,
+        } => {
+            let reader = reader.unwrap_or(config.me);
+            crate::room_watch::watch(
+                &vault,
+                &dirs.data,
+                &name,
+                &reader,
+                named,
+                once,
+                &mut std::io::stdout().lock(),
+            )?;
         }
     }
     Ok(())
