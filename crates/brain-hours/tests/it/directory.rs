@@ -122,6 +122,22 @@ fn loosening_waits_for_an_answer() {
     assert!(!h.directory().unwrap().client("c2").unwrap().no_ai);
 }
 
+/// A client removed while its removal's window is open: the yes finds nothing left to do.
+#[test]
+fn a_yes_after_its_client_went_is_no_error() {
+    let (_d, h) = hours();
+    h.client_add(&client("c1", "Acme", true)).unwrap();
+    h.client_mark("c1", false, 5).unwrap();
+    h.client_remove("c1", 6).unwrap();
+    let unmark = h.loosen_waiting().unwrap().unwrap();
+    h.loosen_answer(unmark.id, true).unwrap();
+    let remove = h.loosen_waiting().unwrap().unwrap();
+    assert_eq!(remove.kind, LoosenKind::Remove);
+    assert_eq!(h.client_remove("c1", 7).unwrap(), Loosen::Done);
+    h.loosen_answer(remove.id, true).unwrap();
+    assert!(h.directory().unwrap().client("c1").is_none());
+}
+
 #[test]
 fn a_yes_to_a_client_marked_again_since_unmarks_only_what_was_asked() {
     let (_d, h) = hours();

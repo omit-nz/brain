@@ -233,7 +233,8 @@ impl Hours {
             )
             .optional()?
         else {
-            bail!("no request {request} is waiting");
+            // Answered already, or its client removed while the window was open.
+            return Ok(());
         };
         tx.execute(
             "UPDATE loosen_requests SET answer = ?2 WHERE id = ?1",
