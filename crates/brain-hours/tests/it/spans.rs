@@ -474,12 +474,10 @@ fn by_source_splits_a_clients_minutes() {
 #[test]
 fn hours_error_is_not_zero() {
     let (d, h) = hours();
+    // Windows removes no file a connection holds.
     drop(h);
-    let h = Hours::open_in(d.path(), tz()).unwrap();
     std::fs::remove_file(d.path().join("hours.db")).unwrap();
     std::fs::create_dir(d.path().join("hours.db")).unwrap();
-    // The connection still holds the old file; a fresh one cannot open a folder.
-    drop(h);
     assert!(Hours::open_in(d.path(), tz()).is_err());
 }
 
