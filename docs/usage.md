@@ -24,6 +24,8 @@ A question no note answered is kept as a gap, with its words, so brain can tell 
 
 When an AI session finds that brain missed, buried, misdated or got wrong something, its `report_miss` call keeps a miss in `activity.db` too: the search, what the session expected, what was true and where the truth lives, in the session's words. Misses stay on your machine until you delete `activity.db`, no report reads them, and they change no note. `brain misses` lists them, and `brain misses cases` turns them into search test cases.
 
+From the next release, `activity.db` also keeps the slips: asks posted in a room for a session that was never shown them, or shown and never answered ([rooms.md](rooms.md)). Each holds the ask's room, its author, who it was for, when it was posted, its first line and its path, and for one an AI session reported, what it said went wrong. Slips stay on your machine and no report reads them.
+
 ## Seeing the counts and switching sending off
 
 `brain usage` says whether sending is on and where to, then today's counts, one `kind  door  n` line each, then every report sent: its day, when it was made and what came of it, the report exactly as it left, and its signature.

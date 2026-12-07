@@ -1,5 +1,6 @@
 //! `brain`: exit 0 when it worked, 1 on an error, 2 on a usage mistake.
 
+mod asks;
 mod calls;
 mod capture;
 mod cli;
@@ -30,6 +31,7 @@ mod runtime;
 mod sessions;
 mod setup;
 mod share;
+mod slips;
 mod tutorial;
 mod usage;
 mod whatsapp;

@@ -284,6 +284,14 @@ impl Index {
                     }
                     out.skipped.push((key, Skip::Credential));
                 }
+                // A room copy is its original's words again, in another room.
+                Ok(raw) if brain_note::is_room_copy(&rel, &raw) => {
+                    if let Some(i) = at {
+                        untouched.insert(i);
+                        unsearched.push(records[i].id);
+                    }
+                    out.skipped.push((key, Skip::RoomCopy));
+                }
                 // W5.
                 Ok(raw) => {
                     let note = Note::parse(&rel, &raw, place);

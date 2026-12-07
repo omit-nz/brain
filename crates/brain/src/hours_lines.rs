@@ -147,7 +147,7 @@ mod tests {
         }
 
         fn post(&self, room: &str, time: &str, text: &str) {
-            room::post(&self.vault, room, "chief", at(time), text, None).unwrap();
+            room::write(&self.vault, room, "chief", at(time), text, None, &[]).unwrap();
         }
 
         /// One pass over the terminal segment: what it wrote, and the client its span was

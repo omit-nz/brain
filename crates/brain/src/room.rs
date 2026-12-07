@@ -8,21 +8,31 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_note::{Frontmatter, MAX_NOTE_BYTES, Split, Vault, rel_key, text_of};
+use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
 };
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 
+use crate::asks;
 use crate::capture::slug;
+use crate::slips;
 
 pub const DEFAULT_ROOM: &str = "squads";
 pub(crate) const ROOMS: &str = "rooms";
+/// Where each reader of a room keeps its lock, its watch mark and its last-read stamp.
+pub(crate) const READERS: &str = "room-readers";
 const TITLE_CHARS: usize = 80;
 const MAX_TITLE_CHARS: usize = 200;
 /// Posts shown by one `new`.
 pub const PAGE: usize = 50;
+
+/// The frontmatter keys of a slip brain posts: the ask's id, and who was not shown it.
+/// For a copy: the room its original was posted in.
+pub(crate) const POSTED_IN: &str = "posted_in";
+pub(crate) const SLIP_OF: &str = "slip_of";
+pub(crate) const OWES: &str = "owes";
 
 /// A room name: `^[a-z0-9][a-z0-9-]{0,39}$`. Anything else is refused, never rewritten, so a
 /// name can never reach outside `rooms/`.
@@ -49,11 +59,14 @@ pub fn check_name(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A post just written: its vault path, id and title.
+/// A post just written: its vault path, id and title, the rooms a copy went to for an addressee
+/// who reads elsewhere, and each copy that could not be made, with why.
 pub struct Posted {
     pub rel: String,
     pub id: uuid::Uuid,
     pub title: String,
+    pub copies: Vec<String>,
+    pub failed: Vec<(String, String)>,
 }
 
 /// Whether `text` names `name`: the name in any case, with no letter or digit against either end.
@@ -76,16 +89,96 @@ fn first_line(text: &str) -> String {
     line.unwrap_or_default().chars().take(TITLE_CHARS).collect()
 }
 
-/// Writes `text` as a post by `author` into `room`, named
-/// `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then `-1`, `-2` and on, taking the
-/// first name no file holds, so two writers in one second never overwrite each other.
+/// Writes `text` as a post by `author` into `room`, and a copy of it into the room each
+/// addressee reads when that is not `room` (see `asks`). An addressee that has read nothing for
+/// `asks::LIVE` refuses the whole post before anything is written: nobody would see it. A copy
+/// that cannot be made leaves the post posted and is named in `failed`, so a retry never posts
+/// twice.
+#[allow(clippy::too_many_arguments)]
 pub fn post(
+    vault: &Vault,
+    data: &Path,
+    room: &str,
+    author: &str,
+    me: &str,
+    now: Timestamp,
+    text: &str,
+    title: Option<&str>,
+) -> anyhow::Result<Posted> {
+    // A post that could never be written is refused as such, before anyone is looked up.
+    check_room(room)?;
+    check_name(author)?;
+    let mut homes: Vec<String> = Vec::new();
+    let names = asks::addressees(text, me);
+    // Read once a post, not once an addressee; a post with none reads nothing.
+    let readers = (!names.is_empty())
+        .then(|| asks::Readers::load(vault, data))
+        .transpose()?;
+    for name in &names {
+        let readings = readers
+            .as_ref()
+            .map(|r| r.of(data, name))
+            .unwrap_or_default();
+        if readings.is_empty() || asks::reads(&readings, room) {
+            continue;
+        }
+        if let Some(last) = asks::last_read(&readings)
+            && now.duration_since(last) > asks::LIVE
+        {
+            let mut rooms: Vec<&str> = Vec::new();
+            for r in &readings {
+                if asks::reads(&readings, &r.room) && !rooms.contains(&r.room.as_str()) {
+                    rooms.push(&r.room);
+                }
+            }
+            anyhow::bail!(
+                "{name} has read nothing since {} (it reads {}); nobody would see this",
+                last.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                rooms.join(", ")
+            );
+        }
+        if !homes.contains(&readings[0].room) {
+            homes.push(readings[0].room.clone());
+        }
+    }
+    let mut posted = write(vault, room, author, now, text, title, &[])?;
+    let id = posted.id.to_string();
+    for home in homes {
+        // A room someone removed stays removed.
+        let made = if vault.root.join(folder(&home)).is_dir() {
+            write(
+                vault,
+                &home,
+                author,
+                now,
+                text,
+                Some(&posted.title),
+                &[(COPY_OF, &id), (POSTED_IN, room)],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"))
+        } else {
+            Err("its room is gone".to_string())
+        };
+        match made {
+            Ok(()) => posted.copies.push(home),
+            Err(why) => posted.failed.push((home, why)),
+        }
+    }
+    Ok(posted)
+}
+
+/// Writes one post file, named `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then
+/// `-1`, `-2` and on, taking the first name no file holds, so two writers in one second never
+/// overwrite each other. `extra` adds frontmatter after the post's own keys.
+pub(crate) fn write(
     vault: &Vault,
     room: &str,
     author: &str,
     now: Timestamp,
     text: &str,
     title: Option<&str>,
+    extra: &[(&str, &str)],
 ) -> anyhow::Result<Posted> {
     check_room(room)?;
     check_name(author)?;
@@ -110,7 +203,10 @@ pub fn post(
         ("title", title.clone()),
         // Until rooms have permissions, a post never reaches colleague search or a sync.
         ("visibility", "private".to_string()),
-    ] {
+    ]
+    .into_iter()
+    .chain(extra.iter().map(|(k, v)| (*k, v.to_string())))
+    {
         fm.set(key, &value)
             .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
     }
@@ -139,6 +235,8 @@ pub fn post(
                     rel: rel_key(&rel),
                     id,
                     title,
+                    copies: Vec::new(),
+                    failed: Vec::new(),
                 });
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -216,6 +314,12 @@ pub struct Message {
     pub posted: String,
     pub title: String,
     pub body: String,
+    /// The id of the post this one is brain's copy of, for a copy.
+    pub copy_of: Option<String>,
+    /// For a copy: the room its original was posted in.
+    pub posted_in: Option<String>,
+    /// For a slip brain posted: the ask's id, and who was not shown it.
+    pub slip_of: Option<(String, String)>,
 }
 
 pub struct Post {
@@ -264,12 +368,15 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
             title
         },
         body: split.body.to_string(),
+        copy_of: Some(get(COPY_OF)).filter(|c| !c.is_empty()),
+        posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
+        slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
     })
 }
 
 /// Where `reader`'s seen set for `room` lives, under brain's data folder: named by a hash, so
 /// any name is a safe file name and two pairs never share a file.
-fn seen_file(room: &str, reader: &str) -> PathBuf {
+pub(crate) fn seen_file(room: &str, reader: &str) -> PathBuf {
     Path::new(ROOMS).join(reader_key(room, reader))
 }
 
@@ -281,7 +388,7 @@ fn reader_key(room: &str, reader: &str) -> String {
 /// A file of one reader of one room's own, under brain's data folder, apart from its seen set
 /// so a seen set that cannot be written never stops a reader taking its lock.
 pub(crate) fn reader_file(room: &str, reader: &str, kind: &str) -> PathBuf {
-    Path::new("room-readers").join(format!("{}.{kind}", reader_key(room, reader)))
+    Path::new(READERS).join(format!("{}.{kind}", reader_key(room, reader)))
 }
 
 fn lock_file(room: &str, reader: &str) -> PathBuf {
@@ -300,11 +407,14 @@ pub fn keep_all(_: &Post) -> bool {
 /// unseen. A set rather than a last-seen mark, so a post written late in a second already read is
 /// still new. One read at a time for each reader of a room: two sessions under one name would
 /// otherwise both be shown the same page, while a reader slow to take its reply holds up no other.
+/// Each read stamps the reader with `now`, so an addressed post can tell a reader still there,
+/// a watch included, from one long gone.
 pub fn read_new<T>(
     vault: &Vault,
     data: &Path,
     room: &str,
     reader: &str,
+    now: Timestamp,
     keep: impl Fn(&Post) -> bool,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
@@ -312,7 +422,15 @@ pub fn read_new<T>(
     check_name(reader)?;
     create_dir_private(data)?;
     let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
-    let seen = read_seen(data, room, reader)?;
+    let stamp = format!("{}\n{room}\n{reader}\n", now.strftime("%Y-%m-%dT%H:%M:%SZ"));
+    // A stamp that cannot be written costs only how live this reader looks, never its read.
+    let _ = write_atomic(
+        data,
+        &reader_file(room, reader, "read"),
+        stamp.as_bytes(),
+        Privacy::Private,
+    );
+    let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
     let mut posts: Vec<Post> = names
         .iter()
@@ -328,8 +446,13 @@ pub fn read_new<T>(
     posts.truncate(PAGE);
     let page = Page { posts, more };
     let (out, shown) = render(&page);
-    let shown: BTreeSet<&String> = page.posts[..shown].iter().map(|p| &p.file).collect();
-    save_seen(data, room, reader, &names, &seen, &shown)?;
+    let shown = &page.posts[..shown];
+    let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
+    save_seen(data, room, reader, &names, &seen, &files)?;
+    slips::keep_asked(
+        data,
+        shown.iter().filter_map(|p| slips::asked_of(p, reader)),
+    );
     Ok(out)
 }
 
@@ -346,7 +469,7 @@ pub fn mark_seen(
         return Ok(());
     }
     let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
-    let seen = read_seen(data, room, reader)?;
+    let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
     save_seen(
         data,
@@ -358,7 +481,7 @@ pub fn mark_seen(
     )
 }
 
-fn read_seen(data: &Path, room: &str, reader: &str) -> anyhow::Result<BTreeSet<String>> {
+pub(crate) fn seen_by(data: &Path, room: &str, reader: &str) -> anyhow::Result<BTreeSet<String>> {
     let at = data.join(seen_file(room, reader));
     // Read as far as it goes: a damaged line only means its post is shown again.
     match fs::read(&at) {
@@ -399,6 +522,21 @@ fn save_seen(
     })
 }
 
+/// Every post in `room` whose file name dates it at or after `from`, in posting order, read: a
+/// window of a busy room without reading its older posts.
+pub(crate) fn posts_since(vault: &Vault, room: &str, from: Timestamp) -> anyhow::Result<Vec<Post>> {
+    let from = from.strftime("%Y%m%dT%H%M%SZ").to_string();
+    Ok(post_names(vault, room)?
+        .into_iter()
+        .filter(|n| n.get(..16).is_some_and(|t| t >= from.as_str()))
+        .map(|file| Post {
+            read: read_post(vault, room, &file),
+            rel: rel_key(&folder(room).join(&file)),
+            file,
+        })
+        .collect())
+}
+
 /// The last `last` posts in `room`, oldest of them first, whoever has been shown them: no
 /// reader's seen set is read or written, so a read takes nothing from `new`.
 pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page> {
@@ -429,7 +567,7 @@ pub struct RoomInfo {
 }
 
 /// When a post named `20261126T080000Z-...` was posted.
-fn posted_at(file: &str) -> Option<Timestamp> {
+pub(crate) fn posted_at(file: &str) -> Option<Timestamp> {
     let t = file.get(..16)?;
     let zoned = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
         .ok()?
@@ -466,6 +604,9 @@ pub fn all_posts(vault: &Vault) -> anyhow::Result<AllPosts> {
         }
         for file in post_names(vault, &room)? {
             match (posted_at(&file), read_post(vault, &room, &file)) {
+                // A copy is its original again, as search leaves it out, and a slip quotes one.
+                (Some(_), Ok(message))
+                    if message.copy_of.is_some() || message.slip_of.is_some() => {}
                 (Some(at), Ok(message)) => out.posts.push((at, message)),
                 _ => out.unreadable += 1,
             }
@@ -531,7 +672,7 @@ mod tests {
     }
 
     fn say_in(vault: &Vault, room: &str, time: &str, body: &str) {
-        post(vault, room, "ana", time.parse().unwrap(), body, None).unwrap();
+        write(vault, room, "ana", time.parse().unwrap(), body, None, &[]).unwrap();
     }
 
     /// A file under the rooms folder, written as another program would.
@@ -566,6 +707,50 @@ mod tests {
     }
 
     #[test]
+    fn all_posts_leaves_out_a_copy() {
+        let (_dir, vault) = vault();
+        say_in(&vault, "kiln", EIGHT, "For deck: yes, ship it.");
+        let at = EIGHT.parse().unwrap();
+        let of = [(COPY_OF, "an id"), (POSTED_IN, "kiln")];
+        write(
+            &vault,
+            "deck",
+            "ana",
+            at,
+            "For deck: yes, ship it.",
+            None,
+            &of,
+        )
+        .unwrap();
+        let all = all_posts(&vault).unwrap();
+        assert_eq!(
+            bodies(&all),
+            [said("kiln", EIGHT, "For deck: yes, ship it.")]
+        );
+        assert_eq!(all.unreadable, 0);
+    }
+
+    #[test]
+    fn all_posts_leaves_out_a_slip() {
+        let (_dir, vault) = vault();
+        let at = EIGHT.parse().unwrap();
+        let of = [(SLIP_OF, "an id"), (OWES, "deck")];
+        write(
+            &vault,
+            "kiln",
+            "brain",
+            at,
+            "Slip: ana asked deck.",
+            None,
+            &of,
+        )
+        .unwrap();
+        let all = all_posts(&vault).unwrap();
+        assert!(bodies(&all).is_empty());
+        assert_eq!(all.unreadable, 0);
+    }
+
+    #[test]
     fn all_posts_skips_an_unreadable_post() {
         let (_dir, vault) = vault();
         say_in(&vault, "kiln", EIGHT, "first");
@@ -586,7 +771,7 @@ mod tests {
     const AT: &str = "2026-11-26T08:00:00Z";
 
     fn say(vault: &Vault, author: &str, text: &str) {
-        post(vault, "r", author, AT.parse().unwrap(), text, None).unwrap();
+        write(vault, "r", author, AT.parse().unwrap(), text, None, &[]).unwrap();
     }
 
     /// The authors of what one `new` shows `reader`, and how many more wait.
@@ -596,14 +781,22 @@ mod tests {
         reader: &str,
         keep: impl Fn(&Post) -> bool,
     ) -> (Vec<String>, usize) {
-        read_new(vault, data, "r", reader, keep, |page| {
-            let names = page
-                .posts
-                .iter()
-                .map(|p| p.read.as_ref().unwrap().author.clone())
-                .collect();
-            ((names, page.more), page.posts.len())
-        })
+        read_new(
+            vault,
+            data,
+            "r",
+            reader,
+            AT.parse().unwrap(),
+            keep,
+            |page| {
+                let names = page
+                    .posts
+                    .iter()
+                    .map(|p| p.read.as_ref().unwrap().author.clone())
+                    .collect();
+                ((names, page.more), page.posts.len())
+            },
+        )
         .unwrap()
     }
 
@@ -666,7 +859,7 @@ mod tests {
         let (root, d) = (v.root.clone(), data.path().to_path_buf());
         let one = std::thread::spawn(move || {
             let v = Vault::open(&root).unwrap();
-            read_new(&v, &d, "r", "one", keep_all, |page| {
+            read_new(&v, &d, "r", "one", AT.parse().unwrap(), keep_all, |page| {
                 inside.send(()).unwrap();
                 released.recv().unwrap();
                 ((), page.posts.len())

@@ -237,6 +237,56 @@ fn a_weaker_reading_leaves_a_placed_span() {
     assert_eq!(h.put_span(&person).unwrap(), Put::Replaced);
 }
 
+/// The app rule is last in the order: a span it placed is kept when nothing decides, and any
+/// rule above it corrects it.
+#[test]
+fn the_app_rule_is_read_back_as_the_last_rule() {
+    let (_d, h) = hours();
+    let rules = |client: Option<&str>, rule| Span {
+        rule,
+        app_type: AppType::Other,
+        ..span("k", 0, 10, client, Source::Rules)
+    };
+    h.put_span(&rules(Some("a"), Some(Rule::App))).unwrap();
+    assert_eq!(h.put_span(&rules(None, None)).unwrap(), Put::Kept);
+    assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (10, 0));
+    let title = rules(Some("b"), Some(Rule::Title));
+    assert_eq!(h.put_span(&title).unwrap(), Put::Replaced);
+    assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (0, 10));
+}
+
+/// The app's time is read again once the app is a terminal or an editor: the capture and the
+/// sign that placed it are still there to read. Time placed by what was typed, or by a title,
+/// is kept through a change of kind and back, since what was typed may be gone.
+#[test]
+fn an_app_span_whose_app_is_now_a_terminal_is_read_again() {
+    let (_d, h) = hours();
+    let rules = |client: Option<&str>, rule, app_type| Span {
+        rule,
+        app_type,
+        ..span("k", 0, 10, client, Source::Rules)
+    };
+    for now in [AppType::Terminal, AppType::Editor] {
+        h.put_span(&rules(Some("a"), Some(Rule::App), AppType::Other))
+            .unwrap();
+        let again = rules(None, None, now);
+        assert_eq!(h.put_span(&again).unwrap(), Put::Replaced, "{now:?}");
+        assert_eq!(minutes(&h, "a"), 0, "{now:?}");
+    }
+    for (rule, was, now) in [
+        (Rule::Repository, AppType::Terminal, AppType::Other),
+        (Rule::Line, AppType::Editor, AppType::Browser),
+        (Rule::Title, AppType::Other, AppType::Terminal),
+    ] {
+        h.put_span(&rules(Some("a"), Some(rule), was)).unwrap();
+        for app_type in [now, was] {
+            let again = rules(None, None, app_type);
+            assert_eq!(h.put_span(&again).unwrap(), Put::Kept, "{rule:?}");
+            assert_eq!(minutes(&h, "a"), 10, "{rule:?}");
+        }
+    }
+}
+
 /// Time the person placed on a client since removed is theirs to place again, not a client
 /// with no name.
 #[test]

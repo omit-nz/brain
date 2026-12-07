@@ -137,7 +137,7 @@ pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> 
 }
 
 /// Writes `bytes` to a temporary file, flushes it, and renames it to `rel`. `check` is asked
-/// before any folder is made and again before the rename.
+/// before any folder is made and again before each try at the rename.
 fn write_checked(
     root: &Path,
     rel: &Path,
@@ -159,9 +159,11 @@ fn write_checked(
         tmp.as_file().set_permissions(p)?;
     }
     tmp.as_file().sync_all()?;
-    check(&path)?;
-    tmp.persist(&path).map_err(|e| e.error)?;
-    Ok(())
+    let (file, from) = tmp.keep().map_err(|e| e.error)?;
+    drop(file);
+    rename_when_free(&from, &path, || check(&path)).inspect_err(|_| {
+        let _ = fs::remove_file(&from);
+    })
 }
 
 /// Writes a new file at `rel`, whole or not at all, and never over one that exists: a file that
@@ -265,8 +267,14 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
 /// one, never a mix. A link at `to` is replaced, never followed. On Windows a file another
 /// process holds open cannot be replaced, so the rename is tried again for up to five seconds.
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    rename_when_free(from, to, || Ok(()))
+}
+
+/// `replace_file`, asking `check` before every try: the file may be saved while brain waits.
+fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let mut tries = 0;
     loop {
+        check()?;
         match fs::rename(from, to) {
             Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied && tries < 50 => {
                 tries += 1;

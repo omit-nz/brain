@@ -17,13 +17,14 @@ fn the_list_round_trips_through_the_command() {
     h.run(&["clients", "contact", "c1", "ana@acme.example.test"]);
     h.run(&["clients", "project", "p1", "c1", "Acme app"]);
     h.run(&["clients", "sign", "p1", "repo", "git.example.test/acme/app"]);
+    h.run(&["clients", "sign", "p1", "app", "com.example.chat"]);
     let list = h.run(&["clients"]);
     assert!(
         list.contains("c1  Acme  acme.example.test  1 contacts"),
         "{list}"
     );
     assert!(
-        list.contains("p1  Acme app  repo git.example.test/acme/app"),
+        list.contains("p1  Acme app  app com.example.chat, repo git.example.test/acme/app"),
         "{list}"
     );
     assert!(!list.contains("ana@"), "a contact is never listed: {list}");

@@ -46,6 +46,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
+      # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
+      - if: matrix.os != 'windows-2025'
+        run: python3 -I scripts/slips-replay.test.py target/debug/brain
       # Dev dependencies can turn a feature on for the tests alone, so ask what the shipped build has.
       - name: The shipped TLS prefers the post-quantum hybrid
         run: |

@@ -149,8 +149,16 @@ fn branch<'a>(typed: &Typed, dir: &'a Directory) -> Vec<Fit<'a>> {
     signs.map(|(p, prefix)| fit(prefix.len(), p)).collect()
 }
 
+fn app<'a>(seg: &Segment, dir: &'a Directory) -> Vec<Fit<'a>> {
+    let signs = signs(dir, SignKind::App);
+    let signs =
+        signs.filter(|(_, app)| !app.is_empty() && app.eq_ignore_ascii_case(&seg.bundle_id));
+    signs.map(|(p, _)| fit(0, p)).collect()
+}
+
 fn web<'a>(url: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
-    let Some((host, path)) = split_web_url(url) else {
+    // A page with no host is no site's, whatever a rule left blank would match.
+    let Some((host, path)) = split_web_url(url).filter(|(host, _)| !host.is_empty()) else {
         return Vec::new();
     };
     let path = path.trim_start_matches('/').to_ascii_lowercase();
@@ -208,20 +216,21 @@ fn lines<'a>(signals: &Signals, dir: &'a Directory) -> Vec<Fit<'a>> {
 
 /// The client `seg` was for, by the first rule that decides: what the person's sessions quote
 /// them deciding, the repository the person typed into, that session's branch, the page's
-/// address, the window title's words. A quote, and what was typed into a session, place only a
-/// terminal or an editor.
+/// address, the window title's words, the app. A quote, and what was typed into a session, place
+/// only a terminal or an editor; the app never places either.
 pub fn classify(seg: &Segment, dir: &Directory, signals: &Signals) -> Decision {
     if seg.private {
         return Decision::default();
     }
-    let at_keys = matches!(seg.app_type, AppType::Terminal | AppType::Editor);
-    let typed = signals.typed.as_ref().filter(|_| at_keys);
+    let places = |rule: Rule| rule.places(seg.app_type);
+    let typed = signals.typed.as_ref().filter(|_| places(Rule::Repository));
     let by = |fits, rule| longest(fits).map(|fit| decided(fit, rule));
-    None.or_else(|| by(at_keys.then(|| lines(signals, dir))?, Rule::Line))
+    None.or_else(|| by(places(Rule::Line).then(|| lines(signals, dir))?, Rule::Line))
         .or_else(|| by(repository(typed?, dir), Rule::Repository))
         .or_else(|| by(branch(typed?, dir), Rule::Branch))
         .or_else(|| by(web(&seg.url, dir), Rule::Web))
         .or_else(|| by(named(&fold(&seg.title), dir), Rule::Title))
+        .or_else(|| by(places(Rule::App).then(|| app(seg, dir))?, Rule::App))
         .unwrap_or_default()
 }
 

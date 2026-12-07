@@ -3,6 +3,8 @@
 //! only the segment rows and the kind of each app: a title or an address is held for the pass
 //! and written nowhere.
 
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use brain_hours::{AppType, FILE, Hours, Segment, record};
@@ -22,8 +24,8 @@ use crate::{hours_lines, sessions};
 const SINCE: &str = "bridge_since";
 
 /// The directory's count of its changes, which the store keeps, and what the last pass placed
-/// by, that count and the capture's file: while either differs, a pass reads from the oldest
-/// segment again.
+/// by: that count, the capture's file and every app of a kind other than other. While any differs,
+/// a pass reads from the oldest segment again.
 const DIRECTORY: &str = "directory_version";
 const PLACED_BY: &str = "bridge_placed_by";
 
@@ -184,13 +186,27 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     };
     // Read before the directory is: a change that lands during the pass leaves the counts apart.
     let version = hours.setting(DIRECTORY)?.unwrap_or_default();
-    let placing_by = format!("{version} {}", old.display());
     let placed_by = hours.setting(PLACED_BY)?;
-    let since = hours
-        .setting(SINCE)?
-        .filter(|_| placed_by.as_ref() == Some(&placing_by))
-        .and_then(|ms| ms.parse().ok());
-    let (segments, unreadable_segments) = match read(old, since, now, &config.hours.terminals) {
+    let since = hours.setting(SINCE)?;
+    let read = || {
+        let conn = open(old)?;
+        let kinds = kinds(&conn, &config.hours.terminals).map_err(|e| gap(Some(&e)))?;
+        // An app of kind other reads as an app the capture has no row for, so a new one, or one
+        // retyped between those two, changes nothing a pass reads.
+        let mut hash = DefaultHasher::new();
+        for (bundle_id, kind) in &kinds {
+            if *kind != Some(AppType::Other) {
+                (bundle_id, kind.map(AppType::as_str)).hash(&mut hash);
+            }
+        }
+        let placing_by = format!("{version} {} {:016x}", old.display(), hash.finish());
+        let since = since
+            .filter(|_| placed_by.as_ref() == Some(&placing_by))
+            .and_then(|ms| ms.parse().ok());
+        let read = segments(&conn, since, now, &kinds).map_err(|e| gap(Some(&e)))?;
+        Ok::<_, Gap>((read, placing_by))
+    };
+    let ((segments, unreadable_segments), placing_by) = match read() {
         Ok(read) => read,
         Err(gap) => {
             hours.set_setting(GAP, Some(gap.word()))?;
@@ -233,18 +249,12 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     counted
 }
 
-fn read(
-    old: &Path,
-    since_ms: Option<i64>,
-    now: Timestamp,
-    terminals: &[String],
-) -> Result<(Vec<Segment>, usize), Gap> {
-    let conn = match db::open_read_only(old) {
-        Ok(Some(conn)) => conn,
-        Ok(None) => return Err(Gap::Missing),
-        Err(e) => return Err(gap(e.downcast_ref())),
-    };
-    segments(&conn, since_ms, now, terminals).map_err(|e| gap(Some(&e)))
+fn open(old: &Path) -> Result<Connection, Gap> {
+    match db::open_read_only(old) {
+        Ok(Some(conn)) => Ok(conn),
+        Ok(None) => Err(Gap::Missing),
+        Err(e) => Err(gap(e.downcast_ref())),
+    }
 }
 
 fn gap(e: Option<&rusqlite::Error>) -> Gap {
@@ -254,6 +264,37 @@ fn gap(e: Option<&rusqlite::Error>) -> Gap {
     }
 }
 
+/// The kind of each app, by its bundle id in lowercase, as the capture compares them; `None` for
+/// a kind kept in a form no kind has, which leaves that app's segments unread. An app the
+/// config's `terminals` names is a terminal whatever the capture keeps.
+fn kinds(
+    conn: &Connection,
+    terminals: &[String],
+) -> rusqlite::Result<BTreeMap<String, Option<AppType>>> {
+    let mut apps = conn.prepare("SELECT bundle_id, type FROM screen_apps")?;
+    let rows = apps.query_map([], |r| {
+        let app_type = r
+            .get::<_, Option<String>>(1)
+            .map(|t| AppType::parse(&t.unwrap_or_default()));
+        Ok((r.get::<_, String>(0)?, app_type.ok()))
+    })?;
+    let mut kinds = BTreeMap::new();
+    for row in rows {
+        match row {
+            Ok((bundle_id, app_type)) => {
+                kinds.insert(bundle_id.to_ascii_lowercase(), app_type);
+            }
+            Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
+            // An app row with no bundle id is no segment's.
+            Err(_) => {}
+        }
+    }
+    for terminal in terminals {
+        kinds.insert(terminal.to_ascii_lowercase(), Some(AppType::Terminal));
+    }
+    Ok(kinds)
+}
+
 /// The closed segments that ended since the day before `since_ms`, and how many rows were left
 /// out because a value in them is not what a segment keeps. The capture keeps seconds; hours
 /// keep milliseconds.
@@ -261,25 +302,24 @@ fn segments(
     conn: &Connection,
     since_ms: Option<i64>,
     now: Timestamp,
-    terminals: &[String],
+    kinds: &BTreeMap<String, Option<AppType>>,
 ) -> rusqlite::Result<(Vec<Segment>, usize)> {
     let from = since_ms.map_or(0, |ms| (ms - AGAIN_MS).div_euclid(1000));
     let mut stmt = conn.prepare(
-        "SELECT s.uid, s.bundle_id, s.title, s.url, s.started_at, s.ended_at, s.private, a.type
-         FROM screen_segments s LEFT JOIN screen_apps a ON a.bundle_id = s.bundle_id
-         WHERE s.ended_at BETWEEN ?1 AND ?3 AND s.ended_at - s.started_at BETWEEN 0 AND ?2",
+        "SELECT uid, bundle_id, title, url, started_at, ended_at, private FROM screen_segments
+         WHERE ended_at BETWEEN ?1 AND ?3 AND ended_at - started_at BETWEEN 0 AND ?2",
     )?;
     let rows = stmt.query_map([from, LONGEST_S, now.as_second()], |r| {
         let text = |column| {
             Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.unwrap_or_default())
         };
         let bundle_id = text(1)?;
-        let app_type = if terminals.contains(&bundle_id) {
-            AppType::Terminal
-        } else {
-            AppType::parse(&text(7)?)
+        let app_type = match kinds.get(&bundle_id.to_ascii_lowercase()) {
+            Some(None) => return Ok(None),
+            Some(Some(app_type)) => *app_type,
+            None => AppType::Other,
         };
-        Ok(Segment {
+        Ok(Some(Segment {
             uid: r.get(0)?,
             bundle_id,
             title: text(2)?,
@@ -289,15 +329,15 @@ fn segments(
             // A segment that does not say whether it is private is taken as private.
             private: r.get::<_, Option<bool>>(6)?.unwrap_or(true),
             app_type,
-        })
+        }))
     })?;
     let (mut segments, mut unreadable) = (Vec::new(), 0);
     for row in rows {
         match row {
-            Ok(segment) => segments.push(segment),
+            Ok(Some(segment)) => segments.push(segment),
             // The file failed, not one row of it.
             Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
-            Err(_) => unreadable += 1,
+            Ok(None) | Err(_) => unreadable += 1,
         }
     }
     Ok((segments, unreadable))

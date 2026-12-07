@@ -1,10 +1,24 @@
-/// A host as it is compared: no port, no closing dot, lowercase.
+/// A host as it is compared: no port, no closing dot, lowercase, and an IPv6 address without
+/// its brackets in one form however it was written.
 pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
-        Some((h, port)) if !h.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        Some((h, port))
+            if (h.ends_with(']') || !h.contains(':'))
+                && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            h
+        }
         _ => host,
     };
-    host.trim_end_matches('.').to_ascii_lowercase()
+    let host = host.trim_end_matches('.');
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    match host.parse::<std::net::Ipv6Addr>() {
+        Ok(address) => address.to_string(),
+        Err(_) => host.to_ascii_lowercase(),
+    }
 }
 
 /// Whether `host` is `rule` or a host under it.
@@ -24,6 +38,5 @@ pub fn split_web_url(url: &str) -> Option<(String, &str)> {
     }
     let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
     let (authority, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
-    let host = authority.rsplit('@').next()?.split(':').next()?;
-    Some((host.trim_end_matches('.').to_ascii_lowercase(), path))
+    Some((normalise_host(authority.rsplit('@').next()?), path))
 }
