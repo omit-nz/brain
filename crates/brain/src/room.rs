@@ -593,6 +593,8 @@ pub fn all_posts(vault: &Vault) -> anyhow::Result<AllPosts> {
         }
         for file in post_names(vault, &room)? {
             match (posted_at(&file), read_post(vault, &room, &file)) {
+                // A copy is its original again, as search leaves it out.
+                (Some(_), Ok(message)) if message.copy_of.is_some() => {}
                 (Some(at), Ok(message)) => out.posts.push((at, message)),
                 _ => out.unreadable += 1,
             }
@@ -688,6 +690,30 @@ mod tests {
                 said("kiln", EIGHT, "first"),
                 said("kiln", "2026-11-26T09:30:00Z", "second"),
             ]
+        );
+        assert_eq!(all.unreadable, 0);
+    }
+
+    #[test]
+    fn all_posts_leaves_out_a_copy() {
+        let (_dir, vault) = vault();
+        say_in(&vault, "kiln", EIGHT, "For deck: yes, ship it.");
+        let at = EIGHT.parse().unwrap();
+        let of = [(COPY_OF, "an id"), (POSTED_IN, "kiln")];
+        write(
+            &vault,
+            "deck",
+            "ana",
+            at,
+            "For deck: yes, ship it.",
+            None,
+            &of,
+        )
+        .unwrap();
+        let all = all_posts(&vault).unwrap();
+        assert_eq!(
+            bodies(&all),
+            [said("kiln", EIGHT, "For deck: yes, ship it.")]
         );
         assert_eq!(all.unreadable, 0);
     }
