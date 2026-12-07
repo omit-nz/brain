@@ -175,6 +175,11 @@ impl Hours {
                 )?;
             }
         }
+        // A request still waiting was about this client, not one added back under its id.
+        self.conn.execute(
+            "DELETE FROM loosen_requests WHERE client_id = ?1 AND answer IS NULL",
+            [id],
+        )?;
         self.conn
             .execute("DELETE FROM clients WHERE id = ?1", [id])?;
         Ok(())
