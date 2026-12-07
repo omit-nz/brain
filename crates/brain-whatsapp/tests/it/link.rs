@@ -370,6 +370,17 @@ impl Home {
         self.store().wa_said().unwrap().unwrap_or_default()
     }
 
+    /// Lets the store end the request `asked` only once what is said is like `said`, so whoever
+    /// sees the request gone reads what came of it, however the two writes interleave.
+    fn said_first(&self, asked: &str, said: &str) {
+        self.sql(&format!(
+            "CREATE TRIGGER said_first BEFORE UPDATE OF request ON wa_account
+             WHEN OLD.request = '{asked}' AND NEW.request IS NULL
+               AND COALESCE((SELECT value FROM meta WHERE key = 'whatsapp.said'), '') NOT LIKE '{said}'
+             BEGIN SELECT RAISE(ABORT, 'the request ended before what came of it was said'); END;"
+        ));
+    }
+
     /// Leaves a request, as a door does.
     fn ask(&self, what: WaRequest, clock: &Hands) {
         self.store().wa_request("v", what, clock.now()).unwrap();
@@ -1345,11 +1356,12 @@ async fn linking_again_with_the_session_kept_shows_no_code() {
     let h = with_session("attention").await;
     h.sql("UPDATE wa_account SET reviewed = 1");
     h.store().wa_say("WhatsApp stopped").unwrap();
+    // Whoever sees the yes taken reads no failure of the link before it.
+    h.said_first("linking", "");
     let mut serving = start(&h, Chain::keyed(), Network::default());
     h.ask(WaRequest::Link, &serving.clock);
     serving.screen.window(0, "confirm").await;
     serving.screen.yes(0);
-    // Whoever sees the yes taken reads no failure of the link before it.
     until("the yes taken", || h.request().is_none()).await;
     assert_eq!(h.said(), "");
     serving.up(0).await;
@@ -1629,6 +1641,7 @@ async fn an_unlink_window_nobody_answers_or_that_cannot_be_shown_deletes_nothing
         Hands::new(),
     );
     h.chat(1, &[1], "Dana");
+    h.said_first("erase", "%could not ask you in a window%");
     h.ask(WaRequest::Unlink, &serving.clock);
     until("the ask ending", || h.request().is_none()).await;
     assert_eq!((h.count("wa_chats"), h.count("wa_lines")), (1, 1));
