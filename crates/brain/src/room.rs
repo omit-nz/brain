@@ -117,7 +117,12 @@ pub fn post(
         if let Some(last) = asks::last_read(&readings)
             && now.duration_since(last) > asks::LIVE
         {
-            let rooms: Vec<&str> = readings.iter().map(|r| r.room.as_str()).collect();
+            let mut rooms: Vec<&str> = Vec::new();
+            for r in &readings {
+                if asks::reads(&readings, &r.room) && !rooms.contains(&r.room.as_str()) {
+                    rooms.push(&r.room);
+                }
+            }
             anyhow::bail!(
                 "{name} has read nothing since {} (it reads {}); nobody would see this",
                 last.strftime("%Y-%m-%dT%H:%M:%SZ"),

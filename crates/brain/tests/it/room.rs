@@ -629,9 +629,9 @@ fn an_ask_in_a_room_its_addressee_left_days_ago_is_copied() {
 }
 
 #[test]
-fn an_ask_in_a_room_read_within_two_hours_of_the_last_read_is_not_copied() {
+fn an_ask_in_a_room_read_two_hours_before_the_last_read_is_not_copied() {
     let h = home();
-    reads(&h, "lane-bo", "ana", "2026-12-06T02:44:30Z");
+    reads(&h, "lane-bo", "ana", "2026-12-06T02:44:29Z");
     reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
     let out = ask(&h, ASKED);
     assert!(!out.contains("copied"), "{out}");
@@ -663,6 +663,34 @@ fn a_reader_last_read_1h59_ago_gets_a_copy() {
     let h = home();
     reads(&h, "lane-ana", "ana", "2026-12-06T03:16:00Z");
     assert!(ask(&h, ASKED).contains("copied to lane-ana"));
+}
+
+#[test]
+fn a_gone_reader_is_said_to_read_each_room_it_last_read_once() {
+    let h = home();
+    reads(&h, "lane-old", "ana", "2026-12-03T03:13:58Z");
+    reads(&h, "lane-ana", "ana [a1b2c3]", "2026-12-06T03:12:58Z");
+    reads(&h, "lane-ana", "ana [d4e5f6]", "2026-12-06T03:13:58Z");
+    let out = h
+        .brain()
+        .args([
+            "--now", ASKED, "room", "post", "--room", "lane-bo", "--as", "bo", ASK,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("ana has read nothing since 2026-12-06T03:13:58Z (it reads lane-ana)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_reader_last_read_exactly_two_hours_ago_is_not_gone() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:14:59Z");
+    assert!(ask(&h, ASKED).lines().any(|l| l == "copied to lane-ana"));
 }
 
 #[test]
@@ -743,6 +771,12 @@ fn a_reader_silent_five_hours_whose_watch_has_just_read_is_not_refused() {
         - jiff::SignedDuration::from_hours(5))
     .to_string();
     reads(&h, "lane-other", "ana", &back);
+    // A lane's first post makes its room's folder, which a watch never does.
+    room(
+        &h,
+        &back,
+        &["post", "--room", "lane-ana", "--as", "ana", "up"],
+    );
     let mut watch = h
         .command()
         .args(["room", "watch", "--room", "lane-ana", "--as", "ana"])
@@ -760,7 +794,7 @@ fn a_reader_silent_five_hours_whose_watch_has_just_read_is_not_refused() {
     let out = h.run(&["room", "post", "--room", "lane-bo", "--as", "bo", ASK]);
     let _ = watch.kill();
     let _ = watch.wait();
-    assert!(out.contains("copied to lane-ana"), "{out}");
+    assert!(out.lines().any(|l| l == "copied to lane-ana"), "{out}");
 }
 
 #[test]
