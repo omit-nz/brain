@@ -580,10 +580,10 @@ fn every_change_to_a_kind_the_bridge_reads_is_read_again() {
     assert_eq!(kind, "browser");
 }
 
-/// A new app, or an app retyped between kinds no rule tells apart, is no reason to read every
-/// segment again.
+/// A new app of kind other, or an app retyped to other, reads as it did with no row, so it is no
+/// reason to read every segment again.
 #[test]
-fn a_new_app_or_a_kind_no_rule_tells_apart_reads_nothing_again() {
+fn a_new_app_or_a_retype_that_reads_as_other_reads_nothing_again() {
     let b = Bridge::with(&[seg("chat", "test.chat", "inbox", T, 60)]);
     b.pass(NOW);
     let capture = b.capture();
