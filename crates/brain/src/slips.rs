@@ -130,7 +130,7 @@ pub fn due(
             };
             let kind = if !shown {
                 UNSHOWN
-            } else if now.duration_since(*at) >= UNANSWERED_AFTER && !answered() {
+            } else if seen_shown && now.duration_since(*at) >= UNANSWERED_AFTER && !answered() {
                 UNANSWERED
             } else {
                 continue;
@@ -704,6 +704,15 @@ mod tests {
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
+        // Nor, twelve hours on, a shadow slip: that row would be kept for ever.
+        let later = due_of(
+            &vault,
+            data.path(),
+            ts("2026-12-06T17:30:00Z"),
+            ts("2026-12-06T04:52:36Z"),
+        )
+        .unwrap();
+        assert!(later.is_empty(), "{later:?}");
     }
 
     /// Another post of the same words in the same second takes the same file name, and being
