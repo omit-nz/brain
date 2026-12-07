@@ -1,0 +1,631 @@
+//! The bridge: hours counted from the segment file a capture already running on this computer
+//! keeps, through `brain hours bridge` and the daemon. Every file here is made by the test.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use rusqlite::Connection;
+
+use crate::Home;
+use crate::daemon::{Daemon, until};
+use crate::sessions::{ago, session, turn, work};
+
+/// 2 November 2026, 22:00 UTC, in seconds: a five-minute mark.
+const T: i64 = 1_793_656_800;
+const DAY: i64 = 86_400;
+/// When the first pass of most tests runs: a week and two hours after `T`.
+const NOW: i64 = T + 7 * DAY + 7_200;
+
+/// The capture's tables as it made them. Its text table is a view of a table that is not there,
+/// so a query that touched it would fail.
+const SCHEMA: &str = "
+CREATE TABLE screen_apps (bundle_id TEXT PRIMARY KEY, name TEXT, type TEXT, chat_kind TEXT,
+    enabled INTEGER, type_overridden INTEGER, first_seen INTEGER, last_seen INTEGER);
+CREATE TABLE screen_segments (id INTEGER PRIMARY KEY, uid TEXT NOT NULL UNIQUE,
+    device TEXT NOT NULL, bundle_id TEXT, title TEXT, url TEXT, started_at INTEGER,
+    ended_at INTEGER, company_id TEXT NULL, private INTEGER);
+CREATE VIEW screen_text AS SELECT text FROM nowhere;
+INSERT INTO screen_apps(bundle_id, name, type) VALUES
+    ('test.browser', 'Browser', 'browser'), ('test.chat', 'Chat', 'chat'),
+    ('test.term', 'Term', 'terminal'), ('test.editor', 'Editor', 'editor'),
+    ('test.mux', 'Mux', 'other');
+";
+
+/// One row of the capture's segments: times in seconds, as it keeps them.
+struct Seg {
+    uid: &'static str,
+    app: Option<&'static str>,
+    title: &'static str,
+    url: &'static str,
+    start: i64,
+    end: Option<i64>,
+    private: Option<bool>,
+}
+
+fn seg(uid: &'static str, app: &'static str, title: &'static str, start: i64, secs: i64) -> Seg {
+    Seg {
+        uid,
+        app: Some(app),
+        title,
+        url: "",
+        start,
+        end: Some(start + secs),
+        private: Some(false),
+    }
+}
+
+fn add(conn: &Connection, s: &Seg) {
+    conn.execute(
+        "INSERT INTO screen_segments(uid, device, bundle_id, title, url, started_at, ended_at,
+             private) VALUES (?1, 'mac', ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![s.uid, s.app, s.title, s.url, s.start, s.end, s.private],
+    )
+    .unwrap();
+}
+
+fn stamp(seconds: i64) -> String {
+    jiff::Timestamp::from_second(seconds).unwrap().to_string()
+}
+
+/// A span as `hours.db` keeps it: key, start, end, client, rule, kind of app, when written.
+type Span = (
+    String,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    String,
+    i64,
+);
+
+/// Hours switched on for Acme (c1, with its site) and Borealis (c2), and the capture's file
+/// named in the config with one more app to count as a terminal.
+struct Bridge {
+    h: Home,
+    old: PathBuf,
+}
+
+impl Bridge {
+    fn new() -> Bridge {
+        let h = Home::new();
+        h.init();
+        h.run(&["clients", "add", "c1", "Acme"]);
+        h.run(&["clients", "domain", "c1", "acme.example.test"]);
+        h.run(&["clients", "add", "c2", "Borealis"]);
+        let folder = h.user.path().join("capture");
+        fs::create_dir(&folder).unwrap();
+        let b = Bridge {
+            old: folder.join("screen.db"),
+            h,
+        };
+        b.config(&format!(
+            "\n[hours]\nold_capture = '{}'\nterminals = [\"test.mux\"]\n",
+            b.old.display()
+        ));
+        b.switch("on");
+        drop(b.fresh());
+        b
+    }
+
+    fn config(&self, more: &str) {
+        let path = self.h.home.path().join("config/config.toml");
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str(more);
+        fs::write(&path, text).unwrap();
+    }
+
+    fn hours(&self) -> Connection {
+        Connection::open(self.h.home.path().join("data/hours.db")).unwrap()
+    }
+
+    /// The person's answer to hours' own question, as the window would keep it.
+    fn switch(&self, answer: &str) {
+        self.hours()
+            .execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES ('hours', ?1)",
+                [answer],
+            )
+            .unwrap();
+    }
+
+    /// The capture's file made again, with no segment.
+    fn fresh(&self) -> Connection {
+        let _ = fs::remove_file(&self.old);
+        let conn = Connection::open(&self.old).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn
+    }
+
+    /// The capture's file, opened as the capture itself would.
+    fn capture(&self) -> Connection {
+        Connection::open(&self.old).unwrap()
+    }
+
+    fn with(rows: &[Seg]) -> Bridge {
+        let b = Bridge::new();
+        let conn = b.capture();
+        for row in rows {
+            add(&conn, row);
+        }
+        b
+    }
+
+    /// `brain hours bridge` at `now`: what it printed, both streams.
+    fn pass(&self, now: i64) -> String {
+        let out = self
+            .h
+            .brain()
+            .args(["--now", &stamp(now), "hours", "bridge"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}{err}");
+        format!("{said}{err}").trim().to_string()
+    }
+
+    fn spans(&self) -> Vec<Span> {
+        let conn = self.hours();
+        let mut stmt = conn
+            .prepare(
+                "SELECT key, start_ms, end_ms, client_id, rule, app_type, written_at_ms
+                 FROM hour_spans ORDER BY start_ms, key",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    /// Each span's segment and client, in time order.
+    fn placed(&self) -> Vec<(String, Option<String>)> {
+        let uid = |key: &str| key.split(':').nth(2).unwrap().to_string();
+        let spans = self.spans().into_iter();
+        spans.map(|s| (uid(&s.0), s.3)).collect()
+    }
+}
+
+fn span(
+    uid: &str,
+    start: i64,
+    end: i64,
+    client: Option<&str>,
+    rule: Option<&str>,
+    app: &str,
+) -> Span {
+    (
+        format!("seg:old:{uid}:{}", start * 1000),
+        start * 1000,
+        end * 1000,
+        client.map(String::from),
+        rule.map(String::from),
+        app.to_string(),
+        NOW * 1000,
+    )
+}
+
+#[test]
+fn bridge_backfills_from_the_oldest() {
+    let b = Bridge::with(&[
+        Seg {
+            url: "https://acme.example.test/a",
+            ..seg("first", "test.browser", "Home", T - 40 * DAY, 60)
+        },
+        Seg {
+            url: "https://www.acme.example.test/invoices",
+            ..seg("web", "test.browser", "Invoices", T, 120)
+        },
+        seg("title", "test.chat", "Borealis kickoff", T + 300, 60),
+        // Across a five-minute mark: two pieces.
+        seg("long", "test.term", "zsh", T + 590, 20),
+        seg("editor", "test.editor", "main.rs", T + 700, 10),
+        // An app the capture calls something else, counted as a terminal by the config.
+        seg("mux", "test.mux", "zsh", T + 900, 30),
+        // An app the capture never listed, and a segment with no app at all.
+        seg("unlisted", "test.unlisted", "Acme notes", T + 1200, 30),
+        Seg {
+            app: None,
+            ..seg("bare", "", "Borealis plan", T + 1500, 30)
+        },
+        Seg {
+            private: Some(true),
+            ..seg("private", "test.chat", "Acme secret", T + 1800, 30)
+        },
+        Seg {
+            private: None,
+            ..seg("unflagged", "test.chat", "Acme unknown", T + 2100, 30)
+        },
+        Seg {
+            end: None,
+            ..seg("open", "test.chat", "Acme now", T + 2400, 0)
+        },
+        // A row no capture wrote: a day and a second long.
+        seg("endless", "test.chat", "Acme", T + 3000, DAY + 1),
+        seg("day", "test.chat", "x", T - 30 * DAY, DAY),
+    ]);
+    assert_eq!(b.pass(NOW), "hours: segments 11, pieces 297, placed 5");
+    let want = vec![
+        span(
+            "first",
+            T - 40 * DAY,
+            T - 40 * DAY + 60,
+            Some("c1"),
+            Some("web"),
+            "browser",
+        ),
+        span("web", T, T + 120, Some("c1"), Some("web"), "browser"),
+        span(
+            "title",
+            T + 300,
+            T + 360,
+            Some("c2"),
+            Some("title"),
+            "other",
+        ),
+        span("long", T + 590, T + 600, None, None, "terminal"),
+        span("long", T + 600, T + 610, None, None, "terminal"),
+        span("editor", T + 700, T + 710, None, None, "editor"),
+        span("mux", T + 900, T + 930, None, None, "terminal"),
+        span(
+            "unlisted",
+            T + 1200,
+            T + 1230,
+            Some("c1"),
+            Some("title"),
+            "other",
+        ),
+        span(
+            "bare",
+            T + 1500,
+            T + 1530,
+            Some("c2"),
+            Some("title"),
+            "other",
+        ),
+    ];
+    // A segment of a whole day is read, in its 288 pieces; they are left out of the list here.
+    let (day, rest): (Vec<Span>, Vec<Span>) = b
+        .spans()
+        .into_iter()
+        .partition(|s| s.0.starts_with("seg:old:day:"));
+    assert_eq!(day.len(), 288);
+    assert_eq!(rest, want);
+}
+
+#[test]
+fn bridge_is_idempotent() {
+    let b = Bridge::with(&[
+        seg("first", "test.chat", "Acme", T - 40 * DAY, 60),
+        seg("recent", "test.chat", "Acme", NOW - 7_200, 60),
+    ]);
+    assert_eq!(b.pass(NOW), "hours: segments 2, pieces 2, placed 2");
+    let once = b.spans();
+    // Again at once: what ended in the last day is read again, and nothing changes.
+    assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 1");
+    assert_eq!(b.spans(), once);
+
+    // An hour on, a pass reads again what ended in the day before the last pass, and what is new.
+    add(
+        &b.capture(),
+        &seg("late", "test.chat", "Borealis", NOW + 600, 60),
+    );
+    let later = NOW + 3_600;
+    assert_eq!(b.pass(later), "hours: segments 2, pieces 2, placed 2");
+    let written: Vec<(String, i64)> = b.spans().into_iter().map(|s| (s.0, s.6)).collect();
+    let key = |uid: &str, start: i64| format!("seg:old:{uid}:{}", start * 1000);
+    assert_eq!(
+        written,
+        vec![
+            (key("first", T - 40 * DAY), NOW * 1000),
+            (key("recent", NOW - 7_200), later * 1000),
+            (key("late", NOW + 600), later * 1000),
+        ]
+    );
+}
+
+#[test]
+fn bridge_gap_on_bad_file() {
+    let b = Bridge::new();
+    let gap = "hours: nothing counted: the capture's file";
+    fs::remove_file(&b.old).unwrap();
+    assert_eq!(b.pass(NOW), format!("{gap} is not there"));
+    fs::write(&b.old, "").unwrap();
+    assert_eq!(b.pass(NOW), format!("{gap} cannot be read"));
+    fs::remove_file(&b.old).unwrap();
+    let other = Connection::open(&b.old).unwrap();
+    other
+        .execute_batch("CREATE TABLE screen_segments (uid TEXT, started_at INTEGER)")
+        .unwrap();
+    drop(other);
+    assert_eq!(b.pass(NOW), format!("{gap} cannot be read"));
+
+    let holder = b.fresh();
+    add(
+        &holder,
+        &seg("first", "test.chat", "Acme", T - 40 * DAY, 60),
+    );
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert_eq!(b.pass(NOW), format!("{gap} is in use"));
+    assert_eq!(b.spans(), vec![]);
+    // A pass that counted nothing is not a pass: the next reads from the oldest still.
+    holder.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 1");
+}
+
+#[test]
+fn bridge_never_opens_a_real_path() {
+    let b = Bridge::with(&[seg("one", "test.chat", "Acme", T, 60)]);
+    let folder = b.old.parent().unwrap();
+    let state = || -> (Vec<u8>, SystemTime, Vec<String>) {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let changed = fs::metadata(&b.old).unwrap().modified().unwrap();
+        (fs::read(&b.old).unwrap(), changed, names)
+    };
+    let before = state();
+    assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 1");
+    assert_eq!(state(), before);
+}
+
+#[test]
+fn bridge_stops_at_switch() {
+    let b = Bridge::with(&[seg("one", "test.chat", "Acme", T, 60)]);
+    b.pass(NOW);
+    let once = b.spans();
+    assert_eq!(once.len(), 1);
+    // The capture's file is no longer named: brain's own capture took over.
+    let path = b.h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, config.split("\n[hours]").next().unwrap()).unwrap();
+    add(&b.capture(), &seg("two", "test.chat", "Acme", NOW, 60));
+    assert_eq!(
+        b.pass(NOW + 3_600),
+        "hours: no capture's file is named to count from"
+    );
+    assert_eq!(b.spans(), once);
+}
+
+#[test]
+fn bridge_reads_a_live_wal_file() {
+    let b = Bridge::new();
+    let writer = Connection::open(&b.old).unwrap();
+    let mode: String = writer
+        .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    writer
+        .execute_batch("PRAGMA wal_autocheckpoint = 0")
+        .unwrap();
+    add(&writer, &seg("one", "test.chat", "Acme", NOW - 7_200, 60));
+    // Still in the writer's log, and the writer still open.
+    let mut log = b.old.clone().into_os_string();
+    log.push("-wal");
+    assert!(fs::metadata(&log).unwrap().len() > 0);
+    assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 1");
+    add(&writer, &seg("two", "test.chat", "Acme", NOW - 3_600, 60));
+    assert_eq!(b.pass(NOW), "hours: segments 2, pieces 2, placed 2");
+}
+
+#[test]
+fn bridge_skips_locked_weeks() {
+    let b = Bridge::with(&[
+        seg("locked", "test.chat", "Acme", T - 14 * DAY, 60),
+        seg("open", "test.chat", "Acme", T, 60),
+    ]);
+    let at = jiff::Timestamp::from_second(T - 14 * DAY).unwrap();
+    let week = brain_platform::clock::week_start(at, &jiff::tz::TimeZone::system());
+    b.hours()
+        .execute(
+            "INSERT INTO weeks(start_ms, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",
+            [week.as_millisecond()],
+        )
+        .unwrap();
+    assert_eq!(b.pass(NOW), "hours: segments 2, pieces 1, placed 1");
+    assert_eq!(
+        b.placed(),
+        vec![("open".to_string(), Some("c1".to_string()))]
+    );
+}
+
+#[test]
+fn bridge_needs_hours_on() {
+    let b = Bridge::with(&[seg("one", "test.chat", "Acme", T, 60)]);
+    for answered in [true, false] {
+        b.switch("off");
+        if !answered {
+            b.hours()
+                .execute("DELETE FROM settings WHERE key = 'hours'", [])
+                .unwrap();
+        }
+        // A file that cannot be read is not even tried.
+        fs::write(&b.old, "").unwrap();
+        assert_eq!(b.pass(NOW), "hours: off; nothing is counted");
+        assert_eq!(b.spans(), vec![]);
+    }
+}
+
+#[test]
+fn bridge_reads_no_text_table() {
+    let canary = "CANARY-7f3a";
+    let b = Bridge::new();
+    let conn = Connection::open(&b.old).unwrap();
+    conn.execute(
+        "UPDATE screen_apps SET name = ?1 WHERE bundle_id = 'test.browser'",
+        [canary],
+    )
+    .unwrap();
+    let url = format!("https://acme.example.test/{canary}");
+    let title = format!("Acme {canary}");
+    conn.execute(
+        "INSERT INTO screen_segments(uid, device, bundle_id, title, url, started_at, ended_at,
+             private) VALUES ('one', 'mac', 'test.browser', ?1, ?2, ?3, ?4, 0)",
+        rusqlite::params![title, url, T, T + 60],
+    )
+    .unwrap();
+    drop(conn);
+    // The text table of this file cannot be read at all, and the pass goes through.
+    assert_eq!(b.pass(NOW), "hours: segments 1, pieces 1, placed 1");
+    for entry in fs::read_dir(b.h.home.path().join("data")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = fs::read(&path).unwrap();
+            let found = bytes.windows(canary.len()).any(|w| w == canary.as_bytes());
+            assert!(!found, "{} holds a title or an address", path.display());
+        }
+    }
+}
+
+/// The person's decision quoted in a lane's room, the room's client line, and an app counted as
+/// a terminal by the config: the line rule end to end, under the name `brain init` was given.
+#[test]
+fn bridge_places_a_terminal_by_a_room_line() {
+    let b = Bridge::with(&[
+        seg("mux", "test.mux", "zsh", T, 120),
+        seg("chat", "test.chat", "zsh", T + 120, 60),
+    ]);
+    let local = jiff::Timestamp::from_second(T + 60)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::system());
+    let quote = format!("robin {}: yes, ship it.", local.strftime("%H:%M"));
+    let room = |at: i64, text: &str| {
+        let now = stamp(at);
+        let args = [
+            "--now",
+            &now,
+            "room",
+            "post",
+            "--room",
+            "lane-kiln",
+            "--as",
+            "chief",
+            text,
+        ];
+        b.h.run(&args);
+    };
+    room(T - 3_600, "client: c2");
+    room(T + 200, &quote);
+    assert_eq!(b.pass(NOW), "hours: segments 2, pieces 2, placed 1");
+    let want = vec![
+        ("mux".to_string(), Some("c2".to_string())),
+        ("chat".to_string(), None),
+    ];
+    assert_eq!(b.placed(), want);
+}
+
+/// Where the person last typed into a session places a terminal, once reading sessions is on.
+#[test]
+fn bridge_places_a_terminal_by_the_typed_into_folder() {
+    let typed = ago(2 * 3_600);
+    // From the next five-minute mark, so it is one piece.
+    let start = (typed.as_second() / 300 + 1) * 300;
+    let b = Bridge::with(&[seg("term", "test.term", "zsh", start, 20)]);
+    b.h.run(&["clients", "project", "kiln", "c2", "Kiln"]);
+    b.h.run(&["clients", "sign", "kiln", "repo", &work("kiln")]);
+    let now = ago(0).as_second();
+    assert_eq!(b.pass(now), "hours: segments 1, pieces 1, placed 0");
+
+    b.h.run(&["transcripts", "on"]);
+    // A session's first question is the prompt it was started with; the second was typed.
+    let text = [
+        turn(
+            "s1",
+            "u1",
+            &work("kiln"),
+            ago(3 * 3_600),
+            "start here",
+            "ok",
+        ),
+        turn("s1", "u2", &work("kiln"), typed, "and now this", "done"),
+    ]
+    .concat();
+    session(&b.h, "-work-kiln", "s1", &text);
+    b.h.run(&["transcripts", "run"]);
+    assert_eq!(b.pass(now), "hours: segments 1, pieces 1, placed 1");
+    assert_eq!(
+        b.placed(),
+        vec![("term".to_string(), Some("c2".to_string()))]
+    );
+}
+
+#[cfg(unix)]
+mod links {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn bridge_counts_a_linked_room() {
+        let b = Bridge::with(&[seg("one", "test.chat", "Acme", T, 60)]);
+        let now = stamp(T);
+        b.h.run(&[
+            "--now", &now, "room", "post", "--room", "real", "--as", "chief", "words",
+        ]);
+        let rooms = b.h.vault.path().join("rooms");
+        symlink(rooms.join("real"), rooms.join("linked")).unwrap();
+        assert_eq!(
+            b.pass(NOW),
+            "hours: segments 1, pieces 1, placed 1; rooms or posts that could not be read 1"
+        );
+    }
+
+    #[test]
+    fn bridge_refuses_a_linked_rooms_folder() {
+        let b = Bridge::with(&[seg("one", "test.chat", "Acme", T, 60)]);
+        let elsewhere = b.h.user.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        symlink(&elsewhere, b.h.vault.path().join("rooms")).unwrap();
+        let out =
+            b.h.brain()
+                .args(["--now", &stamp(NOW), "hours", "bridge"])
+                .output()
+                .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(b.spans(), vec![]);
+    }
+}
+
+/// The daemon makes a pass on its own, and says only what needs someone, once.
+#[test]
+fn the_daemon_bridges_on_its_own() {
+    // The daemon's clock is the real one, and a pass reads again only the day before the last.
+    let hour_ago = (ago(3_600).as_second() / 300) * 300;
+    let b = Bridge::with(&[seg("one", "test.chat", "Acme", hour_ago, 60)]);
+    let every = [
+        ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+        ("BRAIN_TEST_BRIDGE_EVERY_MS", "300"),
+    ];
+    let d = Daemon::start_with(&b.h, &every);
+    until("the first pass", || b.spans().len() == 1, || d.stderr());
+    add(
+        &b.capture(),
+        &seg("two", "test.chat", "Acme", hour_ago + 300, 60),
+    );
+    until("a later pass", || b.spans().len() == 2, || d.stderr());
+    assert!(!d.stderr().contains("hours:"), "{}", d.stderr());
+
+    // A pass may hold the file for a moment, and Windows removes no file that is held.
+    until(
+        "the file gone",
+        || fs::remove_file(&b.old).is_ok(),
+        || d.stderr(),
+    );
+    let gap = "hours: nothing counted: the capture's file is not there";
+    until("the gap said", || d.stderr().contains(gap), || d.stderr());
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(d.stderr().matches(gap).count(), 1, "{}", d.stderr());
+}

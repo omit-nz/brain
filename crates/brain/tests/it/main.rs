@@ -14,6 +14,7 @@ mod extension;
 mod follow;
 mod gaps;
 mod hook;
+mod hours_bridge;
 mod import;
 mod mcp;
 #[cfg(unix)]

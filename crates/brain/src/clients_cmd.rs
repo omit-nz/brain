@@ -128,7 +128,7 @@ pub fn apply(hours: &Hours, action: Action, now_ms: i64) -> anyhow::Result<Strin
             hours.sign_add(&project, k, &value)?;
             format!("clients: a {kind} sign of {project} is kept")
         }
-        Action::ImportOld { file } => import_old(hours, &file)?,
+        Action::ImportOld { file } => hours.transaction(|| import_old(hours, &file))?,
         Action::List => list(hours)?,
     })
 }

@@ -156,4 +156,28 @@ fn the_switch_starts_unasked_and_keeps_its_answer() {
     drop(h);
     let h = Hours::open(d.path()).unwrap();
     assert!(h.is_on().unwrap());
+    h.set_switch(Switch::Unasked).unwrap();
+    assert_eq!(h.switch().unwrap(), Switch::Unasked);
+}
+
+#[test]
+fn a_failed_transaction_keeps_nothing() {
+    let (_d, h) = hours();
+    let failed: anyhow::Result<()> = h.transaction(|| {
+        h.client_add(&client("c1", "Acme", false))?;
+        h.set_setting("mark", Some("1"))?;
+        anyhow::bail!("stopped half way")
+    });
+    assert!(failed.is_err());
+    assert!(h.directory().unwrap().clients.is_empty());
+    assert_eq!(h.setting("mark").unwrap(), None);
+
+    let kept = h.transaction(|| {
+        h.client_add(&client("c1", "Acme", false))?;
+        h.set_setting("mark", Some("1"))?;
+        Ok(7)
+    });
+    assert_eq!(kept.unwrap(), 7);
+    assert_eq!(h.directory().unwrap().clients.len(), 1);
+    assert_eq!(h.setting("mark").unwrap().as_deref(), Some("1"));
 }

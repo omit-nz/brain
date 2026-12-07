@@ -54,6 +54,8 @@ pub struct Config {
 pub struct HoursConfig {
     /// The segment file of a screen capture already running on this computer, read only.
     pub old_capture: Option<PathBuf>,
+    /// Apps to count as a terminal, by bundle id, besides those that capture calls one.
+    pub terminals: Vec<String>,
 }
 
 impl HoursConfig {
