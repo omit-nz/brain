@@ -3,12 +3,16 @@
 mod calls;
 mod capture;
 mod cli;
+mod clients_cmd;
 mod config;
 mod connect;
 mod daemon;
 mod extension;
 mod gaps;
 mod hook;
+mod hours_bridge;
+mod hours_cmd;
+mod hours_lines;
 mod import;
 mod inbox;
 mod mcp;

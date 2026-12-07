@@ -26,6 +26,7 @@ fn ex(uuid: &str, session: &str, on: i8, text: &str) -> Exchange {
         at: at(on),
         until: at(on),
         agent: false,
+        typed: false,
         text: text.into(),
         title: None,
     }
@@ -846,4 +847,126 @@ fn reading_the_same_words_again_rewrites_no_index() {
     let before = index(&t);
     t.take("a.jsonl", said);
     assert_eq!(index(&t), before);
+}
+
+/// What the person typed, `minute` minutes past noon on the 20th.
+fn typed(uuid: &str, minute: i64, folder: &str, branch: Option<&str>) -> Exchange {
+    let said = at(20) + jiff::SignedDuration::from_mins(minute);
+    Exchange {
+        cwd: Some(folder.into()),
+        branch: branch.map(String::from),
+        at: said,
+        until: said,
+        typed: true,
+        ..ex(uuid, "s1", 20, "words")
+    }
+}
+
+#[test]
+fn typed_before_takes_the_newest_typed_exchange_in_the_window() {
+    let mut store = Store::new();
+    let unasked = Exchange {
+        typed: false,
+        ..typed("u3", 8, "/work/other", None)
+    };
+    store.take(
+        "a.jsonl",
+        vec![
+            typed("u1", 0, "/work/kiln", None),
+            typed("u2", 5, "/work/bolt", Some("fix/glaze")),
+            unasked,
+        ],
+    );
+    let ms = |minute: i64| (at(20) + jiff::SignedDuration::from_mins(minute)).as_millisecond();
+    let before = |minute: i64| store.s.typed_before(ms(minute), 600_000).unwrap();
+    let got = before(9).unwrap();
+    assert_eq!(got.cwd.as_deref(), Some("/work/bolt"));
+    assert_eq!(got.branch.as_deref(), Some("fix/glaze"));
+    // One typed after the moment asked about is not before it.
+    assert_eq!(before(4).unwrap().cwd.as_deref(), Some("/work/kiln"));
+    // The window's first instant is inside it; one millisecond later is not.
+    assert_eq!(before(15).unwrap().cwd.as_deref(), Some("/work/bolt"));
+    assert!(store.s.typed_before(ms(15) + 1, 600_000).unwrap().is_none());
+}
+
+/// A copy of a session that holds an exchange as its first never takes away what a fuller
+/// file said of it, whichever is read first.
+#[test]
+fn a_copy_never_takes_the_typed_flag_away() {
+    for copy_first in [true, false] {
+        let mut store = Store::new();
+        let full = typed("u1", 0, "/work/kiln", None);
+        let copy = Exchange {
+            typed: false,
+            ..full.clone()
+        };
+        let (first, second) = if copy_first {
+            (copy, full)
+        } else {
+            (full, copy)
+        };
+        store.take("a.jsonl", vec![first]);
+        store.take("b.jsonl", vec![second]);
+        let ms = at(20).as_millisecond();
+        assert!(
+            store.s.typed_before(ms, 1).unwrap().is_some(),
+            "{copy_first}"
+        );
+    }
+}
+
+const FIRST_SCHEMA: &str = include_str!("../../migrations/sessions/0001_sessions.sql");
+
+#[test]
+fn typed_migration_reads_every_file_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    let old =
+        brain_index::db::open(&path, &[FIRST_SCHEMA], brain_index::db::Durability::Normal).unwrap();
+    old.execute_batch(
+        "INSERT INTO reads(file, size, mtime_ns, withheld) VALUES ('a.jsonl', 1, 1, 0);
+         INSERT INTO exchanges(uuid, session, at, until, agent, text)
+         VALUES ('u1', 's1', 1, 1, 0, 'said before the flag');",
+    )
+    .unwrap();
+    drop(old);
+    let s = Sessions::open(&path, at(28), "1").unwrap();
+    assert_eq!(s.read_state(Path::new("a.jsonl")).unwrap(), None);
+    // What was stored before is kept, typed by nobody until its file is read again.
+    assert_eq!(s.counts().unwrap().exchanges, 1);
+    assert!(s.typed_before(1, 1).unwrap().is_none());
+}
+
+/// The last released brain knows one migration: it refuses the store.
+#[test]
+fn old_daemon_refuses_typed_store() {
+    let store = Store::new();
+    let err = brain_index::db::open(
+        &store.path(),
+        &[FIRST_SCHEMA],
+        brain_index::db::Durability::Normal,
+    )
+    .unwrap_err();
+    assert!(
+        err.downcast_ref::<brain_index::sessions::Newer>().is_some(),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn opening_only_an_existing_store_makes_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    assert!(
+        Sessions::open_existing(&path, at(28), "1")
+            .unwrap()
+            .is_none()
+    );
+    assert!(!path.exists());
+    drop(Sessions::open(&path, at(28), "1").unwrap());
+    assert!(
+        Sessions::open_existing(&path, at(28), "1")
+            .unwrap()
+            .is_some()
+    );
 }

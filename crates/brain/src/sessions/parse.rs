@@ -2,7 +2,7 @@
 //! said back to a prompt nobody typed. Only the words said are taken, never a tool's input or
 //! output, and a turn that looks like it holds a key is left out before anything is cut from it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Read};
 
 use brain_index::sessions::{Exchange, Parsed};
@@ -41,6 +41,12 @@ const INTERRUPTED: &str = "[Request interrupted by user";
 /// Where a turn came from, when it was nobody typing.
 const UNTYPED: [&str; 4] = ["peer", "scheduled", "system", "task_notification"];
 
+/// Where a turn the person sent came from, and how they sent it. Lists of what counts, so an
+/// origin or a source added later is nobody's until it is added here.
+const HUMAN: &str = "human";
+const SENT: [&str; 3] = ["typed", "queued", "suggestion_accepted"];
+const TERMINAL: &str = "cli";
+
 /// How an assistant's record says its turn is over.
 const ENDED: [&str; 2] = ["end_turn", "stop_sequence"];
 
@@ -58,7 +64,12 @@ struct Record {
     is_meta: bool,
     is_sidechain: bool,
     is_compact_summary: bool,
+    // Read as whatever they hold: one in a shape not known here leaves the turn untyped, where
+    // a typed field would drop the record and its words.
     turn_origin: Value,
+    turn_position: Value,
+    prompt_source: Value,
+    entrypoint: Value,
     message: Option<Message>,
     custom_title: Option<String>,
     ai_title: Option<String>,
@@ -99,6 +110,8 @@ struct Reading {
     out: Parsed,
     /// Each session's first folder and branch, for records that name none.
     first: HashMap<String, (Option<String>, Option<String>)>,
+    /// The sessions whose first question has been met.
+    begun: HashSet<String>,
     /// Each session's names: the model's, the person's.
     titles: Vec<(String, [Option<String>; 2])>,
 }
@@ -231,6 +244,7 @@ impl Reading {
         if text.is_empty() {
             return;
         }
+        let mut typed = false;
         if user {
             let origin = record.turn_origin.as_str();
             let origin = origin.or_else(|| record.turn_origin["kind"].as_str());
@@ -250,6 +264,25 @@ impl Reading {
             }
             self.close(slot);
             self.ended[slot] = false;
+            let human = match origin {
+                Some(origin) => origin == HUMAN,
+                None => {
+                    let is = |field: &Value, known: &[&str]| {
+                        field.is_null() || field.as_str().is_some_and(|s| known.contains(&s))
+                    };
+                    is(&record.prompt_source, &SENT) && is(&record.entrypoint, &[TERMINAL])
+                }
+            };
+            // The prompt a session starts with is pasted by what started it as often as typed.
+            let first = !agent && self.begun.insert(session.clone());
+            // Which prompt of its session the turn is, counted from 1; one given on the command
+            // line is 0.
+            let position = &record.turn_position;
+            let launch = match position.get("promptIndex") {
+                Some(index) if !index.is_null() => index.as_u64().is_none_or(|i| i <= 1),
+                _ => first || !(position.is_null() || position.is_object()),
+            };
+            typed = human && !agent && !launch;
         }
         // One turn is read as written. A name and a value a blank line apart are left to the
         // joined exchange, which then goes whole: dropping only this turn would keep a later one
@@ -279,6 +312,7 @@ impl Reading {
                         at,
                         until: at,
                         agent,
+                        typed,
                         text: String::new(),
                         title: None,
                     },
@@ -488,6 +522,7 @@ mod tests {
             at: AT.parse().unwrap(),
             until: AT.parse().unwrap(),
             agent: false,
+            typed: false,
             text: texts(&out)[0].to_string(),
             title: Some("where is the glaze?".into()),
         };
@@ -928,6 +963,172 @@ mod tests {
             said("a1", "an answer that speaks of it"),
         ]);
         assert!(out.exchanges.is_empty(), "{:?}", texts(&out));
+    }
+
+    /// A question as Claude Code records one: where it came from and which prompt of its
+    /// session it is, counted from 1.
+    fn prompt(origin: &str, uuid: &str, index: u64) -> Value {
+        let mut record = with(user(uuid, "words"), "turnOrigin", json!(origin));
+        record["turnPosition"] = json!({"promptIndex": index, "turnIndex": index});
+        record
+    }
+
+    fn typed(read: &Parsed) -> Vec<(&str, bool)> {
+        let exchanges = read.exchanges.iter();
+        exchanges.map(|e| (e.uuid.as_str(), e.typed)).collect()
+    }
+
+    #[test]
+    fn typed_is_only_human_origin() {
+        let mut hook = user("h1", "context a hook adds");
+        hook["isMeta"] = json!(true);
+        let mut agent = prompt("human", "g1", 5);
+        agent["isSidechain"] = json!(true);
+        let mut by_kind = prompt("human", "u7", 7);
+        by_kind["turnOrigin"] = json!({"kind": "human"});
+        let mut queued = prompt("human", "u8", 8);
+        queued["promptSource"] = json!("queued");
+        let records = [
+            prompt("human", "u2", 2),
+            ended("a2", "answered"),
+            from("peer", "p1", "a message from another session"),
+            ended("a3", "the reply to it"),
+            prompt("sdk", "k1", 4),
+            ended("a4", "the reply to a program"),
+            // What a watcher on a room wakes the session with.
+            from("task_notification", "t1", "a room has a new post"),
+            ended("a5", "read it"),
+            hook,
+            ended("a6", "went on"),
+            prompt("made_up_later", "n1", 6),
+            ended("a7", "the reply to an origin nobody knows yet"),
+            agent,
+            with(said("g2", "an agent's reply"), "isSidechain", json!(true)),
+            by_kind,
+            ended("a8", "answered again"),
+            queued,
+        ];
+        let out = parse(file(&records).as_bytes(), true, false).unwrap();
+        let mut got = typed(&out);
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("a3", false),
+                ("a5", false),
+                ("a6", false),
+                ("g1", false),
+                ("k1", false),
+                ("n1", false),
+                ("u2", true),
+                ("u7", true),
+                ("u8", true),
+            ]
+        );
+    }
+
+    /// Records old enough to name no origin: typed unless something else says a program sent it.
+    #[test]
+    fn a_record_with_no_origin_is_typed_only_from_the_terminal() {
+        let later = |uuid: &str| {
+            let mut record = user(uuid, "words");
+            record["turnPosition"] = json!({"promptIndex": 3, "turnIndex": 3});
+            record
+        };
+        let out = read(&[
+            later("u1"),
+            with(later("u2"), "promptSource", json!("system")),
+            with(later("u3"), "entrypoint", json!("sdk-cli")),
+            with(later("u4"), "entrypoint", json!("cli")),
+            with(later("u5"), "promptSource", json!("typed")),
+        ]);
+        assert_eq!(
+            typed(&out),
+            [
+                ("u1", true),
+                ("u2", false),
+                ("u3", false),
+                ("u4", true),
+                ("u5", true)
+            ]
+        );
+    }
+
+    /// A later Claude Code may write one of these fields in another shape: the record's words
+    /// are still read, and nothing says the person typed them.
+    #[test]
+    fn a_field_in_another_shape_keeps_the_record_untyped() {
+        let later = |uuid: &str, index: Value| {
+            let mut record = user(uuid, "words");
+            record["turnPosition"] = json!({"promptIndex": index, "turnIndex": 3});
+            record
+        };
+        let third = |uuid: &str| later(uuid, json!(3));
+        let out = read(&[
+            third("u0"),
+            with(third("u1"), "promptSource", json!({"kind": "typed"})),
+            with(third("u2"), "entrypoint", json!(3)),
+            later("u3", json!(-1)),
+            later("u4", json!(1.5)),
+            with(third("u5"), "turnPosition", json!("third")),
+        ]);
+        assert_eq!(
+            typed(&out),
+            [
+                ("u0", true),
+                ("u1", false),
+                ("u2", false),
+                ("u3", false),
+                ("u4", false),
+                ("u5", false)
+            ]
+        );
+    }
+
+    /// The prompt a session starts with is pasted by whatever started it as often as typed, and
+    /// its record says `human` either way.
+    #[test]
+    fn launch_prompt_is_never_typed() {
+        // Counted from 1 by Claude Code; a prompt given on the command line is 0.
+        let out = read(&[
+            prompt("human", "u1", 1),
+            ended("a1", "started"),
+            prompt("human", "u2", 2),
+        ]);
+        assert_eq!(typed(&out), [("u1", false), ("u2", true)]);
+        let mut given = user("u0", "words");
+        given["turnPosition"] = json!({"promptIndex": 0, "turnIndex": 1});
+        assert_eq!(typed(&read(&[given])), [("u0", false)]);
+        // Records that carry no position: the first question of the session in the file.
+        let out = read(&[
+            with(user("u1", "words"), "turnOrigin", json!("human")),
+            ended("a1", "started"),
+            with(user("u2", "words"), "turnOrigin", json!("human")),
+        ]);
+        assert_eq!(typed(&out), [("u1", false), ("u2", true)]);
+    }
+
+    /// A fork copies a session's records under its own id: its first is still the first.
+    #[test]
+    fn fork_file_first_exchange_is_not_typed() {
+        let forked = |uuid: &str| with(user(uuid, "words"), "sessionId", json!("s2"));
+        let out = read(&[
+            user("u1", "words"),
+            ended("a1", "started"),
+            forked("u1"),
+            forked("u2"),
+            user("u3", "words"),
+        ]);
+        assert_eq!(
+            typed(&out),
+            [("u1", false), ("u1", false), ("u2", true), ("u3", true)]
+        );
+        // One left out for a key was still the first.
+        let out = read(&[
+            user("u1", &format!("use password={}", key())),
+            user("u2", "words"),
+        ]);
+        assert_eq!(typed(&out), [("u2", true)]);
     }
 
     #[test]

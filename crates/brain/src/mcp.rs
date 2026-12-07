@@ -1,10 +1,11 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Eighteen tools: search my brain, search
-//! the company, capture, correct, due, confirm, report_miss, share and share_off, turn_updating_on,
-//! room_post, room_new, room_join, room_read and room_list for the person's sessions to talk through a room,
-//! whatsapp, tutorial and setup. With no config it writes nothing and its tools say
-//! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
-//! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
-//! posts only inside `<post>` fences, escaped, with control characters stripped.
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty tools: search my brain, search
+//! the company, capture, correct, due, confirm, report_miss, share and share_off, room_post,
+//! room_new, room_join, room_read and room_list for the person's sessions to talk through a room,
+//! clients for the client list hours are placed on, hours for a week of them and the person's
+//! fixes, whatsapp, turn_updating_on, tutorial and setup. With no config it writes nothing and
+//! its tools say how to set brain up. Set up, it reads the index and writes new notes into the
+//! vault; the daemon alone writes the index. Note text reaches the AI only inside `<note>` fences
+//! and room posts only inside `<post>` fences, escaped, with control characters stripped.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -741,6 +742,40 @@ struct RoomReadArgs {
 struct RoomListArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct HoursArgs {
+    /// week, move or reopen.
+    action: String,
+    /// A day in the week, as 2026-11-02, for week and reopen: this week unless given.
+    week: Option<String>,
+    /// For move: when the time range starts, as 2026-11-02T09:30:00+13:00.
+    start: Option<String>,
+    /// For move: when it ends.
+    end: Option<String>,
+    /// For move: the client's id, or out to take the time out of the count.
+    to: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct ClientsArgs {
+    /// add, domain, contact, mark, unmark, remove, project, sign or list.
+    action: String,
+    /// The client's id: for add, the id their own records give it.
+    client: Option<String>,
+    /// The client's or the project's name, for add and project.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    name: Option<String>,
+    /// The project's id, for project and sign.
+    project: Option<String>,
+    /// For sign: repo, url, word or branch.
+    kind: Option<String>,
+    /// The domain, the contact, or the sign's value.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    value: Option<String>,
+    /// For add: keep this client's screens and name from any AI model.
+    no_ai: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct SetupArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1252,6 +1287,85 @@ impl Server {
                 config.setup.ran.is_some()
             });
             Ok(if ran { offer::SET_UP } else { offer::OFFER }.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The clients this person's hours are placed on: add one, its domains, contacts, projects and signs (repo, url, word, branch), mark it no-ai, or list them. Unmarking or removing a no-ai client asks the person in a window."
+    )]
+    async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
+        self.blocking("clients", a, |s, a| {
+            use crate::clients_cmd::Action;
+            let need = |v: Option<String>, what: &str| {
+                v.with_context(|| format!("{} needs {what}", a.action))
+            };
+            let action = match a.action.as_str() {
+                "add" => Action::Add {
+                    id: need(a.client.clone(), "client")?,
+                    name: need(a.name.clone(), "name")?,
+                    no_ai: a.no_ai.unwrap_or(false),
+                },
+                "domain" => Action::Domain {
+                    client: need(a.client.clone(), "client")?,
+                    domain: need(a.value.clone(), "value")?,
+                },
+                "contact" => Action::Contact {
+                    client: need(a.client.clone(), "client")?,
+                    contact: need(a.value.clone(), "value")?,
+                },
+                "mark" => Action::Mark {
+                    client: need(a.client.clone(), "client")?,
+                },
+                "unmark" => Action::Unmark {
+                    client: need(a.client.clone(), "client")?,
+                },
+                "remove" => Action::Remove {
+                    client: need(a.client.clone(), "client")?,
+                },
+                "project" => Action::Project {
+                    id: need(a.project.clone(), "project")?,
+                    client: need(a.client.clone(), "client")?,
+                    name: need(a.name.clone(), "name")?,
+                },
+                "sign" => Action::Sign {
+                    project: need(a.project.clone(), "project")?,
+                    kind: need(a.kind.clone(), "kind")?,
+                    value: need(a.value.clone(), "value")?,
+                },
+                "list" => Action::List,
+                other => anyhow::bail!(
+                    "{other} is not an action: add, domain, contact, mark, unmark, remove, project, sign or list"
+                ),
+            };
+            let hours = brain_hours::Hours::open(&s.dirs.data)?;
+            crate::clients_cmd::apply(&hours, action, s.clock.now().as_millisecond())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "This person's hours per client, kept from what was in front of them. Call it when they ask about their hours or a timesheet, or say when they worked for whom. week: minutes per client per day, and the stretches nothing placed, each with the kind of app; its accuracy counts what brain placed by itself against what stands now, so a move leaves accuracy's unassigned minutes as they were and the days hold the totals. move: put a time range on a client, or out of the count. reopen: ask the person, in a window, to open a reviewed week again."
+    )]
+    async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
+        self.blocking("hours", a, |s, a| {
+            use crate::hours_cmd;
+            let now = s.clock.now();
+            let need = |v: &Option<String>, what: &str| {
+                v.clone().with_context(|| format!("move needs {what}"))
+            };
+            match a.action.as_str() {
+                "week" => hours_cmd::tool_week(&s.dirs, now, a.week.as_deref()),
+                "move" => hours_cmd::tool_move(
+                    &s.dirs,
+                    now,
+                    &need(&a.start, "start")?,
+                    &need(&a.end, "end")?,
+                    &need(&a.to, "to")?,
+                ),
+                "reopen" => hours_cmd::tool_reopen(&s.dirs, now, a.week.as_deref()),
+                other => anyhow::bail!("{other} is not an action: week, move or reopen"),
+            }
         })
         .await
     }

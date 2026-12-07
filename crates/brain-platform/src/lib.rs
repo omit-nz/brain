@@ -9,4 +9,5 @@ pub mod editor;
 pub mod fs;
 pub mod keychain;
 pub mod process;
+pub mod screen;
 pub mod service;

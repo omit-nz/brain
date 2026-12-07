@@ -94,7 +94,7 @@ impl Daemon {
         self.stderr.lock().unwrap().clone()
     }
 
-    fn passes(&self) -> usize {
+    pub(crate) fn passes(&self) -> usize {
         self.stderr()
             .lines()
             .filter(|l| l.starts_with("pass "))

@@ -20,10 +20,13 @@ use brain::update;
 
 use crate::calls;
 use crate::capture::{self, Capture};
+use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
 use crate::gaps;
+use crate::hours_bridge;
+use crate::hours_cmd;
 use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
@@ -124,6 +127,22 @@ enum Command {
     Room {
         #[command(subcommand)]
         action: RoomAction,
+    },
+    /// The clients your hours are placed on: who they are, and how their work is told apart.
+    Clients {
+        #[command(subcommand)]
+        action: Option<ClientsAction>,
+    },
+    /// Hours per client, kept from what is in front of you: a week's, or turn them on or off.
+    Hours {
+        #[command(subcommand)]
+        action: Option<HoursAction>,
+        /// The week a day is in, as 2026-11-02: this week unless given.
+        #[arg(long, num_args = 0..=1)]
+        week: Option<Option<String>>,
+        /// For another program: minutes per client per day, by source, and the accuracy counts.
+        #[arg(long)]
+        json: bool,
     },
     /// What brain counts about its own use, and whether the day's counts go to omit.
     Usage {
@@ -370,6 +389,54 @@ enum RoomAction {
 }
 
 #[derive(Subcommand)]
+enum ClientsAction {
+    /// Add a client, or rename one; a no-ai mark it has stays.
+    Add {
+        id: String,
+        name: String,
+        /// Keep this client's screens and name from any AI model.
+        #[arg(long)]
+        no_ai: bool,
+    },
+    /// A site of the client's, such as their own domain.
+    Domain { client: String, domain: String },
+    /// A name or address of the client's people, kept only to keep it out of a model.
+    Contact { client: String, contact: String },
+    /// Keep a client's screens and name from any AI model.
+    Mark { client: String },
+    /// Let a model read a client's screens again; a window asks you first.
+    Unmark { client: String },
+    /// Take a client off the list; a window asks you first when it is marked no-ai.
+    Remove { client: String },
+    /// A project of a client's.
+    Project {
+        id: String,
+        client: String,
+        name: String,
+    },
+    /// What tells a project's work apart: `repo`, `url`, `word` or `branch`, and its value.
+    Sign {
+        project: String,
+        kind: String,
+        value: String,
+    },
+    /// Add the clients an older screen capture on this computer kept, from its client file.
+    ImportOld { file: PathBuf },
+    /// The list.
+    List,
+}
+
+#[derive(Subcommand)]
+enum HoursAction {
+    /// Ask, in a window, whether to keep your hours.
+    On,
+    /// Stop keeping hours; what was counted stays.
+    Off,
+    /// Count hours now from the capture's file the config names; the daemon does this hourly.
+    Bridge,
+}
+
+#[derive(Subcommand)]
 enum MemoryAction {
     /// Follow the auto-memory under Claude Code's projects folder, from now on.
     Follow { projects: PathBuf },
@@ -587,6 +654,26 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Clients { action } => {
+            let hours = brain_hours::Hours::open(&dirs.data)?;
+            let action = clients_action(action.unwrap_or(ClientsAction::List));
+            let said = clients_cmd::apply(&hours, action, clock.now().as_millisecond())?;
+            println!("{}", terminal(&said));
+            Ok(())
+        }
+        Command::Hours { action, week, json } => {
+            let said = match action {
+                None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
+                Some(HoursAction::On) => hours_cmd::on(dirs, clock.now())?,
+                Some(HoursAction::Off) => hours_cmd::off(dirs)?,
+                Some(HoursAction::Bridge) => {
+                    let vault = Vault::open(&Config::load(dirs)?.vault)?;
+                    hours_bridge::pass(dirs, &vault, clock.now())?.said()
+                }
+            };
+            println!("{}", terminal(&said));
+            Ok(())
+        }
         Command::Setup { args, action: None } => setup::run(dirs, &*clock, args),
         Command::Setup {
             action: Some(SetupAction::Reminders { state }),
@@ -1139,6 +1226,30 @@ fn post_lines(page: &room::Page) -> Vec<String> {
         }
     }
     lines
+}
+
+fn clients_action(action: ClientsAction) -> clients_cmd::Action {
+    use clients_cmd::Action;
+    match action {
+        ClientsAction::Add { id, name, no_ai } => Action::Add { id, name, no_ai },
+        ClientsAction::Domain { client, domain } => Action::Domain { client, domain },
+        ClientsAction::Contact { client, contact } => Action::Contact { client, contact },
+        ClientsAction::Mark { client } => Action::Mark { client },
+        ClientsAction::Unmark { client } => Action::Unmark { client },
+        ClientsAction::Remove { client } => Action::Remove { client },
+        ClientsAction::Project { id, client, name } => Action::Project { id, client, name },
+        ClientsAction::Sign {
+            project,
+            kind,
+            value,
+        } => Action::Sign {
+            project,
+            kind,
+            value,
+        },
+        ClientsAction::ImportOld { file } => Action::ImportOld { file },
+        ClientsAction::List => Action::List,
+    }
 }
 
 fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {

@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::{Frontmatter, MAX_NOTE_BYTES, Split, Vault, rel_key, text_of};
-use brain_platform::fs::{Lock, Privacy, create_dir_private, create_new, is_link, write_atomic};
+use brain_platform::fs::{
+    Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
+};
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 
@@ -426,56 +428,162 @@ pub struct RoomInfo {
     pub posts: Result<(usize, Option<String>), String>,
 }
 
-/// `20261126T080000Z-...` as `2026-11-26T08:00:00Z`.
-fn time_of(file: &str) -> Option<String> {
+/// When a post named `20261126T080000Z-...` was posted.
+fn posted_at(file: &str) -> Option<Timestamp> {
     let t = file.get(..16)?;
-    let ts = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
+    let zoned = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
         .ok()?
         .to_datetime()
         .ok()?
         .to_zoned(jiff::tz::TimeZone::UTC)
-        .ok()?
-        .timestamp();
-    Some(ts.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .ok()?;
+    Some(zoned.timestamp())
 }
 
-/// Every room, by name; a folder whose name is not a room name is not a room.
-pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
+/// `20261126T080000Z-...` as `2026-11-26T08:00:00Z`.
+fn time_of(file: &str) -> Option<String> {
+    let at = posted_at(file)?;
+    Some(at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+/// Every post of every room with the time its file name gives, and how many were left out: a
+/// post that cannot be read or whose name gives no time, and a room that is a link.
+#[derive(Default)]
+pub struct AllPosts {
+    pub posts: Vec<(Timestamp, Message)>,
+    pub unreadable: usize,
+}
+
+pub fn all_posts(vault: &Vault) -> anyhow::Result<AllPosts> {
+    let mut out = AllPosts::default();
+    for (room, at) in named(vault)? {
+        if is_link(&at) {
+            out.unreadable += 1;
+            continue;
+        }
+        if !is_folder(&at) {
+            continue;
+        }
+        for file in post_names(vault, &room)? {
+            match (posted_at(&file), read_post(vault, &room, &file)) {
+                (Some(at), Ok(message)) => out.posts.push((at, message)),
+                _ => out.unreadable += 1,
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What is in the rooms folder under a room's name, and where: a room, or something in its place.
+fn named(vault: &Vault) -> anyhow::Result<Vec<(String, PathBuf)>> {
     refuse_link(vault, Path::new(ROOMS))?;
     let entries = match fs::read_dir(vault.root.join(ROOMS)) {
         Ok(e) => e,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).context("reading rooms"),
     };
-    let mut rooms = Vec::new();
+    let mut names = Vec::new();
     for e in entries {
         let e = e?;
-        let Ok(name) = e.file_name().into_string() else {
-            continue;
-        };
-        if !e.file_type()?.is_dir() || check_room(&name).is_err() {
-            continue;
+        if let Ok(name) = e.file_name().into_string()
+            && check_room(&name).is_ok()
+        {
+            names.push((name, e.path()));
         }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Every room, by name; a folder whose name is not a room name is not a room.
+pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
+    let rooms = named(vault)?.into_iter().filter(|(_, at)| is_folder(at));
+    let info = |(name, _): (String, PathBuf)| {
         let posts = post_names(vault, &name)
             .map(|names| (names.len(), names.last().and_then(|n| time_of(n))))
             .map_err(|e| format!("{e:#}"));
-        rooms.push(RoomInfo { name, posts });
-    }
-    rooms.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(rooms)
+        RoomInfo { name, posts }
+    };
+    Ok(rooms.map(info).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const AT: &str = "2026-11-26T08:00:00Z";
-
     fn vault() -> (tempfile::TempDir, Vault) {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(dir.path()).unwrap();
         (dir, vault)
     }
+
+    /// Each post as its room, the time its file name gives and its body.
+    fn bodies(all: &AllPosts) -> Vec<(String, String, String)> {
+        let post =
+            |(at, m): &(Timestamp, Message)| (m.room.clone(), at.to_string(), m.body.clone());
+        let mut out: Vec<_> = all.posts.iter().map(post).collect();
+        out.sort();
+        out
+    }
+
+    fn said(room: &str, time: &str, body: &str) -> (String, String, String) {
+        (room.into(), time.into(), format!("{body}\n"))
+    }
+
+    fn say_in(vault: &Vault, room: &str, time: &str, body: &str) {
+        post(vault, room, "ana", time.parse().unwrap(), body, None).unwrap();
+    }
+
+    /// A file under the rooms folder, written as another program would.
+    fn put(vault: &Vault, rel: &str, bytes: &[u8]) {
+        let rel = Path::new(ROOMS).join(rel);
+        create_new(&vault.root, &rel, bytes, Privacy::Normal).unwrap();
+    }
+
+    const EIGHT: &str = "2026-11-26T08:00:00Z";
+
+    #[test]
+    fn all_posts_reads_every_room() {
+        let (_dir, vault) = vault();
+        assert!(all_posts(&vault).unwrap().posts.is_empty());
+        say_in(&vault, "kiln", EIGHT, "first");
+        say_in(&vault, "kiln", "2026-11-26T09:30:00Z", "second");
+        say_in(&vault, "glaze", "2026-11-27T10:00:00Z", "third");
+        // A file where a room would be is not a room.
+        put(&vault, "stray", b"words");
+        let listed: Vec<String> = list(&vault).unwrap().into_iter().map(|r| r.name).collect();
+        assert_eq!(listed, ["glaze", "kiln"]);
+        let all = all_posts(&vault).unwrap();
+        assert_eq!(
+            bodies(&all),
+            [
+                said("glaze", "2026-11-27T10:00:00Z", "third"),
+                said("kiln", EIGHT, "first"),
+                said("kiln", "2026-11-26T09:30:00Z", "second"),
+            ]
+        );
+        assert_eq!(all.unreadable, 0);
+    }
+
+    #[test]
+    fn all_posts_skips_an_unreadable_post() {
+        let (_dir, vault) = vault();
+        say_in(&vault, "kiln", EIGHT, "first");
+        // Frontmatter that does not parse, a name that gives no time, and bytes that are not text.
+        let torn = "---\ntitle: never closed\nwords\n";
+        put(&vault, "kiln/20261126T090000Z-torn.md", torn.as_bytes());
+        put(&vault, "kiln/by-hand.md", b"words\n");
+        put(
+            &vault,
+            "kiln/20261126T100000Z-bytes.md",
+            &[0xff, 0xfe, 0x00],
+        );
+        let all = all_posts(&vault).unwrap();
+        assert_eq!(bodies(&all), [said("kiln", EIGHT, "first")]);
+        assert_eq!(all.unreadable, 3);
+    }
+
+    const AT: &str = "2026-11-26T08:00:00Z";
 
     fn say(vault: &Vault, author: &str, text: &str) {
         post(vault, "r", author, AT.parse().unwrap(), text, None).unwrap();
