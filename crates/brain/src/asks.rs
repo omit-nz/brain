@@ -86,7 +86,7 @@ pub struct Readers {
 #[cfg(test)]
 thread_local! {
     /// Stamp files read on this thread, so a test can count them.
-    static STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Readers {

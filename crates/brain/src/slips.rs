@@ -52,6 +52,7 @@ pub struct Due {
 pub fn due(
     vault: &Vault,
     data: &Path,
+    readers: &asks::Readers,
     me: &str,
     now: Timestamp,
     since: Timestamp,
@@ -78,7 +79,6 @@ pub fn due(
         }
     }
     posts.sort_by_key(|p| p.0);
-    let readers = asks::Readers::load(vault, data)?;
     // Each seen set is read once a tick, however many asks look in it.
     let mut seen = std::collections::HashMap::new();
     let mut out = Vec::new();
@@ -159,7 +159,9 @@ pub fn tick(
     if let Err(e) = asks::prune(vault, data, now - WINDOW) {
         eprintln!("slips: stamps not pruned: {e:#}");
     }
-    let due = due(vault, data, &config.me, now, since)?;
+    // Every stamp read once a tick, however many asks look and slips post.
+    let readers = asks::Readers::load(vault, data)?;
+    let due = due(vault, data, &readers, &config.me, now, since)?;
     for d in &due {
         activity.record_slip(
             now,
@@ -193,7 +195,7 @@ pub fn tick(
         .filter(still)
         .take(MOST_POSTED)
     {
-        match post(vault, data, config, now, &slip) {
+        match post(vault, data, &readers, config, now, &slip) {
             Ok(wrote) => {
                 activity.mark_slip_posted(slip.id, now)?;
                 posted += usize::from(wrote);
@@ -209,12 +211,14 @@ pub fn tick(
 fn post(
     vault: &Vault,
     data: &Path,
+    readers: &asks::Readers,
     config: &Config,
     now: Timestamp,
     slip: &Slip,
 ) -> anyhow::Result<bool> {
     // Where the asker hears it: the room it read last that is still there.
-    let homes: Vec<String> = asks::readers(vault, data, &slip.asker)?
+    let homes: Vec<String> = readers
+        .of(data, &slip.asker)
         .into_iter()
         .map(|r| r.room)
         .filter(|r| vault.root.join(room::folder(r)).is_dir())
@@ -431,6 +435,22 @@ mod tests {
 
     const ASK: &str = "For ana, from bo: next job, the spring catalogue laid out for print.";
 
+    fn due_of(
+        vault: &Vault,
+        data: &Path,
+        now: Timestamp,
+        since: Timestamp,
+    ) -> anyhow::Result<Vec<Due>> {
+        due(
+            vault,
+            data,
+            &asks::Readers::load(vault, data)?,
+            "",
+            now,
+            since,
+        )
+    }
+
     fn ts(t: &str) -> Timestamp {
         t.parse().unwrap()
     }
@@ -492,10 +512,10 @@ mod tests {
     fn an_ask_unshown_for_two_hours_is_a_slip() {
         let (_d, data, vault) = two_asks();
         let since = ts("2026-12-06T04:52:36Z");
-        let one = due(&vault, data.path(), "", ts("2026-12-06T07:14:58Z"), since).unwrap();
+        let one = due_of(&vault, data.path(), ts("2026-12-06T07:14:58Z"), since).unwrap();
         assert_eq!(kinds(&one), [("unshown", "ana", "lane-bo")]);
         assert_eq!(one[0].asker, "bo [c4e2a9]");
-        let two = due(&vault, data.path(), "", ts("2026-12-06T07:15:00Z"), since).unwrap();
+        let two = due_of(&vault, data.path(), ts("2026-12-06T07:15:00Z"), since).unwrap();
         assert_eq!(two.len(), 2);
         assert_eq!(
             two[1].title,
@@ -516,10 +536,9 @@ mod tests {
             |p| ((), p.posts.len()),
         )
         .unwrap();
-        let none = due(
+        let none = due_of(
             &vault,
             data.path(),
-            "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -539,10 +558,9 @@ mod tests {
         read("ana [b2]", "2026-12-06T05:22:36Z", room::keep_all);
         // The newer session read the room too, but was shown nothing in it.
         read("ana [a1]", "2026-12-06T05:32:36Z", |_| false);
-        let none = due(
+        let none = due_of(
             &vault,
             data.path(),
-            "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -574,10 +592,9 @@ mod tests {
             |p| ((), p.posts.len()),
         )
         .unwrap();
-        let one = due(
+        let one = due_of(
             &vault,
             data.path(),
-            "",
             ts("2026-12-06T07:44:00Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -600,11 +617,11 @@ mod tests {
         .unwrap();
         let since = ts("2026-12-06T04:52:36Z");
         assert!(
-            due(&vault, data.path(), "", ts("2026-12-06T17:13:41Z"), since)
+            due_of(&vault, data.path(), ts("2026-12-06T17:13:41Z"), since)
                 .unwrap()
                 .is_empty()
         );
-        let shadow = due(&vault, data.path(), "", ts("2026-12-06T17:13:43Z"), since).unwrap();
+        let shadow = due_of(&vault, data.path(), ts("2026-12-06T17:13:43Z"), since).unwrap();
         assert_eq!(kinds(&shadow), [("unanswered", "ana", "lane-bo")]);
     }
 
@@ -631,10 +648,9 @@ mod tests {
             &[],
         )
         .unwrap();
-        let none = due(
+        let none = due_of(
             &vault,
             data.path(),
-            "",
             ts("2026-12-07T04:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -650,10 +666,9 @@ mod tests {
         let seen = room::seen_file("lane-ana", "ana");
         rename_within(data.path(), &seen, Path::new("set-aside")).unwrap();
         create_dir_private(&data.path().join(&seen)).unwrap();
-        let none = due(
+        let none = due_of(
             &vault,
             data.path(),
-            "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
         )
@@ -705,6 +720,34 @@ mod tests {
     }
 
     #[test]
+    fn a_tick_reads_each_stamp_once_however_many_slips_it_posts() {
+        let (dir, data, vault) = two_asks();
+        let store = data.path().join("activity.db");
+        let config = Config::new(dir.path().to_path_buf(), "me".into());
+        tick(
+            data.path(),
+            &store,
+            &vault,
+            &config,
+            ts("2026-12-06T04:52:36Z"),
+        )
+        .unwrap();
+        asks::STAMP_READS.with(|n| n.set(0));
+        let posted = tick(
+            data.path(),
+            &store,
+            &vault,
+            &config,
+            ts("2026-12-06T07:24:36Z"),
+        )
+        .unwrap();
+        assert_eq!(posted, 2);
+        // One stamp, read by the prune and once by the tick.
+        assert_eq!(stamps(data.path()), 1);
+        assert_eq!(asks::STAMP_READS.with(|n| n.get()), 2);
+    }
+
+    #[test]
     fn a_post_with_no_id_is_no_ask() {
         let (_d, data, vault) = home();
         reads(
@@ -722,10 +765,9 @@ mod tests {
             Privacy::Normal,
         )
         .unwrap();
-        let none = due(
+        let none = due_of(
             &vault,
             data.path(),
-            "",
             ts("2026-12-06T08:00:00Z"),
             ts("2026-12-06T05:00:00Z"),
         )
@@ -736,19 +778,17 @@ mod tests {
     #[test]
     fn asks_older_than_since_or_the_window_are_left_out() {
         let (_d, data, vault) = two_asks();
-        let late = due(
+        let late = due_of(
             &vault,
             data.path(),
-            "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T05:14:36Z"),
         )
         .unwrap();
         assert_eq!(late.len(), 1, "only the ask after since");
-        let old = due(
+        let old = due_of(
             &vault,
             data.path(),
-            "",
             ts("2026-12-13T05:15:36Z"),
             ts("2026-11-30T23:52:36Z"),
         )
