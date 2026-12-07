@@ -275,9 +275,12 @@ def main():
         sys.exit("slips-replay: --week needs --rooms and --data")
     binary = args.binary
     if not binary:
-        subprocess.run(["cargo", "build", "-p", "brain"], cwd=HERE.parent, check=True,
-                       stdout=sys.stderr)
-        binary = HERE.parent / "target/debug/brain"
+        # The brain cargo built, wherever CARGO_TARGET_DIR puts it.
+        built = subprocess.run(["cargo", "build", "-p", "brain", "--message-format=json"],
+                               cwd=HERE.parent, check=True, stdout=subprocess.PIPE, text=True)
+        binary = next(m["executable"] for m in map(json.loads, built.stdout.splitlines())
+                      if m.get("reason") == "compiler-artifact" and m.get("executable")
+                      and m["target"]["name"] == "brain")
     binary = str(pathlib.Path(binary).resolve())
     with tempfile.TemporaryDirectory(prefix="brain-slips-replay-") as tmp:
         root = pathlib.Path(tmp).resolve()

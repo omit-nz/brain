@@ -100,6 +100,23 @@ with tempfile.TemporaryDirectory() as tmp:
     check("--cases posts the ask again and says where it went",
           code == 0 and "case s/1: copied to lane-ana" in said, said)
 
+    # Without --binary it runs the brain cargo says it built, not target/debug/brain.
+    tools = root / "tools"
+    tools.mkdir()
+    ran = root / "ran"
+    built = tools / "brain-built"
+    built.write_text(f"#!/bin/sh\ntouch '{ran}'\nexec '{BINARY}' \"$@\"\n")
+    artifact = {"reason": "compiler-artifact", "target": {"name": "brain"},
+                "executable": str(built)}
+    (tools / "cargo").write_text(f"#!/bin/sh\necho '{json.dumps(artifact)}'\n")
+    for tool in (built, tools / "cargo"):
+        tool.chmod(0o755)
+    env = {**scratch_env(user), "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    done = subprocess.run([sys.executable, "-I", str(SCRIPT)], env=env, capture_output=True,
+                          text=True, timeout=600)
+    check("without --binary it runs the brain cargo built",
+          done.returncode == 0 and ran.exists(), done.stdout + done.stderr)
+
     if sys.platform == "darwin":
         real = user / "Library/Application Support/nz.omit.brain"
     else:
