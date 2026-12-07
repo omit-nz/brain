@@ -1,6 +1,6 @@
 # brain CRM: people, companies and deals kept by brain
 
-Status: design, 7 December 2026, revised the same day after a cold review. Not planned, not built. Written against brain `origin/main` (`e478b22`, with brain hours from #110) and the people slices: slice 1 (consent) on main, slice 2 (wiring, the `person` and `person_tell` tools) on the open meet watch branch. Each decision the owner did not make is a Ruling with its reason. The owner's calls are in "Questions for the owner" at the end; the spec's own calls follow them.
+Status: design, 7 December 2026, revised the same day after two cold reviews. Not planned, not built. Written against brain `origin/main` (`e478b22`, with brain hours from #110) and the people slices: slice 1 (consent) on main, slice 2 (wiring, the `person` and `person_tell` tools) on the open meet watch branch. Each decision the owner did not make is a Ruling with its reason. The owner's calls are in "Questions for the owner" at the end; the spec's own calls follow them.
 
 This spec changes the people spec (`2026-12-03-brain-people.md`) in the places listed under "What this changes in the people spec", starting with its non-goal "Deals, tasks, stages, companies. A CRM owns those." Everything else in it stands. This spec builds the parts of the people spec no plan has taken yet: handles, links, note links, proposals, merges and forget (its Q2 and Q4).
 
@@ -340,3 +340,5 @@ Open question: May an agent see the names and addresses of people in the CRM who
 9. One client list: hours reads companies, last.
 10. Old CRM notes become brain-made notes in an import folder.
 11. Two new tools beside the people tools.
+12. A service keeps a forgotten person's opted-out address, and nothing else of them, so a send to it is still refused.
+13. Undo removes the append-only rows its batch added, so undoing a won move restores the earlier client state.
