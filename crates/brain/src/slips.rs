@@ -724,6 +724,25 @@ mod tests {
         assert!(none.is_empty(), "{none:?}");
     }
 
+    /// A reply cut short shows only what it holds, and an ask kept as shown is never reopened.
+    #[test]
+    fn an_ask_cut_from_a_reply_is_not_kept_as_shown() {
+        let (_d, data, vault) = two_asks();
+        let copies = |p: &room::Post| p.read.as_ref().is_ok_and(|m| m.copy_of.is_some());
+        room::read_new(
+            &vault,
+            data.path(),
+            "lane-ana",
+            "ana",
+            ts("2026-12-06T05:22:36Z"),
+            copies,
+            |_| ((), 1),
+        )
+        .unwrap();
+        let store = data.path().join("activity.db");
+        assert_eq!(Activity::open(&store).unwrap().shown().unwrap().len(), 1);
+    }
+
     /// A slip is written as `brain`, so it is no reply from a session of that name.
     #[test]
     fn a_slip_is_no_answer_from_a_session_named_brain() {

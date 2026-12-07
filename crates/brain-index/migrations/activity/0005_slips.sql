@@ -21,8 +21,8 @@ CREATE TABLE slips (
     UNIQUE (ask, owes, kind)
 );
 
--- An ask a tick has seen shown to a name it owes: never worked out again, and dropped once the
--- ask is too old to raise.
+-- An ask a read showed to a name it owes, or a tick found in that name's seen set: never worked
+-- out again, and dropped once the ask is too old to raise.
 CREATE TABLE shown (
     ask TEXT NOT NULL,
     owes TEXT NOT NULL,

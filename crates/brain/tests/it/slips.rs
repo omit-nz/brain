@@ -642,8 +642,8 @@ fn a_case_waits_for_its_asks_file() {
     assert_eq!(h.run(&["slips", "cases"]).lines().count(), 2);
 }
 
-/// Seen shown on a tick before the ask was due, and remembered: what happens to the copy
-/// afterwards says nothing about what its reader was shown.
+/// A read that kept no row, as one by an older brain: seen shown on a tick before the ask was
+/// due, and remembered, so what happens to the copy afterwards says nothing.
 #[test]
 fn a_copy_deleted_after_it_was_shown_raises_no_slip() {
     let h = home();
@@ -653,6 +653,8 @@ fn a_copy_deleted_after_it_was_shown_raises_no_slip() {
         "2026-12-06T05:22:36Z",
         &["room", "new", "--room", "lane-ana", "--as", "ana"],
     );
+    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    assert_eq!(db.execute("DELETE FROM shown", []).unwrap(), 2);
     assert_eq!(tick(&h, "2026-12-06T05:30:00Z").trim(), "0 slips posted");
     delete_copies(&h);
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");

@@ -326,6 +326,32 @@ mod tests {
         }
     }
 
+    /// An ask a watch could not write was not shown, and is still to be raised.
+    #[test]
+    fn a_failed_write_keeps_only_the_ask_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        for (s, t) in [(0, "For ana: one"), (1, "For ana: two")] {
+            let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
+            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
+        }
+        watch(
+            &vault,
+            data.path(),
+            "r",
+            "ana",
+            false,
+            false,
+            &SystemClock,
+            &mut OneLine(false),
+        )
+        .unwrap();
+        let store = data.path().join("activity.db");
+        let activity = brain_index::activity::Activity::open(&store).unwrap();
+        assert_eq!(activity.shown().unwrap().len(), 1);
+    }
+
     #[test]
     fn a_failed_write_marks_only_what_was_written() {
         let dir = tempfile::tempdir().unwrap();
