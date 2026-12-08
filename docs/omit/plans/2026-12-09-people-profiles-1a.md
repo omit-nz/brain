@@ -2,38 +2,40 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use omit:executing-plans (the default) or omit:subagent-driven-development (only when your human partner chooses it; inside an omit run, the run's execute stage picks the skill) to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship the parts of people profiles that are right without a meaning join (the `cluster` pass over given lines and vectors, the text floor, the profile module's repository rule), with every join by meaning held, typed and transcript alike, and the two opposite pairs kept as the gate a join must pass to come back.
+**Goal:** Ship the parts of people profiles that are right without a meaning join (the `cluster` pass over given lines and vectors, the text floor, the profile module's repository rule), with every join by meaning held, typed and transcript alike, and the fixture's line-and-opposite pairs kept as the gate a join must pass to come back.
 
-**Architecture:** `crates/brain-index/src/profiles.rs` keeps `cluster`, `long_enough` and their types, and loses the constants no measurement has set. The fixture marks the two different-meaning pairs a cosine bound joined as `opposite`. A gate in the measurement tests takes any join check and fails it unless it keeps both opposites apart and joins every typed line and transcript pair; an ignored test pins that the cosine bound fails that gate, which is why joins are held.
+**Architecture:** `crates/brain-index/src/profiles.rs` keeps `cluster`, `long_enough` and their types, and loses the constants no measurement has set. A repository rule refuses a join constant in the module and any call of `cluster` from code outside it, so a join cannot come back without lifting that rule in a reviewed change. The fixture labels every different-meaning pair that is a line and its contrary news as `opposite`, and holds paraphrase-and-opposite triples for the chaining path. A gate in the measurement tests takes any join check and fails it unless it meets slice 1's bar and refuses every opposite, both ways round; an ignored test pins that the cosine bound fails that gate, which is why joins are held.
 
 **Tech Stack:** Rust, `ll_core` embeddings (bge-small on the builder's Mac, `HashEmbedder` in CI).
 
 **Spec:** `docs/omit/specs/2026-12-08-people-profiles-design.md`
 
-**Answered:** the chief of staff, 9 December 2026 09:45, after the measurement report (`docs/omit/plans/2026-12-08-people-profiles-1-measure.md`): brain has no seam that judges same meaning (its reflexes are rule functions; the search reranker fails the same gate as a confirm step, 6 of 13 different candidates through), so ship cluster, the text floor and the repository rule; hold transcript joining and typed-line joining, since a line joined to its opposite is a wrong answer and a wrong join is worse than a missed one; keep the two false joins as regression tests, so joins come back only when a check refuses both. No walk; method native.
+**Answered:** the chief, 9 December 2026 09:45, after the measurement report (`docs/omit/plans/2026-12-08-people-profiles-1-measure.md`): brain has no seam that judges same meaning (its reflexes are rule functions; the search reranker, as a confirm step on the 52 pairs bge-small puts at or above 0.644, lets 6 of the 13 different ones through), so ship cluster, the text floor and the repository rule; hold transcript joining and typed-line joining, since a line joined to its opposite is a wrong answer and a wrong join is worse than a missed one; keep the false joins as regression tests, so joins come back only when a check refuses them. No walk; method native.
 
-**Base:** `feat/people-profiles` at `df62385`, on `main` at `6e2f813`. Built and green there: `cluster`, `long_enough`, `profiles_reach_no_network_or_other_model`, the fixture and both measurements.
+**Base:** `feat/people-profiles` at `8a27c4e`, on `main` at `6e2f813`. Built and green there: `cluster`, `long_enough`, `profiles_reach_no_network_or_other_model`, the fixture and both measurements.
 
 ## Global Constraints
 
-- "A pattern is said in the person's own words or not at all." (spec:43)
-  Guard: test: `a_line_and_its_opposite_never_join` (Task 2) is the gate any join must pass before a bound or check is given a production value.
-- No real names, numbers or chat text in any test, fixture, commit or PR. Guard: the repository's gitleaks and fixture rules; the fixture is hand-written.
-- No em or en dashes and no emojis in docs, fixtures or code comments. Guard: test: `nothing_a_person_reads_holds_a_dash_or_an_emoji`.
+- No profile pattern joins two lines by meaning until a join check passes the gate (the chief's ruling of 9 December, Answered). Guard: test: `profiles_hold_no_join` (Task 1) fails on a join constant in `profiles.rs` or a call of `cluster` from any other source file; test: `the_gate_fails_what_the_bar_fails` (Task 2) fails a gate that lets a join-all, a join-none or a join-all-but-two check through.
+- "The chosen bound joins the fixture's paraphrase pairs across a typed line and a transcript, or the report says it does not and the chief takes the miss to the person before the build." (spec:138) Guard: test: `the_gate_fails_what_the_bar_fails` (a join-none check fails on the 12 `text-voice` pairs).
+- No real names, numbers or chat text in any test, fixture, commit or PR. Guard: the repository's gitleaks rule; the fixture is hand-written with invented lines (no repository rule reads fixtures for names, stated here).
+- No em or en dashes and no emojis in docs, fixtures or code comments. Guard: test: `nothing_a_person_reads_holds_a_dash_or_an_emoji` (it scans docs and fixtures, not `tests/it`; Task 2 and Task 3 run `rg '[\x{2013}\x{2014}]'` over their own files).
 
 ### Codebase care
 
-- Layering: `ARCHITECTURE.md`; `brain-index` holds the module, `brain-repo-rules` the rule.
-- Patterns: measurement tests load the model as `profiles_measure.rs` does (`embed::runtime()`, then `BgeSmallProvider::from_files` from `BRAIN_TEST_MODEL`), ignored, printing and asserting nothing but the gate.
-- Invariants: no constant in `profiles.rs` holds a value no measurement chose. Prevents: a placeholder bound read as a decision. Binds: T1.
+- Layering: `ARCHITECTURE.md`; `brain-index` holds the module, `brain-repo-rules` the rules.
+- Patterns: measurement tests load the model as `profiles_measure.rs` does (`embed::runtime()`, then `BgeSmallProvider::from_files` from `BRAIN_TEST_MODEL`). The repository rule follows `profiles_reach_no_network_or_other_model` in `crates/brain-repo-rules/tests/rules.rs`: a pure function over source text, planted lines that must be caught and lines that must not.
+- Invariants: no join bound or share constant in `profiles.rs` (the word and letter floors are the spec's, spec:87). Prevents: a placeholder read as a decision. Binds: T1. The profile module's doc names no reranker (the profiles rule reads comments). Binds: T1.
 - Registry: none beyond the repository rules named above.
-- Docs that move: the spec (Status, Part 3, Build order) and the slice 1 plan (Answered, Tasks 4, 5 and 8) say joins are held and name the gate. T3.
+- Docs that move: the spec, the slice 1 plan and the measurement report, every line Task 3 lists. T3.
 
 ## Review Focus
 
-- A future executor of the slice 1 plan's Task 4 sets a bound from the old Task 1 report. Pin: the slice 1 plan's Task 4 names `a_line_and_its_opposite_never_join` as the step before any bound (Task 3), and the spec's Build order says so.
-- A join check that refuses both opposites by refusing everything. Pin: `a_line_and_its_opposite_never_join` also requires every `text-voice` same pair joined (Task 2), so a check that joins nothing fails it.
-- The fixture's `opposite` label drifts from the pairs the report names. Pin: `the_fixture_marks_two_opposites` (Task 2) asserts exactly the two report pairs carry it.
+- A later executor of the slice 1 plan sets a bound from the old Task 1 report. Pin: `profiles_hold_no_join` (Task 1); Task 3 rewrites every slice 1 plan line that names a bound.
+- A check that refuses the opposites by refusing everything. Pin: `the_gate_fails_what_the_bar_fails`, the join-none case.
+- A check that joins every different pair but the labelled ones. Pin: the same test, the join-all-but-opposites case, fails on the 2-of-40 bar.
+- A line reaching its opposite through a paraphrase, as `cluster` chains. Pin: the gate refuses a check that joins any triple's paraphrase to its opposite (Task 2, the triple case).
+- A check that answers differently by order. Pin: the gate's case of a check that joins only when the first line is longer.
 
 ## Second executor
 
@@ -41,8 +43,9 @@ none
 
 ## Not Built
 
-- Any production join bound or same-meaning check: held by the chief's ruling of 9 December until a check passes `a_line_and_its_opposite_never_join`.
-- `COMMON_SHARE`'s value: measured in the slice 1 plan's Task 5, which runs `cluster` only once a join exists.
+- Any production join bound or same-meaning check: held by the chief's ruling of 9 December until a check passes `refuses_opposites`.
+- `cluster` joining a line only when the check accepts it against every line of the cluster (an end to chaining): a choice for the plan that brings a check; the triples hold the gate meanwhile.
+- `COMMON_SHARE`: measured in the slice 1 plan's Task 5, after a join exists. `cluster`'s `share` argument and `cluster` itself have no production caller, by the ruling.
 - Everything in the slice 1 plan that reads WhatsApp (Tasks 2, 3, the pass in 4, 7): waits for pull request 77.
 
 ## Live check
@@ -59,40 +62,42 @@ none
 
 ---
 
-### Task 1: Remove the constants no measurement set
+### Task 1: Hold the join in code
 
 **Files:**
-- Modify: `crates/brain-index/src/profiles.rs`, `crates/brain-index/tests/it/profiles.rs`
+- Modify: `crates/brain-index/src/profiles.rs`, `crates/brain-index/tests/it/profiles.rs`, `crates/brain-repo-rules/tests/rules.rs`
 
 **Interfaces:**
 - Produces: `profiles` exports `Line`, `Cluster`, `cluster(lines: &[(Line, Vec<f32>)], bound: f32, share: f64) -> Vec<Cluster>`, `long_enough(text: &str) -> bool`, `MIN_WORDS`, `MIN_CHARS_UNSPACED`. No `JOIN_BOUND`, no `COMMON_SHARE`.
 
-- [ ] **Step 1:** In `tests/it/profiles.rs`, replace every `JOIN_BOUND` with a test-local `const BOUND: f32 = 0.8;`, documented as the hash embedder's bound for lines that share most words, not a production value.
-- [ ] **Step 2:** Delete `JOIN_BOUND` and `COMMON_SHARE` from `profiles.rs`; the module doc says meaning joins are held and names the gate test.
-- [ ] **Step 3:** Run `scripts/test.sh -p brain-index -p brain-repo-rules profiles`. Expected: 13 pass.
-- [ ] **Step 4:** Commit: `refactor: profiles hold no join bound until a check refuses a line's opposite`.
+- [ ] **Step 1:** Write test `profiles_hold_no_join` in `rules.rs` over a pure `holds_a_join(path, code) -> Option<String>`: for `crates/brain-index/src/profiles.rs`, any line declaring a `const` or `static` of type `f32` or `f64`; for every other `.rs` file under `crates/*/src`, any `cluster(` call through `profiles` (`profiles::cluster(` or a `use` of `profiles::cluster` or `profiles::{...cluster`). Planted and caught: `pub const JOIN_BOUND: f32 = 0.74;`, `const SHARE: f64 = 0.4;`, `static B: f32 = 0.7;`, `let c = profiles::cluster(&l, b, s);`, `use brain_index::profiles::{cluster, Line};`. Not caught: `pub const MIN_WORDS: usize = 4;`, `fn cluster(` inside `profiles.rs`. The real tree passes once Step 3 lands. Red: run it before Step 3 (the module holds `JOIN_BOUND`).
+- [ ] **Step 2:** In `tests/it/profiles.rs`, replace every `JOIN_BOUND` with a test-local `const BOUND: f32 = 0.8;`, documented as the hash embedder's bound for lines that share most words, not a production value.
+- [ ] **Step 3:** Delete `JOIN_BOUND` and `COMMON_SHARE` from `profiles.rs`; the module doc says joins by meaning are held until a check passes the gate in `tests/it/profiles_measure.rs`, without the word reranker.
+- [ ] **Step 4:** Run `scripts/test.sh -p brain-index -p brain-repo-rules profiles`. Expected: all pass, `profiles_hold_no_join` among them.
+- [ ] **Step 5:** Commit: `refactor: profiles hold no join until a check refuses a line's opposite`.
 
-### Task 2: The opposite pairs as the gate
+### Task 2: The opposites as the gate
 
 **Files:**
 - Modify: `crates/brain-index/tests/fixtures/profiles/pairs.json`, `crates/brain-index/tests/it/profiles_measure.rs`
 
 **Interfaces:**
-- Produces: `fn refuses_opposites(join: impl Fn(&str, &str) -> bool) -> Result<(), String>` in `profiles_measure.rs`: `Err` naming each `opposite` pair the check joins and each `text-voice` same pair it does not.
+- Produces: `fn refuses_opposites(join: impl Fn(&str, &str) -> bool) -> Result<(), String>` in `profiles_measure.rs`. `Err` lists every failure: a `text-voice` same pair not joined; an `opposite` pair joined; more than 2 of the 40 different pairs joined; a triple whose paraphrase joins its opposite or whose line joins its opposite; a pair where `join(a, b) != join(b, a)`.
 
-- [ ] **Step 1:** Add `"opposite": true` to the two pairs the report names: "the market stall did well this weekend" against "it rained all weekend so we cancelled the market stall", and "tengo demasiado trabajo este mes" against "este mes tengo vacaciones y mucho tiempo libre".
-- [ ] **Step 2:** Write test `the_fixture_marks_two_opposites` (not ignored, no model): exactly those two pairs carry `opposite`, and both are `same: false`. Red: remove one label.
-- [ ] **Step 3:** Write `refuses_opposites` and test `a_line_and_its_opposite_never_join` (not ignored, no model): a check that joins every pair gets `Err` naming both opposites; a check that joins nothing gets `Err` naming the 12 `text-voice` pairs; the fixture's own labels as a check (`same`) get `Ok`. Red: `refuses_opposites` that skips the opposite test returns `Ok` for the join-all check. Write the ignored test `the_cosine_bound_fails_the_gate`: with bge-small, for each of 0.644, 0.70, 0.72 and 0.74, `refuses_opposites(|a, b| cosine(a, b) >= bound)` is `Err`; it pins why joins are held, and turns red when a model change separates the opposites, which is the moment to measure again.
-- [ ] **Step 4:** Run `scripts/test.sh -p brain-index the_fixture_marks a_line_and_its_opposite` (PASS) and, with `BRAIN_TEST_MODEL`, `scripts/test.sh -p brain-index --run-ignored only the_cosine_bound_fails_the_gate` (PASS).
-- [ ] **Step 5:** Commit: `test: the two opposite pairs are the gate a profile join must pass`.
+- [ ] **Step 1:** Label `"opposite": true` on each different pair whose two lines are one subject with contrary news: "far too much on" against "plenty of time free"; "the market stall did well" against "we cancelled the market stall"; "worried we will not make rent" against "rent is paid up"; "raise our prices" against "lowered our prices"; the Spanish "too much work" against "holidays and much free time"; the transcript pairs "way too much on" against "really quiet, heaps of spare time", "the van broke down" against "the new van drives beautifully", "not been paid" against "the payment came through", "worried about cash flow over summer" against "summer looks really busy". Add `"triples"`: three invented `{"line", "paraphrase", "opposite"}` entries on the fixture's subjects (workload, a stall's weekend, rent), the paraphrase a spoken transcript.
+- [ ] **Step 2:** Write test `the_fixture_marks_its_opposites` (no model): exactly the nine pairs above carry `opposite`, each `same: false`; there are at least three triples. Red: remove one label.
+- [ ] **Step 3:** Write `refuses_opposites` and test `the_gate_fails_what_the_bar_fails` (no model): join-all gets `Err` naming the opposites; join-none gets `Err` naming the 12 `text-voice` pairs; a check that joins every pair but the labelled opposites gets `Err` on the 2-of-40 bar; a check that joins only when the first line is longer gets `Err` on order; the labels as a check (join exactly the `same` pairs and each triple's line and paraphrase) get `Ok`. Red: a `refuses_opposites` without the 2-of-40 test returns `Ok` for join-all-but-opposites.
+- [ ] **Step 4:** Rewrite the ignored test `the_cosine_bound_fails_the_gate`: with bge-small, for the lowest `text-voice` same cosine computed from the run (not a typed figure) and for 0.70, 0.72 and 0.74, `refuses_opposites(cosine >= bound)` is `Err` and its message names an opposite pair. It pins why joins are held, and turns red when a model change keeps every opposite apart, the moment to measure again. Update the file's top doc: measurements print, and the gate asserts.
+- [ ] **Step 5:** Run `scripts/test.sh -p brain-index the_fixture_marks the_gate_fails` (PASS) and, with `BRAIN_TEST_MODEL`, `scripts/test.sh -p brain-index --run-ignored only the_cosine_bound_fails_the_gate` (PASS). Run `rg '[\x{2013}\x{2014}]' crates/brain-index/tests/it/profiles_measure.rs` (no match).
+- [ ] **Step 6:** Commit: `test: a line's opposites are the gate a profile join must pass`.
 
 ### Task 3: Say joins are held
 
 **Files:**
 - Modify: `docs/omit/specs/2026-12-08-people-profiles-design.md`, `docs/omit/plans/2026-12-08-people-profiles-1.md`, `docs/omit/plans/2026-12-08-people-profiles-1-measure.md`
 
-- [ ] **Step 1:** Spec: Status and Build order say meaning joins are held (the maintainer's ruling of 9 December), slice 1a ships `cluster`, the text floor and the rule, and a join comes back only with a check that passes `a_line_and_its_opposite_never_join`. Part 3 points at the measurement report.
-- [ ] **Step 2:** Slice 1 plan: Answered line cites 1a; Task 4's first step is that gate, before any bound; Task 5 and Task 8 wait on it.
-- [ ] **Step 3:** Measurement report: an Outcome section, the ruling and the gate test.
-- [ ] **Step 4:** Run `scripts/test.sh -p brain-repo-rules`. Expected: PASS (dash, spec Vision and docs rules).
+- [ ] **Step 1:** Spec. Status (spec:3) and Build order (spec:176-178): joins by meaning are held by the chief's ruling of 9 December; slice 1a ships `cluster`, the text floor and the rules; a join comes back only with a check that passes `refuses_opposites`, and `profiles_hold_no_join` is lifted in that change. Mark as held: Done means 2 to 4 and the pattern halves of 5 and 7 (spec:31-36), Ruling 3 steps 2 and 4 (spec:88, 90), Part 3's acceptance (spec:138, which now points at the report's outcome) and Tests that prove it (spec:146).
+- [ ] **Step 2:** Slice 1 plan. Answered line cites 1a. Rewrite every line that sets or uses a bound or share without the gate: Task 1's Produces (:90), Task 4's Consumes and Produces (:140, :141, :143), Task 4 Step 3 (:145), Task 5 (:152, :156), the Live check (:63), the Handoffs (:68) and Task 7's uses of patterns. Task 4's first step becomes the gate on the check it brings, and lifting `profiles_hold_no_join`.
+- [ ] **Step 3:** Measurement report: an Outcome section with the ruling, the gate and its test names, and the confirm-step figure (52 candidates at 0.644, 13 different, 6 through the reranker; 7 of 39 same lost).
+- [ ] **Step 4:** Run `scripts/test.sh -p brain-repo-rules` (PASS: dash, spec Vision and docs rules) and `rg '[\x{2013}\x{2014}]' docs/omit/specs/2026-12-08-people-profiles-design.md docs/omit/plans/2026-12-08-people-profiles-1*.md` (no match).
 - [ ] **Step 5:** Commit: `docs: people profiles hold meaning joins until a check refuses a line's opposite`.
