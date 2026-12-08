@@ -172,13 +172,13 @@ pub(crate) fn overtakers<'a>(
             named(link.split(['|', '#']).next()?.trim())
         })
     };
-    let mut declared: HashSet<(usize, usize)> = HashSet::new();
+    let mut lines: HashSet<(usize, usize)> = HashSet::new();
     for (over, n) in notes.iter().enumerate() {
         // A correction is by construction the later note, whatever the two dates say.
         if !told_corrects.contains(&over)
             && let Some(target) = n.corrects.as_deref().and_then(id_or_path)
         {
-            declared.insert((over, target));
+            lines.insert((over, target));
         }
         for target in n
             .supersedes
@@ -188,16 +188,22 @@ pub(crate) fn overtakers<'a>(
         {
             let earlier = matches!((n.said, notes[target].said), (Some(a), Some(b)) if a < b);
             if !earlier {
-                declared.insert((over, target));
+                lines.insert((over, target));
             }
         }
     }
-    // What the person told brain needs no date: they said which is current.
-    for &(from, kind, to) in &rows {
-        if kind != Link::CopyOf {
-            declared.insert((from, to));
-        }
-    }
+    // What the person told brain needs no date: they said which is current, so a line saying
+    // the reverse is the older word.
+    let told: HashSet<(usize, usize)> = rows
+        .iter()
+        .filter(|(_, kind, _)| *kind != Link::CopyOf)
+        .map(|&(from, _, to)| (from, to))
+        .collect();
+    let declared: HashSet<(usize, usize)> = lines
+        .into_iter()
+        .filter(|&(over, target)| !told.contains(&(target, over)))
+        .chain(told.iter().copied())
+        .collect();
     // Of one day's notes the later written wins, then by path.
     let rank = |i: usize| (notes[i].said, notes[i].written(), &notes[i].path);
     let mut direct: HashMap<usize, Vec<usize>> = HashMap::new();

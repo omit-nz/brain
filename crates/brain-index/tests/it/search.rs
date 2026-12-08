@@ -1091,6 +1091,63 @@ fn a_supersedes_link_ignores_the_dates() {
     assert_eq!(by(&m, "old.md"), Some("new.md"));
 }
 
+/// A link the person made wins over a file's line that says the reverse.
+#[test]
+fn a_link_beats_a_line_naming_the_reverse() {
+    for (line, kind) in [("corrects", Corrects), ("supersedes", Supersedes)] {
+        let (f, idx) = gate_fixture(&[
+            ("a.md", "---\ndate: 2026-11-01\n---\ngate 200 dollars\n"),
+            (
+                "b.md",
+                &format!("---\ndate: 2026-11-05\n{line}: a.md\n---\ngate 250 dollars\n"),
+            ),
+        ]);
+        assert_eq!(by(&marks(&idx, Scope::Mine), "a.md"), Some("b.md"));
+        link(&f, "a.md", kind, "b.md");
+        let m = marks(&idx, Scope::Mine);
+        assert_eq!(by(&m, "b.md"), Some("a.md"), "{line}");
+        assert_eq!(by(&m, "a.md"), None, "{line}");
+    }
+}
+
+#[test]
+fn a_shared_search_never_takes_a_link_to_a_private_note() {
+    let (f, idx) = gate_fixture(&[
+        ("a.md", "---\ncorrects: b.md\n---\ngate one\n"),
+        ("b.md", "---\nvisibility: private\n---\ngate two\n"),
+    ]);
+    link(&f, "b.md", Corrects, "a.md");
+    f.share_all();
+    let m = marks(&idx, Scope::SharedOnly);
+    assert_eq!(by(&m, "a.md"), None);
+    assert!(!m.contains_key("b.md"), "{m:?}");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "a.md"), Some("b.md"));
+}
+
+#[test]
+fn two_lines_naming_each_other_mark_neither() {
+    let (_f, idx) = gate_fixture(&[
+        ("a.md", "---\ncorrects: b.md\n---\ngate one\n"),
+        ("b.md", "---\ncorrects: a.md\n---\ngate two\n"),
+    ]);
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "a.md"), None);
+    assert_eq!(by(&m, "b.md"), None);
+}
+
+#[test]
+fn two_links_naming_each_other_mark_neither() {
+    for kind in [Corrects, Supersedes] {
+        let (f, idx) = gate_fixture(&[("a.md", "gate one\n"), ("b.md", "gate two\n")]);
+        link(&f, "a.md", kind, "b.md");
+        link(&f, "b.md", kind, "a.md");
+        let m = marks(&idx, Scope::Mine);
+        assert_eq!(by(&m, "a.md"), None);
+        assert_eq!(by(&m, "b.md"), None);
+    }
+}
+
 #[test]
 fn a_shared_search_never_follows_a_private_copy_chain() {
     let (f, idx) = gate_fixture(&[
