@@ -38,7 +38,7 @@ A no is remembered by one place and forgotten by the rest. A call recorder keeps
 
 - Recording because "they probably did not mind". Unknown is not a yes, and a no is not guessed away.
 - A model deciding a match, a consent or a lift.
-- A person's words, handles or names reaching a hosted model through this feature. Amended 8 December 2026, subject to that spec's Question 2: a people profile (`2026-12-08-people-profiles-design.md`) may show a person's own lines to the person's own agent, as search already does; their handles never.
+- A person's words, handles or names reaching a hosted model through this feature. Amended 8 December 2026, subject to that spec's Question 2: a people profile (`2026-12-08-people-profiles-design.md`) may show a person's display name and own lines to the person's own agent, as search already does; their handles never.
 - Two lists of the same people, both edited by hand.
 
 ## What exists
@@ -58,7 +58,7 @@ A typed core in the store and a loose part made of ordinary notes.
 
 - `people(id, display_name, kind, made_by, created_at)`. `id` is a uuid v7, so two computers can both create people. `kind` is `self | person`; `self` is the user, who is never declined. `made_by` is `source | user | proposal`.
 - `person_names(person, name, folded, origin)`: the display name and every alias, with a folded form (NFKD, combining marks dropped, case folded, strokes written plain, only letters and digits kept).
-- `person_handles(person, kind, value, origin)`, one handle to one live person. `value` is only what the handle parser returns, never raw text, kept as a keyed hash under a key the store holds (amended 8 December 2026 by the people profiles design, Ruling 1). A phone with no country code parses only when the user's region is set; today only `NZ` local numbers parse, and elsewhere such a number stays a name.
+- `person_handles(person, kind, value, origin)`, one handle to one live person. `value` is only what the handle parser returns, never raw text, kept as a keyed hash (amended 8 December 2026 by the people profiles design, Ruling 1: a `whatsapp` handle is WhatsApp's own sender hash; a `phone` handle, from its slice 2, is hashed under a key kept in the Keychain). A phone with no country code parses only when the user's region is set; today only `NZ` local numbers parse, and elsewhere such a number stays a name.
 - `person_facts(id, person, scope, source, state, at, evidence_key)`: consent facts, append only (Q3).
 - `person_links(person, system, external_id, by)`: the same person in another system.
 - `person_notes(person, note, via, by, state)`: notes a source says the person attended or sent.
@@ -128,7 +128,7 @@ Notes brain already holds are not deleted. They are named once among what is due
 
 ### Q4. What the user sees, and forgetting
 
-- `person`: find someone and show names, handles, what they agreed to, where and when, linked notes and waiting proposals. A person with an `ai` decline is left out of the reply, name and notes.
+- `person`: find someone and show names (no handle, which is a hash and reaches no agent, as amended 8 December 2026), what they agreed to, where and when, linked notes and waiting proposals. A person with an `ai` decline is left out of the reply, name and notes.
 - `person_tell`: one action at a time: a no, a yes or a lift (the window), an alias or handle, accept or refuse a proposal, merge or undo, link or unlink, forget.
 - What is due lists open proposals and the notes from before a decline.
 - **Forget** removes names, handles, links and note links. If a no stands, it keeps an HMAC of each folded name and handle under a random key held in the store, so the person is still not recorded. A person with no no is removed whole. The store's log is truncated afterwards. Copies brain already made keep earlier states until they age out, and what the user themselves wrote is theirs; the README says so. A forgotten name blocks everyone who types it, until the user lifts it.
