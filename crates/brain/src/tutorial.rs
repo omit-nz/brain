@@ -27,6 +27,8 @@ const SHOWN: usize = 600;
 pub struct Said {
     pub text: String,
     pub reached: Option<u8>,
+    /// The note the step showed in full and asked about, which a confirm then checks.
+    pub shown: Option<uuid::Uuid>,
 }
 
 /// The step asked for, or the one after the step reached.
@@ -43,6 +45,7 @@ pub fn step(
     let step = asked.unwrap_or_else(|| reached.map_or(1, |n| n.saturating_add(1).min(LAST)));
     ensure!((1..=LAST).contains(&step), "the steps are 1 to {LAST}");
     let mut remember = (step < LAST).then_some(step);
+    let mut shown = None;
     let text = match step {
         1 => {
             let notes = index.newest(today, NAMED)?;
@@ -71,6 +74,7 @@ pub fn step(
             .into(),
         3 => match index.unconfirmed(&config.me, today, 1)?.first() {
             Some(note) => {
+                shown = Some(note.note);
                 let said = note
                     .said
                     .map_or_else(String::new, |day| format!(" said=\"{day}\""));
@@ -92,6 +96,7 @@ pub fn step(
     Ok(Said {
         text,
         reached: remember,
+        shown,
     })
 }
 

@@ -305,7 +305,7 @@ struct State {
     /// Held while a save judges the gaps, so the next save finds them again.
     judging: Mutex<()>,
     /// The hash of the words the record held for each note a reply named, which a confirm checks.
-    shown: Mutex<HashMap<String, [u8; 32]>>,
+    shown: Mutex<HashMap<uuid::Uuid, [u8; 32]>>,
 }
 
 impl State {
@@ -329,15 +329,14 @@ impl State {
 
     /// Keeps what the record holds of each note a reply names, so a confirm that follows can tell
     /// whether the words changed since.
-    fn show<'a>(&self, notes: impl Iterator<Item = (uuid::Uuid, &'a str)>) {
+    fn show(&self, notes: impl Iterator<Item = uuid::Uuid>) {
         let Ok(store) = Store::open(&self.dirs.data) else {
             return;
         };
         let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
-        for (id, path) in notes {
+        for id in notes {
             if let Ok(hash) = store.words_hash_of(&id) {
-                shown.insert(id.to_string(), hash);
-                shown.insert(path.to_string(), hash);
+                shown.insert(id, hash);
             }
         }
     }
@@ -462,7 +461,7 @@ impl State {
             out.push(format!("{NO_DAEMON}{}.", service::HOW_TO_START));
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
-        self.show(shown.iter().map(|h| (h.note, h.path.as_str())));
+        self.show(shown.iter().map(|h| h.note));
         if is_gap(&found) {
             out.push(GAP.to_string());
             if !shown.is_empty() {
@@ -837,12 +836,10 @@ impl Server {
         self.blocking("confirm", a, |s, a| {
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;
-            let shown = s
-                .shown
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&a.target)
-                .copied();
+            let shown = |note: &brain_index::Noted| {
+                let held = s.shown.lock().unwrap_or_else(PoisonError::into_inner);
+                held.get(&note.note).copied()
+            };
             let (note, review) = capture::confirm(
                 &s.dirs,
                 &vault,
@@ -874,7 +871,7 @@ impl Server {
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            s.show(due.iter().map(|d| (d.note, d.path.as_str())));
+            s.show(due.iter().map(|d| d.note));
             Ok(due_reply(&due, today, within, &open, &lost))
         })
         .await
@@ -997,6 +994,7 @@ impl Server {
                 s.clock.today(),
                 a.step,
             )?;
+            s.show(said.shown.iter().copied());
             if let Some(step) = said.reached {
                 offer::reach(&s.dirs.data, &*s.clock, step)?;
             }

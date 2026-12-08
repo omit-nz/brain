@@ -179,7 +179,7 @@ pub fn confirm(
     today: Date,
     days: i64,
     target: &str,
-    shown: Option<[u8; 32]>,
+    shown: impl Fn(&Noted) -> Option<[u8; 32]>,
     now: Timestamp,
 ) -> anyhow::Result<(Noted, Date)> {
     let Fresh { noted, bytes } = save::fresh(dirs, vault, target, now)?;
@@ -215,7 +215,7 @@ pub fn confirm(
     );
     let note = Note::parse(&rel, &bytes, place);
     ensure!(
-        shown.is_none_or(|hash| hash == words_hash(&note)),
+        shown(&noted).is_none_or(|hash| hash == words_hash(&note)),
         "{} has changed since brain showed it to you; search for it again, then confirm",
         noted.path
     );
