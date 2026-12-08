@@ -1827,6 +1827,23 @@ fn a_pass_a_save_beat_is_tried_again_soon() {
 
 /// A save with the daemon running is found before the command replies, whoever indexes it.
 #[test]
+fn a_capture_waits_for_the_daemon() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::watching(&h);
+    d.wait_for_passes(1);
+    let out = h
+        .brain()
+        .args(["add", "pelicans nest on the island"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    let v = h.json(&["search", "--json", "pelicans"]);
+    assert_eq!(v["hits"].as_array().unwrap().len(), 1, "{v}");
+}
+
+#[test]
 fn update_waits_for_the_daemon() {
     let h = Home::new();
     h.init();
@@ -1842,21 +1859,4 @@ fn update_waits_for_the_daemon() {
     assert!(!said.contains("Search will find it"), "{said}");
     let v = h.json(&["search", "--json", "albatrosses"]);
     assert_eq!(v["hits"][0]["path"], rel, "{v}");
-}
-
-#[test]
-fn a_capture_waits_for_the_daemon() {
-    let h = Home::new();
-    h.init();
-    let d = Daemon::watching(&h);
-    d.wait_for_passes(1);
-    let out = h
-        .brain()
-        .args(["add", "pelicans nest on the island"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
-    let v = h.json(&["search", "--json", "pelicans"]);
-    assert_eq!(v["hits"].as_array().unwrap().len(), 1, "{v}");
 }
