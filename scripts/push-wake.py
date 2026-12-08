@@ -27,6 +27,7 @@ import json
 import os
 import pty
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -121,7 +122,7 @@ class Session:
         settings = json.dumps({"enabledPlugins": {"brain@brain": False}})
         argv = ["claude", "--model", "haiku", "--strict-mcp-config", "--mcp-config",
                 str(brain.mcp), "--settings", settings, "--plugin-dir", str(brain.plugin),
-                "--allowedTools", "Bash(sleep:*)", prompt]
+                "--allowedTools", "Bash(sleep:*)", "--", prompt]
         env = dict(os.environ, **brain.extra)
         env.pop("CLAUDE_CODE_SESSION_ID", None)
         self.pid, self.fd = pty.fork()
@@ -132,7 +133,8 @@ class Session:
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
-        trusted = False
+        # Where the screen stood when Down was sent on the trust question, then whether Enter was.
+        asked, trusted = None, False
         while True:
             try:
                 chunk = os.read(self.fd, 65536).decode(errors="replace")
@@ -141,10 +143,14 @@ class Session:
             if not chunk:
                 return
             self.screen = (self.screen + chunk)[-20000:]
-            if not trusted and "trust this folder" in self.screen:
-                trusted = True
+            # Claude Code places each word with a cursor move, so the words are matched bare.
+            bare = "".join(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", self.screen).split())
+            if asked is None and "trustthisfolder" in bare:
+                asked = len(bare)
+                time.sleep(1)
                 os.write(self.fd, b"\x1b[B")
-                time.sleep(0.3)
+            elif asked is not None and not trusted and "\u276fYes,Itrust" in bare[asked:]:
+                trusted = True
                 os.write(self.fd, b"\r")
 
     def type(self, text):
