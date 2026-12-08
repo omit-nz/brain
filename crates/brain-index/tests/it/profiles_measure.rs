@@ -7,6 +7,7 @@ use std::time::Instant;
 use brain_index::embed;
 use ll_core::embed::EmbeddingProvider;
 use ll_core::models::bge_small::BgeSmallProvider;
+use ll_core::rerank::rerank;
 use serde_json::Value;
 
 fn model() -> BgeSmallProvider {
@@ -29,6 +30,39 @@ fn fixture() -> Value {
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// Prints every pair's score, then Part 3's bar read straight off them: the false joins of the
+/// lowest score that joins every typed line and transcript pair, and how many of those pairs the
+/// lowest score with at most 2 false joins still joins.
+fn against_the_bar(scored: &[(&str, bool, f64)]) {
+    println!("kind | same | score");
+    for (kind, same, s) in scored {
+        println!("{kind} | {same} | {s:.3}");
+    }
+    let voice: Vec<f64> = scored
+        .iter()
+        .filter(|(k, s, _)| *k == "text-voice" && *s)
+        .map(|(_, _, s)| *s)
+        .collect();
+    let mut different: Vec<f64> = scored
+        .iter()
+        .filter(|(_, s, _)| !*s)
+        .map(|(_, _, s)| *s)
+        .collect();
+    different.sort_by(|a, b| b.total_cmp(a));
+    let all = voice.iter().copied().fold(f64::INFINITY, f64::min);
+    println!(
+        "every text-voice pair joins from {all:.3}: {} false joins of {}",
+        different.iter().filter(|&&d| d >= all).count(),
+        different.len()
+    );
+    let two = different[2];
+    println!(
+        "at most 2 false joins above {two:.3}: {} of {} text-voice pairs join",
+        voice.iter().filter(|&&v| v > two).count(),
+        voice.len()
+    );
 }
 
 const BOUNDS: [f32; 5] = [0.70, 0.75, 0.80, 0.85, 0.90];
@@ -72,10 +106,12 @@ fn measure_join_bound() {
             );
         }
     }
-    println!("kind | same | cosine");
-    for (kind, same, c) in &scored {
-        println!("{kind} | {same} | {c:.3}");
-    }
+    against_the_bar(
+        &scored
+            .iter()
+            .map(|&(k, s, c)| (k, s, f64::from(c)))
+            .collect::<Vec<_>>(),
+    );
 
     let mut lines: Vec<String> = Vec::new();
     for w in fixture["writers"].as_array().unwrap() {
@@ -95,4 +131,33 @@ fn measure_join_bound() {
         "embedding: {} lines in batches of 32, {per_thousand:.2} s per thousand",
         lines.len()
     );
+}
+
+/// brain's other bundled model, the search reranker, a cross-encoder trained to say whether a
+/// passage answers a query. It scores a pair, not a line, so each pair is scored both ways and
+/// the lower kept: a join needs each side to take the other.
+#[test]
+#[ignore]
+fn measure_join_bound_reranker() {
+    embed::runtime().unwrap();
+    let pairs = fixture()["pairs"].as_array().unwrap().clone();
+    let one_way = |q: &str, d: &str| rerank(q, &[(String::new(), d.to_string())], 1)[0].score;
+    let started = Instant::now();
+    let scored: Vec<(&str, bool, f64)> = pairs
+        .iter()
+        .map(|p| {
+            let (a, b) = (p["a"].as_str().unwrap(), p["b"].as_str().unwrap());
+            (
+                p["kinds"].as_str().unwrap(),
+                p["same"].as_bool().unwrap(),
+                one_way(a, b).min(one_way(b, a)),
+            )
+        })
+        .collect();
+    println!(
+        "scoring: {} pairs both ways, {:.2} ms a pair",
+        pairs.len(),
+        started.elapsed().as_secs_f64() * 1000.0 / pairs.len() as f64
+    );
+    against_the_bar(&scored);
 }
