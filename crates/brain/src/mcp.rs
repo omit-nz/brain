@@ -651,6 +651,16 @@ struct CorrectArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct CloseArgs {
+    /// The note's id or its path in the vault.
+    #[serde(serialize_with = "calls::counted")]
+    target: String,
+    /// done, unless given; open marks it open again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct ConfirmArgs {
     /// The note's id or its path in the vault.
     #[serde(serialize_with = "calls::counted")]
@@ -914,6 +924,34 @@ impl Server {
             )?;
             Ok(format!(
                 "Confirmed: {}. The file is unchanged. brain asks again on {review}.",
+                fence_ref(note.note, &note.path, &note.title, None)
+            ))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Mark a note done, or open again. Ask the person one plain question first; call it only when they say yes."
+    )]
+    async fn close(&self, Parameters(a): Parameters<CloseArgs>) -> Result<String, String> {
+        self.blocking("close", a, |s, a| {
+            let status = match a.status.as_deref() {
+                None => Status::Done,
+                Some(given) => Status::parse(given)
+                    .with_context(|| format!("status is open or done, not {given}"))?,
+            };
+            let (vault, _) = s.current()?;
+            let note = save::close(
+                &s.dirs,
+                &vault,
+                &a.target,
+                status,
+                s.clock.today(),
+                s.clock.now(),
+            )?;
+            Ok(format!(
+                "Marked {}: {}. The file is unchanged.",
+                status.as_str(),
                 fence_ref(note.note, &note.path, &note.title, None)
             ))
         })

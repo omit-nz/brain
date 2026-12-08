@@ -175,6 +175,13 @@ enum Command {
     },
     /// Print a note, by id or by its path in the vault.
     Show { target: String },
+    /// Mark a note done, by id or by its path; the file is not changed.
+    Close {
+        target: String,
+        /// Mark it open again instead.
+        #[arg(long)]
+        open: bool,
+    },
     /// Copy another brain's notes into this vault.
     Import {
         #[command(subcommand)]
@@ -567,6 +574,16 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             indexes,
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
+        Command::Close { target, open } => {
+            let status = if open { Status::Open } else { Status::Done };
+            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let noted = save::close(dirs, &vault, &target, status, clock.today(), clock.now())?;
+            println!(
+                "{}",
+                terminal(&format!("{}: {}", status.as_str(), noted.path))
+            );
+            Ok(())
+        }
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {

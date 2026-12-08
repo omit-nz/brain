@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use brain_index::Made;
 use brain_index::store::{Store, Updating};
 use brain_index::{Index, Noted};
-use brain_note::Vault;
+use brain_note::{Status, Vault};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use brain_platform::service;
@@ -125,6 +125,21 @@ fn waited(dirs: &Dirs, made: &Made<'_>) -> bool {
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// Marks the note `target` names open or done in the record, whoever made it; the file is not
+/// touched, and a status it already holds writes nothing.
+pub fn close(
+    dirs: &Dirs,
+    vault: &Vault,
+    target: &str,
+    status: Status,
+    today: Date,
+    now: Timestamp,
+) -> anyhow::Result<Noted> {
+    let Fresh { noted, .. } = fresh(dirs, vault, target, now)?;
+    Store::open(&dirs.data)?.set_status(&noted.note, status, today, now)?;
+    Ok(noted)
 }
 
 /// A note the person named, as brain has read it just now.
