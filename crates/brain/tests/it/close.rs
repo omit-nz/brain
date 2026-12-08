@@ -228,7 +228,7 @@ fn the_link_tool_asks_first() {
         .expect("a link tool");
     assert_eq!(
         link["description"],
-        "Record that one note repeats, corrects or replaces another. Ask the person one plain question first; call it only when they say yes."
+        "Record that one note repeats, corrects or replaces another. Ask the person one plain question first, naming both notes as you found them; call it only when they say yes."
     );
 }
 

@@ -1192,7 +1192,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record that one note repeats, corrects or replaces another. Ask the person one plain question first; call it only when they say yes."
+        description = "Record that one note repeats, corrects or replaces another. Ask the person one plain question first, naming both notes as you found them; call it only when they say yes."
     )]
     async fn link(&self, Parameters(a): Parameters<LinkArgs>) -> Result<String, String> {
         self.blocking("link", a, |s, a| {
