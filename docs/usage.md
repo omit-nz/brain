@@ -26,6 +26,8 @@ When an AI session finds that brain missed, buried, misdated or got wrong someth
 
 `activity.db` also keeps the slips: asks posted in a room for a session that was never shown them, or shown and never answered ([rooms.md](rooms.md)). Each holds the ask's room, its author, who it was for, when it was posted, its first line and its path, and for one an AI session reported, what it said went wrong. Slips stay on your machine and no report reads them.
 
+`activity.db` also keeps stuck work: the items brain watches for an event that has not come (your need files, the sessions that own work, and items a source puts), how long each expected event took before, and the stalls raised when one is overdue ([rooms.md](rooms.md)). An item marked private is never named in a stall, in `due` or in `due --json`. Stuck work stays on your machine and no report reads it. A brain older than the one that made these tables refuses the store as newer rather than read it, and `due` and the brief on a store this brain has not updated yet show no stalls and change nothing.
+
 ## Seeing the counts and switching sending off
 
 `brain usage` says whether sending is on and where to, then today's counts, one `kind  door  n` line each, then every report sent: its day, when it was made and what came of it, the report exactly as it left, and its signature.
