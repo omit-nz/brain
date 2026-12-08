@@ -29,9 +29,11 @@ fn read(h: &Home, rel: &str) -> String {
     fs::read_to_string(h.vault.path().join(rel)).unwrap()
 }
 
-/// `confirm`'s reply and whether it is an error, from a server whose clock reads `now`.
+/// `confirm`'s reply and whether it is an error, from a server whose clock reads `now`, after a
+/// search that shows the person the notes holding "egret".
 fn confirm(h: &Home, now: &str, target: &str) -> (String, bool) {
     let mut m = Mcp::spawn(h, &[], &["--now", now]);
+    m.text("search_my_brain", json!({"query": "egret"}));
     m.text("confirm", json!({ "target": target }))
 }
 
@@ -368,7 +370,7 @@ fn a_pass_already_reading_keeps_what_a_confirm_set() {
     let gate = h.home.path().join("gate");
     fs::write(&gate, "").unwrap();
     let waiting = gate.with_extension("waiting");
-    h.put(NOTE, "---\nreview: 2026-02-02\n---\negret nests\n\n");
+    h.put(NOTE, "---\nreview: 2026-02-02\n\n---\negret nests\n");
     let mut pass = h
         .command()
         .arg("index")
@@ -428,11 +430,18 @@ fn a_second_confirm_on_one_day_takes_the_new_words() {
     assert!(held.contains("in reeds"), "{held}");
 }
 
-/// Edited a moment ago, with nothing indexing: the confirm reads the note first.
+/// Edited a moment ago, with nothing indexing: the confirm reads the note first, so it finds
+/// words the search did not show, and the next search shows them.
 #[test]
 fn confirm_with_no_daemon_reads_the_note_first() {
     let h = home(&[(NOTE, TEXT)]);
     h.put(NOTE, "---\nowner: robin\n---\negret nests in reeds\n");
+    let (said, failed) = confirm(&h, TODAY, NOTE);
+    assert!(
+        failed && said.contains("has changed since brain showed it"),
+        "{said}"
+    );
+    assert_eq!(record(&h, NOTE).1, None);
     confirmed(&h, TODAY, NOTE);
     let held: String = rusqlite::Connection::open(h.store_db())
         .unwrap()
@@ -507,26 +516,17 @@ fn the_tutorial_checks_the_words_it_showed() {
     );
 }
 
-/// `due` names notes too, so a confirm of one is checked against the words it listed.
+/// A note no reply in this session showed with its words is one the person has not seen.
 #[test]
-fn due_checks_the_words_it_listed() {
-    let h = home(&[(
-        NOTE,
-        "---\nowner: robin\nreview: 2026-11-01\n---\negret nests\n",
-    )]);
+fn confirm_refuses_a_note_nothing_showed() {
+    let h = home(&[(NOTE, TEXT)]);
     let mut m = Mcp::spawn(&h, &[], &["--now", TODAY]);
-    let (listed, _) = m.text("due", json!({}));
-    assert!(listed.contains(NOTE), "{listed}");
-    h.put(
-        NOTE,
-        "---\nowner: robin\nreview: 2026-11-01\n---\negret nests no more\n",
-    );
-    h.run(&["index"]);
     let (said, failed) = m.text("confirm", json!({"target": NOTE}));
     assert!(
-        failed && said.contains("has changed since brain showed it"),
+        failed && said.contains("search for it first so they see its words"),
         "{said}"
     );
+    assert_eq!(record(&h, NOTE).1, None);
 }
 
 /// A record that cannot be read is not an empty one: nothing is cleared on its say-so.

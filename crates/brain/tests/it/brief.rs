@@ -531,6 +531,8 @@ fn a_due_note_changed_since_it_was_confirmed_says_so() {
     h.put("still.md", &note(2, "review: 2020-01-01"));
     h.run(&["index"]);
     let mut m = super::mcp::Mcp::start(&h);
+    let (found, err) = m.text("search_my_brain", json!({ "query": "body" }));
+    assert!(!err, "{found}");
     for target in ["gate.md", "still.md"] {
         let (said, err) = m.text("confirm", json!({ "target": target }));
         assert!(!err, "{said}");

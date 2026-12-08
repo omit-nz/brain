@@ -286,6 +286,8 @@ fn a_confirm_after_a_cut_dating_still_follows() {
         .unwrap();
     assert!(!out.status.success());
     let mut m = crate::mcp::Mcp::spawn(&h, &[], &["--now", "2026-11-29T00:00:00Z"]);
+    let (found, failed) = m.text("search_my_brain", serde_json::json!({ "query": "egret" }));
+    assert!(!failed, "{found}");
     let (said, failed) = m.text("confirm", serde_json::json!({ "target": ONE }));
     assert!(!failed, "{said}");
     run_pass(&h);

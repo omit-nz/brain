@@ -959,6 +959,8 @@ fn confirm_close_and_link_change_no_disclosure() {
     let before = shared_paths(&h, "quokka");
     assert_eq!(before, ["open.md"]);
     let mut m = Mcp::start(&h);
+    let (found, err) = m.text("search_my_brain", json!({"query": "quokka"}));
+    assert!(!err, "{found}");
     for (tool, args) in [
         ("confirm", json!({"target": "open.md"})),
         ("confirm", json!({"target": "hidden.md"})),

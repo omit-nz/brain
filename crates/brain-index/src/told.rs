@@ -155,13 +155,6 @@ impl Store {
         Ok(hash.and_then(|h| h.try_into().ok()))
     }
 
-    /// The hash of the words the record holds.
-    pub fn words_hash_of(&self, id: &Uuid) -> anyhow::Result<[u8; 32]> {
-        let hash: Vec<u8> = self.column(id, "words_hash")?;
-        hash.try_into()
-            .map_err(|_| anyhow::anyhow!("record {id} holds no words hash"))
-    }
-
     fn column<T: rusqlite::types::FromSql>(&self, id: &Uuid, name: &str) -> anyhow::Result<T> {
         self.conn
             .query_row(

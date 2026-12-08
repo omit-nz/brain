@@ -426,8 +426,15 @@ fn today() -> String {
     days_ago(0)
 }
 
+/// A search for the words of `target`'s name shows it, then the person says it is still true.
 fn confirm(h: &Home, target: &str) {
-    let (said, err) = Mcp::start(h).text("confirm", json!({ "target": target }));
+    let mut m = Mcp::start(h);
+    let (found, err) = m.text(
+        "search_my_brain",
+        json!({ "query": target.trim_end_matches(".md") }),
+    );
+    assert!(!err && found.contains(target), "{found}");
+    let (said, err) = m.text("confirm", json!({ "target": target }));
     assert!(!err, "{said}");
 }
 
@@ -651,23 +658,71 @@ fn show_says_when_only_the_title_changed() {
     );
 }
 
-/// A note `due` lists as changed is one the person was shown, so its words are checked at confirm.
+/// `due` names a changed note by its title alone, so a confirm waits for a search to show its
+/// words.
 #[test]
-fn confirm_checks_the_words_due_listed_as_changed() {
+fn a_note_due_lists_as_changed_is_confirmed_once_a_search_shows_it() {
     let h = changed_gate();
     let mut m = Mcp::start(&h);
     let (text, _) = m.text("due", json!({}));
     assert!(text.contains("\nChanged since confirmed: 1:"), "{text}");
-    h.put(
-        "gate.md",
-        "---\nowner: robin\n---\nthe gate code\nmoved again\n",
-    );
-    h.run(&["index"]);
     let (said, err) = m.text("confirm", json!({ "target": "gate.md" }));
     assert!(
-        err && said.contains("has changed since brain showed it to you"),
+        err && said.contains("search for it first so they see its words"),
         "{said}"
     );
+    let (found, _) = m.text("search_my_brain", json!({ "query": "gate" }));
+    assert!(found.contains("under the brick"), "{found}");
+    let (said, err) = m.text("confirm", json!({ "target": "gate.md" }));
+    assert!(!err, "{said}");
+    let out = h.json(&["due", "--json"]);
+    assert_eq!(out["changed_since"].as_array().unwrap().len(), 0, "{out}");
+}
+
+/// A due note whose words changed is listed once, marked on its due line.
+#[test]
+fn a_due_note_changed_since_confirmed_is_listed_once() {
+    let h = changed_gate();
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "UPDATE notes SET review = '2020-01-01' WHERE path = 'gate.md'",
+            [],
+        )
+        .unwrap();
+    let text = due(&h);
+    assert_eq!(text.matches("gate.md").count(), 1, "{text}");
+    let line = text.lines().find(|l| l.contains("gate.md")).unwrap();
+    assert!(
+        line.starts_with("2020-01-01  <note ") && line.ends_with(" (changed since confirmed)"),
+        "{text}"
+    );
+    assert!(!text.contains("Changed since confirmed"), "{text}");
+}
+
+/// `brain due` lists a due note whose words changed once too, in its text and its JSON.
+#[test]
+fn brain_due_lists_a_due_changed_note_once() {
+    let h = changed_gate();
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "UPDATE notes SET review = '2020-01-01' WHERE path = 'gate.md'",
+            [],
+        )
+        .unwrap();
+    let text = h.run(&["due"]);
+    assert_eq!(text.matches("gate.md").count(), 1, "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("2020-01-01  gate.md")
+                && l.ends_with(" (changed since confirmed)")),
+        "{text}"
+    );
+    assert!(!text.contains("Changed since confirmed"), "{text}");
+    let out = h.json(&["due", "--json"]);
+    assert_eq!(out["changed_since"].as_array().unwrap().len(), 0, "{out}");
+    assert_eq!(out["due"][0]["changed_since"], true, "{out}");
 }
 
 /// The person put a skipped note away, so its going is nothing they need telling.

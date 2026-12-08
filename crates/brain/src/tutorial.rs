@@ -27,8 +27,9 @@ const SHOWN: usize = 600;
 pub struct Said {
     pub text: String,
     pub reached: Option<u8>,
-    /// The note the step showed in full and asked about, which a confirm then checks.
-    pub shown: Option<uuid::Uuid>,
+    /// The note the step showed in full and asked about, and the hash of the words it showed,
+    /// which a confirm then checks.
+    pub shown: Option<(uuid::Uuid, [u8; 32])>,
 }
 
 /// The step asked for, or the one after the step reached.
@@ -74,7 +75,7 @@ pub fn step(
             .into(),
         3 => match index.unconfirmed(&config.me, today, 1)?.first() {
             Some(note) => {
-                shown = Some(note.note);
+                shown = Some((note.note, note.words_hash));
                 let said = note
                     .said
                     .map_or_else(String::new, |day| format!(" said=\"{day}\""));

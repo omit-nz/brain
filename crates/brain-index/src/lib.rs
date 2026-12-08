@@ -480,7 +480,7 @@ impl Index {
         limit: usize,
     ) -> anyhow::Result<Vec<Shown>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.note, n.path, n.title, n.kind, n.told_said, c.body
+            "SELECT n.note, n.path, n.title, n.kind, n.told_said, c.body, n.told_words
              FROM known n JOIN notes_content c ON c.id = n.id
              WHERE n.place = 'kept' AND n.path NOT LIKE 'rooms/%' AND {only}"
         ))?;
@@ -492,6 +492,7 @@ impl Index {
                 kind: Kind::parse(&r.get::<_, String>(3)?),
                 said: recent::said(r.get::<_, Option<String>>(4)?.as_deref(), today),
                 body: r.get(5)?,
+                words_hash: r.get(6)?,
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
@@ -555,6 +556,8 @@ pub struct Shown {
     pub kind: Kind,
     pub said: Option<jiff::civil::Date>,
     pub body: String,
+    /// The hash of its title and body as the record held them when `body` was read.
+    pub words_hash: [u8; 32],
 }
 
 /// A kept note, the day it was written, and whether the record holds it open or done.
