@@ -17,7 +17,7 @@ owner=robinslange
 # release and an update are checked against and the code that checks them and embeds the hooks,
 # what decides which checks, tests and toolchain run, what the secret scan reads, and build scripts,
 # which run at every build. Dependencies are not held: ci builds every pull request's anyway.
-held='^(\.github/|\.githooks/|plugin/|pkg/|mcpb/|scripts/|crates/brain/src/keys/|crates/brain/src/update\.rs$|crates/brain/src/plugin\.rs$|\.config/|\.gitleaks|rust-toolchain(\.toml)?$)|(^|/)(\.cargo/|\.gitattributes$|build\.rs$)'
+held='^(\.github/|\.githooks/|plugin/|pkg/|mcpb/|scripts/|crates/brain/src/keys/|crates/brain/src/update\.rs$|crates/brain/src/plugin\.rs$|\.config/|\.gitleaks)|(^|/)(\.cargo/|\.gitattributes$|build\.rs$|rust-toolchain(\.toml)?$)'
 
 # A name outside these may be quoted or cut by whatever reads it, so it is never trusted.
 plain='^[A-Za-z0-9._/-]+$'
@@ -57,15 +57,19 @@ land() {
   [ "$base" = main ] || { echo "#$pr: hold: into $base"; return 1; }
   # Any other state waits: a check still running, or one that failed.
   [ "$status" = CLEAN ] || { echo "#$pr is $status"; return 1; }
-  # The label says this head was reviewed only if it came after the head reached a pull request.
-  # Both times are GitHub's: the last automerge label, and the latest ci run for a pull request at
-  # this head. A rerun keeps its run's time, and the head pushed to any other branch does not count.
+  # The label says what it was reviewed against only if nothing changed that since: no push, reopen
+  # or retarget after it. A push or a reopen starts a ci run for a pull request at the head (a rerun
+  # keeps its run's time); a retarget starts none, so its event must not follow the label. All the
+  # times are GitHub's.
   labelled_at=$(gh api --paginate "repos/{owner}/{repo}/issues/$pr/events" \
-    --jq '.[] | select(.event == "labeled" and .label.name == "automerge") | .created_at' | tail -1)
+    --jq '.[] | select(.label.name == "automerge" or .event == "base_ref_changed")
+          | "\(.event) \(.created_at)"' | tail -1)
+  [ "${labelled_at%% *}" = labeled ] || labelled_at=
+  labelled_at=${labelled_at#* }
   pushed=$(gh api "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=$sha&event=pull_request" \
     --jq '[.workflow_runs[].created_at] | max // ""')
   [ -n "$pushed" ] && [[ "$labelled_at" > "$pushed" ]] ||
-    { echo "#$pr: hold: labelled before ${sha:0:7} was pushed"; return 1; }
+    { echo "#$pr: hold: not labelled since its last push, reopen or retarget"; return 1; }
   # Read at the commit, not the pull request, so the files are those of the head judged. Each file
   # comes with the name it had before a rename, so a move out of a held path is held too.
   compare=$(gh api "repos/{owner}/{repo}/compare/heads/main...$sha" \

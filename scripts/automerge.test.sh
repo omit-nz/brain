@@ -120,7 +120,7 @@ for path in .github/workflows/ci.yml .githooks/pre-commit plugin/hooks.json scri
   scripts/sign-macos.sh pkg/scripts/postinstall mcpb/manifest.json crates/brain/src/keys/release.pub \
   crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore .gitleaks.toml rust-toolchain.toml rust-toolchain \
   crates/brain/src/update.rs crates/brain/src/plugin.rs .gitattributes docs/.gitattributes \
-  .cargo/config.toml crates/brain/.cargo/config.toml build.rs crates/brain-index/build.rs; do
+  .cargo/config.toml crates/brain/.cargo/config.toml build.rs crates/brain-index/build.rs crates/brain/rust-toolchain.toml; do
   fresh
   pr 7 robinslange false docs/rooms.md "$path"
   out=$(run)
@@ -234,7 +234,7 @@ check "a pull request that has moved past its listed head is held" "$(run)" "#7:
 fresh
 pr 7 robinslange false docs/rooms.md
 echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}]}' >"$work/runs.sha7"
-check "a pull request pushed after it was labelled is held" "$(run)" "#7: hold: labelled before sha7 was pushed"
+check "a pull request pushed after it was labelled is held" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
 check "and is not merged" "$(merged 7)" 0
 
 # Labelled, unlabelled, pushed, labelled again: the last label counts, not the first.
@@ -252,7 +252,7 @@ check "one labelled again after its last push is merged" "$(merged 7)" 1
 fresh
 pr 7 robinslange false docs/rooms.md
 echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}, {"created_at": "2026-12-08T01:00:00Z"}]}' >"$work/runs.sha7"
-check "a head pushed back after the label is held" "$(run)" "#7: hold: labelled before sha7 was pushed"
+check "a head pushed back after the label is held" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
 
 # Only the automerge label's own labelling counts.
 fresh
@@ -260,19 +260,34 @@ pr 7 robinslange false docs/rooms.md
 echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}]}' >"$work/runs.sha7"
 jq '. + [{event: "labeled", label: {name: "docs"}, created_at: "2026-12-08T04:00:00Z"}]' \
   "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
-check "another label after the push is no review" "$(run)" "#7: hold: labelled before sha7 was pushed"
+check "another label after the push is no review" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
 
 fresh
 pr 7 robinslange false docs/rooms.md
 echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}]}' >"$work/runs.sha7"
 jq '. + [{event: "unlabeled", label: {name: "automerge"}, created_at: "2026-12-08T04:00:00Z"}]' \
   "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
-check "nor is taking the label off while the view still lists it" "$(run)" "#7: hold: labelled before sha7 was pushed"
+check "nor is taking the label off while the view still lists it" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
+
+# A retarget starts no ci run, so its event after the label holds it: reviewed against a spec branch,
+# then moved onto main, it would take that branch's commits with it.
+fresh
+pr 7 robinslange false docs/rooms.md
+jq '. + [{event: "base_ref_changed", created_at: "2026-12-08T03:00:00Z"}]' \
+  "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
+check "a pull request retargeted after its label is held" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
+
+fresh
+pr 7 robinslange false docs/rooms.md
+jq '[{event: "base_ref_changed", created_at: "2026-12-08T00:30:00Z"}] + .' \
+  "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
+run >/dev/null
+check "one labelled after its retarget is merged" "$(merged 7)" 1
 
 fresh
 pr 7 robinslange false docs/rooms.md
 echo '{"workflow_runs": []}' >"$work/runs.sha7"
-check "a head ci never ran on is held" "$(run)" "#7: hold: labelled before sha7 was pushed"
+check "a head ci never ran on is held" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
 
 fresh
 pr 7 robinslange-x false docs/rooms.md
