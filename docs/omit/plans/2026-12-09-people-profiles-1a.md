@@ -4,7 +4,7 @@
 
 **Goal:** Ship the parts of people profiles that are right without a meaning join (the `cluster` pass over given lines and vectors, the text floor, the profile module's repository rule), with every join by meaning held, typed and transcript alike, and the fixture's line-and-opposite pairs kept as the gate a join must pass to come back.
 
-**Architecture:** `crates/brain-index/src/profiles.rs` keeps `cluster`, `long_enough` and their types, and loses the constants no measurement has set. A repository rule refuses a join constant in the module and any call of `cluster` from code outside it, so a join cannot come back without lifting that rule in a reviewed change. The fixture labels every different-meaning pair that is a line and its contrary news as `opposite`, and holds paraphrase-and-opposite triples for the chaining path. A gate in the measurement tests takes any join check and fails it unless it meets slice 1's bar and refuses every opposite, both ways round; an ignored test pins that the cosine bound fails that gate, which is why joins are held.
+**Architecture:** `crates/brain-index/src/profiles.rs` keeps `cluster`, `long_enough` and their types, and loses the constants no measurement has set. A repository rule refuses, in the module, a float literal, a constant but the floors and text, and any call of `cluster`, and refuses any other code reaching the module past `pub mod profiles;`, so a join cannot come back without lifting that rule in a reviewed change. The fixture labels every different-meaning pair that is a line and its contrary news as `opposite`, and holds paraphrase-and-opposite triples for the chaining path. A gate in the measurement tests takes any join check and fails it unless it meets slice 1's bar and refuses every opposite, both ways round; an ignored test pins that the cosine bound fails that gate, which is why joins are held.
 
 **Tech Stack:** Rust, `ll_core` embeddings (bge-small on the builder's Mac, `HashEmbedder` in CI).
 
@@ -16,7 +16,7 @@
 
 ## Global Constraints
 
-- No profile pattern joins two lines by meaning until a join check passes the gate (the chief's ruling of 9 December, Answered). Guard: test: `profiles_hold_no_join` (Task 1) fails on a join constant in `profiles.rs` or a call of `cluster` from any other source file; test: `the_gate_fails_what_the_bar_fails` (Task 2) fails a gate that lets a join-all, a join-none or a join-all-but-two check through.
+- No profile pattern joins two lines by meaning until a join check passes the gate (the chief's ruling of 9 December, Answered). Guard: test: `profiles_hold_no_join` (Task 1) fails on a float literal, a constant other than the two floors and text or a call of `cluster` in `profiles.rs` or a child module under `src/profiles/`, or any other source file reaching the module past `pub mod profiles;`; test: `the_gate_fails_what_the_bar_fails` (Task 2) fails a gate that lets a join-all, a join-none or a join-all-but-opposites check through.
 - "The chosen bound joins the fixture's paraphrase pairs across a typed line and a transcript, or the report says it does not and the chief takes the miss to the person before the build." (spec:138) Guard: test: `the_gate_fails_what_the_bar_fails` (a join-none check fails on the 12 `text-voice` pairs).
 - No real names, numbers or chat text in any test, fixture, commit or PR. Guard: the repository's gitleaks rule; the fixture is hand-written with invented lines (no repository rule reads fixtures for names, stated here).
 - No em or en dashes and no emojis in docs, fixtures or code comments. Guard: test: `nothing_a_person_reads_holds_a_dash_or_an_emoji` (it scans docs and fixtures, not `tests/it`; Task 2 and Task 3 run `rg '[\x{2013}\x{2014}]'` over their own files).
@@ -25,7 +25,7 @@
 
 - Layering: `ARCHITECTURE.md`; `brain-index` holds the module, `brain-repo-rules` the rules.
 - Patterns: measurement tests load the model as `profiles_measure.rs` does (`embed::runtime()`, then `BgeSmallProvider::from_files` from `BRAIN_TEST_MODEL`). The repository rule follows `profiles_reach_no_network_or_other_model` in `crates/brain-repo-rules/tests/rules.rs`: a pure function over source text, planted lines that must be caught and lines that must not.
-- Invariants: no join bound or share constant in `profiles.rs` (the word and letter floors are the spec's, spec:87). Prevents: a placeholder read as a decision. Binds: T1. The profile module's doc names no reranker (the profiles rule reads comments). Binds: T1.
+- Invariants: no join bound or share in `profiles.rs` or its child modules: no float literal, and no constant but the word and letter floors (the spec's, spec:87) and text. Prevents: a placeholder read as a decision. Binds: T1. The profile module's doc names no reranker (the profiles rule reads comments). Binds: T1.
 - Registry: none beyond the repository rules named above.
 - Docs that move: the spec, the slice 1 plan and the measurement report, every line Task 3 lists. T3.
 
@@ -75,6 +75,8 @@ none
 - [ ] **Step 3:** Delete `JOIN_BOUND` and `COMMON_SHARE` from `profiles.rs`; the module doc says joins by meaning are held until a check passes the gate in `tests/it/profiles_measure.rs`, without the word reranker.
 - [ ] **Step 4:** Run `scripts/test.sh -p brain-index -p brain-repo-rules profiles`. Expected: all pass, `profiles_hold_no_join` among them.
 - [ ] **Step 5:** Commit: `refactor: profiles hold no join until a check refuses a line's opposite`.
+
+Review widened Step 1's rule to the one the Global Constraints state: any float literal and any constant but the floors and text in the module and its children, and any other code naming `profiles` but `pub mod profiles;`.
 
 ### Task 2: The opposites as the gate
 

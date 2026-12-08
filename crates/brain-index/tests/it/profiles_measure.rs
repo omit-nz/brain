@@ -53,7 +53,7 @@ fn refuses_opposites(join: impl Fn(&str, &str) -> bool) -> Result<(), String> {
         }
         ab
     };
-    let mut different = 0;
+    let (mut different, mut of) = (0, 0);
     let mut wrong = Vec::new();
     for p in fixture["pairs"].as_array().unwrap() {
         let (a, b) = (text(p, "a"), text(p, "b"));
@@ -66,6 +66,7 @@ fn refuses_opposites(join: impl Fn(&str, &str) -> bool) -> Result<(), String> {
             wrong.push(format!("opposite joined: {a} | {b}"));
         }
         different += usize::from(!same && together);
+        of += usize::from(!same);
     }
     for t in fixture["triples"].as_array().unwrap() {
         for said in [text(t, "line"), text(t, "paraphrase")] {
@@ -75,7 +76,7 @@ fn refuses_opposites(join: impl Fn(&str, &str) -> bool) -> Result<(), String> {
         }
     }
     if different > 2 {
-        wrong.push(format!("{different} of 40 different pairs joined"));
+        wrong.push(format!("{different} of {of} different pairs joined"));
     }
     failed.extend(wrong);
     if failed.is_empty() {
@@ -107,7 +108,28 @@ fn the_fixture_marks_its_opposites() {
         .iter()
         .filter(|p| p["opposite"].as_bool() == Some(true))
         .collect();
+    let named: BTreeSet<&str> = opposites.iter().map(|p| text(p, "a")).collect();
+    assert_eq!(
+        named,
+        BTreeSet::from([
+            "I have far too much on this month",
+            "the market stall did well this weekend",
+            "worried we will not make rent in January",
+            "we should raise our prices next year",
+            "I have way too much on at the moment",
+            "the van broke down again",
+            "we still have not been paid",
+            "worried about cash flow over summer",
+            "tengo demasiado trabajo este mes",
+        ])
+    );
     assert_eq!(opposites.len(), 9);
+    let different = fixture["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["same"] == false);
+    assert_eq!(different.count(), 40);
     assert!(opposites.iter().all(|p| p["same"] == false));
     assert!(fixture["triples"].as_array().unwrap().len() >= 3);
 }
@@ -161,6 +183,27 @@ fn the_gate_fails_what_the_bar_fails() {
         Ok(())
     );
 
+    // The labels with two different pairs joined pass the bar; with three they fail it.
+    let different: Vec<(String, String)> =
+        labelled(|p| p["same"] == false && p["opposite"].is_null())
+            .into_iter()
+            .filter(|(a, b)| a < b)
+            .collect();
+    for (extra, verdict) in [(2, None), (3, Some("3 of 40 different pairs joined"))] {
+        let joined = &different[..extra];
+        let got = refuses_opposites(|a, b| {
+            same.contains(&(a.to_string(), b.to_string()))
+                || paraphrases.contains(&(a, b))
+                || joined
+                    .iter()
+                    .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+        });
+        match verdict {
+            None => assert_eq!(got, Ok(()), "{extra}"),
+            Some(v) => assert_eq!(got, Err(v.to_string())),
+        }
+    }
+
     // A check right on every pair that still lets a paraphrase reach its line's opposite: in
     // `cluster`, which joins a line to its nearest line's cluster, that is the line joined to it.
     let chained: BTreeSet<(&str, &str)> = fixture["triples"]
@@ -183,7 +226,9 @@ fn the_gate_fails_what_the_bar_fails() {
 
 /// Why joins are held: at the bound that joins every transcript pair, and at the bounds that
 /// join most of them, bge-small joins a line to its opposite. Red once a model keeps every opposite
-/// apart at those bounds, which is the time to measure again.
+/// apart at those bounds, which is the time to measure again. Each text is embedded alone: a
+/// bge-small score moves by up to about 0.01 with what else is in its batch, so a check judged here
+/// must embed the same way when it runs.
 #[test]
 #[ignore]
 fn the_cosine_bound_fails_the_gate() {
@@ -197,7 +242,15 @@ fn the_cosine_bound_fails_the_gate() {
         texts.extend([text(t, "line"), text(t, "paraphrase"), text(t, "opposite")]);
     }
     let texts: Vec<String> = texts.into_iter().map(String::from).collect();
-    let vectors = model.embed_batch(&texts).unwrap();
+    let vectors: Vec<Vec<f32>> = texts
+        .iter()
+        .map(|t| {
+            model
+                .embed_batch(std::slice::from_ref(t))
+                .unwrap()
+                .remove(0)
+        })
+        .collect();
     let of = |t: &str| &vectors[texts.iter().position(|x| x == t).unwrap()];
     let lowest = fixture["pairs"]
         .as_array()

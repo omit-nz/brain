@@ -7,7 +7,7 @@
 //! a line joined to its opposite is a wrong answer. A join comes back only with a check that
 //! passes the opposites gate in brain-index's `profiles_measure` tests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One line of a writer, as the source keeps it: `(chat, sender, msg_id)` is its key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,14 +35,27 @@ pub const MIN_WORDS: usize = 4;
 pub const MIN_CHARS_UNSPACED: usize = 12;
 
 /// Whether a line says enough to be a pattern: `MIN_WORDS` words, or `MIN_CHARS_UNSPACED` letters
-/// of a script written without spaces, links left out of both.
+/// of a script written without spaces, links left out of both: a link runs to its first letter
+/// outside ASCII, and what is written around it on the word still counts.
 pub fn long_enough(text: &str) -> bool {
-    let words: Vec<&str> = text
+    let words: Vec<String> = text
         .split_whitespace()
-        .filter(|w| {
-            !["http://", "https://", "www."]
-                .iter()
-                .any(|l| w.starts_with(l))
+        .map(|w| {
+            let lower = w.to_ascii_lowercase();
+            let scheme = lower.find("://").map(|i| {
+                i - lower[..i]
+                    .bytes()
+                    .rev()
+                    .take_while(u8::is_ascii_alphabetic)
+                    .count()
+            });
+            let Some(start) = [scheme, lower.find("www.")].into_iter().flatten().min() else {
+                return w.to_string();
+            };
+            let end = w[start..]
+                .find(|c: char| !c.is_ascii())
+                .map_or(w.len(), |e| start + e);
+            format!("{}{}", &w[..start], &w[end..])
         })
         .collect();
     let spaced = words
@@ -57,18 +70,20 @@ pub fn long_enough(text: &str) -> bool {
     spaced >= MIN_WORDS || unspaced >= MIN_CHARS_UNSPACED
 }
 
-/// Thai, Lao, Myanmar, Khmer, Hiragana, Katakana and Han.
+/// Thai, Lao, Myanmar, Khmer, Hiragana, Katakana (halfwidth too) and Han (with its marks 々, 〆 and 〇).
 fn written_unspaced(c: char) -> bool {
     matches!(
         c as u32,
         0x0E00..=0x0EFF
             | 0x1000..=0x109F
             | 0x1780..=0x17FF
+            | 0x3005..=0x3007
             | 0x3040..=0x30FF
             | 0x31F0..=0x31FF
             | 0x3400..=0x4DBF
             | 0x4E00..=0x9FFF
             | 0xF900..=0xFAFF
+            | 0xFF66..=0xFF9F
             | 0x20000..=0x2FA1F
     )
 }
@@ -88,10 +103,14 @@ pub fn cluster(lines: &[(Line, Vec<f32>)], bound: f32, share: f64) -> Vec<Cluste
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_by_key(|&i| {
         let l = &lines[i].0;
-        (&l.sender, &l.day, l.at, &l.msg_id, l.chat)
+        (&l.sender, &l.day, l.at, l.chat, &l.msg_id)
     });
+    let writers: BTreeMap<&[u8], &[usize]> = order
+        .chunk_by(|&a, &b| lines[a].0.sender == lines[b].0.sender)
+        .map(|w| (lines[w[0]].0.sender.as_slice(), w))
+        .collect();
     let mut found: Vec<Cluster> = Vec::new();
-    for writer in order.chunk_by(|&a, &b| lines[a].0.sender == lines[b].0.sender) {
+    for &writer in writers.values() {
         let first = found.len();
         for (n, &i) in writer.iter().enumerate() {
             let nearest = writer[..n]
@@ -126,8 +145,9 @@ pub fn cluster(lines: &[(Line, Vec<f32>)], bound: f32, share: f64) -> Vec<Cluste
             .iter()
             .filter(|&&w| w != c.writer.as_slice())
             .filter(|&&w| {
-                (0..lines.len())
-                    .any(|j| lines[j].0.sender == w && c.lines.iter().any(|&i| near(i, j)))
+                writers[w]
+                    .iter()
+                    .any(|&j| c.lines.iter().any(|&i| near(i, j)))
             })
             .count()
     };

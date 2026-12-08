@@ -101,6 +101,34 @@ fn arrival_order_does_not_change_patterns() {
     assert_eq!(by_id(&late), by_id(&in_order));
 }
 
+/// A line within the bound of several clusters joins the one holding its nearest line, neither the
+/// oldest nor the newest.
+#[test]
+fn a_line_joins_its_nearest_cluster() {
+    let mut given = lines(&[
+        ("ana", "2026-10-01", "first"),
+        ("ana", "2026-10-02", "second"),
+        ("ana", "2026-10-03", "third"),
+        ("ana", "2026-10-04", "fourth"),
+    ]);
+    let vectors = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.5, 0.7, 0.5],
+    ];
+    for (line, v) in given.iter_mut().zip(vectors) {
+        line.1 = v.to_vec();
+    }
+    assert_eq!(
+        said(&given, &cluster(&given, 0.45, 0.25)),
+        [(
+            "ana".to_string(),
+            vec!["second".to_string(), "fourth".to_string()]
+        )]
+    );
+}
+
 const HELLO: &str = "good morning to everyone in here";
 
 /// Four writers, each with a repeat of their own and the same greeting on two days.
@@ -119,6 +147,58 @@ fn group() -> Vec<(&'static str, &'static str, &'static str)> {
         given.push((writer, "2026-10-06", HELLO));
     }
     given
+}
+
+/// A pattern said by exactly the share of the writers with a pattern is not more than the share:
+/// it stays.
+#[test]
+fn a_pattern_at_the_share_stays() {
+    let roof = "the shop roof is leaking over the till again";
+    let mut given = group();
+    given.extend([
+        ("ana", "2026-10-03", roof),
+        ("ana", "2026-10-04", roof),
+        ("ben", "2026-10-03", roof),
+    ]);
+    let given = lines(&given);
+    let found = said(&given, &cluster(&given, BOUND, 0.25));
+    assert!(
+        found.contains(&("ana".to_string(), vec![roof.to_string(); 2])),
+        "{found:?}"
+    );
+}
+
+/// Lines of one day are read by time, not by key: a source's message ids need not follow time,
+/// and the last line read is the one shown.
+#[test]
+fn a_day_is_read_by_time_not_by_key() {
+    let later = "the bakery oven is broken again this week sadly";
+    let mut given = lines(&[
+        ("ana", "2026-10-01", OVEN),
+        ("ana", "2026-10-02", OVEN),
+        ("ana", "2026-10-02", later),
+    ]);
+    (given[1].0.at, given[1].0.msg_id) = (5, "m900".to_string());
+    (given[2].0.at, given[2].0.msg_id) = (9, "m100".to_string());
+    let found = cluster(&given, BOUND, 0.25);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(given[*found[0].lines.last().unwrap()].0.text, later);
+}
+
+/// Lines of one time are read by their key, chat before message id.
+#[test]
+fn one_time_is_read_by_chat_then_message_id() {
+    let later = "the bakery oven is broken again this week sadly";
+    let mut given = lines(&[
+        ("ana", "2026-10-01", OVEN),
+        ("ana", "2026-10-02", OVEN),
+        ("ana", "2026-10-02", later),
+    ]);
+    (given[1].0.chat, given[1].0.at, given[1].0.msg_id) = (2, 5, "a".to_string());
+    (given[2].0.chat, given[2].0.at, given[2].0.msg_id) = (1, 5, "b".to_string());
+    let found = cluster(&given, BOUND, 0.25);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(given[*found[0].lines.last().unwrap()].0.chat, 2);
 }
 
 /// Two writers, each with a repeat no one else says: neither is common, however few writers
@@ -227,6 +307,19 @@ fn a_link_alone_is_not_evidence_text() {
     assert!(!long_enough("see www.example.com"));
     assert!(long_enough("the bakery oven is broken"));
     assert!(!long_enough("the oven broke"));
+    assert!(!long_enough(
+        "see https://a.example/x https://b.example/y www.c.example now"
+    ));
+    assert!(!long_enough("see www.a.example www.b.example now"));
+    assert!(!long_enough("see WWW.A.EXAMPLE WWW.B.EXAMPLE now"));
+    assert!(!long_enough("see (www.a.example) and (www.b.example) now"));
+    assert!(!long_enough(
+        "<HTTPS://A.EXAMPLE/X> \"ftp://b.example/y\" ok now"
+    ));
+    assert!(!long_enough("see http://a.example http://b.example now"));
+    assert!(!long_enough(
+        "\u{1F600} \u{1F600} \u{1F600} \u{1F600} -- !!"
+    ));
 }
 
 #[test]
@@ -234,6 +327,17 @@ fn twelve_letters_count_only_in_unspaced_scripts() {
     assert!(long_enough("今日は仕事がとても忙しくて大変です"));
     assert!(long_enough("วันนี้งานยุ่งมากจริงๆเลย"));
     assert!(!long_enough("今日は忙しい"));
+    assert!(long_enough("人々は毎日とても忙しいね"));
+    assert!(long_enough("〇〇さんは毎日とても忙しい"));
+    assert!(long_enough("〆切は明日までにお願いね"));
+    assert!(long_enough("資料はhttps://example.jp/aにあります明日確認"));
+    assert!(!long_enough("๑๒๓๔๕๖๗๘๙๐๑๒"));
+    assert!(!long_enough("・・・・・・・・・・・・"));
+    assert!(long_enough("Zoomの会議は来週の火曜日に変更になりました"));
+    assert!(long_enough(
+        "今日は仕事がとても忙しくて大変ですhttps://example.jp/a"
+    ));
+    assert!(long_enough("ｷｮｳﾊｼｺﾞﾄｶﾞﾄﾃﾓｲｿｶﾞｼｲﾃﾞｽ"));
     assert!(!long_enough("abcdefghijklmnop"));
     assert!(!long_enough(
         "\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}"
