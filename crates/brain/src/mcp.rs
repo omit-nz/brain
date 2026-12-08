@@ -1503,7 +1503,7 @@ pub fn run(
         },
         name,
         data: dirs.data.clone(),
-        activity: dirs.data.join("activity.db"),
+        activity: usage::store(dirs),
         door,
         clock,
         records: calls::Records::start()?,

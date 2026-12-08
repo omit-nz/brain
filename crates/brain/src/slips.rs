@@ -187,8 +187,8 @@ pub(crate) fn keep_asked(data: &Path, asked: impl Iterator<Item = ((String, Stri
         return;
     }
     // Nothing is dropped here: only the tick forgets.
-    if let Err(e) =
-        Activity::open(&data.join("activity.db")).and_then(|a| a.keep_shown(&asked, Timestamp::MIN))
+    if let Err(e) = Activity::open(&data.join(brain_index::files::ACTIVITY))
+        .and_then(|a| a.keep_shown(&asked, Timestamp::MIN))
     {
         eprintln!("slips: what was shown is not kept: {e:#}");
     }
@@ -744,7 +744,7 @@ mod tests {
             |_| ((), 1),
         )
         .unwrap();
-        let store = data.path().join("activity.db");
+        let store = data.path().join(brain_index::files::ACTIVITY);
         assert_eq!(Activity::open(&store).unwrap().shown().unwrap().len(), 1);
     }
 
@@ -926,7 +926,7 @@ mod tests {
         reads(&vault, data.path(), "four", "bo", "2026-11-20T08:00:00Z");
         reads(&vault, data.path(), "five", "bo", "2026-12-05T08:00:00Z");
         assert_eq!(stamps(data.path()), 5);
-        let store = data.path().join("activity.db");
+        let store = data.path().join(brain_index::files::ACTIVITY);
         let config = Config::new(dir.path().to_path_buf(), "me".into());
         tick(
             data.path(),
@@ -948,7 +948,7 @@ mod tests {
     #[test]
     fn a_tick_reads_each_stamp_once_however_many_slips_it_posts() {
         let (dir, data, vault) = two_asks();
-        let store = data.path().join("activity.db");
+        let store = data.path().join(brain_index::files::ACTIVITY);
         let config = Config::new(dir.path().to_path_buf(), "me".into());
         tick(
             data.path(),

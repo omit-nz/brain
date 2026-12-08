@@ -979,7 +979,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
 }
 
 pub fn activity(dirs: &Dirs) -> anyhow::Result<Activity> {
-    Activity::open(&dirs.data.join("activity.db"))
+    Activity::open(&usage::store(dirs))
 }
 
 fn misses_cmd(

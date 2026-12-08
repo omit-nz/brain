@@ -1,4 +1,4 @@
-//! The activity store, `activity.db` beside the index: counts of what brain did, per day, kind
+//! The activity store, `files::ACTIVITY` beside the index: counts of what brain did, per day, kind
 //! and door, and the gaps (questions no note answered). It is not a cache of the vault, so it
 //! is kept when the index is rebuilt. Counts hold names and numbers only; a gap's question stays
 //! in `gaps`, which no report reads.

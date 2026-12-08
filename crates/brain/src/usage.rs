@@ -31,7 +31,7 @@ const CATCH_UP_DAYS: i64 = 7;
 
 /// The activity store beside the index.
 pub fn store(dirs: &Dirs) -> PathBuf {
-    dirs.data.join("activity.db")
+    dirs.data.join(brain_index::files::ACTIVITY)
 }
 
 /// Runs `record` against the store; what cannot be saved prints one line and is dropped.
@@ -486,7 +486,7 @@ mod withdrawal {
             "Nothing to do with it.".to_string(),
         );
         withdraw(
-            &dir.path().join("activity.db"),
+            &dir.path().join(brain_index::files::ACTIVITY),
             now,
             Door::Cli,
             &mut logged,

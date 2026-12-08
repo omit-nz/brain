@@ -93,7 +93,10 @@ pub fn saw(
                 }
             }
             [n, file] if *n == NEEDS && file.ends_with(".md") && !file.starts_with('.') => {
-                needs.push((rel.clone(), file.strip_suffix(".md").unwrap_or(file).to_string()));
+                needs.push((
+                    rel.clone(),
+                    file.strip_suffix(".md").unwrap_or(file).to_string(),
+                ));
             }
             _ => {}
         }
@@ -120,7 +123,17 @@ pub fn saw(
         let text = format!("{}\n{}", m.title, m.body);
         // A post taken late, as the start scan takes them, counts from when it was written.
         let at = at.min(now);
-        if let Err(e) = on_post(&act, &RULES, &author, &text, &m.id, at, now, &read, asks::LIVE) {
+        if let Err(e) = on_post(
+            &act,
+            &RULES,
+            &author,
+            &text,
+            &m.id,
+            at,
+            now,
+            &read,
+            asks::LIVE,
+        ) {
             eprintln!("stuck: {rel} not taken: {e:#}");
             // The scan from the mark takes its own second, so this post is read again.
             newest = newest.map(|n| n.min(at));

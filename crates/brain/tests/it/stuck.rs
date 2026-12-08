@@ -441,7 +441,11 @@ mod posting {
         assert_eq!(tick(&h, &at(5)), "0 stalls posted");
         assert_eq!(stalls_in(&h, "slips-inbox").len(), 1);
         let cleared: i64 = db(&h)
-            .query_row("SELECT count(*) FROM stuck WHERE cleared IS NOT NULL", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM stuck WHERE cleared IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(cleared, 0);
     }

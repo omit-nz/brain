@@ -516,7 +516,7 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Activity) {
         let dir = tempfile::tempdir().unwrap();
-        let act = Activity::open(&dir.path().join("activity.db")).unwrap();
+        let act = Activity::open(&dir.path().join(brain_index::files::ACTIVITY)).unwrap();
         (dir, act)
     }
 

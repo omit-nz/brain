@@ -102,7 +102,7 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     }
     // The person's top stall leads; read before the notice, which is read last.
     let stuck: String = cx.read("stuck", &Value::Null, |env| {
-        let stalls = open_stalls(&env.data.join("activity.db"))?;
+        let stalls = open_stalls(&env.data.join(brain_index::files::ACTIVITY))?;
         let part = stuck_part(&stalls, &env.me, 0, env.clock.now());
         Ok((part, Vec::new()))
     })?;

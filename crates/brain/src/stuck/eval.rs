@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn facts_read_asked_ask_went_and_replaced_from_ties() {
         let dir = tempfile::tempdir().unwrap();
-        let act = Activity::open(&dir.path().join("activity.db")).unwrap();
+        let act = Activity::open(&dir.path().join(brain_index::files::ACTIVITY)).unwrap();
         let x = item("pr:1");
         act.put_work(&row_of(&x, "pr:1", None)).unwrap();
         assert_eq!(

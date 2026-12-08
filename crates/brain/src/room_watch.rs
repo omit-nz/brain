@@ -379,7 +379,7 @@ mod tests {
             &mut OneLine(false),
         )
         .unwrap();
-        let store = data.path().join("activity.db");
+        let store = data.path().join(brain_index::files::ACTIVITY);
         let activity = brain_index::activity::Activity::open(&store).unwrap();
         assert_eq!(activity.shown().unwrap().len(), 1);
     }

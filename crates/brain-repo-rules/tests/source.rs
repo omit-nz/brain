@@ -344,7 +344,7 @@ fn data_file_names(sources: &[Source]) -> Vec<String> {
         .iter()
         .filter(|s| s.path != FILES_RS)
         .flat_map(|s| {
-            ["index.db", "index-2.db", "store.db"]
+            ["index.db", "index-2.db", "store.db", "activity.db"]
                 .into_iter()
                 .filter(|name| s.text.contains(name))
                 .map(|name| format!("{}: names {name} outside {FILES_RS}", s.path))

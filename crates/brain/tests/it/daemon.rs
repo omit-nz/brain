@@ -2193,7 +2193,9 @@ mod stuck {
         let day_ago = (SystemClock.now() - SignedDuration::from_hours(24)).to_string();
         h.brain()
             .args(["--now", &day_ago, "stuck", "put"])
-            .write_stdin(r#"{"key":"pr:1","source":"gh","open":true,"next":"owner","owner":"session:ana"}"#)
+            .write_stdin(
+                r#"{"key":"pr:1","source":"gh","open":true,"next":"owner","owner":"session:ana"}"#,
+            )
             .assert()
             .success();
         let d = Daemon::start_with(
@@ -2203,7 +2205,11 @@ mod stuck {
                 ("BRAIN_TEST_SLIPS_EVERY_MS", "1000"),
             ],
         );
-        until("the post failed", || d.stderr().contains("not posted"), || d.stderr());
+        until(
+            "the post failed",
+            || d.stderr().contains("not posted"),
+            || d.stderr(),
+        );
         // The config is outside the vault, so nothing but the retry runs stuck work again.
         fs::write(&config, slips("slips-inbox")).unwrap();
         let room = h.vault.path().join("rooms/slips-inbox");
@@ -2211,8 +2217,9 @@ mod stuck {
             "the stall posted",
             || {
                 fs::read_dir(&room).is_ok_and(|e| {
-                    e.flatten()
-                        .any(|f| fs::read_to_string(f.path()).is_ok_and(|t| t.contains("stuck_of: ")))
+                    e.flatten().any(|f| {
+                        fs::read_to_string(f.path()).is_ok_and(|t| t.contains("stuck_of: "))
+                    })
                 })
             },
             || d.stderr(),
@@ -2249,7 +2256,10 @@ mod stuck {
         );
         taking_1(&h, SystemClock.now() - SignedDuration::from_secs(60));
         // A put after the post, as a hook makes while the daemon is down, moves no post bound.
-        put(&h, r#"{"key":"pr:2","source":"gh","open":true,"next":"owner"}"#);
+        put(
+            &h,
+            r#"{"key":"pr:2","source":"gh","open":true,"next":"owner"}"#,
+        );
         let d = Daemon::watching(&h);
         owned_by_ana(&h, &d);
         assert!(stalls(&h).iter().all(|s| s.anchor != "pr:1"));
@@ -2277,7 +2287,11 @@ mod stuck {
             "---\ntitle: a call\nsaid: 2026-12-01\nreview: 2099-12-04\nstatus: open\n---\nbody\n",
         )
         .unwrap();
-        until("the run failed", || d.stderr().contains("stuck failed"), || d.stderr());
+        until(
+            "the run failed",
+            || d.stderr().contains("stuck failed"),
+            || d.stderr(),
+        );
         fs::write(&config, kept).unwrap();
         until(
             "the need taken",

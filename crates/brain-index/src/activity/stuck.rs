@@ -568,7 +568,7 @@ mod tests {
     #[test]
     fn due_work_reads_only_rows_past_stuck_at() {
         let dir = tempfile::tempdir().unwrap();
-        let a = Activity::open(&dir.path().join("activity.db")).unwrap();
+        let a = Activity::open(&dir.path().join(crate::files::ACTIVITY)).unwrap();
         let t0: Timestamp = "2026-12-01T00:00:00Z".parse().unwrap();
         let h = SignedDuration::from_hours;
         a.transaction(|a| {

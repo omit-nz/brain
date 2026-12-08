@@ -1031,7 +1031,10 @@ fn run_stuck(
     }
     let act = Activity::open(&usage::store(dirs))?;
     // A post still owed has no stuck_at to wake for, so the run fails and is tried again.
-    let owed = act.open_stuck()?.iter().any(|s| s.posting.is_some() && s.posted.is_none());
+    let owed = act
+        .open_stuck()?
+        .iter()
+        .any(|s| s.posting.is_some() && s.posted.is_none());
     ensure!(!owed, "a stall post is still owed");
     act.earliest_stuck_at()
 }
@@ -1050,7 +1053,9 @@ fn gather_stuck(root: &Path, result: &DebounceEventResult, rels: &mut Vec<String
                 continue;
             };
             let rel = rel_key(rel);
-            if matches!(rel.split('/').next(), Some(room::ROOMS | stuck_io::NEEDS)) && !rels.contains(&rel) {
+            if matches!(rel.split('/').next(), Some(room::ROOMS | stuck_io::NEEDS))
+                && !rels.contains(&rel)
+            {
                 rels.push(rel);
             }
         }
@@ -1206,10 +1211,10 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::event::Flag;
-    use notify_debouncer_full::DebouncedEvent;
     use brain_platform::clock::SystemClock;
     use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
+    use notify::event::Flag;
+    use notify_debouncer_full::DebouncedEvent;
 
     /// Writes a file in `root`, making its folders.
     fn put(root: &Path, rel: &str) {
@@ -1222,12 +1227,23 @@ mod tests {
         let root = Path::new("/v");
         let event = |e: notify::Event| DebouncedEvent::new(e, Instant::now());
         let mut rels = Vec::new();
-        assert!(gather_stuck(root, &Err(vec![notify::Error::generic("x")]), &mut rels));
+        assert!(gather_stuck(
+            root,
+            &Err(vec![notify::Error::generic("x")]),
+            &mut rels
+        ));
         let rescan = notify::Event::new(EventKind::Any).set_flag(Flag::Rescan);
         assert!(gather_stuck(root, &Ok(vec![event(rescan)]), &mut rels));
-        let paths = ["/v/rooms/r/a.md", "/v/rooms/r/a.md", "/v/notes/x.md", "/v/needs/c.md"]
-            .into_iter()
-            .fold(notify::Event::new(EventKind::Any), |e, p| e.add_path(p.into()));
+        let paths = [
+            "/v/rooms/r/a.md",
+            "/v/rooms/r/a.md",
+            "/v/notes/x.md",
+            "/v/needs/c.md",
+        ]
+        .into_iter()
+        .fold(notify::Event::new(EventKind::Any), |e, p| {
+            e.add_path(p.into())
+        });
         assert!(!gather_stuck(root, &Ok(vec![event(paths)]), &mut rels));
         assert_eq!(rels, ["rooms/r/a.md", "needs/c.md"]);
     }
