@@ -33,6 +33,8 @@ pub const PAGE: usize = 50;
 pub(crate) const POSTED_IN: &str = "posted_in";
 pub(crate) const SLIP_OF: &str = "slip_of";
 pub(crate) const OWES: &str = "owes";
+/// The frontmatter key of a stall brain posts: the stall's id.
+pub(crate) const STUCK_OF: &str = "stuck_of";
 
 /// A room name: `^[a-z0-9][a-z0-9-]{0,39}$`. Anything else is refused, never rewritten, so a
 /// name can never reach outside `rooms/`.
@@ -67,16 +69,6 @@ pub struct Posted {
     pub title: String,
     pub copies: Vec<String>,
     pub failed: Vec<(String, String)>,
-}
-
-/// Whether `text` names `name`: the name in any case, with no letter or digit against either end.
-pub fn names(text: &str, name: &str) -> bool {
-    let (text, name) = (text.to_lowercase(), name.to_lowercase());
-    text.match_indices(&name).any(|(at, _)| {
-        let before = text[..at].chars().next_back();
-        let after = text[at + name.len()..].chars().next();
-        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
-    })
 }
 
 /// The text's first non-empty line without its control characters, trimmed and cut at 80
@@ -283,16 +275,17 @@ fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
         let Ok(name) = e.file_name().into_string() else {
             continue;
         };
-        if e.file_type()?.is_file()
-            && name.ends_with(".md")
-            && !name.starts_with('.')
-            && !name.chars().any(char::is_control)
-        {
+        if e.file_type()?.is_file() && is_post_name(&name) {
             names.push(name);
         }
     }
     names.sort_by(|a, b| order(a).cmp(&order(b)));
     Ok(names)
+}
+
+/// A post's file name: a plain `.md` name not starting with `.` and holding no control character.
+pub(crate) fn is_post_name(name: &str) -> bool {
+    name.ends_with(".md") && !name.starts_with('.') && !name.chars().any(char::is_control)
 }
 
 /// A post's place in its room: its name without `.md`, split from the number `post` added when
@@ -320,6 +313,15 @@ pub struct Message {
     pub posted_in: Option<String>,
     /// For a slip brain posted: the ask's id, and who was not shown it.
     pub slip_of: Option<(String, String)>,
+    /// For a stall brain posted: its id.
+    pub stuck_of: Option<String>,
+}
+
+impl Message {
+    /// A slip or a stall: brain's own writing, which moves nothing and answers nothing.
+    pub fn by_brain(&self) -> bool {
+        self.slip_of.is_some() || self.stuck_of.is_some()
+    }
 }
 
 pub struct Post {
@@ -341,7 +343,7 @@ pub const READ_DEFAULT: usize = 10;
 
 /// A post as its frontmatter says; one written without frontmatter (by hand, in a notes app) is
 /// its text, its time read from its file name and its title its first line.
-fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
+pub(crate) fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
     let text = vault
         .read(&folder(room).join(file))
         .map_err(|why| why.describe())?;
@@ -371,6 +373,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         copy_of: Some(get(COPY_OF)).filter(|c| !c.is_empty()),
         posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
+        stuck_of: Some(get(STUCK_OF)).filter(|s| !s.is_empty()),
     })
 }
 
@@ -602,8 +605,7 @@ pub fn all_posts(vault: &Vault) -> anyhow::Result<AllPosts> {
         for file in post_names(vault, &room)? {
             match (posted_at(&file), read_post(vault, &room, &file)) {
                 // A copy is its original again, as search leaves it out, and a slip quotes one.
-                (Some(_), Ok(message))
-                    if message.copy_of.is_some() || message.slip_of.is_some() => {}
+                (Some(_), Ok(message)) if message.copy_of.is_some() || message.by_brain() => {}
                 (Some(at), Ok(message)) => out.posts.push((at, message)),
                 _ => out.unreadable += 1,
             }
@@ -748,6 +750,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stuck_post_is_left_out_of_all_posts() {
+        let (_dir, vault) = vault();
+        let at = EIGHT.parse().unwrap();
+        let of = [(STUCK_OF, "4")];
+        write(&vault, "kiln", "brain", at, "Stuck: pr:1.", None, &of).unwrap();
+        let all = all_posts(&vault).unwrap();
+        assert!(bodies(&all).is_empty());
+        assert_eq!(all.unreadable, 0);
+    }
+
+    #[test]
     fn all_posts_skips_an_unreadable_post() {
         let (_dir, vault) = vault();
         say_in(&vault, "kiln", EIGHT, "first");
@@ -795,15 +808,6 @@ mod tests {
             },
         )
         .unwrap()
-    }
-
-    #[test]
-    fn names_matches_whole_words_only() {
-        assert!(names("ask Ana now", "ana"));
-        assert!(names("chief of staff: go", "Chief of Staff"));
-        assert!(names("Ana", "ana"));
-        assert!(!names("banana", "ana"));
-        assert!(!names("anagram", "ana"));
     }
 
     #[test]

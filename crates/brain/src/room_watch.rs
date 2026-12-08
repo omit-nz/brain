@@ -28,7 +28,7 @@ const SETTLE: Duration = Duration::from_secs(2);
 
 /// A slip is written as `brain`, and is nobody's own, even a reader of that name.
 fn own(p: &Post, reader: &str) -> bool {
-    matches!(&p.read, Ok(m) if m.slip_of.is_none() && m.author == reader)
+    matches!(&p.read, Ok(m) if !m.by_brain() && m.author == reader)
 }
 
 /// What a watch takes from the unseen posts: one it cannot read, so it is named; its reader's
@@ -43,13 +43,13 @@ pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
             own(p, reader)
                 || (!m.body.trim().is_empty()
                     && (!named
-                        || room::names(&m.title, reader)
-                        || room::names(&m.body, reader)
+                        || brain::words::names(&m.title, reader)
+                        || brain::words::names(&m.body, reader)
                         || crate::asks::addressees(&m.body, "")
                             .contains(&crate::asks::name(reader))
-                        || (m.slip_of.is_some()
+                        || (m.by_brain()
                             && !crate::asks::name(reader).is_empty()
-                            && room::names(&m.body, &crate::asks::name(reader)))))
+                            && brain::words::names(&m.body, &crate::asks::name(reader)))))
         }
     }
 }
@@ -327,6 +327,37 @@ mod tests {
     }
 
     /// An ask a watch could not write was not shown, and is still to be raised.
+    fn stuck_post(author: &str, body: &str) -> Post {
+        Post {
+            file: "f.md".into(),
+            rel: "rooms/r/f.md".into(),
+            read: Ok(room::Message {
+                id: "1".into(),
+                room: "r".into(),
+                author: author.into(),
+                posted: String::new(),
+                title: body.into(),
+                body: body.into(),
+                copy_of: None,
+                posted_in: None,
+                slip_of: None,
+                stuck_of: Some("4".into()),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_watch_delivers_a_stuck_post_to_the_session_it_names() {
+        let p = stuck_post(
+            "brain",
+            "Stuck: pr:1. its owner session:gym stopped reading.",
+        );
+        assert!(keep(&p, "gym [c4e2a9]", true));
+        assert!(!keep(&p, "cfo", true));
+        // brain's own stall is nobody's own post, even a reader named brain.
+        assert!(!own(&stuck_post("brain", "x"), "brain"));
+    }
+
     #[test]
     fn a_failed_write_keeps_only_the_ask_it_wrote() {
         let dir = tempfile::tempdir().unwrap();

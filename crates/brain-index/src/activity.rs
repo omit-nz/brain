@@ -20,7 +20,12 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/activity/0003_misses.sql"),
     include_str!("../migrations/activity/0004_one_gap_a_question.sql"),
     include_str!("../migrations/activity/0005_slips.sql"),
+    include_str!("../migrations/activity/0006_stuck.sql"),
 ];
+
+mod stuck;
+
+pub use stuck::{NeedRow, NewCase, NewStuck, Stuck, Tie, WorkRow};
 
 pub struct Activity {
     conn: Connection,
@@ -111,6 +116,14 @@ impl Activity {
     pub fn open(path: &Path) -> anyhow::Result<Activity> {
         Ok(Activity {
             conn: db::open(path, MIGRATIONS, db::Durability::Normal)?,
+        })
+    }
+
+    /// Opens the store as it is, for a reader: never made or migrated, so a store behind this
+    /// brain is `Updating` and one from a newer brain is `Newer`.
+    pub fn open_current(path: &Path, busy: std::time::Duration) -> anyhow::Result<Activity> {
+        Ok(Activity {
+            conn: db::open_current(path, MIGRATIONS, busy)?,
         })
     }
 

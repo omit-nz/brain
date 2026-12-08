@@ -1,0 +1,205 @@
+//! A piece of work: the items joined by `replaces` and need ties. Every event recomputes the
+//! pieces it touches: their anchors and each item's `stuck_at`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use brain_index::activity::{Activity, Stuck, WorkRow};
+use jiff::{SignedDuration, Timestamp};
+
+use super::eval::{facts, item_of};
+use super::limits;
+use super::rules::{Item, Limit, Move, Reason, Rule, evaluate, held};
+use super::ties;
+
+/// The keys tied to `key`, it included, that the store keeps an item for.
+pub fn piece_of(act: &Activity, key: &str) -> anyhow::Result<Vec<WorkRow>> {
+    let mut seen = BTreeSet::from([key.to_string()]);
+    let mut todo = vec![key.to_string()];
+    let mut rows = Vec::new();
+    while let Some(k) = todo.pop() {
+        let Some(row) = act.work(&k)? else { continue };
+        rows.push(row);
+        for t in act.ties_of(&k)? {
+            for next in [t.key, t.other] {
+                if seen.insert(next.clone()) {
+                    todo.push(next);
+                }
+            }
+        }
+    }
+    rows.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(rows)
+}
+
+/// The keys `key` says it replaces.
+pub fn replaces_of(act: &Activity, key: &str) -> anyhow::Result<Vec<String>> {
+    Ok(act
+        .ties_of(key)?
+        .into_iter()
+        .filter(|t| t.kind == "replaces" && t.key == key)
+        .map(|t| t.other)
+        .collect())
+}
+
+pub fn item(act: &Activity, row: &WorkRow) -> anyhow::Result<Item> {
+    Ok(item_of(row, replaces_of(act, &row.key)?))
+}
+
+/// A row's current limit for `source`, learned from the newest waits kept.
+pub fn limits_for(
+    act: &Activity,
+    rules: &[Rule],
+    source: &str,
+) -> anyhow::Result<BTreeMap<Reason, SignedDuration>> {
+    let mut out = BTreeMap::new();
+    for rule in rules {
+        if let Limit::Learned(floor) = rule.limit {
+            let waits = act.waits(&rule.reason.name(), source, limits::SEEN)?;
+            out.insert(rule.reason, limits::limit(floor, &waits));
+        }
+    }
+    Ok(out)
+}
+
+/// What holds on one item of a piece: each row whose condition holds, with its due time.
+pub struct Due {
+    pub row: WorkRow,
+    pub rows: Vec<(Reason, Timestamp, Timestamp)>,
+}
+
+/// Each item of a piece with the rows holding on it: reason, start and due time.
+pub fn dues(act: &Activity, rules: &[Rule], rows: Vec<WorkRow>) -> anyhow::Result<Vec<Due>> {
+    let mut out = Vec::new();
+    for row in rows {
+        let it = item(act, &row)?;
+        let f = facts(act, &it, None)?;
+        let learned = limits_for(act, rules, &row.source)?;
+        let starts = held(rules, &it, &f);
+        let due = evaluate(rules, &it, &f, |r| learned[&r]);
+        let rows = starts
+            .into_iter()
+            .zip(due)
+            .map(|((rule, start), (_, due))| (rule.reason, start, due))
+            .collect();
+        out.push(Due { row, rows });
+    }
+    Ok(out)
+}
+
+/// Works out each touched piece's anchor, settles its open stall, and sets each item's
+/// `stuck_at`: the earliest due time of a row its stall does not hold, or the stall's recheck.
+pub fn recompute(
+    act: &Activity,
+    rules: &[Rule],
+    keys: &[String],
+    event: &str,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let mut done = BTreeSet::new();
+    for key in keys {
+        if done.contains(key) {
+            continue;
+        }
+        let rows = piece_of(act, key)?;
+        if rows.is_empty() {
+            continue;
+        }
+        done.extend(rows.iter().map(|r| r.key.clone()));
+        let firsts: Vec<(String, Timestamp)> =
+            rows.iter().map(|r| (r.key.clone(), r.first_seen)).collect();
+        let anchor = ties::anchor(&firsts);
+        let dues = dues(act, rules, rows)?;
+        let stall = settle(act, &anchor, &dues, event, now)?;
+        let holds = stall.as_ref().map(|s| s.holds.clone()).unwrap_or_default();
+        for d in dues {
+            let held = |r: &Reason| holds.contains(&(r.name(), d.row.key.clone()));
+            let recheck = stall.as_ref().and_then(|s| s.recheck_at).filter(|_| {
+                d.rows
+                    .iter()
+                    .any(|(r, _, _)| held(r) && r.rule().moved_by.contains(&Move::Read))
+            });
+            let stuck_at = d
+                .rows
+                .iter()
+                .filter(|(r, _, _)| !held(r))
+                .map(|(_, _, due)| *due)
+                .chain(recheck)
+                .min();
+            if d.row.anchor != anchor || d.row.stuck_at != stuck_at {
+                act.put_work(&WorkRow {
+                    anchor: anchor.clone(),
+                    stuck_at,
+                    ..d.row
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The piece's one open stall after `event`: stalls of keys now in one piece join the one at its
+/// anchor; a hold stays while its row is still due on a key of the piece, so a move its row
+/// lists, or its condition ending, drops it. The stall clears when its top hold drops; when the
+/// top hold's key has left the piece, it takes its highest remaining hold.
+fn settle(
+    act: &Activity,
+    anchor: &str,
+    dues: &[Due],
+    event: &str,
+    now: Timestamp,
+) -> anyhow::Result<Option<Stuck>> {
+    let members: BTreeSet<&str> = dues.iter().map(|d| d.row.key.as_str()).collect();
+    let mut open: Vec<Stuck> = act
+        .open_stuck()?
+        .into_iter()
+        .filter(|s| members.contains(s.anchor.as_str()))
+        .collect();
+    if open.is_empty() {
+        return Ok(None);
+    }
+    let at = open.iter().position(|s| s.anchor == anchor).unwrap_or(0);
+    let mut keep = open.remove(at);
+    let mut holds = keep.holds.clone();
+    for other in open {
+        holds.extend(other.holds);
+        act.clear_stuck(other.id, now, &format!("joined {anchor}"))?;
+    }
+    if keep.anchor != anchor {
+        act.rekey_stuck(&keep.anchor, anchor)?;
+        keep.anchor = anchor.to_string();
+    }
+    let due_now = |reason: &str, key: &str| {
+        dues.iter().any(|d| {
+            d.row.key == key
+                && d.rows
+                    .iter()
+                    .any(|(r, _, due)| r.name() == reason && *due <= now)
+        })
+    };
+    let mut kept: Vec<(String, String)> = Vec::new();
+    let mut top_dropped = false;
+    for (reason, key) in holds {
+        if kept.contains(&(reason.clone(), key.clone())) {
+            continue;
+        }
+        if !members.contains(key.as_str()) {
+            continue;
+        }
+        if due_now(&reason, &key) {
+            kept.push((reason, key));
+        } else if reason == keep.reason {
+            top_dropped = true;
+        }
+    }
+    let top = kept.iter().filter_map(|(r, _)| Reason::parse(r)).min();
+    let Some(top) = top.filter(|_| !top_dropped) else {
+        act.clear_stuck(keep.id, now, event)?;
+        return Ok(None);
+    };
+    if kept != keep.holds || top.name() != keep.reason {
+        act.set_holds(keep.id, &top.name(), &kept)?;
+        keep.holds = kept;
+        keep.reason = top.name();
+    }
+    Ok(Some(keep))
+}

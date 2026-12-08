@@ -131,6 +131,12 @@ enum Command {
         #[command(subcommand)]
         action: Option<SlipsAction>,
     },
+    /// Stuck work's own seams, for tests and replays.
+    #[command(hide = true)]
+    Stuck {
+        #[command(subcommand)]
+        action: StuckAction,
+    },
     /// Post to a room, or read what is new in it, for your other sessions.
     Room {
         #[command(subcommand)]
@@ -478,6 +484,16 @@ enum MissesAction {
 }
 
 #[derive(Subcommand)]
+enum StuckAction {
+    /// Take item lines from stdin, one JSON item a line.
+    Put,
+    /// Take the vault paths that changed: room posts and need files.
+    Saw { rels: Vec<String> },
+    /// Raise what is due now, and post each stall raised to a session.
+    Tick,
+}
+
+#[derive(Subcommand)]
 enum SlipsAction {
     /// Report an ask that slipped: a post for someone that was never seen or never answered.
     Report {
@@ -669,6 +685,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
+        Command::Stuck { action } => stuck_cmd(dirs, &*clock, action),
         Command::Clients { action } => {
             let hours = brain_hours::Hours::open(&dirs.data)?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
@@ -1048,6 +1065,40 @@ fn misses_cmd(
                     }
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+fn stuck_cmd(dirs: &Dirs, clock: &dyn Clock, action: StuckAction) -> anyhow::Result<()> {
+    let now = clock.now();
+    match action {
+        StuckAction::Put => {
+            use sha2::{Digest, Sha256};
+            let a = activity(dirs)?;
+            for line in std::io::stdin().lines() {
+                let line = line?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let item = brain::stuck::item::parse_item(&line)?;
+                let event: String = Sha256::digest(line.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                brain::stuck::item::put_item(&a, &brain::stuck::rules::RULES, &item, &event, now)?;
+            }
+        }
+        StuckAction::Saw { rels } => {
+            let config = Config::load(dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            crate::stuck_io::saw(dirs, &vault, &config, &rels, now)?;
+        }
+        StuckAction::Tick => {
+            let config = Config::load(dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            let n = crate::stuck_io::tick(dirs, &vault, &config, now)?;
+            println!("{} posted", plural(n, "stall"));
         }
     }
     Ok(())

@@ -82,7 +82,7 @@ pub fn due(
     let mut out = Vec::new();
     for (at, room_name, file, rel, m) in &posts {
         // A post with no id (written by hand) cannot be told apart from another: no ask.
-        if m.id.is_empty() || m.copy_of.is_some() {
+        if m.id.is_empty() || m.copy_of.is_some() || m.by_brain() {
             continue;
         }
         for owes in asks::addressees(&m.body, me) {
@@ -135,7 +135,7 @@ pub fn due(
                 // A slip is brain's own writing, no reply from a session named `brain`.
                 posts
                     .iter()
-                    .any(|p| p.0 > *at && p.4.slip_of.is_none() && asks::name(&p.4.author) == owes)
+                    .any(|p| p.0 > *at && !p.4.by_brain() && asks::name(&p.4.author) == owes)
             };
             let kind = if !shown {
                 UNSHOWN

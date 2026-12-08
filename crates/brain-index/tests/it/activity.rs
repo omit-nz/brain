@@ -370,3 +370,379 @@ fn slips_since_is_set_once() {
     let later: Timestamp = "2026-12-07T05:00:00Z".parse().unwrap();
     assert_eq!(a.slips_since(later).unwrap(), first);
 }
+
+mod stuck {
+    use brain_index::activity::{Activity, NeedRow, NewCase, NewStuck, Tie, WorkRow};
+    use jiff::{SignedDuration, Timestamp};
+
+    use super::store;
+
+    fn t(hours: i64) -> Timestamp {
+        "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_hours(hours)
+    }
+
+    fn work(key: &str, stuck_at: Option<Timestamp>) -> WorkRow {
+        WorkRow {
+            key: key.into(),
+            source: "brain".into(),
+            open: true,
+            owner: None,
+            next: "owner".into(),
+            by: None,
+            progress: None,
+            why: None,
+            no_ai: false,
+            first_seen: t(0),
+            last_event: None,
+            last_event_at: None,
+            anchor: key.into(),
+            stuck_at,
+            moves: Vec::new(),
+            names: Vec::new(),
+        }
+    }
+
+    fn stall(anchor: &str) -> NewStuck {
+        NewStuck {
+            at: t(5),
+            anchor: anchor.into(),
+            reason: "OwnerStopped".into(),
+            holds: vec![("OwnerStopped".into(), anchor.into())],
+            raised_to: "owner".into(),
+            action: "restart it".into(),
+            limit: SignedDuration::from_hours(2),
+            waited: SignedDuration::from_hours(3),
+        }
+    }
+
+    #[test]
+    fn a_work_row_reads_back_as_written() {
+        let (_d, a) = store();
+        let mut w = work("pr:1", Some(t(3)));
+        w.owner = Some("session:a".into());
+        w.by = Some(t(9));
+        w.why = Some("conflicts".into());
+        w.moves = vec![("Progress".into(), t(1)), ("Read".into(), t(2))];
+        w.names = vec!["#1".into(), "pr one".into()];
+        a.put_work(&w).unwrap();
+        assert_eq!(a.work("pr:1").unwrap(), Some(w.clone()));
+        w.moves = vec![("Close".into(), t(4))];
+        w.names = vec![];
+        a.put_work(&w).unwrap();
+        assert_eq!(a.work("pr:1").unwrap(), Some(w));
+        assert_eq!(a.work("pr:2").unwrap(), None);
+    }
+
+    #[test]
+    fn a_second_raise_of_one_anchor_is_none() {
+        let (_d, a) = store();
+        let id = a.raise(&stall("x")).unwrap();
+        assert!(id.is_some());
+        assert_eq!(a.raise(&stall("x")).unwrap(), None);
+        assert!(a.raise(&stall("y")).unwrap().is_some());
+        let open = a.open_stuck().unwrap();
+        assert_eq!(open.len(), 2);
+        assert_eq!(
+            open[0].holds,
+            vec![("OwnerStopped".to_string(), "x".to_string())]
+        );
+        assert_eq!(open[0].limit, SignedDuration::from_hours(2));
+    }
+
+    #[test]
+    fn a_cleared_stall_can_be_raised_again() {
+        let (_d, a) = store();
+        let id = a.raise(&stall("x")).unwrap().unwrap();
+        a.clear_stuck(id, t(6), "post 1").unwrap();
+        assert!(a.open_stuck().unwrap().is_empty());
+        assert!(a.raise(&stall("x")).unwrap().is_some());
+    }
+
+    #[test]
+    fn earliest_stuck_at_skips_closed_and_unset() {
+        let (_d, a) = store();
+        assert_eq!(a.earliest_stuck_at().unwrap(), None);
+        let mut closed = work("a", Some(t(1)));
+        closed.open = false;
+        a.put_work(&closed).unwrap();
+        a.put_work(&work("b", None)).unwrap();
+        a.put_work(&work("c", Some(t(7)))).unwrap();
+        a.put_work(&work("d", Some(t(4)))).unwrap();
+        assert_eq!(a.earliest_stuck_at().unwrap(), Some(t(4)));
+        a.close_work("d", t(5), "post 9").unwrap();
+        assert_eq!(a.earliest_stuck_at().unwrap(), Some(t(7)));
+        let d = a.work("d").unwrap().unwrap();
+        assert!(!d.open);
+        assert_eq!(d.last_event.as_deref(), Some("post 9"));
+    }
+
+    #[test]
+    fn ties_of_reads_both_directions() {
+        let (_d, a) = store();
+        let tie = |key: &str, other: &str, kind: &str| Tie {
+            key: key.into(),
+            other: other.into(),
+            kind: kind.into(),
+            name: String::new(),
+            at: t(1),
+        };
+        a.tie(&tie("b", "a", "replaces")).unwrap();
+        a.tie(&tie("need:n", "b", "need")).unwrap();
+        a.tie(&tie("c", "d", "replaces")).unwrap();
+        let mut of_b = a.ties_of("b").unwrap();
+        of_b.sort_by(|x, y| x.key.cmp(&y.key));
+        assert_eq!(
+            of_b,
+            vec![tie("b", "a", "replaces"), tie("need:n", "b", "need")]
+        );
+    }
+
+    #[test]
+    fn untie_removes_only_its_kind() {
+        let (_d, a) = store();
+        let tie = |other: &str, kind: &str, name: &str| Tie {
+            key: "k".into(),
+            other: other.into(),
+            kind: kind.into(),
+            name: name.into(),
+            at: t(1),
+        };
+        a.tie(&tie("a", "replaces", "")).unwrap();
+        a.tie(&tie("b", "need", "#b")).unwrap();
+        a.tie(&tie("c", "need", "#c")).unwrap();
+        a.untie("k", "need").unwrap();
+        assert_eq!(a.ties_of("k").unwrap(), vec![tie("a", "replaces", "")]);
+        a.tie(&tie("b", "need", "#b")).unwrap();
+        a.untie_name("#b").unwrap();
+        assert_eq!(a.ties_of("k").unwrap(), vec![tie("a", "replaces", "")]);
+    }
+
+    #[test]
+    fn open_names_lists_only_open_items() {
+        let (_d, a) = store();
+        let mut open = work("a", None);
+        open.names = vec!["#1".into()];
+        let mut closed = work("b", None);
+        closed.names = vec!["#2".into()];
+        closed.open = false;
+        a.put_work(&open).unwrap();
+        a.put_work(&closed).unwrap();
+        assert_eq!(
+            a.open_names().unwrap(),
+            vec![("#1".to_string(), "a".to_string())]
+        );
+    }
+
+    #[test]
+    fn waits_come_newest_first() {
+        let (_d, a) = store();
+        for (i, h) in [3, 1, 2].into_iter().enumerate() {
+            let held = a
+                .add_wait(
+                    "SetToMove",
+                    "gh",
+                    &format!("i{i}"),
+                    "e",
+                    SignedDuration::from_hours(h),
+                    t(i as i64),
+                )
+                .unwrap();
+            assert!(held);
+        }
+        let h = SignedDuration::from_hours;
+        assert_eq!(
+            a.waits("SetToMove", "gh", 10).unwrap(),
+            vec![h(2), h(1), h(3)]
+        );
+        assert_eq!(a.waits("SetToMove", "gh", 2).unwrap(), vec![h(2), h(1)]);
+    }
+
+    #[test]
+    fn the_same_event_twice_records_one_wait() {
+        let (_d, a) = store();
+        let h = SignedDuration::from_hours;
+        assert!(
+            a.add_wait("SetToMove", "gh", "i", "post 1", h(1), t(1))
+                .unwrap()
+        );
+        assert!(
+            !a.add_wait("SetToMove", "gh", "i", "post 1", h(5), t(2))
+                .unwrap()
+        );
+        assert!(
+            a.add_wait("SetToMove", "gh", "i", "post 2", h(5), t(2))
+                .unwrap()
+        );
+        assert_eq!(a.waits("SetToMove", "gh", 10).unwrap(), vec![h(5), h(1)]);
+    }
+
+    #[test]
+    fn waits_are_kept_per_source() {
+        let (_d, a) = store();
+        let h = SignedDuration::from_hours;
+        a.add_wait("SetToMove", "gh", "i", "e", h(1), t(1)).unwrap();
+        a.add_wait("SetToMove", "brain", "j", "e", h(2), t(1))
+            .unwrap();
+        a.add_wait("Replaced", "gh", "k", "e", h(3), t(1)).unwrap();
+        assert_eq!(a.waits("SetToMove", "gh", 10).unwrap(), vec![h(1)]);
+    }
+
+    #[test]
+    fn a_failed_transaction_writes_nothing() {
+        let (_d, a) = store();
+        let r: anyhow::Result<()> = a.transaction(|a| {
+            a.put_work(&work("a", Some(t(1))))?;
+            anyhow::bail!("no")
+        });
+        assert!(r.is_err());
+        assert_eq!(a.work("a").unwrap(), None);
+        a.transaction(|a| a.put_work(&work("a", Some(t(1)))))
+            .unwrap();
+        assert!(a.work("a").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_need_reads_back_and_is_found_by_a_name_in_its_text() {
+        let (_d, a) = store();
+        let n = NeedRow {
+            key: "need:gst".into(),
+            status: "open".into(),
+            closed_by: None,
+            closed_at: None,
+            said: Some(t(0)),
+            review_start: t(24),
+            text: "GST: merge PR #1198".into(),
+        };
+        a.put_need(&n).unwrap();
+        assert_eq!(a.need("need:gst").unwrap(), Some(n.clone()));
+        assert_eq!(a.needs_naming("pr #1198").unwrap(), vec![n.clone()]);
+        assert_eq!(a.needs_naming("#77").unwrap(), vec![]);
+        let mut done = n.clone();
+        done.status = "done".into();
+        a.put_need(&done).unwrap();
+        assert_eq!(a.needs_naming("#1198").unwrap(), vec![]);
+        a.drop_need("need:gst").unwrap();
+        assert_eq!(a.need("need:gst").unwrap(), None);
+    }
+
+    #[test]
+    fn newest_event_at_is_the_latest_last_event() {
+        let (_d, a) = store();
+        assert_eq!(a.newest_event_at().unwrap(), None);
+        let mut w = work("a", None);
+        w.last_event_at = Some(t(3));
+        a.put_work(&w).unwrap();
+        let mut w = work("b", None);
+        w.last_event_at = Some(t(8));
+        a.put_work(&w).unwrap();
+        assert_eq!(a.newest_event_at().unwrap(), Some(t(8)));
+    }
+
+    #[test]
+    fn owned_by_lists_only_open_items_of_that_owner() {
+        let (_d, a) = store();
+        for (key, owner, open) in [
+            ("a", "session:x", true),
+            ("b", "session:x", false),
+            ("c", "session:y", true),
+        ] {
+            let mut w = work(key, None);
+            w.owner = Some(owner.into());
+            w.open = open;
+            a.put_work(&w).unwrap();
+        }
+        let keys: Vec<String> = a
+            .owned_by("session:x")
+            .unwrap()
+            .into_iter()
+            .map(|w| w.key)
+            .collect();
+        assert_eq!(keys, ["a"]);
+    }
+
+    #[test]
+    fn a_piece_is_every_row_of_its_anchor() {
+        let (_d, a) = store();
+        let mut b = work("b", None);
+        b.anchor = "a".into();
+        a.put_work(&work("a", None)).unwrap();
+        a.put_work(&b).unwrap();
+        a.put_work(&work("c", None)).unwrap();
+        let keys: Vec<String> = a.piece("a").unwrap().into_iter().map(|w| w.key).collect();
+        assert_eq!(keys, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_stall_keeps_its_holds_posting_and_post() {
+        let (_d, a) = store();
+        let id = a.raise(&stall("x")).unwrap().unwrap();
+        let holds = vec![
+            ("AskWent".to_string(), "y".to_string()),
+            ("OwnerStopped".into(), "x".into()),
+        ];
+        a.set_holds(id, "AskWent", &holds).unwrap();
+        a.mark_stuck_posting(id, Some("squads")).unwrap();
+        a.mark_stuck_posted(id, t(7)).unwrap();
+        let s = &a.open_stuck().unwrap()[0];
+        assert_eq!((s.reason.as_str(), &s.holds), ("AskWent", &holds));
+        assert_eq!(
+            (s.posting.as_deref(), s.posted),
+            (Some("squads"), Some(t(7)))
+        );
+        a.rekey_stuck("x", "y").unwrap();
+        assert_eq!(a.open_stuck().unwrap()[0].anchor, "y");
+    }
+
+    #[test]
+    fn a_case_is_kept_as_given() {
+        let (_d, a) = store();
+        let c = NewCase {
+            at: t(1),
+            from: "chat".into(),
+            kind: "missed".into(),
+            anchor: "a".into(),
+            keys: "[\"a\"]".into(),
+            events: "[]".into(),
+            expected: "raised by t2".into(),
+        };
+        let id = a.add_case(&c).unwrap();
+        assert_eq!(a.case(id).unwrap(), Some(c));
+    }
+
+    #[test]
+    fn activity_from_a_newer_brain_is_refused_as_newer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.db");
+        Activity::open(&path).unwrap();
+        let released: &[&str] = &[
+            include_str!("../../migrations/activity/0001_activity.sql"),
+            include_str!("../../migrations/activity/0002_sends.sql"),
+            include_str!("../../migrations/activity/0003_misses.sql"),
+            include_str!("../../migrations/activity/0004_one_gap_a_question.sql"),
+            include_str!("../../migrations/activity/0005_slips.sql"),
+        ];
+        let err = brain_index::db::open(&path, released, brain_index::db::Durability::Normal)
+            .err()
+            .expect("refused");
+        assert!(
+            err.downcast_ref::<brain_index::db::Newer>().is_some(),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn open_current_reads_a_migrated_store_and_refuses_a_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.db");
+        let busy = std::time::Duration::from_millis(100);
+        let err = Activity::open_current(&path, busy).err().expect("missing");
+        assert!(err.downcast_ref::<brain_index::store::Updating>().is_some());
+        assert!(!path.exists());
+        Activity::open(&path)
+            .unwrap()
+            .put_work(&work("a", Some(t(1))))
+            .unwrap();
+        let a = Activity::open_current(&path, busy).unwrap();
+        assert_eq!(a.earliest_stuck_at().unwrap(), Some(t(1)));
+    }
+}

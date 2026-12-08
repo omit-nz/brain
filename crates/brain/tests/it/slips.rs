@@ -865,3 +865,40 @@ fn a_named_room_read_marks_nothing_seen() {
         "{new}"
     );
 }
+
+#[test]
+fn a_stuck_post_is_no_ask_and_no_answer_to_slips() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    let dir = h.vault.path().join("rooms/lane-bo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("20260606T051342Z-stuck.md"),
+        format!(
+            "---\nid: 0193a5b0-0000-7000-8000-000000000001\nauthor: brain\nposted: {FIRST}\n\
+             title: Stuck\nvisibility: private\nstuck_of: 4\n---\n\
+             For ana, from brain: Stuck: pr:1. its owner session:ana stopped reading.\n"
+        ),
+    )
+    .unwrap();
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+#[test]
+fn a_slip_post_is_this_whole_file() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    two_asks(&h);
+    tick(&h, "2026-12-06T07:24:36Z");
+    let slip = &slips_in(&h, "slips-inbox")[0];
+    let id = slip.lines().find(|l| l.starts_with("id: ")).unwrap();
+    let ask = slip.lines().find(|l| l.starts_with("slip_of: ")).unwrap();
+    let post = slip.rsplit("Post: ").next().unwrap();
+    let shape = slip
+        .replace(id, "id: ID")
+        .replace(ask, "slip_of: ASK")
+        .replace(post, "POST\n");
+    assert_eq!(shape, "RECORD");
+}

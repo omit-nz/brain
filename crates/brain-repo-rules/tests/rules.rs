@@ -1500,6 +1500,35 @@ fn people_reach_no_model_or_network() {
     assert_eq!(reaches_out("fn may_record() {}"), None);
 }
 
+/// Stuck work keeps one clock, the daemon's: no file of it reads the time itself or reaches a
+/// network or a model.
+fn stuck_reaches(code: &str) -> Option<&'static str> {
+    reaches_out(code).or(code.contains("Timestamp::now").then_some("Timestamp::now"))
+}
+
+#[test]
+fn stuck_reaches_no_network_model_or_clock() {
+    let mut files = Vec::new();
+    rust_files(&root().join("crates/brain/src/stuck"), &mut files);
+    assert!(!files.is_empty());
+    let adapter = root().join("crates/brain/src/stuck_io.rs");
+    if let Ok(code) = fs::read_to_string(&adapter) {
+        files.push((adapter, code));
+    }
+    for (path, code) in files {
+        assert_eq!(stuck_reaches(&code), None, "{}", path.display());
+    }
+    for planted in [
+        "let now = jiff::Timestamp::now();",
+        "let c = std::process::Command::new(\"x\");",
+        "reqwest::blocking::get(u);",
+        "let v = embedder.embed(text);",
+    ] {
+        assert!(stuck_reaches(planted).is_some(), "{planted}");
+    }
+    assert_eq!(stuck_reaches("fn tick(now: Timestamp) {}"), None);
+}
+
 /// The recorder's questions about people are taken in `main` before `runtime::prepare`, which
 /// loads ONNX Runtime and can fail: a question must never wait on a model or die for one.
 fn people_before_prepare(main: &str) -> bool {
