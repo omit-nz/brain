@@ -286,6 +286,51 @@ fn a_one_word_folder_named_in_a_question_keeps_the_floor() {
     );
 }
 
+/// A short search naming a one-word folder keeps the floor too: holding its words means saying
+/// them, not working in a folder called that.
+#[test]
+fn a_short_search_naming_a_one_word_folder_keeps_the_floor() {
+    let mut t = Store::new();
+    let mut crates = ex("u1", "s1", 20, "the tests pass on main, merging now");
+    crates.cwd = Some("/work/glaze-repo/crates".into());
+    let mut documents = ex("u2", "s2", 20, "the tests pass on main, merging now");
+    documents.cwd = Some("/Users/someone/Documents".into());
+    t.take("a.jsonl", vec![crates, documents]);
+    for words in ["crates", "documents", "my documents"] {
+        assert_eq!(judged(&t, words), Vec::<String>::new(), "{words}");
+    }
+}
+
+/// A session is judged by more than the exchange holding the most of the question's words, so a
+/// log that repeats them never hides the answer said beside it.
+#[test]
+fn a_session_is_judged_by_its_answer_not_its_busiest_words() {
+    let mut t = Store::new();
+    let soup = "glaze firing check ok\n".repeat(12);
+    t.take(
+        "a.jsonl",
+        vec![
+            ex("u1", "s", 20, &format!("run the glaze firing\n\n{soup}")),
+            ex(
+                "u2",
+                "s",
+                21,
+                "and the kiln for the pots?\n\nWe decided on 1222 C for the glaze.",
+            ),
+        ],
+    );
+    let hits =
+        t.s.search(
+            "what did we decide about the glaze firing temperature",
+            10,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].text.contains("1222"), "{hits:?}");
+}
+
 /// Each session is listed by its best exchange before the candidates are cut, so a long session
 /// in a folder never pushes another session there out of the list.
 #[test]
@@ -956,6 +1001,50 @@ fn typed_migration_reads_every_file_again() {
     // What was stored before is kept, typed by nobody until its file is read again.
     assert_eq!(s.counts().unwrap().exchanges, 1);
     assert!(s.typed_before(1, 1).unwrap().is_none());
+}
+
+const TYPED_SCHEMA: &str = include_str!("../../migrations/sessions/0002_typed.sql");
+
+/// What a store held before folders were searched is searched by its folder's words once it is
+/// opened, whether or not reading is on, and its words are still found.
+#[test]
+fn folder_migration_fills_what_was_stored_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    let old = brain_index::db::open(
+        &path,
+        &[FIRST_SCHEMA, TYPED_SCHEMA],
+        brain_index::db::Durability::Normal,
+    )
+    .unwrap();
+    old.execute_batch(
+        "INSERT INTO exchanges(uuid, session, cwd, at, until, agent, text)
+         VALUES ('u1', 's1', '/work/.claude/worktrees/deck-process', 1, 1, 0,
+                 'said before the folder');",
+    )
+    .unwrap();
+    drop(old);
+    let s = Sessions::open(&path, at(28), "1").unwrap();
+    for words in ["deck process", "said before"] {
+        let found: Vec<String> = s
+            .search(words, 10, false, None)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.session)
+            .collect();
+        assert_eq!(found, ["s1"], "{words}");
+    }
+}
+
+/// A store whose every folder is worked out opens while another process is writing: a search
+/// never waits on the daemon.
+#[test]
+fn opening_a_filled_store_waits_for_no_writer() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "where is the glaze")]);
+    let writer = rusqlite::Connection::open(t.path()).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    Sessions::open(&t.path(), at(28), "1").unwrap();
 }
 
 /// The last released brain knows one migration: it refuses the store.

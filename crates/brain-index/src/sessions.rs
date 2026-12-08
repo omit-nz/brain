@@ -31,6 +31,10 @@ const DAYS_ALLOWED: (u16, u16) = (7, 365);
 /// How many of the best word matches the cross-encoder judges.
 const JUDGED: usize = 30;
 
+/// How many of a session's best word matches are judged: the one holding the most of a question's
+/// words may only repeat them, and the session's answer is beside it.
+const JUDGED_PER_SESSION: i64 = 3;
+
 /// A question and the answer to it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Exchange {
@@ -381,7 +385,7 @@ impl Sessions {
         }
         let mut st = self.conn.prepare(
             // A question about who is working on something asks about sessions: each session
-            // once, by its best exchange, so one long session never fills every place. A session
+            // by its few best exchanges, so one long session never fills every place. A session
             // nobody named is titled by the first question still held.
             "SELECT e.session, e.cwd,
                     ifnull(t.title, (SELECT f.title FROM exchanges f
@@ -395,25 +399,28 @@ impl Sessions {
                          WHERE exchanges_fts MATCH ?1 AND e.session IS NOT ?3)) best
              JOIN exchanges e ON e.id = best.id
              LEFT JOIN titles t ON t.session = e.session
-             WHERE best.nth = 1
+             WHERE best.nth <= ?4
              ORDER BY best.words, e.at DESC LIMIT ?2",
         )?;
-        let rows = st.query_map(params![words, JUDGED as i64, asking], |r| {
-            Ok((
-                Hit {
-                    session: r.get(0)?,
-                    cwd: r.get(1)?,
-                    title: r.get(2)?,
-                    at: Timestamp::UNIX_EPOCH,
-                    agent: r.get(4)?,
-                    text: r.get(5)?,
-                    score: None,
-                },
-                r.get::<_, i64>(3)?,
-                r.get::<_, i64>(6)?,
-                r.get::<_, Option<String>>(7)?,
-            ))
-        })?;
+        let rows = st.query_map(
+            params![words, JUDGED as i64, asking, JUDGED_PER_SESSION],
+            |r| {
+                Ok((
+                    Hit {
+                        session: r.get(0)?,
+                        cwd: r.get(1)?,
+                        title: r.get(2)?,
+                        at: Timestamp::UNIX_EPOCH,
+                        agent: r.get(4)?,
+                        text: r.get(5)?,
+                        score: None,
+                    },
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                ))
+            },
+        )?;
         let mut hits = Vec::new();
         let mut ids = Vec::new();
         let mut folders = Vec::new();
@@ -438,7 +445,8 @@ impl Sessions {
                 Some(every) => self
                     .conn
                     .prepare("SELECT rowid FROM exchanges_fts WHERE exchanges_fts MATCH ?1")?
-                    .query_map([every], |r| r.get(0))?
+                    // Said, not worked in: a folder's words never count as holding them.
+                    .query_map([format!("text : ({every})")], |r| r.get(0))?
                     .collect::<Result<HashSet<i64>, _>>()?,
                 None => HashSet::new(),
             };
@@ -463,6 +471,9 @@ impl Sessions {
                     .collect();
             }
         }
+        // Each session once, by the exchange that came first in that order.
+        let mut listed = HashSet::new();
+        hits.retain(|h| listed.insert(h.session.clone()));
         hits.truncate(limit);
         Ok(hits)
     }
@@ -803,7 +814,9 @@ fn names_folder(query: &str, folder: Option<&str>) -> anyhow::Result<bool> {
 /// The words a session's folder names its work by: its name split on `-` and `_`, so
 /// `deck-process` reads as `deck process`. None for a folder that names no work: home, the temp
 /// folder, or a repository's main checkout, which holds a `.git` folder where a worktree holds a
-/// `.git` file, so every session there would match the repository's name.
+/// `.git` file, so every session there would match the repository's name. Worked out from the disk
+/// as it is when the exchange is stored, or when an older store is first opened, and never again
+/// while its folder stays the same: a main checkout gone by then reads as any other folder.
 fn folder_words(cwd: &Path) -> String {
     let generic = [Some(std::env::temp_dir()), std::env::home_dir()]
         .into_iter()
