@@ -49,6 +49,12 @@ pub enum Link {
 }
 
 impl Link {
+    pub fn parse(s: &str) -> Option<Link> {
+        [Link::CopyOf, Link::Corrects, Link::Supersedes]
+            .into_iter()
+            .find(|l| l.as_str() == s)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Link::CopyOf => "copy_of",

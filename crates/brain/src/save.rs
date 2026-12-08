@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use sha2::{Digest, Sha256};
 
-use brain_index::Made;
 use brain_index::store::{Store, Updating};
 use brain_index::{Index, Noted};
-use brain_note::{Status, Vault};
+use brain_index::{Link, Made};
+use brain_note::{Note, Status, Vault};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use brain_platform::service;
@@ -140,6 +140,39 @@ pub fn close(
     let Fresh { noted, .. } = fresh(dirs, vault, target, now)?;
     Store::open(&dirs.data)?.set_status(&noted.note, status, today, now)?;
     Ok(noted)
+}
+
+/// Records that the note `from` names repeats, corrects or replaces the one `to` names; neither
+/// file is touched. A row is what a correction means from then on, so before its first `corrects`
+/// row a note's own `corrects:` line is recorded as one, and its mark is not lost.
+pub fn link(
+    dirs: &Dirs,
+    vault: &Vault,
+    from: &str,
+    kind: Link,
+    to: &str,
+    now: Timestamp,
+) -> anyhow::Result<(Noted, Noted)> {
+    let from = fresh(dirs, vault, from, now)?;
+    let to = fresh(dirs, vault, to, now)?.noted;
+    let mut store = Store::open(&dirs.data)?;
+    if kind == Link::Corrects {
+        let index = Index::open(&dirs.data)?;
+        let told = index
+            .links_told()?
+            .iter()
+            .any(|(f, k, _)| *f == from.noted.note && *k == Link::Corrects);
+        let rel = Path::new(&from.noted.path);
+        let line = Note::parse(rel, &from.bytes, vault.layout.place(rel)).corrects;
+        if !told
+            && let Some(named) = line.map(|l| index.lookup(l.trim())).transpose()?.flatten()
+            && named.note != from.noted.note
+        {
+            store.link(&from.noted.note, Link::Corrects, &named.note, now)?;
+        }
+    }
+    store.link(&from.noted.note, kind, &to.note, now)?;
+    Ok((from.noted, to))
 }
 
 /// A note the person named, as brain has read it just now.
