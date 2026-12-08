@@ -4,49 +4,58 @@
 
 **Goal:** Among judged hits about one subject, a newer note is shown above an older one for a question about now, and the older stays, marked `older_than`.
 
-**Architecture:** Room posts gain `posted:` as a date candidate. After judging, `Index::search_remembering` finds the question's rarest naming word, groups the standing hits that hold it (notes apart from posts), and moves the newest of each group above the older ones it passes, marking them. Questions about the past and "latest" questions skip the rule. The declared mark (`mark_overtaken`) still runs last and wins.
+**Architecture:** Room posts gain `posted:` as a date candidate. After judging, `Index::search_remembering` finds the question's rarest naming word in the searched view, groups the standing hits that hold it (notes apart from posts), and within each side's own places moves the newest above the older ones it passes, marking them. Questions about the past and "latest" questions skip the rule. The declared mark (`mark_overtaken`) still runs last and wins.
 
 **Tech Stack:** Rust, SQLite FTS5 (porter, unicode61), the bundled cross-encoder through ONNX Runtime.
 
 **Spec:** `docs/omit/specs/2026-12-07-newer-wins-design.md`
 
+Branch `feat/newer-wins` from `docs/newer-wins-spec` after it merged `origin/main` (e3a78f8); line numbers below are on that base.
+
 ## Global Constraints
 
 - "A room post's `posted:` time is one of its date candidates, so a post ranks by when it was said like any dated note." (spec:26)
-  Guard: test: `a_room_post_is_said_on_the_day_it_was_posted` (T1)
+  - a post is dated by `posted:`. Guard: test: `a_room_post_is_said_on_the_day_it_was_posted` (T1)
+  - on the person's own day. Guard: test: `a_post_is_said_on_the_local_day` (T1)
+- "Room posts gain `posted:` as their first date candidate (ahead of `date`/`created`), read by the same `dates::candidates` (`crates/brain-note/src/dates.rs:23-59`)." (spec:45)
+  - first, ahead of `date`. Guard: test: `a_post_holding_both_keys_is_said_when_posted` (T1)
+- "Notes keep their candidates as they are." (spec:45)
+  Guard: test: `a_note_saying_posted_keeps_its_date` (T1)
+- "No time comes from a file's mtime (`dates.rs:1`)." (spec:45)
+  Guard: test: `a_room_post_is_said_on_the_day_it_was_posted` (the file is written today; the post says 2026-11-20) (T1)
 - "A question about the past keeps the judged order: no group is reordered and nothing is marked." (spec:28)
   Guard: test: `a_question_naming_a_past_time_keeps_the_judged_order` (T4)
 - "A hit with a declared `overtaken_by` shows only that mark, and the declared placement is applied last, so it wins." (spec:27)
   Guard: test: `a_declared_mark_wins_over_older_than` (T4)
-- "No time comes from a file's mtime (`dates.rs:1`)." (spec:45)
-  Guard: test: `a_room_post_is_said_on_the_day_it_was_posted` (its fixture files are written today, the post says another day) (T1)
 - "Hits said on the same day are not moved." (spec:59)
   Guard: test: `notes_said_on_one_day_keep_their_order` (T4)
 - "A hit whose `said` is unknown is never moved and never marked." (spec:59)
   Guard: test: `an_undated_hit_is_never_moved_or_marked` (T4)
-- The chief's ruling of 8 December, folded at spec:87: a post is never raised above a note and never marks one.
+- "Ruled (8 December): only a post carrying the person's own ruling may push a vault note down; room chatter never buries a note." (spec:87)
   Guard: test: `a_newer_post_never_buries_a_note` (T4)
-- No model call is added: the rule reads hits already judged and one FTS lookup per word of the question. Guard: the rule's code takes no `EmbeddingProvider` and no `Scores` (`Index::newer_first`'s signature, T4); a reviewer rules on any new caller of `scores.ranked`.
-- No em or en dashes, no emojis in code, docs or commits; no omit internals or personal details in the public repo. Guard: `brain-repo-rules` (`scripts/test.sh`) and the commit-msg hook.
+- "Keeps 2: the new work is on hits already judged, no new model pass and nothing added to a hook." (spec:13)
+  Guard: `Index::newer_first` takes no `EmbeddingProvider` and no `Scores` (its signature, T4), so it cannot call a model; a reviewer rules on any new caller of `scores.ranked`.
+- No em or en dashes, no emojis; no omit internals or personal details in the public repo. Guard: `brain-repo-rules` (in `scripts/test.sh`) and the commit-msg hook.
 
 ### Codebase care
 
-- Layering: `ARCHITECTURE.md`. The rule lives in `brain-index` (`search.rs` and `recent.rs`); renderers in `brain` (`mcp.rs`, `cli.rs`).
-- Patterns: a hit's placement follows `mark_overtaken` (`crates/brain-index/src/search.rs:609-642`); the word lookup reuses `Index::holding_all` (`search.rs:503-515`) on one word, whose result size is the count; time questions sit beside `recent::latest` (`recent.rs:16-42`). Tests follow `crates/brain-index/tests/it/latest.rs` (real cross-encoder, `Fixture`, `TODAY`).
+- Layering: `ARCHITECTURE.md`. The rule lives in `brain-index` (`search.rs`, `recent.rs`); the date in `brain-note` (`note.rs`, `vault.rs`); renderers in `brain` (`mcp.rs`, `cli.rs`).
+- Patterns: placement within a subset's own places follows `recent::newest_first` (`crates/brain-index/src/recent.rs:55-64`); the declared mark is `mark_overtaken` (`search.rs:600-642`); a word's holders come from `Index::holding_all` (`search.rs:505-517`); time questions sit beside `recent::latest` (`recent.rs:16-42`). Index tests follow `crates/brain-index/tests/it/latest.rs` (real cross-encoder, `Fixture`, `TODAY`); MCP tests that need judging start with `reranking(&h)` (`crates/brain/tests/it/mcp.rs:2013`).
+- One spelling per fact (R1): whether a path is a room post is one `brain_note::is_post(rel: &Path) -> bool` in `vault.rs` beside `is_room_copy`, used by `is_room_copy`, `one_post_per_room` (`search.rs:291-302`) and `newer_first`; the key is one `pub const POSTED: &str = "posted"` beside `COPY_OF` (`vault.rs:28`), used by `room.rs` and `note.rs`.
 - Invariants:
   - A hit's `said` comes only from `dates::candidates` read through `recent::said` — Prevents a file time dating a note — Binds: T1, T4.
   - `older_than` is set only by `newer_first` and cleared by `mark_overtaken` when it sets `overtaken_by` — Prevents two marks on one hit — Binds: T4, T5.
-  - An index read under an older `RULES` rereads every note (`reindex.rs:184`) — Prevents posts keeping no date after the update — Binds: T1.
-- Registry: `CODING_STANDARDS.md` "A config or state change is safe while the last released daemon still runs": `RULES` goes 13 to 14; 0.8.0 reads `rules = 14` as not its own (`lib.rs:236`, `reindex.rs:184`) and rereads every note under its own rules, as on every earlier bump. Binds: T1. Memory rules: src tests write no files (fixture tests go in `tests/it`); a new MCP instruction line costs a trim and the trim is rehearsed.
-- Docs that move: `docs/release.md` step 2 sentence on must-not notes (no change: a must-not note below the expected passes already, `scripts/eval-search.py:163-175`); README only if it names `overtaken_by` (it does not today).
+  - A hit is moved only into a place its own side of the group held — Prevents a post moving a note, or any hit outside the group moving — Binds: T4.
+- Registry: `CODING_STANDARDS.md` "A config or state change is safe while the last released daemon still runs". `RULES` goes 13 to 14. 0.8.0 meets `rules = 14` by rereading every note under its own rules and writing 13 back (`reindex.rs:184`, `:551-560`), which drops posts' dates until the next upgrade. That is neither "cannot see it" nor "refuses it"; it is what the bumps in #71 and #82 did, it adds no migration, and only the `writer.lock` holder writes (`ARCHITECTURE.md:26`), so two versions never write in turn at once. The PR says so. Binds: T1. Memory rules: src tests write no files (fixture tests go in `tests/it`); a new MCP instruction costs a trim, and the trim is rehearsed.
+- Docs that move: `ARCHITECTURE.md:10` (the search pipeline gains the newer-first step and `older_than`), T5. `docs/release.md` step 2 needs no change: a must-not note below the expected passes already (`scripts/eval-search.py:163-175`).
 
 ## Review Focus
 
-- A post dated by UTC: `posted: 2026-12-07T20:00:00Z` is 8 December in Auckland. The person expects the day they lived. Pinned in T1 by `a_post_is_dated_on_the_local_day` (TZ set in the test process).
-- A question whose every naming word is common ("what is the price now"): no group, judged order kept. Pinned in T4 by `a_common_word_forms_no_group`.
-- A subject word held by a hit only in its title: titles are in `notes_fts`, so it counts. Pinned in T4 by `a_word_in_a_title_holds_the_note`.
-- A shared-only search: the count is over the shared view, so a word rare in shared notes and common in private ones still groups. Pinned in T4 by `the_count_is_over_the_searched_view`.
-- A newer hit already above every older one: nothing moves and nothing is marked. Pinned in T4 by `a_newer_hit_already_on_top_marks_nothing`.
+- A post dated by UTC: `posted: 2026-11-19T20:00:00Z` is 20 November in Auckland. Pinned in T1 by `a_post_is_said_on_the_local_day` (the CLI run with `TZ=Pacific/Auckland` and with `TZ=UTC`).
+- A question whose every naming word is common: no group. Pinned in T4 by `a_common_word_forms_no_group`.
+- A subject word held only in a title: titles are in `notes_fts`. Pinned in T4 by `a_word_in_a_title_holds_the_note`.
+- A possessive ("Acme's"): `fts_escape_or` makes it a phrase; candidate words are the alphanumeric runs of each kept word, so "acme" is counted. Pinned in T4 by `a_possessive_names_its_subject`.
+- A shared-only search counts over the shared view. Pinned in T4 by `the_count_is_over_the_searched_view`.
 
 ## Second executor
 
@@ -55,21 +64,24 @@ none
 ## Not Built
 
 - Parts 2 and 3 of the spec: measured first, built only on a result (spec:24).
-- A post raised above a note, or a note above a post: the 8 December ruling (spec:87) until brain knows which author is the person.
-- The `fts5vocab` migration the spec names at spec:49: counting through `holding_all` gives the same count per word in the searched view (a vocab table counts the whole index, every view at once) and needs no migration. The cost is measured in T7.
-- More than one move per group: the spec moves the newest only (spec:59); the others keep the judged order and carry their mark.
+- A post raised above a note, or a note above a post: the ruling at spec:87, until brain knows which author is the person.
+- The `fts5vocab` migration: spec:49 now names the per-view count (this branch's spec edit).
+- More than one move per group: the spec moves the newest only (spec:59).
+- A mark in the knowledge service's `Answer` (`crates/brain-serve/src/built.rs:193`): its passages are reordered like any search's, and nothing calls the service yet (`ARCHITECTURE.md:13`).
+- After `one_post_per_room`, a newer post whose room already shows a higher post drops below every other hit, under the older post it marked. Accepted: the room rule is older and the mark still names it.
+- A test that "latest" questions skip the rule: `newest_first` already orders every dated hit, so the skip cannot be seen; it is kept for cost and stated in the code.
 
 ## Live check
 
-- Case 25's copy: a scratch copy of the vault with the ruling as a short note dated 2026-11-30 and no `corrects:` line; it fails on 0.8.0 (T0) and passes on the branch (T7). The real case 25 is run and reported beside it.
+- Case 25's copy: a scratch copy of the vault with the ruling as a short note dated 2026-11-30, answering only in substance, no `corrects:` line; it fails on 0.8.0 (T0) and passes on the branch (T7). The real case 25 is run beside it through `scripts/eval-search.py`.
 - The search gate against 0.8.0 over the private set plus the guard set: not blocked (T7).
-- The three subject rules measured on the case set and the guard set: cases fixed, cases broken, hits marked (T7).
-- The per-question cost of the word counts on the 17,759-note index, and whether the 5-note and 2% bounds hold there (T7).
-- The MCP instructions with the `older_than` sentence and its trim, rehearsed over a scratch copy, several runs (T6).
+- The three subject rules measured on the case set and the guard set: cases fixed, broken, hits marked (T7).
+- The word counts' cost per question on a copy of the 17,759-note index, and whether the 5-note and 2% bounds hold there (T7).
+- The MCP instructions with the `older_than` sentence and its trim, rehearsed over a scratch copy, one process a run (T6).
 
 ## Handoffs
 
-- Chief of staff: the plan, then the PR number and the live-check numbers, through `chief-inbox`.
+- Chief of staff: the plan and the review fold, then the PR number with the live-check numbers, through `chief-inbox`.
 
 ---
 
@@ -77,104 +89,108 @@ Migrations: none.
 
 ### Task 0: Guard cases and the red copy, before any code
 
-**Files:** none in the repo. Private: `~/.claude-bot/reports/brain-search-guard-set.jsonl` (new), scratch copies under the job's tmp.
+**Files:** none in the repo. Private: `~/.claude-bot/reports/brain-search-guard-set.jsonl`, scratch copies in the job's tmp.
 
-- [ ] **Step 1:** Write five guard cases in the private set's shape (`id` from 101, `question`, `expect` the older note, `must_not_present_as_current` the newer note, `kind: "guard"`): four questions naming a past time ("in November", "last week", "used to", a spelled date) over two real dated notes on one subject, and one about now over two dated notes on one subject that do not contradict each other. Find the pairs by searching the vault for subjects with two dated notes; each pair's newer note must hold the subject word.
-- [ ] **Step 2:** Make the case-25 copy: copy the vault to scratch, add a short note in its fleeting folder (frontmatter `date: 2026-11-30`, one paragraph stating the ruling, no `corrects:`), and a one-case jsonl with case 25's question, `expect` the new note, `must_not_present_as_current` the correction.
-- [ ] **Step 3:** Run `scripts/eval-search.py <copy case> --candidate <0.8.0 binary> --last 0.8.0 --vault <copy>` under a scratch `HOME`. Expected: case 25 fails on 0.8.0. If it passes, remake the copy (spec:29).
-- [ ] **Step 4:** Run the guard set on 0.8.0; record which pass (they are the baseline the branch must keep).
+- [ ] **Step 1:** Five guard cases in the private set's shape (`id` 101 to 105, `kind: "guard"`): four questions naming a past time ("in October", a spelled date, "in August", "used to") over two real dated notes, and one about now over two dated notes on neighbouring subjects that must not group.
+- [ ] **Step 2:** The case-25 copy: a scratch vault copy with a short note dated 2026-11-30 stating the ruling in substance (not in the question's words), and a one-case jsonl expecting it with the correction as must-not.
+- [ ] **Step 3:** Run it through `scripts/eval-search.py` with 0.8.0 as both binaries. Expected: case 25 fails. If it passes, rewrite the note and run again (spec:29).
+- [ ] **Step 4:** Run the guard set on 0.8.0; ledger which pass.
 
 ### Task 1: A room post is dated by `posted:`
 
 **Files:**
-- Modify: `crates/brain-note/src/note.rs:142-151`, `crates/brain-note/src/dates.rs:23-59`, `crates/brain-note/src/disclosure.rs:543`, `crates/brain-repo-rules/tests/rules.rs:1132-1135`
-- Test: `crates/brain-index/tests/it/latest.rs`, `crates/brain-index/tests/it/edges.rs`
+- Modify: `crates/brain-note/src/vault.rs:27-35`, `crates/brain-note/src/note.rs:142-151`, `crates/brain/src/room.rs`, `crates/brain-index/src/search.rs:291-302`, `crates/brain-note/src/disclosure.rs:543`, `crates/brain-repo-rules/tests/rules.rs:1182-1185`
+- Test: `crates/brain-index/tests/it/latest.rs`, `crates/brain-index/tests/it/edges.rs`, `crates/brain/tests/it/room.rs`
 
 **Interfaces:**
-- Produces: a post's `said` in `Hit`, from `posted:`, as the local day.
+- Produces: `brain_note::is_post(rel: &Path) -> bool`, `brain_note::POSTED`; a post's `said` in `Hit`.
 
 - [ ] **Step 1: Write the failing tests**
-  - `a_room_post_is_said_on_the_day_it_was_posted`: put a post in room `r` named for 20261120T010000Z with `posted: 2026-11-20T01:00:00Z`, `author: a`, body "hall rental bond fee"; search words "hall rental"; `hit(..).said == Some(date(2026, 11, 20))` (in UTC).
-  - `a_post_is_dated_on_the_local_day`, a unit test in `note.rs` (no files): `posted_day("2026-11-19T20:00:00Z", &TimeZone::get("Pacific/Auckland"))` is 2026-11-20, in UTC 2026-11-19, and `posted_day("next week", ..)` is `None`.
-  - `an_old_index_rereads_an_unchanged_post` in `edges.rs`: index the post, set `meta.rules` to `"13"` and the stored said to NULL, pass again, the post's said is 2026-11-20.
-- [ ] **Step 2:** Run `scripts/test.sh -p brain-index -- latest edges`. Expected: the three fail (said is None).
-- [ ] **Step 3:** Add `fn posted_day(text: &str, tz: &jiff::tz::TimeZone) -> Option<Date>` in `note.rs`. In `Note::parse`, read `posted` ahead of `date`/`created` as the frontmatter candidate with key `"posted"`, through `posted_day(.., &TimeZone::system())`, passed to `candidates` as its ISO day. A `posted:` that is not a timestamp falls to the next candidate. Raise `RULES` to 14 and set `RULE_PIN` to `(14, <same hash>)`.
-- [ ] **Step 4:** Run the same tests and `scripts/test.sh -p brain-note -p brain-repo-rules`. Expected: pass.
+  - `a_room_post_is_said_on_the_day_it_was_posted` (latest.rs): a post in room r with `posted: 2026-11-20T12:00:00Z` (noon UTC, one day everywhere from UTC-11 to UTC+11), body "hall rental bond fee"; a words search: its `said` is 2026-11-20.
+  - `a_post_holding_both_keys_is_said_when_posted`: the same post with `date: 2026-11-02` too: `said` is 2026-11-20.
+  - `a_note_saying_posted_keeps_its_date`: a note outside rooms with `posted: 2026-11-20T12:00:00Z` and `date: 2026-11-02`: `said` is 2026-11-02.
+  - `an_old_index_rereads_an_unchanged_post` (edges.rs): index the post, set `meta.rules` to `"13"` and its stored said to NULL, pass: said is 2026-11-20.
+  - `a_post_is_said_on_the_local_day` (room.rs): a post file with `posted: 2026-11-19T20:00:00Z`, `brain search --json` run with `TZ=Pacific/Auckland` says 2026-11-20, with `TZ=UTC` 2026-11-19.
+- [ ] **Step 2:** Run `scripts/test.sh -p brain-note -p brain-index -p brain -- posted said_on post_holding old_index_rereads`. Expected: fail (said None or 2026-11-02; `is_post` absent).
+- [ ] **Step 3:** In `Note::parse`, when `is_post(rel)`, a `posted:` timestamp read as `jiff::Timestamp` and turned into the day in `TimeZone::system()` is the frontmatter candidate with key `"posted"`, ahead of `date`/`created`; a `posted:` that is no timestamp falls through to them. `room.rs` writes the key through `POSTED`; `is_room_copy` and `one_post_per_room` use `is_post`. `RULES` 14; `RULE_PIN` `(14, <same hash>)`.
+- [ ] **Step 4:** Run the Step 2 command and `scripts/test.sh -p brain-repo-rules`. Expected: pass.
 - [ ] **Step 5:** Commit `feat: a room post is dated by when it was posted`.
 
 ### Task 2: A question about the past
 
 **Files:**
-- Modify: `crates/brain-index/src/recent.rs`
+- Modify: `crates/brain-index/src/recent.rs`, `crates/brain-note/src/dates.rs:61-68`, `crates/brain-note/src/lib.rs`
 
 **Interfaces:**
-- Produces: `pub(crate) fn about_past(text: &str) -> bool` in `recent.rs`.
+- Produces: `pub(crate) fn about_past(text: &str) -> bool` in `recent.rs`; `brain_note::first_date(line: &str) -> Option<Date>` made public.
 
-- [ ] **Step 1: Write the failing unit tests** in `recent.rs`'s test module (no files): true for "what did we charge in November", "price on 2026-11-20", "price on 27 Nov 2026", "what did we say on Tuesday", "the plan yesterday", "last week's rota", "what we used to charge", "was it a flat fee", "the price before the change"; false for "what is the price now", "the plan today", "this week's rota", "price offer minimum floor", "may we book the hall" ("may" is a month only as a date), "the latest decision on rental".
-- [ ] **Step 2:** Run `scripts/test.sh -p brain-index -- recent`. Expected: fails to compile (no `about_past`).
-- [ ] **Step 3:** Implement over the lowercased words: an ISO date or spelled date (reuse `brain_note`'s readers; expose `first_date` as `pub fn first_date` in `dates.rs` and re-export it), a month name preceded by "in" or "of", a weekday, or one of `yesterday`, `last`, `ago`, `before`, `earlier`, `previously`, `used to`, `was it`, `were`, `did`.
-- [ ] **Step 4:** Run the tests. Expected: pass.
+- [ ] **Step 1: Write the failing unit tests** in `recent.rs` (no files). True: "what were the contract rates in October", "price on 2026-11-20", "price on 27 Nov 2026", "what did we say on Tuesday", "the plan yesterday", "last week's rota", "the rota last month", "what we used to charge", "was it a flat fee", "the price two weeks ago", "what we charged previously". False: "what is the price now", "the plan today", "this week's rota", "price offer minimum floor", "may we book the hall", "what did we decide on hall rental", "what were the terms", "the last step of the setup", "meet consent screen before joining a call", "the latest decision on rental".
+- [ ] **Step 2:** Run `scripts/test.sh -p brain-index -- about_past`. Expected: fails to compile.
+- [ ] **Step 3:** Over lowercased words: `first_date` finds a date; or a month name after "in", "of" or "since"; or a weekday; or "yesterday", "ago", "previously", "originally"; or "last" followed by "week", "month", "year", "time", a weekday or a month; or the pairs "used to", "was it", "were they".
+- [ ] **Step 4:** Run. Expected: pass.
 - [ ] **Step 5:** Commit `feat: brain can tell a question about the past`.
 
 ### Task 3: The question's subject word
 
-Built and tested inside Task 4: a group is seen only by what it reorders and marks, so its tests are Task 4's.
+Built and tested inside Task 4: a group is seen only through what it reorders and marks.
 
 ### Task 4: Newer first, and the `older_than` mark
 
 **Files:**
-- Modify: `crates/brain-index/src/search.rs:42-66` (Hit), `:331-374` (pipeline), `:609-642` (`mark_overtaken`), `:572` (`hit`)
+- Modify: `crates/brain-index/src/search.rs:44-66` (Hit), `:321-378` (pipeline), `:571` (`hit`), `:600-642` (`mark_overtaken`)
 - Create: `crates/brain-index/tests/it/newer.rs` (added to `tests/it/main.rs`)
+- Modify: `crates/brain-index/tests/it/latest.rs:76-89`
 
 **Interfaces:**
-- Consumes: `recent::about_past` (T2), `Index::subject` (built here, T3).
-- Produces: `fn subject(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>>` on `Index`: the paths holding the question's rarest naming word, empty when that word is held by more than `GROUP_NOTES` (5) notes and more than `GROUP_SHARE` (2%) of the view's notes, or when the question names nothing. `pub older_than: Option<String>` on `Hit` (path of the newer hit); `fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()>`.
+- Consumes: `recent::about_past` (T2), `brain_note::is_post` (T1).
+- Produces: `fn subject(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>>`: for each alphanumeric run of each word `every_word(text)` keeps, the paths `holding_all` gives for it; the smallest non-empty set, or empty when its size is over both `GROUP_NOTES = 5` and `GROUP_SHARE = 0.02` of the view's notes (`SELECT count(*) FROM {items}`). `pub older_than: Option<String>` on `Hit`. `fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()>`.
 
-- [ ] **Step 1: Write the failing tests** in `newer.rs`, a fixture of two notes on one subject where the older answers in the question's own words and the newer only in substance (as `latest.rs`'s `rental`), dated 2026-11-20 and 2026-11-27, `TODAY` 2026-11-28:
-  - `a_newer_note_on_the_subject_is_shown_first`: "what is the kiln firing price": newer first; older's `older_than == Some(newer)`; newer's `older_than == None`.
-  - `a_question_naming_a_past_time_keeps_the_judged_order`: "what was the kiln firing price in November": older first, no marks.
-  - `a_latest_question_is_left_to_newest_first`: "latest decision on kiln firing price": order as `newest_first` gives, no `older_than`.
-  - `notes_said_on_one_day_keep_their_order`, `an_undated_hit_is_never_moved_or_marked`, `a_newer_hit_already_on_top_marks_nothing`.
-  - `a_declared_mark_wins_over_older_than`: a third note with `corrects:` the older: older carries `overtaken_by` and `older_than == None`, the corrector directly above it.
-  - `a_newer_post_never_buries_a_note`: the newer statement is a post: the note keeps its place and no mark; two posts in two rooms on the subject: the newer post goes first among posts and the older is marked.
-  - `an_unjudged_search_is_left_alone`: `rerank: false`: no marks.
-  - `a_common_word_forms_no_group`: 60 filler notes holding "price" beside the pair: "what is the kiln firing price" still groups by "kiln"; with "kiln" replaced by "price" in both notes' subject words, nothing is marked.
-  - `a_word_in_a_title_holds_the_note`: the newer note titled "Kiln firing price" whose body never says "kiln": it is in the group and the older is marked.
-  - `the_count_is_over_the_searched_view`: the subject word in the two shared notes of the pair and in eight private notes, with 100 private fillers: a shared-only search marks the older note; a Mine search marks nothing (10 notes is over 5 and over 2% of 112).
-- [ ] **Step 2:** Run `scripts/test.sh -p brain-index -- newer`. Expected: fail (no field, no reorder).
-- [ ] **Step 3:** Implement `subject`: for each token of `every_word(text)`, `self.holding_all(token, config)`; keep the smallest non-empty set; return it unless its size exceeds both bounds (view size from `SELECT count(*) FROM {items}`). In `search_remembering`, when `found.reranked`, `recent::latest(&text)` is `None` and `!recent::about_past(&text)`, call `newer_first` on `found.hits` before `one_post_per_room`. `newer_first`: the subject set; positions of hits in it, split into notes and posts (`path` under `rooms/`); per side, the newest dated hit; if any dated hit of that side with an earlier day stands above it, move it to just above the highest such hit and set `older_than` on every dated hit of that side it passed whose day is earlier. In `mark_overtaken`, setting `overtaken_by` clears `older_than`.
-- [ ] **Step 4:** Run `scripts/test.sh -p brain-index`. Expected: pass, `latest.rs` and `search.rs` unchanged.
+- [ ] **Step 1: Write the failing tests** in `newer.rs`. Base fixture, `TODAY` 2026-11-28: `kiln-price.md` (`date: 2026-11-20`, answers "what is the kiln firing price" in its own words) and `kiln-price-change.md` (`date: 2026-11-27`, a changed kiln firing price in substance); both hold every naming word of the question; one filler note on another subject. Each test first asserts both notes are hits and, where it says the order is kept, that the older is above.
+  - `a_newer_note_on_the_subject_is_shown_first`: newer first; the older's `older_than` names it; the newer's is `None`.
+  - `a_question_naming_a_past_time_keeps_the_judged_order`: "what was the kiln firing price in November": older above, no marks.
+  - `notes_said_on_one_day_keep_their_order`, `an_undated_hit_is_never_moved_or_marked` (the newer with no date), `a_newer_hit_already_on_top_marks_nothing` (the newer answers in the question's words, the older in substance).
+  - `a_declared_mark_wins_over_older_than`: `kiln-fix.md` dated 2026-11-21 with `corrects:` the older and no word "kiln": the older carries `overtaken_by` and no `older_than`, and the corrector is above it.
+  - `a_newer_post_never_buries_a_note`: the newer statement is a post: the note keeps its place and no mark. Two posts in two rooms on the subject: the newer post takes the older post's place, which is marked, and the note between them does not move.
+  - `an_unjudged_search_is_left_alone`: `rerank: false`: both hits, no marks.
+  - `a_common_word_forms_no_group`: 60 filler notes holding "kiln", "firing" and "price": nothing marked.
+  - `a_word_in_a_title_holds_the_note`: the newer titled "Kiln firing price", its body never saying "kiln", and the 60 fillers holding "firing" and "price": the older is marked.
+  - `a_possessive_names_its_subject`: "what is Acme's firing price" over the pair rewritten for "Acme", the newer saying "Acme" and the older "Acme's": the older is marked.
+  - `the_count_is_over_the_searched_view`: both notes shared and holding "kiln", "firing" and "price"; eight private notes and 100 private fillers holding all three too: a shared-only search marks the older; a Mine search marks nothing (10 of 112 notes is over 5 and over 2%).
+  - In `latest.rs`, `a_query_for_the_latest_orders_by_date`'s first assertion becomes `["working-memory/p/direction.md", "rental.md"]` with `rental.md` marked: a question about now on the subject both notes name. `a_current_question_keeps_score_order` stays as is: "greenhouse" is held by one note, so no group.
+- [ ] **Step 2:** Run `scripts/test.sh -p brain-index -- newer latest`. Expected: fail (no field; no reorder).
+- [ ] **Step 3:** Implement. In `search_remembering`, when `found.reranked`, `recent::latest(&text)` is `None` and `!recent::about_past(&text)`, `newer_first(&mut found.hits, ..)` before `one_post_per_room`. In `newer_first`, per side (`is_post`), the side's places in the group: the newest dated hit (first of equal days); the first dated hit above it with an earlier day; rotate that span of the side's places by one so the newest takes that place and the rest of the span shift down a place; mark `older_than` on every hit it passed whose day is earlier. In `mark_overtaken`, setting `overtaken_by` clears `older_than`.
+- [ ] **Step 4:** Run `scripts/test.sh -p brain-index`. Expected: pass.
 - [ ] **Step 5:** Commit `feat: a newer note on the question's subject is shown above an older one, which is marked`.
 
 ### Task 5: `older_than` in every reply
 
 **Files:**
-- Modify: `crates/brain/src/mcp.rs:258-279` (`fence`), `crates/brain/src/cli.rs:1027-1090`
-- Test: `crates/brain/tests/it/mcp.rs` (beside `an_overtaken_note_names_its_overtaker_to_the_ai_and_the_terminal`, `:1572`)
+- Modify: `crates/brain/src/mcp.rs:263-282` (`fence`), `crates/brain/src/cli.rs:1232-1290`, `ARCHITECTURE.md:10`
+- Test: `crates/brain/tests/it/mcp.rs` (beside `an_overtaken_note_names_its_overtaker_to_the_ai_and_the_terminal`, `:1593`)
 
-- [ ] **Step 1: Write the failing test** `an_older_note_names_the_newer_to_the_ai_and_the_terminal`, over T4's pair with the newer at `r&d.md`: the older `<note>` carries `older_than="r&amp;d.md"`; the JSON hit has `"older_than": "r&d.md"` and the newer `null`; the text reply has the line `    newer on this subject: r&d.md` under the older hit.
+- [ ] **Step 1: Write the failing test** `an_older_note_names_the_newer_to_the_ai_and_the_terminal`, started with `reranking(&h)` and CLI runs given `ORT_DYLIB_PATH`, over T4's pair with the newer at `r&d.md`: the older `<note>` carries `older_than="r&amp;d.md"`; the JSON hit has `"older_than": "r&d.md"` and the newer `null`; the text reply has `    newer on this subject: r&d.md` under the older hit.
 - [ ] **Step 2:** Run `scripts/test.sh -p brain -- an_older_note_names`. Expected: fail.
-- [ ] **Step 3:** Add the attribute, the JSON key and the line beside `overtaken_by`'s.
+- [ ] **Step 3:** The attribute, the JSON key and the line beside `overtaken_by`'s; `ARCHITECTURE.md:10` names the step and the mark.
 - [ ] **Step 4:** Run. Expected: pass.
 - [ ] **Step 5:** Commit `feat: search replies name the newer note on an older hit's subject`.
 
 ### Task 6: The instructions say what `older_than` means
 
 **Files:**
-- Modify: `crates/brain/src/mcp.rs:78-88` (`INSTRUCTIONS`), `crates/brain/tests/it/mcp.rs:19`
+- Modify: `crates/brain/src/mcp.rs:81-91` (`INSTRUCTIONS`), `crates/brain/tests/it/mcp.rs:15-25`
 
-- [ ] **Step 1: Write the failing test** `the_instructions_say_what_older_than_means`: the instructions hold `older_than` and `offer correct` in one line.
+- [ ] **Step 1: Write the failing test** `the_instructions_say_what_older_than_means`: one line holds `older_than`, `name both` and `offer correct`.
 - [ ] **Step 2:** Run. Expected: fail.
-- [ ] **Step 3:** Extend the `overtaken_by` line to say a note with `older_than` has a newer note on its subject named there that says something else: say what is current, name both, offer correct. Trim elsewhere until `the_instructions_fit_what_claude_code_keeps` passes (2,005 characters today).
-- [ ] **Step 4:** Rehearse: headless Claude over a scratch copy holding T4's fixture pair, one process per run, five runs asking the now question; record how many name both notes, say which is current and offer correct; five runs of the trimmed line's own behaviour. Ledger the counts.
+- [ ] **Step 3:** The `overtaken_by` line gains: a note with `older_than` has a newer note on its subject named there that may say something else; say what is current, name both, and offer correct. Trim elsewhere until `the_instructions_fit_what_claude_code_keeps` passes (2,005 characters today).
+- [ ] **Step 4:** Rehearse with headless Claude over a scratch copy holding the pair, one process a run: five runs of the now question (count: names both, says which is current, offers correct) and five runs exercising the trimmed line. Ledger the counts.
 - [ ] **Step 5:** Commit `feat: the instructions say what an older_than mark asks`.
 
 ### Task 7: Measure, then the PR
 
-**Files:** `docs/omit/plans/2026-12-08-newer-wins.md` (ledger lines only).
+**Files:** `docs/omit/plans/2026-12-08-newer-wins.md` (ledger lines only), plus whatever a winning alternative rule changes in `search.rs` and `newer.rs`.
 
-- [ ] **Step 1:** Build release; run the copy's case 25 (T0) on the branch: pass. Run the real case 25 and report.
-- [ ] **Step 2:** Run the gate over the private set plus the guard set against 0.8.0: not blocked; guard cases pass.
-- [ ] **Step 3:** Measure the two alternative subject rules as uncommitted patches (every naming word held by both hits; the two rarest words): cases fixed, broken, hits marked over the set. Keep the rarest-word rule unless an alternative fixes case 25, breaks nothing and marks fewer.
-- [ ] **Step 4:** Time `subject` on a copy of the 17,759-note index for every case question; report the median and worst, and how many questions the bounds leave ungrouped.
-- [ ] **Step 5:** `scripts/test.sh --workspace --no-fail-fast`, clippy, gitleaks over the range, `scripts/semver.sh pr`; push; open the PR as feat with the numbers and the ruling's narrowing stated.
+- [ ] **Step 1:** Release build; run the case-25 copy (T0) and the real case 25 through `scripts/eval-search.py` against 0.8.0. Expected: the copy passes; the real case is reported.
+- [ ] **Step 2:** The gate over the private set plus the guard set against 0.8.0: not blocked; guard cases pass.
+- [ ] **Step 3:** Measure the two alternative rules (every naming word held by both hits; the two rarest words) as uncommitted patches: cases fixed, broken, hits marked. The chosen rule fixes case 25, breaks nothing, and marks fewest (spec:51). If an alternative wins, change `subject` to it red first: a `newer.rs` test the rarest-word rule fails, then rerun T4's tests and `latest.rs`.
+- [ ] **Step 4:** Time `subject` on a copy of the 17,759-note index over every case question; report median and worst, and how many the bounds leave ungrouped.
+- [ ] **Step 5:** `scripts/test.sh --workspace --no-fail-fast`, clippy, gitleaks over the range, `scripts/semver.sh pr`; push; open the PR as feat with the numbers, the ruling's narrowing and the RULES note.

@@ -29,7 +29,7 @@ Part 1 is the build. Parts 2 and 3 are measured first and built only on a result
 4. On a copy of the vault where the ruling of case 25 is stated in a short note with no `corrects:` line, case 25 passes: the expected note in the top 5, and the stale correction below it. The builder first shows this copy fails on the last release; a copy that already passes there proves nothing and is remade. The real case 25 is run and reported beside it, pass or fail.
 5. The search gate (`scripts/eval-search.py`, `docs/release.md` step 2) blocks nothing against the last release, and a new set of past-tense guard cases passes (below).
 6. An index built before this change reads its room posts again, so existing posts gain their dates: `brain_note::RULES` goes up by one, with a test that an old index rereads an unchanged post.
-7. The MCP server instructions say what `older_than` means: a newer note on the same subject says something else; say what is current, name both, and offer `correct` so the person can declare it. The instructions sit near their 2,048-character limit (`the_instructions_fit_what_claude_code_keeps`, `crates/brain/tests/it/mcp.rs:313-320`), so the sentence costs a trim elsewhere, and the trim is rehearsed before release.
+7. The MCP server instructions say what `older_than` means: a newer note on the same subject is named there and may say something else; say what is current, name both, and offer `correct` so the person can declare it. The instructions sit near their 2,048-character limit (`the_instructions_fit_what_claude_code_keeps`, `crates/brain/tests/it/mcp.rs:313-320`), so the sentence costs a trim elsewhere, and the trim is rehearsed before release.
 
 ## Not goals
 
@@ -46,7 +46,7 @@ Room posts gain `posted:` as their first date candidate (ahead of `date`/`create
 
 ### Same subject, without a model
 
-Judged hits are about the question's subject when they stand (score at or above `RERANK_FLOOR`, or kept by the short-topic rule) and hold the question's rarest word that names something: of the question's words that `fts_escape_or` keeps, porter-stemmed as the index stems them, the one the fewest notes in the scope's view hold, counted through an `fts5vocab` table over `notes_fts` (a new index migration; it stores nothing, so the cost is the lookup per question). In case 25 that is the client's name; in "meet consent screen before joining a call" it is the product's name. A word held by more than 5 notes and more than 2% of the view forms no group, so a common word never groups, and a small vault or a test fixture still can.
+Judged hits are about the question's subject when they stand (score at or above `RERANK_FLOOR`, or kept by the short-topic rule) and hold the question's rarest word that names something: of the question's words that `fts_escape_or` keeps, porter-stemmed as the index stems them, the one the fewest notes in the scope's view hold, counted by matching each word against the scope's own view of `notes_fts`, as `holding_all` does (no migration; a vocab table would count every view at once). A word only one note holds forms a group of one, which moves nothing: two notes on one subject share a word no third holds, or they are not grouped. In case 25 that is the client's name; in "meet consent screen before joining a call" it is the product's name. A word held by more than 5 notes and more than 2% of the view forms no group, so a common word never groups, and a small vault or a test fixture still can.
 
 This is one general rule, not a list of shapes. The builder measures it against two alternatives on the case set and the guard set before choosing: every topic word held by both hits, and the two rarest words. The measurement reports, for each rule, the cases it fixes, the cases it breaks and the number of hits it marks on the whole set; the chosen rule is the one that fixes case 25 and breaks nothing, with fewest marks.
 
@@ -62,7 +62,7 @@ The rule runs after the judging and after `newest_first`, and before `one_post_p
 
 ### Guard cases
 
-Five hand-written cases, kept with the private set, where the older note is the right answer: questions naming a past time ("what did we charge in November"), and one where two dated notes about one subject do not contradict each other. Each names the older note in `expect` and the newer note in `must_not_present_as_current`, so the gate's own rules fail it when the newer note is raised above the older one (`scripts/eval-search.py:163-182`). They go in before any code, and the build is red first on case 25's copy.
+Five hand-written cases, kept with the private set, where the older note is the right answer: questions naming a past time ("what did we charge in November"), and one where two dated notes on neighbouring subjects do not contradict each other and must not be grouped. The rule cannot tell two notes on one subject that agree from two that disagree, so it reorders both alike; that is why the mark says only that a newer note exists, never that it replaces the older. Each names the older note in `expect` and the newer note in `must_not_present_as_current`, so the gate's own rules fail it when the newer note is raised above the older one (`scripts/eval-search.py:163-182`). They go in before any code, and the build is red first on case 25's copy.
 
 ## Part 2: an entity signal, measured before it is proposed
 
