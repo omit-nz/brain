@@ -331,6 +331,97 @@ fn a_session_is_judged_by_its_answer_not_its_busiest_words() {
     assert!(hits[0].text.contains("1222"), "{hits:?}");
 }
 
+/// Talk that names nothing anyone asks about, so a store has the size of a real one.
+fn filler(n: usize) -> Vec<Exchange> {
+    (0..n)
+        .map(|i| {
+            ex(
+                &format!("f{i}"),
+                &format!("f{}", i / 4),
+                3,
+                "the kettle is on and the cat wants feeding",
+            )
+        })
+        .collect()
+}
+
+/// However many of a session's exchanges repeat a question's words, its answer is judged while
+/// the store holds room for it.
+#[test]
+fn a_session_answer_is_judged_behind_any_number_of_busier_exchanges() {
+    let mut t = Store::new();
+    let soup = "glaze firing check ok\n".repeat(12);
+    let mut said = filler(200);
+    for n in 0..4 {
+        said.push(ex(
+            &format!("l{n}"),
+            "s",
+            20,
+            &format!("run the glaze firing\n\n{soup}"),
+        ));
+    }
+    said.push(ex(
+        "a0",
+        "s",
+        21,
+        "and the kiln for the pots?\n\nWe decided on 1222 C for the glaze.",
+    ));
+    t.take("a.jsonl", said);
+    let hits =
+        t.s.search(
+            "what did we decide about the glaze firing temperature",
+            10,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].text.contains("1222"), "{hits:?}");
+}
+
+/// A folder sharing a word with a question never crowds out an answer said in another folder.
+#[test]
+fn a_busy_folder_never_crowds_out_an_answer_elsewhere() {
+    let mut t = Store::new();
+    let mut said = filler(200);
+    let busy: Vec<(String, String)> = (0..60)
+        .map(|n| (format!("d{n}"), format!("deck{}", n / 3)))
+        .collect();
+    let busy: Vec<(&str, &str, i8, &str)> = busy
+        .iter()
+        .map(|(u, s)| {
+            (
+                u.as_str(),
+                s.as_str(),
+                20,
+                "we decided to push the branch after the tests passed",
+            )
+        })
+        .collect();
+    said.extend(in_folder("deck-process", &busy));
+    said.push(ex(
+        "k0",
+        "kiln",
+        21,
+        &format!(
+            "what did we land on for the slides\n\nWe decided the deck pricing is 5% of net revenue \
+         with a $1,500 floor, shown on one slide near the end, after the case studies and before \
+         the team page, so the number lands once the buyer has seen the work. The floor covers \
+         the setup and the first month of hosting, and anything past it is billed as it happens. \
+         Nothing else on the deck names a price, and the proposal repeats it word for word.\n\n{}",
+            "Then we went through the rest of the slides one at a time and tidied the wording. "
+                .repeat(25)
+        ),
+    ));
+    t.take("a.jsonl", said);
+    assert_eq!(
+        judged(&t, "what did we decide about deck pricing")
+            .first()
+            .map(String::as_str),
+        Some("kiln")
+    );
+}
+
 /// Each session is listed by its best exchange before the candidates are cut, so a long session
 /// in a folder never pushes another session there out of the list.
 #[test]

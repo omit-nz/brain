@@ -31,9 +31,14 @@ const DAYS_ALLOWED: (u16, u16) = (7, 365);
 /// How many of the best word matches the cross-encoder judges.
 const JUDGED: usize = 30;
 
-/// How many of a session's best word matches are judged: the one holding the most of a question's
-/// words may only repeat them, and the session's answer is beside it.
+/// How many of a session's best word matches are judged before any session's next ones: the one
+/// holding the most of a question's words may only repeat them, and the session's answer is beside
+/// it.
 const JUDGED_PER_SESSION: i64 = 3;
+
+/// How many sessions working in a folder named by a word of the question are judged beside the best
+/// word matches, each by its best exchange: a busy folder never crowds out what was said elsewhere.
+const JUDGED_BY_FOLDER: i64 = 10;
 
 /// A question and the answer to it.
 #[derive(Debug, Clone, PartialEq)]
@@ -385,8 +390,9 @@ impl Sessions {
         }
         let mut st = self.conn.prepare(
             // A question about who is working on something asks about sessions: each session
-            // by its few best exchanges, so one long session never fills every place. A session
-            // nobody named is titled by the first question still held.
+            // first by its few best exchanges, so one long session never fills every place. A
+            // session nobody named is titled by the first question still held. Words said and the
+            // words of a folder are ranked apart, each with its own cut.
             "SELECT e.session, e.cwd,
                     ifnull(t.title, (SELECT f.title FROM exchanges f
                                      WHERE f.session = e.session AND f.title IS NOT NULL
@@ -394,38 +400,53 @@ impl Sessions {
                     e.at, e.agent, e.text, e.id, e.folder
              FROM (SELECT id, words, row_number() OVER (PARTITION BY session
                                                        ORDER BY words, at DESC) AS nth
-                   FROM (SELECT e.id, e.session, e.at, bm25(exchanges_fts) AS words
+                   FROM (SELECT e.id, e.session, e.at,
+                                bm25(exchanges_fts, ?5, 1.0 - ?5) AS words
                          FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
                          WHERE exchanges_fts MATCH ?1 AND e.session IS NOT ?3)) best
              JOIN exchanges e ON e.id = best.id
              LEFT JOIN titles t ON t.session = e.session
-             WHERE best.nth <= ?4
-             ORDER BY best.words, e.at DESC LIMIT ?2",
+             ORDER BY best.nth > ?4, best.words, e.at DESC LIMIT ?2",
         )?;
-        let rows = st.query_map(
-            params![words, JUDGED as i64, asking, JUDGED_PER_SESSION],
-            |r| {
-                Ok((
-                    Hit {
-                        session: r.get(0)?,
-                        cwd: r.get(1)?,
-                        title: r.get(2)?,
-                        at: Timestamp::UNIX_EPOCH,
-                        agent: r.get(4)?,
-                        text: r.get(5)?,
-                        score: None,
+        let said = (
+            format!("text : ({words})"),
+            JUDGED as i64,
+            JUDGED_PER_SESSION,
+            1.0,
+        );
+        let worked_in = (format!("folder : ({words})"), JUDGED_BY_FOLDER, 1, 0.0);
+        let mut rows = Vec::new();
+        for (matching, cut, per_session, said_weight) in [said, worked_in] {
+            rows.extend(
+                st.query_map(
+                    params![matching, cut, asking, per_session, said_weight],
+                    |r| {
+                        Ok((
+                            Hit {
+                                session: r.get(0)?,
+                                cwd: r.get(1)?,
+                                title: r.get(2)?,
+                                at: Timestamp::UNIX_EPOCH,
+                                agent: r.get(4)?,
+                                text: r.get(5)?,
+                                score: None,
+                            },
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, i64>(6)?,
+                            r.get::<_, Option<String>>(7)?,
+                        ))
                     },
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                ))
-            },
-        )?;
+                )?
+                .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
         let mut hits = Vec::new();
         let mut ids = Vec::new();
         let mut folders = Vec::new();
-        for row in rows {
-            let (mut hit, at, id, folder) = row?;
+        for (mut hit, at, id, folder) in rows {
+            if ids.contains(&id) {
+                continue;
+            }
             ids.push(id);
             folders.push(folder);
             hit.at = Timestamp::from_millisecond(at)?;
