@@ -266,6 +266,8 @@ private func switchToAirPods(after events: [CaptureEvent]) async throws -> (earl
     #expect(early == 0)
     #expect(all.count == 1)
     #expect(all.first?.contains("AirPods") == true)
+    #expect(all.first?.contains("not muted") == true)
+    #expect(all.first?.contains("permission") == false)
 }
 
 /// A side already warned about is warned again on its new device, not a minute after the old warning.
@@ -274,6 +276,7 @@ private func switchToAirPods(after events: [CaptureEvent]) async throws -> (earl
     #expect(all.count == 2)
     #expect(all.first?.contains("Yeti") == true)
     #expect(all.last?.contains("AirPods") == true)
+    #expect(all.last?.contains("Privacy & Security, Microphone") == true)
 }
 
 @Test func aNewDeviceIsNamedAndRecordingCarriesOn() async throws {

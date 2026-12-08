@@ -126,13 +126,17 @@ public func record(
     var warnedAt: [Side: TimeInterval] = [:]
     // A side heard on its device has its permission; a pause after that is not worth the log.
     var heardOn: Set<Side> = []
+    var heardEver: Set<Side> = []
     // The stream ending without a key keeps the audio.
     var pressed = Key.keep
     loop: for await message in messages {
         switch message {
         case .capture(.level(let side, let peak)):
             watch.note(side, peak: peak, at: now().timeIntervalSinceReferenceDate)
-            if heard([peak]) { heardOn.insert(side) }
+            if heard([peak]) {
+                heardOn.insert(side)
+                heardEver.insert(side)
+            }
             peaks[side] = max(peaks[side] ?? 0, peak)
         case .capture(.started(let side, let offset)):
             if side == .you { session.youOffset = offset } else { session.themOffset = offset }
@@ -151,7 +155,7 @@ public func record(
             for side in [Side.you, Side.them] where silent.contains(side) && !heardOn.contains(side) {
                 if let last = warnedAt[side], at - last < silenceReminder { continue }
                 warnedAt[side] = at
-                terminal.say(silenceWarning(side, device: devices[side]))
+                terminal.say(silenceWarning(side, device: devices[side], heardBefore: heardEver.contains(side)))
             }
             terminal.status(statusLine(elapsed: now().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices))
             peaks = [:]
@@ -266,10 +270,14 @@ let silenceReminder: TimeInterval = 60
 let permissionHint = "System Settings, Privacy & Security, Microphone, and Screen & System Audio Recording"
 
 /// A side never heard on its device goes into the log, not only the status row that the next tick
-/// rewrites: a terminal without Microphone permission records silence and says nothing else.
-func silenceWarning(_ side: Side, device: String?) -> String {
+/// rewrites: a terminal without Microphone permission records silence and says nothing else. A side
+/// heard on an earlier device has the permission, so its new device is muted or off.
+func silenceWarning(_ side: Side, device: String?, heardBefore: Bool) -> String {
     let named = device.map { " (\($0))" } ?? ""
-    return "\(side.rawValue): nothing heard yet\(named). If this is not a quiet moment, this terminal may lack a permission: \(permissionHint). Fix it before you rely on this recording."
+    let cause = heardBefore
+        ? "it was heard on the device before, so check this one is on and not muted"
+        : "this terminal may lack a permission: \(permissionHint)"
+    return "\(side.rawValue): nothing heard yet\(named). If this is not a quiet moment, \(cause). Fix it before you rely on this recording."
 }
 
 /// One row of an 80 column window: a silent side shows its device in place of its meter.

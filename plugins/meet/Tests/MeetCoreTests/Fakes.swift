@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 
 @testable import MeetCore
 
@@ -15,6 +16,7 @@ final class FakeTerminal: Terminal, @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [String]
     private var lines: [String] = []
+    private var statuses = 0
     private var continuation: AsyncStream<Key>.Continuation?
     let interactive: Bool
     /// Pressed as soon as brain meet listens.
@@ -39,8 +41,18 @@ final class FakeTerminal: Terminal, @unchecked Sendable {
         }
     }
 
+    /// A step that never comes ends the run as a failure, not a hang.
     func status(_ line: String) {
         say(line)
+        let count = lock.withLock {
+            statuses += 1
+            return statuses
+        }
+        guard count <= 1000 else {
+            Issue.record("brain meet ticked 1000 times and the test never stopped it")
+            press(.stop)
+            return
+        }
         onStatus?(line, self)
     }
 
