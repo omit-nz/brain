@@ -503,6 +503,45 @@ fn a_save_in_a_folder_brain_has_no_record_of_yet_is_recorded_while_another_write
     assert!(said.starts_with("Updated: <note "), "{said}");
 }
 
+/// The vault row that save made is followed when its folder moves before any pass.
+#[test]
+fn a_folder_first_recorded_by_a_save_while_another_writes_is_followed_when_moved() {
+    let h = Home::new();
+    h.init();
+    h.run(&["add", "the first folder's note"]);
+    let root = tempfile::tempdir().unwrap();
+    let (old, new) = (root.path().join("old"), root.path().join("new"));
+    fs::create_dir(&old).unwrap();
+    h.init_at(&old);
+    let held = brain_platform::fs::Lock::try_acquire(
+        &h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::WRITER_LOCK),
+    )
+    .unwrap()
+    .unwrap();
+    said(
+        &h,
+        &[
+            "add",
+            "--status",
+            "open",
+            "otters hold hands while they sleep",
+        ],
+        &[("BRAIN_TEST_SAVE_WAIT_MS", "50")],
+    );
+    drop(held);
+    fs::rename(&old, &new).unwrap();
+    let out = h
+        .brain()
+        .args(["init", "--me", "robin", "--vault", new.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.contains("kept your record of these notes"), "{out}");
+}
+
 #[test]
 fn a_save_over_a_deleted_notes_path_is_a_new_note() {
     let h = Home::new();
