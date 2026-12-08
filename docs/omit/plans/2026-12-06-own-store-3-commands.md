@@ -101,7 +101,7 @@ Serves, from `VISION.md` (draft PR omit-nz/brain#53):
   - A command that would change nothing writes nothing, history included. Prevents: a retry moving `status_at`. Binds: T1, T5, T6.
   - `open` or `done` is parsed by one type, `brain_note::Status`. Prevents: spellings drifting. Binds: T1, T2, T4, T5.
   - Every command write adds a `history` row with `who = 'command'`. Prevents: a change with no account. Binds: T1, T3, T5, T6, T8.
-- Registry classes (`CODING_STANDARDS.md`): "A config or state change is safe while the last released daemon still runs" (0.7.0, the last release, was cut from 0.6.0 and has no store; binds all); "A derived copy names every later change of its source" binds T6 (overtaking is computed at search, nothing copied); `hostile-path` binds T1, T7 (files are read with `Vault::read`, which refuses a link).
+- Registry classes (`CODING_STANDARDS.md`): "A config or state change is safe while the last released daemon still runs" (0.7.0, the last release when this was written, has no store; binds all. 8 Dec: 0.8.0 was tagged since and has the store; a recorded run of the 0.8.0 daemon over a store this branch's add and close wrote found both notes and logged no error); "A derived copy names every later change of its source" binds T6 (overtaking is computed at search, nothing copied); `hostile-path` binds T1, T7 (files are read with `Vault::read`, which refuses a link).
 - Docs that move with the code: `ARCHITECTURE.md`, `README.md` (tool count, tool sentence, commands list), `docs/release.md` (0.8.0), `docs/usage.md`, the spec's Today section only where it names `confirm` writing into files, `crates/brain/src/mcp.rs` `INSTRUCTIONS` and its copy in `crates/brain/tests/it/mcp.rs`.
 
 ## Review Focus
