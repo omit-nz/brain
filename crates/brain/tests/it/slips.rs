@@ -4,7 +4,10 @@
 
 use std::fs;
 
+use serde_json::json;
+
 use super::Home;
+use super::mcp::Mcp;
 
 const ANA_READ: &str = "2026-12-06T04:44:29Z";
 const FIRST: &str = "2026-12-06T05:13:42Z";
@@ -683,17 +686,182 @@ fn a_copy_deleted_before_any_tick_saw_it_read_raises_no_slip() {
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
 }
 
+/// How many shown asks are kept.
+fn held(h: &Home) -> i64 {
+    rusqlite::Connection::open(h.home.path().join("data/activity.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM shown", [], |r| r.get(0))
+        .unwrap()
+}
+
 /// What was shown is kept only while its ask can still be raised.
 #[test]
 fn what_was_shown_is_forgotten_with_its_ask() {
     let h = home();
     shown_both(&h);
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
-    let held = || -> i64 {
-        db.query_row("SELECT count(*) FROM shown", [], |r| r.get(0))
-            .unwrap()
-    };
-    assert_eq!(held(), 2);
+    assert_eq!(held(&h), 2);
     tick(&h, "2026-12-14T07:24:36Z");
-    assert_eq!(held(), 0);
+    assert_eq!(held(&h), 0);
+}
+
+/// What each way of reading the newest posts leaves for the tick, over the same two asks.
+fn after_reading(read: impl FnOnce(&Home)) -> String {
+    let h = home();
+    two_asks(&h);
+    read(&h);
+    tick(&h, "2026-12-06T07:24:36Z").trim().to_string()
+}
+
+#[test]
+fn an_ask_read_by_name_through_room_read_raises_no_slip() {
+    let said = after_reading(|h| {
+        h.run(&["room", "read", "--room", "lane-ana", "--as", "ana [c4e2a9]"]);
+    });
+    assert_eq!(said, "0 slips posted");
+}
+
+#[test]
+fn an_ask_read_with_no_name_still_counts_as_unshown() {
+    let said = after_reading(|h| {
+        h.run(&["room", "read", "--room", "lane-ana"]);
+    });
+    assert_eq!(said, "2 slips posted");
+}
+
+#[test]
+fn an_ask_read_through_the_room_read_tool_with_no_name_still_counts_as_unshown() {
+    let said = after_reading(|h| {
+        let mut m = Mcp::start(h);
+        let (text, err) = m.text("room_read", json!({"room": "lane-ana"}));
+        assert!(!err, "{text}");
+    });
+    assert_eq!(said, "2 slips posted");
+}
+
+/// The name this brain is set up under is not taken for the reader's. An ask for it is never a
+/// slip, so only what was kept can tell.
+#[test]
+fn a_read_with_no_name_is_not_taken_for_the_persons_own() {
+    let h = home();
+    two_asks(&h);
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let me = config.lines().find(|l| l.starts_with("me = ")).unwrap();
+    fs::write(&path, config.replacen(me, "me = \"ana\"", 1)).unwrap();
+    h.run(&["room", "read", "--room", "lane-ana"]);
+    assert_eq!(held(&h), 0);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_read", json!({"room": "lane-ana"}));
+    assert!(!err, "{text}");
+    assert_eq!(held(&h), 0);
+}
+
+#[test]
+fn a_room_read_under_a_name_that_is_no_name_is_refused() {
+    let h = home();
+    two_asks(&h);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana\nbo"}));
+    assert!(err && text.contains("a name is 1 to 60"), "{text}");
+    let out = h
+        .brain()
+        .args(["room", "read", "--room", "lane-ana", "--as", ""])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+}
+
+#[test]
+fn an_ask_older_than_what_a_read_showed_still_counts_as_unshown() {
+    let said = after_reading(|h| {
+        h.run(&[
+            "room", "read", "--room", "lane-ana", "--as", "ana", "--last", "1",
+        ]);
+    });
+    assert_eq!(said, "1 slip posted");
+}
+
+#[test]
+fn an_ask_read_through_the_room_read_tool_as_a_name_raises_no_slip() {
+    let said = after_reading(|h| {
+        let mut m = Mcp::start(h);
+        let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana"}));
+        assert!(!err, "{text}");
+    });
+    assert_eq!(said, "0 slips posted");
+}
+
+#[test]
+fn a_session_started_under_a_name_reads_as_it_through_room_read() {
+    let said = after_reading(|h| {
+        let mut m = Mcp::start_as(h, "ana");
+        let (text, err) = m.text("room_read", json!({"room": "lane-ana"}));
+        assert!(!err, "{text}");
+    });
+    assert_eq!(said, "0 slips posted");
+}
+
+#[test]
+fn an_ask_cut_from_a_room_read_reply_still_counts_as_unshown() {
+    let said = after_reading(|h| {
+        // Newer posts that fill the reply, so both asks are left out of it.
+        for n in 0..10 {
+            h.put(
+                &format!("rooms/lane-ana/20261206T0600{n:02}Z-long.md"),
+                &format!("---\nauthor: bo\n---\n{}\n", "long ".repeat(8_000)),
+            );
+        }
+        let mut m = Mcp::start(h);
+        let (text, err) = m.text(
+            "room_read",
+            json!({"room": "lane-ana", "as": "ana", "last": 50}),
+        );
+        assert!(!err && text.contains("older not shown"));
+    });
+    assert_eq!(said, "2 slips posted");
+}
+
+/// An escape string a post leaves open must not eat the posts printed after it, which count as
+/// shown.
+#[test]
+fn an_open_escape_in_one_post_hides_none_of_the_asks_after_it() {
+    for command in ["read", "new"] {
+        let h = home();
+        two_asks(&h);
+        h.put(
+            "rooms/lane-ana/20261206T050000Z-log.md",
+            "---\nauthor: bo\n---\nbuild log \u{1b}]8;;half a link\n",
+        );
+        let said = h.run(&["room", command, "--room", "lane-ana", "--as", "ana"]);
+        assert!(
+            said.contains("the export is in") && said.contains("spring catalogue"),
+            "{command}: {said}"
+        );
+        assert!(!said.contains('\u{1b}'), "{command}: {said:?}");
+    }
+}
+
+#[test]
+fn the_name_a_room_read_call_gives_wins_over_the_servers() {
+    let said = after_reading(|h| {
+        let mut m = Mcp::start_as(h, "bo");
+        let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana"}));
+        assert!(!err, "{text}");
+    });
+    assert_eq!(said, "0 slips posted");
+}
+
+#[test]
+fn a_named_room_read_marks_nothing_seen() {
+    let h = home();
+    two_asks(&h);
+    h.run(&["room", "read", "--room", "lane-ana", "--as", "ana"]);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana"}));
+    assert!(!err, "{text}");
+    let new = h.run(&["room", "new", "--room", "lane-ana", "--as", "ana"]);
+    assert!(
+        new.contains("the export is in") && new.contains("spring catalogue"),
+        "{new}"
+    );
 }
