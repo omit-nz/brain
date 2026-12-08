@@ -38,7 +38,7 @@ A no is remembered by one place and forgotten by the rest. A call recorder keeps
 
 - Recording because "they probably did not mind". Unknown is not a yes, and a no is not guessed away.
 - A model deciding a match, a consent or a lift.
-- A person's words, handles or names reaching a hosted model through this feature. Amended 8 December 2026, subject to that spec's Question 2: a people profile (`2026-12-08-people-profiles-design.md`) may show a person's display name and own lines to the person's own agent, as search already does; their handles never.
+- A person's words, handles or names reaching a hosted model through this feature. Amended 8 December 2026 by the maintainer's ruling on that spec's Question 2: a people profile (`2026-12-08-people-profiles-design.md`) may show a person's display name and own lines to the person's own agent, as search already does; their handles never.
 - Two lists of the same people, both edited by hand.
 
 ## What exists

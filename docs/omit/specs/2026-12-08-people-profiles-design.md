@@ -4,7 +4,7 @@ Status: spec, not built. 8 December 2026. Written against `origin/main` at `6e2f
 
 ## Questions for the chief
 
-Each has a recommended answer, and the design below assumes it.
+Answered 8 December 2026: the chief of staff took 1 and 3, the maintainer took 2; each as recommended. Question 3's build order: the parts that do not need pull request 77 are built first.
 
 1. **Patterns only, or wants too.** Recommended: slice 1 keeps what a person says on more than one day (a pattern), by one general rule. A want said once is found by search, as today. Telling a want from any other line without a model takes a list of phrasings, which this design does not build; if the chief wants one, it is measured on its own fixture first and asked for again with the numbers.
 2. **Who reads a profile.** Recommended: the agent the person already uses, through the `person` tool, as it already reads the same lines through search. No model writes or summarises a profile; the profile is brain's own code on the computer, with the embedding model brain already bundles. A profile shows only lines search shows (Ruling 2), so it adds no words an agent cannot already read. This bends the people design's anti-goal that a person's words do not reach a hosted model through that feature; this change amends that line, and the amendment stands or falls with this answer. One gap is search's, not this design's: an `ai` decline hides a profile, but WhatsApp asks only the `record` scope, so the same person's day notes stay in search. Closing it is a call on search, raised here and not made.

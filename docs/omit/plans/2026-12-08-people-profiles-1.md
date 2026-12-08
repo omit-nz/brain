@@ -10,7 +10,7 @@
 
 **Spec:** `docs/omit/specs/2026-12-08-people-profiles-design.md`
 
-**Waits on:** the chief's answers to the spec's Questions 1 to 3 (asked 8 Dec 14:20); Question 2 amends a people-design anti-goal. No task runs before they are recorded here.
+**Answered:** the spec's Questions 1 to 3, as recommended, 8 December 2026 (Question 2 by the maintainer). Build order: Task 1, Task 4's `cluster` and its constants, and Task 6 do not need pull request 77 and are built first, on `main`, `cluster` taking plain lines and vectors; the rest waits for 77, which gets a security round before it merges. No walk: brain autopilot.
 
 **Base:** `main` after pull request 77 (WhatsApp) merges. Until then the executor branches from `origin/feat/whatsapp-source`; every file, table and view named below from WhatsApp is on that branch. `scripts/plan-facts` run on `main` flags the WhatsApp paths (`crates/brain-index/src/whatsapp.rs`, `crates/brain-whatsapp/`) and the `ll_core` paths (a dependency's source) as missing; both exist on the base. A migration is named by purpose, `NNNN_<name>`, NNNN the next free number on the executing branch, taken at execution.
 
