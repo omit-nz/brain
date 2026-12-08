@@ -674,7 +674,7 @@ fn only_main_rs_names_cargo_bin() {
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
-/// depth (specs and plans are read on review), each crate's `CLAUDE.md` and `CONTEXT.md`, and
+/// depth (specs and plans are read on review), each shared file under `processes`, each crate's `CLAUDE.md` and `CONTEXT.md`, and
 /// every file under a crate's test fixtures.
 fn deep_pages(root: &Path) -> Vec<(PathBuf, String)> {
     fn walk(dir: &Path, md_only: bool, out: &mut Vec<(PathBuf, String)>) {
@@ -693,6 +693,7 @@ fn deep_pages(root: &Path) -> Vec<(PathBuf, String)> {
     }
     let mut out = Vec::new();
     walk(&root.join("docs"), true, &mut out);
+    walk(&root.join("processes"), true, &mut out);
     for krate in fs::read_dir(root.join("crates")).into_iter().flatten() {
         let krate = krate.unwrap().path();
         for page in ["CLAUDE.md", "CONTEXT.md"] {
@@ -717,13 +718,14 @@ fn the_dash_scan_reaches_nested_docs_and_fixtures() {
     put("docs/omit/plans/b.txt", "not read \u{2014}");
     put("crates/x/tests/fixtures/s/c.jsonl", "{\"t\": \"\u{2013}\"}");
     put("crates/x/CONTEXT.md", "# x \u{2014} y");
+    put("processes/p.md", "a \u{2013} b");
     let mut found: Vec<String> = deep_pages(dir.path())
         .into_iter()
         .filter(|(_, t)| t.contains(['\u{2013}', '\u{2014}']))
         .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     found.sort();
-    assert_eq!(found, ["CONTEXT.md", "a.md", "c.jsonl"]);
+    assert_eq!(found, ["CONTEXT.md", "a.md", "c.jsonl", "p.md"]);
 }
 
 #[test]
@@ -746,6 +748,9 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         "README.md",
         "SECURITY.md",
         "ARCHITECTURE.md",
+        "CLAUDE.md",
+        "CODING_STANDARDS.md",
+        "VISION.md",
         "mcpb/manifest.json",
     ]
     .iter()

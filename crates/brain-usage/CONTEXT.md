@@ -16,4 +16,4 @@ omit's usage endpoint, a Cloudflare Worker, and the library under it.
 
 `scripts/test.sh -p brain-usage`
 
-The Worker shell builds for wasm32 alone, so only CI's `wasm` job sees it: `cargo clippy -p brain-usage --target wasm32-unknown-unknown --locked -- -D warnings`.
+CI's `wasm` job in `.github/workflows/ci.yml`.

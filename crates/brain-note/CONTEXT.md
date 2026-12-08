@@ -6,7 +6,8 @@ The brain crates it builds on, as its `Cargo.toml` names them: `brain-platform`.
 
 ## Process
 
-Its rules are its line in ARCHITECTURE.md; nothing more is written yet.
+@../../processes/writer-lock.md
+@../../processes/memory-trim.md
 
 ## Outputs
 
