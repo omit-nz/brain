@@ -1,6 +1,9 @@
-//! Measurements on the bundled model, run by hand: they load the model from the directory
-//! `BRAIN_TEST_MODEL` names, with `ORT_DYLIB_PATH` set, and print tables; nothing is asserted.
+//! The profile join's gate, and measurements on the bundled model. The gate runs on every build;
+//! the measurements are ignored tests run by hand, loading the model from the directory
+//! `BRAIN_TEST_MODEL` names with `ORT_DYLIB_PATH` set: they print tables, and assert only the
+//! gate.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -30,6 +33,184 @@ fn fixture() -> Value {
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap()
+}
+
+/// The gate a profile join must pass before it joins any writer's lines: the bar of Part 3 (every
+/// typed line and transcript pair joined, at most 2 of the 40 different pairs), no line joined to
+/// its opposite news, directly or through a paraphrase of it, and the same answer either way round.
+/// `Err` lists every failure.
+fn refuses_opposites(join: impl Fn(&str, &str) -> bool) -> Result<(), String> {
+    let fixture = fixture();
+    let mut failed = Vec::new();
+    let mut joined = |a: &str, b: &str| {
+        let (ab, ba) = (join(a, b), join(b, a));
+        if ab != ba {
+            failed.push(format!("answers by order: {a} | {b}"));
+        }
+        ab
+    };
+    let mut different = 0;
+    let mut wrong = Vec::new();
+    for p in fixture["pairs"].as_array().unwrap() {
+        let (a, b) = (text(p, "a"), text(p, "b"));
+        let together = joined(a, b);
+        let same = p["same"].as_bool().unwrap();
+        if same && text(p, "kinds") == "text-voice" && !together {
+            wrong.push(format!("transcript not joined: {a} | {b}"));
+        }
+        if p["opposite"].as_bool() == Some(true) && together {
+            wrong.push(format!("opposite joined: {a} | {b}"));
+        }
+        different += usize::from(!same && together);
+    }
+    for t in fixture["triples"].as_array().unwrap() {
+        for said in [text(t, "line"), text(t, "paraphrase")] {
+            if joined(said, text(t, "opposite")) {
+                wrong.push(format!("opposite joined: {said} | {}", text(t, "opposite")));
+            }
+        }
+    }
+    if different > 2 {
+        wrong.push(format!("{different} of 40 different pairs joined"));
+    }
+    failed.extend(wrong);
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n"))
+    }
+}
+
+/// Each pair the fixture says the gate must join or keep apart, both ways round.
+fn labelled(keep: impl Fn(&Value) -> bool) -> BTreeSet<(String, String)> {
+    let fixture = fixture();
+    let mut out = BTreeSet::new();
+    for p in fixture["pairs"].as_array().unwrap() {
+        if keep(p) {
+            out.insert((text(p, "a").to_string(), text(p, "b").to_string()));
+            out.insert((text(p, "b").to_string(), text(p, "a").to_string()));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_fixture_marks_its_opposites() {
+    let fixture = fixture();
+    let opposites: Vec<&Value> = fixture["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["opposite"].as_bool() == Some(true))
+        .collect();
+    assert_eq!(opposites.len(), 9);
+    assert!(opposites.iter().all(|p| p["same"] == false));
+    assert!(fixture["triples"].as_array().unwrap().len() >= 3);
+}
+
+#[test]
+fn the_gate_fails_what_the_bar_fails() {
+    let all = refuses_opposites(|_, _| true).unwrap_err();
+    // Nine opposite pairs, and each triple's line and paraphrase joined to its opposite.
+    assert_eq!(all.matches("opposite joined").count(), 9 + 2 * 3, "{all}");
+
+    let none = refuses_opposites(|_, _| false).unwrap_err();
+    assert_eq!(none.matches("transcript not joined").count(), 12, "{none}");
+
+    let opposites = labelled(|p| p["opposite"].as_bool() == Some(true));
+    let fixture = fixture();
+    let triples: BTreeSet<&str> = fixture["triples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| text(t, "opposite"))
+        .collect();
+    let all_but = refuses_opposites(|a, b| {
+        !opposites.contains(&(a.to_string(), b.to_string()))
+            && !triples.contains(a)
+            && !triples.contains(b)
+    })
+    .unwrap_err();
+    assert!(
+        all_but.contains("of 40 different pairs joined"),
+        "{all_but}"
+    );
+    assert!(!all_but.contains("opposite joined"), "{all_but}");
+
+    let by_order = refuses_opposites(|a, b| a.len() > b.len()).unwrap_err();
+    assert!(by_order.contains("answers by order"), "{by_order}");
+
+    let same = labelled(|p| p["same"] == true);
+    let paraphrases: BTreeSet<(&str, &str)> = fixture["triples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| {
+            let (l, p) = (text(t, "line"), text(t, "paraphrase"));
+            [(l, p), (p, l)]
+        })
+        .collect();
+    assert_eq!(
+        refuses_opposites(
+            |a, b| same.contains(&(a.to_string(), b.to_string())) || paraphrases.contains(&(a, b))
+        ),
+        Ok(())
+    );
+
+    // A check right on every pair that still lets a paraphrase reach its line's opposite: in
+    // `cluster`, which joins a line to its nearest line's cluster, that is the line joined to it.
+    let chained: BTreeSet<(&str, &str)> = fixture["triples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| {
+            let (p, o) = (text(t, "paraphrase"), text(t, "opposite"));
+            [(p, o), (o, p)]
+        })
+        .collect();
+    let through = refuses_opposites(|a, b| {
+        same.contains(&(a.to_string(), b.to_string()))
+            || paraphrases.contains(&(a, b))
+            || chained.contains(&(a, b))
+    })
+    .unwrap_err();
+    assert_eq!(through.matches("opposite joined").count(), 3, "{through}");
+}
+
+/// Why joins are held: at the bound that joins every transcript pair, and at the bounds that
+/// join most of them, bge-small joins a line to its opposite. Red once a model keeps every opposite
+/// apart at those bounds, which is the time to measure again.
+#[test]
+#[ignore]
+fn the_cosine_bound_fails_the_gate() {
+    let model = model();
+    let fixture = fixture();
+    let mut texts = BTreeSet::new();
+    for p in fixture["pairs"].as_array().unwrap() {
+        texts.extend([text(p, "a"), text(p, "b")]);
+    }
+    for t in fixture["triples"].as_array().unwrap() {
+        texts.extend([text(t, "line"), text(t, "paraphrase"), text(t, "opposite")]);
+    }
+    let texts: Vec<String> = texts.into_iter().map(String::from).collect();
+    let vectors = model.embed_batch(&texts).unwrap();
+    let of = |t: &str| &vectors[texts.iter().position(|x| x == t).unwrap()];
+    let lowest = fixture["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["same"] == true && text(p, "kinds") == "text-voice")
+        .map(|p| cosine(of(text(p, "a")), of(text(p, "b"))))
+        .fold(f32::INFINITY, f32::min);
+    for bound in [lowest, 0.70, 0.72, 0.74] {
+        let failed = refuses_opposites(|a, b| cosine(of(a), of(b)) >= bound).unwrap_err();
+        println!("at {bound:.3}:\n{failed}");
+        assert!(failed.contains("opposite joined"), "at {bound}: {failed}");
+    }
 }
 
 /// Prints every pair's score, then Part 3's bar read straight off them: the false joins of the
