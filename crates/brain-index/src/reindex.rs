@@ -368,7 +368,10 @@ impl Index {
             .copied()
             .filter(|&i| !claimed.contains(&records[i].id) && records[i].here)
             .collect();
-        let tx = self.conn.transaction()?;
+        wait_at_gate("BRAIN_TEST_WALKED_GATE");
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for &i in &missed {
             let (rec, id) = (&records[i], records[i].id.to_string());
             if rec.missed {
@@ -419,11 +422,14 @@ impl Index {
             )?;
         }
         // A skip read before the walk began had moved its file into the archive, which the walk
-        // never enters, so a skipped record the walk found was moved back out of it.
-        for c in claims
-            .iter()
-            .filter(|c| c.step != Step::New && records[record_of[&c.id]].skipped)
-        {
+        // never enters, so a skipped record the walk found was moved back out of it. A skip made
+        // again since moved the file before it waited on this write, so the file is looked for
+        // where the walk found it.
+        for c in claims.iter().filter(|c| {
+            c.step != Step::New
+                && records[record_of[&c.id]].skipped
+                && vault.root.join(&seen[c.seen].path).exists()
+        }) {
             tx.execute(
                 "UPDATE store.notes SET kept = NULL WHERE id = ?1 AND kept = 'skipped'",
                 [c.id.to_string()],
