@@ -599,16 +599,8 @@ impl Index {
                 id
             }
             Recognised::New { id } => {
-                let mark = mark::read(root).ok().flatten();
-                // A mark that names a vault brain holds elsewhere came with a copy of its folder,
-                // which takes a mark of its own.
-                let copied = mark.filter(|m| Some(m.id) != id);
-                let mark = mark.map(|m| Mark {
-                    id: id.unwrap_or_else(Uuid::now_v7),
-                    made: m.made,
-                });
-                let vault = new_vault(&tx, "store", root, mark)?;
-                remark = mark.filter(|_| copied.is_some());
+                let (vault, copied) = new_vault_at(&tx, "store", root, id)?;
+                remark = copied;
                 vault
             }
             Recognised::Ask(doubt) => {
@@ -854,6 +846,27 @@ pub(crate) fn new_vault(
         params![id, root],
     )?;
     Ok(id)
+}
+
+/// The row of the vault at `root`, which no row names, as `recognise` gave it: `id` is the one its
+/// mark names when brain holds no vault of that id. Comes with the mark to write once the row is
+/// committed, when the folder's mark came with a copy of another's folder.
+pub(crate) fn new_vault_at(
+    tx: &Transaction<'_>,
+    store: &str,
+    root: &Path,
+    id: Option<Uuid>,
+) -> anyhow::Result<(String, Option<Mark>)> {
+    let mark = mark::read(root).ok().flatten();
+    // A mark that names a vault brain holds elsewhere came with a copy of its folder, which takes
+    // a mark of its own.
+    let copied = mark.filter(|m| Some(m.id) != id);
+    let mark = mark.map(|m| Mark {
+        id: id.unwrap_or_else(Uuid::now_v7),
+        made: m.made,
+    });
+    let vault = new_vault(tx, store, root, mark)?;
+    Ok((vault, mark.filter(|_| copied.is_some())))
 }
 
 /// C1: a new record. `false`, with nothing written, when a record already holds its id or path.

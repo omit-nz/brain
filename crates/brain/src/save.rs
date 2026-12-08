@@ -79,11 +79,9 @@ pub fn after_write(
                 Err(e) => return unrecorded(e),
             };
             // Recorded before the pass, so identity matching never hands this new file to a
-            // record that last held its path. The vault row comes first, as in a pass: a folder
-            // chosen since the last one has none yet.
-            let recorded = idx
-                .vault_row(&vault.root)
-                .and_then(|_| Store::open(&dirs.data)?.saved(vault, made, now, today));
+            // record that last held its path.
+            let recorded =
+                Store::open(&dirs.data).and_then(|mut s| s.saved(vault, made, now, today));
             let indexed = idx.reindex(vault, now);
             if let Ok(r) = &indexed {
                 daemon::forget(dirs, r, now);
