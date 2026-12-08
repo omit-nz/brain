@@ -339,40 +339,38 @@ fn a_room_post_is_refused_however_its_folder_is_written() {
     assert_eq!(read(&h, rel), held);
 }
 
-/// The pass read the note, then the person confirmed, then the pass wrote: the confirm stands.
+/// A pass holds the writer lock after reading a note whose review line the person has since
+/// edited; the confirm waits for it and reads what it wrote, and the confirm's values stand.
 #[test]
 fn a_pass_already_reading_keeps_what_a_confirm_set() {
     let h = home(&[(NOTE, "---\nreview: 2026-01-01\n---\negret nests\n")]);
     let gate = h.home.path().join("gate");
     fs::write(&gate, "").unwrap();
     let waiting = gate.with_extension("waiting");
+    h.put(NOTE, "---\nreview: 2026-02-02\n---\negret nests\n\n");
     let mut pass = h
         .command()
         .arg("index")
         .env("BRAIN_TEST_PASS_GATE", &gate)
         .spawn()
         .unwrap();
-    h.put(NOTE, "---\nreview: 2026-02-02\n---\negret nests\n\n");
     let started = std::time::Instant::now();
     while !waiting.exists() {
         assert!(started.elapsed().as_secs() < 60, "the pass never held");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    // The pass holds the writer lock, so the confirm waits for it and reads what it wrote.
-    let late = std::thread::scope(|s| {
+    let (said, failed) = std::thread::scope(|s| {
         let sent = s.spawn(|| confirm(&h, TODAY, NOTE));
         std::thread::sleep(std::time::Duration::from_millis(300));
         fs::remove_file(&waiting).unwrap();
         sent.join().unwrap()
     });
-    pass.wait().unwrap();
-    assert!(late.1 || late.0.starts_with("Confirmed: "), "{}", late.0);
+    assert!(pass.wait().unwrap().success());
+    assert!(!failed, "{said}");
     h.run(&["index"]);
     let (review, confirmed, _) = record(&h, NOTE);
-    if !late.1 {
-        assert_eq!(review.as_deref(), Some("2027-02-27"));
-        assert_eq!(confirmed.as_deref(), Some("2026-11-29"));
-    }
+    assert_eq!(review.as_deref(), Some("2027-02-27"));
+    assert_eq!(confirmed.as_deref(), Some("2026-11-29"));
 }
 
 #[test]
@@ -470,4 +468,96 @@ fn a_command_refuses_another_vaults_index() {
     let (said, failed) = confirm(&h, TODAY, NOTE);
     assert!(failed, "{said}");
     assert_eq!(record(&h, NOTE).1, None);
+}
+
+/// Step 3 shows a note's words and asks about them, so the confirm that follows checks them.
+#[test]
+fn the_tutorial_checks_the_words_it_showed() {
+    let h = home(&[(NOTE, TEXT)]);
+    let mut m = Mcp::spawn(&h, &[], &["--now", TODAY]);
+    let (step, _) = m.text("tutorial", json!({"step": 3}));
+    assert!(step.contains("is this still true"), "{step}");
+    h.put(NOTE, "---\nowner: robin\n---\negret nests no more\n");
+    h.run(&["index"]);
+    let (said, failed) = m.text("confirm", json!({"target": NOTE}));
+    assert!(
+        failed && said.contains("has changed since brain showed it"),
+        "{said}"
+    );
+}
+
+/// `due` names notes too, so a confirm of one is checked against the words it listed.
+#[test]
+fn due_checks_the_words_it_listed() {
+    let h = home(&[(
+        NOTE,
+        "---\nowner: robin\nreview: 2026-11-01\n---\negret nests\n",
+    )]);
+    let mut m = Mcp::spawn(&h, &[], &["--now", TODAY]);
+    let (listed, _) = m.text("due", json!({}));
+    assert!(listed.contains(NOTE), "{listed}");
+    h.put(
+        NOTE,
+        "---\nowner: robin\nreview: 2026-11-01\n---\negret nests no more\n",
+    );
+    h.run(&["index"]);
+    let (said, failed) = m.text("confirm", json!({"target": NOTE}));
+    assert!(
+        failed && said.contains("has changed since brain showed it"),
+        "{said}"
+    );
+}
+
+/// A record that cannot be read is not an empty one: nothing is cleared on its say-so.
+#[test]
+fn clearing_stops_when_the_record_cannot_be_read() {
+    let h = Home::new();
+    h.init();
+    let source = tempfile::tempdir().unwrap();
+    fs::write(source.path().join("a.md"), "egret nests\n").unwrap();
+    h.run(&[
+        "import",
+        "learning-loop",
+        "--from",
+        source.path().to_str().unwrap(),
+        "--no-ll-config",
+    ]);
+    h.run(&["index"]);
+    let held = read(&h, "a.md");
+    fs::remove_file(h.store_db()).unwrap();
+    fs::create_dir(h.store_db()).unwrap();
+    let out = h
+        .brain()
+        .args([
+            "import",
+            "clear-review-dates",
+            "--apply",
+            "--imported-on",
+            "2026-11-01",
+        ])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("needs to update its record"), "{said}");
+    assert_eq!(read(&h, "a.md"), held);
+}
+
+/// The words shown are checked whatever way the confirm names the note.
+#[test]
+fn a_note_named_by_its_id_is_checked_like_one_named_by_its_path() {
+    let h = home(&[(NOTE, TEXT)]);
+    let mut m = Mcp::spawn(&h, &[], &["--now", TODAY]);
+    let (found, _) = m.text("search_my_brain", json!({"query": "egret"}));
+    assert!(found.contains(NOTE), "{found}");
+    let id: String = rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row("SELECT id FROM notes WHERE path = ?1", [NOTE], |r| r.get(0))
+        .unwrap();
+    h.put(NOTE, "---\nowner: robin\n---\negret nests no more\n");
+    h.run(&["index"]);
+    let (said, failed) = m.text("confirm", json!({"target": id}));
+    assert!(
+        failed && said.contains("has changed since brain showed it"),
+        "{said}"
+    );
 }
