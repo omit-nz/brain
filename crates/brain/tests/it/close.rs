@@ -231,3 +231,43 @@ fn the_link_tool_asks_first() {
         "Record that one note repeats, corrects or replaces another. Ask the person one plain question first; call it only when they say yes."
     );
 }
+
+/// link reads a file's `corrects:` line by the rule search does: any case, a path or an id.
+#[test]
+fn a_linked_correction_keeps_a_line_named_in_another_case() {
+    let id = "019af0a2-6c1e-7a52-9d3b-3c5e2f1a4b7d";
+    let h = indexed(&[
+        ("a.md", "gate one\n"),
+        ("b.md", "gate two\n"),
+        ("c.md", &format!("---\nid: {id}\n---\ngate four\n")),
+        ("fix.md", "---\ncorrects: A.md\n---\ngate three\n"),
+        (
+            "fix2.md",
+            &format!("---\ncorrects: {}\n---\ngate five\n", id.to_uppercase()),
+        ),
+    ]);
+    assert_eq!(overtaken(&h, "gate", "a.md").as_deref(), Some("fix.md"));
+    assert_eq!(overtaken(&h, "gate", "c.md").as_deref(), Some("fix2.md"));
+    h.run(&["link", "fix.md", "corrects", "b.md"]);
+    h.run(&["link", "fix2.md", "corrects", "b.md"]);
+    assert_eq!(overtaken(&h, "gate", "a.md").as_deref(), Some("fix.md"));
+    assert_eq!(overtaken(&h, "gate", "c.md").as_deref(), Some("fix2.md"));
+}
+
+#[test]
+fn a_note_cannot_be_linked_to_itself() {
+    let h = indexed(&[
+        ("a.md", "---\ncorrects: b.md\n---\ngate one\n"),
+        ("b.md", "gate two\n"),
+    ]);
+    let (said, err) = Mcp::start(&h).text(
+        "link",
+        json!({ "from": "a.md", "kind": "corrects", "to": "a.md" }),
+    );
+    assert!(err && said.contains("cannot be linked to itself"), "{said}");
+    let rows: i64 = rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM supersessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}

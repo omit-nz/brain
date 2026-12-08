@@ -278,6 +278,15 @@ impl Index {
         Ok(out)
     }
 
+    /// The note a `corrects:` line names, by the rule search reads it with.
+    pub fn corrected(
+        &self,
+        line: &str,
+        today: jiff::civil::Date,
+    ) -> anyhow::Result<Option<uuid::Uuid>> {
+        Ok(recent::corrected(&self.named("notes", today)?, line))
+    }
+
     /// Whether the index holds the note as the file `hash` names.
     pub fn holds(&self, id: &uuid::Uuid, hash: &[u8; 32]) -> anyhow::Result<bool> {
         Ok(self.conn.query_row(

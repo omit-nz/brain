@@ -601,7 +601,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Link { from, kind, to } => {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
             let kind = kind.link();
-            let (from, to) = save::link(dirs, &vault, &from, kind, &to, clock.now())?;
+            let (from, to) =
+                save::link(dirs, &vault, &from, kind, &to, clock.today(), clock.now())?;
             let kind = kind.as_str().replace('_', "-");
             println!(
                 "{}",

@@ -820,6 +820,52 @@ fn a_ring_of_copies_ends() {
     link(&f, "fix.md", CopyOf, "a.md");
     let m = marks(&idx, Scope::Mine);
     assert_eq!(by(&m, "fix.md"), None);
+    assert_eq!(by(&m, "a.md"), Some("fix.md"));
+    assert_eq!(by(&m, "b.md"), Some("fix.md"));
+}
+
+#[test]
+fn a_copy_that_corrects_the_correction_is_not_marked_by_it() {
+    let (f, idx) = gate_fixture(&[
+        (
+            "o.md",
+            "the gate code is 1234
+",
+        ),
+        (
+            "c.md",
+            "a copy: the gate code is 1234
+",
+        ),
+        ("x.md", "---\ncorrects: o.md\n---\nthe gate code is 9999\n"),
+    ]);
+    link(&f, "c.md", CopyOf, "o.md");
+    link(&f, "c.md", Corrects, "x.md");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "c.md"), None);
+    assert_eq!(by(&m, "x.md"), Some("c.md"));
+}
+
+#[test]
+fn a_copy_keeps_a_mark_its_original_outranks() {
+    let (f, idx) = gate_fixture(&[
+        (
+            "c.md",
+            "---\ndate: 2026-01-01\n---\na copy: the gate code is 1234\n",
+        ),
+        (
+            "o.md",
+            "---\ndate: 2026-03-01\n---\nthe gate code is 1234\n",
+        ),
+        (
+            "y.md",
+            "---\ndate: 2026-01-02\nsupersedes: c.md\n---\nthe gate code is 9999\n",
+        ),
+    ]);
+    link(&f, "c.md", CopyOf, "o.md");
+    link(&f, "o.md", Corrects, "c.md");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "c.md"), Some("y.md"));
 }
 
 #[test]
@@ -854,6 +900,24 @@ fn a_new_note_at_a_corrected_path_is_not_marked() {
     f.pass(&mut idx);
     let m = marks(&idx, Scope::Mine);
     assert_eq!(by(&m, "moved.md"), Some("fix.md"));
+    assert_eq!(by(&m, "target.md"), None);
+}
+
+#[test]
+fn a_new_note_at_a_deleted_corrected_path_is_not_marked() {
+    let (f, mut idx) = gate_fixture(&[
+        ("target.md", "the gate code is 1234\n"),
+        (
+            "fix.md",
+            "---\ncorrects: target.md\n---\nthe gate code is 9999\n",
+        ),
+    ]);
+    link(&f, "fix.md", Corrects, "target.md");
+    std::fs::remove_file(f.vault.path().join("target.md")).unwrap();
+    f.pass(&mut idx);
+    f.put("target.md", "a new note about the gate\n");
+    f.pass(&mut idx);
+    let m = marks(&idx, Scope::Mine);
     assert_eq!(by(&m, "target.md"), None);
 }
 
