@@ -438,32 +438,29 @@ fn email(label: &str) -> bool {
     })
 }
 
-/// 7 to 15 digits after spaces, dashes and brackets go, with a sign of a phone number about
-/// them: a leading `tel:` or `+`, a separator, or 9 or more digits. A date is not one, and since
-/// `.` is not a separator, neither is a version.
+/// A run of 7 to 15 digits anywhere in the label, spaces, dashes and brackets between them, with
+/// a sign of a phone number about it: a `tel:` or `+` before it, a separator inside it, or 9 or
+/// more digits. A date is not one, and since `.` is not a separator, neither is a version.
 fn phone(label: &str) -> bool {
-    let date = label.len() >= 10
-        && label.bytes().take(10).enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            _ => b.is_ascii_digit(),
-        });
-    let number = label.strip_prefix("tel:").unwrap_or(label);
-    let digits: Vec<char> = number
-        .strip_prefix('+')
-        .unwrap_or(number)
-        .chars()
-        .filter(|&c| {
-            !(c.is_whitespace()
-                || matches!(c, '(' | ')')
-                || get_general_category(c) == GeneralCategory::DashPunctuation)
+    use GeneralCategory::*;
+    let separator = |c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')') || get_general_category(c) == DashPunctuation
+    };
+    label
+        .replace("tel:", "+")
+        .split(|c: char| !(c == '+' || separator(c) || get_general_category(c) == DecimalNumber))
+        .flat_map(|run| run.split('+').enumerate())
+        .any(|(pluses, run)| {
+            let run = run.trim_matches(separator);
+            let date = run.len() >= 10
+                && run.bytes().take(10).enumerate().all(|(i, b)| match i {
+                    4 | 7 => b == b'-',
+                    _ => b.is_ascii_digit(),
+                });
+            let digits = run.chars().filter(|&c| !separator(c)).count();
+            let marked = pluses > 0 || digits < run.chars().count();
+            !date && (7..=15).contains(&digits) && (marked || digits >= 9)
         })
-        .collect();
-    // A removed prefix or separator leaves fewer characters than the label had.
-    let marked = digits.len() < label.chars().count();
-    !date
-        && (7..=15).contains(&digits.len())
-        && digits.iter().all(char::is_ascii_digit)
-        && (marked || digits.len() >= 9)
 }
 
 /// Writes a number with no fractional part as an integer, so `212.0` and `212` hash alike.
