@@ -1,0 +1,348 @@
+//! Sources: each due source's program run on a thread of its own, and each finished run taken
+//! into the store by the daemon loop, so a slow source never delays another or a save.
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use brain::out::terminal;
+use brain_index::items::{self, End, FLOOD, Outcome, Run, read_run};
+use brain_index::store::{Feed, SOURCES, Store};
+use brain_platform::process::{self, Ended, Ran, Stderr};
+use jiff::Timestamp;
+
+use crate::daemon::test_ms;
+
+/// No source runs more often than every this many minutes.
+pub const LEAST_MINS: u32 = 5;
+/// A run still going after this long is killed and counted as failed.
+pub const LIMIT: Duration = Duration::from_secs(300);
+/// A source that has failed this many runs in a row is said until a run is taken.
+pub const FAILED_TO_SAY: i64 = 3;
+
+/// A run that ended, sent back to the loop to be taken.
+struct Finished {
+    feed: i64,
+    name: String,
+    started_from: Option<String>,
+    ran: Result<Run, End>,
+}
+
+pub struct Runner {
+    home: PathBuf,
+    version: String,
+    running: HashSet<i64>,
+    sent: Sender<Finished>,
+    finished: Receiver<Finished>,
+}
+
+/// The environment a source's program gets: the person's home, the system's search path and
+/// what it needs of the system to run, and the cursor its last taken run printed.
+pub fn env(home: &Path, cursor: Option<&str>) -> Vec<(&'static str, OsString)> {
+    let mut env = process::system_env(home);
+    env.push(("BRAIN_SOURCE_CURSOR", cursor.unwrap_or_default().into()));
+    env
+}
+
+/// The length of one of `every_mins`' minutes.
+fn minute() -> Duration {
+    test_ms("BRAIN_TEST_MINUTE_MS").unwrap_or(Duration::from_secs(60))
+}
+
+/// How long until `feed` is due, zero when it is; `None` while it is held. A clock set back
+/// before its last start leaves it due, so no source waits out the gap.
+fn due_in(feed: &Feed, version: &str, now: Timestamp) -> Option<Duration> {
+    if feed.held_restored || feed.held_newer.as_deref() == Some(version) {
+        return None;
+    }
+    let every = minute() * feed.every_mins.max(LEAST_MINS);
+    let since = feed.last_tried.map_or(Ok(Duration::MAX), |tried| {
+        Duration::try_from(now.duration_since(tried))
+    });
+    Some(every.saturating_sub(since.unwrap_or(Duration::MAX)))
+}
+
+/// What the person is told of the sources: one line for each that keeps failing, is held, or
+/// flooded.
+fn notice(feeds: &[Feed]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for feed in feeds {
+        let name = &feed.name;
+        if feed.failed_runs >= FAILED_TO_SAY {
+            let end = feed.last_end.as_deref().unwrap_or_default();
+            lines.push(format!(
+                "the source {name} keeps failing; how its last run ended: {end}"
+            ));
+        }
+        if feed.held_newer.is_some() {
+            lines.push(format!(
+                "the source {name} printed what this brain does not know, so it needs a brain update"
+            ));
+        }
+        if feed.held_restored {
+            lines.push(format!(
+                "brain was restored from a copy, so the source {name} waits for a new yes"
+            ));
+        }
+        if feed.flooded {
+            lines.push(format!(
+                "the source {name} printed more than {FLOOD} records in its last run"
+            ));
+        }
+    }
+    lines
+}
+
+impl Runner {
+    /// `home` is the person's home folder; `version` is this brain's, which a debug build lets
+    /// `BRAIN_TEST_VERSION` replace.
+    pub fn start(home: PathBuf, version: &'static str) -> Runner {
+        let version = cfg!(debug_assertions)
+            .then(|| std::env::var("BRAIN_TEST_VERSION").ok())
+            .flatten()
+            .unwrap_or_else(|| version.to_string());
+        let (sent, finished) = mpsc::channel();
+        Runner {
+            home,
+            version,
+            running: HashSet::new(),
+            sent,
+            finished,
+        }
+    }
+
+    /// Takes every finished run, starts every due source, and says the sources that need the
+    /// person. Never waits on a run.
+    pub fn turn(&mut self, store: &Store, now: Timestamp) -> anyhow::Result<()> {
+        for run in self.finished.try_iter() {
+            self.running.remove(&run.feed);
+            let from = run.started_from.as_deref();
+            let said = match items::take(store, run.feed, from, run.ran, &self.version, now) {
+                Ok(Some(Outcome::Taken(c))) => format!(
+                    "{} taken, {} unchanged, {} refused",
+                    c.taken, c.unchanged, c.refused
+                ),
+                Ok(Some(Outcome::HeldNewer(what))) => {
+                    format!("held for a brain update, it printed {what}")
+                }
+                Ok(Some(Outcome::Failed(end))) => format!("failed, {end}"),
+                Ok(None) => "not taken, the source changed while it ran".into(),
+                // Rolled back, and counted as any failed run is.
+                Err(e) => {
+                    let end = End::NotKept;
+                    items::take(store, run.feed, from, Err(end), &self.version, now)?;
+                    format!("failed, {end}: {e:#}")
+                }
+            };
+            eprintln!("{}", terminal(&format!("source {}: {said}", run.name)));
+        }
+        let feeds = store.feeds()?;
+        for feed in &feeds {
+            if !self.running.contains(&feed.id)
+                && due_in(feed, &self.version, now) == Some(Duration::ZERO)
+            {
+                // Before it runs, so a run that cannot be taken never makes it due again early.
+                store.tried(feed.id, now)?;
+                self.run(feed.clone(), store.item_key()?);
+            }
+        }
+        match notice(&feeds).join("\n") {
+            lines if lines.is_empty() => store.withdraw(SOURCES),
+            lines => store.raise(SOURCES, &lines),
+        }
+    }
+
+    /// How long until a source not running is due, or one running falls due; `None` when none
+    /// will be. A run that outlasts its source's every is waited for, not polled.
+    pub fn next_due(&self, store: &Store, now: Timestamp) -> Option<Duration> {
+        self.soonest(&store.feeds().ok()?, now)
+    }
+
+    fn soonest(&self, feeds: &[Feed], now: Timestamp) -> Option<Duration> {
+        feeds
+            .iter()
+            .filter_map(|feed| {
+                let left = due_in(feed, &self.version, now)?;
+                (!left.is_zero() || !self.running.contains(&feed.id)).then_some(left)
+            })
+            .min()
+    }
+
+    /// Runs `feed` once on a thread of its own, read there with `key`, its end sent to the loop.
+    fn run(&mut self, feed: Feed, key: [u8; 32]) {
+        self.running.insert(feed.id);
+        let env = env(&self.home, feed.cursor.as_deref());
+        let sent = self.sent.clone();
+        let limit = test_ms("BRAIN_TEST_SOURCE_LIMIT_MS").unwrap_or(LIMIT);
+        thread::spawn(move || {
+            let ran = match process::run_child(&feed.command, &env, limit, Stderr::Drop) {
+                Ok(Ran {
+                    ended: Ended::Exit(0),
+                    stdout,
+                }) => String::from_utf8(stdout)
+                    .map(|out| read_run(&out, &key))
+                    .map_err(|_| End::Unreadable),
+                Ok(Ran { ended, .. }) => Err(match ended {
+                    Ended::Exit(code) => End::Exit(code),
+                    Ended::Signal => End::Signal,
+                    Ended::TimedOut => End::TimedOut,
+                    Ended::TooMuchOutput => End::TooMuchOutput,
+                }),
+                Err(_) => Err(End::NotStarted),
+            };
+            // The loop has gone only when the daemon is going too.
+            let _ = sent.send(Finished {
+                feed: feed.id,
+                name: feed.name,
+                started_from: feed.cursor,
+                ran,
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: &str = "2026-12-08T12:00:00Z";
+
+    fn now() -> Timestamp {
+        NOW.parse().unwrap()
+    }
+
+    fn minutes_ago(m: i64) -> Option<Timestamp> {
+        Some(now() - jiff::SignedDuration::from_mins(m))
+    }
+
+    fn feed(id: i64) -> Feed {
+        Feed {
+            id,
+            name: format!("source{id}"),
+            personal: false,
+            command: vec!["/bin/true".into()],
+            every_mins: 15,
+            cursor: None,
+            held_newer: None,
+            held_restored: false,
+            failed_runs: 0,
+            last_end: None,
+            flooded: false,
+            last_tried: None,
+        }
+    }
+
+    fn runner() -> Runner {
+        Runner::start(PathBuf::from("/home/someone"), "1.2.3")
+    }
+
+    #[test]
+    fn a_source_is_due_every_its_minutes_from_its_last_start() {
+        let mut f = feed(1);
+        assert_eq!(due_in(&f, "1.2.3", now()), Some(Duration::ZERO));
+        f.last_tried = minutes_ago(10);
+        assert_eq!(
+            due_in(&f, "1.2.3", now()),
+            Some(Duration::from_secs(5 * 60))
+        );
+        f.last_tried = minutes_ago(15);
+        assert_eq!(due_in(&f, "1.2.3", now()), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn no_source_is_due_more_often_than_the_least() {
+        let mut f = feed(1);
+        f.every_mins = 1;
+        f.last_tried = minutes_ago(2);
+        assert_eq!(
+            due_in(&f, "1.2.3", now()),
+            Some(Duration::from_secs(3 * 60))
+        );
+    }
+
+    #[test]
+    fn a_clock_set_back_leaves_a_source_due() {
+        let mut f = feed(1);
+        f.last_tried = minutes_ago(-60);
+        assert_eq!(due_in(&f, "1.2.3", now()), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_held_source_is_never_due_until_brain_is_updated_or_it_is_said_yes_to() {
+        let mut f = feed(1);
+        f.held_newer = Some("1.2.3".into());
+        assert_eq!(due_in(&f, "1.2.3", now()), None);
+        assert_eq!(due_in(&f, "1.2.4", now()), Some(Duration::ZERO));
+        let mut f = feed(1);
+        f.held_restored = true;
+        assert_eq!(due_in(&f, "1.2.3", now()), None);
+    }
+
+    #[test]
+    fn the_soonest_is_the_next_due_or_running_source_still_to_fall_due() {
+        let mut r = runner();
+        let mut later = feed(1);
+        later.last_tried = minutes_ago(5);
+        let mut sooner = feed(2);
+        sooner.last_tried = minutes_ago(14);
+        assert_eq!(
+            r.soonest(&[later.clone(), sooner.clone()], now()),
+            Some(Duration::from_secs(60))
+        );
+        r.running.insert(2);
+        assert_eq!(
+            r.soonest(&[later.clone(), sooner.clone()], now()),
+            Some(Duration::from_secs(60))
+        );
+        // Running past its due time, it is waited for rather than woken for every turn.
+        sooner.last_tried = minutes_ago(20);
+        assert_eq!(
+            r.soonest(&[later.clone(), sooner.clone()], now()),
+            Some(Duration::from_secs(10 * 60))
+        );
+        r.running.clear();
+        assert_eq!(r.soonest(&[later, sooner], now()), Some(Duration::ZERO));
+        let mut held = feed(3);
+        held.held_restored = true;
+        assert_eq!(r.soonest(&[held], now()), None);
+    }
+
+    #[test]
+    fn the_notice_names_each_source_that_needs_the_person() {
+        let mut failing = feed(1);
+        failing.failed_runs = FAILED_TO_SAY - 1;
+        failing.last_end = Some("exit code 3".into());
+        assert!(notice(std::slice::from_ref(&failing)).is_empty());
+        failing.failed_runs = FAILED_TO_SAY;
+        let mut newer = feed(2);
+        newer.held_newer = Some("1.2.3".into());
+        let mut restored = feed(3);
+        restored.held_restored = true;
+        let mut flooded = feed(4);
+        flooded.flooded = true;
+        assert_eq!(
+            notice(&[failing, newer, restored, flooded, feed(5)]),
+            [
+                "the source source1 keeps failing; how its last run ended: exit code 3",
+                "the source source2 printed what this brain does not know, so it needs a brain update",
+                "brain was restored from a copy, so the source source3 waits for a new yes",
+                "the source source4 printed more than 10000 records in its last run",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_source_gets_its_cursor_or_an_empty_one() {
+        let home = Path::new("/home/someone");
+        let cursor = |env: Vec<(&'static str, OsString)>| {
+            env.into_iter()
+                .find(|(name, _)| *name == "BRAIN_SOURCE_CURSOR")
+                .map(|(_, value)| value)
+        };
+        assert_eq!(cursor(env(home, Some("page-2"))), Some("page-2".into()));
+        assert_eq!(cursor(env(home, None)), Some("".into()));
+    }
+}

@@ -9,6 +9,7 @@ mod config;
 mod connect;
 mod daemon;
 mod extension;
+mod feeds;
 mod gaps;
 mod hook;
 mod hours_bridge;

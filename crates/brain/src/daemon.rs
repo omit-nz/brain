@@ -37,7 +37,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use crate::{feeds, gaps, hours_bridge, hours_cmd, plugin, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -522,6 +522,9 @@ fn serve(
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
+    let home = std::env::home_dir().context("this computer names no home folder")?;
+    let mut runner = feeds::Runner::start(home, env!("CARGO_PKG_VERSION"));
+    let mut sources_said = None;
     let store = usage::store(dirs);
     let mut passes = 0u64;
     let mut due = true;
@@ -749,6 +752,16 @@ fn serve(
                 hours_said = said;
             }
         }
+        let sources = Store::open(&dirs.data).and_then(|store| {
+            runner.turn(&store, clock.now())?;
+            Ok(runner.next_due(&store, clock.now()))
+        });
+        let said = sources.as_ref().err().map(|e| format!("sources: {e:#}"));
+        if said.is_some() && said != sources_said {
+            eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+        }
+        sources_said = said;
+        let sources_due = sources.ok().flatten().map(|due| Instant::now() + due);
         if polled {
             last_request = Some(Instant::now());
             // A request left since the look above waits for the next poll, and its pass.
@@ -808,6 +821,9 @@ fn serve(
                 .min(asked.unwrap_or_default())
                 .min(next_sessions.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
+                .min(sources_due.map_or(Duration::MAX, |t| {
+                    t.saturating_duration_since(Instant::now())
+                }))
         };
         let mut events = Vec::new();
         match rx.recv_timeout(wait) {

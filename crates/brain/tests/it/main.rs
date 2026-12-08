@@ -11,6 +11,9 @@ mod due;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
 mod extension;
+// Sources in the tests are shell scripts.
+#[cfg(unix)]
+mod feeds;
 mod follow;
 mod gaps;
 mod hook;

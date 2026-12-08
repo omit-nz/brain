@@ -158,11 +158,35 @@ pub fn system_path() -> OsString {
 /// `%SystemRoot%\System32;%SystemRoot%`, expanded: a child's search path is not.
 #[cfg(not(unix))]
 pub fn system_path() -> OsString {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let root = system_root();
     let mut path = root.clone();
     path.push(r"\System32;");
     path.push(root);
     path
+}
+
+#[cfg(not(unix))]
+fn system_root() -> OsString {
+    std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())
+}
+
+/// What a child needs to run as the person whose home folder is `home`: `HOME` and
+/// `system_path`.
+#[cfg(unix)]
+pub fn system_env(home: &Path) -> Vec<(&'static str, OsString)> {
+    vec![("HOME", home.into()), ("PATH", system_path())]
+}
+
+/// `HOME` and `system_path`, with `SystemRoot`, without which CPython and Winsock fail, and
+/// `USERPROFILE`, where Windows programs look for the home folder.
+#[cfg(not(unix))]
+pub fn system_env(home: &Path) -> Vec<(&'static str, OsString)> {
+    vec![
+        ("HOME", home.into()),
+        ("PATH", system_path()),
+        ("SystemRoot", system_root()),
+        ("USERPROFILE", home.into()),
+    ]
 }
 
 /// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked
@@ -183,4 +207,33 @@ pub fn reader_gone(fd: impl std::os::fd::AsFd) -> bool {
 #[cfg(not(unix))]
 pub fn reader_gone<T>(_: T) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_runs_with_home_and_the_system_path_only() {
+        let env = system_env(Path::new("/home/someone"));
+        assert_eq!(
+            env,
+            [
+                ("HOME", OsString::from("/home/someone")),
+                ("PATH", system_path()),
+            ]
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn a_windows_child_also_gets_the_system_root_and_its_profile() {
+        let home = Path::new(r"C:\Users\someone");
+        let env = system_env(home);
+        let names: Vec<&str> = env.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["HOME", "PATH", "SystemRoot", "USERPROFILE"]);
+        assert_eq!(env[3].1, OsString::from(home));
+        assert_eq!(env[2].1, system_root());
+    }
 }

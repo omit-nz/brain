@@ -36,8 +36,10 @@ pub const MOVED: &str = "moved";
 /// The notice that a pass cannot tell which folder is the vault, so no note is read until a
 /// person says.
 pub const DOUBT: &str = "doubt";
+/// The notice of the sources that keep failing, are held or flooded.
+pub const SOURCES: &str = "sources";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 3] = [SILENT_SHARED, MOVED, DOUBT];
+pub const NOTICES: [&str; 4] = [SILENT_SHARED, MOVED, DOUBT, SOURCES];
 
 /// A place a notice is said, once at each.
 #[derive(Debug, Clone, Copy)]
@@ -164,6 +166,17 @@ pub struct Feed {
     pub id: i64,
     pub name: String,
     pub personal: bool,
+    pub command: Vec<String>,
+    pub every_mins: u32,
+    pub cursor: Option<String>,
+    /// The brain version that held it as newer than itself.
+    pub held_newer: Option<String>,
+    pub held_restored: bool,
+    pub failed_runs: i64,
+    /// How the last failed run ended.
+    pub last_end: Option<String>,
+    pub flooded: bool,
+    pub last_tried: Option<Timestamp>,
 }
 
 impl Store {
@@ -389,20 +402,57 @@ impl Store {
     }
 
     pub fn feed(&self, name: &str) -> anyhow::Result<Option<Feed>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT id, name, personal FROM feeds WHERE name = ?1",
-                [name],
-                |r| {
-                    Ok(Feed {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        personal: r.get(2)?,
-                    })
-                },
-            )
-            .optional()?)
+        Ok(self.feeds_where("WHERE name = ?1", [name])?.pop())
+    }
+
+    /// Every source, by name.
+    pub fn feeds(&self) -> anyhow::Result<Vec<Feed>> {
+        self.feeds_where("", [])
+    }
+
+    fn feeds_where(&self, filter: &str, args: impl rusqlite::Params) -> anyhow::Result<Vec<Feed>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT id, name, personal, command, every_mins, cursor, held_newer, held_restored,
+                    failed_runs, last_end, flooded, last_tried
+             FROM feeds {filter} ORDER BY name"
+        ))?;
+        let rows = st.query_map(args, |r| {
+            let feed = Feed {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                personal: r.get(2)?,
+                command: Vec::new(),
+                every_mins: r.get(4)?,
+                cursor: r.get(5)?,
+                held_newer: r.get(6)?,
+                held_restored: r.get(7)?,
+                failed_runs: r.get(8)?,
+                last_end: r.get(9)?,
+                flooded: r.get(10)?,
+                last_tried: None,
+            };
+            Ok((
+                feed,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(11)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (mut feed, command, tried) = row?;
+            feed.command = serde_json::from_str(&command)?;
+            feed.last_tried = tried.map(|t| t.parse()).transpose()?;
+            Ok(feed)
+        })
+        .collect()
+    }
+
+    /// Records that a run of the source `feed` started at `now`.
+    pub fn tried(&self, feed: i64, now: Timestamp) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE feeds SET last_tried = ?2 WHERE id = ?1",
+            params![feed, now.to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn add_feed(
@@ -645,8 +695,9 @@ pub fn set_aside(data: &Path) -> Vec<String> {
 }
 
 /// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's
-/// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
-/// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
+/// schema beside the store and never in `store-copies/`, with no shared folder (spec: "never
+/// restored from a copy") and every source held until a new yes, since the copy may hold a yes
+/// taken back since. The index is kept: a pass drops every row whose record the copy lacks.
 pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
     let built = data.join(files::building(files::STORE));
     for copy in copies(&data.join(files::COPIES))? {
@@ -658,6 +709,7 @@ pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
         drop(conn);
         let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        conn.execute("UPDATE feeds SET held_restored = 1", [])?;
         conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

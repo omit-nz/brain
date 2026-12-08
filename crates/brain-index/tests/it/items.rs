@@ -1075,6 +1075,8 @@ fn each_end_is_said() {
         (End::NoCursor, "no cursor line"),
         (End::TooMuchOutput, "too much output"),
         (End::Unreadable, "output that is not text"),
+        (End::NotStarted, "could not start"),
+        (End::NotKept, "brain could not keep its run"),
     ] {
         f.take_ran(feed, Err(end));
         assert_eq!(f.feed_row(feed).3.as_deref(), Some(said));

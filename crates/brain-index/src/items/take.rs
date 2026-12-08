@@ -1,6 +1,8 @@
 //! A source's run taken into the store in one transaction: each record a revision of its item,
 //! taken, unchanged or refused, and each measure a point of its series.
 
+use std::fmt;
+
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -40,6 +42,25 @@ pub enum End {
     NoCursor,
     TooMuchOutput,
     Unreadable,
+    /// The program could not be started.
+    NotStarted,
+    /// The store refused what it printed, so none of it was kept.
+    NotKept,
+}
+
+impl fmt::Display for End {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            End::Exit(code) => write!(f, "exit code {code}"),
+            End::Signal => f.write_str("killed by a signal"),
+            End::TimedOut => f.write_str("timed out"),
+            End::NoCursor => f.write_str("no cursor line"),
+            End::TooMuchOutput => f.write_str("too much output"),
+            End::Unreadable => f.write_str("output that is not text"),
+            End::NotStarted => f.write_str("could not start"),
+            End::NotKept => f.write_str("brain could not keep its run"),
+        }
+    }
 }
 
 /// Takes the run of `feed` that started from the cursor `started_from`: `None`, and nothing
@@ -67,17 +88,9 @@ pub fn take(
     let ran = ran.and_then(|run| run.cursor.map(|c| (run.lines, c)).ok_or(End::NoCursor));
     let outcome = match ran {
         Err(end) => {
-            let said = match end {
-                End::Exit(code) => format!("exit code {code}"),
-                End::Signal => "killed by a signal".into(),
-                End::TimedOut => "timed out".into(),
-                End::NoCursor => "no cursor line".into(),
-                End::TooMuchOutput => "too much output".into(),
-                End::Unreadable => "output that is not text".into(),
-            };
             tx.execute(
                 "UPDATE feeds SET failed_runs = failed_runs + 1, last_end = ?2 WHERE id = ?1",
-                params![feed, said],
+                params![feed, end.to_string()],
             )?;
             Outcome::Failed(end)
         }
