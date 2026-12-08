@@ -19,7 +19,7 @@ owner=robinslange
 # which run at every build. Dependencies are not held: ci builds every pull request's anyway.
 # Matched in any case, as macOS and Windows read them, and a folder by its name alone, so a link in
 # its place is held too.
-held='^(\.github|\.githooks|plugin|pkg|mcpb|scripts|crates/brain/src/keys|\.config)(/|$)|^crates/brain/src/(update|plugin)\.rs$|^\.gitleaks|(^|/)(\.cargo(/|$)|\.gitattributes$|build\.rs$|rust-toolchain(\.toml)?$)'
+held='^(\.github|\.githooks|plugin|pkg|mcpb|scripts|crates/brain/src/keys|\.config)(/|$)|^crates/(brain/src/(update|plugin)|brain-platform/src/codesign)\.rs$|^\.gitleaks|(^|/)(\.cargo(/|$)|\.gitattributes$|build\.rs$|rust-toolchain(\.toml)?$)'
 
 # A name outside these may be quoted or cut by whatever reads it, so it is never trusted.
 plain='^[A-Za-z0-9._/-]+$'

@@ -124,7 +124,7 @@ check "with nothing labelled, nothing but the list is asked" "$(wc -l <"$work/lo
 for path in .github/workflows/ci.yml .githooks/pre-commit plugin/hooks.json scripts/install.sh \
   scripts/sign-macos.sh pkg/scripts/postinstall mcpb/manifest.json crates/brain/src/keys/release.pub \
   crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore .gitleaks.toml rust-toolchain.toml rust-toolchain \
-  crates/brain/src/update.rs crates/brain/src/plugin.rs .gitattributes docs/.gitattributes \
+  crates/brain/src/update.rs crates/brain/src/plugin.rs crates/brain-platform/src/codesign.rs .gitattributes docs/.gitattributes \
   .cargo/config.toml crates/brain/.cargo/config.toml build.rs crates/brain-index/build.rs crates/brain/rust-toolchain.toml \
   scripts .cargo crates/brain/.cargo .CARGO/config.toml Rust-Toolchain Scripts/x.sh .GitHub/workflows/x.yml; do
   fresh
@@ -351,7 +351,8 @@ for path in docs/scripts/x.md plugins/meet/Sources/x.swift .configure/x scriptsx
   crates/brain/src/update.rs.md docs/x.cargo/y .cargox/config.toml \
   docs/my-rust-toolchain.toml docs/rust-toolchain-notes.md docs/x.gitattributes docs/.gitattributes.md docs/build.rs.md \
   docs/.gitleaks.md docs/crates/brain/src/update.rs xgithub/x xgithooks/x xconfig/x crates/brain/src/update_rs \
-  xgitleaks xcargo/x docs/xgitattributes docs/build_rs docs/rust-toolchain_toml; do
+  xgitleaks xcargo/x docs/xgitattributes docs/build_rs docs/rust-toolchain_toml \
+  docs/crates/brain-platform/src/codesign.rs crates/brain-platform/src/codesign_rs; do
   check "a look-alike path $path is merged" "$(printf '%s\n' "$path" | "$automerge" decide robinslange false)" merge
 done
 
