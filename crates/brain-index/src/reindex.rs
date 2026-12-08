@@ -863,8 +863,9 @@ pub(crate) fn new_vault(
 }
 
 /// The row of the vault at `root`, which no row names, as `recognise` gave it: `id` is the one its
-/// mark names when brain holds no vault of that id. Comes with the mark to write once the row is
-/// committed, when the folder's mark came with a copy of another's folder.
+/// mark names when brain holds no vault of that id, and the folder's identity is kept so a move is
+/// followed. Comes with the mark to write once the row is committed, when the folder's mark came
+/// with a copy of another's folder.
 pub(crate) fn new_vault_at(
     tx: &Transaction<'_>,
     store: &str,
@@ -880,6 +881,7 @@ pub(crate) fn new_vault_at(
         made: m.made,
     });
     let vault = new_vault(tx, store, root, mark)?;
+    vaults::refresh(tx, store, &vault, root)?;
     Ok((vault, mark.filter(|_| copied.is_some())))
 }
 
