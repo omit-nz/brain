@@ -2004,3 +2004,261 @@ fn a_tick_held_up_costs_the_daemon_no_cpu() {
     let used = cpu_seconds(d.child.id()) - before;
     assert!(used < 1.0, "{used} CPU seconds in 3: {}", d.stderr());
 }
+
+/// Stuck work in the daemon: it sleeps to the earliest `stuck_at`, takes what the watcher hears
+/// and, at start, what was written while it was down.
+mod stuck {
+    use std::fs;
+
+    use brain_index::activity::{Activity, Stuck, WorkRow};
+    use brain_platform::clock::{Clock, SystemClock};
+    use jiff::SignedDuration;
+
+    use super::{Daemon, until};
+    use crate::Home;
+
+    fn home() -> Home {
+        let h = Home::new();
+        h.init();
+        h
+    }
+
+    fn store(h: &Home) -> Activity {
+        Activity::open(&h.home.path().join("data/activity.db")).unwrap()
+    }
+
+    fn stalls(h: &Home) -> Vec<Stuck> {
+        store(h).open_stuck().unwrap()
+    }
+
+    fn work(h: &Home, key: &str) -> Option<WorkRow> {
+        store(h).work(key).unwrap()
+    }
+
+    fn put(h: &Home, line: &str) {
+        h.brain()
+            .args(["stuck", "put"])
+            .write_stdin(line)
+            .assert()
+            .success();
+    }
+
+    /// pr:1, past its date `secs` from now, in whole seconds, as the store keeps milliseconds.
+    fn dated(h: &Home, secs: i64) -> jiff::Timestamp {
+        let by = (SystemClock.now() + SignedDuration::from_secs(secs))
+            .round(jiff::Unit::Second)
+            .unwrap();
+        put(
+            h,
+            &format!(r#"{{"key":"pr:1","source":"gh","open":true,"next":"owner","by":"{by}"}}"#),
+        );
+        by
+    }
+
+    #[test]
+    fn the_daemon_wakes_at_the_earliest_stuck_at() {
+        let h = home();
+        let by = dated(&h, 10);
+        // Every other term sleeps for minutes, so only the earliest `stuck_at` wakes it in time.
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+                ("BRAIN_TEST_REQUEST_EVERY_MS", "600000"),
+            ],
+        );
+        d.wait_for_passes(1);
+        // The start run has gone by, so the stall that comes is the wake's.
+        assert!(SystemClock.now() < by, "the daemon took past by to start");
+        assert!(stalls(&h).is_empty());
+        until("a stall", || stalls(&h).len() == 1, || d.stderr());
+        let s = &stalls(&h)[0];
+        assert_eq!(s.reason, "PastDate");
+        assert!(s.at >= by, "raised at {} before {by}", s.at);
+    }
+
+    #[test]
+    fn a_restart_raises_on_time_from_the_store() {
+        let h = home();
+        let by = dated(&h, 10);
+        let mut d = Daemon::watching(&h);
+        d.wait_for_passes(1);
+        d.kill();
+        assert!(stalls(&h).is_empty());
+        let d = Daemon::watching(&h);
+        until("a stall", || stalls(&h).len() == 1, || d.stderr());
+        assert!(stalls(&h)[0].at >= by);
+    }
+
+    #[test]
+    fn the_daemon_takes_needs_written_while_it_was_down() {
+        let h = home();
+        let dir = h.vault.path().join("needs");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("call.md"),
+            "---\ntitle: a call\nsaid: 2026-12-01\nreview: 2099-12-04\nstatus: open\n---\nbody\n",
+        )
+        .unwrap();
+        let d = Daemon::watching(&h);
+        until(
+            "the need taken",
+            || work(&h, "need:call").is_some_and(|w| w.open),
+            || d.stderr(),
+        );
+    }
+
+    #[test]
+    fn a_room_post_reaches_stuck_through_the_watcher() {
+        let h = home();
+        put(
+            &h,
+            r##"{"key":"pr:1","source":"gh","open":true,"next":"owner","names":["#1"]}"##,
+        );
+        let d = Daemon::watching(&h);
+        d.wait_for_passes(1);
+        taking_1(&h, SystemClock.now());
+        owned_by_ana(&h, &d);
+    }
+
+    /// The daemon's statements, and each term of its wait, that name stuck work and reckon a time
+    /// of their own: a period, an instant or a sum.
+    fn stuck_periods(src: &str) -> Vec<&str> {
+        src.split(';')
+            .flat_map(|s| s.split(".min("))
+            .filter(|t| t.to_lowercase().contains("stuck"))
+            .filter(|t| {
+                ["Duration::from_", "Instant", "elapsed", " + "]
+                    .iter()
+                    .any(|p| t.contains(p))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_daemon_has_no_stuck_period() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/daemon.rs");
+        let src = fs::read_to_string(path).unwrap();
+        assert_eq!(stuck_periods(&src), Vec::<&str>::new());
+        // A period in the wait's stuck term, and one added to the earliest a run gives back.
+        for (from, to) in [
+            (
+                ".unwrap_or(Duration::MAX),\n                })",
+                ".unwrap_or(Duration::from_secs(60)),\n                })",
+            ),
+            (
+                "Some(Ok(Ok(earliest))) => (earliest, None),",
+                "Some(Ok(Ok(earliest))) => (earliest.or(Some(clock.now() + stuck_retry)), None),",
+            ),
+        ] {
+            assert_eq!(src.matches(from).count(), 1, "{from}");
+            assert_eq!(stuck_periods(&src.replace(from, to)).len(), 1, "{to}");
+        }
+    }
+
+    #[test]
+    fn a_stuck_run_held_up_is_never_run_twice_at_once() {
+        let h = home();
+        let by = dated(&h, 4);
+        let d = Daemon::watching(&h);
+        d.wait_for_passes(1);
+        // The run due at by waits on the store's lock, and fails when the wait runs out.
+        let held = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(SystemClock.now() < by, "the daemon took past by to start");
+        let left = by.duration_since(SystemClock.now()).unsigned_abs();
+        std::thread::sleep(left + std::time::Duration::from_millis(500));
+        // Saves wake the loop while it runs; none of them starts a second run beside it.
+        for n in 0..3 {
+            fs::write(h.vault.path().join(format!("n{n}.md")), "a note\n").unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        drop(held);
+        let failed = d.stderr().matches("stuck failed").count();
+        assert_eq!(failed, 1, "{}", d.stderr());
+    }
+
+    fn taking_1(h: &Home, at: jiff::Timestamp) {
+        let file = format!("{}-a.md", at.strftime("%Y%m%dT%H%M%SZ"));
+        let dir = h.vault.path().join("rooms/r");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(file),
+            format!(
+                "---\nid: 0193a5b0-0000-7000-8000-000000000001\nauthor: ana\nposted: {at}\ntitle: taking #1\nvisibility: private\n---\ntaking #1\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn owned_by_ana(h: &Home, d: &Daemon) {
+        until(
+            "pr:1 owned",
+            || work(h, "pr:1").and_then(|w| w.owner).as_deref() == Some("session:ana"),
+            || d.stderr(),
+        );
+    }
+
+    #[test]
+    fn a_room_post_written_before_a_put_while_down_reaches_stuck() {
+        let h = home();
+        put(
+            &h,
+            r##"{"key":"pr:1","source":"gh","open":true,"next":"owner","names":["#1"]}"##,
+        );
+        taking_1(&h, SystemClock.now() - SignedDuration::from_secs(60));
+        // A put after the post, as a hook makes while the daemon is down, moves no post bound.
+        put(&h, r#"{"key":"pr:2","source":"gh","open":true,"next":"owner"}"#);
+        let d = Daemon::watching(&h);
+        owned_by_ana(&h, &d);
+        assert!(stalls(&h).iter().all(|s| s.anchor != "pr:1"));
+    }
+
+    #[test]
+    fn a_failed_stuck_run_takes_its_paths_again() {
+        let h = home();
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+                ("BRAIN_TEST_SLIPS_EVERY_MS", "1000"),
+            ],
+        );
+        d.wait_for_passes(1);
+        // The loop goes on with a broken config, and the stuck run fails on it.
+        let config = h.home.path().join("config/config.toml");
+        let kept = fs::read_to_string(&config).unwrap();
+        fs::write(&config, "not = [toml").unwrap();
+        let dir = h.vault.path().join("needs");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("call.md"),
+            "---\ntitle: a call\nsaid: 2026-12-01\nreview: 2099-12-04\nstatus: open\n---\nbody\n",
+        )
+        .unwrap();
+        until("the run failed", || d.stderr().contains("stuck failed"), || d.stderr());
+        fs::write(&config, kept).unwrap();
+        until(
+            "the need taken",
+            || work(&h, "need:call").is_some_and(|w| w.open),
+            || d.stderr(),
+        );
+    }
+
+    #[test]
+    fn a_needs_folder_that_cannot_be_read_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = home();
+        let dir = h.vault.path().join("needs");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let d = Daemon::watching(&h);
+        until(
+            "the needs folder named",
+            || d.stderr().contains("stuck: needs not read"),
+            || d.stderr(),
+        );
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}

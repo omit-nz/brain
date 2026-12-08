@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::fence::{TITLE_CHARS, escape, fence_ref};
+use crate::stuck::line::{open_stalls, stuck_part};
 
 pub const BRIEF: Standing = Standing {
     name: "brief",
@@ -99,6 +100,12 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         })?;
         indexes.extend(text.map(|t| (file.display().to_string(), t)));
     }
+    // The person's top stall leads; read before the notice, which is read last.
+    let stuck: String = cx.read("stuck", &Value::Null, |env| {
+        let stalls = open_stalls(&env.data.join("activity.db"))?;
+        let part = stuck_part(&stalls, &env.me, 0, env.clock.now());
+        Ok((part, Vec::new()))
+    })?;
     // Read last, so nothing after it can fail the brief once it is marked as said.
     let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
         let index = match Index::open(&env.data) {
@@ -114,10 +121,10 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         let texts: Vec<String> = unsaid.into_iter().map(|(_, text)| text).collect();
         Ok(((!texts.is_empty()).then(|| texts.join("\n\n")), Vec::new()))
     })?;
-    if due.all == 0 && indexes.is_empty() {
+    if stuck.is_empty() && due.all == 0 && indexes.is_empty() {
         return Ok(notice);
     }
-    Ok(Some(assemble(notice.as_deref(), &due, &indexes)))
+    Ok(Some(assemble(notice.as_deref(), &stuck, &due, &indexes)))
 }
 
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot
@@ -203,9 +210,10 @@ fn project_root(cwd: &Path) -> PathBuf {
 }
 
 /// `notice` is brain's own words, so it stands before the fence round the person's.
-fn assemble(notice: Option<&str>, due: &Due, indexes: &[(String, String)]) -> String {
+fn assemble(notice: Option<&str>, stuck: &str, due: &Due, indexes: &[(String, String)]) -> String {
     let mut out = notice.map(|n| format!("{n}\n\n")).unwrap_or_default();
     out.push_str(OPEN);
+    out.push_str(&escape(stuck));
     if due.all > 0 {
         out.push_str("Notes due for review:\n");
         for d in &due.shown {

@@ -6,18 +6,19 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
+use brain::stuck::next_stuck_at;
 use brain::update;
 use brain_index::activity::Activity;
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
-use brain_note::{Vault, mark};
+use brain_note::{Vault, mark, rel_key};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -37,7 +38,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, stuck_io, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -517,7 +518,7 @@ fn serve(
         }
         std::thread::sleep(RETRY);
     }
-    let (vault, mut idx, provider, rx, mut watcher) = match start(dirs, &root, &**clock) {
+    let (vault, mut idx, provider, (tx, rx), mut watcher) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
@@ -534,6 +535,14 @@ fn serve(
     let mut last_slips: Option<Instant> = None;
     let mut slipping: Option<JoinHandle<()>> = None;
     let slips_every = test_ms("BRAIN_TEST_SLIPS_EVERY_MS").unwrap_or(slips::EVERY);
+    // Stuck work runs on events and on the earliest `stuck_at`, never on a period of its own.
+    let mut stucking: Option<Receiver<anyhow::Result<Option<jiff::Timestamp>>>> = None;
+    let mut stuck_rels: Vec<String> = Vec::new();
+    // The start scan, run again after a watcher rescan or an error that names no paths (D23).
+    let mut stuck_scan = true;
+    let mut stuck_next: Option<jiff::Timestamp> = None;
+    let mut stuck_failed: Option<jiff::Timestamp> = None;
+    let stuck_retry = jiff::SignedDuration::try_from(slips_every)?;
     // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
     let scores = Arc::new(Mutex::new(Scores::default()));
     let mut last_send: Option<Instant> = None;
@@ -794,6 +803,43 @@ fn serve(
             last_slips = Some(Instant::now());
             slipping = Some(raise_slips(dirs, &vault.root, &store, clock.clone()));
         }
+        // A run hands its result over before it wakes the loop, so the wake finds it there.
+        let ran = stucking.as_ref().map(Receiver::try_recv);
+        if !matches!(ran, None | Some(Err(TryRecvError::Empty))) {
+            stucking = None;
+            (stuck_next, stuck_failed) = match ran {
+                Some(Ok(Ok(earliest))) => (earliest, None),
+                failed => {
+                    if let Some(Ok(Err(e))) = failed
+                        && is_folder(&vault.root)
+                    {
+                        eprintln!("{}", terminal(&format!("stuck failed: {e:#}")));
+                    }
+                    // The paths it took are lost with it; the start scan finds them again.
+                    stuck_scan = true;
+                    (stuck_next, Some(clock.now()))
+                }
+            };
+        }
+        // Paths gathered or a scan owed want a run now, as a due `stuck_at` does.
+        let stuck_wanted = if stuck_scan || !stuck_rels.is_empty() {
+            Some(clock.now())
+        } else {
+            stuck_next
+        };
+        let stuck_wait = next_stuck_at(stuck_wanted, clock.now(), stuck_failed, stuck_retry);
+        if stucking.is_none() && stuck_wait == Some(jiff::SignedDuration::ZERO) {
+            let scan = std::mem::take(&mut stuck_scan);
+            let rels = std::mem::take(&mut stuck_rels);
+            stucking = Some(raise_stuck(
+                dirs,
+                &vault.root,
+                scan,
+                rels,
+                clock.clone(),
+                tx.clone(),
+            ));
+        }
         let wait = if embedding {
             Duration::ZERO
         } else {
@@ -808,6 +854,13 @@ fn serve(
                 .min(asked.unwrap_or_default())
                 .min(next_sessions.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
+                .min(match stucking {
+                    // A run going on is no reason to wake: what it misses gathers for the next.
+                    Some(_) => Duration::MAX,
+                    None => stuck_wait
+                        .and_then(|w| Duration::try_from(w).ok())
+                        .unwrap_or(Duration::MAX),
+                })
         };
         let mut events = Vec::new();
         match rx.recv_timeout(wait) {
@@ -824,6 +877,7 @@ fn serve(
             if event.is_err() {
                 usage::count(&store, clock.today(), Event::ErrorWatch, None);
             }
+            stuck_scan |= gather_stuck(&vault.root, event, &mut stuck_rels);
             if matters(&vault.root, event) {
                 due = true;
                 routine = false;
@@ -836,7 +890,7 @@ type Service = (
     Vault,
     Index,
     Option<Arc<dyn EmbeddingProvider>>,
-    Receiver<DebounceEventResult>,
+    (Sender<DebounceEventResult>, Receiver<DebounceEventResult>),
     notify_debouncer_full::Debouncer<notify::RecommendedWatcher, NoCache>,
 );
 
@@ -866,10 +920,12 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
             .with_follow_symlinks(false),
     );
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
-        config, tx, NoCache,
+        config,
+        tx.clone(),
+        NoCache,
     )?;
     watcher.watch(&vault.root, RecursiveMode::Recursive)?;
-    Ok((vault, idx, provider, rx, watcher))
+    Ok((vault, idx, provider, (tx, rx), watcher))
 }
 
 /// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
@@ -932,6 +988,70 @@ fn raise_slips(dirs: &Dirs, root: &Path, store: &Path, clock: Arc<dyn Clock>) ->
             Err(e) => eprintln!("{}", terminal(&format!("slips failed: {e:#}"))),
         }
     })
+}
+
+/// Takes the vault paths stuck work reads, then raises what is due, beside the daemon's loop:
+/// a tick reads rooms and reader stamps, which no save should wait on. `scan` adds the start scan.
+/// When it ends it sends its result, then `wake` an empty batch, so the loop reads the earliest
+/// it leaves at once. A run that panics drops its sender unsent, which the loop reads as failed.
+fn raise_stuck(
+    dirs: &Dirs,
+    root: &Path,
+    scan: bool,
+    mut rels: Vec<String>,
+    clock: Arc<dyn Clock>,
+    wake: Sender<DebounceEventResult>,
+) -> Receiver<anyhow::Result<Option<jiff::Timestamp>>> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    let (done, ran) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(run_stuck(&dirs, &root, scan, &mut rels, &*clock));
+        let _ = wake.send(Ok(Vec::new()));
+    });
+    ran
+}
+
+fn run_stuck(
+    dirs: &Dirs,
+    root: &Path,
+    scan: bool,
+    rels: &mut Vec<String>,
+    clock: &dyn Clock,
+) -> anyhow::Result<Option<jiff::Timestamp>> {
+    let vault = Vault::open(root)?;
+    let config = Config::load(dirs)?;
+    if scan {
+        rels.extend(stuck_io::start_rels(dirs, &vault)?);
+    }
+    let now = clock.now();
+    stuck_io::saw(dirs, &vault, &config, rels, now)?;
+    match stuck_io::tick(dirs, &vault, &config, now)? {
+        0 => {}
+        n => eprintln!("stuck: {n} posted"),
+    }
+    Activity::open(&usage::store(dirs))?.earliest_stuck_at()
+}
+
+/// Gathers the vault paths of `result` that stuck work reads, rooms and needs, into `rels`: true
+/// when it names none it can trust, so the start scan runs again.
+fn gather_stuck(root: &Path, result: &DebounceEventResult, rels: &mut Vec<String>) -> bool {
+    let Ok(events) = result else {
+        return true;
+    };
+    let mut rescan = false;
+    for e in events {
+        rescan |= e.need_rescan();
+        for p in &e.paths {
+            let Ok(rel) = p.strip_prefix(root) else {
+                continue;
+            };
+            let rel = rel_key(rel);
+            if matches!(rel.split('/').next(), Some("rooms" | "needs")) && !rels.contains(&rel) {
+                rels.push(rel);
+            }
+        }
+    }
+    rescan
 }
 
 /// One look for a notes folder that is no longer at `known`, which the config names as
@@ -1082,6 +1202,8 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use notify::event::Flag;
+    use notify_debouncer_full::DebouncedEvent;
     use brain_platform::clock::SystemClock;
     use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
 
@@ -1089,6 +1211,21 @@ mod tests {
     fn put(root: &Path, rel: &str) {
         create_dir_private(root).unwrap();
         write_atomic(root, Path::new(rel), b"not a mark\n", Privacy::Private).unwrap();
+    }
+
+    #[test]
+    fn a_rescan_or_an_error_batch_owes_the_start_scan() {
+        let root = Path::new("/v");
+        let event = |e: notify::Event| DebouncedEvent::new(e, Instant::now());
+        let mut rels = Vec::new();
+        assert!(gather_stuck(root, &Err(vec![notify::Error::generic("x")]), &mut rels));
+        let rescan = notify::Event::new(EventKind::Any).set_flag(Flag::Rescan);
+        assert!(gather_stuck(root, &Ok(vec![event(rescan)]), &mut rels));
+        let paths = ["/v/rooms/r/a.md", "/v/rooms/r/a.md", "/v/notes/x.md", "/v/needs/c.md"]
+            .into_iter()
+            .fold(notify::Event::new(EventKind::Any), |e, p| e.add_path(p.into()));
+        assert!(!gather_stuck(root, &Ok(vec![event(paths)]), &mut rels));
+        assert_eq!(rels, ["rooms/r/a.md", "needs/c.md"]);
     }
 
     #[test]

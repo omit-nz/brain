@@ -14,6 +14,7 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
+use brain::stuck::line::stuck_part;
 use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
@@ -155,6 +156,8 @@ const SESSION_BYTES: usize = 8_000;
 pub(crate) const DUE_SHOWN: usize = 20;
 /// In bytes: a tool result an AI's client takes whole, since a review queue can hold thousands.
 const DUE_BYTES: usize = 9_500;
+/// What the Stuck part of `due` takes at most, ahead of everything else in it.
+pub(crate) const STUCK_BYTES: usize = DUE_BYTES / 8 - MORE_BYTES;
 
 /// The notes brain lost track of, within a quarter of what `due` may say.
 fn lost_part(lost: &[Lost]) -> String {
@@ -210,13 +213,20 @@ fn open_part(open: &Open) -> String {
 }
 
 /// How many are due and of what kind, then the longest overdue that fit, then the notes left open,
-/// whose room is taken first.
-fn due_reply(due: &[Due], today: Date, within: i64, open: &Open, lost: &[Lost]) -> String {
+/// whose room is taken first; within `budget` bytes, what the Stuck part ahead of it left.
+fn due_reply_in(
+    budget: usize,
+    due: &[Due],
+    today: Date,
+    within: i64,
+    open: &Open,
+    lost: &[Lost],
+) -> String {
     let left = format!("{}{}", open_part(open), lost_part(lost));
     if due.is_empty() {
         return format!("Nothing of theirs is due.{left}");
     }
-    let room = DUE_BYTES - left.len() - MORE_BYTES;
+    let room = budget.saturating_sub(left.len() + MORE_BYTES);
     let now = due.iter().filter(|d| d.review <= today).count();
     let kinds: Vec<String> = [Kind::Knowledge, Kind::Rule, Kind::History]
         .into_iter()
@@ -1057,7 +1067,10 @@ impl Server {
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            Ok(due_reply(&due, today, within, &open, &lost))
+            let stalls = brain::stuck::line::open_stalls(&s.activity)?;
+            let stuck = stuck_part(&stalls, &me, STUCK_BYTES, s.clock.now());
+            let rest = due_reply_in(DUE_BYTES - stuck.len(), &due, today, within, &open, &lost);
+            Ok(format!("{stuck}{rest}"))
         })
         .await
     }
@@ -1571,6 +1584,10 @@ mod tests {
         );
     }
 
+    fn due_reply(due: &[Due], today: Date, within: i64, open: &Open, lost: &[Lost]) -> String {
+        due_reply_in(DUE_BYTES, due, today, within, open, lost)
+    }
+
     fn left(notes: Vec<Written>, unread: usize) -> Open {
         Open { notes, unread }
     }
@@ -1590,6 +1607,38 @@ mod tests {
         let open = open_part(&left(notes, 0));
         assert!(open.contains("path=\"next.md\""), "{open}");
         assert!(open.ends_with("\n1 more not listed."), "{open}");
+    }
+
+    #[test]
+    fn a_full_stuck_open_and_lost_due_keeps_due_rows() {
+        let today: Date = "2026-01-02".parse().expect("a date");
+        let stuck = "s".repeat(STUCK_BYTES);
+        let open = left(
+            (0..30)
+                .map(|n| written(format!("{}{n}.md", "o".repeat(300))))
+                .collect(),
+            3,
+        );
+        let lost: Vec<Lost> = (0..50)
+            .map(|n| Lost {
+                id: uuid::Uuid::nil(),
+                path: format!("{}{n}.md", "l".repeat(300)),
+                what: vec!["owned"],
+                gone_at: jiff::Timestamp::UNIX_EPOCH,
+            })
+            .collect();
+        let due: Vec<Due> = (0..30)
+            .map(|n| Due {
+                note: uuid::Uuid::nil(),
+                path: format!("due-{}{n}.md", "d".repeat(300)),
+                title: "t".into(),
+                review: today,
+                kind: Kind::Knowledge,
+            })
+            .collect();
+        let reply = due_reply_in(DUE_BYTES - stuck.len(), &due, today, 14, &open, &lost);
+        assert!(reply.contains("path=\"due-"), "{reply}");
+        assert!(stuck.len() + reply.len() <= DUE_BYTES, "{}", reply.len());
     }
 
     /// Every path length is tried, so some case lands just under each limit.

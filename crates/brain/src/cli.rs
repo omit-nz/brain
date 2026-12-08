@@ -1076,17 +1076,28 @@ fn stuck_cmd(dirs: &Dirs, clock: &dyn Clock, action: StuckAction) -> anyhow::Res
         StuckAction::Put => {
             use sha2::{Digest, Sha256};
             let a = activity(dirs)?;
-            for line in std::io::stdin().lines() {
+            // Each line is taken on its own; a refused one names its number, the lines before
+            // it kept, so a replay knows where it stopped.
+            for (n, line) in std::io::stdin().lines().enumerate() {
                 let line = line?;
                 if line.trim().is_empty() {
                     continue;
                 }
-                let item = brain::stuck::item::parse_item(&line)?;
                 let event: String = Sha256::digest(line.as_bytes())
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect();
-                brain::stuck::item::put_item(&a, &brain::stuck::rules::RULES, &item, &event, now)?;
+                brain::stuck::item::parse_item(&line)
+                    .and_then(|item| {
+                        brain::stuck::item::put_item(
+                            &a,
+                            &brain::stuck::rules::RULES,
+                            &item,
+                            &event,
+                            now,
+                        )
+                    })
+                    .with_context(|| format!("line {} not taken", n + 1))?;
             }
         }
         StuckAction::Saw { rels } => {
@@ -1542,6 +1553,7 @@ fn due(
     let due = index.due(&config.me, by)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
+    let stalls = brain::stuck::line::open_stalls(&usage::store(dirs))?;
     let shown = open.notes.iter().take(open::SHOWN);
     let more = open.notes.len().saturating_sub(open::SHOWN);
     if as_json {
@@ -1566,16 +1578,32 @@ fn due(
                 })
             })
             .collect();
-        let all = json!({
+        let mut all = json!({
             "due": rows,
             "lost": lost_rows(&lost),
             "open": left,
             "open_more": more,
             "open_unread": open.unread,
         });
+        // Only while a stall is open, so the reply is as it was when none is.
+        if !stalls.is_empty() {
+            all["stuck"] = brain::stuck::line::in_order(&stalls, &config.me)
+                .into_iter()
+                .map(|(s, holds, _)| brain::stuck::line::stall_json(s, holds, &config.me))
+                .collect();
+        }
         println!("{}", serde_json::to_string_pretty(&all)?);
         return Ok(());
     }
+    print!(
+        "{}",
+        terminal(&brain::stuck::line::stuck_part(
+            &stalls,
+            &config.me,
+            mcp::STUCK_BYTES,
+            clock.now()
+        ))
+    );
     if due.is_empty() {
         println!("nothing of yours is due");
     }

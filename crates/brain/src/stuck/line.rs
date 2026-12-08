@@ -1,9 +1,13 @@
 //! The stall line: what a raise says, in `due`, the brief and a stall's post.
 
+use std::path::Path;
+
 use brain_index::activity::{Activity, NeedRow, Stuck, WorkRow};
+use brain_index::store::Updating;
 use jiff::{SignedDuration, Timestamp};
 
 use super::eval::facts;
+use super::limits;
 use super::piece;
 use super::rules::{Reason, To};
 
@@ -175,16 +179,65 @@ fn capital(s: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The Stuck part of `due`: the person's own stalls first, then the oldest; the first in full,
-/// the rest one line each while they fit in `cap` bytes, then how many more.
-pub fn stuck_part(
-    stalls: &[(Stuck, Vec<Hold>, Option<SignedDuration>)],
-    me: &str,
-    cap: usize,
-    now: Timestamp,
-) -> String {
-    let mut order: Vec<&(Stuck, Vec<Hold>, Option<SignedDuration>)> = stalls.iter().collect();
+/// An open stall as `due` and the brief show it: its holds and its usual wait.
+pub type Shown = (Stuck, Vec<Hold>, Option<SignedDuration>);
+
+/// How long a stall's reason usually takes to move for the source of its top hold.
+pub fn usual(act: &Activity, s: &Stuck, holds: &[Hold]) -> anyhow::Result<Option<SignedDuration>> {
+    let source = holds
+        .iter()
+        .find(|h| h.reason.name() == s.reason)
+        .map(|h| h.row.source.as_str())
+        .unwrap_or_default();
+    Ok(limits::usual(&act.waits(
+        &s.reason,
+        source,
+        limits::SEEN,
+    )?))
+}
+
+/// The open stalls in the store at `store`, read as it is: none on a store this brain has not
+/// made or migrated, so a reader never migrates (D22).
+pub fn open_stalls(store: &Path) -> anyhow::Result<Vec<Shown>> {
+    let busy = std::time::Duration::from_millis(brain_index::db::BUSY_MS);
+    let act = match Activity::open_current(store, busy) {
+        Err(e) if e.is::<Updating>() => return Ok(Vec::new()),
+        act => act?,
+    };
+    act.open_stuck()?
+        .into_iter()
+        .map(|s| {
+            let holds = holds_of(&act, &s)?;
+            let usual = usual(&act, &s, &holds)?;
+            Ok((s, holds, usual))
+        })
+        .collect()
+}
+
+/// The person's own stalls first, then the oldest.
+pub fn in_order<'a>(stalls: &'a [Shown], me: &str) -> Vec<&'a Shown> {
+    let mut order: Vec<&Shown> = stalls.iter().collect();
     order.sort_by_key(|(s, holds, _)| (!persons(&ordered(s, holds), me), s.at, s.id));
+    order
+}
+
+/// A stall as `due --json` lists it: never a `no_ai` item's key, names or `why`.
+pub fn stall_json(s: &Stuck, holds: &[Hold], me: &str) -> serde_json::Value {
+    let holds = ordered(s, holds);
+    let top = holds.first();
+    serde_json::json!({
+        "keys": keys(&holds),
+        "reason": s.reason,
+        "since": (s.at - s.waited).to_string(),
+        "raised_to": top.map(|h| who(h, me)),
+        "action": top.map(|h| fill(h.reason.rule().action, h, me)),
+    })
+}
+
+/// The Stuck part of `due`: in order, the first in full, the rest one line each while they fit
+/// in `cap` bytes, then how many more.
+pub fn stuck_part(stalls: &[Shown], me: &str, cap: usize, now: Timestamp) -> String {
+    let order = in_order(stalls, me);
     let mut out = String::new();
     for (i, (s, holds, usual)) in order.iter().enumerate() {
         let line = if i == 0 {

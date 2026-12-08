@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use brain_index::activity::{Activity, Stuck, WorkRow};
+use brain_index::activity::{Activity, Stuck, Top, WorkRow};
 use jiff::{SignedDuration, Timestamp};
 
 use super::eval::{facts, item_of};
@@ -109,14 +109,14 @@ pub fn recompute(
             rows.iter().map(|r| (r.key.clone(), r.first_seen)).collect();
         let anchor = ties::anchor(&firsts);
         let dues = dues(act, rules, rows)?;
-        let stall = settle(act, &anchor, &dues, event, now)?;
+        let stall = settle(act, rules, &anchor, &dues, event, now)?;
         let holds = stall.as_ref().map(|s| s.holds.clone()).unwrap_or_default();
         for d in dues {
             let held = |r: &Reason| holds.contains(&(r.name(), d.row.key.clone()));
             let recheck = stall.as_ref().and_then(|s| s.recheck_at).filter(|_| {
                 d.rows
                     .iter()
-                    .any(|(r, _, _)| held(r) && r.rule().moved_by.contains(&Move::Read))
+                    .any(|(r, _, _)| held(r) && r.rule_in(rules).moved_by.contains(&Move::Read))
             });
             let stuck_at = d
                 .rows
@@ -137,12 +137,26 @@ pub fn recompute(
     Ok(())
 }
 
+/// A stall's top: `reason` with its row's target and action in `rules`, and `limit`.
+pub fn top(rules: &[Rule], reason: Reason, limit: SignedDuration) -> Top {
+    let rule = reason.rule_in(rules);
+    Top {
+        reason: reason.name(),
+        raised_to: rule.raised_to.name().to_string(),
+        action: rule.action.to_string(),
+        limit,
+    }
+}
+
 /// The piece's one open stall after `event`: stalls of keys now in one piece join the one at its
-/// anchor; a hold stays while its row is still due on a key of the piece, so a move its row
-/// lists, or its condition ending, drops it. The stall clears when its top hold drops; when the
-/// top hold's key has left the piece, it takes its highest remaining hold.
+/// anchor, taking the higher reason; a hold stays while its row is still due on a key of the
+/// piece, so a move its row lists, or its condition ending, drops it. The stall clears when no
+/// hold of its top reason is left on the piece after one drops; when the top reason's holds have
+/// only left the piece, it takes its highest remaining hold. A stall left with no hold a read
+/// moves is not looked at again.
 fn settle(
     act: &Activity,
+    rules: &[Rule],
     anchor: &str,
     dues: &[Due],
     event: &str,
@@ -160,7 +174,12 @@ fn settle(
     let at = open.iter().position(|s| s.anchor == anchor).unwrap_or(0);
     let mut keep = open.remove(at);
     let mut holds = keep.holds.clone();
+    // The stall's reason and limit as they stand: the higher of the joined stalls'.
+    let (mut was, mut limit) = (keep.reason.clone(), keep.limit);
     for other in open {
+        if Reason::parse(&other.reason) < Reason::parse(&was) {
+            (was, limit) = (other.reason.clone(), other.limit);
+        }
         holds.extend(other.holds);
         act.clear_stuck(other.id, now, &format!("joined {anchor}"))?;
     }
@@ -168,38 +187,55 @@ fn settle(
         act.rekey_stuck(&keep.anchor, anchor)?;
         keep.anchor = anchor.to_string();
     }
-    let due_now = |reason: &str, key: &str| {
-        dues.iter().any(|d| {
-            d.row.key == key
-                && d.rows
-                    .iter()
-                    .any(|(r, _, due)| r.name() == reason && *due <= now)
-        })
+    let due = |reason: &str, key: &str| {
+        dues.iter()
+            .filter(|d| d.row.key == key)
+            .flat_map(|d| &d.rows)
+            .find(|(r, _, due)| r.name() == reason && *due <= now)
+            .map(|(_, start, due)| due.duration_since(*start))
     };
     let mut kept: Vec<(String, String)> = Vec::new();
-    let mut top_dropped = false;
+    let mut dropped = false;
     for (reason, key) in holds {
-        if kept.contains(&(reason.clone(), key.clone())) {
+        if kept.contains(&(reason.clone(), key.clone())) || !members.contains(key.as_str()) {
             continue;
         }
-        if !members.contains(key.as_str()) {
-            continue;
-        }
-        if due_now(&reason, &key) {
+        if due(&reason, &key).is_some() {
             kept.push((reason, key));
-        } else if reason == keep.reason {
-            top_dropped = true;
+        } else if reason == was {
+            dropped = true;
         }
     }
-    let top = kept.iter().filter_map(|(r, _)| Reason::parse(r)).min();
-    let Some(top) = top.filter(|_| !top_dropped) else {
+    let top_left = kept.iter().any(|(r, _)| *r == was);
+    let Some(reason) = kept
+        .iter()
+        .filter_map(|(r, _)| Reason::parse(r))
+        .min()
+        .filter(|_| top_left || !dropped)
+    else {
         act.clear_stuck(keep.id, now, event)?;
         return Ok(None);
     };
-    if kept != keep.holds || top.name() != keep.reason {
-        act.set_holds(keep.id, &top.name(), &kept)?;
+    if reason.name() != was {
+        limit = kept
+            .iter()
+            .filter(|(r, _)| *r == reason.name())
+            .find_map(|(r, k)| due(r, k))
+            .unwrap_or(limit);
+    }
+    if kept != keep.holds || reason.name() != keep.reason || limit != keep.limit {
+        let top = top(rules, reason, limit);
+        act.set_holds(keep.id, &top, &kept)?;
         keep.holds = kept;
-        keep.reason = top.name();
+        (keep.reason, keep.raised_to, keep.action, keep.limit) =
+            (top.reason, top.raised_to, top.action, top.limit);
+    }
+    let read = |(r, _): &(String, String)| {
+        Reason::parse(r).is_some_and(|r| r.rule_in(rules).moved_by.contains(&Move::Read))
+    };
+    if keep.recheck_at.is_some() && !keep.holds.iter().any(read) {
+        act.set_recheck(keep.id, None, 0)?;
+        (keep.recheck_at, keep.rechecks) = (None, 0);
     }
     Ok(Some(keep))
 }

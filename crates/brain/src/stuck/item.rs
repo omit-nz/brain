@@ -85,7 +85,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// Records, for each row that held on `old` and lists one of `kinds`, how long it waited, once
-/// per row, item and event; and stamps each kind's move at `now`.
+/// per row, item and event; and stamps each kind's move at `now`, never earlier than it was.
 fn moved(
     act: &Activity,
     rules: &[Rule],
@@ -115,7 +115,8 @@ fn moved(
         }
     }
     for k in kinds {
-        old.moves.insert(*k, now);
+        let at = old.moves.get(k).map_or(now, |held| now.max(*held));
+        old.moves.insert(*k, at);
     }
     Ok(())
 }
@@ -214,7 +215,8 @@ pub fn put_item(
                     new.owner = old.owner.clone();
                 }
                 for (changed, kind) in [
-                    (old.open && !new.open, Move::Close),
+                    // A reopen restarts every row as a close does.
+                    (old.open != new.open, Move::Close),
                     (old.next != new.next, Move::Next),
                     (old.owner != new.owner, Move::Owner),
                     (old.by != new.by, Move::By),
@@ -630,6 +632,28 @@ mod tests {
     }
 
     #[test]
+    fn a_reopened_put_item_starts_its_wait_anew() {
+        let (_d, act) = store();
+        let anyone = |open: bool| Item {
+            open,
+            ..line(r#","next":"anyone""#)
+        };
+        put(&act, &anyone(true), 0);
+        assert!(put(&act, &anyone(false), 1));
+        assert!(put(&act, &anyone(true), 48));
+        assert_eq!(row(&act, "pr:1").stuck_at, Some(t(54)));
+    }
+
+    #[test]
+    fn a_move_taken_late_keeps_the_later_time() {
+        let (_d, act) = store();
+        put(&act, &line(""), 0);
+        put(&act, &line(r#","progress":"2026-12-01T05:00:00Z""#), 5);
+        put(&act, &line(r#","progress":"2026-12-01T03:00:00Z""#), 3);
+        assert_eq!(row(&act, "pr:1").moves, vec![(Move::Progress.name(), t(5))]);
+    }
+
+    #[test]
     fn a_put_changing_only_names_or_replaces_does_not_move() {
         let (_d, act) = store();
         put(&act, &line(""), 0);
@@ -858,40 +882,8 @@ mod tests {
         take(&act, "need:x", None, 151);
         assert_eq!(act.need("need:x").unwrap(), None);
         assert!(act.ties_of("need:x").unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_reopen_is_a_new_event() {
-        let (_d, act) = store();
-        put(&act, &line(r##","names":["#1"]"##), 0);
-        take(&act, "need:x", Some(need("open", "#1")), 1);
-        let mut done = need("done", "#1");
-        done.closed_by = Some("answer".into());
-        done.closed_at = Some("2026-12-01".into());
-        on_need(
-            &act,
-            &RULES,
-            "need:x",
-            Some(done.clone()),
-            "e",
-            t(2),
-            &utc(),
-        )
-        .unwrap();
-        on_need(
-            &act,
-            &RULES,
-            "need:x",
-            Some(need("open", "#1")),
-            "e2",
-            t(5),
-            &utc(),
-        )
-        .unwrap();
-        on_need(&act, &RULES, "need:x", Some(done), "e3", t(6), &utc()).unwrap();
-        // AskedLongAgo is not held before its day, so each answer is its own event and
-        // records nothing twice.
-        assert_eq!(row(&act, "need:x").last_event.as_deref(), Some("e3"));
+        let x = row(&act, "need:x");
+        assert_eq!(x.moves.iter().find(|m| m.0 == "Close").unwrap().1, t(151));
     }
 
     #[test]

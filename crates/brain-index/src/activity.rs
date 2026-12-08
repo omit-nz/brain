@@ -25,7 +25,7 @@ const MIGRATIONS: &[&str] = &[
 
 mod stuck;
 
-pub use stuck::{NeedRow, NewCase, NewStuck, Stuck, Tie, WorkRow};
+pub use stuck::{NeedRow, NewCase, NewStuck, Stuck, Tie, Top, WorkRow};
 
 pub struct Activity {
     conn: Connection,

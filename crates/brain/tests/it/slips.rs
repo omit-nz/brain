@@ -887,6 +887,33 @@ fn a_stuck_post_is_no_ask_and_no_answer_to_slips() {
 }
 
 #[test]
+fn a_stuck_post_is_no_answer_to_an_ask() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    two_asks(&h);
+    at(
+        &h,
+        "2026-12-06T05:22:36Z",
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    fs::write(
+        h.vault
+            .path()
+            .join("rooms/lane-bo/20261206T060000Z-stuck.md"),
+        "---\nid: 0193a5b0-0000-7000-8000-000000000002\nauthor: ana\nposted: 2026-12-06T06:00:00Z\n\
+         title: Stuck\nvisibility: private\nstuck_of: 4\n---\nStuck: pr:1.\n",
+    )
+    .unwrap();
+    tick(&h, "2026-12-06T17:52:36Z");
+    let listed = h.run(&["slips"]);
+    assert_eq!(
+        listed.matches("unanswered (shadow, not posted)").count(),
+        2,
+        "{listed}"
+    );
+}
+
+#[test]
 fn a_slip_post_is_this_whole_file() {
     let h = home();
     slips_room(&h, "slips-inbox");

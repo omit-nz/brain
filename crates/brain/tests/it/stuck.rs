@@ -65,15 +65,41 @@ fn work(h: &Home, key: &str) -> Option<WorkRow> {
 fn post_file(h: &Home, room: &str, file: &str, author: &str, extra: &str, body: &str) -> String {
     let dir = h.vault.path().join("rooms").join(room);
     fs::create_dir_all(&dir).unwrap();
+    let id = file
+        .bytes()
+        .fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(b.into()))
+        % 1_000_000_000_000;
     let text = format!(
-        "---\nid: 0193a5b0-0000-7000-8000-{:012}\nauthor: {author}\nposted: 2026-12-01T00:00:00Z\ntitle: {body}\nvisibility: private\n{extra}---\n{body}\n",
-        file.len()
+        "---\nid: 0193a5b0-0000-7000-8000-{id:012}\nauthor: {author}\nposted: 2026-12-01T00:00:00Z\ntitle: {body}\nvisibility: private\n{extra}---\n{body}\n"
     );
     fs::write(dir.join(file), text).unwrap();
     format!("rooms/{room}/{file}")
 }
 
 const PR: &str = r##"{"key":"pr:1","source":"gh","open":true,"next":"owner","names":["#1"]}"##;
+
+#[test]
+fn a_refused_put_line_is_named_by_number() {
+    let h = home();
+    let mut child = h
+        .command()
+        .args(["--now", NOW, "stuck", "put"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let bad = r#"{"key":"need:x","source":"gh","open":true,"next":"owner"}"#;
+    write!(child.stdin.take().unwrap(), "{PR}\n\n{bad}\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("line 3 not taken"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(work(&h, "pr:1").is_some());
+}
 
 #[test]
 fn a_post_naming_an_item_makes_its_author_the_owner() {
@@ -120,20 +146,100 @@ fn brains_own_stuck_post_moves_nothing() {
     assert!(w.moves.is_empty());
 }
 
+fn waits(h: &Home, rule: &str, source: &str) -> Vec<jiff::SignedDuration> {
+    Activity::open(&h.home.path().join("data/activity.db"))
+        .unwrap()
+        .waits(rule, source, 50)
+        .unwrap()
+}
+
+const PR_BO: &str = r##"{"key":"pr:1","source":"gh","open":true,"next":"owner","owner":"session:bo","names":["#1"]}"##;
+
 #[test]
 fn a_copy_of_a_post_records_no_second_wait() {
     let h = home();
-    put(&h, NOW, PR);
-    let rel = post_file(
+    put(&h, NOW, PR_BO);
+    let first = post_file(&h, "r", "20261201T010000Z-o.md", "ana", "", "taking #1");
+    saw(&h, "2026-12-01T01:00:00Z", &[&first]);
+    let copy = post_file(
         &h,
-        "r",
-        "20261201T000000Z-c.md",
+        "q",
+        "20261201T020000Z-c.md",
         "ana",
-        "copy_of: abc\nposted_in: q\n",
+        "copy_of: 0193a5b0\nposted_in: r\n",
         "taking #1",
     );
-    saw(&h, NOW, &[&rel]);
-    assert_eq!(work(&h, "pr:1").unwrap().owner, None);
+    saw(&h, "2026-12-01T02:00:00Z", &[&copy]);
+    let w = work(&h, "pr:1").unwrap();
+    assert_eq!(w.owner.as_deref(), Some("session:ana"));
+    let read: jiff::Timestamp = "2026-12-01T01:00:00Z".parse().unwrap();
+    assert!(
+        w.moves.contains(&("Read".to_string(), read)),
+        "{:?}",
+        w.moves
+    );
+    assert_eq!(waits(&h, "OwnerStopped", "gh").len(), 1);
+}
+
+#[test]
+fn saw_marks_the_newest_post_it_took_and_no_later_than_now() {
+    let h = home();
+    let a = post_file(&h, "r", "20261201T010000Z-a.md", "ana", "", "hello");
+    let b = post_file(&h, "r", "20261201T030000Z-b.md", "ana", "", "hello");
+    saw(&h, "2026-12-01T02:00:00Z", &[&b, &a]);
+    let taken = |h: &Home| {
+        Activity::open(&h.home.path().join("data/activity.db"))
+            .unwrap()
+            .posts_taken_at()
+            .unwrap()
+    };
+    assert_eq!(taken(&h), Some("2026-12-01T02:00:00Z".parse().unwrap()));
+    saw(&h, "2026-12-01T04:00:00Z", &[&a]);
+    assert_eq!(taken(&h), Some("2026-12-01T02:00:00Z".parse().unwrap()));
+    saw(&h, "2026-12-01T04:00:00Z", &[&b]);
+    assert_eq!(taken(&h), Some("2026-12-01T03:00:00Z".parse().unwrap()));
+}
+
+#[test]
+fn a_post_taken_late_counts_from_its_posting_time() {
+    let h = home();
+    put(&h, NOW, PR_BO);
+    let rel = post_file(&h, "r", "20261201T010000Z-l.md", "ana", "", "taking #1");
+    saw(&h, "2026-12-01T06:00:00Z", &[&rel]);
+    let w = work(&h, "pr:1").unwrap();
+    let posted: jiff::Timestamp = "2026-12-01T01:00:00Z".parse().unwrap();
+    assert!(
+        w.moves.contains(&("Owner".to_string(), posted)),
+        "{:?}",
+        w.moves
+    );
+    assert_eq!(
+        waits(&h, "OwnerStopped", "gh"),
+        vec![jiff::SignedDuration::from_hours(1)]
+    );
+}
+
+#[test]
+fn a_reopen_is_a_new_event() {
+    let h = home();
+    let dir = h.vault.path().join("needs");
+    fs::create_dir_all(&dir).unwrap();
+    let need = |status: &str, review: &str| {
+        fs::write(
+            dir.join("x.md"),
+            format!("---\ntitle: x\nsaid: 2026-12-01\nreview: {review}\nstatus: {status}\n---\n"),
+        )
+        .unwrap();
+    };
+    need("open", "2026-12-04");
+    saw(&h, NOW, &["needs/x.md"]);
+    need("done", "2026-12-04");
+    saw(&h, "2026-12-05T12:00:00Z", &["needs/x.md"]);
+    need("open", "2026-12-06");
+    saw(&h, "2026-12-05T13:00:00Z", &["needs/x.md"]);
+    need("done", "2026-12-06");
+    saw(&h, "2026-12-07T12:00:00Z", &["needs/x.md"]);
+    assert_eq!(waits(&h, "AskedLongAgo", "brain").len(), 2);
 }
 
 #[test]
@@ -280,6 +386,95 @@ mod posting {
         assert_eq!(open[0].posting, None);
     }
 
+    fn db(h: &Home) -> rusqlite::Connection {
+        rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap()
+    }
+
+    /// Deletes the stall posts in `room`.
+    fn unpost(h: &Home, room: &str) {
+        for e in fs::read_dir(h.vault.path().join("rooms").join(room)).unwrap() {
+            let p = e.unwrap().path();
+            if fs::read_to_string(&p).unwrap().contains("stuck_of: ") {
+                fs::remove_file(p).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_posted_stall_is_not_posted_again() {
+        let h = home();
+        put(&h, NOW, ANYONE);
+        reads(&h, "lane-ana", "ana", &at(5));
+        assert_eq!(tick(&h, &at(6)), "1 stall posted");
+        unpost(&h, "lane-ana");
+        // Ana is still live, so a second post would go to her room.
+        reads(&h, "lane-ana", "ana", &at(7));
+        assert_eq!(tick(&h, &at(7)), "0 stalls posted");
+        assert!(stalls_in(&h, "lane-ana").is_empty());
+    }
+
+    #[test]
+    fn a_crash_before_the_write_posts_on_the_next_tick() {
+        // Kept as the room a write was going to, or cleared by a write that failed.
+        for kept in ["lane-ana", ""] {
+            let h = home();
+            put(&h, NOW, ANYONE);
+            reads(&h, "lane-ana", "ana", &at(5));
+            assert_eq!(tick(&h, &at(6)), "1 stall posted");
+            unpost(&h, "lane-ana");
+            db(&h)
+                .execute("UPDATE stuck SET posted = NULL, posting = ?1", [kept])
+                .unwrap();
+            assert_eq!(tick(&h, &at(6)), "1 stall posted", "{kept:?}");
+            assert_eq!(stalls_in(&h, "lane-ana").len(), 1, "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn a_stall_whose_room_cannot_be_read_holds_back_only_itself() {
+        let h = home();
+        put(&h, NOW, ANYONE);
+        put(
+            &h,
+            NOW,
+            r#"{"key":"pr:2","source":"gh","open":true,"next":"anyone","owner":"session:bo"}"#,
+        );
+        reads(&h, "lane-ana", "ana", &at(5));
+        reads(&h, "lane-bo", "bo", &at(5));
+        assert_eq!(tick(&h, &at(6)), "2 stalls posted");
+        unpost(&h, "lane-bo");
+        db(&h)
+            .execute("UPDATE stuck SET posted = NULL", [])
+            .unwrap();
+        let rooms = h.vault.path().join("rooms");
+        fs::rename(rooms.join("lane-ana"), h.vault.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(h.vault.path().join("elsewhere"), rooms.join("lane-ana"))
+            .unwrap();
+        assert_eq!(tick(&h, &at(6)), "1 stall posted");
+        assert_eq!(stalls_in(&h, "lane-bo").len(), 1);
+    }
+
+    #[test]
+    fn a_grown_stall_posts_nothing_new_through_tick() {
+        let h = home();
+        slips_room(&h, "slips-inbox");
+        put(
+            &h,
+            NOW,
+            r#"{"key":"pr:1","source":"gh","open":true,"next":"anyone"}"#,
+        );
+        assert_eq!(tick(&h, &at(6)), "0 stalls posted");
+        put(&h, &at(7), ANYONE);
+        assert_eq!(tick(&h, &at(9)), "0 stalls posted");
+        let open = brain_index::activity::Activity::open(&h.home.path().join("data/activity.db"))
+            .unwrap()
+            .open_stuck()
+            .unwrap();
+        assert_eq!(open[0].reason, "OwnerStopped");
+        assert!(stalls_in(&h, "slips-inbox").is_empty());
+        assert!(stalls_in(&h, "lane-ana").is_empty());
+    }
+
     #[test]
     fn a_crash_between_posting_and_posted_posts_once() {
         let h = home();
@@ -385,6 +580,27 @@ mod raising {
     }
 
     const OWNED: &str = r#","next":"owner","owner":"session:a""#;
+
+    #[test]
+    fn the_tick_reads_the_table_it_is_given() {
+        use brain::stuck::rules::{Move, Rule};
+        let (_d, act) = store();
+        let rules: Vec<Rule> = RULES
+            .iter()
+            .map(|r| Rule {
+                moved_by: if r.reason.name() == "SetToMove" {
+                    &[Move::Read, Move::Progress, Move::Next, Move::Close]
+                } else {
+                    r.moved_by
+                },
+                ..*r
+            })
+            .collect();
+        put(&act, "pr:1", r#","next":"anyone""#, 0);
+        tick(&act, &rules, t(6), &|_| None).unwrap();
+        assert_eq!(open(&act)[0].recheck_at, Some(t(12)));
+        assert_eq!(stuck_at(&act, "pr:1"), Some(t(12)));
+    }
 
     fn to_owner_a() -> Raised {
         Raised {
@@ -540,6 +756,8 @@ mod raising {
         assert_eq!(s[0].anchor, "need:x");
         assert_eq!(s[0].reason, "SetToMove");
         assert_eq!(holds(&s[0]), vec![hold("SetToMove", "pr:2")]);
+        // No hold a read moves is left, so nothing is looked at again.
+        assert_eq!((s[0].recheck_at, s[0].rechecks), (None, 0));
     }
 
     #[test]
@@ -654,25 +872,81 @@ mod raising {
         assert_eq!(anchors, ["pr:1", "pr:2"]);
     }
 
-    #[test]
-    fn two_pieces_joining_keep_one_open_stall() {
-        let (_d, act) = store();
-        put(&act, "pr:1", OWNED, 0);
-        put(&act, "pr:2", r#","next":"owner","owner":"session:b""#, 1);
-        assert_eq!(run(&act, t(3)).len(), 2);
+    /// What each cleared stall was cleared by, by anchor.
+    fn cleared_by(d: &tempfile::TempDir) -> Vec<(String, String)> {
+        let db = rusqlite::Connection::open(d.path().join("activity.db")).unwrap();
+        let mut st = db
+            .prepare("SELECT anchor, cleared_by FROM stuck WHERE cleared IS NOT NULL ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// pr:1 and pr:2 each raised on their own, then joined by pr:2 replacing pr:1 at hour 4;
+    /// the stall pr:1 raised.
+    fn two_joined(act: &Activity) -> i64 {
+        put(act, "pr:1", OWNED, 0);
+        put(act, "pr:2", r#","next":"owner","owner":"session:b""#, 1);
+        assert_eq!(run(act, t(3)).len(), 2);
+        let id = open(act).iter().find(|s| s.anchor == "pr:1").unwrap().id;
         put(
-            &act,
+            act,
             "pr:2",
             r#","next":"owner","owner":"session:b","replaces":["pr:1"]"#,
             4,
         );
+        id
+    }
+
+    #[test]
+    fn two_pieces_joining_keep_one_open_stall() {
+        let (d, act) = store();
+        let id = two_joined(&act);
         let s = open(&act);
         assert_eq!(s.len(), 1);
+        assert_eq!(s[0].id, id);
         assert_eq!(s[0].anchor, "pr:1");
         assert_eq!(
             holds(&s[0]),
             vec![hold("OwnerStopped", "pr:1"), hold("OwnerStopped", "pr:2")]
         );
+        assert_eq!(cleared_by(&d), vec![("pr:2".into(), "joined pr:1".into())]);
+    }
+
+    #[test]
+    fn a_joined_hold_dropping_keeps_the_stall_its_anchor_raised() {
+        let (_d, act) = store();
+        let id = two_joined(&act);
+        put(
+            &act,
+            "pr:2",
+            &format!(
+                r#","next":"owner","owner":"session:b","replaces":["pr:1"],"progress":"{}""#,
+                t(5)
+            ),
+            5,
+        );
+        let s = open(&act);
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].id, s[0].reason.as_str()), (id, "OwnerStopped"));
+        assert_eq!(holds(&s[0]), vec![hold("OwnerStopped", "pr:1")]);
+        assert!(run(&act, t(6)).is_empty());
+    }
+
+    #[test]
+    fn a_stall_joining_a_piece_without_one_takes_its_anchor() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"owner""#, 0);
+        put(&act, "pr:2", OWNED, 1);
+        assert_eq!(run(&act, t(3)).len(), 1);
+        let id = open(&act)[0].id;
+        put(&act, "pr:2", &format!(r#"{OWNED},"replaces":["pr:1"]"#), 4);
+        let s = open(&act);
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].id, s[0].anchor.as_str()), (id, "pr:1"));
+        assert!(run(&act, t(5)).is_empty());
     }
 
     #[test]
@@ -708,6 +982,40 @@ mod raising {
     }
 
     #[test]
+    fn a_joined_read_hold_rechecks_double_from_its_own_limit() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"anyone""#, 0);
+        run(&act, t(6));
+        put(&act, "pr:1", r#","next":"anyone","owner":"session:a""#, 7);
+        run(&act, t(9));
+        let top = RULES
+            .iter()
+            .find(|r| r.reason.name() == "OwnerStopped")
+            .unwrap();
+        let s = &open(&act)[0];
+        assert_eq!(
+            (s.raised_to.as_str(), s.action.as_str(), s.limit),
+            (
+                top.raised_to.name(),
+                top.action,
+                SignedDuration::from_hours(2)
+            )
+        );
+        run(&act, t(11));
+        let s = &open(&act)[0];
+        assert_eq!((s.recheck_at, s.rechecks), (Some(t(15)), 1));
+    }
+
+    #[test]
+    fn a_read_stamped_after_now_moves_nothing() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        assert_eq!(run_reading(&act, t(2), &|_| Some(t(5))).len(), 1);
+        let moves = act.work("pr:1").unwrap().unwrap().moves;
+        assert!(moves.iter().all(|(k, _)| k != "Read"), "{moves:?}");
+    }
+
+    #[test]
     fn clearing_the_top_reason_raises_the_next_anew() {
         let (_d, act) = store();
         put(&act, "pr:1", r#","next":"anyone""#, 0);
@@ -736,7 +1044,7 @@ mod raising {
 
     #[test]
     fn a_moving_event_clears_the_open_stall_and_records_the_wait() {
-        let (_d, act) = store();
+        let (d, act) = store();
         put(&act, "pr:1", OWNED, 0);
         run(&act, t(2));
         put(
@@ -746,6 +1054,7 @@ mod raising {
             3,
         );
         assert!(open(&act).is_empty());
+        assert_eq!(cleared_by(&d), vec![("pr:1".into(), "pr:1@3".into())]);
         assert_eq!(
             act.waits("OwnerStopped", "gh", 50).unwrap(),
             vec![SignedDuration::from_hours(3)]
@@ -771,13 +1080,25 @@ mod raising {
     fn each_target_reaches_its_raise() {
         let a = || Some("session:a".to_string());
         let past = format!(r#","owner":"session:a","by":"{}""#, t(0));
-        let cases: [(String, i64, To, Option<String>); 6] = [
+        let cases: [(String, i64, To, Option<String>); 8] = [
             (OWNED.to_string(), 2, To::Owner, a()),
             (r#","next":"person""#.to_string(), 1, To::Person, None),
             (format!(r#","next":"owner"{past}"#), 0, To::Next, a()),
             (format!(r#","next":"anyone"{past}"#), 0, To::Next, a()),
             (format!(r#","next":"person"{past}"#), 0, To::Next, None),
             (format!(r#","next":"acme"{past}"#), 0, To::Next, None),
+            (
+                r#","next":"anyone","owner":"acme""#.to_string(),
+                6,
+                To::Owner,
+                None,
+            ),
+            (
+                r#","next":"anyone","owner":"person""#.to_string(),
+                6,
+                To::Owner,
+                None,
+            ),
         ];
         for (fields, hour, to, owner) in cases {
             let (_d, act) = store();

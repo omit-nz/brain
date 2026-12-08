@@ -4,10 +4,10 @@
 use std::path::Path;
 
 use brain::stuck::item::{NeedFile, on_need, on_post};
-use brain::stuck::limits;
-use brain::stuck::line::{holds_of, stall_line};
-use brain::stuck::rules::RULES;
-use brain_index::activity::Activity;
+use brain::stuck::line::{holds_of, stall_line, usual};
+use brain::stuck::rules::{RULES, To};
+use brain::stuck::tick::session_for;
+use brain_index::activity::{Activity, Stuck};
 use brain_note::{Split, Vault, text_of};
 use brain_platform::dirs::Dirs;
 use jiff::Timestamp;
@@ -31,6 +31,15 @@ fn poster(author: &str, me: &str) -> Option<String> {
     } else {
         format!("session:{name}")
     })
+}
+
+/// A session's last read stamp, in any room it reads.
+fn last_read(readers: &asks::Readers, data: &Path, name: &str) -> Option<Timestamp> {
+    readers
+        .of(data, name)
+        .into_iter()
+        .filter_map(|r| r.last)
+        .max()
 }
 
 /// A need file's values, `None` when it is gone.
@@ -71,13 +80,7 @@ pub fn saw(
 ) -> anyhow::Result<()> {
     let act = Activity::open(&usage::store(dirs))?;
     let readers = asks::Readers::load(vault, &dirs.data)?;
-    let read = |name: &str| {
-        readers
-            .of(&dirs.data, name)
-            .into_iter()
-            .filter_map(|r| r.last)
-            .max()
-    };
+    let read = |name: &str| last_read(&readers, &dirs.data, name);
     let tz = TimeZone::system();
     let mut posts = Vec::new();
     let mut needs = Vec::new();
@@ -96,7 +99,8 @@ pub fn saw(
         }
     }
     posts.sort();
-    for (_, rel, room_name, file) in posts {
+    let newest = posts.last().map(|p| p.0.min(now));
+    for (at, rel, room_name, file) in posts {
         if !vault.root.join(&rel).is_file() {
             continue;
         }
@@ -114,9 +118,15 @@ pub fn saw(
             continue;
         };
         let text = format!("{}\n{}", m.title, m.body);
-        if let Err(e) = on_post(&act, &RULES, &author, &text, &m.id, now, &read, asks::LIVE) {
+        // A post taken late, as the start scan takes them, counts from when it was written.
+        let at = at.min(now);
+        if let Err(e) = on_post(&act, &RULES, &author, &text, &m.id, at, &read, asks::LIVE) {
             eprintln!("stuck: {rel} not taken: {e:#}");
         }
+    }
+    // Marked once every post is taken, so a run that stops short reads them again.
+    if let Some(at) = newest {
+        act.take_posts_until(at)?;
     }
     needs.sort();
     for (rel, stem) in needs {
@@ -144,47 +154,58 @@ pub fn saw(
     Ok(())
 }
 
+/// The start scan's paths: every need file, and every post from the newest post taken, so what
+/// was written while the daemon was down is taken (D23). A room that cannot be read is named and
+/// skipped.
+pub fn start_rels(dirs: &Dirs, vault: &Vault) -> anyhow::Result<Vec<String>> {
+    let from = Activity::open(&usage::store(dirs))?
+        .posts_taken_at()?
+        .unwrap_or(Timestamp::UNIX_EPOCH);
+    let mut rels = Vec::new();
+    match std::fs::read_dir(vault.root.join(NEEDS)) {
+        Ok(dir) => rels.extend(
+            dir.flatten()
+                .map(|e| format!("{NEEDS}/{}", e.file_name().to_string_lossy())),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("stuck: {NEEDS} not read: {e:#}"),
+    }
+    for r in room::list(vault)? {
+        match room::posts_since(vault, &r.name, from) {
+            Ok(posts) => rels.extend(posts.into_iter().map(|p| p.rel)),
+            Err(e) => eprintln!("stuck: room {} not read: {e:#}", r.name),
+        }
+    }
+    Ok(rels)
+}
+
 /// Raises what is due at `now` and posts each stall raised to a session: to the room it reads
 /// while it is live, else the slips room, else nowhere, the stall staying in chat. A stall whose
-/// post was being written when a run stopped is looked for before it is written again.
+/// post was being written when a run stopped is looked for before it is written again. A stall
+/// that cannot be posted is named and holds back no other.
 pub fn tick(dirs: &Dirs, vault: &Vault, config: &Config, now: Timestamp) -> anyhow::Result<usize> {
     let act = Activity::open(&usage::store(dirs))?;
     let readers = asks::Readers::load(vault, &dirs.data)?;
-    let read = |name: &str| {
-        readers
-            .of(&dirs.data, name)
-            .into_iter()
-            .filter_map(|r| r.last)
-            .max()
-    };
-    let raised = brain::stuck::tick::tick(&act, &RULES, now, &read)?;
-    let owners: std::collections::HashMap<i64, String> = raised
-        .into_iter()
-        .filter_map(|r| Some((r.id, r.owner?)))
-        .collect();
-    let mut posted = 0;
-    for s in act.open_stuck()? {
-        let Some(room_was) = s.posting.clone().filter(|_| s.posted.is_none()) else {
-            continue;
-        };
-        if !room_was.is_empty() {
-            let id = s.id.to_string();
-            if room::posts_since(vault, &room_was, s.at)?
+    let read = |name: &str| last_read(&readers, &dirs.data, name);
+    brain::stuck::tick::tick(&act, &RULES, now, &read)?;
+    let post = |s: &Stuck, room_was: &str| -> anyhow::Result<bool> {
+        let id = s.id.to_string();
+        if !room_was.is_empty()
+            && room::posts_since(vault, room_was, s.at)?
                 .into_iter()
                 .any(|p| {
                     p.read
                         .is_ok_and(|m| m.stuck_of.as_deref() == Some(id.as_str()))
                 })
-            {
-                act.mark_stuck_posted(s.id, now)?;
-                continue;
-            }
+        {
+            act.mark_stuck_posted(s.id, now)?;
+            return Ok(false);
         }
-        let holds = holds_of(&act, &s)?;
-        let owner = owners
-            .get(&s.id)
-            .cloned()
-            .or_else(|| holds.first().and_then(|h| h.row.owner.clone()));
+        let holds = holds_of(&act, s)?;
+        let top = holds.iter().find(|h| h.reason.name() == s.reason);
+        let owner = top
+            .zip(To::parse(&s.raised_to))
+            .and_then(|(h, to)| session_for(to, &h.row));
         let name = owner
             .as_deref()
             .and_then(|o| o.strip_prefix("session:"))
@@ -198,17 +219,11 @@ pub fn tick(dirs: &Dirs, vault: &Vault, config: &Config, now: Timestamp) -> anyh
         let Some(to) = live.or_else(|| config.rooms.slips.clone()) else {
             // No room hears it: the stall stays in chat only.
             act.mark_stuck_posting(s.id, None)?;
-            continue;
+            return Ok(false);
         };
         act.mark_stuck_posting(s.id, Some(&to))?;
-        let source = holds
-            .first()
-            .map(|h| h.row.source.clone())
-            .unwrap_or_default();
-        let waits = act.waits(&s.reason, &source, limits::SEEN)?;
-        let text = stall_line(&s, &holds, limits::usual(&waits), &config.me, now);
-        let id = s.id.to_string();
-        match room::write(
+        let text = stall_line(s, &holds, usual(&act, s, &holds)?, &config.me, now);
+        if let Err(e) = room::write(
             vault,
             &to,
             "brain",
@@ -217,15 +232,22 @@ pub fn tick(dirs: &Dirs, vault: &Vault, config: &Config, now: Timestamp) -> anyh
             None,
             &[(room::STUCK_OF, &id)],
         ) {
-            Ok(_) => {
-                act.mark_stuck_posted(s.id, now)?;
-                posted += 1;
-            }
             // Picked afresh next run.
-            Err(e) => {
-                act.mark_stuck_posting(s.id, Some(""))?;
-                eprintln!("stuck: stall {} not posted: {e:#}", s.id);
-            }
+            act.mark_stuck_posting(s.id, Some(""))?;
+            return Err(e);
+        }
+        act.mark_stuck_posted(s.id, now)?;
+        Ok(true)
+    };
+    let mut posted = 0;
+    for s in act.open_stuck()? {
+        let Some(room_was) = s.posting.as_deref().filter(|_| s.posted.is_none()) else {
+            continue;
+        };
+        match post(&s, room_was) {
+            Ok(true) => posted += 1,
+            Ok(false) => {}
+            Err(e) => eprintln!("stuck: stall {} not posted: {e:#}", s.id),
         }
     }
     Ok(posted)

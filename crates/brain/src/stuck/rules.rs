@@ -98,7 +98,12 @@ impl Reason {
     }
 
     pub fn rule(self) -> &'static Rule {
-        RULES
+        self.rule_in(&RULES)
+    }
+
+    /// Its row in `rules`, the table an intake or tick was given.
+    pub fn rule_in(self, rules: &[Rule]) -> &Rule {
+        rules
             .iter()
             .find(|r| r.reason == self)
             .expect("every reason is a row")
@@ -134,6 +139,12 @@ impl To {
             To::Person => "person",
             To::Next => "next",
         }
+    }
+
+    pub fn parse(s: &str) -> Option<To> {
+        [To::Owner, To::Person, To::Next]
+            .into_iter()
+            .find(|t| t.name() == s)
     }
 }
 

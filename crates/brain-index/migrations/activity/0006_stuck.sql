@@ -97,6 +97,13 @@ CREATE TABLE stuck (
 
 CREATE UNIQUE INDEX stuck_open ON stuck(anchor) WHERE cleared IS NULL;
 
+-- The posting time of the newest room post stuck work has taken: where its start scan reads
+-- from, so a post written while the daemon was down is taken whatever was put since.
+CREATE TABLE posts_taken (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    at INTEGER NOT NULL
+);
+
 CREATE TABLE cases (
     id INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,

@@ -326,7 +326,7 @@ mod tests {
         }
     }
 
-    /// An ask a watch could not write was not shown, and is still to be raised.
+    /// A stuck post by `author`, as brain writes one.
     fn stuck_post(author: &str, body: &str) -> Post {
         Post {
             file: "f.md".into(),
@@ -358,6 +358,7 @@ mod tests {
         assert!(!own(&stuck_post("brain", "x"), "brain"));
     }
 
+    /// An ask a watch could not write was not shown, and is still to be raised.
     #[test]
     fn a_failed_write_keeps_only_the_ask_it_wrote() {
         let dir = tempfile::tempdir().unwrap();

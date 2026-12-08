@@ -64,6 +64,15 @@ pub struct NewStuck {
     pub waited: SignedDuration,
 }
 
+/// A stall's top reason and what follows from it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Top {
+    pub reason: String,
+    pub raised_to: String,
+    pub action: String,
+    pub limit: SignedDuration,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stuck {
     pub id: i64,
@@ -213,12 +222,22 @@ impl Activity {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The time of the latest event any item has taken.
-    pub fn newest_event_at(&self) -> anyhow::Result<Option<Timestamp>> {
-        let at: Option<i64> =
-            self.conn
-                .query_row("SELECT max(last_event_at) FROM work", [], |r| r.get(0))?;
+    /// The posting time of the newest room post taken.
+    pub fn posts_taken_at(&self) -> anyhow::Result<Option<Timestamp>> {
+        let at: Option<i64> = self
+            .conn
+            .query_row("SELECT max(at) FROM posts_taken", [], |r| r.get(0))?;
         Ok(at.map(Timestamp::from_millisecond).transpose()?)
+    }
+
+    /// Records posts taken up to `at`; an older time moves nothing back.
+    pub fn take_posts_until(&self, at: Timestamp) -> anyhow::Result<()> {
+        self.conn.execute(
+            "INSERT INTO posts_taken (id, at) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET at = max(at, excluded.at)",
+            params![ms(at)],
+        )?;
+        Ok(())
     }
 
     /// Closes an item by the event `by`, and takes it out of every tick.
@@ -355,15 +374,20 @@ impl Activity {
         Ok((n > 0).then(|| self.conn.last_insert_rowid()))
     }
 
-    pub fn set_holds(
-        &self,
-        id: i64,
-        reason: &str,
-        holds: &[(String, String)],
-    ) -> anyhow::Result<()> {
+    /// A stall's holds and its top reason, written with that reason's target, action and
+    /// limit, so none of them is left from a reason the stall no longer has.
+    pub fn set_holds(&self, id: i64, top: &Top, holds: &[(String, String)]) -> anyhow::Result<()> {
         self.conn.execute(
-            "UPDATE stuck SET reason = ?2, holds = ?3 WHERE id = ?1",
-            params![id, reason, serde_json::to_string(holds)?],
+            "UPDATE stuck SET reason = ?2, raised_to = ?3, action = ?4, \"limit\" = ?5, holds = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                top.reason,
+                top.raised_to,
+                top.action,
+                top.limit.as_millis() as i64,
+                serde_json::to_string(holds)?
+            ],
         )?;
         Ok(())
     }

@@ -421,3 +421,132 @@ fn status_names_ten_lost_notes_and_counts_the_rest() {
     );
     assert!(h.run(&["due"]).contains("lost track of key-10.md"));
 }
+
+/// Stuck work in `due`: the stalls lead, the person's own first, and nothing changes when none is
+/// open.
+pub(crate) mod stuck {
+    use serde_json::{Value, json};
+
+    use super::super::Home;
+    use super::super::mcp::Mcp;
+
+    const NOW: &str = "2026-12-01T00:00:00Z";
+    const AT_3: &str = "2026-12-01T03:00:00Z";
+    /// Owned by a session that stopped, and waiting on the person: raised at hour 3.
+    pub(crate) const TWO: &str = concat!(
+        r#"{"key":"pr:1","source":"gh","open":true,"next":"owner","owner":"session:a"}"#,
+        "\n",
+        r#"{"key":"pr:2","source":"gh","open":true,"next":"person","why":"needs a price"}"#,
+    );
+
+    /// Puts `lines` at the start of December and raises what is due three hours later.
+    pub(crate) fn stalled(h: &Home, lines: &str) {
+        h.brain()
+            .args(["--now", NOW, "stuck", "put"])
+            .write_stdin(lines)
+            .assert()
+            .success();
+        h.run(&["--now", AT_3, "stuck", "tick"]);
+    }
+
+    fn home() -> Home {
+        let h = Home::new();
+        h.init();
+        h
+    }
+
+    fn mcp_due(h: &Home) -> String {
+        let (text, err) = Mcp::start(h).text("due", json!({}));
+        assert!(!err, "{text}");
+        text
+    }
+
+    fn json_due(h: &Home) -> Value {
+        serde_json::from_str(&h.run(&["due", "--json"])).unwrap()
+    }
+
+    #[test]
+    fn due_with_nothing_stuck_is_unchanged() {
+        let h = home();
+        let before = (mcp_due(&h), h.run(&["due"]));
+        h.brain()
+            .args(["--now", NOW, "stuck", "put"])
+            .write_stdin(TWO)
+            .assert()
+            .success();
+        assert_eq!((mcp_due(&h), h.run(&["due"])), before);
+    }
+
+    #[test]
+    fn stuck_leads_due_and_lists_the_rest() {
+        let h = home();
+        stalled(&h, TWO);
+        for text in [mcp_due(&h), h.run(&["due"])] {
+            let lines: Vec<&str> = text.lines().collect();
+            assert!(lines[0].starts_with("Stuck: pr:2. Waits on "), "{text}");
+            assert!(lines[0].ends_with("Why: needs a price."), "{text}");
+            assert_eq!(lines[1], "pr:1: its owner a stopped reading.", "{text}");
+            assert!(lines[2].to_lowercase().starts_with("nothing of"), "{text}");
+        }
+    }
+
+    #[test]
+    fn due_with_full_stuck_stays_within_due_bytes() {
+        let h = home();
+        let long = "n".repeat(80);
+        let lines: Vec<String> = (0..60)
+            .map(|n| {
+                format!(
+                    r#"{{"key":"pr:{n}","source":"gh","open":true,"next":"owner","owner":"session:a","names":["{long}{n}"]}}"#
+                )
+            })
+            .collect();
+        stalled(&h, &lines.join("\n"));
+        let text = mcp_due(&h);
+        let stuck = &text[..text.find("Nothing of").unwrap()];
+        assert!(stuck.len() <= 9_500 / 8, "{}", stuck.len());
+        assert!(stuck.ends_with("more stuck.\n"), "{stuck}");
+        assert!(text.len() <= 9_500, "{}", text.len());
+    }
+
+    #[test]
+    fn due_json_has_a_stuck_array() {
+        let h = home();
+        stalled(&h, TWO);
+        let v = json_due(&h);
+        let stuck = v["stuck"].as_array().unwrap();
+        assert_eq!(stuck.len(), 2, "{v}");
+        let mine = &stuck[0];
+        assert_eq!(mine["keys"], "pr:2");
+        assert_eq!(mine["reason"], "WaitsOnPerson");
+        assert_eq!(mine["since"], "2026-12-01T00:00:00Z");
+        assert_eq!(mine["action"], "say what happens next");
+        assert_eq!(stuck[1]["raised_to"], "a");
+    }
+
+    #[test]
+    fn due_json_hides_a_no_ai_item() {
+        let h = home();
+        stalled(
+            &h,
+            r#"{"key":"pr:9","source":"gh","open":true,"next":"person","names":["Acme deal"],"why":"the Acme price","no_ai":true}"#,
+        );
+        let v = json_due(&h);
+        assert_eq!(v["stuck"][0]["keys"], "a private item from gh", "{v}");
+        let text = v.to_string();
+        assert!(!text.contains("pr:9") && !text.contains("Acme"), "{text}");
+    }
+
+    #[test]
+    fn due_json_with_nothing_stuck_is_unchanged() {
+        let h = home();
+        let before = json_due(&h);
+        h.brain()
+            .args(["--now", NOW, "stuck", "put"])
+            .write_stdin(TWO)
+            .assert()
+            .success();
+        assert_eq!(json_due(&h), before);
+        assert!(before.get("stuck").is_none());
+    }
+}

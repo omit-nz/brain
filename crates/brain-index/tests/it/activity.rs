@@ -372,7 +372,7 @@ fn slips_since_is_set_once() {
 }
 
 mod stuck {
-    use brain_index::activity::{Activity, NeedRow, NewCase, NewStuck, Tie, WorkRow};
+    use brain_index::activity::{Activity, NeedRow, NewCase, NewStuck, Tie, Top, WorkRow};
     use jiff::{SignedDuration, Timestamp};
 
     use super::store;
@@ -632,16 +632,16 @@ mod stuck {
     }
 
     #[test]
-    fn newest_event_at_is_the_latest_last_event() {
+    fn posts_taken_at_never_moves_back() {
         let (_d, a) = store();
-        assert_eq!(a.newest_event_at().unwrap(), None);
+        assert_eq!(a.posts_taken_at().unwrap(), None);
+        a.take_posts_until(t(8)).unwrap();
+        a.take_posts_until(t(3)).unwrap();
+        assert_eq!(a.posts_taken_at().unwrap(), Some(t(8)));
         let mut w = work("a", None);
-        w.last_event_at = Some(t(3));
+        w.last_event_at = Some(t(9));
         a.put_work(&w).unwrap();
-        let mut w = work("b", None);
-        w.last_event_at = Some(t(8));
-        a.put_work(&w).unwrap();
-        assert_eq!(a.newest_event_at().unwrap(), Some(t(8)));
+        assert_eq!(a.posts_taken_at().unwrap(), Some(t(8)));
     }
 
     #[test]
@@ -686,13 +686,23 @@ mod stuck {
             ("AskWent".to_string(), "y".to_string()),
             ("OwnerStopped".into(), "x".into()),
         ];
-        a.set_holds(id, "AskWent", &holds).unwrap();
+        let top = Top {
+            reason: "AskWent".into(),
+            raised_to: "person".into(),
+            action: "ask again or close it".into(),
+            limit: SignedDuration::ZERO,
+        };
+        a.set_holds(id, &top, &holds).unwrap();
         a.mark_stuck_posting(id, Some("squads")).unwrap();
         a.mark_stuck_posted(id, t(7)).unwrap();
         // A second mark, as a crash check may make, keeps the first post time.
         a.mark_stuck_posted(id, t(9)).unwrap();
         let s = &a.open_stuck().unwrap()[0];
         assert_eq!((s.reason.as_str(), &s.holds), ("AskWent", &holds));
+        assert_eq!(
+            (s.raised_to.as_str(), s.action.as_str(), s.limit),
+            ("person", "ask again or close it", SignedDuration::ZERO)
+        );
         assert_eq!(
             (s.posting.as_deref(), s.posted),
             (Some("squads"), Some(t(7)))
@@ -731,9 +741,10 @@ mod stuck {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("activity.db");
         Activity::open(&path).unwrap();
-        let err = brain_index::db::open(&path, RELEASED, brain_index::db::Durability::Normal)
-            .err()
-            .expect("refused");
+        let Err(err) = brain_index::db::open(&path, RELEASED, brain_index::db::Durability::Normal)
+        else {
+            panic!("refused");
+        };
         assert!(
             err.downcast_ref::<brain_index::db::Newer>().is_some(),
             "{err:#}"
@@ -751,7 +762,9 @@ mod stuck {
         // A store the last release made is not migrated by a reader.
         let old = dir.path().join("old.db");
         drop(brain_index::db::open(&old, RELEASED, brain_index::db::Durability::Normal).unwrap());
-        let err = Activity::open_current(&old, busy).err().expect("behind");
+        let Err(err) = Activity::open_current(&old, busy) else {
+            panic!("behind");
+        };
         assert!(err.downcast_ref::<brain_index::store::Updating>().is_some());
         assert!(Activity::open_current(&old, busy).is_err());
         Activity::open(&path)
