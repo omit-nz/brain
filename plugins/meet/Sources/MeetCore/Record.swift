@@ -119,12 +119,15 @@ public func record(
     var devices: [Side: String] = [:]
     var peaks: [Side: Float] = [:]
     var warnedAt: [Side: TimeInterval] = [:]
+    // A side heard on its device has its permission; a pause after that is not worth the log.
+    var heardOn: Set<Side> = []
     // The stream ending without a key keeps the audio.
     var pressed = Key.keep
     loop: for await message in messages {
         switch message {
         case .capture(.level(let side, let peak)):
             watch.note(side, peak: peak, at: now().timeIntervalSinceReferenceDate)
+            if heard([peak]) { heardOn.insert(side) }
             peaks[side] = max(peaks[side] ?? 0, peak)
         case .capture(.started(let side, let offset)):
             if side == .you { session.youOffset = offset } else { session.themOffset = offset }
@@ -132,16 +135,14 @@ public func record(
         case .capture(.device(let side, let name)):
             if let before = devices[side], before != name {
                 terminal.say("\(side.rawValue): now listening to \(name)")
+                heardOn.remove(side)
+                warnedAt[side] = nil
             }
             devices[side] = name
         case .tick:
             let at = now().timeIntervalSinceReferenceDate
             let silent = watch.tick(at: at)
-            for side in [Side.you, Side.them] {
-                guard silent.contains(side) else {
-                    warnedAt[side] = nil
-                    continue
-                }
+            for side in [Side.you, Side.them] where silent.contains(side) && !heardOn.contains(side) {
                 if let last = warnedAt[side], at - last < silenceReminder { continue }
                 warnedAt[side] = at
                 terminal.say(silenceWarning(side, device: devices[side]))
@@ -255,11 +256,14 @@ private func newSession(in work: URL, at: Date) throws -> (URL, FileLock) {
 /// How often a side that stays silent is warned about again.
 let silenceReminder: TimeInterval = 60
 
-/// A silent side goes into the log, not only the status row that the next tick rewrites: a
-/// terminal without Microphone permission records silence and says nothing else.
+/// Where a terminal is allowed to hear each side.
+let permissionHint = "System Settings, Privacy & Security, Microphone, and Screen & System Audio Recording"
+
+/// A side never heard on its device goes into the log, not only the status row that the next tick
+/// rewrites: a terminal without Microphone permission records silence and says nothing else.
 func silenceWarning(_ side: Side, device: String?) -> String {
     let named = device.map { " (\($0))" } ?? ""
-    return "\(side.rawValue): nothing heard for \(Int(silenceAfter)) seconds\(named). If this is not a quiet moment, this terminal may lack a permission: System Settings, Privacy & Security, Microphone, and Screen & System Audio Recording. Fix it before you rely on this recording."
+    return "\(side.rawValue): nothing heard yet\(named). If this is not a quiet moment, this terminal may lack a permission: \(permissionHint). Fix it before you rely on this recording."
 }
 
 /// One row of an 80 column window: a silent side shows its device in place of its meter.

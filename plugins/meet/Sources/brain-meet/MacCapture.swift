@@ -52,7 +52,9 @@ final class MacCapture: Capture, @unchecked Sendable {
     }
 
     private func startMicrophone() throws {
-        try withPlainFallback(startMicrophone(voiceProcessing:))
+        if let refused = try withPlainFallback(startMicrophone(voiceProcessing:)) {
+            FileHandle.standardError.write(Data("\nbrain meet: voice processing was refused, so the microphone may be quiet while a call app is open: \(refused.localizedDescription)\n".utf8))
+        }
     }
 
     private func startMicrophone(voiceProcessing: Bool) throws {

@@ -68,8 +68,8 @@ public final class TrackWriter: @unchecked Sendable {
         }
     }
 
-    /// A microphone under voice processing arrives as many channels with the voice on the first;
-    /// mixing them down loses it. Stereo and mono are left to the converter.
+    /// A microphone under voice processing arrives as many channels with the voice on the first,
+    /// and the converter turns more than two channels into silence. Stereo and mono are left to it.
     private func voice(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
         guard buffer.format.channelCount > 2, let source = buffer.floatChannelData,
             let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: buffer.format.sampleRate, channels: 1, interleaved: false),
