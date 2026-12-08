@@ -1,0 +1,43 @@
+# People profiles, slice 1: the join bound, measured
+
+8 December 2026. Task 1 of `docs/omit/plans/2026-12-08-people-profiles-1.md`, on `crates/brain-index/tests/fixtures/profiles/pairs.json` (80 invented pairs: 40 same meaning, 40 different; 12 and 8 of them a typed line against a spoken transcript, 4 and 4 in another language) with the bundled bge-small, passages embedded through `embed_batch`, cosine as the dot product of normalised vectors. Run: `ORT_DYLIB_PATH=<runtime> BRAIN_TEST_MODEL=<model dir> cargo nextest run -p brain-index --run-ignored only --no-capture measure_join_bound`.
+
+## Result
+
+No bound joins every typed line and transcript pair within 2 false joins of the 40 different pairs. The plan stops here for the chief (Handoffs).
+
+| bound | text-text same joined | text-voice same joined | other-language same joined | different kept apart (of 40) |
+|---|---|---|---|---|
+| 0.70 | 22/24 | 11/12 | 4/4 | 35 |
+| 0.75 | 19/24 | 8/12 | 3/4 | 39 |
+| 0.80 | 15/24 | 5/12 | 3/4 | 40 |
+| 0.85 | 5/24 | 3/12 | 2/4 | 40 |
+| 0.90 | 2/24 | 0/12 | 0/4 | 40 |
+
+Between the five candidates:
+
+| bound | text-voice same joined | false joins (of 40) |
+|---|---|---|
+| 0.644 (every text-voice pair) | 12/12 | 13 |
+| 0.72 | 11/12 | 3 |
+| 0.74 | 9/12 | 2 |
+
+## Why no bound does both
+
+The text-voice same pairs score, lowest first: 0.644, 0.724, 0.725, 0.742, 0.764, 0.777, 0.795, 0.807, 0.807, 0.882, 0.891, 0.899. The different pairs' highest: 0.758, 0.749, 0.733, 0.718.
+
+The lowest same pair is a typed "I have way too much on at the moment" against a rambling transcript saying "completely snowed under". The third highest different pair is "I have far too much on this month" against "I have plenty of time free this month if you need help", at 0.733. The model scores a line and its opposite, which share their words, above a line and its paraphrase, which share almost none. A bound cannot separate those: any bound that joins the paraphrase joins the opposite.
+
+The other high different pairs are the same shape: the same subject and words, the opposite news ("the market stall did well" against "we cancelled the market stall", 0.749; a Spanish "too much work this month" against "this month I have holidays and free time", 0.758).
+
+## Cost
+
+270 lines (the fixture's writers and quiet writers) in batches of 32: 2.46 seconds per thousand lines on the builder's Mac.
+
+## What this leaves for the chief
+
+The rule as specified (nearest line within one cosine bound) cannot meet Part 3's acceptance with this model. Choices, none taken here:
+
+1. Ship at 0.74 or 0.72, saying in the limits that a transcript in other words joins about three times in four, and that a line and its opposite may join.
+2. Change the rule before the build: for example, a bound that differs for a line and a transcript, or a second test against negation. Each is a new rule to measure on a larger fixture, and the second is close to a list of phrasings, which the design rules out.
+3. Another bundled model, measured on the same fixture first.
