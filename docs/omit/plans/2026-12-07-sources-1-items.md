@@ -10,44 +10,42 @@
 
 **Spec:** `docs/omit/specs/2026-12-07-sources-and-rollouts-design.md`
 
-**Preconditions.** The branch is merged with `origin/main` before Task 1 (never rebased). Task 14 waits for brain hours' slice 2 (`Hours::open`, `Hours::directory`, `DirectoryClient.no_ai`, `brain_platform::screen::domain_rule_matches`, read on `origin/worktree-brain-hours-bridge` at `6c9aece`) to merge into `main`; every other task builds without it, and until Task 14 lands brain behaves as the spec's "Where hours is not set up" sentence says: a `company` key ties nothing and withholds nothing. Migrations are named by purpose (`NNNN_sources`, `NNNN_items`); NNNN is the next free number on the executing branch after that merge (research Q1: store `0004`, index2 `0003` on `8e8d25c`; hours adds no store migration).
+**Preconditions.** The branch is merged with `origin/main` before Task 1 (never rebased). brain hours' directory (`Hours::open`, `Hours::directory`, `brain_platform::screen::domain_rule_matches`) is on `main` at `8213f42` and client no-ai marks are not (pull request 118), so a `company` key never withholds; until Task 14 lands it matches by exact value. Migrations are named by purpose (`NNNN_sources`, `NNNN_items`); NNNN is the next free number on the executing branch after that merge (research Q1: store `0004`, index2 `0003` on `8e8d25c`; hours adds no store migration).
 
 ## Global Constraints
 
-- "brain itself makes no network call for a source: the source's own program does, with its own credentials." (spec:21)
+- "brain itself makes no network call for a source: the source's own program does, with its own credentials." (spec:23)
   Guard: test: `sources_reach_no_model_or_network` (Task 11).
-- "The cursor is a position at the source (a time, a sequence number, a page token), never data." (spec:95)
+- "The cursor is a position at the source (a time, a sequence number, a page token), never data." (spec:97)
   Guard: test: `a_run_takes_its_records_and_the_next_run_gets_the_cursor` (Task 5), which asserts the stored cursor is the cursor line's value and nothing else.
-- "brain never stores a source's standard error: `brain source check` shows it live to whoever runs it." (spec:104)
+- "brain never stores a source's standard error: `brain source check` shows it live to whoever runs it." (spec:106)
   - nothing of standard error in the store: test: `standard_error_is_never_stored` (Task 5).
   - shown live by the check: test: `source_check_prints_standard_error_and_writes_nothing` (Task 6).
-- "A run that prints more than 10,000 records is taken and said, so a source that floods is visible." (spec:104)
+- "A run that prints more than 10,000 records is taken and said, so a source that floods is visible." (spec:106)
   Guard: test: `a_flood_is_taken_and_said_once` (Task 5).
-- "The agent can ask and cannot grant." (spec:106)
+- "The agent can ask and cannot grant." (spec:108)
   Guard: test: `source_add_opens_a_window_and_adds_nothing_on_no` (Task 7).
-- "Every item is private: never in `search_company`, never in a usage count, never shared or synced." (spec:161)
+- "Every item is private: never in `search_company`, never in a usage count, never shared or synced." (spec:163)
   - `search_company`: test: `search_company_never_returns_an_item` (Task 10).
   - usage count: test: `measures_changes_no_usage_count` (Task 9): a day's counts before and after `measures` calls are equal.
   - shared or synced: test: `shared_doors_name_no_items` (Task 11): `crates/brain-serve/src` and `crates/brain-index/src/sharing.rs` never name `items`, `item_keys`, `item_measures`, `item_words` or `search_items`.
-- "A source can narrow this with `no_ai` and cannot widen it." (spec:161)
+- "A source can narrow this with `no_ai` and cannot widen it." (spec:163)
   Guard: test: `a_no_ai_record_reaches_no_door` (Task 9).
-- "Its measures are left out of every series those doors give." (spec:163)
+- "Its measures are left out of every series those doors give." (spec:165)
   Guard: test: `a_withheld_items_points_are_in_no_series` (Task 9).
-- "For every source, a dimension value or a rollout's named user that looks like an email or phone number is refused, so a customer's common identifiers cannot enter as a label; other labels are as the source sends them." (spec:167)
+- "For every source, a dimension value or a rollout's named user that looks like an email or phone number is refused, so a customer's common identifiers cannot enter as a label; other labels are as the source sends them." (spec:169)
   - email: test: `a_dimension_that_looks_like_an_email_is_refused` (Task 2).
   - phone: test: `a_dimension_that_looks_like_a_phone_number_is_refused` (Task 2).
   - other labels as sent: test: `ordinary_labels_are_kept_as_sent` (Task 2).
   - and the examples' output: test: `test_examples_take_every_line` (Task 13), through `brain source check`.
-- "An item never takes a note's place, and whether a search is a gap is decided on its notes alone, so an item never ends a gap and the gate's must-not-be-gap cases are unchanged; a gap with items says the notes do not answer and a service said this." (spec:171)
+- "An item never takes a note's place, and whether a search is a gap is decided on its notes alone, so an item never ends a gap and the gate's must-not-be-gap cases are unchanged; a gap with items says the notes do not answer and a service said this." (spec:173)
   - no note's place: test: `items_follow_notes_and_never_take_a_place` (Task 10).
   - gap on notes alone: test: `a_gap_stays_a_gap_with_items` (Task 10).
   - "a gap with items says ... a service said this": no door shows items in a search reply before hours' name filter, so the wording lands with it (Not Built).
-- "Two sources reporting one name are kept apart by source, never summed." (spec:189)
+- "Two sources reporting one name are kept apart by source, never summed." (spec:191)
   Guard: test: `two_sources_of_one_name_stay_apart` (Task 9).
-- "brain never ties by a name looking alike or by similarity, as the own store spec rules for notes." (spec:155)
+- "brain never ties by a name looking alike or by similarity, as the own store spec rules for notes." (spec:157)
   Guard: test: `a_company_key_ties_only_by_domain` (Task 14).
-- "Where the directory exists and cannot be read, every item with a `company` key is withheld until it can, as hours holds every block it cannot check." (spec:155)
-  Guard: test: `an_unreadable_directory_withholds_company_items` (Task 14).
 - The server instructions stay under 2,048 characters with the `<item>` line.
   Guard: test: `the_instructions_fit_what_claude_code_keeps` (existing) and test: `the_instructions_say_search_first_and_offer_capture` (Task 9 updates its copy).
 - Public repository: no omit internals, client names, quotes or pricing in code, docs, tests, fixtures or commits; the example sources read public APIs.
@@ -58,14 +56,14 @@
 Codebase care:
 - Layering: `ARCHITECTURE.md`, and `LAYERS` in `crates/brain-repo-rules/tests/source.rs`. `brain-index` knows nothing of clients; the directory checks live in `crates/brain/src/items.rs` (spec Ruling 3).
 - Patterns:
-  - A window for a yes: a request file under `<data>/requests/`, taken by the daemon loop, asked on a thread, answered through `try_recv`, as `share::ask` / `share::take` / `daemon::open_window` / `share_turn` (`crates/brain/src/share.rs:117-215`, `crates/brain/src/daemon.rs:118-229`). Task 7 moves share's request-file steps (write, waiting, take with the 10-minute stale rule, done) into `crates/brain/src/requests.rs`, keyed by file name, so share and sources share one copy; share's tests hold its behaviour.
+  - A window for a yes: a request file under `<data>/requests/`, taken by the daemon loop, asked on a thread, answered through `try_recv`, as `share::ask` / `share::take` / `daemon::open_window` / `share_turn` (`crates/brain/src/share.rs:117-215`, `crates/brain/src/daemon.rs:119-230`). Task 7 moves share's request-file steps (write, waiting, take with the 10-minute stale rule, done) into `crates/brain/src/requests.rs`, keyed by file name, so share and sources share one copy; share's tests hold its behaviour.
   - Once-only notices: `Store::raise` / `Store::withdraw` with a kind in `NOTICES` (`crates/brain-index/src/store.rs:29-38, 218-250`), read by the brief and `brain status`.
-  - Debug-only test knobs: `daemon::test_ms("BRAIN_TEST_...")` (`crates/brain/src/daemon.rs:83-90`); the dialog stand-in `BRAIN_TEST_DIALOG` (`crates/brain-platform/src/dialog.rs:39-45`).
+  - Debug-only test knobs: `daemon::test_ms("BRAIN_TEST_...")` (`crates/brain/src/daemon.rs:84-91`); the dialog stand-in `BRAIN_TEST_DIALOG` (`crates/brain-platform/src/dialog.rs:39-45`).
   - Multi-table store writes: one `Transaction::new_unchecked(.., TransactionBehavior::Immediate)`, as `Store::grant_share` (`crates/brain-index/src/store.rs:314-333`), then `db::forget_wal` when rows were cleared or deleted, as `Store::hash_gone_paths` (`crates/brain-index/src/store.rs:407-433`).
   - Fences: `fence::escape` (`crates/brain/src/fence.rs:20-28`) for every attribute and body; `fence::attrs` is note-shaped and not used.
 - Invariants:
   - `items::take` is the one writer of new records into `items`, `item_keys` and `item_measures`. Prevents: a second path that skips revisions, refusals or the people check. Binds: T3, T5, T8, T12. Guard: test: `only_take_inserts_items` (Task 11).
-  - Only `crates/brain/src/items.rs` calls the store's item queries, and each of its doors filters through `readable` before it caps or counts. Prevents: a door that forgets the no-ai, decline or directory check, or a count that leaks a withheld point. Binds: T9, T10, T14. Guard: test: `only_items_rs_reads_items` (Task 11) and test: `a_cut_series_counts_only_readable_points` (Task 9).
+  - Only `crates/brain/src/items.rs` calls the store's item queries, and each of its doors filters through `readable` before it caps or counts. Prevents: a door that forgets the no-ai or decline check, or a count that leaks a withheld point. Binds: T9, T10. Guard: test: `only_items_rs_reads_items` (Task 11) and test: `a_cut_series_counts_only_readable_points` (Task 9).
   - A source's process gets only `HOME`, `PATH` and `BRAIN_SOURCE_CURSOR`; `HOME` is the person's home folder (`std::env::home_dir`), so the Keychain and password manager work. Prevents: brain's data folder or session leaking to a third-party program. Binds: T4, T5, T6. Guard: test: `a_child_gets_only_the_environment_it_is_given` (Task 4) for the runner, and test: `a_source_gets_only_home_path_and_cursor` (Task 5) for the environment the daemon actually builds.
   - A run is taken only if its feed id still exists with the cursor the run started from, and feed ids are never reused (`AUTOINCREMENT`). Prevents: a removed or re-added source taking a stale run. Binds: T1, T5, T8. Guard: test: `a_run_for_a_removed_source_takes_nothing` and test: `a_run_for_a_re_added_source_takes_nothing` (Task 8).
   - A personal source's title, gist, link and plain id never reach the store, and every content hash is keyed with `items.key`. Prevents: client data at rest, and a guessed record matched by its hash. Binds: T2, T3, T7. Guard: test: `a_personal_source_keeps_no_words_or_plain_ids` (Task 3).
@@ -77,7 +75,7 @@ Codebase care:
   - speculative-abstraction: no source trait, no connector registry; one runner function (T4). `Index::search_items` and `Index::sync_items` have no product caller in this slice by design (spec Ruling 5): their named caller is hours' name filter (Handoffs), and brain-index's tests exercise them (T10).
   - silent-catch: a run that cannot be taken is counted and said, never dropped (T5).
   - duplicated-knowledge: the trace id form `item:<feed>:<source_id>` is one function, `brain_index::items::trace_id(feed, source_id)`, with the prefix as `trace_id(feed, "")`; the fence, the personal purge, `remove_feed` and the miss purge all call it (T7, T8, T9).
-- Docs that move: `docs/sources.md` (new), `docs/visibility.md` (items section), `docs/usage.md` (items never counted), `README.md` (as planned), `ARCHITECTURE.md`, and the own store spec's "Gists of connector items" paragraph (T1, T13).
+- Docs that move: `docs/sources.md` (new), `docs/visibility.md` (items section), `docs/usage.md` (items never counted), `docs/commands.md` and `docs/planned.md` (as planned), `ARCHITECTURE.md`, and the own store spec's "Gists of connector items" paragraph (T1, T13).
 
 ## Review Focus
 
@@ -98,9 +96,9 @@ none
 - Item titles, gists and links in any reply: held until the same filter (spec Question 4). Fences carry source, date, keys and measures only.
 - `person` keys, records shared in rooms, a note dated by an item, moving WhatsApp, rooms or hours onto the contract: spec "Not goals" and "Waits".
 - Killing a source's grandchildren on Windows: the runner kills the child; Windows job objects are left out because `source_add` needs the macOS window, so on Windows a feed row exists only from a test fixture or the gate's scratch store, run through `brain source check` or `brain index`.
-- A door that lists items by an `app`, `release` or `company` key alone: spec Ruling 5 (spec:171) names the doors before hours' filter as `brain show` on a note and `measures`; an item with no note key and no measures is found by search once the filter lands. Raised with the chief of staff in the walk post.
+- A door that lists items by an `app`, `release` or `company` key alone: spec Ruling 5 (spec:173) names the doors before hours' filter as `brain show` on a note and `measures`; an item with no note key and no measures is found by search once the filter lands. Cleared by the chief of staff, 8 Dec.
 - The search reply's wording for a gap with items: no reply shows items before hours' name filter.
-- Finding a declined person's name in text written without spaces (Chinese, Japanese): `names_in` matches whole words, so such a name is not found and the words are kept; a substring match over runs of letters waits for the people work's reply filter, which takes this check over (spec:165). This cut is the plan's reading, not a ruling: raised for Robin's call in the walk post (Handoffs).
+- Finding a declined person's name in text written without spaces (Chinese, Japanese): `names_in` matches whole words, so such a name is not found and the words are kept; a substring match over runs of letters waits for the people work's reply filter, which takes this check over (spec:167). Cleared by the chief of staff, 8 Dec (Handoffs).
 
 ## Live check
 
@@ -111,12 +109,9 @@ none
 
 ## Handoffs
 
-- Chief of staff (room `chief-inbox`), in the walk post, for Robin's call:
-  - the cut in Not Built for items keyed only by `app`, `release` or `company`, resting on spec:171;
-  - the cut in Not Built for declined names in text written without spaces (spec:165);
-  - `brain index` runs each due source once when no daemon runs (Task 12), which the gate needs (spec:284) but which also lets a person's own `brain index` run their sources; the other choice is a debug-only knob for the gate;
-  - spec:141 says a gone item keeps its `rev`; the plan takes the gone line's higher `rev` (Task 3), and the spec line should be amended to match once Robin agrees.
-- brain hours lane (room `lane-brain-hours`): its name filter plan must call `Index::sync_items` from the daemon pass and `Index::search_items` from `search_my_brain` and `brain search`, as Task 10's Interfaces block names them, prune an item's vectors when its row goes (`vectors` is never pruned today), delete a removed source's `item_words` rows in `source_remove`'s transaction (spec:282), keep `items_follow_notes_and_never_take_a_place`, `a_gap_stays_a_gap_with_items` and `search_company_never_returns_an_item` green once a door joins `search` and `search_items` (in this slice they cannot fail, since no door joins them); have the gate's `drop_sources` also clear `item_words` in the copied `index-2.db` once `sync_items` runs; and a rename of `Hours::open`, `Hours::directory`, `DirectoryClient.no_ai` or `domain_rule_matches` before merge must be posted to `lane-brain-sources`.
+- Chief of staff, 8 Dec 13:43: the plan is cleared, recommendations taken on the walk post's calls: the two Not Built cuts stand (items keyed only by `app`, `release` or `company`, spec:173; declined names in text without spaces, spec:167); `brain index` runs each due source once when no daemon runs (Task 12); a gone item takes the gone line's higher `rev` (Task 3), and spec:143 now says so.
+- Chief of staff (room `chief-inbox`), raised 8 Dec: with client no-ai marks gone (pull request 118), the hold on item words in search and replies (spec Question 4, Ruling 5) still waits on hours' name filter, whose stated reason was a no-ai client named in text; this slice keeps the hold either way.
+- brain hours lane (room `lane-brain-hours`): its name filter plan must call `Index::sync_items` from the daemon pass and `Index::search_items` from `search_my_brain` and `brain search`, as Task 10's Interfaces block names them, prune an item's vectors when its row goes (`vectors` is never pruned today), delete a removed source's `item_words` rows in `source_remove`'s transaction (spec:284), keep `items_follow_notes_and_never_take_a_place`, `a_gap_stays_a_gap_with_items` and `search_company_never_returns_an_item` green once a door joins `search` and `search_items` (in this slice they cannot fail, since no door joins them); have the gate's `drop_sources` also clear `item_words` in the copied `index-2.db` once `sync_items` runs; and a rename of `Hours::open`, `Hours::directory`, `DirectoryClient.domains` or `domain_rule_matches` must be posted to `lane-brain-sources`.
 
 ## Library contract
 
@@ -127,9 +122,9 @@ none
 | How is a span with days or weeks written as whole seconds | `Span::total((Unit::Second, SpanRelativeTo::days_are_24_hours()))`; a span with years or months needs a relative date, so those are kept as printed | jiff 0.2.46 src/span.rs:556-560 |
 | How is a child put in its own process group | `CommandExt::process_group(0)` before spawn | std os/unix/process.rs:205 |
 | How is the group killed | `rustix::process::kill_process_group(pid, Signal::KILL)`; the `process` feature brain-platform already enables | rustix 1.1.6 src/process/kill.rs:35 |
-| What does the directory give and how does an unreadable `hours.db` show | `Hours::directory() -> anyhow::Result<Directory>`, `Err` when it cannot be read, never an empty directory; `DirectoryClient { id, name, active, no_ai, domains, contacts }` | brain hours 6c9aece crates/brain-hours/src/store.rs:234, crates/brain-hours/src/directory.rs:62-82 (lane-brain-hours post, 7 Dec 15:00) |
-| What does `Hours::open` do to a missing or broken `hours.db` | It creates and migrates the file through `db::open`, so a reader checks `is_file()` first; a broken file fails at the open | brain hours 6c9aece crates/brain-hours/src/store.rs:64-74, crates/brain-index/src/db.rs:38-63 |
-| How does a domain match a host under it | `domain_rule_matches(rule, host)`: host equals rule or ends with `.` + rule, both normalised | brain hours 6c9aece crates/brain-platform/src/screen/catalogue.rs:11-16 |
+| What does the directory give and how does an unreadable `hours.db` show | `Hours::directory() -> anyhow::Result<Directory>`, `Err` when it cannot be read, never an empty directory; `DirectoryClient { id, name, active, domains, contacts }`, no no-ai mark | crates/brain-hours/src/store.rs:151, crates/brain-hours/src/directory.rs:64-71 |
+| What does `Hours::open` do to a missing or broken `hours.db` | It creates and migrates the file through `db::open`, so a reader checks `is_file()` first; a broken file fails at the open | crates/brain-hours/src/store.rs:33-43, crates/brain-index/src/db.rs:38-63 |
+| How does a domain match a host under it | `domain_rule_matches(rule, host)`: host equals rule or ends with `.` + rule, both normalised | crates/brain-platform/src/screen/catalogue.rs:24-30 |
 | Are a JSON object's keys sorted when written | Yes: the workspace's `serde_json` has no `preserve_order`, so `Map` is a `BTreeMap` | `Cargo.toml:27` |
 
 ---
@@ -385,7 +380,7 @@ git commit -m "feat: read a source's record lines and refuse bad values one by o
   - `pub struct Feed { pub id: i64, pub name: String, pub personal: bool }` and `Store::feed(&self, name: &str) -> anyhow::Result<Option<Feed>>`, `Store::add_feed(&self, name: &str, command: &[String], every_mins: u32, personal: bool, now: Timestamp) -> anyhow::Result<i64>` (tests and Task 7 use it).
   - `pub enum Outcome { Taken(Counts), HeldNewer(String), Failed(End) }`, `pub struct Counts { pub taken: usize, pub unchanged: usize, pub refused: usize, pub flood: bool }`, `pub enum End { Exit(i32), Signal, TimedOut, NoCursor, TooMuchOutput, Unreadable }`.
   - `pub fn take(store: &Store, feed: i64, started_from: Option<&str>, ran: Result<Run, End>, version: &str, now: Timestamp) -> anyhow::Result<Option<Outcome>>`: `None` when the feed id is gone or its cursor is no longer `started_from` (nothing written). `version` is the running brain's, stored in `held_newer` on a hold.
-  - `pub fn names_in(store: &Store, text: &str) -> rusqlite::Result<Vec<Name>>` in `people/consent.rs`: the held names (not `self`) found in the text as whole words. `Name` folding drops spaces (`crates/brain-index/src/people/name.rs:18-42`), so matching is per word: the text is split on whitespace and punctuation, each word folded with `Name::new`; each held name's raw `person_names.name` is split and folded the same way; a name is found when its folded words occur as a consecutive run of the text's folded words.
+  - `pub fn names_in(store: &Store, text: &str) -> rusqlite::Result<Vec<Name>>` in `people/consent.rs`: the held names (not `self`) found in the text as whole words. `Name` folding drops spaces (`crates/brain-index/src/people/name.rs:18-24, 37-58`), so matching is per word: the text is split on whitespace and punctuation, each word folded with `Name::new`; each held name's raw `person_names.name` is split and folded the same way; a name is found when its folded words occur as a consecutive run of the text's folded words.
 
 What one `take` does, in one Immediate transaction:
 1. `Err(end)` or a run with no cursor: `failed_runs += 1`, `last_end` set, cursor kept, `Failed`.
@@ -395,7 +390,7 @@ What one `take` does, in one Immediate transaction:
    - held, same `rev` and `content`: unchanged;
    - held, `rev.newer_than(held) == Some(true)`: replace `rev`, `content`, `at`, title, gist, link, `no_ai`, `gone`, keys; `last_revised = now`;
    - otherwise (lower, same with other content, other kind): refused.
-   - `gone` follows the same rule: a source deleting a record says so with a higher `rev`, which the item takes; it keeps its id and its held `at` (spec:141); the spec says it keeps its `rev` too, but a `gone` line at the held `rev` would be "the held `rev` with other content", which spec:141 refuses, so the item takes the line's higher `rev`, a deliberate reading recorded here; and its title, gist and link are cleared. A `gone` line at the held `rev` is refused as other content.
+   - `gone` follows the same rule: a source deleting a record says so with a higher `rev`, which the item takes; it keeps its id and its held `at` (spec:143); and its title, gist and link are cleared. A `gone` line at the held `rev` is refused as other content.
    - A personal feed stores no title, gist or link. Otherwise, `names_in` over title and gist with `may_record(.., Scope::Record)` not `Allow` stores neither title nor gist.
    - Each measure, by `(feed, name, dims as JSON, window, window_end)`: none held and no held point of that `(feed, name, dims, window)` whose `[start, end)` overlaps it: insert; held: replace value and `rev` only when the record's `rev` is newer than the point's; an overlap: that measure refused (the record is still taken).
 4. `cursor` set, `failed_runs = 0`, `held_newer = NULL`, `flooded = records > FLOOD`, `last_run = now`, `Taken`.
@@ -483,7 +478,7 @@ git commit -m "feat: run a child with a set environment, its own folder and a ti
 
 **Files:**
 - Create: `crates/brain/src/feeds.rs`, `crates/brain/tests/it/feeds.rs`
-- Modify: `crates/brain/src/daemon.rs:519-781`, `crates/brain/src/main.rs`, `crates/brain-index/src/store.rs:29-38, 580-610`, `crates/brain-index/src/items/mod.rs`, `crates/brain/tests/it/main.rs`
+- Modify: `crates/brain/src/daemon.rs:520-831`, `crates/brain/src/main.rs`, `crates/brain-index/src/store.rs:29-38, 580-610`, `crates/brain-index/src/items/mod.rs`, `crates/brain/tests/it/main.rs`
 
 **Interfaces:**
 - Consumes: `run_child`, `system_path` (Task 4); `items::take`, `read_run`, `Outcome`, `End` (Task 3).
@@ -495,7 +490,7 @@ git commit -m "feat: run a child with a set environment, its own folder and a ti
   - Store notice kind `SOURCES = "sources"` appended to `NOTICES`.
   - `store::restore` sets `held_restored = 1` on every feed in the same step that clears `shared_folder`.
 
-`turn` (on the loop thread): takes every finished run with `items::take`, logging one line per run (`source <name>: N taken, N unchanged, N refused` or how it ended), then starts each due feed (no run in flight, `held_newer` `NULL` or another version than this brain's, `held_restored = 0`, `last_tried` `NULL` or older than `every_mins`), setting `last_tried = now` in its own statement as it starts it (so a `take` that fails on a store error never makes the source due again early), on a thread of its own, then raises `SOURCES` with one line per source that has `failed_runs >= FAILED_TO_SAY` (how it last ended), is `held_newer` ("needs a brain update"), is `held_restored` ("waits for a new yes"), or `flooded`; withdraws it when there are none. `Store::raise` says a text only once, so an unchanged state is not said again. Each run is one thread with `run_child(.., LIMIT, Stderr::Drop)` that also runs `read_run` (with the key the loop handed it), sending `Result<Run, End>` back over one channel the loop drains, so a slow source never delays another and parsing never runs on the loop. The daemon wait (`daemon.rs:752-761`) includes `next_due`. In a debug build `BRAIN_TEST_SOURCE_LIMIT_MS` replaces `LIMIT`, and `BRAIN_TEST_MINUTE_MS` replaces the length of one of `every_mins`' minutes (and of `LEAST_MINS`), both through `test_ms`.
+`turn` (on the loop thread): takes every finished run with `items::take`, logging one line per run (`source <name>: N taken, N unchanged, N refused` or how it ended), then starts each due feed (no run in flight, `held_newer` `NULL` or another version than this brain's, `held_restored = 0`, `last_tried` `NULL` or older than `every_mins`), setting `last_tried = now` in its own statement as it starts it (so a `take` that fails on a store error never makes the source due again early), on a thread of its own, then raises `SOURCES` with one line per source that has `failed_runs >= FAILED_TO_SAY` (how it last ended), is `held_newer` ("needs a brain update"), is `held_restored` ("waits for a new yes"), or `flooded`; withdraws it when there are none. `Store::raise` says a text only once, so an unchanged state is not said again. Each run is one thread with `run_child(.., LIMIT, Stderr::Drop)` that also runs `read_run` (with the key the loop handed it), sending `Result<Run, End>` back over one channel the loop drains, so a slow source never delays another and parsing never runs on the loop. The daemon wait (`daemon.rs:797-811`) includes `next_due`. In a debug build `BRAIN_TEST_SOURCE_LIMIT_MS` replaces `LIMIT`, and `BRAIN_TEST_MINUTE_MS` replaces the length of one of `every_mins`' minutes (and of `LEAST_MINS`), both through `test_ms`.
 
 - [ ] **Step 1: Write the failing tests (`#[cfg(unix)]`; sources are shell scripts written by the test; feeds seeded with `Store::add_feed`)**
 
@@ -532,7 +527,7 @@ git commit -m "feat: run sources on their own thread and take each run in the da
 ### Task 6: `brain source check`
 
 **Files:**
-- Modify: `crates/brain/src/cli.rs` (a `Source { action: SourceAction }` variant, `SourceAction::Check { command: Vec<String> }` with `trailing_var_arg`), `crates/brain/src/feeds.rs`, `README.md` (`## Commands`: a bullet "Planned for the next release: `brain source check` runs a source once and shows what brain would take; it writes nothing.", in the shape of the existing planned bullet at `README.md:113`)
+- Modify: `crates/brain/src/cli.rs` (a `Source { action: SourceAction }` variant, `SourceAction::Check { command: Vec<String> }` with `trailing_var_arg`), `crates/brain/src/feeds.rs`, `docs/commands.md` (a bullet "Planned for the next release: `brain source check`: run a source once and show what brain would take; it writes nothing.", after the `brain index` bullet at `docs/commands.md:9`, in the shape of the planned bullet at `docs/commands.md:10`)
 - Test: `crates/brain/tests/it/feeds.rs`
 
 **Interfaces:**
@@ -555,12 +550,12 @@ Expected: FAIL, unknown subcommand.
 - [ ] **Step 4: Run it, and the help-text rule**
 
 Run: `cargo nextest run -p brain source_check readme && cargo nextest run -p brain-repo-rules`
-Expected: PASS, `the_readme_names_the_commands_the_cli_has` included.
+Expected: PASS, `the_docs_name_the_commands_the_cli_has` (`crates/brain/src/cli.rs:2299`) included.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/brain README.md
+git add crates/brain docs/commands.md
 git commit -m "feat: brain source check runs a source once and writes nothing"
 ```
 
@@ -568,8 +563,8 @@ git commit -m "feat: brain source check runs a source once and writes nothing"
 
 **Files:**
 - Create: `crates/brain/src/requests.rs`
-- Modify: `crates/brain/src/share.rs:117-215` (its request steps move to `requests.rs`), `crates/brain/src/feeds.rs`, `crates/brain/src/daemon.rs` (a `source_turn` beside `share_turn`; it opens no window while share's or the trimmer's is open, and its own open window is passed to `trimmer.turn` as share's is at `crates/brain/src/daemon.rs:705-707`, and reads `source.json` only under the same `polled` gate as share's request at `crates/brain/src/daemon.rs:579-582`), `crates/brain/src/main.rs`, `crates/brain/src/calls.rs:93-110`, `crates/brain/src/mcp.rs`, `crates/brain-index/src/items/mod.rs`, `crates/brain-index/src/activity.rs:308-349`
-- Test: `crates/brain/tests/it/feeds.rs`, `crates/brain/tests/it/mcp.rs:204-249, 1653-1745`, `crates/brain-index/tests/it/items.rs`
+- Modify: `crates/brain/src/share.rs:117-215` (its request steps move to `requests.rs`), `crates/brain/src/feeds.rs`, `crates/brain/src/daemon.rs` (a `source_turn` beside `share_turn`; it opens no window while share's, the trimmer's or hours' is open, and its own open window is passed to `trimmer.turn` and `hours.turn` as share's is at `crates/brain/src/daemon.rs:715-717` and `:742-744`, and reads `source.json` only under the same `polled` gate as share's request at `crates/brain/src/daemon.rs:589-592`), `crates/brain/src/main.rs`, `crates/brain/src/calls.rs:93-110`, `crates/brain/src/mcp.rs`, `crates/brain-index/src/items/mod.rs`, `crates/brain-index/src/activity.rs:347-388`
+- Test: `crates/brain/tests/it/feeds.rs`, `crates/brain/tests/it/mcp.rs:204-252, 1653-1745`, `crates/brain-index/tests/it/items.rs`
 
 **Interfaces:**
 - Consumes: `holds_secret` (`brain_note`), the window pattern, `Store::add_feed`.
@@ -594,14 +589,14 @@ The window: title "Add this source?", text naming the source, the exact command 
 - `source_add_on_yes_runs_the_source` (`#[cfg(target_os = "macos")]`): answering yes, the feed row exists with `personal` as asked and the script runs within the test's feeds interval.
 - `a_command_with_a_key_is_refused` (every platform, no daemon): the reply holds "holds a key; keep keys in the Keychain or a password manager, not in the command" for arguments `["curl", "-H", <"Authorization: Bearer " + 26 characters>]` are refused with no request file written; so is `["tool", <"--token=ghp_" + 36 characters>]`. Both values are built at run time from parts, as `crates/brain/tests/it/memory_trim.rs:185` builds its secret, so no committed line holds a key gitleaks matches.
 - `bad_names_and_intervals_are_refused` (every platform, no daemon): `Rollouts`, `rollouts`, `a b` each get a reply naming the name rule, and every 4 one naming "at least 5 minutes".
-- `no_tool_can_flood_a_session` (existing, `crates/brain/tests/it/mcp.rs:1653-1718`) gains a call for each new tool with every string argument `huge`, and its fence check counts `<item ` beside `<note `.
+- `no_tool_can_flood_a_session` (existing, `crates/brain/tests/it/mcp.rs:1674-1755`) gains a call for each new tool with every string argument `huge`, and its fence check counts `<item ` beside `<note `.
 - `a_new_yes_lifts_a_restore_hold` (`#[cfg(target_os = "macos")]`): a feed with `held_restored = 1`, `source_add` with its name and no command: the window shows the held command; yes: the hold is cleared and the script runs.
 - `a_command_with_a_key_is_never_recorded`: after the refused call, no row of `traces.db` holds any part of the key.
 - `a_second_request_waits_for_the_first` (`#[cfg(target_os = "macos")]`, a daemon running with `BRAIN_TEST_REQUEST_EVERY_MS` large so the first request is not taken): a second `source_add` replies "a source window is already waiting" and the file is byte-equal to the first request. The wait check comes after the daemon check in `ask_add`'s order.
 - The existing share tests (`crates/brain/tests/it/share.rs`), unchanged, pass on `requests.rs`.
 - `source_personal_clears_what_is_held` (`#[cfg(unix)]`): after one run with titles, a `measures` call that traced `item:<name>:<plain id>` and a miss whose `source` is that id, `source_personal` leaves no title, gist, link or plain id in any store table (`item_purges` included), the trace and the miss are gone, and the next run's revision of one record replaces its item. A second `source_personal` replies "already personal" and the next revision still leaves the item count at 1; so does `source_personal` on a feed added with `personal: true`.
 - `purge_misses_deletes_by_prefix` (brain-index): of three misses, the two naming `item:errors:` go and the one naming `item:errors2:` stays.
-- `the_server_lists_every_tool`: renamed from `the_server_lists_the_seventeen_tools` (a count in the name would change with each task), with `source_add` and `source_personal` added here; Task 8 adds `source_remove` and Task 9 `measures`, each in its own commit, so the test is green at every commit.
+- `the_server_lists_every_tool`: renamed from `the_server_lists_the_twenty_tools` (`crates/brain/tests/it/mcp.rs:204`) (a count in the name would change with each task), with `source_add` and `source_personal` added here; Task 8 adds `source_remove` and Task 9 `measures`, each in its own commit, so the test is green at every commit.
 
 - [ ] **Step 2: Run them to see them fail**
 
@@ -625,7 +620,7 @@ git commit -m "feat: source_add asks in a window, source_personal narrows at onc
 ### Task 8: `source_remove` and the purges it owes
 
 **Files:**
-- Modify: `crates/brain/src/feeds.rs`, `crates/brain/src/daemon.rs:365-421`, `crates/brain/src/mcp.rs`, `crates/brain/tests/it/mcp.rs:204-249, 1653-1745`, `crates/brain-index/src/items/mod.rs`
+- Modify: `crates/brain/src/feeds.rs`, `crates/brain/src/daemon.rs:366-422`, `crates/brain/src/mcp.rs`, `crates/brain/tests/it/mcp.rs:204-252, 1653-1745`, `crates/brain-index/src/items/mod.rs`
 - Test: `crates/brain/tests/it/feeds.rs`, `crates/brain-index/tests/it/items.rs`
 
 **Interfaces:**
@@ -668,18 +663,18 @@ git commit -m "feat: source_remove deletes a source's items and purges the trace
 
 **Files:**
 - Create: `crates/brain/src/items.rs`, `crates/brain/tests/it/items.rs`
-- Modify: `crates/brain-index/src/items/mod.rs` (queries), `crates/brain/src/mcp.rs:78-88` and its tools, `crates/brain/src/calls.rs:150-165`, `crates/brain/src/cli.rs:1302-1315`, `crates/brain/src/main.rs`, `crates/brain/tests/it/mcp.rs:15-24, 204-249, 1653-1745`, `crates/brain/tests/it/main.rs`
+- Modify: `crates/brain-index/src/items/mod.rs` (queries), `crates/brain/src/mcp.rs:81-91` and its tools, `crates/brain/src/calls.rs:150-165`, `crates/brain/src/cli.rs:1563-1576`, `crates/brain/src/main.rs`, `crates/brain/tests/it/mcp.rs:15-24, 204-249, 1653-1745`, `crates/brain/tests/it/main.rs`
 
 **Interfaces:**
 - Consumes: the Task 1 tables; `names_in`, `may_record(.., Scope::Ai)`.
 - Produces:
   - brain-index: `pub struct Held { pub item: i64, pub feed: String, pub source_id: String, pub at: Option<Timestamp>, pub last_revised: Timestamp, pub keys: Vec<Key>, pub no_ai: bool, pub title: Option<String>, pub gist: Option<String> }`; `Store::items_tied_to_note(&self, id: &Uuid) -> anyhow::Result<Vec<Held>>`; `pub struct Point { pub item: i64, pub feed: String, pub name: String, pub dims: BTreeMap<String,String>, pub window: String, pub end: Timestamp, pub value: f64, pub unit: String }`; `Store::points(&self, name: &str, dims: &BTreeMap<String,String>, about: &[Key], since: Timestamp) -> anyhow::Result<Vec<Point>>`, matching every `about` key by value after the record reader's rules (a `note:` value parsed as a UUID and lower-cased, and refused as a bad `about` when it does not parse, so an agent's upper-case id still matches; the `company` key's domain match is the brain crate's, Task 14); `Store::held(&self, items: &[i64]) -> anyhow::Result<Vec<Held>>`.
-  - brain: `pub fn readable(store: &Store, held: &[Held]) -> anyhow::Result<HashSet<i64>>`: the items no rule withholds: not `no_ai`, and no `ai` decline (`Unreadable` withholds) for a name in its title or gist. Task 14 adds the `data: &Path` it reads `hours.db` from, since an unread parameter fails clippy's `-D warnings` in CI.
+  - brain: `pub fn readable(store: &Store, held: &[Held]) -> anyhow::Result<HashSet<i64>>`: the items no rule withholds: not `no_ai`, and no `ai` decline (`Unreadable` withholds) for a name in its title or gist.
   - `pub fn fence(h: &Held, body: &str) -> String`: `<item id="<trace_id(feed, source_id)>" source="<feed>" at="<at or unknown>" heard="<day of last_revised>" about="<kind:value ...>">body</item>`, self-closing when `body` is empty; every attribute and the body through `fence::escape`.
   - `MeasuresArgs { name: String, dims: Option<BTreeMap<String,String>>, about: Option<Vec<String>>, split_by: Option<String>, days: Option<u32> }` (7 unless given, at most 365).
   - `calls::named` takes the value of `<item id="` as the trace source as it stands (it already reads `item:<feed>:<source_id>`), so a trace, a fence and a miss an agent writes from it all carry one form.
 
-Rules: before hours' name filter no title, gist or link reaches any reply, so `fence` bodies are never an item's words (spec Question 4). Every door in `items.rs` runs in this order: query, `readable`, then cap, then count, so a withheld point is in no list and no count. The `measures` reply groups points by source, then by the `split_by` value, newest first, each point one `<item>` whose body is `name value unit over window` and the dims as `k=v`; it stops before the point that would take the reply past `REPLY_BYTES` (`crates/brain/src/mcp.rs:141`) less the room for its last line, and then ends with "and 1 more point not shown" or "and N more points not shown". `brain show <note>` appends a "Tied items" block of self-closing fences for `readable` items keyed to it, newest `at` first and items with an unknown `at` last. The instructions change to the text below (2,047 characters), and the test copy matches.
+Rules: before hours' name filter no title, gist or link reaches any reply, so `fence` bodies are never an item's words (spec Question 4). Every door in `items.rs` runs in this order: query, `readable`, then cap, then count, so a withheld point is in no list and no count. The `measures` reply groups points by source, then by the `split_by` value, newest first, each point one `<item>` whose body is `name value unit over window` and the dims as `k=v`; it stops before the point that would take the reply past `REPLY_BYTES` (`crates/brain/src/mcp.rs:144`) less the room for its last line, and then ends with "and 1 more point not shown" or "and N more points not shown". `brain show <note>` appends a "Tied items" block of self-closing fences for `readable` items keyed to it, newest `at` first and items with an unknown `at` last. The instructions change to the text below (2,047 characters), and the test copy matches.
 
 The new instruction line, after the `<session>` line:
 
@@ -717,7 +712,7 @@ Expected: FAIL.
 - [ ] **Step 4: Run them to see them pass**
 
 Run: `cargo nextest run -p brain --no-fail-fast`
-Expected: PASS, `the_server_lists_every_tool` and `the_readme_names_the_commands_the_cli_has` included.
+Expected: PASS, `the_server_lists_every_tool` and `the_docs_name_the_commands_the_cli_has` (`crates/brain/src/cli.rs:2299`) included.
 
 - [ ] **Step 5: Commit**
 
@@ -779,10 +774,10 @@ git commit -m "feat: items are indexed and follow notes in search once a door as
 ### Task 11: the repo rules
 
 **Files:**
-- Modify: `crates/brain-repo-rules/tests/rules.rs:1405-1456`
+- Modify: `crates/brain-repo-rules/tests/rules.rs:1450-1501`
 
 **Interfaces:**
-- Consumes: `reaches_out` (rules.rs:1409).
+- Consumes: `reaches_out` (rules.rs:1454).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -810,7 +805,7 @@ git commit -m "test: sources reach no network or model, items have one writer an
 - Test: `scripts/eval-search.test.py`, `crates/brain/tests/it/feeds.rs`
 
 **Interfaces:**
-- Produces: `feeds::run_due_once(store: &Store, home: &Path, now: Timestamp) -> anyhow::Result<usize>`: runs each due, unheld feed once in turn and takes it with this build's version, the same steps as the thread; `brain index` calls it after its pass and says how many it ran. It never runs beside the daemon: a running daemon holds the writer lock for its life, and `brain index` returns before any pass when it cannot take that lock (`crates/brain/src/cli.rs:801-806`), so no separate daemon check is added.
+- Produces: `feeds::run_due_once(store: &Store, home: &Path, now: Timestamp) -> anyhow::Result<usize>`: runs each due, unheld feed once in turn and takes it with this build's version, the same steps as the thread; `brain index` calls it after its pass and says how many it ran. It never runs beside the daemon: a running daemon holds the writer lock for its life, and `brain index` returns before any pass when it cannot take that lock (`crates/brain/src/cli.rs:920-925`), so no separate daemon check is added.
 - `eval-search.py`, inside `home()` (`scripts/eval-search.py:96-111`), in this order: (1) after the store copy and its path rewrites, `drop_sources(store)` deletes every copied `feeds` row and their `items`, `item_keys` and `item_measures` when the copy has a `feeds` table, so the person's own sources never run inside the gate; (2) the first `brain index` runs as today, migrating the store; (3) `seed_items(store, root, cases)`, only when the store now has a `feeds` table (a binary without sources, such as the `--last` release, seeds nothing): it writes, at run time under the temporary folder, a source script printing one record per case (id the case number, `rev` 1, `at` the run time, title the case's question cut to 120 characters, gist its words cut to 60, and, when the case names an expected path, a `note` key holding that note's id, read with `SELECT note FROM notes WHERE path = ?` from the scratch `index-2.db` the first `brain index` built; a case whose path has no row gets no `note` key), inserts that one `feeds` row with `sqlite3`, and runs `brain index` again, which takes its run. The report adds `items in top five: N` counted from `<item` and item keys in `brain search --json` output.
 
 - [ ] **Step 1: Write the failing tests**
@@ -845,14 +840,14 @@ git commit -m "feat: the search gate seeds items on its cases' subjects"
 
 **Files:**
 - Create: `examples/sources/errors.py`, `examples/sources/analytics.py`, `examples/sources/fixtures/errors.json`, `examples/sources/fixtures/analytics.json`, `examples/sources/test_examples.py`, `docs/sources.md`
-- Modify: `docs/visibility.md`, `docs/usage.md`, `README.md`, `ARCHITECTURE.md`, `.github/workflows/ci.yml` (the test job on `ubuntu-24.04` of the matrix, a step after `cargo nextest run --workspace --locked` at `.github/workflows/ci.yml:48`, which leaves `target/debug/brain` built), `crates/brain-repo-rules/tests/rules.rs:677-712` (the dash and emoji scan also reads `examples/`)
+- Modify: `docs/visibility.md`, `docs/usage.md`, `docs/commands.md`, `docs/planned.md`, `ARCHITECTURE.md`, `.github/workflows/ci.yml` (the test job on `ubuntu-24.04` of the matrix, a step after the slips replay step at `.github/workflows/ci.yml:49-51`, which follows `cargo nextest run --workspace --locked` and so has `target/debug/brain` built), `crates/brain-repo-rules/tests/rules.rs:726-762` (the dash and emoji scan also reads `examples/`, added to its pages list at `:741-747`)
 
 **Interfaces:**
 - Consumes: the record contract (Task 2), `brain source check` (Task 6).
 
 The examples are Python 3 standard library only, run as `python3 -I`, and read their token from the Keychain only (`security find-generic-password -s <service> -w`), since a source's environment holds nothing else. `errors.py` reads a Sentry-compatible issues API (which GlitchTip also serves) and prints two kinds of record: one per issue (id the issue id, `rev` and `at` its last-seen time, link, `app` and `release` keys, no title, since an issue title can carry a customer's name or address and the spec's examples print "counts, zeros included, and links, no people"), and one per closed hour (id `errors:<app>:<hour end>`, `rev` 1, `at` the hour end, an `errors` measure per release, zeros included). A closed hour never changes, so a later run repeats it unchanged. `analytics.py` reads Umami's stats API: one record per closed hour carrying `sessions` and `pageviews` measures per site, zeros included, and no person. Each takes `--base-url`, reads the cursor from `BRAIN_SOURCE_CURSOR`, and with `--replay <file>` reads a saved response instead of the network and never calls `security`. The fixtures are hand-written to each API's documented shape, with no real account's data.
 
-`docs/sources.md`: what a source is, the record fields (the spec's Ruling 2 table), keys (a `note` key is the id brain shows as `<note id="...">`), measures and the zero rule, the cursor, how runs end, `no_ai`, personal sources, the environment a source gets, keys in the Keychain, `brain source check`, adding and removing through the agent. `docs/visibility.md` gains "Items": private always, never in `search_company`, `no_ai` narrows, personal sources keep no words, no words reach an agent before hours' name filter. `docs/usage.md`: items are never counted. `README.md:99` and `docs/sources.md` say `brain index` also runs each due source once when the daemon is not running. README lines outside `## Planned, not built` avoid the words `the_readme_names_unbuilt_parts_only_as_planned` refuses there (`crates/brain-repo-rules/tests/rules.rs:783-799`: "email", "screen", "sync", "colleague", "team shares", "relay"); the private-items sentence lives in `docs/visibility.md`. `README.md`: the agent tools `source_add`, `source_personal`, `source_remove` and `measures` beside the planned `brain source check` bullet, as planned for the next release. `ARCHITECTURE.md`: the runner thread and `items::take`.
+`docs/sources.md`: what a source is, the record fields (the spec's Ruling 2 table), keys (a `note` key is the id brain shows as `<note id="...">`), measures and the zero rule, the cursor, how runs end, `no_ai`, personal sources, the environment a source gets, keys in the Keychain, `brain source check`, adding and removing through the agent. `docs/visibility.md` gains "Items": private always, never in `search_company`, `no_ai` narrows, personal sources keep no words, no words reach an agent before hours' name filter. `docs/usage.md`: items are never counted. `docs/commands.md:9` and `docs/sources.md` say `brain index` also runs each due source once when the daemon is not running. The private-items sentence lives in `docs/visibility.md`. `docs/planned.md` gains "Sources: a program you already have reports what a service says, kept private." and `docs/sources.md` names the agent tools `source_add`, `source_personal`, `source_remove` and `measures`, as planned for the next release. `ARCHITECTURE.md`: the runner thread and `items::take`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -865,44 +860,43 @@ Expected: FAIL, no examples.
 
 - [ ] **Step 3: Write the examples, fixtures and docs, widen the dash scan to `examples/`, and add the example test to the ubuntu test job after its build**
 
-- [ ] **Step 4: Run it and the README and docs rules**
+- [ ] **Step 4: Run it and the docs rules**
 
-Run: `python3 -I examples/sources/test_examples.py target/debug/brain && cargo nextest run -p brain readme && cargo nextest run -p brain-repo-rules`
+Run: `python3 -I examples/sources/test_examples.py target/debug/brain && cargo nextest run -p brain the_docs_name && cargo nextest run -p brain-repo-rules`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add examples docs README.md ARCHITECTURE.md .github/workflows/ci.yml crates/brain-repo-rules
+git add examples docs ARCHITECTURE.md .github/workflows/ci.yml crates/brain-repo-rules
 git commit -m "docs: the source contract, two example sources and the items section"
 ```
 
-### Task 14: company keys against hours' directory (waits on hours slice 2's merge)
+### Task 14: company keys tie through hours' directory
 
-Run only once `brain-hours` is on `main`; merge `origin/main` into the branch first, re-read the Library contract rows for hours against `main`, and add hours' `clients` tool to `the_server_lists_every_tool` if the merge has not.
+Client no-ai marks were removed before release (Robin, 8 Dec; pull request 118), so the directory withholds nothing: a `company` key only ties, and `readable` keeps its Task 9 signature.
 
 **Files:**
-- Modify: `crates/brain/src/items.rs` (and `readable`'s callers, which gain `&dirs.data`), `crates/brain/Cargo.toml` and `Cargo.lock` (`brain-hours`, if hours has not already added it)
+- Modify: `crates/brain/src/items.rs`
 - Test: `crates/brain/tests/it/items.rs`
 
 **Interfaces:**
-- Consumes: `brain_hours::Hours::open(&dirs.data)`, `Hours::directory()`, `DirectoryClient { no_ai, domains }`, `brain_platform::screen::domain_rule_matches`.
-- Produces: `readable(data: &Path, store, held)`: the `data` parameter is added here, with the directory read once per call: when `data.join(brain_hours::FILE).is_file()` is false, nothing changes and nothing is created; otherwise any `Err` from `Hours::open` or `directory()` withholds every item with a `company` key, and an item whose `company` key's longest matching domain belongs to a `no_ai` client is withheld, whether the client is active or not (hours' own match keeps only active clients, crates/brain-hours/src/classify.rs:166 at 6c9aece; a no-ai mark does not lapse). Before this task, and after it with no `hours.db` or no client holding the domain, a `company` key in `about` matches by exact value. With a client holding it, `measures`' `about: ["company:example.com"]` is passed to `points` without its `company` keys, and `items.rs` keeps the points whose items carry a `company` key under a domain of the same client.
+- Consumes: `brain_hours::{FILE, Hours}`, `Hours::open(&dirs.data)`, `Hours::directory()`, `DirectoryClient { id, domains }`, `brain_platform::screen::domain_rule_matches`.
+- Produces: in `measures`, a `company:<domain>` in `about` is resolved through the directory, read once per call. When `data.join(brain_hours::FILE).is_file()` is false, `Hours::open` or `directory()` returns `Err`, or no client's domain matches, it matches by exact value as in Task 9, and no file is created. Otherwise its client is the one whose matching domain is longest, active or not; `about` is passed to `points` without its `company` keys, and `items.rs` keeps the points of items carrying a `company` key whose longest matching domain belongs to that client.
 
 - [ ] **Step 1: Write the failing tests**
 
-- `a_company_key_ties_only_by_domain`: an item keyed `company:shop.example.com`; a client holding `example.com` marked no-ai withholds it; a client named "Example" with no domain does not; `company:notexample.com` is not tied to `example.com`.
-- `a_domain_added_later_ties`: the item arrives first, the domain is added, then the client is marked no-ai: from then the item and its points are absent from `measures` and `brain show`.
-- `an_unreadable_directory_withholds_company_items`: `hours.db` replaced by garbage: an item with a `company` key is withheld, one without is not.
-- `an_inactive_no_ai_client_still_withholds`: the client marked no-ai and inactive: the item is withheld.
-- `no_hours_ties_and_withholds_nothing`: no `hours.db`: an item with a `company` key is readable, no `hours.db` exists after the call, and `measures` with `about: ["company:example.com"]` returns the points of an item keyed `company:example.com` and not those of one keyed `company:shop.example.com`.
+- `a_company_key_ties_only_by_domain`: a client holding `example.com`: `about: ["company:example.com"]` returns the points of items keyed `company:shop.example.com` and `company:example.com`, not those of `company:notexample.com`; a client named "Example" with no domain ties nothing.
+- `a_domain_added_later_ties`: an item keyed `company:shop.example.com` arrives first and `example.com` is added to a client after: from then its points are in `measures` with `about: ["company:example.com"]`.
+- `the_longest_domain_decides_the_client`: clients holding `example.com` and `shop.example.com`: `about: ["company:example.com"]` leaves out the item keyed `company:shop.example.com`.
+- `no_hours_ties_by_exact_value`: no `hours.db`: `about: ["company:example.com"]` returns the points of an item keyed `company:example.com` and not those of one keyed `company:shop.example.com`, and no `hours.db` exists after the call; the same with `hours.db` replaced by garbage.
 
 - [ ] **Step 2: Run them to see them fail**
 
 Run: `cargo nextest run -p brain items::`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement the directory read in `readable` and the company match in `measures`**
+- [ ] **Step 3: Implement the company match in `measures`**
 
 - [ ] **Step 4: Run them to see them pass, then the whole suite under load**
 
@@ -913,7 +907,7 @@ Expected: PASS (rerun time-outs alone, per the slow-runner note).
 
 ```bash
 git add crates/brain
-git commit -m "feat: an item about a no-ai client is withheld through hours' directory"
+git commit -m "feat: a company key ties items through hours' client domains"
 ```
 
 ### Task 15: live checks
