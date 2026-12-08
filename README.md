@@ -54,7 +54,7 @@ Your notes, the search and the index.
 
 ## What works today
 
-- Claude Code and Claude Desktop search your notes, capture new ones into an inbox, correct a note and list what is due for review.
+- Claude Code and Claude Desktop search your notes, capture new ones into an inbox, correct a note or update one brain saved, mark a note done or open, record that one note replaces another, and list what is due for review.
 - Search runs by words, meaning and links, and says when each note was written.
 - A note becomes searchable on its own soon after you save it.
 - The installer is signed, and notarised by Apple. [docs/install.md](docs/install.md) says how to check.
