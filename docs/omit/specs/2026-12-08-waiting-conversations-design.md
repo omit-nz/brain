@@ -110,7 +110,7 @@ Four lists and one search reach every conversation, each with refs: waiting; lef
 
 ## When a source is not current
 
-A list built on a source that has stopped is wrong in both directions. WhatsApp is not current when brain holds its messages and either it is not linked (logged out and banned included) or it has not been heard from for 3 hours. A person who never linked it, or erased what was stored, has no source there and sees nothing about it. A restored store that still shows an account but no messages counts as holding them. Pull request 77 keeps no such time, so slice 1 adds it: the client writes when it last heard from the server while connected. A restored store has none until it does. A pushed source is not current when it has failed or gone silent, as stuck work defines.
+A list built on a source that has stopped is wrong in both directions. WhatsApp is not current when brain holds its messages and either it is not linked (logged out and banned included) or it has not been heard from for 3 hours. A person who never linked it, or erased what was stored, has no source there and sees nothing about it. A restored store, which shows an account not yet reviewed (`reviewed = 0`) and no messages, counts as holding them; an erased one has no account. Pull request 77 keeps no such time, so slice 1 adds it: the client writes when it last heard from the server while connected. A restored store has none until it does. A pushed source is not current when it has failed or gone silent, as stuck work defines.
 
 Every list then says so: "WhatsApp has not been read since 3 December; what it shows may be answered." `due` shows that line even with nobody waiting, since an empty list would read as nobody. Its entries stay listed and are not counted in the session line, and `--json` carries a `not_current` list of source and time.
 
@@ -151,7 +151,7 @@ A name that is only a number or an address is never shown: the entry says "someo
 |---|---|
 | `conversation`, `by` | required; `by` is `me` or `them` |
 | `with` | on every turn, the person's own included: the other party's name, or the group's |
-| `from` | on `them` turns: the writer's name, which is what a decline is matched against, in a group above all |
+| `from` | on `them` turns: the writer's name, which a decline is matched against, in a group above all; in a direct conversation `with` is matched too |
 | `text` | the newest part only: the source removes quoted history and signatures. Absent means answerable |
 | `attachment`, `auto`, `group` | true or false, false when absent |
 | `open` | optional opaque id a program uses to open the conversation; one shaped like an address or a number is refused |
@@ -166,7 +166,7 @@ In `store.db`:
 
 - `turns` (pushed sources only): source, record id as the sources design keeps it, `rev`, conversation key, time, by, closer, word count, attachment, group, auto, `with`, `from`, company key, `no_ai`, `open`. Unique on source and record id. A turn older than the person's last turn in its conversation is removed after 90 days; nothing after it, and never a conversation's newest turn.
 - `waiting_marks`: conversation key, kind, ref time, date. One row per conversation and kind.
-- `waiting_cases`: when, kind (wrong or missed), source, conversation key, and the facts of the turn: closer, word count, attachment. No text and no free words.
+- `waiting_cases`: when, kind (wrong or missed), source, conversation key, ref time (one row per conversation, kind and ref time), and the facts of the turn: closer, word count, attachment. No text and no free words.
 
 A **conversation key** is a short id brain makes from the source and the source's own conversation id. Holding a chat removes its marks and cases; erasing WhatsApp's stored messages, or removing a source, removes all of theirs. Unlinking alone keeps them.
 
@@ -176,7 +176,7 @@ A **conversation key** is a short id brain makes from the source and the source'
 
 `due` gains a "Waiting on you" section: up to five, each with name, company, source, how long and ref, then "and N more" and the quiet count. With nobody to list and every source current there is no section. `brain due` and `brain due --json` gain it too. It shares `due`'s size limit, and `due`'s description and its "nothing is due" reply change to match. When stuck work and needs in brain are there too, the order is Stuck, Waiting on you, Needs you, Due for review (this changes the needs design, which puts "Needs you" first).
 
-The session-start brief gains one line, with no names: "3 conversations are waiting on you, the longest for 2 days." It appears even when nothing else is due, after any stuck work and needs lines. The read looks only at conversations with a turn in the last 14 days or a later date that came due in them, which is all the line counts, so it fits the hook's time budget. It runs after the brief's notices are read, so a slow read costs only itself.
+The session-start brief gains one line, with no names: "3 conversations are waiting on you, the longest for 2 days." It appears even when nothing else is due, after any stuck work and needs lines. The read looks only at conversations with a turn in the last 14 days or a later date that came due in them, which is all the line counts, so it fits the hook's time budget. It runs before the brief reads its notices, since reading a notice spends it and a slow read after that would lose it for good.
 
 The server instructions have almost no room left, so the line for this tool costs a trim, and the trim is rehearsed.
 
