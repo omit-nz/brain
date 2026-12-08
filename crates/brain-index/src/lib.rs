@@ -570,7 +570,9 @@ pub struct Shown {
     pub kind: Kind,
     pub said: Option<jiff::civil::Date>,
     pub body: String,
-    /// The hash of its title and body as the record held them when `body` was read.
+    /// The hash of its title and body as the record holds them, read with `body`. A pass
+    /// records a batch's words before it indexes their bodies, so between the two this can be of
+    /// newer words than `body`.
     pub words_hash: [u8; 32],
 }
 
