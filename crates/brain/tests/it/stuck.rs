@@ -159,7 +159,7 @@ fn one_unreadable_need_stops_nothing() {
     let h = home();
     let dir = h.vault.path().join("needs");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("bad.md"), "---\ntitle: [unclosed\n---\nbody\n").unwrap();
+    fs::write(dir.join("bad.md"), [0xff, 0xfe, 0x00, 0x41]).unwrap();
     fs::write(
         dir.join("good.md"),
         "---\ntitle: a call\nsaid: 2026-12-01\nreview: 2026-12-04\nstatus: open\n---\nbody\n",

@@ -900,5 +900,12 @@ fn a_slip_post_is_this_whole_file() {
         .replace(id, "id: ID")
         .replace(ask, "slip_of: ASK")
         .replace(post, "POST\n");
-    assert_eq!(shape, "RECORD");
+    assert_eq!(
+        shape,
+        "---\nid: ID\nroom: slips-inbox\nauthor: brain\nposted: 2026-12-06T07:24:36Z\n\
+         title: \"Slip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has \
+         not \"\nvisibility: private\nslip_of: ASK\nowes: ana\n---\nSlip: bo [c4e2a9] asked \
+         ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it. For ana, from \
+         bo: the export is in. Post: POST\n"
+    );
 }

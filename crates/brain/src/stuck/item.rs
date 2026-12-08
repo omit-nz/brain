@@ -515,10 +515,8 @@ mod tests {
     }
 
     fn line(fields: &str) -> Item {
-        parse_item(&format!(
-            r#"{{"key":"pr:1","source":"gh","open":true,"next":"owner"{fields}}}"#
-        ))
-        .unwrap()
+        let next = if fields.contains(r#""next""#) { "" } else { r#","next":"owner""# };
+        parse_item(&format!(r#"{{"key":"pr:1","source":"gh","open":true{next}{fields}}}"#)).unwrap()
     }
 
     fn put(act: &Activity, item: &Item, at: i64) -> bool {
