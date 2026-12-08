@@ -110,7 +110,7 @@ none
 ## Handoffs
 
 - Chief of staff, 8 Dec 13:43: the plan is cleared, recommendations taken on the walk post's calls: the two Not Built cuts stand (items keyed only by `app`, `release` or `company`, spec:173; declined names in text without spaces, spec:167); `brain index` runs each due source once when no daemon runs (Task 12); a gone item takes the gone line's higher `rev` (Task 3), and spec:143 now says so.
-- Chief of staff (room `chief-inbox`), raised 8 Dec: with client no-ai marks gone (pull request 118), the hold on item words in search and replies (spec Question 4, Ruling 5) still waits on hours' name filter, whose stated reason was a no-ai client named in text; this slice keeps the hold either way.
+- Chief of staff (room `chief-inbox`), raised 8 Dec: with client no-ai marks gone (pull request 118), the hold on item words in search and replies (spec Question 4, Ruling 5) still waits on hours' name filter, whose stated reason was a no-ai client named in text. Answered 8 Dec 13:49: the hold stays as is; words reaching agents is Robin's privacy call, asked again in one line when the people reply filter lands.
 - brain hours lane (room `lane-brain-hours`): its name filter plan must call `Index::sync_items` from the daemon pass and `Index::search_items` from `search_my_brain` and `brain search`, as Task 10's Interfaces block names them, prune an item's vectors when its row goes (`vectors` is never pruned today), delete a removed source's `item_words` rows in `source_remove`'s transaction (spec:284), keep `items_follow_notes_and_never_take_a_place`, `a_gap_stays_a_gap_with_items` and `search_company_never_returns_an_item` green once a door joins `search` and `search_items` (in this slice they cannot fail, since no door joins them); have the gate's `drop_sources` also clear `item_words` in the copied `index-2.db` once `sync_items` runs; and a rename of `Hours::open`, `Hours::directory`, `DirectoryClient.domains` or `domain_rule_matches` must be posted to `lane-brain-sources`.
 
 ## Library contract
@@ -564,7 +564,7 @@ git commit -m "feat: brain source check runs a source once and writes nothing"
 **Files:**
 - Create: `crates/brain/src/requests.rs`
 - Modify: `crates/brain/src/share.rs:117-215` (its request steps move to `requests.rs`), `crates/brain/src/feeds.rs`, `crates/brain/src/daemon.rs` (a `source_turn` beside `share_turn`; it opens no window while share's, the trimmer's or hours' is open, and its own open window is passed to `trimmer.turn` and `hours.turn` as share's is at `crates/brain/src/daemon.rs:715-717` and `:742-744`, and reads `source.json` only under the same `polled` gate as share's request at `crates/brain/src/daemon.rs:589-592`), `crates/brain/src/main.rs`, `crates/brain/src/calls.rs:93-110`, `crates/brain/src/mcp.rs`, `crates/brain-index/src/items/mod.rs`, `crates/brain-index/src/activity.rs:347-388`
-- Test: `crates/brain/tests/it/feeds.rs`, `crates/brain/tests/it/mcp.rs:204-252, 1653-1745`, `crates/brain-index/tests/it/items.rs`
+- Test: `crates/brain/tests/it/feeds.rs`, `crates/brain/tests/it/mcp.rs:204-252, 1674-1782`, `crates/brain-index/tests/it/items.rs`
 
 **Interfaces:**
 - Consumes: `holds_secret` (`brain_note`), the window pattern, `Store::add_feed`.
@@ -620,7 +620,7 @@ git commit -m "feat: source_add asks in a window, source_personal narrows at onc
 ### Task 8: `source_remove` and the purges it owes
 
 **Files:**
-- Modify: `crates/brain/src/feeds.rs`, `crates/brain/src/daemon.rs:366-422`, `crates/brain/src/mcp.rs`, `crates/brain/tests/it/mcp.rs:204-252, 1653-1745`, `crates/brain-index/src/items/mod.rs`
+- Modify: `crates/brain/src/feeds.rs`, `crates/brain/src/daemon.rs:366-422`, `crates/brain/src/mcp.rs`, `crates/brain/tests/it/mcp.rs:204-252, 1674-1782`, `crates/brain-index/src/items/mod.rs`
 - Test: `crates/brain/tests/it/feeds.rs`, `crates/brain-index/tests/it/items.rs`
 
 **Interfaces:**
@@ -663,7 +663,7 @@ git commit -m "feat: source_remove deletes a source's items and purges the trace
 
 **Files:**
 - Create: `crates/brain/src/items.rs`, `crates/brain/tests/it/items.rs`
-- Modify: `crates/brain-index/src/items/mod.rs` (queries), `crates/brain/src/mcp.rs:81-91` and its tools, `crates/brain/src/calls.rs:150-165`, `crates/brain/src/cli.rs:1563-1576`, `crates/brain/src/main.rs`, `crates/brain/tests/it/mcp.rs:15-24, 204-249, 1653-1745`, `crates/brain/tests/it/main.rs`
+- Modify: `crates/brain-index/src/items/mod.rs` (queries), `crates/brain/src/mcp.rs:81-91` and its tools, `crates/brain/src/calls.rs:150-165`, `crates/brain/src/cli.rs:1563-1576`, `crates/brain/src/main.rs`, `crates/brain/tests/it/mcp.rs:15-24, 204-252, 1674-1782`, `crates/brain/tests/it/main.rs`
 
 **Interfaces:**
 - Consumes: the Task 1 tables; `names_in`, `may_record(.., Scope::Ai)`.
