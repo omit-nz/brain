@@ -456,6 +456,53 @@ fn a_save_in_a_folder_brain_has_no_record_of_yet_is_recorded_and_found() {
     assert!(said.starts_with("Updated: <note "), "{said}");
 }
 
+/// The same, while another writer holds the lock: the save records it without one.
+#[test]
+fn a_save_in_a_folder_brain_has_no_record_of_yet_is_recorded_while_another_writes() {
+    let h = Home::new();
+    h.init();
+    h.run(&["add", "the first folder's note"]);
+    let other = tempfile::tempdir().unwrap();
+    h.init_at(other.path());
+    let held = brain_platform::fs::Lock::try_acquire(
+        &h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::WRITER_LOCK),
+    )
+    .unwrap()
+    .unwrap();
+    let (out, err) = said(
+        &h,
+        &[
+            "add",
+            "--status",
+            "open",
+            "otters hold hands while they sleep",
+        ],
+        &[("BRAIN_TEST_SAVE_WAIT_MS", "50")],
+    );
+    drop(held);
+    let rel = out.trim();
+    assert!(!err.contains("could not record"), "{err}");
+    let bytes = fs::read(other.path().join(rel)).unwrap();
+    let (status, made): (String, Vec<u8>) = store(&h)
+        .query_row(
+            "SELECT status, made_hash FROM notes WHERE path = ?1 AND here = 1",
+            [rel],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((status.as_str(), made), ("open", sha256(&bytes)));
+    h.run(&["index"]);
+    let (said, failed) = update(
+        &h,
+        serde_json::json!({ "target": rel, "text": "otters hold paws while they sleep" }),
+    );
+    assert!(!failed, "{said}");
+    assert!(said.starts_with("Updated: <note "), "{said}");
+}
+
 #[test]
 fn a_save_over_a_deleted_notes_path_is_a_new_note() {
     let h = Home::new();

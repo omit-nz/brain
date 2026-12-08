@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use anyhow::Context;
+use brain_note::mark;
 use brain_note::{Note, Status, Vault, rel_key};
 use brain_platform::fs::file_id;
 use jiff::Timestamp;
@@ -11,8 +12,9 @@ use jiff::civil::Date;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use crate::reindex::{insert, stat, words_hash};
+use crate::reindex::{insert, new_vault_at, stat, words_hash};
 use crate::store::Store;
+use crate::vaults::{self, Recognised};
 
 /// A note a command wrote, and what it was told with it.
 pub struct Made<'a> {
@@ -92,7 +94,8 @@ impl Store {
         )?)
     }
 
-    /// Records that brain made the note, making its record from the file when no pass has yet.
+    /// Records that brain made the note, making its record from the file when no pass has yet,
+    /// and the vault's row when the folder is one brain has none of yet.
     pub fn saved(
         &mut self,
         vault: &Vault,
@@ -100,7 +103,6 @@ impl Store {
         now: Timestamp,
         today: Date,
     ) -> anyhow::Result<()> {
-        let source = self.home(vault)?;
         let raw = vault
             .read(made.rel)
             .map_err(|why| anyhow::anyhow!("{}: {}", made.rel.display(), why.describe()))?;
@@ -110,7 +112,20 @@ impl Store {
         let file = file_id(&path).ok().flatten();
         let rel = rel_key(made.rel);
         let (id, at) = (made.id.to_string(), now.to_string());
-        self.write(|tx| {
+        let remark = self.write(|tx| {
+            let (home, remark) = match vaults::look(tx, "main", &vault.root)? {
+                // A moved vault is followed by the writer.
+                Recognised::Known(home) | Recognised::Rebind(home) => (home, None),
+                Recognised::New { id: named } => new_vault_at(tx, "main", &vault.root, named)?,
+                Recognised::Ask(doubt) => {
+                    return Err(vaults::Doubted(vaults::question(&vault.root, &doubt)).into());
+                }
+            };
+            let source: i64 = tx.query_row(
+                "SELECT id FROM sources WHERE vault = ?1 AND kind = 'home'",
+                [home],
+                |r| r.get(0),
+            )?;
             if !held(tx, &id)? {
                 // The command saw this path free, so a record still here is of a file now gone.
                 tx.execute(
@@ -145,8 +160,13 @@ impl Store {
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
                 params![RECHECK, at],
             )?;
-            Ok(())
-        })
+            Ok(remark)
+        })?;
+        if let Some(mark) = remark {
+            // Best effort: a mark that stays as it was is said by a pass.
+            let _ = mark::write(&vault.root, &mark);
+        }
+        Ok(())
     }
 
     /// The hash of what brain last wrote the note as, when brain made it.
