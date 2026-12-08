@@ -179,6 +179,7 @@ pub fn update(
     today: Date,
     now: Timestamp,
 ) -> anyhow::Result<(Written, Noted)> {
+    ensure!(!text.trim().is_empty(), "an update needs the note's new words");
     let Fresh { noted, bytes } = save::fresh(dirs, vault, target, now)?;
     let use_correct = "use correct, which writes a new note and marks this one overtaken";
     let made = Store::open(&dirs.data)?

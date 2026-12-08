@@ -2154,3 +2154,44 @@ fn the_update_tool_says_only_when_they_ask() {
         "Replace the words of a note brain saved and the person has not changed since, keeping its id. Only when they ask. Anything else: use correct."
     );
 }
+
+#[test]
+fn an_update_takes_back_the_gap_it_answers() {
+    let h = indexed(&[]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
+    let (said, err) = m.text("capture", json!({"text": "Plumber booked for the tap."}));
+    assert!(!err, "{said}");
+    let query = "kiln firing temperature in degrees";
+    let (said, _) = m.text("search_my_brain", json!({"query": query}));
+    assert!(said.contains("logged as a gap"), "{said}");
+    let rel = format!("0-inbox/{}", h.inbox()[0]);
+    let (said, err) = m.text(
+        "update",
+        json!({"target": rel, "text": "The kiln firing temperature is 1240 degrees."}),
+    );
+    assert!(!err, "{said}");
+    drop(m);
+    let gaps = h.run(&["gaps", "--json"]);
+    assert!(!gaps.contains("kiln"), "{gaps}");
+}
+
+#[test]
+fn update_fixes_the_dash_in_its_words() {
+    let h = guarded("dashes = true", &[]);
+    let mut m = Mcp::start(&h);
+    let (said, err) = m.text("capture", json!({"text": "bins on Monday"}));
+    assert!(!err, "{said}");
+    let rel = format!("0-inbox/{}", h.inbox()[0]);
+    let (said, err) = m.text(
+        "update",
+        json!({"target": rel, "text": "bins \u{2014} Tuesday"}),
+    );
+    assert!(!err, "{said}");
+    assert_eq!(saved_body(&h), "bins, Tuesday\n");
+    assert!(
+        said.contains("<line>bins \u{2014} Tuesday</line> became <line>bins, Tuesday</line>"),
+        "{said}"
+    );
+}

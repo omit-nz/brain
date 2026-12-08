@@ -621,3 +621,31 @@ fn an_updated_confirmed_note_reads_changed_since() {
     assert_eq!(hit["path"], kept, "{hit}");
     assert_eq!(hit["changed_since_confirmed"], true, "{hit}");
 }
+
+#[test]
+fn update_refuses_words_over_two_mib() {
+    let h = Home::new();
+    h.init();
+    let rel = added(&h, "the gate code is 1234", "Gate");
+    let before = text_of(&h, &rel);
+    let (said, err) = update(
+        &h,
+        serde_json::json!({ "target": rel, "text": "a".repeat(2 * 1024 * 1024) }),
+    );
+    assert!(err && said.contains("a note is at most 2 MiB"), "{said}");
+    assert_eq!(text_of(&h, &rel), before);
+}
+
+#[test]
+fn update_refuses_empty_words() {
+    let h = Home::new();
+    h.init();
+    let rel = added(&h, "the gate code is 1234", "Gate");
+    let before = text_of(&h, &rel);
+    let (said, err) = update(&h, serde_json::json!({ "target": rel, "text": "  \n" }));
+    assert!(
+        err && said.contains("an update needs the note's new words"),
+        "{said}"
+    );
+    assert_eq!(text_of(&h, &rel), before);
+}
