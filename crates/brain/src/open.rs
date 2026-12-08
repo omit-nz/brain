@@ -1,6 +1,6 @@
 //! The recent notes with something left open, which `due` names beside the review dates. A heading
-//! is the only signal and nothing records that an item was settled, so each is named as one brain
-//! cannot vouch for; a correction takes it off for good.
+//! is the only signal, so each is named as one brain cannot vouch for; a correction takes it off
+//! for good, and a note the record holds open or done is listed by that instead.
 
 use std::path::Path;
 
@@ -37,13 +37,18 @@ impl Open {
     }
 }
 
-/// `owner`'s kept notes of the last two weeks with a section headed open or waiting that nothing
-/// overtakes, newest first. Copies of an AI tool's memory are never read.
+/// The kept notes of `owner`, or of nobody, of the last two weeks, with no status in the record
+/// and a section headed open or waiting, that nothing overtakes, newest first. Copies of an AI
+/// tool's memory are never read.
 pub fn notes(index: &Index, vault: &Vault, owner: &str, today: Date) -> anyhow::Result<Open> {
     let since = today.checked_sub(DAYS.days())?;
     let mut notes = index.written_since(owner, since, today)?;
     let mut unread = 0;
     notes.retain(|n| {
+        // One the record holds open or done is listed by what it holds, never guessed at here.
+        if n.status.is_some() {
+            return false;
+        }
         let path = Path::new(&n.path);
         if vault.layout.is_memory(path) {
             return false;

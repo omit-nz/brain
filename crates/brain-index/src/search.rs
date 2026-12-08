@@ -59,6 +59,13 @@ pub struct Hit {
     pub said: Option<Date>,
     /// The path of the note that corrects or supersedes this one.
     pub overtaken_by: Option<String>,
+    /// The day the person last said it is still true.
+    pub confirmed: Option<Date>,
+    /// Its title or body changed since that day.
+    pub changed_since_confirmed: bool,
+    /// Open or done, as the record holds it, and the day that was set.
+    pub status: Option<brain_note::Status>,
+    pub status_at: Option<Date>,
     /// Listed only because it overtakes a hit: the search did not judge it, so it never counts as
     /// an answer.
     pub added: bool,
@@ -499,7 +506,9 @@ impl Index {
     ) -> anyhow::Result<Option<Hit>> {
         let mut st = self.conn.prepare_cached(&format!(
             "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
-                    k.changed, k.told_said
+                    k.changed, k.told_said, k.confirmed,
+                    k.confirmed IS NOT NULL AND k.confirmed_hash IS NOT k.told_words,
+                    k.status, k.status_at
              FROM {items} n JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
              {}
              WHERE n.path = ?1",
@@ -518,11 +527,18 @@ impl Index {
                     r.get::<_, String>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
+                    Columns {
+                        confirmed: r.get(9)?,
+                        changed_since: r.get(10)?,
+                        status: r.get(11)?,
+                        status_at: r.get(12)?,
+                    },
                 ))
             })
             .optional()?;
         // A path the view does not hold is not a hit; any other failure is an error.
-        let Some((note, title, kind, disclosure, body, place, first_seen, changed, dates)) = row
+        let Some((note, title, kind, disclosure, body, place, first_seen, changed, dates, told)) =
+            row
         else {
             return Ok(None);
         };
@@ -544,6 +560,10 @@ impl Index {
             first_seen: first_seen.parse()?,
             said: recent::said(dates.as_deref(), q.today),
             overtaken_by: None,
+            confirmed: told.confirmed.as_deref().map(str::parse).transpose()?,
+            changed_since_confirmed: told.changed_since,
+            status: told.status.as_deref().and_then(brain_note::Status::parse),
+            status_at: told.status_at.as_deref().map(str::parse).transpose()?,
             added: false,
         }))
     }
@@ -658,4 +678,12 @@ mod tests {
         let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
         assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
     }
+}
+
+/// What the record was told of a hit, as its columns hold it.
+struct Columns {
+    confirmed: Option<String>,
+    changed_since: bool,
+    status: Option<String>,
+    status_at: Option<String>,
 }

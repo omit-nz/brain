@@ -280,3 +280,129 @@ fn a_pass_a_command_beat_does_not_fail() {
     assert_eq!(f.record_of("0-inbox/hose.md"), Some(id.to_string()));
     assert_eq!(indexed_rows(&f, &id), 1);
 }
+
+/// A fixture holding `gate.md`, confirmed by kim, and its record id.
+fn confirmed_gate() -> (Fixture, brain_index::Index, Uuid) {
+    let (f, mut idx) = indexed();
+    f.put("gate.md", NOTE);
+    f.pass(&mut idx);
+    let id: Uuid = f.record_of("gate.md").unwrap().parse().unwrap();
+    let note = Note::parse(Path::new("gate.md"), NOTE, Place::Kept);
+    open(&f)
+        .confirm(&id, &note, "kim", today(), today(), now())
+        .unwrap();
+    (f, idx, id)
+}
+
+fn changed(idx: &brain_index::Index) -> Vec<String> {
+    idx.changed_since_confirmed("kim")
+        .unwrap()
+        .into_iter()
+        .map(|d| d.path)
+        .collect()
+}
+
+#[test]
+fn a_frontmatter_edit_keeps_the_confirmation() {
+    let (f, mut idx, _) = confirmed_gate();
+    f.put(
+        "gate.md",
+        &NOTE.replace("owner: kim\n", "owner: kim\ntags: [home]\n"),
+    );
+    f.pass(&mut idx);
+    assert!(changed(&idx).is_empty());
+}
+
+#[test]
+fn a_rename_keeps_the_confirmation() {
+    let (f, mut idx, id) = confirmed_gate();
+    fs::rename(
+        f.vault.path().join("gate.md"),
+        f.vault.path().join("moved.md"),
+    )
+    .unwrap();
+    f.pass(&mut idx);
+    assert_eq!(f.record_of("moved.md"), Some(id.to_string()));
+    assert!(changed(&idx).is_empty());
+    let confirmed: Option<String> = one(&f, "SELECT confirmed FROM notes WHERE id = ?1", &id);
+    assert_eq!(confirmed, Some(today().to_string()));
+}
+
+#[test]
+fn words_changed_back_are_confirmed_again() {
+    let (f, mut idx, _) = confirmed_gate();
+    f.put(
+        "gate.md",
+        &NOTE.replace("mailbox", "old mailbox by the road"),
+    );
+    f.pass(&mut idx);
+    assert_eq!(changed(&idx), ["gate.md"]);
+    let due = idx.changed_since_confirmed("kim").unwrap();
+    assert!(due[0].changed_since, "a changed note says so");
+    f.put("gate.md", NOTE);
+    f.pass(&mut idx);
+    assert!(changed(&idx).is_empty());
+}
+
+/// A confirmation restored from a daily copy has no words to compare, so it asks again.
+#[test]
+fn a_restored_confirmation_asks_again() {
+    let (f, idx, id) = confirmed_gate();
+    f.store()
+        .execute(
+            "UPDATE notes SET confirmed_hash = NULL WHERE id = ?1",
+            [id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(changed(&idx), ["gate.md"]);
+}
+
+#[test]
+fn a_note_nobody_owns_is_due() {
+    let (f, mut idx) = indexed();
+    f.put(
+        "nobody.md",
+        "---\nreview: 2020-01-01\n---\nthe tap washer\n",
+    );
+    f.put(
+        "sams.md",
+        "---\nowner: sam\nreview: 2020-01-01\n---\nsam's tap\n",
+    );
+    f.pass(&mut idx);
+    let due: Vec<String> = idx
+        .due("robin", today())
+        .unwrap()
+        .into_iter()
+        .map(|d| d.path)
+        .collect();
+    assert_eq!(due, ["nobody.md"]);
+}
+
+#[test]
+fn a_note_nobody_owns_is_open() {
+    let (f, mut idx) = indexed();
+    let dated = |owner: &str| format!("---\n{owner}status: open\ndate: {}\n---\n", today());
+    f.put("nobody.md", &format!("{}the tap washer\n", dated("")));
+    f.put("sams.md", &format!("{}sam's tap\n", dated("owner: sam\n")));
+    f.put("done.md", "---\nstatus: done\n---\nthe old tap\n");
+    f.put(
+        "0-inbox/caught.md",
+        "---\nstatus: open\n---\na captured tap\n",
+    );
+    f.pass(&mut idx);
+    let mut open: Vec<String> = idx
+        .open_items("robin")
+        .unwrap()
+        .into_iter()
+        .map(|o| o.path)
+        .collect();
+    open.sort();
+    assert_eq!(open, ["0-inbox/caught.md", "nobody.md"]);
+    let left: Vec<String> = idx
+        .written_since("robin", today(), today())
+        .unwrap()
+        .into_iter()
+        .map(|w| w.path)
+        .collect();
+    assert_eq!(left, ["nobody.md"], "the notes a heading leaves open");
+}

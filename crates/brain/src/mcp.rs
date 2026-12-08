@@ -104,6 +104,8 @@ const SESSION_BYTES: usize = 8_000;
 /// ONNX Runtime threads per server: every AI session runs its own.
 const THREADS: usize = 2;
 pub(crate) const DUE_SHOWN: usize = 20;
+/// Of the notes changed since confirmed, and of those held open, each.
+const TOLD_SHOWN: usize = 10;
 /// In bytes: a tool result an AI's client takes whole, since a review queue can hold thousands.
 const DUE_BYTES: usize = 9_500;
 
@@ -160,14 +162,62 @@ fn open_part(open: &Open) -> String {
     out
 }
 
-/// How many are due and of what kind, then the longest overdue that fit, then the notes left open,
-/// whose room is taken first.
-fn due_reply(due: &[Due], today: Date, within: i64, open: &Open, lost: &[Lost]) -> String {
-    let left = format!("{}{}", open_part(open), lost_part(lost));
+/// At most `TOLD_SHOWN` of `lines` under `heading` and its count, in an eighth of the reply.
+fn told_list(heading: &str, lines: impl ExactSizeIterator<Item = String>) -> String {
+    let all = lines.len();
+    if all == 0 {
+        return String::new();
+    }
+    let mut out = format!("\n{heading}: {all}:");
+    let mut listed = 0;
+    for line in lines.take(TOLD_SHOWN) {
+        if out.len() + 1 + line.len() > DUE_BYTES / 8 - MORE_BYTES {
+            continue;
+        }
+        out.push('\n');
+        out.push_str(&line);
+        listed += 1;
+    }
+    if listed < all {
+        out.push_str(&format!("\nand {} more not listed", all - listed));
+    }
+    out
+}
+
+/// The notes whose words changed since they were confirmed, then those the record holds open.
+fn told_part(changed: &[Due], items: &[brain_index::Open]) -> String {
+    let changed = changed
+        .iter()
+        .map(|d| fence_ref(d.note, &d.path, &d.title, None));
+    let items = items.iter().map(|o| {
+        let set = o
+            .status_at
+            .map(|d| format!("set {d}  "))
+            .unwrap_or_default();
+        format!("{set}{}", fence_ref(o.note, &o.path, &o.title, None))
+    });
+    format!(
+        "{}{}",
+        told_list("Changed since confirmed", changed),
+        told_list("Open", items)
+    )
+}
+
+/// How many are due and of what kind, then the longest overdue that fit, then what the record
+/// was told, the notes left open and the lost, whose room is taken first.
+fn due_reply(
+    due: &[Due],
+    today: Date,
+    within: i64,
+    told: &str,
+    open: &Open,
+    lost: &[Lost],
+) -> String {
+    let left = format!("{told}{}{}", open_part(open), lost_part(lost));
     if due.is_empty() {
         return format!("Nothing of theirs is due.{left}");
     }
-    let room = DUE_BYTES - left.len() - MORE_BYTES;
+    let room = DUE_BYTES.saturating_sub(left.len() + MORE_BYTES);
     let now = due.iter().filter(|d| d.review <= today).count();
     let kinds: Vec<String> = [Kind::Knowledge, Kind::Rule, Kind::History]
         .into_iter()
@@ -223,6 +273,18 @@ pub fn fence(hit: &Hit, source_newer: bool, room: usize) -> Option<String> {
     }
     if let Some(by) = &hit.overtaken_by {
         attrs.push_str(&format!(" overtaken_by=\"{}\"", escape(by)));
+    }
+    if let Some(day) = hit.confirmed {
+        attrs.push_str(&format!(" confirmed=\"{day}\""));
+    }
+    if hit.changed_since_confirmed {
+        attrs.push_str(" changed_since_confirmed=\"true\"");
+    }
+    if let Some(status) = hit.status {
+        attrs.push_str(&format!(" status=\"{}\"", status.as_str()));
+    }
+    if let Some(day) = hit.status_at {
+        attrs.push_str(&format!(" status_at=\"{day}\""));
     }
     if source_newer {
         attrs.push_str(" source_newer=\"true\"");
@@ -869,10 +931,13 @@ impl Server {
             let (vault, me) = s.current()?;
             let index = s.index_of(&vault)?;
             let due = index.due(&me, by)?;
+            let changed = index.changed_since_confirmed(&me)?;
+            let items = index.open_items(&me)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            s.show(due.iter().map(|d| d.note));
-            Ok(due_reply(&due, today, within, &open, &lost))
+            s.show(due.iter().chain(&changed).map(|d| d.note));
+            let told = told_part(&changed, &items);
+            Ok(due_reply(&due, today, within, &told, &open, &lost))
         })
         .await
     }
@@ -1184,11 +1249,13 @@ mod tests {
             title: "t".into(),
             review: today,
             kind: Kind::Knowledge,
+            changed_since: false,
         };
         let reply = due_reply(
             &[note("&".repeat(3_000)), note("next.md".into())],
             today,
             14,
+            "",
             &left(Vec::new(), 0),
             &[],
         );
@@ -1208,7 +1275,7 @@ mod tests {
                 gone_at: jiff::Timestamp::UNIX_EPOCH,
             })
             .collect();
-        let reply = due_reply(&[], today, 14, &left(Vec::new(), 0), &lost);
+        let reply = due_reply(&[], today, 14, "", &left(Vec::new(), 0), &lost);
         assert!(reply.len() <= DUE_BYTES, "{}", reply.len());
         assert!(reply.contains("0.md\""), "{reply}");
         assert!(
@@ -1227,6 +1294,7 @@ mod tests {
             path,
             title: "t".into(),
             said: "2026-01-02".parse().expect("a date"),
+            status: None,
         }
     }
 
@@ -1251,9 +1319,21 @@ mod tests {
                     title: "t".into(),
                     review: today,
                     kind: Kind::Knowledge,
+                    changed_since: true,
                 })
                 .collect();
-            let reply = due_reply(&due, today, 14, &left(Vec::new(), 0), &[]);
+            let items: Vec<brain_index::Open> = (0..30)
+                .map(|n| brain_index::Open {
+                    note: uuid::Uuid::nil(),
+                    path: path(n),
+                    title: "t".into(),
+                    status_at: Some(today),
+                })
+                .collect();
+            let told = told_part(&due, &items);
+            assert!(told.len() <= DUE_BYTES / 4, "{len}: {}", told.len());
+            let open = left((0..30).map(|n| written(path(n))).collect(), 3);
+            let reply = due_reply(&due, today, 14, &told, &open, &[]);
             assert!(reply.len() <= DUE_BYTES, "{len}: {}", reply.len());
             let part = open_part(&left((0..30).map(|n| written(path(n))).collect(), 3));
             assert!(part.len() <= DUE_BYTES / 2, "{len}: {}", part.len());

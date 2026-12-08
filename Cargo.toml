@@ -27,6 +27,8 @@ omit-agent-trace = "0.1"
 toml = "0.9"
 sha2 = "0.11"
 globset = "0.4"
+# The line diff `brain show` prints of a note changed since it was confirmed.
+similar = "2"
 yaml-rust2 = "0.10"
 regex = "1"
 assert_cmd = "2"
