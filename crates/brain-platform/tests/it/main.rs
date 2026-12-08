@@ -850,3 +850,59 @@ fn a_write_under_a_folder_that_is_gone_makes_nothing() {
     write_atomic(dir.path(), rel, b"words\n", Privacy::Normal).unwrap();
     assert!(dir.path().join(rel).is_file());
 }
+
+/// Opens `path` as a holder Windows lets nothing replace: reading and writing shared, deleting not.
+#[cfg(windows)]
+fn hold(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (read_shared, write_shared) = (1, 2);
+    fs::File::options()
+        .read(true)
+        .write(true)
+        .share_mode(read_shared | write_shared)
+        .open(path)
+        .unwrap()
+}
+
+/// A reader holding the old file, as the slip tick does with a seen set, or a program that lets
+/// nobody delete it, delays a replace on Windows and never fails it.
+#[cfg(windows)]
+#[test]
+fn write_atomic_waits_for_a_reader_to_let_go() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("seen");
+    let path = root.path().join(rel);
+    for open in [|p: &Path| fs::File::open(p).unwrap(), hold] {
+        write_atomic(root.path(), rel, b"old", Privacy::Private).unwrap();
+        let held = open(&path);
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(held);
+        });
+        write_atomic(root.path(), rel, b"new", Privacy::Private).unwrap();
+        reader.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_save_made_while_a_replace_waits_stands() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("note.md");
+    let path = root.path().join(rel);
+    write_atomic(root.path(), rel, b"old", Privacy::Normal).unwrap();
+    let mut held = hold(&path);
+    let person = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        held.set_len(0).unwrap();
+        held.write_all(b"the person's save").unwrap();
+    });
+    let unchanged = |now: Option<&[u8]>| now == Some(b"old".as_slice());
+    let done = replace_unchanged(root.path(), rel, unchanged, b"new", Privacy::Normal);
+    person.join().unwrap();
+    let err = done.unwrap_err().to_string();
+    assert!(err.contains("changed since it was read"), "{err}");
+    assert_eq!(fs::read(&path).unwrap(), b"the person's save");
+}

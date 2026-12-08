@@ -1,14 +1,19 @@
 //! `brain`: exit 0 when it worked, 1 on an error, 2 on a usage mistake.
 
+mod asks;
 mod calls;
 mod capture;
 mod cli;
+mod clients_cmd;
 mod config;
 mod connect;
 mod daemon;
 mod extension;
 mod gaps;
 mod hook;
+mod hours_bridge;
+mod hours_cmd;
+mod hours_lines;
 mod import;
 mod inbox;
 mod mcp;
@@ -26,6 +31,7 @@ mod runtime;
 mod sessions;
 mod setup;
 mod share;
+mod slips;
 mod tutorial;
 mod usage;
 

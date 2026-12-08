@@ -1,0 +1,22 @@
+# Install and connect
+
+Get brain onto your computer, then connect Claude.
+
+## Install
+
+On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under. Then run `brain setup`, which makes your notes folder and starts the daemon. Pointing brain at notes you already keep comes in a later release: until then `brain setup` and `brain init` refuse a folder, other than the one already set up, that holds notes brain did not make, or an Obsidian folder with no notes yet. Or run `brain connect claude-code` first and then `/brain:setup` in Claude Code.
+
+On Linux (x86_64), and for CI and scripted installs:
+
+```bash
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.sh | bash
+```
+
+Then `brain update` moves you to each new release once its signature checks. [docs/release.md](release.md) says what is trusted and when, and [SECURITY.md](../SECURITY.md) answers the questions a security review asks.
+
+## Connect your AI
+
+- Claude Code: `brain connect claude-code`. It runs Claude Code's own `claude mcp remove` and `claude mcp add` for a user-scope server named `brain`, so it replaces any server of that name you added yourself, and it writes no file of Claude Code's itself; start a new session afterwards. It also installs a plugin through `claude plugin`, from a folder in brain's own data folder, with five hooks that each call `brain hook`, and the commands `/brain:setup`, `/brain:tutorial` (also `/brain:walkthrough` and `/brain:guide`) and `/brain:help`. Setup run there for the first time goes on into the tutorial: four short steps on your own notes, each a question you answer in chat. Before brain is set up its twelve tools only say how to start setup. A hook answers within 250 ms or says nothing, and never blocks a session. After Claude Code writes or edits a note in your notes folder, brain tells it what that write put wrong (frontmatter brain cannot read) with the fix to make; the save has already happened. Two more checks are off until `config.toml` asks for them: `[guards]` with `dashes = true` (no em or en dash in a note's words), `require = ["source"]` (frontmatter keys a note has) and `require_in = ["3-permanent"]` (the folders `require` holds in; every folder when left out; `brain status` names one outside your notes folder). With `dashes = true`, `capture` and `correct` make those dash fixes in your words before saving them, and say which lines they changed. Notes changed any other way are not checked. The check after a write runs only from that plugin, so an AI connected to brain's tools alone gets none; `brain status` says when `brain connect claude-code` has not written the plugin. A session starts with the notes due for review; name a memory folder with `--index <folder>` and its `MEMORY.md` is shown too, unless it looks like it holds a key or password. What brain records about each one is in [docs/traces.md](traces.md).
+- Claude Desktop: open `brain-<version>.mcpb` from the release page. The extension's copy of brain hands every connection to the brain you installed, so it needs the install above first.
+
+Both reach your notes through the same twelve tools: search your brain, search only the notes that are not private, capture, correct, say a note is still true, due, four for rooms, setup, and the guided first run. Planned for the next release: six more, to ask to share a folder, stop sharing, turn background updating back on once you say yes, join a room to hear it live, report what a search missed and report an ask that slipped, and the second search will cover only the folder you chose to share.

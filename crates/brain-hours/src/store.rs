@@ -1,0 +1,270 @@
+//! `hours.db`: the client directory and the switch.
+
+use std::path::Path;
+
+use anyhow::bail;
+use brain_index::db::{self, Durability};
+use jiff::tz::TimeZone;
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
+
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_hours.sql")];
+
+pub const FILE: &str = "hours.db";
+
+pub struct Hours {
+    pub(crate) conn: Connection,
+    /// Where days and weeks start: 04:00 and Monday 04:00 here.
+    pub(crate) tz: TimeZone,
+}
+
+/// Whether hours are kept: never asked, or the person's last answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    Unasked,
+    On,
+    Off,
+}
+
+const SWITCH: &str = "hours";
+
+impl Hours {
+    pub fn open(data: &Path) -> anyhow::Result<Hours> {
+        Hours::open_in(data, TimeZone::system())
+    }
+
+    /// `open`, with days and weeks counted in `tz`.
+    pub fn open_in(data: &Path, tz: TimeZone) -> anyhow::Result<Hours> {
+        Ok(Hours {
+            conn: db::open(&data.join(FILE), MIGRATIONS, Durability::Full)?,
+            tz,
+        })
+    }
+
+    /// Adds a client, or updates one with this id.
+    pub fn client_add(&self, client: &Client) -> anyhow::Result<()> {
+        self.conn.execute(
+            "INSERT INTO clients(id, name, active) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, active = excluded.active",
+            params![client.id, client.name, client.active],
+        )?;
+        Ok(())
+    }
+
+    pub fn domain_add(&self, client_id: &str, domain: &str) -> anyhow::Result<()> {
+        self.known_client(client_id)?;
+        // A blank domain would match a page whose address has no host.
+        let domain = domain.trim();
+        if domain.is_empty() {
+            bail!("a domain cannot be blank");
+        }
+        self.conn.execute(
+            "INSERT OR IGNORE INTO client_domains(client_id, domain) VALUES (?1, ?2)",
+            params![client_id, domain.to_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    pub fn contact_add(&self, client_id: &str, contact: &str) -> anyhow::Result<()> {
+        self.known_client(client_id)?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO client_contacts(client_id, contact) VALUES (?1, ?2)",
+            params![client_id, contact.trim()],
+        )?;
+        Ok(())
+    }
+
+    pub fn project_add(&self, id: &str, client_id: &str, name: &str) -> anyhow::Result<()> {
+        self.known_client(client_id)?;
+        self.conn.execute(
+            "INSERT INTO projects(id, client_id, name) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET client_id = excluded.client_id, name = excluded.name",
+            params![id, client_id, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn sign_add(&self, project_id: &str, kind: SignKind, value: &str) -> anyhow::Result<()> {
+        let known: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        if !known {
+            bail!("no project {project_id}");
+        }
+        // A blank sign would match whatever a segment leaves blank.
+        let value = value.trim();
+        if value.is_empty() {
+            bail!("a sign cannot be blank");
+        }
+        self.conn.execute(
+            "INSERT OR IGNORE INTO project_signs(project_id, kind, value) VALUES (?1, ?2, ?3)",
+            params![project_id, kind.as_str(), value],
+        )?;
+        Ok(())
+    }
+
+    /// Takes a client off the list, and off what the rules placed on it in weeks still open: a
+    /// domain or a sign added in error goes only with its client, so that time is read afresh
+    /// even when the client is back on the list by the next reading.
+    pub fn client_remove(&self, id: &str) -> anyhow::Result<()> {
+        self.known_client(id)?;
+        self.transaction(|| {
+            let placed: Vec<(String, i64, i64)> = self
+                .conn
+                .prepare(
+                    "SELECT key, start_ms, end_ms FROM hour_spans
+                     WHERE client_id = ?1 AND source = 'rules'",
+                )?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            for (key, start, end) in placed {
+                if !self.locked(start, end)? {
+                    self.conn.execute(
+                        "UPDATE hour_spans SET client_id = NULL, project_id = NULL, rule = NULL
+                         WHERE key = ?1",
+                        [key],
+                    )?;
+                }
+            }
+            self.conn
+                .execute("DELETE FROM clients WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    /// Refuses an id no client has.
+    pub(crate) fn known_client(&self, id: &str) -> anyhow::Result<()> {
+        let known: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clients WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !known {
+            bail!("no client {id}");
+        }
+        Ok(())
+    }
+
+    pub fn directory(&self) -> anyhow::Result<Directory> {
+        let mut clients = Vec::new();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, active FROM clients ORDER BY id")?;
+        for row in stmt.query_map([], |r| {
+            Ok(DirectoryClient {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                active: r.get(2)?,
+                domains: Vec::new(),
+                contacts: Vec::new(),
+            })
+        })? {
+            clients.push(row?);
+        }
+        for (table, column) in [("client_domains", "domain"), ("client_contacts", "contact")] {
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT client_id, {column} FROM {table} ORDER BY client_id, {column}"
+            ))?;
+            for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
+                let (id, value) = row?;
+                if let Some(c) = clients.iter_mut().find(|c| c.id == id) {
+                    match table {
+                        "client_domains" => c.domains.push(value),
+                        _ => c.contacts.push(value),
+                    }
+                }
+            }
+        }
+        let mut projects = Vec::new();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, client_id, name, active FROM projects ORDER BY id")?;
+        for row in stmt.query_map([], |r| {
+            Ok(Project {
+                id: r.get(0)?,
+                client_id: r.get(1)?,
+                name: r.get(2)?,
+                active: r.get(3)?,
+                signs: Vec::new(),
+            })
+        })? {
+            projects.push(row?);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, kind, value FROM project_signs ORDER BY project_id, kind, value",
+        )?;
+        for row in stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })? {
+            let (id, kind, value) = row?;
+            let (Some(p), Some(kind)) = (
+                projects.iter_mut().find(|p| p.id == id),
+                SignKind::parse(&kind),
+            ) else {
+                continue;
+            };
+            p.signs.push(Sign { kind, value });
+        }
+        Ok(Directory { clients, projects })
+    }
+
+    /// Runs `work` as one change: everything it writes is kept, or on a failure none of it.
+    pub fn transaction<T>(&self, work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = work()?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// One kept value, by its key.
+    pub fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
+        let value = "SELECT value FROM settings WHERE key = ?1";
+        Ok(self.conn.query_row(value, [key], |r| r.get(0)).optional()?)
+    }
+
+    /// Keeps `value` under `key`, or forgets the key.
+    pub fn set_setting(&self, key: &str, value: Option<&str>) -> anyhow::Result<()> {
+        match value {
+            None => self
+                .conn
+                .execute("DELETE FROM settings WHERE key = ?1", [key])?,
+            Some(value) => self.conn.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?,
+        };
+        Ok(())
+    }
+
+    pub fn switch(&self) -> anyhow::Result<Switch> {
+        Ok(match self.setting(SWITCH)?.as_deref() {
+            Some("on") => Switch::On,
+            Some(_) => Switch::Off,
+            None => Switch::Unasked,
+        })
+    }
+
+    pub fn is_on(&self) -> anyhow::Result<bool> {
+        Ok(self.switch()? == Switch::On)
+    }
+
+    /// Keeps the person's answer. `Unasked` forgets it, so the window may ask again.
+    pub fn set_switch(&self, switch: Switch) -> anyhow::Result<()> {
+        self.set_setting(
+            SWITCH,
+            match switch {
+                Switch::Unasked => None,
+                Switch::On => Some("on"),
+                Switch::Off => Some("off"),
+            },
+        )
+    }
+}

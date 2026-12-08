@@ -1,6 +1,8 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Sixteen tools: search my brain, search
-//! the company, capture, correct, due, confirm, share and share_off, room_post, room_new, room_join, room_read
-//! and room_list for the person's sessions to talk through a room, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty tools: search my brain, search
+//! the company, capture, correct, due, confirm, report_miss, report_slip, share and share_off,
+//! room_post, room_new, room_join, room_read and room_list for the person's sessions to talk
+//! through a room, clients for the client list hours are placed on, hours for a week of them and
+//! the person's fixes, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
@@ -47,6 +49,7 @@ use crate::out::terminal;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
 use crate::share;
+use crate::slips;
 use crate::tutorial;
 use crate::usage;
 
@@ -680,6 +683,20 @@ struct ReportMissArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct ReportSlipArgs {
+    /// The room the ask was posted in.
+    room: String,
+    /// The ask's id or its path in the vault.
+    #[serde(serialize_with = "calls::counted")]
+    post: String,
+    /// Who the ask was for.
+    owes: String,
+    /// What went wrong: never seen, never answered, or what was said instead.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    what: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct TutorialArgs {
     /// The step wanted, 1 to 4: the next one unless given.
     step: Option<u8>,
@@ -736,6 +753,40 @@ struct RoomReadArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct RoomListArgs {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct HoursArgs {
+    /// week, move or reopen.
+    action: String,
+    /// A day in the week, as 2026-11-02, for week and reopen: this week unless given.
+    week: Option<String>,
+    /// For move: when the time range starts, as 2026-11-02T09:30:00+13:00.
+    start: Option<String>,
+    /// For move: when it ends.
+    end: Option<String>,
+    /// For move: the client's id, or out to take the time out of the count.
+    to: Option<String>,
+}
+
+// An argument it does not take is refused, so no agent believes brain kept it.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ClientsArgs {
+    /// add, domain, contact, remove, project, sign or list.
+    action: String,
+    /// The client's id: for add, the id their own records give it.
+    client: Option<String>,
+    /// The client's or the project's name, for add and project.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    name: Option<String>,
+    /// The project's id, for project and sign.
+    project: Option<String>,
+    /// For sign: repo, url, word, branch or app (an app's bundle id).
+    kind: Option<String>,
+    /// The domain, the contact, or the sign's value.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    value: Option<String>,
+}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct SetupArgs {}
@@ -1021,16 +1072,47 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             let p = room::post(
                 &vault,
+                &s.data,
                 name,
                 author,
+                &me,
                 s.clock.now(),
                 &a.text,
                 a.title.as_deref(),
             )?;
-            Ok(format!(
+            let mut reply = format!(
                 "Posted to {name}: {}",
                 fence_ref(p.id, &p.rel, &p.title, None)
-            ))
+            );
+            for to in &p.copies {
+                reply.push_str(&format!("\nCopied to {to}, the room its addressee reads."));
+            }
+            for (to, why) in &p.failed {
+                reply.push_str(&format!("\nNot copied to {to}: {why}."));
+            }
+            Ok(reply)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Tell brain an ask slipped: a post for someone that was never seen or never answered. Recorded as a slip; no need to ask."
+    )]
+    async fn report_slip(
+        &self,
+        Parameters(a): Parameters<ReportSlipArgs>,
+    ) -> Result<String, String> {
+        self.blocking("report_slip", a, |s, a| {
+            let (vault, _) = s.current()?;
+            let r = slips::Report {
+                room: &a.room,
+                post: &a.post,
+                owes: &a.owes,
+                what: a.what.as_deref(),
+            };
+            let activity = Activity::open(&s.activity)?;
+            let n = slips::report(&vault, &activity, s.clock.now(), s.door.as_str(), &r)?;
+            Ok(format!("Recorded as slip {n}."))
         })
         .await
     }
@@ -1044,9 +1126,15 @@ impl Server {
                 .reader
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
-            room::read_new(&vault, &s.data, name, reader, room::keep_all, |page| {
-                new_reply(name, page, REPLY_BYTES)
-            })
+            room::read_new(
+                &vault,
+                &s.data,
+                name,
+                reader,
+                s.clock.now(),
+                room::keep_all,
+                |page| new_reply(name, page, REPLY_BYTES),
+            )
         })
         .await
     }
@@ -1064,7 +1152,7 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             let named = a.named == Some(true);
             let keep = |p: &Post| !named || crate::room_watch::keep(p, reader, true);
-            let new = room::read_new(&vault, &s.data, name, reader, keep, |page| {
+            let new = room::read_new(&vault, &s.data, name, reader, s.clock.now(), keep, |page| {
                 new_reply(name, page, REPLY_BYTES - JOIN_BYTES)
             })?;
             let exe = undeleted(std::env::current_exe()?);
@@ -1214,6 +1302,78 @@ impl Server {
                 config.setup.ran.is_some()
             });
             Ok(if ran { offer::SET_UP } else { offer::OFFER }.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The clients this person's hours are placed on: add one, its domains, contacts, projects and signs (repo, url, word, branch, app), remove one, or list them."
+    )]
+    async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
+        self.blocking("clients", a, |s, a| {
+            use crate::clients_cmd::Action;
+            let need = |v: Option<String>, what: &str| {
+                v.with_context(|| format!("{} needs {what}", a.action))
+            };
+            let action = match a.action.as_str() {
+                "add" => Action::Add {
+                    id: need(a.client.clone(), "client")?,
+                    name: need(a.name.clone(), "name")?,
+                },
+                "domain" => Action::Domain {
+                    client: need(a.client.clone(), "client")?,
+                    domain: need(a.value.clone(), "value")?,
+                },
+                "contact" => Action::Contact {
+                    client: need(a.client.clone(), "client")?,
+                    contact: need(a.value.clone(), "value")?,
+                },
+                "remove" => Action::Remove {
+                    client: need(a.client.clone(), "client")?,
+                },
+                "project" => Action::Project {
+                    id: need(a.project.clone(), "project")?,
+                    client: need(a.client.clone(), "client")?,
+                    name: need(a.name.clone(), "name")?,
+                },
+                "sign" => Action::Sign {
+                    project: need(a.project.clone(), "project")?,
+                    kind: need(a.kind.clone(), "kind")?,
+                    value: need(a.value.clone(), "value")?,
+                },
+                "list" => Action::List,
+                other => anyhow::bail!(
+                    "{other} is not an action: add, domain, contact, remove, project, sign or list"
+                ),
+            };
+            let hours = brain_hours::Hours::open(&s.dirs.data)?;
+            crate::clients_cmd::apply(&hours, action)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "This person's hours per client, kept from what was in front of them. Call it when they ask about their hours or a timesheet, or say when they worked for whom. week: minutes per client per day, and the stretches nothing placed, each with the kind of app; its accuracy counts what brain placed by itself against what stands now, so a move leaves accuracy's unassigned minutes as they were and the days hold the totals. move: put a time range on a client, or out of the count. reopen: ask the person, in a window, to open a reviewed week again."
+    )]
+    async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
+        self.blocking("hours", a, |s, a| {
+            use crate::hours_cmd;
+            let now = s.clock.now();
+            let need = |v: &Option<String>, what: &str| {
+                v.clone().with_context(|| format!("move needs {what}"))
+            };
+            match a.action.as_str() {
+                "week" => hours_cmd::tool_week(&s.dirs, now, a.week.as_deref()),
+                "move" => hours_cmd::tool_move(
+                    &s.dirs,
+                    now,
+                    &need(&a.start, "start")?,
+                    &need(&a.end, "end")?,
+                    &need(&a.to, "to")?,
+                ),
+                "reopen" => hours_cmd::tool_reopen(&s.dirs, now, a.week.as_deref()),
+                other => anyhow::bail!("{other} is not an action: week, move or reopen"),
+            }
         })
         .await
     }

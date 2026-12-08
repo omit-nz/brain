@@ -6,6 +6,8 @@ use std::process::{Child, ChildStderr, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use brain_platform::clock::{Clock, SystemClock};
+
 use super::Home;
 
 const T: &str = "2026-11-26T08:00:00Z";
@@ -208,6 +210,99 @@ fn a_named_watch_prints_only_posts_naming_it() {
     let rest = new_titles(&h, "Ana");
     assert!(rest.contains("note 0"), "{rest}");
     assert!(rest.contains("10 more not shown"), "{rest}");
+}
+
+#[test]
+fn a_named_watch_under_a_suffixed_name_keeps_a_post_for_it() {
+    let h = home();
+    post(&h, "writer", "For ana, from bo: a job");
+    let w = Watch::start(&h, &["--as", "ana [c4e2a9]", "--named"], &[]);
+    assert!(w.next(BOUND).unwrap().contains("For ana, from bo"));
+}
+
+#[test]
+fn a_named_watch_keeps_a_slip_for_an_earlier_session_of_its_name() {
+    let h = home();
+    put(
+        &h,
+        "20261206T072436Z-slip.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    let w = Watch::start(&h, &["--as", "bo [d1e2f3]", "--named"], &[]);
+    assert!(
+        w.next(BOUND)
+            .unwrap()
+            .contains("Slip: bo [c4e2a9] asked ana")
+    );
+}
+
+#[test]
+fn a_named_watch_whose_name_is_only_a_suffix_keeps_no_slip() {
+    let h = home();
+    put(
+        &h,
+        "20261206T072436Z-slip.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    let w = Watch::start(&h, &["--as", "[d1e2f3]", "--named"], &[]);
+    assert_eq!(w.next(Duration::from_secs(2)), None);
+}
+
+/// A slip is written as `brain`, which is no session's own post, even one that reads as `brain`.
+#[test]
+fn a_watch_as_brain_hears_a_slip_that_names_it_and_no_other() {
+    let h = home();
+    put(
+        &h,
+        "20261206T072436Z-other.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    put(
+        &h,
+        "20261206T072437Z-mine.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000003\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000004\nowes: ana\n---\nSlip: brain asked ana in lane-brain at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    let w = Watch::start(&h, &["--as", "brain", "--named"], &[]);
+    let line = w.next(BOUND).expect("its own slip was not printed");
+    assert!(line.contains("Slip: brain asked ana"), "{line}");
+    assert_eq!(w.next(Duration::from_secs(1)), None);
+}
+
+/// A watch keeps what it printed, as any read does: the copy may be gone before the next tick.
+#[test]
+fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
+    let h = home();
+    let now = SystemClock.now();
+    let ago = |hours: i64| (now - jiff::SignedDuration::from_hours(hours)).to_string();
+    let at = |t: &str, args: &[&str]| h.run(&[&["--now", t], args].concat());
+    at(&ago(2), &["slips", "tick"]);
+    let ana = ["--room", "lane-ana", "--as", "ana"];
+    at(&ago(1), &[&["room", "post", "up"][..], &ana].concat());
+    at(&ago(1), &[&["room", "new"][..], &ana].concat());
+    let asked = at(
+        &ago(1),
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For ana: the export is in.",
+        ],
+    );
+    assert!(asked.contains("copied to lane-ana"), "{asked}");
+    let mut w = Watch::start(&h, &["--room", "lane-ana", "--as", "ana", "--once"], &[]);
+    assert!(w.next(BOUND).unwrap().contains("the export is in"));
+    assert!(w.exits_within(BOUND).expect("it kept watching").success());
+    for entry in fs::read_dir(h.vault.path().join("rooms/lane-ana")).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::read_to_string(&path).unwrap().contains("copy_of: ") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    let tick = at(&ago(-3), &["slips", "tick"]);
+    assert_eq!(tick.trim(), "0 slips posted");
 }
 
 #[test]
@@ -531,4 +626,36 @@ fn a_watch_refuses_a_bad_room_name() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(!h.vault.path().join("rooms").exists());
+}
+
+/// The time each `.read` stamp under the data folder holds.
+fn stamps(h: &Home) -> Vec<String> {
+    let readers = h.home.path().join("data/room-readers");
+    let mut out: Vec<String> = fs::read_dir(&readers)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "read"))
+        // The watch replaces its stamp as it goes, and Windows refuses an open mid-replace.
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .map(|t| t.lines().next().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn an_open_watch_keeps_its_reader_stamped() {
+    let h = home();
+    let _w = Watch::start(&h, &["--as", "reader"], &[("BRAIN_TEST_REREAD_MS", "200")]);
+    let first = stamps(&h);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let end = std::time::Instant::now() + BOUND;
+    // One stamp, and a new one: a read that lost the race above is not a new stamp.
+    while !matches!(stamps(&h), now if now.len() == 1 && now != first) {
+        assert!(
+            std::time::Instant::now() < end,
+            "the watch never read again"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

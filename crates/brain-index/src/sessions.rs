@@ -20,7 +20,8 @@ use crate::{RERANK_FLOOR, db};
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/sessions/0001_sessions.sql"),
-    include_str!("../migrations/sessions/0002_folder_words.sql"),
+    include_str!("../migrations/sessions/0002_typed.sql"),
+    include_str!("../migrations/sessions/0003_folder_words.sql"),
 ];
 
 /// Days kept when the person has set none, and the least and most they can set.
@@ -45,9 +46,18 @@ pub struct Exchange {
     pub until: Timestamp,
     /// Said by or to an agent the session started, not by the person.
     pub agent: bool,
+    /// The person typed its question into a session already running.
+    pub typed: bool,
     pub text: String,
     /// The question the person typed, as a title shows it.
     pub title: Option<String>,
+}
+
+/// Where the person last typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Typed {
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
 }
 
 /// What one session file came to.
@@ -169,6 +179,37 @@ impl Sessions {
             sessions.scrub(version)?;
         }
         Ok(sessions)
+    }
+
+    /// `open`, for a store the person may never have switched on: `None`, and nothing made,
+    /// when there is none.
+    pub fn open_existing(
+        path: &Path,
+        now: Timestamp,
+        version: &str,
+    ) -> anyhow::Result<Option<Sessions>> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        Sessions::open(path, now, version).map(Some)
+    }
+
+    /// Where the person last typed in the `within_ms` up to `at_ms`, both ends included.
+    pub fn typed_before(&self, at_ms: i64, within_ms: i64) -> anyhow::Result<Option<Typed>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT cwd, branch FROM exchanges
+                 WHERE typed = 1 AND at BETWEEN ?1 AND ?2 ORDER BY at DESC LIMIT 1",
+                [at_ms - within_ms, at_ms],
+                |r| {
+                    Ok(Typed {
+                        cwd: r.get(0)?,
+                        branch: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     fn scrub(&mut self, version: &str) -> anyhow::Result<()> {
@@ -833,6 +874,12 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
             ],
         )?;
     }
+    // A copy that holds the exchange as its first cannot tell it from the prompt the session
+    // was started with, so what a fuller file said of it stands.
+    conn.execute(
+        "UPDATE exchanges SET typed = max(typed, ?2) WHERE id = ?1",
+        params![id, exchange.typed],
+    )?;
     for record in records {
         conn.execute(
             "INSERT INTO records(exchange, record, held) VALUES (?1, ?2, ?3)
