@@ -35,8 +35,8 @@ pub const MIN_WORDS: usize = 4;
 pub const MIN_CHARS_UNSPACED: usize = 12;
 
 /// Whether a line says enough to be a pattern: `MIN_WORDS` words, or `MIN_CHARS_UNSPACED` letters
-/// of a script written without spaces, links left out of both: a link runs to its first character
-/// outside ASCII, and what is written around it on the word still counts.
+/// of a script written without spaces, links left out of both: a link runs from `www.` or from the
+/// letters before its `://` to its first character outside ASCII, and the rest of the word counts.
 pub fn long_enough(text: &str) -> bool {
     let words: Vec<String> = text
         .split_whitespace()
