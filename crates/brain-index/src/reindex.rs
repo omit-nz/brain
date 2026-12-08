@@ -607,7 +607,7 @@ impl Index {
 
     /// The store's id of the vault at `root` and its home source, made the first time (P2). A
     /// record of another vault is never walked here, so never marked gone.
-    fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
+    pub fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

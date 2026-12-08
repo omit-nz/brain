@@ -323,13 +323,14 @@ fn a_save_nobody_indexes_says_so() {
         &[("BRAIN_TEST_SAVE_WAIT_MS", "50")],
     );
     assert_eq!(out, "0-inbox/a-note-nobody-indexes.md\n");
-    assert!(
-        err.contains("Saved. Search will find it once brain has indexed it."),
-        "{err}"
-    );
-    assert!(
-        err.contains("brain start") || err.contains("brain daemon"),
-        "{err}"
+    let start = if cfg!(target_os = "macos") {
+        "run brain start"
+    } else {
+        "run brain daemon in a terminal"
+    };
+    assert_eq!(
+        err,
+        format!("Saved. Search will find it once brain has indexed it; {start}.\n")
     );
     let v = h.json(&["search", "--json", "nobody"]);
     assert_eq!(v["hits"], serde_json::json!([]), "{v}");
@@ -349,6 +350,86 @@ fn a_save_that_cannot_record_still_saves() {
         "{err}"
     );
     assert_eq!(h.inbox().len(), 1);
+}
+
+#[test]
+fn a_save_brain_cannot_record_is_still_found() {
+    let h = Home::new();
+    h.init();
+    store(&h)
+        .execute(
+            "CREATE TRIGGER refused BEFORE UPDATE OF made_hash ON notes
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            [],
+        )
+        .unwrap();
+    let (_, err) = said(&h, &["add", "badgers dig at night"], &[]);
+    assert!(
+        err.contains("Saved, but brain could not record it: refused"),
+        "{err}"
+    );
+    let v = h.json(&["search", "--json", "badgers"]);
+    assert_eq!(
+        v["hits"][0]["path"], "0-inbox/badgers-dig-at-night.md",
+        "{v}"
+    );
+}
+
+#[test]
+fn a_save_whose_pass_fails_is_not_said_found() {
+    let h = Home::new();
+    h.init();
+    rusqlite::Connection::open(h.index_db())
+        .unwrap()
+        .execute(
+            "CREATE TRIGGER refused BEFORE INSERT ON notes
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            [],
+        )
+        .unwrap();
+    let (_, err) = said(&h, &["add", "voles nest in the hedge"], &[]);
+    assert!(
+        err.starts_with("Saved. Search will find it once brain has indexed it;"),
+        "{err}"
+    );
+}
+
+/// `brain init` onto another folder leaves the record with no row for it until a pass.
+#[test]
+fn a_save_in_a_folder_brain_has_no_record_of_yet_is_recorded_and_found() {
+    let h = Home::new();
+    h.init();
+    h.run(&["add", "the first folder's note"]);
+    let other = tempfile::tempdir().unwrap();
+    h.init_at(other.path());
+    let (out, err) = said(
+        &h,
+        &[
+            "add",
+            "--status",
+            "open",
+            "otters hold hands while they sleep",
+        ],
+        &[],
+    );
+    let rel = out.trim();
+    assert!(!err.contains("could not record"), "{err}");
+    let status: String = store(&h)
+        .query_row(
+            "SELECT status FROM notes WHERE path = ?1 AND here = 1",
+            [rel],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "open");
+    let v = h.json(&["search", "--json", "otters"]);
+    assert_eq!(v["hits"][0]["path"], rel, "{v}");
+    let (said, failed) = update(
+        &h,
+        serde_json::json!({ "target": rel, "text": "otters hold paws while they sleep" }),
+    );
+    assert!(!failed, "{said}");
+    assert!(said.starts_with("Updated: <note "), "{said}");
 }
 
 #[test]
