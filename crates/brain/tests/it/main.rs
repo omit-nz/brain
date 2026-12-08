@@ -798,3 +798,69 @@ fn keep_of_a_note_just_renamed_keeps_its_record() {
         [("1-fleeting/renamed.md".into(), true, None)]
     );
 }
+
+/// How many times the person has told brain something of the note `id`.
+fn told_rows(h: &Home, id: &str) -> i64 {
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM history WHERE note = ?1 AND what = 'told'",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_keep_that_cannot_move_the_note_records_nothing() {
+    let h = Home::new();
+    h.init();
+    h.run(&["add", "the fence quote", "--title", "Fence quote"]);
+    let id = id_in(&fs::read_to_string(h.vault.path().join("0-inbox/fence-quote.md")).unwrap());
+    fs::create_dir_all(h.vault.path().join("1-fleeting")).unwrap();
+    fs::write(
+        h.vault.path().join("1-fleeting/fence-quote.md"),
+        "in the way\n",
+    )
+    .unwrap();
+    let told = told_rows(&h, &id);
+    let out = h
+        .brain()
+        .args(["inbox", "keep", "0-inbox/fence-quote.md"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(h.vault.path().join("0-inbox/fence-quote.md").exists());
+    assert_eq!(
+        records_of(&h, &id),
+        [("0-inbox/fence-quote.md".into(), true, None)]
+    );
+    assert_eq!(told_rows(&h, &id), told);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_skip_that_cannot_archive_the_note_records_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.init();
+    h.run(&["add", "the old fence quote", "--title", "Old fence"]);
+    let id = id_in(&fs::read_to_string(h.vault.path().join("0-inbox/old-fence.md")).unwrap());
+    let archive = h.vault.path().join("_archive/0-inbox");
+    fs::create_dir_all(&archive).unwrap();
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o555)).unwrap();
+    let told = told_rows(&h, &id);
+    let out = h
+        .brain()
+        .args(["inbox", "skip", "0-inbox/old-fence.md"])
+        .output()
+        .unwrap();
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(h.vault.path().join("0-inbox/old-fence.md").exists());
+    assert_eq!(
+        records_of(&h, &id),
+        [("0-inbox/old-fence.md".into(), true, None)]
+    );
+    assert_eq!(told_rows(&h, &id), told);
+}
