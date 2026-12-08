@@ -318,6 +318,85 @@ fn a_keep_a_pass_began_before_stays() {
     assert_eq!(kept.as_deref(), Some("kept"));
 }
 
+/// A skipped note moved back that the person skips again after the walk found it stays skipped.
+#[test]
+fn a_skip_made_again_after_the_walk_stays() {
+    let (f, mut idx) = indexed();
+    f.put("0-inbox/hose.md", "the hose is by the tank\n");
+    f.pass(&mut idx);
+    let id: Uuid = f.record_of("0-inbox/hose.md").unwrap().parse().unwrap();
+    let (inbox, archive) = (
+        f.vault.path().join("0-inbox/hose.md"),
+        f.vault.path().join("_archive/hose.md"),
+    );
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::rename(&inbox, &archive).unwrap();
+    open(&f).set_kept(&id, Sorted::Skipped, now()).unwrap();
+    fs::rename(&archive, &inbox).unwrap();
+    let gate = f.data.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    // nextest runs each test in its own process, so this reaches no other test.
+    unsafe { std::env::set_var("BRAIN_TEST_WALKED_GATE", &gate) };
+    let vault = f.vault();
+    let pass = std::thread::spawn(move || idx.reindex(&vault, now()));
+    let waiting = gate.with_extension("waiting");
+    while !waiting.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    fs::rename(&inbox, &archive).unwrap();
+    open(&f).set_kept(&id, Sorted::Skipped, now()).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    pass.join().unwrap().unwrap();
+    unsafe { std::env::remove_var("BRAIN_TEST_WALKED_GATE") };
+    let kept: Option<String> = one(&f, "SELECT kept FROM notes WHERE id = ?1", &id);
+    assert_eq!(kept.as_deref(), Some("skipped"));
+}
+
+/// The same, where the skip moves the file only once the pass has begun its write, and records it
+/// before the pass would clear it.
+#[test]
+fn a_skip_made_again_as_the_pass_writes_stays() {
+    let (f, mut idx) = indexed();
+    f.put("0-inbox/hose.md", "the hose is by the tank\n");
+    f.pass(&mut idx);
+    let id: Uuid = f.record_of("0-inbox/hose.md").unwrap().parse().unwrap();
+    let (inbox, archive) = (
+        f.vault.path().join("0-inbox/hose.md"),
+        f.vault.path().join("_archive/hose.md"),
+    );
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::rename(&inbox, &archive).unwrap();
+    open(&f).set_kept(&id, Sorted::Skipped, now()).unwrap();
+    fs::rename(&archive, &inbox).unwrap();
+    let gate = f.data.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    // nextest runs each test in its own process, so this reaches no other test.
+    unsafe { std::env::set_var("BRAIN_TEST_WALKED_GATE", &gate) };
+    let vault = f.vault();
+    let pass = std::thread::spawn(move || idx.reindex(&vault, now()));
+    let waiting = gate.with_extension("waiting");
+    while !waiting.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let mut store = f.store();
+    let skip = store
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    fs::remove_file(&waiting).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    fs::rename(&inbox, &archive).unwrap();
+    skip.execute(
+        "UPDATE notes SET kept = 'skipped' WHERE id = ?1 AND kept IS NOT 'skipped'",
+        [id.to_string()],
+    )
+    .unwrap();
+    skip.commit().unwrap();
+    pass.join().unwrap().unwrap();
+    unsafe { std::env::remove_var("BRAIN_TEST_WALKED_GATE") };
+    let kept: Option<String> = one(&f, "SELECT kept FROM notes WHERE id = ?1", &id);
+    assert_eq!(kept.as_deref(), Some("skipped"));
+}
+
 /// A fixture holding `gate.md`, confirmed by kim, and its record id.
 fn confirmed_gate() -> (Fixture, brain_index::Index, Uuid) {
     let (f, mut idx) = indexed();
