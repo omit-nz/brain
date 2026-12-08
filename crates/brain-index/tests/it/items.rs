@@ -105,6 +105,11 @@ fn a_dimension_that_looks_like_a_phone_number_is_refused() {
         "tel:5551234",
         "Call 021 555 1234",
         "(09)5551234",
+        "2026-12-07 021 555 1234",
+        "021 555 1234 021 555 9999",
+        "021 555 1234 1234567890123456",
+        "TEL:5551234",
+        "Tel:5551234",
         "\u{660}\u{662}\u{661} \u{665}\u{665}\u{665} \u{661}\u{662}\u{663}\u{664}",
     ] {
         assert!(matches!(dim(v), Line::Bad { .. }), "{v}");
@@ -125,6 +130,7 @@ fn ordinary_labels_are_kept_as_sent() {
         "Checkout v2",
         "@team",
         "build 20261207",
+        "build (20261207)",
         "v1.4.2 on 2026-12-07",
     ] {
         assert!(matches!(dim(v), Line::Record(_)), "{v}");

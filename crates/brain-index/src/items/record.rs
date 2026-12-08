@@ -438,28 +438,37 @@ fn email(label: &str) -> bool {
     })
 }
 
-/// A run of 7 to 15 digits anywhere in the label, spaces, dashes and brackets between them, with
-/// a sign of a phone number about it: a `tel:` or `+` before it, a separator inside it, or 9 or
-/// more digits. A date is not one, and since `.` is not a separator, neither is a version.
+/// 7 to 15 digits anywhere in the label, spaces, dashes and brackets between them, with a sign
+/// of a phone number about them: a `tel:` or `+` before them, a separator among them, or 9 or
+/// more digits. Every stretch of space-parted groups is judged, so a number beside a date or
+/// another number is still found. A stretch starting with a date is not one, and since `.` is
+/// not a separator, neither is a version.
 fn phone(label: &str) -> bool {
     use GeneralCategory::*;
     let separator = |c: char| {
         c.is_whitespace() || matches!(c, '(' | ')') || get_general_category(c) == DashPunctuation
     };
     label
+        .to_lowercase()
         .replace("tel:", "+")
         .split(|c: char| !(c == '+' || separator(c) || get_general_category(c) == DecimalNumber))
         .flat_map(|run| run.split('+').enumerate())
         .any(|(pluses, run)| {
-            let run = run.trim_matches(separator);
-            let date = run.len() >= 10
-                && run.bytes().take(10).enumerate().all(|(i, b)| match i {
-                    4 | 7 => b == b'-',
-                    _ => b.is_ascii_digit(),
-                });
-            let digits = run.chars().filter(|&c| !separator(c)).count();
-            let marked = pluses > 0 || digits < run.chars().count();
-            !date && (7..=15).contains(&digits) && (marked || digits >= 9)
+            let groups: Vec<&str> = run.split_whitespace().collect();
+            (0..groups.len()).any(|from| {
+                (from..groups.len()).any(|to| {
+                    let joined = groups[from..=to].join(" ");
+                    let number = joined.trim_matches(separator);
+                    let date = number.len() >= 10
+                        && number.bytes().take(10).enumerate().all(|(i, b)| match i {
+                            4 | 7 => b == b'-',
+                            _ => b.is_ascii_digit(),
+                        });
+                    let digits = number.chars().filter(|&c| !separator(c)).count();
+                    let marked = pluses > 0 || digits < number.chars().count();
+                    !date && (7..=15).contains(&digits) && (marked || digits >= 9)
+                })
+            })
         })
 }
 
