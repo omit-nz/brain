@@ -45,7 +45,8 @@ land() {
       --jq '[.author.login, .isDraft, .baseRefName, .state, .mergeStateStatus, .changedFiles, .headRefOid,
              (.labels | any(.name == "automerge"))] | @tsv')
     IFS=$'\t' read -r author draft base state status count head labelled <<<"$view"
-    [ "$status" = UNKNOWN ] && [ $((tries += 1)) -lt 6 ] || break
+    [ "$status" = UNKNOWN ] || break
+    [ $((tries += 1)) -lt 6 ] || break
     sleep "${AUTOMERGE_WAIT:-10}"
   done
   [ "$state" = OPEN ] || { echo "#$pr is $state"; return 1; }

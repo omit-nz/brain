@@ -105,7 +105,7 @@ check "a labelled code pull request is merged" "$(merged 7)" 1
 
 fresh
 run >/dev/null
-check "with nothing labelled, nothing but the list is asked" "$(cat "$work/log" | wc -l | tr -d ' ')" 1
+check "with nothing labelled, nothing but the list is asked" "$(wc -l <"$work/log" | tr -d ' ')" 1
 
 for path in .github/workflows/ci.yml .githooks/pre-commit plugin/hooks.json scripts/install.sh \
   scripts/sign-macos.sh pkg/scripts/postinstall mcpb/manifest.json crates/brain/src/keys/release.pub \
