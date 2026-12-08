@@ -35,9 +35,9 @@ case "$asked" in
     pr=${asked#api --paginate repos/\{owner\}/\{repo\}/issues/}
     answer=events.${pr%%/*}
     ;;
-  "api repos/{owner}/{repo}/actions/runs?head_sha="*" --jq "*)
-    sha=${asked#api repos/\{owner\}/\{repo\}/actions/runs?head_sha=}
-    answer=runs.${sha%% *}
+  "api repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha="*"&event=pull_request --jq "*)
+    sha=${asked#api repos/\{owner\}/\{repo\}/actions/workflows/ci.yml/runs?head_sha=}
+    answer=runs.${sha%%&*}
     ;;
   "api repos/{owner}/{repo}/compare/heads/main..."*" --jq "*)
     sha=${asked#api repos/\{owner\}/\{repo\}/compare/heads/main...}
@@ -120,7 +120,7 @@ for path in .github/workflows/ci.yml .githooks/pre-commit plugin/hooks.json scri
   scripts/sign-macos.sh pkg/scripts/postinstall mcpb/manifest.json crates/brain/src/keys/release.pub \
   crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore .gitleaks.toml rust-toolchain.toml rust-toolchain \
   crates/brain/src/update.rs crates/brain/src/plugin.rs .gitattributes docs/.gitattributes \
-  .cargo/config.toml crates/brain/.cargo/config.toml; do
+  .cargo/config.toml crates/brain/.cargo/config.toml build.rs crates/brain-index/build.rs; do
   fresh
   pr 7 robinslange false docs/rooms.md "$path"
   out=$(run)
@@ -248,12 +248,26 @@ jq '. + [{event: "unlabeled", label: {name: "automerge"}, created_at: "2026-12-0
 run >/dev/null
 check "one labelled again after its last push is merged" "$(merged 7)" 1
 
-# A rerun of ci on the head is newer than the label; the head's first run is when it was pushed.
+# Pushed, pushed off, labelled, pushed back: the latest time the head reached a pull request counts.
 fresh
 pr 7 robinslange false docs/rooms.md
-echo '{"workflow_runs": [{"created_at": "2026-12-08T06:00:00Z"}, {"created_at": "2026-12-08T01:00:00Z"}]}' >"$work/runs.sha7"
-run >/dev/null
-check "a rerun after the label does not hold it" "$(merged 7)" 1
+echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}, {"created_at": "2026-12-08T01:00:00Z"}]}' >"$work/runs.sha7"
+check "a head pushed back after the label is held" "$(run)" "#7: hold: labelled before sha7 was pushed"
+
+# Only the automerge label's own labelling counts.
+fresh
+pr 7 robinslange false docs/rooms.md
+echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}]}' >"$work/runs.sha7"
+jq '. + [{event: "labeled", label: {name: "docs"}, created_at: "2026-12-08T04:00:00Z"}]' \
+  "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
+check "another label after the push is no review" "$(run)" "#7: hold: labelled before sha7 was pushed"
+
+fresh
+pr 7 robinslange false docs/rooms.md
+echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}]}' >"$work/runs.sha7"
+jq '. + [{event: "unlabeled", label: {name: "automerge"}, created_at: "2026-12-08T04:00:00Z"}]' \
+  "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
+check "nor is taking the label off while the view still lists it" "$(run)" "#7: hold: labelled before sha7 was pushed"
 
 fresh
 pr 7 robinslange false docs/rooms.md
