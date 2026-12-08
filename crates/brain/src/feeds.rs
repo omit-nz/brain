@@ -107,6 +107,11 @@ fn notice(feeds: &[Feed], version: &str) -> anyhow::Result<Vec<String>> {
     Ok(lines)
 }
 
+/// Says `said` of the source `name`.
+fn say(name: &str, said: &str) {
+    eprintln!("{}", terminal(&format!("source {name}: {said}")));
+}
+
 impl Runner {
     /// `home` is the person's home folder; `version` is this brain's, which a debug build lets
     /// `BRAIN_TEST_VERSION` replace.
@@ -149,7 +154,7 @@ impl Runner {
                     format!("failed, {end}: {e:#}")
                 }
             };
-            eprintln!("{}", terminal(&format!("source {}: {said}", run.name)));
+            say(&run.name, &said);
         }
         let mut feeds = store.feeds()?;
         for feed in &mut feeds {
@@ -205,8 +210,7 @@ impl Runner {
                         Ended::TooMuchOutput => End::TooMuchOutput,
                     }),
                     Err(e) => {
-                        let said = format!("source {}: could not start: {e}", feed.name);
-                        eprintln!("{}", terminal(&said));
+                        say(&feed.name, &format!("{}: {e}", End::NotStarted));
                         Err(End::NotStarted)
                     }
                 };
@@ -217,7 +221,8 @@ impl Runner {
             };
             // A panic is said by the panic hook and counted here, so the source runs again.
             let ran = catch_unwind(AssertUnwindSafe(ran)).unwrap_or(Err(End::NotKept));
-            // The loop has gone only when the daemon is going too.
+            // A run the loop never takes, once the daemon stops or starts over, kept nothing:
+            // the cursor has not moved, so the next run prints the same again.
             let _ = sent.send(Finished {
                 feed: feed.id,
                 name: feed.name,

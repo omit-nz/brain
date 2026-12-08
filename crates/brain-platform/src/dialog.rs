@@ -3,7 +3,9 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+use crate::process::spawn_alone;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 
@@ -76,7 +78,14 @@ pub fn osascript_args(ask: &Ask<'_>) -> Vec<String> {
 /// Runs a program that answers by exit status: 0 is the yes button; 1 is a no when it is a stub
 /// or says a person cancelled; anything else, or a program that cannot start, is an error.
 pub fn run(program: &Path, args: &[String], stub: bool) -> io::Result<Answer> {
-    let out = Command::new(program).args(args).output()?;
+    let out = spawn_alone(
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?
+    .wait_with_output()?;
     let said = String::from_utf8_lossy(&out.stderr);
     match out.status.code() {
         Some(0) => Ok(Answer::Yes),

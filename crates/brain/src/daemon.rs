@@ -638,12 +638,7 @@ fn serve(
                         let said = format!("pass {passes}: {}{unheard}", summary(&r));
                         eprintln!("{}", terminal(&said));
                     }
-                    if r.mark_problem != mark_said {
-                        if let Some(problem) = &r.mark_problem {
-                            eprintln!("{}", terminal(problem));
-                        }
-                        mark_said.clone_from(&r.mark_problem);
-                    }
+                    say_changed(&mut mark_said, r.mark_problem.clone());
                     // Once, after a pass has found the vault's record; again while another
                     // command holds the ledger.
                     if !rekeyed {
@@ -721,27 +716,18 @@ fn serve(
                 Err(e) => Some(format!("memory: {e:#}")),
             };
             // A folder that stays away is said once, not every minute.
-            if said.is_some() && said != follow_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-            }
-            follow_said = said;
+            say_changed(&mut follow_said, said);
             let said = trimmer
                 .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
-            if said.is_some() && said != trim_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-            }
-            trim_said = said;
+            say_changed(&mut trim_said, said);
             if bridging.as_ref().is_some_and(JoinHandle::is_finished)
                 && let Some(pass) = bridging.take()
             {
                 let said = pass
                     .join()
                     .unwrap_or_else(|_| Some("hours: the pass stopped part-way".into()));
-                if said.is_some() && said != bridge_said {
-                    eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-                }
-                bridge_said = said;
+                say_changed(&mut bridge_said, said);
             }
             if bridging.is_none()
                 && last_bridge.is_none_or(|t: Instant| t.elapsed() >= bridge_every)
@@ -756,18 +742,12 @@ fn serve(
                     .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
                     .err()
                     .map(|e| format!("{e:#}"));
-                if said.is_some() && said != hours_said {
-                    eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-                }
-                hours_said = said;
+                say_changed(&mut hours_said, said);
             }
         }
         let sources = Store::open(&dirs.data).and_then(|store| runner.turn(&store, clock.now()));
         let said = sources.as_ref().err().map(|e| format!("sources: {e:#}"));
-        if said.is_some() && said != sources_said {
-            eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-        }
-        sources_said = said;
+        say_changed(&mut sources_said, said);
         let sources_due = sources.ok().flatten().map(|due| Instant::now() + due);
         if polled {
             last_request = Some(Instant::now());
@@ -1061,6 +1041,16 @@ fn settle(
         eprintln!("{}", terminal(&said));
     }
     Ok(())
+}
+
+/// Says `said` when it differs from what was said last, so a state that stays is said once.
+fn say_changed(last: &mut Option<String>, said: Option<String>) {
+    if let Some(line) = &said
+        && said != *last
+    {
+        eprintln!("{}", terminal(line));
+    }
+    *last = said;
 }
 
 /// Says a failure to leave or take back a notice; it never stops a pass.

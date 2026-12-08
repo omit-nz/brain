@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use anyhow::Context;
 use brain::update;
 use brain_platform::dirs::Dirs;
+use brain_platform::process::spawn_alone;
 use brain_platform::service;
 
 use crate::config::Config;
@@ -35,19 +36,23 @@ pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
     if !indexes.is_empty() {
         show_at_start(dirs, indexes)?;
     }
-    let _ = Command::new("claude")
-        .args(["mcp", "remove", "--scope", "user", "brain"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let status = Command::new("claude")
-        .args(["mcp", "add", "--scope", "user", "brain", "--"])
-        .arg(&exe)
-        .args(["mcp", "--door", "claude-code"])
-        // One word, so a name starting with `-` is never read as a flag.
-        .args(name.map(|n| format!("--as={n}")))
-        .status()
-        .context("running claude; is Claude Code installed and on your PATH?")?;
+    let _ = spawn_alone(
+        Command::new("claude")
+            .args(["mcp", "remove", "--scope", "user", "brain"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .and_then(|mut child| child.wait());
+    let status = spawn_alone(
+        Command::new("claude")
+            .args(["mcp", "add", "--scope", "user", "brain", "--"])
+            .arg(&exe)
+            .args(["mcp", "--door", "claude-code"])
+            // One word, so a name starting with `-` is never read as a flag.
+            .args(name.map(|n| format!("--as={n}"))),
+    )
+    .and_then(|mut child| child.wait())
+    .context("running claude; is Claude Code installed and on your PATH?")?;
     // The remove above has already run, so a brain connected before is gone too.
     anyhow::ensure!(
         status.success(),
@@ -77,31 +82,37 @@ fn show_at_start(dirs: &Dirs, indexes: &[PathBuf]) -> anyhow::Result<()> {
 fn hooks(dirs: &Dirs, exe: &Path) -> anyhow::Result<()> {
     plugin::quotable(exe)?;
     // An installed brain from before `hook` exits 2 on it, which blocks every prompt.
-    let knows = Command::new(exe)
-        .args(["hook", "session-start"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .with_context(|| format!("running {}", exe.display()))?;
+    let knows = spawn_alone(
+        Command::new(exe)
+            .args(["hook", "session-start"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .and_then(|mut child| child.wait())
+    .with_context(|| format!("running {}", exe.display()))?;
     anyhow::ensure!(
         knows.success(),
         "the installed brain at {} has no hooks yet; run brain update first",
         exe.display()
     );
     let folder = plugin::write(dirs, exe)?;
-    let _ = Command::new("claude")
-        .args(["plugin", "marketplace", "remove", "brain"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = spawn_alone(
+        Command::new("claude")
+            .args(["plugin", "marketplace", "remove", "brain"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .and_then(|mut child| child.wait());
     let add = ["plugin", "marketplace", "add"];
     claude(Command::new("claude").args(add).arg(folder))?;
     claude(Command::new("claude").args(["plugin", "install", "brain@brain"]))
 }
 
 fn claude(command: &mut Command) -> anyhow::Result<()> {
-    let status = command.status().context("running claude")?;
+    let status = spawn_alone(command)
+        .and_then(|mut child| child.wait())
+        .context("running claude")?;
     anyhow::ensure!(status.success(), "claude plugin failed ({status})");
     Ok(())
 }

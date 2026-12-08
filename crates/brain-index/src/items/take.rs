@@ -3,8 +3,9 @@
 
 use std::fmt;
 
+use anyhow::bail;
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, named_params, params};
 use sha2::{Digest, Sha256};
 
 use super::{Line, Record, Rev, Run};
@@ -13,6 +14,9 @@ use crate::store::Store;
 
 /// A run that prints more records than this floods, and is taken and said.
 pub const FLOOD: usize = 10_000;
+
+/// The points of one series: a feed's measure of one name, dims and window length.
+const SERIES: &str = "feed = :feed AND name = :name AND dims = :dims AND window = :window";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -197,7 +201,12 @@ fn revise(
         for text in [&r.title, &r.gist].into_iter().flatten() {
             named.extend(names_in(names, text));
         }
-        may_record(store, &named, Scope::Record) == Verdict::Allow
+        match may_record(store, &named, Scope::Record) {
+            Verdict::Allow => true,
+            Verdict::Declined => false,
+            // Kept without its words, the item would read as unchanged on every later run.
+            Verdict::Unreadable => bail!("who said no to being recorded could not be read"),
+        }
     };
     let rev = match r.rev {
         Rev::Time(t) => t.to_string(),
@@ -240,11 +249,13 @@ fn revise(
     for m in &r.measures {
         let dims = serde_json::to_string(&m.dims)?;
         let (start, end) = (m.start.to_string(), m.end.to_string());
+        let series = named_params! {
+            ":feed": feed, ":name": m.name, ":dims": dims, ":window": m.window
+        };
         let point: Option<(i64, String)> = conn
             .query_row(
-                "SELECT id, rev FROM item_measures
-                 WHERE feed = ?1 AND name = ?2 AND dims = ?3 AND window = ?4 AND window_end = ?5",
-                params![feed, m.name, dims, m.window, end],
+                &format!("SELECT id, rev FROM item_measures WHERE {SERIES} AND window_end = :end"),
+                [series, named_params! {":end": end}].concat().as_slice(),
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
@@ -261,16 +272,24 @@ fn revise(
             // A point overlapping one of its series is refused, its record still taken.
             None => {
                 let taken = conn.execute(
-                    "INSERT INTO item_measures(feed, item, name, dims, window, window_start,
-                                               window_end, value, unit, rev)
-                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
-                     WHERE NOT EXISTS (SELECT 1 FROM item_measures
-                       WHERE feed = ?1 AND name = ?3 AND dims = ?4 AND window = ?5
-                         AND unixepoch(window_start, 'subsec') < unixepoch(?7, 'subsec')
-                         AND unixepoch(window_end, 'subsec') > unixepoch(?6, 'subsec'))",
-                    params![
-                        feed, item, m.name, dims, m.window, start, end, m.value, m.unit, rev
-                    ],
+                    &format!(
+                        "INSERT INTO item_measures(feed, name, dims, window, item, window_start,
+                                                   window_end, value, unit, rev)
+                         SELECT :feed, :name, :dims, :window, :item, :start, :end, :value, :unit,
+                                :rev
+                         WHERE NOT EXISTS (SELECT 1 FROM item_measures WHERE {SERIES}
+                           AND unixepoch(window_start, 'subsec') < unixepoch(:end, 'subsec')
+                           AND unixepoch(window_end, 'subsec') > unixepoch(:start, 'subsec'))"
+                    ),
+                    [
+                        series,
+                        named_params! {
+                            ":item": item, ":start": start, ":end": end, ":value": m.value,
+                            ":unit": m.unit, ":rev": rev
+                        },
+                    ]
+                    .concat()
+                    .as_slice(),
                 )?;
                 if taken == 0 {
                     points_refused += 1;

@@ -1,6 +1,8 @@
 //! The name this computer already holds for the person using it.
 
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+
+use crate::process::spawn_alone;
 
 /// `git config --global user.name`, else the account's full name.
 pub fn name() -> Option<String> {
@@ -18,12 +20,15 @@ fn first_name(candidates: impl IntoIterator<Item = Option<String>>) -> Option<St
 
 /// What `program` prints, when it runs and succeeds.
 fn said(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let out = spawn_alone(
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .and_then(Child::wait_with_output)
+    .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8(out.stdout).ok())

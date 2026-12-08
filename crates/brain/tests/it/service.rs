@@ -435,8 +435,38 @@ fn a_refused_bootstrap_says_where_to_run_it_from() {
     let out = s.brain(&["start"]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
-    assert!(said.contains("Input/output error"), "{said}");
-    assert!(said.contains("new Terminal window"), "{said}");
+    // launchctl's reason is read into brain's own message, not printed beside it.
+    assert!(
+        said.lines()
+            .any(|l| l.contains("Input/output error") && l.contains("new Terminal window")),
+        "{said}"
+    );
+}
+
+/// launchctl reads none of the person's input, and what it prints never reaches their terminal.
+#[cfg(target_os = "macos")]
+#[test]
+fn launchctl_reads_nothing_and_prints_nowhere() {
+    let s = Setup::new(true);
+    s.h.init();
+    fs::write(
+        s.stub.path(),
+        "#!/bin/sh\necho launchctl-said\n\
+         if read typed; then echo \"launchctl read $typed\" >&2; exit 9; fi\n",
+    )
+    .unwrap();
+    let out =
+        s.h.brain()
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .arg("start")
+            .write_stdin("typed\n")
+            .output()
+            .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let printed = String::from_utf8_lossy(&out.stdout);
+    assert!(!printed.contains("launchctl-said"), "{printed}");
 }
 
 /// A newer release, signed with a test key the debug build is told to trust.

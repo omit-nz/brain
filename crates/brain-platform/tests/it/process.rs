@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use brain_platform::dialog::{self, Answer};
 use brain_platform::process::{Ended, Stderr, Stop, run_child, run_child_capped, system_path};
 
 const LIMIT: Duration = Duration::from_secs(10);
+/// A child the 2 s limit kills ends well inside this, and one that sleeps its 30 s out does not.
+const KILLED_WITHIN: Duration = Duration::from_secs(15);
 
 fn words(command: &[&str]) -> Vec<String> {
     command.iter().map(|word| word.to_string()).collect()
@@ -121,7 +124,7 @@ fn the_time_limit_kills_the_process_group() {
     )
     .unwrap();
     assert!(matches!(ran.ended, Ended::TimedOut), "{:?}", ran.ended);
-    assert!(started.elapsed() < limit + Duration::from_secs(1));
+    assert!(started.elapsed() < KILLED_WITHIN);
 
     assert_gone(&pid_file);
 }
@@ -166,7 +169,7 @@ fn a_child_that_closes_its_output_is_still_timed() {
     )
     .unwrap();
     assert!(matches!(ran.ended, Ended::TimedOut), "{:?}", ran.ended);
-    assert!(started.elapsed() < limit + Duration::from_secs(1));
+    assert!(started.elapsed() < KILLED_WITHIN);
 }
 
 #[test]
@@ -336,17 +339,23 @@ fn end_request_child() {
     use brain_platform::process::EndRequest;
     let term = || {
         rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+            .unwrap()
     };
     let end = EndRequest::listen().unwrap();
     if std::env::var("BRAIN_TEST_END").unwrap() == "held" {
         let _held = end.hold();
         term();
+        // The handler marks the request when the system gets to it.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !end.asked() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         println!("asked: {}", end.asked());
     } else {
         drop(end.hold());
         term();
+        // Long past any delay in ending: the request ends it at once.
+        std::thread::sleep(Duration::from_secs(30));
         println!("still here");
     }
 }
@@ -379,4 +388,130 @@ fn an_end_request_with_no_hold_ends_the_process_at_once() {
     let (printed, signal) = end_in_a_child("after");
     assert!(!printed.contains("still here"), "{printed}");
     assert_eq!(signal, Some(15), "{printed}");
+}
+
+#[test]
+fn a_slow_run_holds_no_other_runs_output() {
+    // Each round starts slow and quick runs at one moment on their own threads, so each slow
+    // run's start falls inside the quick runs' starts.
+    const SLOW: usize = 60;
+    const QUICK: usize = 40;
+    for _ in 0..60 {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(SLOW + QUICK));
+        let stops: Vec<Stop> = (0..SLOW).map(|_| Stop::default()).collect();
+        let slow: Vec<_> = stops
+            .iter()
+            .map(|stop| {
+                let (start, stop) = (start.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    // Stopped before it starts, it is refused: only the quick runs are under test.
+                    let _ = run_child(
+                        &script("exec sleep 300", &[]),
+                        &path_only(),
+                        Duration::from_secs(20),
+                        Stderr::Drop,
+                        &stop,
+                    );
+                })
+            })
+            .collect();
+        let quick: Vec<_> = (0..QUICK)
+            .map(|_| {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    run_child(
+                        &script("exit 3", &[]),
+                        &path_only(),
+                        LIMIT,
+                        Stderr::Drop,
+                        &Stop::default(),
+                    )
+                    .unwrap()
+                    .ended
+                })
+            })
+            .collect();
+        let held = quick
+            .into_iter()
+            .map(|q| q.join().unwrap())
+            .filter(|ended| !matches!(ended, Ended::Exit(3)))
+            .count();
+        for stop in &stops {
+            stop.now();
+        }
+        for s in slow {
+            s.join().unwrap();
+        }
+        assert_eq!(held, 0, "quick runs held up by a slow one");
+    }
+}
+
+#[test]
+fn a_window_and_a_run_never_start_with_each_others_pipes() {
+    // Windows and runs start at one moment on their own threads. A child with more files open
+    // than one started alone got the pipe of a child starting beside it, and would hold it open
+    // for as long as it runs. Counting them sees every such start, whether or not the holder
+    // lives long enough to hold anything up.
+    const WINDOWS: usize = 60;
+    const RUNS: usize = 40;
+    // Leaves how many files the shell has open in `$#`.
+    let count = "set -- /dev/fd/*";
+    let alone = run_child(
+        &script(&format!("{count}; echo $#"), &[]),
+        &path_only(),
+        LIMIT,
+        Stderr::Drop,
+        &Stop::default(),
+    )
+    .unwrap()
+    .stdout;
+    let alone: usize = String::from_utf8(alone).unwrap().trim().parse().unwrap();
+    // Ends 0 when it has as many files open as a child started alone.
+    let as_alone = script(
+        &format!(r#"n=$1; {count}; [ $# -eq "$n" ]"#),
+        &[&alone.to_string()],
+    );
+    let mut leaked = 0;
+    for _ in 0..20 {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(WINDOWS + RUNS));
+        let windows: Vec<_> = (0..WINDOWS)
+            .map(|_| {
+                let (start, stub) = (start.clone(), as_alone.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    dialog::run(Path::new(&stub[0]), &stub[1..], true).unwrap()
+                })
+            })
+            .collect();
+        let runs: Vec<_> = (0..RUNS)
+            .map(|_| {
+                let (start, command) = (start.clone(), as_alone.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    run_child(
+                        &command,
+                        &path_only(),
+                        LIMIT,
+                        Stderr::Drop,
+                        &Stop::default(),
+                    )
+                    .unwrap()
+                    .ended
+                })
+            })
+            .collect();
+        leaked += windows
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .filter(|answer| *answer == Answer::No)
+            .count();
+        leaked += runs
+            .into_iter()
+            .map(|r| r.join().unwrap())
+            .filter(|ended| !matches!(ended, Ended::Exit(0)))
+            .count();
+    }
+    assert_eq!(leaked, 0, "children started with another's pipe");
 }

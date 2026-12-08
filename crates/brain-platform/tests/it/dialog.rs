@@ -47,8 +47,10 @@ fn outside_macos_a_window_is_unsupported() {
 
 #[cfg(unix)]
 mod stubbed {
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
 
     use brain_platform::dialog::{Answer, run};
 
@@ -107,5 +109,40 @@ mod stubbed {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
         assert!(!dir.path().join("pwned").exists());
         assert!(!std::path::Path::new("pwned").exists());
+    }
+
+    /// Run by `a_window_reads_nothing_and_prints_nowhere`: answers a window that copies what it
+    /// reads to `BRAIN_TEST_GOT` and prints.
+    #[test]
+    #[ignore]
+    fn window_child() {
+        let got = std::env::var("BRAIN_TEST_GOT").unwrap();
+        let stub = ["-c", r#"cat > "$0"; echo printed-by-the-window"#, &got].map(String::from);
+        run(Path::new("/bin/sh"), &stub, true).unwrap();
+    }
+
+    #[test]
+    fn a_window_reads_nothing_and_prints_nowhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "dialog::stubbed::window_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("BRAIN_TEST_GOT", &got)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"typed\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), "");
+        let printed = String::from_utf8(out.stdout).unwrap();
+        assert!(!printed.contains("printed-by-the-window"), "{printed}");
     }
 }

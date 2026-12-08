@@ -9,6 +9,7 @@ use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
+use brain_platform::process::spawn_alone;
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
@@ -1623,9 +1624,8 @@ fn started(log: &Path) -> String {
 
 /// Only the new release holds the new plugin files, so it is the one that writes them.
 fn refresh_with(new: &Path) -> anyhow::Result<()> {
-    let status = std::process::Command::new(new)
-        .arg("plugin-refresh")
-        .status()
+    let status = spawn_alone(std::process::Command::new(new).arg("plugin-refresh"))
+        .and_then(|mut child| child.wait())
         .with_context(|| format!("running {}", new.display()))?;
     anyhow::ensure!(status.success(), "{} failed ({status})", new.display());
     Ok(())

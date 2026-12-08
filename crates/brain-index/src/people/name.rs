@@ -33,7 +33,8 @@ impl Name {
 }
 
 /// The folding names are matched by, with what is neither a letter nor a digit written as
-/// `other` gives it.
+/// `other` gives it. A change here must check the stored `person_names` or ship a migration: a
+/// held name that comes to fold to nothing fails every source's run.
 pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
     let bare: String = raw.nfkd().filter(|c| !is_combining_mark(*c)).collect();
     // Lower, upper, lower: each capital and small spelling of a letter ends at one.

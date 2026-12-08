@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use brain_index::store::{self, Store};
@@ -133,6 +133,15 @@ fn record(id: &str, at: &str) -> String {
 
 fn cursor(c: &str) -> String {
     format!("echo '{}'", json!({ "cursor": c }))
+}
+
+/// A script line that waits for the test to make `go`, so the run outlasts every wait the test
+/// makes before it; at most 300 s, so a failed test leaves nothing running.
+fn wait_for(go: &Path) -> String {
+    format!(
+        "for _ in $(seq 3000); do [ -e '{}' ] && break; sleep 0.1; done",
+        go.display()
+    )
 }
 
 /// Waits for the daemon to say a line starting `source <name>: <said>`.
@@ -397,15 +406,17 @@ fn a_flood_is_taken_and_said_once() {
 #[test]
 fn a_save_during_a_long_run_is_indexed() {
     let s = Sources::new();
+    let go = s.dir.path().join("go");
     s.add(
         "slow",
         &format!(
-            "echo start >> LOG\nsleep 15\necho end >> LOG\n{}",
+            "echo start >> LOG\n{}\necho end >> LOG\n{}",
+            wait_for(&go),
             cursor("c")
         ),
         15,
     );
-    let d = s.daemon(&[("BRAIN_TEST_SOURCE_LIMIT_MS", "20000")]);
+    let d = s.daemon(&[]);
     until(
         "the run",
         || s.logged("slow").contains("start"),
@@ -419,6 +430,8 @@ fn a_save_during_a_long_run_is_indexed() {
     };
     until("the saved note", found, || d.stderr());
     assert!(!s.logged("slow").contains("end"), "{}", d.stderr());
+    fs::write(&go, "").unwrap();
+    said(&d, "slow", "0 taken");
 }
 
 #[test]
@@ -496,7 +509,7 @@ fn each_way_a_run_ends_is_kept() {
     }
     let missing = s.dir.path().join("no-such-program");
     s.add_command("missing", &[missing.to_str().unwrap()], 15);
-    // Long enough that a new script's first run, which macOS checks, never reads as a time-out.
+    // Long enough for 64 MiB through a pipe under load, and "slow" said well inside `said`.
     let d = s.daemon(&[("BRAIN_TEST_SOURCE_LIMIT_MS", "10000")]);
     let all = ends
         .iter()
@@ -521,10 +534,12 @@ fn each_way_a_run_ends_is_kept() {
 #[test]
 fn a_run_whose_source_changed_is_not_taken() {
     let s = Sources::new();
+    let go = s.dir.path().join("go");
     s.add(
         "moving",
         &format!(
-            "echo start >> LOG\nsleep 2\n{}\n{}",
+            "echo start >> LOG\n{}\n{}\n{}",
+            wait_for(&go),
             record("a", "2026-12-01T09:00:00Z"),
             cursor("c")
         ),
@@ -542,6 +557,7 @@ fn a_run_whose_source_changed_is_not_taken() {
             [],
         )
         .unwrap();
+    fs::write(&go, "").unwrap();
     said(&d, "moving", "not taken, the source changed while it ran");
     assert_eq!(s.items(), 0);
     assert_eq!(
@@ -575,8 +591,9 @@ fn a_store_that_refuses_the_runner_is_said_once() {
 #[test]
 fn a_running_source_is_not_started_again() {
     let s = Sources::new();
-    s.add("long", "echo start >> LOG\nsleep 3", 5);
-    // Due every second and looked at every 100 ms, while one run takes three seconds.
+    let go = s.dir.path().join("go");
+    s.add("long", &format!("echo start >> LOG\n{}", wait_for(&go)), 5);
+    // Due every second and looked at every 100 ms, while the run goes on until the test ends it.
     let d = s.daemon(&[
         ("BRAIN_TEST_MINUTE_MS", "200"),
         ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
@@ -586,8 +603,15 @@ fn a_running_source_is_not_started_again() {
         || s.logged("long").contains("start"),
         || d.stderr(),
     );
-    std::thread::sleep(Duration::from_millis(2000));
+    // Three times its every from the daemon's own stamp of the start.
+    let tried: jiff::Timestamp = s.feed::<String>("long", "last_tried").parse().unwrap();
+    let after = tried + jiff::SignedDuration::from_secs(3);
+    std::thread::sleep(
+        Duration::try_from(after.duration_since(SystemClock.now())).unwrap_or_default(),
+    );
     assert_eq!(s.logged("long").lines().count(), 1, "{}", d.stderr());
+    fs::write(&go, "").unwrap();
+    said(&d, "long", "failed, no cursor line");
 }
 
 #[test]
@@ -683,14 +707,24 @@ fn a_stop_ends_every_running_source() {
             .success()
     );
     let stopped = Instant::now();
-    while d.ended().is_none() {
+    let ended = loop {
+        if let Some(ended) = d.ended() {
+            break ended;
+        }
         assert!(
             stopped.elapsed() < Duration::from_secs(20),
             "{}",
             d.stderr()
         );
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
+    // Ended by the stop itself, as launchd expects of a stopped program.
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&ended),
+        Some(15),
+        "{}",
+        d.stderr()
+    );
     assert!(d.stderr().contains("asked to stop"), "{}", d.stderr());
     assert!(!alive(&pid), "{}", d.stderr());
 }

@@ -391,7 +391,7 @@ What one `take` does, in one Immediate transaction:
    - held, `rev.newer_than(held) == Some(true)`: replace `rev`, `content`, `at`, title, gist, link, `no_ai`, `gone`, keys; `last_revised = now`;
    - otherwise (lower, same with other content, other kind): refused.
    - `gone` follows the same rule: a source deleting a record says so with a higher `rev`, which the item takes; it keeps its id and its held `at` (spec:143); and its title, gist and link are cleared. A `gone` line at the held `rev` is refused as other content.
-   - A personal feed stores no title, gist or link. Otherwise, `names_in` over title and gist with `may_record(.., Scope::Record)` not `Allow` stores neither title nor gist.
+   - A personal feed stores no title, gist or link. Otherwise, `names_in` over title and gist with `may_record(.., Scope::Record)` a decline stores neither title nor gist; an unreadable decline record fails the whole run (rolled back, counted as a failed run), since an item stored without words under its content hash would never take them back.
    - Each measure, by `(feed, name, dims as JSON, window, window_end)`: none held and no held point of that `(feed, name, dims, window)` whose `[start, end)` overlaps it: insert; held: replace value and `rev` only when the record's `rev` is newer than the point's; an overlap: that measure refused (the record is still taken).
 4. `cursor` set, `failed_runs = 0`, `held_newer = NULL`, `flooded = records > FLOOD`, `last_run = now`, `Taken`.
 

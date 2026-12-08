@@ -784,6 +784,8 @@ fn an_unsigned_update_is_refused_on_macos() {
         err.contains("does not carry brain's Developer ID signature"),
         "{err:?}"
     );
+    // codesign's own reason, which it writes to stderr.
+    assert!(err.contains("code object is not signed at all"), "{err:?}");
     assert_eq!(
         installed(root.path()),
         ("binary old".into(), "runtime old".into())

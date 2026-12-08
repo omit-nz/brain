@@ -6,7 +6,8 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,7 +32,7 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
     }
     #[cfg(not(unix))]
     {
-        match command.status() {
+        match spawn_alone(&mut command).and_then(|mut child| child.wait()) {
             Ok(status) => std::process::exit(status.code().unwrap_or(1)),
             Err(e) => e,
         }
@@ -190,7 +191,7 @@ pub fn run_child_capped(
             "stopped before it started",
         ));
     }
-    let mut child = run.spawn()?;
+    let mut child = spawn_alone(&mut run)?;
     let deadline = Instant::now() + limit;
     let out = child.stdout.take().expect("standard output is piped");
     *running = Running::Child(child);
@@ -223,7 +224,11 @@ pub fn run_child_capped(
                 thread::sleep(Duration::from_millis(10));
             }
         }),
-        Err(_) => Ok((Ended::TimedOut, Vec::new())),
+        Err(RecvTimeoutError::Timeout) => Ok((Ended::TimedOut, Vec::new())),
+        // Only a panic ends the reader unsent, and no test can make one without a seam for it.
+        Err(RecvTimeoutError::Disconnected) => {
+            Err(io::Error::other("the output reader ended without a word"))
+        }
     };
     // Every run ends with its group killed, so nothing it started outlives it.
     if let Running::Child(mut child) = std::mem::replace(&mut *stop.lock(), Running::Over) {
@@ -233,16 +238,48 @@ pub fn run_child_capped(
     Ok(Ran { ended, stdout })
 }
 
+/// Starts `command` while no other `spawn_alone` starts one. Off Linux a pipe is made open to
+/// every child and only then closed to them, so a child starting on another thread could hold
+/// this one's pipes open for as long as it runs: a source's output past its time limit, or the
+/// answer of a window until a source ends.
+pub fn spawn_alone(command: &mut Command) -> io::Result<Child> {
+    static SPAWN: Mutex<()> = Mutex::new(());
+    let _starting = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn()
+}
+
 /// Kills `child`, with its process group on Unix, and reaps it.
 fn kill(child: &mut Child) {
     #[cfg(unix)]
-    let _ = rustix::process::kill_process_group(
-        rustix::process::Pid::from_child(child),
-        rustix::process::Signal::KILL,
-    );
+    if let Err(e) = kill_group(child) {
+        // Only a process of another user refuses it, and no test can start one.
+        eprintln!("brain could not kill what a run started: {e}");
+    }
     #[cfg(not(unix))]
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Kills the process group `child` leads. A group already gone has nothing left to kill.
+#[cfg(unix)]
+fn kill_group(child: &mut Child) -> io::Result<()> {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let group = Pid::from_child(child);
+    let killed = || match kill_process_group(group, Signal::KILL) {
+        Ok(()) | Err(Errno::SRCH) => Ok(()),
+        Err(e) => Err(e),
+    };
+    // macOS refuses a group whose one process has ended unreaped, so it is reaped and tried
+    // again. A failed reap stops nothing: the retry says how the group stands.
+    match killed() {
+        Err(Errno::PERM) => {
+            let _ = child.try_wait();
+            killed()
+        }
+        done => done,
+    }
+    .map_err(io::Error::from)
 }
 
 /// The folders a child looks in for the system's own programs, and Homebrew's.
@@ -320,6 +357,43 @@ mod tests {
                 ("PATH", system_path()),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_whose_leader_has_ended_unreaped_is_killed_without_error() {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        let mut ends = Command::new("/usr/bin/true");
+        std::os::unix::process::CommandExt::process_group(&mut ends, 0);
+        let mut child = spawn_alone(&mut ends).unwrap();
+        let pid = Pid::from_child(&child);
+        waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .unwrap();
+        assert_eq!(kill_group(&mut child).map_err(|e| e.raw_os_error()), Ok(()));
+        child.wait().unwrap();
+        assert_eq!(kill_group(&mut child).map_err(|e| e.raw_os_error()), Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_whose_leader_was_reaped_elsewhere_is_still_killed() {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        let mut run = Command::new("/bin/sh");
+        run.args(["-c", "sleep 300 &"]).stdout(Stdio::piped());
+        std::os::unix::process::CommandExt::process_group(&mut run, 0);
+        let mut child = spawn_alone(&mut run).unwrap();
+        let mut out = child.stdout.take().unwrap();
+        // Reaped behind std's back, so its own wait on the child fails.
+        waitid(WaitId::Pid(Pid::from_child(&child)), WaitIdOptions::EXITED).unwrap();
+        assert!(child.try_wait().is_err());
+        let (sent, closed) = mpsc::channel();
+        thread::spawn(move || sent.send(out.read_to_end(&mut Vec::new()).is_ok()));
+        assert_eq!(kill_group(&mut child).map_err(|e| e.raw_os_error()), Ok(()));
+        // The sleep holds the pipe until it dies: killed, at once; spared, for 300 s.
+        assert_eq!(closed.recv_timeout(Duration::from_secs(60)), Ok(true));
     }
 
     #[cfg(not(unix))]

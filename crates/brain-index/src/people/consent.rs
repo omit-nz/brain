@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
+use anyhow::Context;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
@@ -109,7 +110,7 @@ pub fn may_record(store: &Store, names: &[Name], scope: Scope) -> Verdict {
 /// `items::take` does, so no decline can land between the read and the write.
 pub struct HeldNames(Vec<(Name, Vec<String>)>);
 
-pub fn held_names(store: &Store) -> rusqlite::Result<HeldNames> {
+pub fn held_names(store: &Store) -> anyhow::Result<HeldNames> {
     let names: Vec<String> = store
         .conn
         .prepare_cached(
@@ -118,11 +119,17 @@ pub fn held_names(store: &Store) -> rusqlite::Result<HeldNames> {
         )?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
+    // A name is held only once it folds to something, so one that folds to nothing is a row
+    // brain did not write, and skipping it would let that person's no go unread.
     Ok(HeldNames(
         names
             .iter()
-            .filter_map(|name| Some((Name::new(name)?, words(name))))
-            .collect(),
+            .map(|name| {
+                let held = Name::new(name)
+                    .with_context(|| format!("the held name {name:?} folds to nothing"))?;
+                Ok((held, words(name)))
+            })
+            .collect::<anyhow::Result<_>>()?,
     ))
 }
 

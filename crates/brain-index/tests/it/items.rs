@@ -1136,7 +1136,6 @@ fn names_in_finds_held_names_of_others_as_whole_words() {
     for (id, name, kind) in [
         ("p1", "Sam Lee", "self"),
         ("p2", "Bo Ek", "person"),
-        ("p3", "--", "person"),
         ("p4", "I\u{f1}igo Ek", "person"),
         ("p5", "Ka\u{2bb}iulani Ek", "person"),
         ("p6", "Di\u{2060}a Ek", "person"),
@@ -1170,6 +1169,25 @@ fn names_in_finds_held_names_of_others_as_whole_words() {
     assert_eq!(found("B\u{200B}o Ek"), ["Bo Ek"]);
     assert_eq!(found("Bo E\u{AD}k"), ["Bo Ek"]);
     assert_eq!(found("Dia Ek"), ["Di\u{2060}a Ek"]);
+}
+
+#[test]
+fn a_held_name_that_folds_to_nothing_is_an_error() {
+    let f = Feeds::new();
+    let feed = f.add("calls", false);
+    let sql = f.sql();
+    sql.execute(
+        "INSERT INTO people VALUES ('p1', '\u{2bb}', 'person', 'user', ?1)",
+        [NOW],
+    )
+    .unwrap();
+    sql.execute(
+        "INSERT INTO person_names VALUES ('p1:n', 'p1', '\u{2bb}', '', 'user')",
+        [],
+    )
+    .unwrap();
+    let ran = Ok(f.run(&[rec("a", 1, "Weekly")], Some("1")));
+    assert!(take(&f.store, feed, None, ran, VERSION, time(NOW)).is_err());
 }
 
 #[test]
@@ -1221,10 +1239,8 @@ fn an_overlap_is_judged_by_instant_not_text() {
     assert_eq!(f.points().len(), 2);
 }
 
-#[test]
-fn a_decline_record_that_cannot_be_read_drops_the_words() {
-    let f = Feeds::new();
-    let feed = f.add("calls", false);
+/// A feed whose record names Ana Ruiz, held as a name with no record decline, and the record.
+fn ana_named(f: &Feeds) -> (i64, Value) {
     note_decline(
         &f.store,
         &[Name::new("Ana Ruiz").unwrap()],
@@ -1234,11 +1250,43 @@ fn a_decline_record_that_cannot_be_read_drops_the_words() {
         time(NOW),
     )
     .unwrap();
-    f.sql().execute("DROP TABLE person_facts", []).unwrap();
-    f.take(
+    let feed = f.add("calls", false);
+    (
         feed,
-        &[json!({"id": "1", "rev": 1, "at": null, "title": "Ana Ruiz", "gist": "Call"})],
+        json!({"id": "1", "rev": 1, "at": null, "title": "Ana Ruiz", "gist": "Call"}),
+    )
+}
+
+#[test]
+fn a_decline_record_that_cannot_be_read_keeps_nothing_of_the_run() {
+    let f = Feeds::new();
+    let (feed, record) = ana_named(&f);
+    f.sql().execute("DROP TABLE person_facts", []).unwrap();
+    let ran = Ok(f.run(&[record], Some("1")));
+    assert!(take(&f.store, feed, None, ran, VERSION, time(NOW)).is_err());
+    assert_eq!(f.feed_row(feed), (None, 0, 0, None, None, false));
+}
+
+#[test]
+fn words_come_back_once_the_decline_record_reads_again() {
+    let f = Feeds::new();
+    let (feed, record) = ana_named(&f);
+    let sql = f.sql();
+    sql.execute("ALTER TABLE person_facts RENAME TO away", [])
+        .unwrap();
+    let ran = Ok(f.run(std::slice::from_ref(&record), Some("1")));
+    let _ = take(&f.store, feed, None, ran, VERSION, time(NOW));
+    sql.execute("ALTER TABLE away RENAME TO person_facts", [])
+        .unwrap();
+    let ran = Ok(f.run(&[record], Some("1")));
+    let outcome = take(
+        &f.store,
+        feed,
+        f.feed_row(feed).0.as_deref(),
+        ran,
+        VERSION,
+        time(NOW),
     );
-    assert_eq!(f.items()[0].3, None);
-    assert_eq!(f.items()[0].4, None);
+    assert_eq!(outcome.unwrap(), Some(Outcome::Taken(taken(1))));
+    assert_eq!(f.items()[0].3.as_deref(), Some("Ana Ruiz"));
 }
