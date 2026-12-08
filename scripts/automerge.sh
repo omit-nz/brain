@@ -70,7 +70,7 @@ land() {
   labelled_at=${labelled_at#* }
   pushed=$(gh api "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=$sha&event=pull_request" \
     --jq '[.workflow_runs[].created_at] | max // ""') || die "#$pr: the ci runs of ${sha:0:7} could not be read"
-  [ -n "$pushed" ] && [[ "$labelled_at" > "$pushed" ]] ||
+  [[ -n "$pushed" && "$labelled_at" > "$pushed" ]] ||
     { echo "#$pr: hold: not labelled since its last push, reopen or retarget"; return 1; }
   # Read at the commit, not the pull request, so the files are those of the head judged. Each file
   # comes with the name it had before a rename, so a move out of a held path is held too.
