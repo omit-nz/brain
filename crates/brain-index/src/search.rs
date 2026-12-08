@@ -66,7 +66,9 @@ pub struct Hit {
     /// Open or done, as the record holds it, and the day that was set.
     pub status: Option<brain_note::Status>,
     pub status_at: Option<Date>,
-    /// The hash of its title and body as the record held them when `body` was read.
+    /// The hash of its title and body as the record holds them, read with `body`. A pass
+    /// records a batch's words before it indexes their bodies, so between the two this can be of
+    /// newer words than `body`.
     pub words_hash: [u8; 32],
     /// Listed only because it overtakes a hit: the search did not judge it, so it never counts as
     /// an answer.
