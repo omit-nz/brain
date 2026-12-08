@@ -3,6 +3,7 @@ mod edges;
 mod embed;
 mod identity;
 mod latest;
+mod newer;
 mod people_consent;
 mod people_store;
 mod pool;

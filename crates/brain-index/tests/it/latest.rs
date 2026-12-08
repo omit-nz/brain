@@ -76,9 +76,12 @@ fn hit<'a>(found: &'a Found, path: &str) -> &'a Hit {
 fn a_query_for_the_latest_orders_by_date() {
     let f = Fixture::new();
     rental(&f);
+    // A question about now on the subject both notes name: the newer goes first already.
+    let now = ask(&f, "decision on hall rental");
+    assert_eq!(paths(&now), ["working-memory/p/direction.md", "rental.md"]);
     assert_eq!(
-        paths(&ask(&f, "decision on hall rental")),
-        ["rental.md", "working-memory/p/direction.md"]
+        now.hits[1].older_than.as_deref(),
+        Some("working-memory/p/direction.md")
     );
     let latest = ask(&f, "latest decision on hall rental");
     assert_eq!(
