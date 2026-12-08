@@ -215,7 +215,7 @@ fn assemble(notice: Option<&str>, due: &Due, indexes: &[(String, String)]) -> St
         for d in &due.shown {
             out.push_str(&fence_ref(d.id, &d.path, &d.title, None));
             if d.changed {
-                out.push_str(" (changed since confirmed)");
+                out.push_str(crate::out::CHANGED);
             }
             out.push('\n');
         }

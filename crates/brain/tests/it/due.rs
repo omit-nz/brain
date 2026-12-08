@@ -725,6 +725,48 @@ fn brain_due_lists_a_due_changed_note_once() {
     assert_eq!(out["due"][0]["changed_since"], true, "{out}");
 }
 
+/// A changed note due after the twenty listed is not on a due line, so it is listed as changed.
+#[test]
+fn a_changed_note_past_the_due_lines_is_listed_as_changed() {
+    let h = changed_gate();
+    for n in 1..=20 {
+        h.put(
+            &format!("n{n:02}.md"),
+            "---\nowner: robin\n---\nother words\n",
+        );
+    }
+    h.run(&["index"]);
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store
+        .execute(
+            "UPDATE notes SET review = '2020-01-01' WHERE path != 'gate.md'",
+            [],
+        )
+        .unwrap();
+    store
+        .execute(
+            "UPDATE notes SET review = '2020-01-02' WHERE path = 'gate.md'",
+            [],
+        )
+        .unwrap();
+    let text = due(&h);
+    assert!(text.contains("\n2 more not listed"), "{text}");
+    let at = text.find("\nChanged since confirmed: 1:\n").expect(&text);
+    assert!(
+        text[at..].lines().nth(2).unwrap().contains("gate.md"),
+        "{text}"
+    );
+    let said = h.run(&["due"]);
+    assert!(said.contains("2 more not listed"), "{said}");
+    assert!(
+        said.contains("Changed since confirmed:\ngate.md  "),
+        "{said}"
+    );
+    let out = h.json(&["due", "--json"]);
+    assert_eq!(out["due"][21]["changed_since"], true, "{out}");
+    assert_eq!(out["changed_since"].as_array().unwrap().len(), 0, "{out}");
+}
+
 /// The person put a skipped note away, so its going is nothing they need telling.
 #[test]
 fn a_skipped_note_is_not_named_as_lost() {

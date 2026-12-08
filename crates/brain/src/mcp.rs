@@ -292,7 +292,7 @@ fn due_reply(
     let mut listed = 0;
     for d in due.iter().take(DUE_SHOWN) {
         let changed = if d.changed_since {
-            " (changed since confirmed)"
+            crate::out::CHANGED
         } else {
             ""
         };
@@ -1305,10 +1305,7 @@ impl Server {
             let by = today.checked_add(within.days())?;
             let (vault, me) = s.current()?;
             let index = s.index_of(&vault)?;
-            let due = index.due(&me, by)?;
-            let mut changed = index.changed_since_confirmed(&me)?;
-            // A due note is marked changed on its own line.
-            changed.retain(|c| !due.iter().any(|d| d.note == c.note));
+            let (due, changed) = index.due_and_changed(&me, by, DUE_SHOWN)?;
             let items = index.open_items(&me)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
