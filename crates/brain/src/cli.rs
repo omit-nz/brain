@@ -1774,7 +1774,11 @@ fn clear_review_dates(
     // Held from the records' reading to their last save, as an import holds it: a follow pass
     // saving an older copy over them would undo what this run recorded.
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
-    let writer = Lock::try_acquire(&writer_lock(dirs))?;
+    // The writer's first step makes an old home's record, which holds what was confirmed.
+    let mut writer = match Lock::try_acquire(&writer_lock(dirs))? {
+        Some(lock) => Some((daemon::writer_index(dirs, &vault, SystemClock.now())?, lock)),
+        None => None,
+    };
     let mut ledger = Ledger::load(dirs)?;
     let mut archive = Archive::load(dirs)?;
     let of = VaultId::of(dirs, &vault)?;
@@ -1808,9 +1812,9 @@ fn clear_review_dates(
         );
         (done, left, stopped) = (out.done, out.left, out.stopped);
         // Said after the report: the notes are written whatever the index does.
-        if writer.is_some() {
-            indexed = daemon::writer_index(dirs, &vault, SystemClock.now())
-                .and_then(|mut ix| ix.reindex(&vault, SystemClock.now()))
+        if let Some((ix, _)) = writer.as_mut() {
+            indexed = ix
+                .reindex(&vault, SystemClock.now())
                 .map(|r| daemon::forget(dirs, &r, SystemClock.now()))
                 .and_then(|()| import::rekey(dirs, &vault).map(drop));
         }

@@ -558,8 +558,9 @@ fn clearing_stops_when_the_record_cannot_be_read() {
         ])
         .output()
         .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains("needs to update its record"), "{said}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("store.db"), "{said}");
     assert_eq!(read(&h, "a.md"), held);
 }
 
