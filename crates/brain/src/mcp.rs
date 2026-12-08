@@ -624,7 +624,6 @@ impl State {
             out.push(left_stopped(&self.dirs, NO_DAEMON));
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
-        self.show(shown.iter().map(|h| (h.note, h.words_hash)));
         if is_gap(&found) {
             out.push(GAP.to_string());
             if !shown.is_empty() {
@@ -656,6 +655,7 @@ impl State {
             let share = REPLY_BYTES.saturating_sub(bytes + MORE_BYTES) / (shown.len() - i);
             match fence(hit, newer.is_some(), share.saturating_sub(1)) {
                 Some(note) => {
+                    self.show(std::iter::once((hit.note, hit.words_hash)));
                     bytes += note.len() + 1;
                     out.push(note);
                 }
