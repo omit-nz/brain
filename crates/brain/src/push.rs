@@ -37,6 +37,19 @@ pub(crate) enum Follow {
     },
 }
 
+impl Follow {
+    /// Whether both follow one room under one name, whatever else they say.
+    pub(crate) fn same_room(&self, other: &Follow) -> bool {
+        let (
+            Follow::Room { room, reader, .. },
+            Follow::Room {
+                room: r, reader: n, ..
+            },
+        ) = (self, other);
+        room == r && reader == n
+    }
+}
+
 /// The session Claude Code started this process for, when it names one a file can carry.
 pub(crate) fn session() -> Option<String> {
     std::env::var("CLAUDE_CODE_SESSION_ID").ok().filter(|s| {
@@ -72,30 +85,46 @@ pub(crate) fn read(data: &Path, session: &str) -> Vec<Follow> {
 }
 
 fn parse(data: &Path, session: &str) -> Option<Vec<Follow>> {
-    let bytes = match fs::read(data.join(follows_file(session))) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    let items: Vec<serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
-    Some(
-        items
-            .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect(),
-    )
+    Some(known(entries(data, session)?).0)
 }
 
-/// Changes what `session` follows, under its writer's lock so two calls at once lose nothing.
+/// Every entry in `session`'s file, of any kind.
+fn entries(data: &Path, session: &str) -> Option<Vec<serde_json::Value>> {
+    match fs::read(data.join(follows_file(session))) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+/// The follows this release knows, and the entries it does not.
+fn known(entries: Vec<serde_json::Value>) -> (Vec<Follow>, Vec<serde_json::Value>) {
+    let mut follows = Vec::new();
+    let mut other = Vec::new();
+    for v in entries {
+        match serde_json::from_value(v.clone()) {
+            Ok(f) => follows.push(f),
+            Err(_) => other.push(v),
+        }
+    }
+    (follows, other)
+}
+
+/// Changes what `session` follows, under its writer's lock so two calls at once lose nothing. A
+/// kind a later release wrote is kept as it stands; a file that does not parse is replaced, since
+/// nothing can be heard from it.
 fn change(data: &Path, session: &str, edit: impl FnOnce(&mut Vec<Follow>)) -> anyhow::Result<()> {
     create_dir_private(&data.join(FOLDER))?;
     let _held = Lock::acquire(&data.join(write_lock(session)))?;
-    let mut follows = read(data, session);
+    let (mut follows, mut all) = known(entries(data, session).unwrap_or_default());
     edit(&mut follows);
+    for f in follows {
+        all.push(serde_json::to_value(f)?);
+    }
     write_atomic(
         data,
         &follows_file(session),
-        &serde_json::to_vec(&follows)?,
+        &serde_json::to_vec(&all)?,
         Privacy::Private,
     )?;
     Ok(())
@@ -103,14 +132,8 @@ fn change(data: &Path, session: &str, edit: impl FnOnce(&mut Vec<Follow>)) -> an
 
 /// Follows `f`, in place of any follow of the same room under the same name.
 pub(crate) fn add(data: &Path, session: &str, f: Follow) -> anyhow::Result<()> {
-    let Follow::Room { room, reader, .. } = &f;
-    let (room, reader) = (room.clone(), reader.clone());
     change(data, session, |all| {
-        all.retain(
-            |Follow::Room {
-                 room: r, reader: n, ..
-             }| !(r == &room && n == &reader),
-        );
+        all.retain(|g| !g.same_room(&f));
         all.push(f);
     })
 }
@@ -130,25 +153,33 @@ pub(crate) fn remove(data: &Path, session: &str, room: &str, reader: &str) -> an
     Ok(was)
 }
 
-/// Removes the files of sessions nobody listens for that have not changed for a week.
+/// Removes the files of sessions nobody listens for that have not changed for a week. A session
+/// that never joined has only its listener's lock.
 pub(crate) fn sweep(data: &Path, now: SystemTime) {
     let Ok(entries) = fs::read_dir(data.join(FOLDER)) else {
         return;
     };
+    // Each session's newest file: a session id holds no dot, so it is the name up to the first.
+    let mut newest: std::collections::BTreeMap<String, SystemTime> = Default::default();
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(session) = name.strip_suffix(".json") else {
+        let session = name.split('.').next().unwrap_or_default();
+        if session.is_empty() {
+            continue;
+        }
+        let Ok(at) = e.metadata().and_then(|m| m.modified()) else {
             continue;
         };
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= LEFT_FOR));
-        if old && !alive(data, session) {
+        let n = newest.entry(session.to_string()).or_insert(at);
+        *n = (*n).max(at);
+    }
+    for (session, at) in newest {
+        let old = now.duration_since(at).is_ok_and(|age| age >= LEFT_FOR);
+        if old && !alive(data, &session) {
             for rel in [
-                follows_file(session),
-                lock_file(session),
-                write_lock(session),
+                follows_file(&session),
+                lock_file(&session),
+                write_lock(&session),
             ] {
                 let _ = brain_platform::fs::remove(&data.join(rel));
             }

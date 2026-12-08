@@ -1169,20 +1169,18 @@ impl Server {
             // holder are written before the read, so a post landing meanwhile is in the reply or
             // pushed, never neither.
             let listening = crate::push::session().filter(|id| crate::push::alive(&s.data, id));
+            let follow = crate::push::Follow::Room {
+                room: name.to_string(),
+                reader: reader.to_string(),
+                named,
+            };
             let mut took = None;
             if let Some(id) = &listening {
                 room::check_room(name)?;
                 room::check_name(reader)?;
+                crate::room_watch::refuse_links(&vault, name)?;
                 crate::push::sweep(&s.data, s.clock.now().into());
-                crate::push::add(
-                    &s.data,
-                    id,
-                    crate::push::Follow::Room {
-                        room: name.to_string(),
-                        reader: reader.to_string(),
-                        named,
-                    },
-                )?;
+                crate::push::add(&s.data, id, follow.clone())?;
                 let marked = s.data.join(room::reader_file(name, reader, "watch"));
                 took = std::fs::read_to_string(&marked).ok();
                 create_dir_private(&s.data)?;
@@ -1197,12 +1195,18 @@ impl Server {
                 new_reply(name, page, REPLY_BYTES - JOIN_BYTES)
             })?;
             if let Some(id) = &listening {
-                // Only a live session is said to have lost the room: a dead one's mark, or a
-                // watch's, cannot say whether anyone is still there.
+                // Only a live session still following the room is said to have lost it: a dead
+                // one's mark, a left one's, or a watch's, cannot say whether anyone is still there.
                 let other = took
                     .as_deref()
                     .and_then(|t| t.strip_prefix("session:"))
-                    .filter(|other| other != id && crate::push::alive(&s.data, other));
+                    .filter(|other| {
+                        other != id
+                            && crate::push::alive(&s.data, other)
+                            && crate::push::read(&s.data, other)
+                                .iter()
+                                .any(|f| f.same_room(&follow))
+                    });
                 let lost = other.map_or(String::new(), |_| {
                     format!("\nAnother session following {name} as {reader} no longer hears it.")
                 });

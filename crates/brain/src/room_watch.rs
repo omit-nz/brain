@@ -99,6 +99,7 @@ pub fn watch(
 ) -> anyhow::Result<()> {
     room::check_room(name)?;
     room::check_name(reader)?;
+    refuse_links(vault, name)?;
     // The newest watch under a name wins: each read and each line first checks the mark is still
     // its own.
     let mark = uuid::Uuid::now_v7().to_string();
@@ -181,6 +182,22 @@ pub(crate) fn hear(
         })
     };
 
+    // Under Stop a room that cannot be heard ends the watch; under Skip it is said once and the
+    // other follows go on.
+    let cannot = |said: &mut std::collections::HashSet<(String, String, &'static str)>,
+                  f: &Follow,
+                  e: anyhow::Error|
+     -> anyhow::Result<()> {
+        match lost {
+            Lost::Stop => Err(e),
+            Lost::Skip => {
+                if said.insert((f.room.clone(), f.reader.clone(), "bad")) {
+                    let _ = writeln!(io::stderr(), "not hearing {}: {e:#}", f.room);
+                }
+                Ok(())
+            }
+        }
+    };
     let mut current: Vec<Follow> = Vec::new();
     let mut roots: Vec<PathBuf> = Vec::new();
     // Each follow's room and reader once it has said it gave way, denied a read, or could not be
@@ -192,16 +209,10 @@ pub(crate) fn hear(
         for f in follows() {
             let fine = room::check_room(&f.room)
                 .and_then(|()| room::check_name(&f.reader))
-                .and_then(|()| room::refuse_link(vault, Path::new(room::ROOMS)))
-                .and_then(|()| room::refuse_link(vault, &room::folder(&f.room)));
-            match (fine, &lost) {
-                (Ok(()), _) => kept.push(f),
-                (Err(e), Lost::Stop) => return Err(e),
-                (Err(e), Lost::Skip) => {
-                    if said.insert((f.room.clone(), f.reader.clone(), "bad")) {
-                        let _ = writeln!(io::stderr(), "not hearing {}: {e:#}", f.room);
-                    }
-                }
+                .and_then(|()| refuse_links(vault, &f.room));
+            match fine {
+                Ok(()) => kept.push(f),
+                Err(e) => cannot(said, &f, e)?,
             }
         }
         Ok(kept)
@@ -222,7 +233,10 @@ pub(crate) fn hear(
         // Set when a post was left for the rest of its write, so the room is read again once it
         // has had time to settle rather than at the next re-read.
         let unsettled = std::cell::Cell::new(false);
+        // Follows whose first read is still to come on this pass.
+        let mut to_read = current.len();
         for f in &current {
+            let mut first = true;
             let marked = room::reader_file(&f.room, &f.reader, "watch");
             let ours = || fs::read(data.join(&marked)).ok().as_deref() == Some(f.mark.as_bytes());
             let gave_way =
@@ -273,12 +287,6 @@ pub(crate) fn hear(
                         ((lines, page.more), 0)
                     },
                 );
-                // Said once the first read is done, so a post made after it is never half-read by
-                // that read and left for a settle the caller did not ask for.
-                if !said_ready {
-                    eprintln!("{ready}");
-                    said_ready = true;
-                }
                 let (lines, more) = match read {
                     Ok(read) => read,
                     // Windows denies a folder while it is being deleted: read it again once that
@@ -290,8 +298,22 @@ pub(crate) fn hear(
                         unsettled.set(true);
                         (Vec::new(), 0)
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        cannot(&mut said, f, e)?;
+                        break;
+                    }
                 };
+                // Said once the last follow's first read is done and before its lines, so a
+                // post made after it is never half-read by that read, and a caller that waits
+                // for it before draining is never left behind a full pipe by this room.
+                if first {
+                    first = false;
+                    to_read -= 1;
+                    if to_read == 0 && !said_ready {
+                        eprintln!("{ready}");
+                        said_ready = true;
+                    }
+                }
                 let mut written = Vec::new();
                 let mut asked = Vec::new();
                 let mut gone = false;
@@ -314,18 +336,21 @@ pub(crate) fn hear(
                 slips::keep_asked(data, asked.into_iter());
                 // A post whose mark Windows denied while the room is deleted is shown again: at
                 // least once.
-                match room::mark_seen(
+                let marked = room::mark_seen(
                     vault,
                     data,
                     &f.room,
                     &f.reader,
                     &written.iter().collect::<Vec<_>>(),
-                ) {
-                    Err(e) if !denied(&e) => return Err(e),
-                    _ => {}
-                }
+                );
                 if gone {
                     return Ok(());
+                }
+                if let Err(e) = marked
+                    && !denied(&e)
+                {
+                    cannot(&mut said, f, e)?;
+                    break;
                 }
                 if taken {
                     gave_way(&mut said);
@@ -339,7 +364,8 @@ pub(crate) fn hear(
                 }
             }
         }
-        // With nothing to follow yet there was no read to say it after.
+        // With nothing to follow, or a follow passed over before its read, there was no last read
+        // to say it after.
         if !said_ready {
             eprintln!("{ready}");
             said_ready = true;
@@ -360,10 +386,7 @@ pub(crate) fn hear(
                     // A followed room, a post in it not starting with `.`, the rooms folder
                     // itself, or the follows: a post in another room, or a note in the vault,
                     // wakes nothing.
-                    let follows_changed = event
-                        .paths
-                        .iter()
-                        .any(|p| also_in.is_some_and(|at| p.starts_with(at)));
+                    let follows_changed = event.paths.iter().any(|p| Some(p.as_path()) == also);
                     let touches = |p: &PathBuf| {
                         p == &rooms
                             || roots.iter().any(|root| {
@@ -407,6 +430,12 @@ pub(crate) fn hear(
             return Ok(());
         }
     }
+}
+
+/// Refuses a room reached through a link, or whose rooms folder is one.
+pub(crate) fn refuse_links(vault: &Vault, name: &str) -> anyhow::Result<()> {
+    room::refuse_link(vault, Path::new(room::ROOMS))?;
+    room::refuse_link(vault, &room::folder(name))
 }
 
 /// Watches `at` if it can, and says whether it does: a folder removed, or going, as it is

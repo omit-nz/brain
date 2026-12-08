@@ -65,6 +65,8 @@ fn hold(h: &Home, room: &str, reader: &str, holder: &str) {
 pub(crate) struct Listener {
     pub(crate) child: Child,
     lines: Receiver<String>,
+    /// What it said on stderr up to its ready line.
+    said: String,
 }
 
 impl Listener {
@@ -102,7 +104,7 @@ impl Listener {
                 }
             }
         });
-        Listener { child, lines }
+        Listener { child, lines, said }
     }
 
     pub(crate) fn next(&self, within: Duration) -> Option<String> {
@@ -487,5 +489,185 @@ fn leftover_follows_are_swept() {
     server(&h, "s1").text("room_join", json!({"room": "squads"}));
     assert!(!old.exists());
     assert!(data(&h).join("push/recent.json").exists());
+    assert!(data(&h).join("push/s1.json").exists());
+}
+
+fn vault_rooms(h: &Home) -> std::path::PathBuf {
+    h.vault.path().join("rooms")
+}
+
+#[test]
+fn a_room_gone_bad_leaves_the_others_heard() {
+    let h = home();
+    follows(
+        &h,
+        "s1",
+        json!([
+            {"kind": "room", "room": "alpha", "as": "lane", "named": false},
+            {"kind": "room", "room": "beta", "as": "lane", "named": false},
+        ]),
+    );
+    hold(&h, "alpha", "lane", "s1");
+    hold(&h, "beta", "lane", "s1");
+    post_in(&h, "alpha", "chief", "a");
+    post_in(&h, "beta", "chief", "b");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    assert!(l.next(BOUND).is_some());
+    assert!(l.next(BOUND).is_some());
+    // A file where the room's folder was cannot be read as a room.
+    let beta = vault_rooms(&h).join("beta");
+    fs::remove_dir_all(&beta).unwrap();
+    fs::write(&beta, "not a room").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    post_in(&h, "alpha", "chief", "still heard");
+    let line = l.next(BOUND).expect("the good room was still heard");
+    assert!(line.contains("still heard"), "{line}");
+}
+
+/// Ages a file in brain's data folder by eight days.
+fn age(h: &Home, rel: &str) {
+    let at = data(h).join(rel);
+    let old = fs::metadata(&at).and_then(|m| m.modified()).unwrap()
+        - Duration::from_secs(8 * 24 * 60 * 60);
+    fs::File::options()
+        .write(true)
+        .open(&at)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+}
+
+#[test]
+fn a_session_that_never_joined_is_swept_and_a_live_one_kept() {
+    let h = home();
+    let _l = Listener::start(&h, Some("s1"), &[]);
+    let _live = Listener::start(&h, Some("live"), &[]);
+    fs::write(data(&h).join("push/never.lock"), "").unwrap();
+    age(&h, "push/never.lock");
+    age(&h, "push/live.lock");
+    server(&h, "s1").text("room_join", json!({"room": "squads"}));
+    assert!(!data(&h).join("push/never.lock").exists());
+    assert!(data(&h).join("push/live.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_watch_leaves_the_room_to_its_holder() {
+    let h = home();
+    post_in(&h, "other", "chief", "makes the rooms folder");
+    let away = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(away.path(), vault_rooms(&h).join("squads")).unwrap();
+    hold(&h, "squads", "lane", "s1");
+    let out = h
+        .command()
+        .args(["room", "watch", "--room", "squads", "--as", "lane"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let mark = fs::read_to_string(watch_mark(&h, "squads", "lane")).unwrap();
+    assert_eq!(mark, "session:s1");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_join_follows_nothing() {
+    let h = home();
+    let _l = Listener::start(&h, Some("s1"), &[]);
+    post_in(&h, "other", "chief", "makes the rooms folder");
+    let away = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(away.path(), vault_rooms(&h).join("squads")).unwrap();
+    let (text, err) = server(&h, "s1").text("room_join", json!({"room": "squads"}));
+    assert!(err, "{text}");
+    assert!(!data(&h).join("push/s1.json").exists());
+    assert!(!watch_mark(&h, "squads", "lane").exists());
+}
+
+#[test]
+fn no_takeover_line_once_the_other_left() {
+    let h = home();
+    let _first = Listener::start(&h, Some("s1"), &[]);
+    let _second = Listener::start(&h, Some("s2"), &[]);
+    let mut one = server(&h, "s1");
+    one.text("room_join", json!({"room": "squads"}));
+    one.text("room_leave", json!({"room": "squads"}));
+    let (two, _) = server(&h, "s2").text("room_join", json!({"room": "squads"}));
+    assert!(two.ends_with(JOINED), "{two}");
+}
+
+#[test]
+fn a_join_keeps_a_follow_of_a_later_kind() {
+    let h = home();
+    let _l = Listener::start(&h, Some("s1"), &[]);
+    follows(&h, "s1", json!([{"kind": "due", "within": 3}]));
+    server(&h, "s1").text("room_join", json!({"room": "squads"}));
+    let all: serde_json::Value =
+        serde_json::from_slice(&fs::read(data(&h).join("push/s1.json")).unwrap()).unwrap();
+    let kinds: Vec<&str> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["due", "room"]);
+}
+
+#[test]
+fn another_sessions_follows_wake_nothing() {
+    let h = home();
+    follow(&h, "s1", "squads", "lane");
+    hold(&h, "squads", "lane", "s1");
+    post_in(&h, "squads", "chief", "first");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    assert!(l.next(BOUND).is_some());
+    let read = watch_mark(&h, "squads", "lane").with_extension("read");
+    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = stamp();
+    follows(&h, "s2", json!([]));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(stamp(), before, "another session's file made it read again");
+}
+
+#[test]
+fn a_room_given_way_is_said_before_the_ready_line() {
+    let h = home();
+    follows(
+        &h,
+        "s1",
+        json!([
+            {"kind": "room", "room": "alpha", "as": "lane", "named": false},
+            {"kind": "room", "room": "beta", "as": "lane", "named": false},
+        ]),
+    );
+    hold(&h, "alpha", "lane", "s1");
+    hold(&h, "beta", "lane", "other");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    assert!(l.said.contains("in beta took over"), "{:?}", l.said);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_listener_ends_when_its_reader_goes() {
+    let h = home();
+    let _first = Listener::start(&h, Some("s1"), &[]);
+    let (mut child, out) = unread(&h, Some("s1"));
+    drop(out);
+    let ended = ends_within(&mut child, BOUND);
+    assert!(ended.expect("it kept running").success());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_reader_after_a_post_ends_the_listener() {
+    let h = home();
+    follow(&h, "s1", "squads", "lane");
+    hold(&h, "squads", "lane", "s1");
+    let (mut child, out) = unread(&h, Some("s1"));
+    post_in(&h, "squads", "chief", "one");
+    let mut line = String::new();
+    BufReader::new(out).read_line(&mut line).unwrap();
+    assert!(line.contains("one"), "{line}");
+    let ended = ends_within(&mut child, BOUND);
+    assert!(ended.expect("it kept listening").success());
     assert!(data(&h).join("push/s1.json").exists());
 }
