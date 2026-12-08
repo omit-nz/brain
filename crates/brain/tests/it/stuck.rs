@@ -186,3 +186,603 @@ fn a_need_file_removed_closes_its_item_through_saw() {
     saw(&h, NOW, &["needs/x.md"]);
     assert!(!work(&h, "need:x").unwrap().open);
 }
+
+/// `brain stuck tick`'s posts: to the live owner's room, else the slips room, else nowhere.
+mod posting {
+    use std::fs;
+
+    use jiff::{SignedDuration, Timestamp};
+
+    use super::{NOW, home, put};
+    use crate::Home;
+
+    fn at(hours: i64) -> String {
+        (NOW.parse::<Timestamp>().unwrap() + SignedDuration::from_hours(hours)).to_string()
+    }
+
+    fn slips_room(h: &Home, room: &str) {
+        let path = h.home.path().join("config/config.toml");
+        let config = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{config}\n[rooms]\nslips = \"{room}\"\n")).unwrap();
+    }
+
+    /// `reader` reads `room` at `now`.
+    fn reads(h: &Home, room: &str, reader: &str, now: &str) {
+        h.run(&[
+            "--now", now, "room", "post", "--room", room, "--as", reader, "up",
+        ]);
+        h.run(&["--now", now, "room", "new", "--room", room, "--as", reader]);
+    }
+
+    fn tick(h: &Home, now: &str) -> String {
+        h.run(&["--now", now, "stuck", "tick"]).trim().to_string()
+    }
+
+    /// The stall posts in `room`.
+    fn stalls_in(h: &Home, room: &str) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(h.vault.path().join("rooms").join(room)) else {
+            return Vec::new();
+        };
+        entries
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .filter(|p| p.contains("stuck_of: "))
+            .collect()
+    }
+
+    const ANYONE: &str =
+        r#"{"key":"pr:1","source":"gh","open":true,"next":"anyone","owner":"session:ana"}"#;
+    const OWNER: &str =
+        r#"{"key":"pr:1","source":"gh","open":true,"next":"owner","owner":"session:ana"}"#;
+
+    #[test]
+    fn a_raise_posts_to_the_live_owners_home_room() {
+        let h = home();
+        slips_room(&h, "slips-inbox");
+        put(&h, NOW, ANYONE);
+        reads(&h, "lane-ana", "ana", &at(5));
+        assert_eq!(tick(&h, &at(6)), "1 stall posted");
+        let posts = stalls_in(&h, "lane-ana");
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].contains("author: brain"), "{}", posts[0]);
+        assert!(posts[0].contains("Stuck: pr:1."), "{}", posts[0]);
+        assert!(stalls_in(&h, "slips-inbox").is_empty());
+    }
+
+    #[test]
+    fn a_raise_for_a_stopped_owner_posts_to_the_slips_room() {
+        let h = home();
+        slips_room(&h, "slips-inbox");
+        put(&h, NOW, OWNER);
+        reads(&h, "lane-ana", "ana", NOW);
+        assert_eq!(tick(&h, &at(3)), "1 stall posted");
+        let posts = stalls_in(&h, "slips-inbox");
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(
+            posts[0].contains("its owner session:ana stopped reading"),
+            "{}",
+            posts[0]
+        );
+        assert!(stalls_in(&h, "lane-ana").is_empty());
+    }
+
+    #[test]
+    fn with_no_slips_room_a_raise_is_chat_only() {
+        let h = home();
+        put(&h, NOW, OWNER);
+        reads(&h, "lane-ana", "ana", NOW);
+        assert_eq!(tick(&h, &at(3)), "0 stalls posted");
+        assert!(stalls_in(&h, "lane-ana").is_empty());
+        let open = brain_index::activity::Activity::open(&h.home.path().join("data/activity.db"))
+            .unwrap()
+            .open_stuck()
+            .unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].posting, None);
+    }
+
+    #[test]
+    fn a_crash_between_posting_and_posted_posts_once() {
+        let h = home();
+        put(&h, NOW, ANYONE);
+        reads(&h, "lane-ana", "ana", &at(5));
+        assert_eq!(tick(&h, &at(6)), "1 stall posted");
+        // A crash after writing and before marking leaves the room kept and no posted time.
+        let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+        assert_eq!(db.execute("UPDATE stuck SET posted = NULL", []).unwrap(), 1);
+        let later =
+            (at(6).parse::<Timestamp>().unwrap() + SignedDuration::from_mins(1)).to_string();
+        assert_eq!(tick(&h, &later), "0 stalls posted");
+        assert_eq!(stalls_in(&h, "lane-ana").len(), 1);
+        let unmarked: i64 = db
+            .query_row("SELECT count(*) FROM stuck WHERE posted IS NULL", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(unmarked, 0);
+    }
+}
+
+/// The tick and the stall half of `recompute`, on a store and a given clock.
+mod raising {
+    use brain::stuck::item::{NeedFile, on_need, on_post, parse_item, put_item};
+    use brain::stuck::limits::CEILING;
+    use brain::stuck::rules::{RULES, To};
+    use brain::stuck::tick::{Raised, tick};
+    use brain_index::activity::{Activity, Stuck};
+    use jiff::tz::TimeZone;
+    use jiff::{SignedDuration, Timestamp};
+
+    fn t(hours: i64) -> Timestamp {
+        "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_hours(hours)
+    }
+
+    fn store() -> (tempfile::TempDir, Activity) {
+        let dir = tempfile::tempdir().unwrap();
+        let act = Activity::open(&dir.path().join("activity.db")).unwrap();
+        (dir, act)
+    }
+
+    /// Puts item `key` with `fields` (each starting with a comma) at hour `at`.
+    fn put(act: &Activity, key: &str, fields: &str, at: i64) {
+        let item = parse_item(&format!(
+            r#"{{"key":"{key}","source":"gh","open":true{fields}}}"#
+        ))
+        .unwrap();
+        put_item(act, &RULES, &item, &format!("{key}@{at}"), t(at)).unwrap();
+    }
+
+    fn need(status: &str, review: &str, text: &str) -> NeedFile {
+        NeedFile {
+            status: status.into(),
+            said: Some("2026-12-01".into()),
+            review: Some(review.into()),
+            text: text.into(),
+            ..NeedFile::default()
+        }
+    }
+
+    fn take(act: &Activity, key: &str, file: NeedFile, at: i64) {
+        on_need(
+            act,
+            &RULES,
+            key,
+            Some(file),
+            &format!("{key}@{at}"),
+            t(at),
+            &TimeZone::UTC,
+        )
+        .unwrap();
+    }
+
+    fn run_reading(
+        act: &Activity,
+        now: Timestamp,
+        read: &dyn Fn(&str) -> Option<Timestamp>,
+    ) -> Vec<Raised> {
+        tick(act, &RULES, now, read).unwrap()
+    }
+
+    fn run(act: &Activity, now: Timestamp) -> Vec<Raised> {
+        run_reading(act, now, &|_| None)
+    }
+
+    fn open(act: &Activity) -> Vec<Stuck> {
+        act.open_stuck().unwrap()
+    }
+
+    fn holds(s: &Stuck) -> Vec<(String, String)> {
+        let mut h = s.holds.clone();
+        h.sort();
+        h
+    }
+
+    fn hold(reason: &str, key: &str) -> (String, String) {
+        (reason.to_string(), key.to_string())
+    }
+
+    fn stuck_at(act: &Activity, key: &str) -> Option<Timestamp> {
+        act.work(key).unwrap().unwrap().stuck_at
+    }
+
+    const OWNED: &str = r#","next":"owner","owner":"session:a""#;
+
+    fn to_owner_a() -> Raised {
+        Raised {
+            id: 0,
+            to: To::Owner,
+            owner: Some("session:a".into()),
+        }
+    }
+
+    /// The raises without their ids.
+    fn targets(raised: Vec<Raised>) -> Vec<(To, Option<String>)> {
+        raised.into_iter().map(|r| (r.to, r.owner)).collect()
+    }
+
+    #[test]
+    fn a_stopped_owner_is_raised_once_after_its_limit() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        let raised = run(&act, t(2));
+        assert_eq!(targets(raised), targets(vec![to_owner_a()]));
+        assert!(run(&act, t(3)).is_empty());
+        assert!(run(&act, t(4)).is_empty());
+        let s = open(&act);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].reason, "OwnerStopped");
+        assert_eq!(holds(&s[0]), vec![hold("OwnerStopped", "pr:1")]);
+    }
+
+    #[test]
+    fn not_raised_one_second_before_the_limit() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        assert!(run(&act, t(2) - SignedDuration::from_secs(1)).is_empty());
+        assert!(open(&act).is_empty());
+    }
+
+    #[test]
+    fn a_read_after_the_last_event_moves_stuck_at_forward() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        assert_eq!(stuck_at(&act, "pr:1"), Some(t(2)));
+        let read = |name: &str| (name == "a").then(|| t(1));
+        assert!(run_reading(&act, t(2), &read).is_empty());
+        assert!(open(&act).is_empty());
+        assert_eq!(stuck_at(&act, "pr:1"), Some(t(3)));
+    }
+
+    #[test]
+    fn a_raised_item_does_not_hold_the_wait_at_zero() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        run(&act, t(2));
+        assert_eq!(stuck_at(&act, "pr:1"), Some(t(4)));
+        assert!(act.due_work(t(3)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_need_is_raised_on_its_review_day_and_cleared_by_its_expiry() {
+        let (_d, act) = store();
+        take(&act, "need:x", need("open", "2026-12-04", "call acme"), 0);
+        assert!(run(&act, t(71)).is_empty());
+        let raised = run(&act, t(72));
+        assert_eq!(targets(raised), vec![(To::Person, None)]);
+        assert_eq!(open(&act)[0].reason, "AskedLongAgo");
+        let expired = NeedFile {
+            closed_by: Some("expired".into()),
+            closed_at: Some("2026-12-05".into()),
+            ..need("done", "2026-12-04", "call acme")
+        };
+        take(&act, "need:x", expired, 80);
+        assert!(open(&act).is_empty());
+    }
+
+    #[test]
+    fn a_reopened_need_clears_its_stall_and_raises_again_on_its_new_day() {
+        let (_d, act) = store();
+        take(&act, "need:x", need("open", "2026-12-04", "call acme"), 0);
+        run(&act, t(72));
+        assert_eq!(open(&act).len(), 1);
+        take(&act, "need:x", need("done", "2026-12-04", "call acme"), 73);
+        assert!(open(&act).is_empty());
+        take(&act, "need:x", need("open", "2026-12-08", "call acme"), 74);
+        assert!(run(&act, t(100)).is_empty());
+        assert_eq!(run(&act, t(168)).len(), 1);
+        assert_eq!(open(&act)[0].reason, "AskedLongAgo");
+    }
+
+    #[test]
+    fn a_returning_owner_clears_owner_stopped_at_the_next_recheck() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        run(&act, t(2));
+        assert_eq!(open(&act)[0].recheck_at, Some(t(4)));
+        let read = |name: &str| (name == "a").then(|| t(3));
+        assert!(run_reading(&act, t(4), &read).is_empty());
+        assert!(open(&act).is_empty());
+        assert_eq!(stuck_at(&act, "pr:1"), Some(t(5)));
+    }
+
+    #[test]
+    fn rechecks_double_up_to_the_ceiling() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        run(&act, t(2));
+        let mut at = t(2);
+        let h = SignedDuration::from_hours;
+        for (n, gap) in [
+            h(2),
+            h(4),
+            h(8),
+            h(16),
+            h(32),
+            h(64),
+            h(128),
+            CEILING,
+            CEILING,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let s = &open(&act)[0];
+            assert_eq!(s.recheck_at, Some(at + gap), "recheck {n}");
+            assert_eq!(s.rechecks, n as i64);
+            at += gap;
+            assert!(run(&act, at).is_empty());
+        }
+        assert_eq!(open(&act).len(), 1);
+    }
+
+    /// need:x names #1 (pr:1, its owner stopped) and #2 (pr:2, set to move): one piece at
+    /// need:x, raised at hour 6 with both holds.
+    fn two_held_through_a_need(act: &Activity) {
+        put(act, "pr:1", &format!(r##"{OWNED},"names":["#1"]"##), 0);
+        put(act, "pr:2", r##","next":"anyone","names":["#2"]"##, 0);
+        take(act, "need:x", need("open", "2026-12-04", "#1 and #2"), 0);
+        assert_eq!(run(act, t(6)).len(), 1);
+        let s = &open(act)[0];
+        assert_eq!(s.anchor, "need:x");
+        assert_eq!(s.reason, "OwnerStopped");
+        assert_eq!(
+            holds(s),
+            vec![hold("OwnerStopped", "pr:1"), hold("SetToMove", "pr:2")]
+        );
+    }
+
+    #[test]
+    fn a_split_taking_the_top_hold_keeps_the_next_highest() {
+        let (_d, act) = store();
+        two_held_through_a_need(&act);
+        take(&act, "need:x", need("open", "2026-12-04", "#2 only"), 7);
+        let s = open(&act);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].anchor, "need:x");
+        assert_eq!(s[0].reason, "SetToMove");
+        assert_eq!(holds(&s[0]), vec![hold("SetToMove", "pr:2")]);
+    }
+
+    #[test]
+    fn a_split_moves_its_holds_to_the_new_piece_once() {
+        let (_d, act) = store();
+        two_held_through_a_need(&act);
+        take(&act, "need:x", need("open", "2026-12-04", "#2 only"), 7);
+        assert_eq!(targets(run(&act, t(8))), targets(vec![to_owner_a()]));
+        assert!(run(&act, t(9)).is_empty());
+        let mut s = open(&act);
+        s.sort_by(|a, b| a.anchor.cmp(&b.anchor));
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].anchor, "need:x");
+        assert_eq!(holds(&s[0]), vec![hold("SetToMove", "pr:2")]);
+        assert_eq!(s[1].anchor, "pr:1");
+        assert_eq!(holds(&s[1]), vec![hold("OwnerStopped", "pr:1")]);
+    }
+
+    #[test]
+    fn a_put_dropping_replaces_clears_replaced() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"owner""#, 0);
+        put(&act, "pr:2", r#","next":"owner","replaces":["pr:1"]"#, 0);
+        assert_eq!(targets(run(&act, t(24))), vec![(To::Owner, None)]);
+        assert_eq!(holds(&open(&act)[0]), vec![hold("Replaced", "pr:1")]);
+        put(&act, "pr:2", r#","next":"owner""#, 25);
+        assert!(open(&act).is_empty());
+    }
+
+    #[test]
+    fn closing_the_replacer_clears_replaced() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"owner""#, 0);
+        put(&act, "pr:2", r#","next":"owner","replaces":["pr:1"]"#, 0);
+        run(&act, t(24));
+        assert_eq!(open(&act).len(), 1);
+        let closed = parse_item(
+            r#"{"key":"pr:2","source":"gh","open":false,"next":"owner","replaces":["pr:1"]}"#,
+        )
+        .unwrap();
+        put_item(&act, &RULES, &closed, "close", t(25)).unwrap();
+        assert!(open(&act).is_empty());
+    }
+
+    #[test]
+    fn a_grown_stall_posts_nothing_new() {
+        let (_d, act) = store();
+        put(&act, "pr:1", &format!(r#"{OWNED},"by":"{}""#, t(3)), 0);
+        assert_eq!(run(&act, t(2)).len(), 1);
+        let id = open(&act)[0].id;
+        act.mark_stuck_posting(id, Some("lane-a")).unwrap();
+        act.mark_stuck_posted(id, t(2)).unwrap();
+        assert!(run(&act, t(3)).is_empty());
+        let s = &open(&act)[0];
+        assert_eq!(s.id, id);
+        assert_eq!(s.reason, "OwnerStopped");
+        assert_eq!(
+            holds(s),
+            vec![hold("OwnerStopped", "pr:1"), hold("PastDate", "pr:1")]
+        );
+        assert_eq!(s.posting.as_deref(), Some("lane-a"));
+        assert_eq!(s.posted, Some(t(2)));
+    }
+
+    #[test]
+    fn a_closed_need_raises_its_tied_item_on_the_next_tick() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r##","next":"person","names":["#1"]"##, 0);
+        take(&act, "need:x", need("open", "2026-12-04", "about #1"), 0);
+        assert!(run(&act, t(1)).is_empty());
+        let answered = NeedFile {
+            closed_at: Some("2026-12-01".into()),
+            ..need("done", "2026-12-04", "about #1")
+        };
+        take(&act, "need:x", answered, 2);
+        assert!(stuck_at(&act, "pr:1").is_some_and(|s| s <= t(2)));
+        assert_eq!(targets(run(&act, t(2))), vec![(To::Person, None)]);
+        let s = &open(&act)[0];
+        assert_eq!(s.reason, "AskWent");
+        assert_eq!(holds(s), vec![hold("AskWent", "pr:1")]);
+    }
+
+    #[test]
+    fn a_replacing_item_makes_the_replaced_item_due() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"owner""#, 0);
+        assert_eq!(stuck_at(&act, "pr:1"), None);
+        put(&act, "pr:2", r#","next":"owner","replaces":["pr:1"]"#, 1);
+        assert_eq!(stuck_at(&act, "pr:1"), Some(t(25)));
+    }
+
+    #[test]
+    fn two_items_one_session_names_are_two_stalls() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r##","next":"owner","names":["#1"]"##, 0);
+        put(&act, "pr:2", r##","next":"owner","names":["#2"]"##, 0);
+        on_post(
+            &act,
+            &RULES,
+            "session:a",
+            "taking #1 and #2",
+            "p0",
+            t(0),
+            &|_| None,
+            SignedDuration::from_hours(2),
+        )
+        .unwrap();
+        let raised = run(&act, t(2));
+        assert_eq!(targets(raised), targets(vec![to_owner_a(), to_owner_a()]));
+        let mut anchors: Vec<String> = open(&act).into_iter().map(|s| s.anchor).collect();
+        anchors.sort();
+        assert_eq!(anchors, ["pr:1", "pr:2"]);
+    }
+
+    #[test]
+    fn two_pieces_joining_keep_one_open_stall() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        put(&act, "pr:2", r#","next":"owner","owner":"session:b""#, 1);
+        assert_eq!(run(&act, t(3)).len(), 2);
+        put(
+            &act,
+            "pr:2",
+            r#","next":"owner","owner":"session:b","replaces":["pr:1"]"#,
+            4,
+        );
+        let s = open(&act);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].anchor, "pr:1");
+        assert_eq!(
+            holds(&s[0]),
+            vec![hold("OwnerStopped", "pr:1"), hold("OwnerStopped", "pr:2")]
+        );
+    }
+
+    #[test]
+    fn two_reasons_on_one_piece_are_one_stall() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"anyone","owner":"session:a""#, 0);
+        assert_eq!(run(&act, t(6)).len(), 1);
+        let s = open(&act);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].reason, "OwnerStopped");
+        assert_eq!(
+            holds(&s[0]),
+            vec![hold("OwnerStopped", "pr:1"), hold("SetToMove", "pr:1")]
+        );
+    }
+
+    #[test]
+    fn a_higher_reason_arriving_takes_the_open_stall() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"anyone""#, 0);
+        assert_eq!(targets(run(&act, t(6))), vec![(To::Owner, None)]);
+        assert_eq!(open(&act)[0].recheck_at, None);
+        put(&act, "pr:1", r#","next":"anyone","owner":"session:a""#, 7);
+        assert!(run(&act, t(9)).is_empty());
+        let s = &open(&act)[0];
+        assert_eq!(s.reason, "OwnerStopped");
+        assert_eq!(
+            holds(s),
+            vec![hold("OwnerStopped", "pr:1"), hold("SetToMove", "pr:1")]
+        );
+        // The owner's return is looked for, as it is when OwnerStopped raises the stall.
+        assert_eq!(s.recheck_at, Some(t(11)));
+    }
+
+    #[test]
+    fn clearing_the_top_reason_raises_the_next_anew() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"anyone""#, 0);
+        put(&act, "pr:2", r#","next":"owner","replaces":["pr:1"]"#, 0);
+        put(&act, "pr:3", &format!(r#"{OWNED},"replaces":["pr:2"]"#), 0);
+        assert_eq!(run(&act, t(6)).len(), 1);
+        let s = &open(&act)[0];
+        assert_eq!(s.anchor, "pr:1");
+        assert_eq!(s.reason, "OwnerStopped");
+        assert_eq!(
+            holds(s),
+            vec![hold("OwnerStopped", "pr:3"), hold("SetToMove", "pr:1")]
+        );
+        put(
+            &act,
+            "pr:3",
+            &format!(r#"{OWNED},"replaces":["pr:2"],"progress":"{}""#, t(7)),
+            7,
+        );
+        assert!(open(&act).is_empty());
+        assert_eq!(targets(run(&act, t(7))), vec![(To::Owner, None)]);
+        let s = &open(&act)[0];
+        assert_eq!(s.reason, "SetToMove");
+        assert_eq!(holds(s), vec![hold("SetToMove", "pr:1")]);
+    }
+
+    #[test]
+    fn a_moving_event_clears_the_open_stall_and_records_the_wait() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        run(&act, t(2));
+        put(
+            &act,
+            "pr:1",
+            &format!(r#"{OWNED},"progress":"{}""#, t(3)),
+            3,
+        );
+        assert!(open(&act).is_empty());
+        assert_eq!(
+            act.waits("OwnerStopped", "gh", 50).unwrap(),
+            vec![SignedDuration::from_hours(3)]
+        );
+    }
+
+    #[test]
+    fn a_tick_before_its_start_raises_nothing() {
+        let (_d, act) = store();
+        put(
+            &act,
+            "pr:1",
+            &format!(r#","next":"owner","by":"{}""#, t(24)),
+            0,
+        );
+        assert!(run(&act, t(23)).is_empty());
+        assert!(open(&act).is_empty());
+        assert_eq!(targets(run(&act, t(24))), vec![(To::Next, None)]);
+        assert_eq!(open(&act)[0].reason, "PastDate");
+    }
+
+    #[test]
+    fn each_target_reaches_its_raise() {
+        let a = || Some("session:a".to_string());
+        let past = format!(r#","owner":"session:a","by":"{}""#, t(0));
+        let cases: [(String, i64, To, Option<String>); 6] = [
+            (OWNED.to_string(), 2, To::Owner, a()),
+            (r#","next":"person""#.to_string(), 1, To::Person, None),
+            (format!(r#","next":"owner"{past}"#), 0, To::Next, a()),
+            (format!(r#","next":"anyone"{past}"#), 0, To::Next, a()),
+            (format!(r#","next":"person"{past}"#), 0, To::Next, None),
+            (format!(r#","next":"acme"{past}"#), 0, To::Next, None),
+        ];
+        for (fields, hour, to, owner) in cases {
+            let (_d, act) = store();
+            put(&act, "pr:1", &fields, 0);
+            assert_eq!(targets(run(&act, t(hour))), vec![(to, owner)], "{fields}");
+        }
+    }
+}

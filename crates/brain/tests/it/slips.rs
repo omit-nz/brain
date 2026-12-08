@@ -875,7 +875,7 @@ fn a_stuck_post_is_no_ask_and_no_answer_to_slips() {
     let dir = h.vault.path().join("rooms/lane-bo");
     fs::create_dir_all(&dir).unwrap();
     fs::write(
-        dir.join("20260606T051342Z-stuck.md"),
+        dir.join("20261206T051342Z-stuck.md"),
         format!(
             "---\nid: 0193a5b0-0000-7000-8000-000000000001\nauthor: brain\nposted: {FIRST}\n\
              title: Stuck\nvisibility: private\nstuck_of: 4\n---\n\

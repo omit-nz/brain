@@ -515,8 +515,15 @@ mod tests {
     }
 
     fn line(fields: &str) -> Item {
-        let next = if fields.contains(r#""next""#) { "" } else { r#","next":"owner""# };
-        parse_item(&format!(r#"{{"key":"pr:1","source":"gh","open":true{next}{fields}}}"#)).unwrap()
+        let next = if fields.contains(r#""next""#) {
+            ""
+        } else {
+            r#","next":"owner""#
+        };
+        parse_item(&format!(
+            r#"{{"key":"pr:1","source":"gh","open":true{next}{fields}}}"#
+        ))
+        .unwrap()
     }
 
     fn put(act: &Activity, item: &Item, at: i64) -> bool {
@@ -554,6 +561,12 @@ mod tests {
         let bad = r#"{"key":"pr:1","source":"gh","open":true,"next":"owner","rule":"Always"}"#;
         assert!(parse_item(bad).is_err());
         assert!(parse_item(r#"{"key":"pr:1","source":"gh","open":true,"next":""}"#).is_err());
+    }
+
+    #[test]
+    fn a_next_naming_anyone_else_is_a_party() {
+        let it = parse_item(r#"{"key":"pr:1","source":"gh","open":true,"next":"acme"}"#).unwrap();
+        assert_eq!(it.next, Next::Party("acme".into()));
     }
 
     #[test]

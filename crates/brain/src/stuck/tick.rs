@@ -97,6 +97,14 @@ pub fn tick(
                 Some(s) => {
                     let reason = Reason::parse(&s.reason).map_or(top, |r| r.min(top));
                     act.set_holds(s.id, &reason.name(), &holds)?;
+                    // A joining hold a read moves is looked at again, as one raised is.
+                    let read = new
+                        .iter()
+                        .find(|(r, ..)| r.rule().moved_by.contains(&Move::Read));
+                    if let (None, Some((_, _, start, due))) = (s.recheck_at, read) {
+                        let limit = due.duration_since(*start).min(CEILING);
+                        act.set_recheck(s.id, Some(now + limit), 0)?;
+                    }
                 }
                 None => {
                     let rule = top.rule();
