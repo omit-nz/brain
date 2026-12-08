@@ -692,3 +692,79 @@ fn changed_at(path: &std::path::Path) -> i64 {
     let modified = std::fs::metadata(path).unwrap().modified().unwrap();
     jiff::Timestamp::try_from(modified).unwrap().as_second()
 }
+
+/// Each record of the note `id` names: its path, whether it is here, and what was kept of it.
+fn records_of(h: &Home, id: &str) -> Vec<(String, bool, Option<String>)> {
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .prepare("SELECT path, here, kept FROM notes WHERE id = ?1")
+        .unwrap()
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn keep_records_kept_and_skip_records_skipped() {
+    let h = Home::new();
+    h.init();
+    let kept = h.run(&["add", "the gate code", "--title", "Gate"]);
+    let skipped = h.run(&["add", "the old gate code", "--title", "Old gate"]);
+    let id = |rel: &str| id_in(&fs::read_to_string(h.vault.path().join(rel.trim())).unwrap());
+    let (kept_id, skipped_id) = (id(&kept), id(&skipped));
+    h.run(&["inbox", "keep", kept.trim(), "--to", "permanent"]);
+    let archived = h.run(&["inbox", "skip", skipped.trim()]);
+    let archived = archived.trim().strip_prefix("archived: ").unwrap();
+    h.run(&["index"]);
+    assert_eq!(
+        records_of(&h, &kept_id),
+        [("3-permanent/gate.md".into(), true, Some("kept".into()))]
+    );
+    // The archive is not walked, so the record is where the note was when it was skipped.
+    let skipped: Vec<_> = records_of(&h, &skipped_id)
+        .into_iter()
+        .map(|r| r.2)
+        .collect();
+    assert_eq!(skipped, [Some("skipped".to_string())]);
+    assert!(h.vault.path().join(archived).exists());
+}
+
+#[test]
+fn keep_of_a_note_just_renamed_keeps_its_record() {
+    let h = Home::new();
+    h.init();
+    h.run(&["add", "the gate code", "--title", "Gate"]);
+    let id = id_in(&fs::read_to_string(h.vault.path().join("0-inbox/gate.md")).unwrap());
+    fs::rename(
+        h.vault.path().join("0-inbox/gate.md"),
+        h.vault.path().join("0-inbox/renamed.md"),
+    )
+    .unwrap();
+    let lock = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::WRITER_LOCK);
+    let held = brain_platform::fs::Lock::acquire(&lock).unwrap();
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_SAVE_WAIT_MS", "100")
+        .args(["inbox", "keep", "0-inbox/renamed.md"])
+        .output()
+        .unwrap();
+    drop(held);
+    assert!(out.status.success(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(
+        err.starts_with("1-fleeting/renamed.md was kept, but brain could not record it: "),
+        "{err}"
+    );
+    assert!(h.vault.path().join("1-fleeting/renamed.md").exists());
+    h.run(&["index"]);
+    assert_eq!(
+        records_of(&h, &id),
+        [("1-fleeting/renamed.md".into(), true, None)]
+    );
+}

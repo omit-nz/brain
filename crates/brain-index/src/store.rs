@@ -106,13 +106,16 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
                 n.review IS NOT NULL, n.owner IS NOT NULL,
                 EXISTS (SELECT 1 FROM supersessions s
                         WHERE s.from_note = n.id AND s.state = 'accepted'
-                          AND s.kind IN ('corrects', 'supersedes'))
+                          AND s.kind IN ('corrects', 'supersedes')),
+                n.kept IS 'skipped'
          FROM {notes} n
          WHERE n.here = 0 AND n.path_hashed = 0 AND n.gone_at IS NOT NULL
          ORDER BY n.path"
     ))?;
     let rows = st.query_map([], |r| {
-        let told: [bool; 4] = [r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?];
+        // The person put a skipped note away, so nothing told of it is named.
+        let skipped: bool = r.get(8)?;
+        let told: [bool; 4] = [r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?].map(|t| t && !skipped);
         let words = [
             "confirmed",
             "given a review date",
