@@ -655,12 +655,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
             let (result, event) = match action {
                 None => return inbox::list(&vault),
-                Some(InboxAction::Keep { target, to }) => {
-                    (inbox::keep(&vault, &target, to), Event::CaptureKept)
-                }
-                Some(InboxAction::Skip { target }) => {
-                    (inbox::skip(&vault, &target), Event::CaptureSkipped)
-                }
+                Some(InboxAction::Keep { target, to }) => (
+                    inbox::keep(dirs, &vault, &target, to, clock.now()),
+                    Event::CaptureKept,
+                ),
+                Some(InboxAction::Skip { target }) => (
+                    inbox::skip(dirs, &vault, &target, clock.now()),
+                    Event::CaptureSkipped,
+                ),
             };
             result?;
             usage::count(&usage::store(dirs), clock.today(), event, Some(Door::Cli));

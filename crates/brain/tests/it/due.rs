@@ -669,3 +669,18 @@ fn confirm_checks_the_words_due_listed_as_changed() {
         "{said}"
     );
 }
+
+/// The person put a skipped note away, so its going is nothing they need telling.
+#[test]
+fn a_skipped_note_is_not_named_as_lost() {
+    let h = Home::new();
+    h.init();
+    let rel = h.run(&["add", "the old gate code", "--title", "Old gate"]);
+    let archived = h.run(&["inbox", "skip", rel.trim()]);
+    let archived = archived.trim().strip_prefix("archived: ").unwrap();
+    std::fs::remove_file(h.vault.path().join(archived)).unwrap();
+    h.run(&["index"]);
+    h.run(&["index"]);
+    assert_eq!(h.json(&["due", "--json"])["lost"], json!([]));
+    assert!(!h.run(&["status"]).contains("lost track"));
+}

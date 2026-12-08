@@ -4,12 +4,17 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain_index::Sorted;
+use brain_index::store::Store;
 use brain_note::gate::{self, GateFacts};
 use brain_note::{Entry, Note, Place, Split, Value, Vault, rel_key};
+use brain_platform::dirs::Dirs;
 use brain_platform::fs::{archive, rename_within};
 use clap::ValueEnum;
+use jiff::Timestamp;
 
 use crate::out::terminal;
+use crate::save;
 
 /// learning-loop's folders a kept note moves to.
 #[derive(Clone, Copy, ValueEnum)]
@@ -129,21 +134,58 @@ pub fn list(vault: &Vault) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<()> {
+/// Records on the note's own record that the person kept or skipped it, before it moves. Only a
+/// record brain already holds for it: one made here could be a second record of a note just
+/// renamed.
+fn record(
+    dirs: &Dirs,
+    vault: &Vault,
+    item: &Item,
+    sorted: Sorted,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let fresh = save::fresh(dirs, vault, &rel_key(&item.rel), now)?;
+    Store::open(&dirs.data)?.set_kept(&fresh.noted.note, sorted, now)
+}
+
+/// What the person is told when the move was made and the record was not.
+fn unrecorded(moved: &Path, done: &str, recorded: anyhow::Result<()>) {
+    if let Err(e) = recorded {
+        eprintln!(
+            "{}",
+            terminal(&format!(
+                "{} was {done}, but brain could not record it: {e:#}",
+                rel_key(moved)
+            ))
+        );
+    }
+}
+
+pub fn keep(
+    dirs: &Dirs,
+    vault: &Vault,
+    target: &str,
+    to: Dest,
+    now: Timestamp,
+) -> anyhow::Result<()> {
     let item = find(vault, target)?;
     let Some(name) = item.rel.file_name() else {
         bail!("{} has no file name", rel_key(&item.rel));
     };
     let dest = Path::new(to.folder()).join(name);
+    let recorded = record(dirs, vault, &item, Sorted::Kept, now);
     rename_within(&vault.root, &item.rel, &dest)
         .with_context(|| format!("moving {} to {}", rel_key(&item.rel), rel_key(&dest)))?;
     println!("{}", terminal(&format!("kept: {}", rel_key(&dest))));
+    unrecorded(&dest, "kept", recorded);
     Ok(())
 }
 
-pub fn skip(vault: &Vault, target: &str) -> anyhow::Result<()> {
+pub fn skip(dirs: &Dirs, vault: &Vault, target: &str, now: Timestamp) -> anyhow::Result<()> {
     let item = find(vault, target)?;
+    let recorded = record(dirs, vault, &item, Sorted::Skipped, now);
     let moved = archive(&vault.root, &item.rel, &vault.layout.archive)?;
     println!("{}", terminal(&format!("archived: {}", rel_key(&moved))));
+    unrecorded(&moved, "skipped", recorded);
     Ok(())
 }
