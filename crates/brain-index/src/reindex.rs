@@ -9,13 +9,13 @@
 use brain_platform::fs::is_folder;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use brain_note::mark::{self, Mark};
 use brain_note::sharing::Sharing;
 use brain_note::{Disclosure, Entry, Layout, Note, Place, Skip, Vault, rel_key};
-use brain_platform::fs::{FileId, file_id, rename_within};
+use brain_platform::fs::{FileId, file_id, wait_at_gate};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -130,26 +130,6 @@ pub(crate) fn abort_at(point: &str) {
     }
 }
 
-/// A test holds a pass by naming a file here: the pass renames it to `.waiting` and goes on once
-/// that is gone. Release builds never read it.
-fn wait_at(var: &str) {
-    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
-    let Some(gate) = gate.map(PathBuf::from) else {
-        return;
-    };
-    let waiting = gate.with_extension("waiting");
-    let (Some(folder), Some(from), Some(to)) =
-        (gate.parent(), gate.file_name(), waiting.file_name())
-    else {
-        return;
-    };
-    if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
-        while waiting.exists() {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-}
-
 /// The record's parsed value and raw line for each of `LINES`, as the note has them.
 fn lines_of(n: &Note) -> Option<[(Option<String>, Option<String>); 4]> {
     let lines = n.lines.as_ref()?;
@@ -196,7 +176,7 @@ impl Index {
             .collect();
         self.mend()?;
         let records = self.records(source)?;
-        wait_at("BRAIN_TEST_PASS_GATE");
+        wait_at_gate("BRAIN_TEST_PASS_GATE");
         let indexed: HashSet<(String, String)> = self.pairs("SELECT note, path FROM main.notes")?;
         let rules: Option<String> = self
             .conn

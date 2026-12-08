@@ -149,26 +149,6 @@ impl Store {
         })
     }
 
-    /// The record here at `rel` whose file hashes to `file_hash`. It never makes one.
-    pub fn at(
-        &self,
-        vault: &Vault,
-        rel: &Path,
-        file_hash: [u8; 32],
-    ) -> anyhow::Result<Option<Uuid>> {
-        let source = self.home(vault)?;
-        let id: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT id FROM notes WHERE source = ?1 AND path = ?2 AND here = 1
-                 AND missed = 0 AND file_hash = ?3",
-                params![source, rel_key(rel), &file_hash[..]],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(id.map(|i| i.parse()).transpose()?)
-    }
-
     /// The hash of what brain last wrote the note as, when brain made it.
     pub fn made_hash(&self, id: &Uuid) -> anyhow::Result<Option<[u8; 32]>> {
         let hash: Option<Vec<u8>> = self.column(id, "made_hash")?;

@@ -118,8 +118,8 @@ enum Command {
         kind: Option<KindArg>,
         /// Whether the note is a task still open or done; recorded by brain, never written into
         /// the note.
-        #[arg(long, value_parser = ["open", "done"])]
-        status: Option<String>,
+        #[arg(long, value_parser = task_status)]
+        status: Option<Status>,
     },
     /// Write a note that corrects another note, which is left as it is.
     Correct {
@@ -613,6 +613,10 @@ impl From<KindArg> for Kind {
     }
 }
 
+fn task_status(s: &str) -> Result<Status, &'static str> {
+    Status::parse(s).ok_or("a task is open or done")
+}
+
 fn index(dirs: &Dirs) -> anyhow::Result<Index> {
     Index::open(&dirs.data)
 }
@@ -687,7 +691,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 rel: Path::new(&w.rel),
                 id: w.id,
                 hash: w.hash,
-                status: status.as_deref().and_then(Status::parse),
+                status,
                 corrects: None,
             };
             if let Some(line) =
@@ -1746,7 +1750,7 @@ fn told_lines(told: &brain_index::Told, now: &brain_note::Note) -> String {
         out.push_str(&format!("brain: confirmed {day}\n"));
         return out;
     }
-    let Some((_, body)) = &told.words else {
+    let Some(body) = &told.body else {
         out.push_str(&format!(
             "brain: confirmed {day}; brain kept no copy of the words, confirm it again\n"
         ));

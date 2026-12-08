@@ -310,6 +310,30 @@ fn a_status_given_at_capture_writes_no_line() {
 }
 
 #[test]
+fn a_status_is_open_or_done() {
+    let h = Home::new();
+    h.init();
+    let rel = h.run(&["add", "the plumber came", "--status", "done"]);
+    let status: String = store(&h)
+        .query_row(
+            "SELECT status FROM notes WHERE path = ?1",
+            [rel.trim()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "done");
+    let out = h
+        .brain()
+        .args(["add", "ring the roofer", "--status", "later"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("invalid value 'later' for '--status"), "{err}");
+    assert_eq!(h.inbox().len(), 1);
+}
+
+#[test]
 fn a_save_nobody_indexes_says_so() {
     let h = Home::new();
     h.init();
