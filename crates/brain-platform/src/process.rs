@@ -1,9 +1,13 @@
-//! Handing this process over to another program, and whether whoever reads it is still there.
+//! Handing this process over to another program, running a child to its end, and whether whoever
+//! reads this process is still there.
 
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
@@ -31,6 +35,129 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
             Err(e) => e,
         }
     }
+}
+
+/// The most standard output `run_child` keeps before it ends the run.
+pub const OUTPUT_CAP_BYTES: usize = 64 * 1024 * 1024;
+
+/// Where a child's standard error goes: nowhere, or to this process's own.
+pub enum Stderr {
+    Drop,
+    Inherit,
+}
+
+#[derive(Debug)]
+pub enum Ended {
+    Exit(i32),
+    Signal,
+    TimedOut,
+    TooMuchOutput,
+}
+
+/// How a child ended, and what it printed; `stdout` is empty unless it ended by itself.
+pub struct Ran {
+    pub ended: Ended,
+    pub stdout: Vec<u8>,
+}
+
+/// Runs `command[0]` with the rest as its arguments, no shell, with only `envs` for an
+/// environment, nothing on its standard input and a new empty folder of its own as its working
+/// folder, removed after the run. Past `limit`, or past `OUTPUT_CAP_BYTES` of output, the child
+/// is killed, on Unix with every process it started.
+pub fn run_child(
+    command: &[String],
+    envs: &[(&str, OsString)],
+    limit: Duration,
+    stderr: Stderr,
+) -> io::Result<Ran> {
+    run_child_capped(command, envs, limit, stderr, OUTPUT_CAP_BYTES)
+}
+
+/// `run_child` with the output cap as an argument, so a test can reach it without 64 MiB.
+pub fn run_child_capped(
+    command: &[String],
+    envs: &[(&str, OsString)],
+    limit: Duration,
+    stderr: Stderr,
+    cap: usize,
+) -> io::Result<Ran> {
+    let folder = tempfile::TempDir::new()?;
+    let mut run = Command::new(&command[0]);
+    run.args(&command[1..])
+        .env_clear()
+        .envs(envs.iter().map(|(key, value)| (key, value)))
+        .current_dir(folder.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(match stderr {
+            Stderr::Drop => Stdio::null(),
+            Stderr::Inherit => Stdio::inherit(),
+        });
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut run, 0);
+    let mut child = run.spawn()?;
+    let deadline = Instant::now() + limit;
+    let out = child.stdout.take().expect("standard output is piped");
+    let (sent, read) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = sent.send(
+            out.take(cap as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes),
+        );
+    });
+    let ended = match read.recv_timeout(limit) {
+        Ok(Ok(stdout)) if stdout.len() <= cap => loop {
+            if let Some(status) = child.try_wait()? {
+                let ended = status.code().map_or(Ended::Signal, Ended::Exit);
+                return Ok(Ran { ended, stdout });
+            }
+            if Instant::now() >= deadline {
+                break Ended::TimedOut;
+            }
+            thread::sleep(Duration::from_millis(10));
+        },
+        Ok(Ok(_)) => Ended::TooMuchOutput,
+        Ok(Err(e)) => {
+            kill(&mut child);
+            return Err(e);
+        }
+        Err(_) => Ended::TimedOut,
+    };
+    kill(&mut child);
+    Ok(Ran {
+        ended,
+        stdout: Vec::new(),
+    })
+}
+
+/// Kills `child`, with its process group on Unix, and reaps it.
+fn kill(child: &mut Child) {
+    #[cfg(unix)]
+    let _ = rustix::process::kill_process_group(
+        rustix::process::Pid::from_child(child),
+        rustix::process::Signal::KILL,
+    );
+    #[cfg(not(unix))]
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// The folders a child looks in for the system's own programs, and Homebrew's.
+#[cfg(unix)]
+pub fn system_path() -> OsString {
+    "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".into()
+}
+
+/// `%SystemRoot%\System32;%SystemRoot%`, expanded: a child's search path is not.
+#[cfg(not(unix))]
+pub fn system_path() -> OsString {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let mut path = root.clone();
+    path.push(r"\System32;");
+    path.push(root);
+    path
 }
 
 /// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked
