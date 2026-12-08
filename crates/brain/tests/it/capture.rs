@@ -378,3 +378,246 @@ fn a_save_over_a_deleted_notes_path_is_a_new_note() {
         .unwrap();
     assert!(set_aside, "the old record still holds the path");
 }
+
+/// What `brain add` saved: its vault path.
+fn added(h: &Home, text: &str, title: &str) -> String {
+    h.run(&["add", text, "--title", title]).trim().to_string()
+}
+
+fn update(h: &Home, args: serde_json::Value) -> (String, bool) {
+    super::mcp::Mcp::start(h).text("update", args)
+}
+
+/// The record id the store holds for the note at `rel`.
+fn record(h: &Home, rel: &str) -> String {
+    store(h)
+        .query_row(
+            "SELECT id FROM notes WHERE path = ?1 AND here = 1",
+            [rel],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn text_of(h: &Home, rel: &str) -> String {
+    fs::read_to_string(h.vault.path().join(rel)).unwrap()
+}
+
+#[test]
+fn update_keeps_the_id_and_path() {
+    let h = Home::new();
+    h.init();
+    let rel = added(&h, "the gate code is 1234", "Gate");
+    let (before, id) = (record(&h, &rel), ids_in_inbox(&h).remove(0));
+    let (said, err) = update(
+        &h,
+        serde_json::json!({ "target": rel, "text": "the gate code is 9999" }),
+    );
+    assert!(!err, "{said}");
+    assert!(said.starts_with("Updated: <note "), "{said}");
+    assert!(said.contains(&rel), "{said}");
+    assert_eq!(h.inbox().len(), 1);
+    assert!(text_of(&h, &rel).ends_with("\n---\nthe gate code is 9999\n"));
+    assert_eq!(ids_in_inbox(&h), [id]);
+    assert_eq!(record(&h, &rel), before);
+}
+
+#[test]
+fn a_note_can_be_updated_twice() {
+    let h = Home::new();
+    h.init();
+    let rel = added(&h, "the gate code is 1234", "Gate");
+    for code in ["5678", "9999"] {
+        let words = format!("the gate code is {code}");
+        let (said, err) = update(&h, serde_json::json!({ "target": rel, "text": words }));
+        assert!(!err, "{said}");
+    }
+    let bytes = fs::read(h.vault.path().join(&rel)).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).ends_with("the gate code is 9999\n"));
+    let made: Vec<u8> = store(&h)
+        .query_row("SELECT made_hash FROM notes WHERE path = ?1", [&rel], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(made, sha256(&bytes));
+}
+
+#[test]
+fn update_refuses_a_note_the_person_changed() {
+    let h = Home::new();
+    h.init();
+    let rel = added(&h, "the gate code is 1234", "Gate");
+    let theirs = format!("{}and the shed key is under the mat\n", text_of(&h, &rel));
+    fs::write(h.vault.path().join(&rel), &theirs).unwrap();
+    h.run(&["index"]);
+    let (said, err) = update(
+        &h,
+        serde_json::json!({ "target": rel, "text": "the gate code is 9999" }),
+    );
+    assert!(err, "{said}");
+    assert!(
+        said.contains(&format!(
+            "{rel} has changed since brain wrote it; use correct, which writes a new note and marks this one overtaken"
+        )),
+        "{said}"
+    );
+    assert_eq!(text_of(&h, &rel), theirs);
+}
+
+#[test]
+fn update_refuses_a_note_brain_did_not_make() {
+    let h = super::mcp::indexed(&[("theirs.md", "the gate code is 1234\n")]);
+    let (said, err) = update(
+        &h,
+        serde_json::json!({ "target": "theirs.md", "text": "the gate code is 9999" }),
+    );
+    assert!(err, "{said}");
+    assert!(
+        said.contains(
+            "brain did not make theirs.md, so it never rewrites it; use correct, which writes a new note and marks this one overtaken"
+        ),
+        "{said}"
+    );
+    assert_eq!(text_of(&h, "theirs.md"), "the gate code is 1234\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn update_never_overwrites_a_save_made_meanwhile() {
+    let h = Home::new();
+    h.init();
+    let rel = added(&h, "the gate code is 1234", "Gate");
+    let gate = h.home.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let mut mcp =
+        super::mcp::Mcp::start_with(&h, &[("BRAIN_TEST_UPDATE_GATE", gate.to_str().unwrap())]);
+    let target = rel.clone();
+    let call = std::thread::spawn(move || {
+        let said = mcp.text(
+            "update",
+            serde_json::json!({ "target": target, "text": "the gate code is 9999" }),
+        );
+        drop(mcp);
+        said
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !waiting.exists() {
+        assert!(
+            std::time::Instant::now() < until,
+            "update never reached the gate"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let theirs = format!("{}and the shed key is under the mat\n", text_of(&h, &rel));
+    fs::write(h.vault.path().join(&rel), &theirs).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    let (said, err) = call.join().unwrap();
+    assert!(err, "{said}");
+    assert!(
+        said.contains(&format!(
+            "{rel} changed while brain was writing it; try again"
+        )),
+        "{said}"
+    );
+    assert_eq!(text_of(&h, &rel), theirs);
+}
+
+#[test]
+fn update_is_found_before_the_reply_with_no_daemon() {
+    let h = Home::new();
+    h.init();
+    let rel = added(&h, "the gate code is 1234", "Gate");
+    let (said, err) = update(
+        &h,
+        serde_json::json!({ "target": rel, "text": "albatrosses glide past the gate" }),
+    );
+    assert!(!err, "{said}");
+    assert!(!said.contains("Search will find it"), "{said}");
+    let v = h.json(&["search", "--json", "albatrosses"]);
+    assert_eq!(v["hits"][0]["path"], rel.as_str(), "{v}");
+}
+
+#[test]
+fn update_keeps_other_frontmatter_lines() {
+    let h = Home::new();
+    h.init();
+    // Added on an earlier day, so the date line is seen to move.
+    let rel = h.run(&[
+        "--now",
+        "2026-01-05T03:00:00Z",
+        "add",
+        "the gate code is 1234",
+        "--title",
+        "Gate",
+    ]);
+    let rel = rel.trim();
+    let before = text_of(&h, rel);
+    assert!(before.contains("\ndate: 2026-01-05\n"), "{before}");
+    let (said, err) = update(
+        &h,
+        serde_json::json!({ "target": rel, "text": "the gate code is 9999", "title": "Gate code" }),
+    );
+    assert!(!err, "{said}");
+    let today = {
+        use brain_platform::clock::Clock as _;
+        brain_platform::clock::SystemClock.today().to_string()
+    };
+    let lines = |text: &str| -> Vec<String> {
+        text.split("\n---\n")
+            .next()
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect()
+    };
+    let want: Vec<String> = lines(&before)
+        .into_iter()
+        .map(|l| match l.split_once(": ") {
+            Some(("title", _)) => "title: Gate code".to_string(),
+            Some(("date", _)) => format!("date: {today}"),
+            _ => l,
+        })
+        .collect();
+    assert_eq!(lines(&text_of(&h, rel)), want);
+}
+
+#[test]
+fn a_kept_capture_can_still_be_updated() {
+    let h = Home::new();
+    h.init();
+    let rel = added(&h, "the gate code is 1234", "Gate");
+    h.run(&["inbox", "keep", &rel, "--to", "permanent"]);
+    let kept = "3-permanent/gate.md";
+    let (said, err) = update(
+        &h,
+        serde_json::json!({ "target": kept, "text": "the gate code is 9999" }),
+    );
+    assert!(!err, "{said}");
+    assert!(text_of(&h, kept).ends_with("\n---\nthe gate code is 9999\n"));
+}
+
+#[test]
+fn an_updated_confirmed_note_reads_changed_since() {
+    let h = Home::new();
+    h.init();
+    let rel = added(&h, "the gate code is 1234", "Gate");
+    h.run(&["inbox", "keep", &rel, "--to", "permanent"]);
+    let kept = "3-permanent/gate.md";
+    let mut mcp = super::mcp::Mcp::start(&h);
+    let (said, err) = mcp.text(
+        "search_my_brain",
+        serde_json::json!({ "query": "gate code" }),
+    );
+    assert!(!err, "{said}");
+    let (said, err) = mcp.text("confirm", serde_json::json!({ "target": kept }));
+    assert!(!err, "{said}");
+    let (said, err) = mcp.text(
+        "update",
+        serde_json::json!({ "target": kept, "text": "the gate code is 9999" }),
+    );
+    assert!(!err, "{said}");
+    let hit = &h.json(&["search", "gate", "--json"])["hits"][0];
+    assert_eq!(hit["path"], kept, "{hit}");
+    assert_eq!(hit["changed_since_confirmed"], true, "{hit}");
+}

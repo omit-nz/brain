@@ -226,7 +226,8 @@ fn the_server_lists_the_fourteen_tools() {
             "setup",
             "share",
             "share_off",
-            "tutorial"
+            "tutorial",
+            "update"
         ]
     );
     for t in tools {
@@ -1533,6 +1534,7 @@ fn no_tool_can_flood_a_session() {
         ("correct", json!({"target": huge, "correction": "x"})),
         ("confirm", json!({"target": huge})),
         ("close", json!({"target": huge})),
+        ("update", json!({"target": huge, "text": huge})),
         (
             "link",
             json!({"from": huge, "kind": "corrects", "to": huge}),
@@ -1590,7 +1592,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 15] {
+fn each_tool(word: &str) -> [(&'static str, Value); 16] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1603,6 +1605,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 15] {
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
         ("close", json!({"target": "a.md"})),
+        ("update", json!({"target": "a.md", "text": word})),
         (
             "link",
             json!({"from": "a.md", "kind": "copy_of", "to": "b.md"}),
@@ -2133,4 +2136,21 @@ fn a_reply_says_changed_only_when_it_changed_something() {
         "{text}"
     );
     assert!(text.contains("still holds a dash"), "{text}");
+}
+
+#[test]
+fn the_update_tool_says_only_when_they_ask() {
+    let h = indexed(&[]);
+    let r = Mcp::start(&h).request("tools/list", json!({}));
+    let update = r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "update")
+        .cloned()
+        .expect("an update tool");
+    assert_eq!(
+        update["description"],
+        "Replace the words of a note brain saved and the person has not changed since, keeping its id. Only when they ask. Anything else: use correct."
+    );
 }
