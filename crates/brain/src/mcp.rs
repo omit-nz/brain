@@ -951,7 +951,15 @@ impl Server {
                 format!("kind is copy_of, corrects or supersedes, not {}", a.kind)
             })?;
             let (vault, _) = s.current()?;
-            let (from, to) = save::link(&s.dirs, &vault, &a.from, kind, &a.to, s.clock.now())?;
+            let (from, to) = save::link(
+                &s.dirs,
+                &vault,
+                &a.from,
+                kind,
+                &a.to,
+                s.clock.today(),
+                s.clock.now(),
+            )?;
             Ok(format!(
                 "Linked: {} {} {}. The files are unchanged.",
                 fence_ref(from.note, &from.path, &from.title, None),

@@ -105,12 +105,28 @@ fn only(found: &[usize]) -> Option<usize> {
     }
 }
 
+/// Each note's path and frontmatter id, lowercased: what a `corrects:` line may name.
+fn exact(notes: &[Named]) -> HashMap<String, Vec<usize>> {
+    let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, n) in notes.iter().enumerate() {
+        for name in [Some(&n.path), n.id.as_ref()].into_iter().flatten() {
+            exact.entry(name.to_lowercase()).or_default().push(i);
+        }
+    }
+    exact
+}
+
+/// The note a `corrects:` line names, as search reads it.
+pub(crate) fn corrected(notes: &[Named], line: &str) -> Option<uuid::Uuid> {
+    only(exact(notes).get(&line.to_lowercase())?).map(|i| notes[i].record)
+}
+
 /// Which note each overtaken note is overtaken by, by path: the newest of those that declare it,
 /// in a file's line or in a row the person told brain (`rows`, `(from, kind, to)`). Names are
 /// resolved over every note, so they mean the same in each view, and a mark or a row stands only
 /// when the view holds both its notes. A note with a `corrects` row means what the row says, so
 /// its `corrects:` line is not resolved again. A copy takes the mark of what it copies, never one
-/// by a note on its own copy chain.
+/// by a note on its own copy chain or by one it says it overtakes.
 pub(crate) fn overtakers<'a>(
     notes: &'a [Named],
     rows: &[(uuid::Uuid, Link, uuid::Uuid)],
@@ -120,21 +136,19 @@ pub(crate) fn overtakers<'a>(
         .enumerate()
         .map(|(i, n)| (n.record, i))
         .collect();
+    // A row to a note the index no longer holds still says what its note's line means.
+    let told_corrects: HashSet<usize> = rows
+        .iter()
+        .filter(|(_, kind, _)| *kind == Link::Corrects)
+        .filter_map(|(from, _, _)| at.get(from).copied())
+        .collect();
     let rows: Vec<(usize, Link, usize)> = rows
         .iter()
         .filter_map(|(from, kind, to)| Some((*at.get(from)?, *kind, *at.get(to)?)))
         .collect();
-    let told_corrects: HashSet<usize> = rows
-        .iter()
-        .filter(|(_, kind, _)| *kind == Link::Corrects)
-        .map(|(from, _, _)| *from)
-        .collect();
-    let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
+    let exact = exact(notes);
     let mut files: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
-        for name in [Some(&n.path), n.id.as_ref()].into_iter().flatten() {
-            exact.entry(name.to_lowercase()).or_default().push(i);
-        }
         let path = Path::new(&n.path);
         for name in [path.file_name(), path.file_stem()].into_iter().flatten() {
             let name = name.to_string_lossy().to_lowercase();
@@ -186,16 +200,12 @@ pub(crate) fn overtakers<'a>(
     }
     // Of one day's notes the later written wins, then by path.
     let rank = |i: usize| (notes[i].said, notes[i].written(), &notes[i].path);
-    let mut direct: HashMap<usize, usize> = HashMap::new();
+    let mut direct: HashMap<usize, Vec<usize>> = HashMap::new();
     for &(over, target) in &declared {
         // A pair naming each other marks neither, and so does a note naming itself.
         let mutual = declared.contains(&(target, over));
-        if mutual || !(notes[over].seen && notes[target].seen) {
-            continue;
-        }
-        let held = direct.entry(target).or_insert(over);
-        if rank(over) > rank(*held) {
-            *held = over;
+        if !mutual && notes[over].seen && notes[target].seen {
+            direct.entry(target).or_default().push(over);
         }
     }
     let mut copies: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -220,10 +230,11 @@ pub(crate) fn overtakers<'a>(
     (0..notes.len())
         .filter_map(|i| {
             let own = chain(i);
-            // The direct marks of the note and of all it copies; a ring ends as `chain` does.
+            // The direct marks of the note and of all it copies, but never one by a note on its
+            // chain or by one it declares it overtakes; a ring ends as `chain` does.
             own.iter()
-                .filter_map(|c| direct.get(c).copied())
-                .filter(|over| !own.contains(over))
+                .flat_map(|c| direct.get(c).into_iter().flatten().copied())
+                .filter(|over| !own.contains(over) && !declared.contains(&(i, *over)))
                 .max_by(|a, b| rank(*a).cmp(&rank(*b)))
                 .map(|over| (notes[i].path.as_str(), notes[over].path.as_str()))
         })

@@ -151,10 +151,16 @@ pub fn link(
     from: &str,
     kind: Link,
     to: &str,
+    today: Date,
     now: Timestamp,
 ) -> anyhow::Result<(Noted, Noted)> {
     let from = fresh(dirs, vault, from, now)?;
     let to = fresh(dirs, vault, to, now)?.noted;
+    anyhow::ensure!(
+        from.noted.note != to.note,
+        "{} cannot be linked to itself",
+        to.path
+    );
     let mut store = Store::open(&dirs.data)?;
     if kind == Link::Corrects {
         let index = Index::open(&dirs.data)?;
@@ -165,10 +171,13 @@ pub fn link(
         let rel = Path::new(&from.noted.path);
         let line = Note::parse(rel, &from.bytes, vault.layout.place(rel)).corrects;
         if !told
-            && let Some(named) = line.map(|l| index.lookup(l.trim())).transpose()?.flatten()
-            && named.note != from.noted.note
+            && let Some(named) = line
+                .map(|l| index.corrected(&l, today))
+                .transpose()?
+                .flatten()
+            && named != from.noted.note
         {
-            store.link(&from.noted.note, Link::Corrects, &named.note, now)?;
+            store.link(&from.noted.note, Link::Corrects, &named, now)?;
         }
     }
     store.link(&from.noted.note, kind, &to.note, now)?;
