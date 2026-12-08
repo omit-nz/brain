@@ -1,5 +1,13 @@
-use brain_index::items::{Line, Rev, read_run};
-use serde_json::json;
+use brain_index::files;
+use brain_index::items::{Counts, End, FLOOD, Line, Outcome, Rev, Run, read_run, take};
+use brain_index::people::{
+    Name, Scope, Source as PersonSource, held_names, names_in, note_decline,
+};
+use brain_index::store::Store;
+use jiff::Timestamp;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const K: [u8; 32] = [7; 32];
 fn one(line: &str) -> Line {
@@ -453,4 +461,711 @@ fn a_bad_line_after_a_blank_one_names_its_own_line() {
         "{:?}",
         run.lines[1]
     );
+}
+
+const NOW: &str = "2026-12-08T12:00:00Z";
+const VERSION: &str = "9.9.9";
+
+struct Feeds {
+    data: tempfile::TempDir,
+    store: Store,
+}
+
+type Row = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+type FeedRow = (
+    Option<String>,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    bool,
+);
+
+impl Feeds {
+    fn new() -> Feeds {
+        let data = tempfile::tempdir().unwrap();
+        super::make(data.path());
+        let store = Store::open(data.path()).unwrap();
+        Feeds { data, store }
+    }
+
+    fn add(&self, name: &str, personal: bool) -> i64 {
+        self.store
+            .add_feed(name, &["true".into()], 15, personal, time(NOW))
+            .unwrap()
+    }
+
+    fn run(&self, records: &[Value], cursor: Option<&str>) -> Run {
+        let mut out: String = records.iter().map(|r| format!("{r}\n")).collect();
+        if let Some(c) = cursor {
+            out += &format!("{}\n", json!({ "cursor": c }));
+        }
+        read_run(&out, &self.store.item_key().unwrap())
+    }
+
+    /// Takes `ran` into `feed` from the cursor it holds.
+    fn take_ran(&self, feed: i64, ran: Result<Run, End>) -> Outcome {
+        let held = self.feed_row(feed).0;
+        take(&self.store, feed, held.as_deref(), ran, VERSION, time(NOW))
+            .unwrap()
+            .expect("the feed and its cursor are held")
+    }
+
+    fn take(&self, feed: i64, records: &[Value]) -> Counts {
+        self.take_at(feed, records, NOW)
+    }
+
+    /// Takes `records` with the cursor one past the held one, counting from 0.
+    fn take_at(&self, feed: i64, records: &[Value], now: &str) -> Counts {
+        let held = self.feed_row(feed).0;
+        let cursor = (held.as_ref().map_or(0, |c| c.parse::<i64>().unwrap()) + 1).to_string();
+        let ran = Ok(self.run(records, Some(&cursor)));
+        match take(&self.store, feed, held.as_deref(), ran, VERSION, time(now)) {
+            Ok(Some(Outcome::Taken(counts))) => counts,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn sql(&self) -> Connection {
+        Connection::open(self.data.path().join(files::STORE)).unwrap()
+    }
+
+    fn count(&self, query: &str) -> i64 {
+        self.sql().query_row(query, [], |r| r.get(0)).unwrap()
+    }
+
+    /// The cursor, how many items the feed holds, failed runs, the last end, held_newer and
+    /// flooded.
+    fn feed_row(&self, feed: i64) -> FeedRow {
+        self.sql()
+            .query_row(
+                "SELECT cursor, (SELECT count(*) FROM items WHERE feed = ?1), failed_runs,
+                        last_end, held_newer, flooded FROM feeds WHERE id = ?1",
+                [feed],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .unwrap()
+    }
+
+    /// Each item's source id, rev, at, title, gist and link.
+    fn items(&self) -> Vec<Row> {
+        self.sql()
+            .prepare("SELECT source_id, rev, at, title, gist, link FROM items ORDER BY source_id")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// Each point's window, window end and value.
+    fn points(&self) -> Vec<(String, String, f64)> {
+        self.sql()
+            .prepare(
+                "SELECT window, window_end, value FROM item_measures ORDER BY window, window_end",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+}
+
+fn time(s: &str) -> Timestamp {
+    s.parse().unwrap()
+}
+
+fn rec(id: &str, rev: i64, title: &str) -> Value {
+    json!({"id": id, "rev": rev, "at": "2026-12-07T09:00:00Z", "title": title})
+}
+
+fn taken(n: usize) -> Counts {
+    Counts {
+        taken: n,
+        unchanged: 0,
+        refused: 0,
+        points_refused: 0,
+        flood: false,
+    }
+}
+
+#[test]
+fn the_same_run_twice_and_reversed_leaves_the_same_items() {
+    let recs = [rec("a", 1, "one"), rec("b", 4, "two"), rec("c", 2, "three")];
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    assert_eq!(f.take(feed, &recs), taken(3));
+    assert_eq!(
+        f.take(feed, &recs),
+        Counts {
+            unchanged: 3,
+            ..taken(0)
+        }
+    );
+    let g = Feeds::new();
+    g.add("other", false);
+    let reversed: Vec<Value> = recs.iter().rev().cloned().collect();
+    let feed = g.add("errors", false);
+    assert_eq!(g.take(feed, &reversed), taken(3));
+    let short = |rows: Vec<Row>| -> Vec<_> {
+        rows.into_iter()
+            .map(|(id, rev, at, title, ..)| (id, rev, at, title))
+            .collect()
+    };
+    assert_eq!(short(f.items()), short(g.items()));
+}
+
+#[test]
+fn a_higher_rev_replaces_and_a_lower_one_is_refused() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    let gist = |rev: i64, gist: &str| json!({"id": "a", "rev": rev, "at": null, "gist": gist});
+    assert_eq!(f.take(feed, &[gist(1, "old")]), taken(1));
+    assert_eq!(f.take(feed, &[gist(2, "new")]), taken(1));
+    assert_eq!(f.take(feed, &[gist(1, "old")]).refused, 1);
+    assert_eq!(f.take(feed, &[gist(2, "new")]).unchanged, 1);
+    assert_eq!(f.items()[0].4.as_deref(), Some("new"));
+    assert_eq!(f.items()[0].1, "2");
+    assert_eq!(f.count("SELECT count(*) FROM items WHERE gist = 'old'"), 0);
+}
+
+#[test]
+fn the_held_rev_with_other_content_is_refused() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[rec("a", 1, "first")]);
+    let counts = f.take(feed, &[rec("a", 1, "second")]);
+    assert_eq!((counts.refused, counts.taken, counts.unchanged), (1, 0, 0));
+    assert_eq!(f.items()[0].3.as_deref(), Some("first"));
+}
+
+#[test]
+fn a_rev_of_another_kind_is_refused() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[rec("a", 1, "first")]);
+    let later = json!({"id": "a", "rev": "2026-12-08T09:00:00Z", "at": null, "title": "second"});
+    assert_eq!(f.take(feed, &[later]).refused, 1);
+    assert_eq!(f.items()[0].3.as_deref(), Some("first"));
+}
+
+#[test]
+fn a_gone_record_keeps_its_date_and_loses_its_words() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    let full = |id: &str| {
+        json!({"id": id, "rev": 1, "at": "2026-12-07T09:00:00Z", "title": "t", "gist": "g",
+               "link": "https://errors.example.com/1"})
+    };
+    f.take(feed, &[full("x"), full("y")]);
+    let gone = |id: &str, rev: i64| {
+        json!({"id": id, "rev": rev, "at": "2026-12-08T09:00:00Z", "gone": true, "title": "deleted",
+               "gist": "removed", "link": "https://errors.example.com/1"})
+    };
+    assert_eq!(f.take(feed, &[gone("x", 2)]), taken(1));
+    assert_eq!(f.take(feed, &[gone("y", 1)]).refused, 1);
+    assert_eq!(
+        f.items(),
+        [
+            (
+                "x".into(),
+                "2".into(),
+                Some("2026-12-07T09:00:00Z".into()),
+                None,
+                None,
+                None
+            ),
+            (
+                "y".into(),
+                "1".into(),
+                Some("2026-12-07T09:00:00Z".into()),
+                Some("t".into()),
+                Some("g".into()),
+                Some("https://errors.example.com/1".into())
+            ),
+        ]
+    );
+    assert_eq!(f.count("SELECT count(*) FROM items WHERE gone"), 1);
+}
+
+#[test]
+fn the_same_instant_in_another_offset_is_unchanged() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    let at = |t: &str| json!({"id": "a", "rev": t, "at": t, "title": "t"});
+    f.take(feed, &[at("2026-12-08T01:00:00+13:00")]);
+    assert_eq!(
+        f.take(feed, &[at("2026-12-07T12:00:00Z")]),
+        Counts {
+            unchanged: 1,
+            ..taken(0)
+        }
+    );
+}
+
+#[test]
+fn a_failed_run_keeps_the_cursor_and_counts() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[rec("a", 1, "t")]);
+    let two = [rec("b", 1, "t"), rec("c", 1, "t")];
+    for (ran, end) in [
+        (Err(End::TimedOut), End::TimedOut),
+        (Ok(f.run(&two, None)), End::NoCursor),
+        (Err(End::Exit(1)), End::Exit(1)),
+    ] {
+        assert_eq!(f.take_ran(feed, ran), Outcome::Failed(end));
+    }
+    assert_eq!(
+        f.feed_row(feed),
+        (
+            Some("1".into()),
+            1,
+            3,
+            Some("exit code 1".into()),
+            None,
+            false
+        )
+    );
+    f.take(feed, &two);
+    assert_eq!(
+        f.feed_row(feed),
+        (
+            Some("2".into()),
+            3,
+            0,
+            Some("exit code 1".into()),
+            None,
+            false
+        )
+    );
+}
+
+#[test]
+fn a_newer_line_holds_the_whole_run() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[rec("a", 1, "t")]);
+    let lines = [
+        rec("b", 1, "t"),
+        json!({"id": "n", "rev": 1, "at": null, "colour": "red"}),
+        rec("c", 1, "t"),
+    ];
+    assert_eq!(
+        f.take_ran(feed, Ok(f.run(&lines, Some("2")))),
+        Outcome::HeldNewer("field colour".into())
+    );
+    assert_eq!(
+        f.feed_row(feed),
+        (Some("1".into()), 1, 0, None, Some(VERSION.into()), false)
+    );
+    f.take(feed, &[rec("b", 1, "t")]);
+    assert_eq!(f.feed_row(feed).4, None);
+}
+
+#[test]
+fn a_personal_source_keeps_no_words_or_plain_ids() {
+    let f = Feeds::new();
+    let feed = f.add("orders", true);
+    assert!(f.store.feed("orders").unwrap().unwrap().personal);
+    let order = |rev: i64| {
+        json!({"id": "order-7", "rev": rev, "at": "2026-12-07T09:00:00Z", "title": "Order for Ana",
+               "gist": "Ana ordered", "link": "https://shop.example.com/orders/7",
+               "about": [{"company": "example.com"}]})
+    };
+    f.take(feed, &[order(1)]);
+    f.take(feed, &[order(2)]);
+    let key = f.store.item_key().unwrap();
+    let hashed: String = Sha256::new()
+        .chain_update(key)
+        .chain_update("order-7")
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        f.items(),
+        [(
+            hashed,
+            "2".into(),
+            Some("2026-12-07T09:00:00Z".into()),
+            None,
+            None,
+            None
+        )]
+    );
+    assert_eq!(f.count("SELECT count(*) FROM item_keys"), 1);
+}
+
+fn point(rev: i64, at: &str, window: &str, value: f64) -> Value {
+    json!({"id": "h", "rev": rev, "at": at,
+           "measures": [{"name": "errors", "value": value, "unit": "count", "window": window, "dims": {"app": "shop"}}]})
+}
+
+#[test]
+fn points_are_kept_through_revisions_and_overlaps_refused() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    for (rev, at, value) in [
+        (1, "2026-12-07T10:00:00Z", 1.0),
+        (2, "2026-12-07T11:00:00Z", 2.0),
+        (3, "2026-12-07T12:00:00Z", 3.0),
+    ] {
+        assert_eq!(f.take(feed, &[point(rev, at, "PT1H", value)]), taken(1));
+    }
+    assert_eq!(
+        f.take(feed, &[point(4, "2026-12-07T10:30:00Z", "PT1H", 9.0)]),
+        Counts {
+            points_refused: 1,
+            ..taken(1)
+        }
+    );
+    f.take(feed, &[point(5, "2026-12-07T12:00:00Z", "PT2H", 5.0)]);
+    f.take(feed, &[point(6, "2026-12-07T09:00:00Z", "PT1H", 0.5)]);
+    let mut other = point(1, "2026-12-07T12:00:00Z", "PT1H", 99.0);
+    other["id"] = "k".into();
+    f.take(feed, &[other]);
+    let hour = |end: &str, v: f64| ("PT3600S".to_string(), end.to_string(), v);
+    assert_eq!(
+        f.points(),
+        [
+            hour("2026-12-07T09:00:00Z", 0.5),
+            hour("2026-12-07T10:00:00Z", 1.0),
+            hour("2026-12-07T11:00:00Z", 2.0),
+            hour("2026-12-07T12:00:00Z", 3.0),
+            ("PT7200S".into(), "2026-12-07T12:00:00Z".into(), 5.0),
+        ]
+    );
+}
+
+#[test]
+fn a_point_from_a_higher_rev_takes_its_value() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[point(3, "2026-12-07T12:00:00Z", "PT1H", 3.0)]);
+    let mut other = point(4, "2026-12-07T12:00:00Z", "PT1H", 4.0);
+    other["id"] = "k".into();
+    f.take(feed, &[other]);
+    assert_eq!(
+        f.points(),
+        [("PT3600S".into(), "2026-12-07T12:00:00Z".into(), 4.0)]
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM item_measures WHERE rev = '4'"),
+        1
+    );
+}
+
+#[test]
+fn two_feeds_may_hold_one_id() {
+    let f = Feeds::new();
+    let one = f.add("errors", false);
+    let two = f.add("crashes", false);
+    assert_eq!(f.store.feed("crashes").unwrap().unwrap().id, two);
+    assert!(f.store.feed("absent").unwrap().is_none());
+    assert_eq!(f.take(one, &[rec("a", 1, "t")]), taken(1));
+    assert_eq!(f.take(two, &[rec("a", 1, "t")]), taken(1));
+    assert_eq!(
+        f.count("SELECT count(*) FROM items WHERE source_id = 'a'"),
+        2
+    );
+}
+
+#[test]
+fn a_record_decline_drops_the_words_on_arrival() {
+    let f = Feeds::new();
+    let feed = f.add("calls", false);
+    for name in ["Ana Ruiz", "Al"] {
+        note_decline(
+            &f.store,
+            &[Name::new(name).unwrap()],
+            Scope::Record,
+            PersonSource::Told,
+            "test",
+            time(NOW),
+        )
+        .unwrap();
+    }
+    let words = |id: &str, title: &str, gist: &str| {
+        json!({"id": id, "rev": 1, "at": "2026-12-07T09:00:00Z", "title": title, "gist": gist,
+               "about": [{"app": "phone"}],
+               "measures": [{"name": "minutes", "value": 30, "unit": "min", "window": "PT1H", "dims": {}}]})
+    };
+    f.take(
+        feed,
+        &[
+            words("1", "Weekly", "Call with Ana Ruiz."),
+            words("2", "Weekly", "Al called"),
+            words("3", "ana-ruiz follow up", "Notes"),
+            words("4", "Weekly", "total costs"),
+        ],
+    );
+    let kept: Vec<_> = f
+        .items()
+        .into_iter()
+        .map(|(id, _, _, title, gist, _)| (id, title, gist))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("1".into(), None, None),
+            ("2".into(), None, None),
+            ("3".into(), None, None),
+            (
+                "4".into(),
+                Some("Weekly".into()),
+                Some("total costs".into())
+            ),
+        ]
+    );
+    assert_eq!(f.count("SELECT count(*) FROM item_keys"), 4);
+    assert_eq!(f.count("SELECT count(*) FROM item_measures"), 1);
+}
+
+#[test]
+fn a_flood_is_counted() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    let many = |n: usize| -> Vec<Value> {
+        (0..n)
+            .map(|i| json!({"id": i.to_string(), "rev": 1, "at": null}))
+            .collect()
+    };
+    assert_eq!(f.take(feed, &many(FLOOD)), taken(FLOOD));
+    assert!(!f.feed_row(feed).5);
+    let counts = f.take(feed, &many(FLOOD + 1));
+    assert_eq!(
+        (counts.taken, counts.unchanged, counts.flood),
+        (1, FLOOD, true)
+    );
+    assert!(f.feed_row(feed).5);
+}
+
+#[test]
+fn a_run_for_a_changed_cursor_takes_nothing() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[rec("a", 1, "t")]);
+    for (id, from) in [(feed, None), (feed, Some("0")), (feed + 1, Some("1"))] {
+        let ran = Ok(f.run(&[rec("b", 1, "t")], Some("2")));
+        assert_eq!(
+            take(&f.store, id, from, ran, VERSION, time(NOW)).unwrap(),
+            None
+        );
+    }
+    assert_eq!(
+        f.feed_row(feed),
+        (Some("1".into()), 1, 0, None, None, false)
+    );
+}
+
+#[test]
+fn bad_lines_are_refused_and_the_rest_taken() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    let counts = f.take(
+        feed,
+        &[rec("a", 1, "t"), json!({"id": "b", "rev": 1.5, "at": null})],
+    );
+    assert_eq!((counts.taken, counts.refused), (1, 1));
+}
+
+#[test]
+fn each_end_is_said() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    for (end, said) in [
+        (End::Exit(3), "exit code 3"),
+        (End::Signal, "killed by a signal"),
+        (End::TimedOut, "timed out"),
+        (End::NoCursor, "no cursor line"),
+        (End::TooMuchOutput, "too much output"),
+        (End::Unreadable, "output that is not text"),
+    ] {
+        f.take_ran(feed, Err(end));
+        assert_eq!(f.feed_row(feed).3.as_deref(), Some(said));
+    }
+}
+
+#[test]
+fn a_revision_says_when_it_was_read_and_what_it_withholds() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    let when = || -> (Option<String>, String, String, bool) {
+        f.sql()
+            .query_row(
+                "SELECT f.last_run, i.first_read, i.last_revised, i.no_ai
+                 FROM feeds f JOIN items i ON i.feed = f.id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+    };
+    let rev = |rev: i64, no_ai: bool| json!({"id": "a", "rev": rev, "at": null, "no_ai": no_ai});
+    f.take_at(feed, &[rev(1, true)], "2026-12-08T10:00:00Z");
+    assert_eq!(
+        when(),
+        (
+            Some("2026-12-08T10:00:00Z".into()),
+            "2026-12-08T10:00:00Z".into(),
+            "2026-12-08T10:00:00Z".into(),
+            true
+        )
+    );
+    f.take_at(feed, &[rev(2, false)], "2026-12-08T11:00:00Z");
+    take(
+        &f.store,
+        feed,
+        Some("2"),
+        Err(End::TimedOut),
+        VERSION,
+        time("2026-12-08T12:00:00Z"),
+    )
+    .unwrap();
+    assert_eq!(
+        when(),
+        (
+            Some("2026-12-08T11:00:00Z".into()),
+            "2026-12-08T10:00:00Z".into(),
+            "2026-12-08T11:00:00Z".into(),
+            false
+        )
+    );
+}
+
+#[test]
+fn names_in_finds_held_names_of_others_as_whole_words() {
+    let f = Feeds::new();
+    let sql = f.sql();
+    for (id, name, kind) in [
+        ("p1", "Sam Lee", "self"),
+        ("p2", "Bo Ek", "person"),
+        ("p3", "--", "person"),
+        ("p4", "I\u{f1}igo Ek", "person"),
+        ("p5", "Ka\u{2bb}iulani Ek", "person"),
+    ] {
+        sql.execute(
+            "INSERT INTO people VALUES (?1, ?2, ?3, 'user', ?4)",
+            [id, name, kind, NOW],
+        )
+        .unwrap();
+        sql.execute(
+            "INSERT INTO person_names VALUES (?1, ?2, ?3, ?4, 'user')",
+            [&format!("{id}:n"), id, name, id],
+        )
+        .unwrap();
+    }
+    let held = held_names(&f.store).unwrap();
+    let found = |text: &str| -> Vec<String> {
+        names_in(&held, text)
+            .iter()
+            .map(|n| n.text().to_owned())
+            .collect()
+    };
+    assert_eq!(found("Sam Lee met Bo Ek -- today"), ["Bo Ek"]);
+    assert_eq!(found("(Bo\u{2019}Ek)"), ["Bo Ek"]);
+    assert!(found("Bob Ek and Bo Eks").is_empty());
+    assert_eq!(found("Bo+Ek"), ["Bo Ek"]);
+    assert_eq!(found("Bo|Ek"), ["Bo Ek"]);
+    assert_eq!(found("In\u{303}igo Ek"), ["I\u{f1}igo Ek"]);
+    assert_eq!(found("Kaiulani Ek"), ["Ka\u{2bb}iulani Ek"]);
+    assert_eq!(found("B\u{3164}o Ek"), ["Bo Ek"]);
+}
+
+#[test]
+fn names_in_reads_only_the_names_it_was_given() {
+    let f = Feeds::new();
+    let held = held_names(&f.store).unwrap();
+    note_decline(
+        &f.store,
+        &[Name::new("Ana Ruiz").unwrap()],
+        Scope::Record,
+        PersonSource::Told,
+        "test",
+        time(NOW),
+    )
+    .unwrap();
+    assert!(names_in(&held, "Call with Ana Ruiz").is_empty());
+    let held = held_names(&f.store).unwrap();
+    assert_eq!(names_in(&held, "Call with Ana Ruiz").len(), 1);
+}
+
+#[test]
+fn a_replaced_point_belongs_to_the_record_that_replaced_it() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[point(3, "2026-12-07T12:00:00Z", "PT1H", 3.0)]);
+    let mut other = point(4, "2026-12-07T12:00:00Z", "PT1H", 4.0);
+    other["id"] = "k".into();
+    other["no_ai"] = true.into();
+    other["measures"][0]["unit"] = "s".into();
+    f.take(feed, &[other]);
+    let (source_id, unit): (String, String) = f
+        .sql()
+        .query_row(
+            "SELECT i.source_id, m.unit FROM item_measures m JOIN items i ON i.id = m.item",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((source_id.as_str(), unit.as_str()), ("k", "s"));
+}
+
+#[test]
+fn an_overlap_is_judged_by_instant_not_text() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[point(1, "2026-12-07T10:00:00Z", "PT1H", 1.0)]);
+    let counts = f.take(feed, &[point(2, "2026-12-07T11:00:00.5Z", "PT1H", 2.0)]);
+    assert_eq!(counts.points_refused, 0);
+    assert_eq!(f.points().len(), 2);
+}
+
+#[test]
+fn a_decline_record_that_cannot_be_read_drops_the_words() {
+    let f = Feeds::new();
+    let feed = f.add("calls", false);
+    note_decline(
+        &f.store,
+        &[Name::new("Ana Ruiz").unwrap()],
+        Scope::Ai,
+        PersonSource::Told,
+        "test",
+        time(NOW),
+    )
+    .unwrap();
+    f.sql().execute("DROP TABLE person_facts", []).unwrap();
+    f.take(
+        feed,
+        &[json!({"id": "1", "rev": 1, "at": null, "title": "Ana Ruiz", "gist": "Call"})],
+    );
+    assert_eq!(f.items()[0].3, None);
+    assert_eq!(f.items()[0].4, None);
 }

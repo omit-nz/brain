@@ -58,11 +58,10 @@ pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
     folded
 }
 
-/// A letter that is not a modifier (an okina is an apostrophe to the person typing it), or a
-/// digit. The Hangul fillers are letters that show as nothing.
+/// A letter that is not a modifier or a filler, or a digit.
 fn is_name_char(c: char) -> bool {
     use GeneralCategory::*;
-    !matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+    !is_silent_letter(c)
         && matches!(
             get_general_category(c),
             UppercaseLetter
@@ -73,4 +72,11 @@ fn is_name_char(c: char) -> bool {
                 | LetterNumber
                 | OtherNumber
         )
+}
+
+/// A letter folding drops: a modifier (an okina is an apostrophe to the person typing it) or one
+/// of the Hangul fillers, which show as nothing. Being a letter, it never parts a word.
+pub(super) fn is_silent_letter(c: char) -> bool {
+    matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+        || matches!(get_general_category(c), GeneralCategory::ModifierLetter)
 }

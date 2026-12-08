@@ -158,6 +158,14 @@ pub struct Store {
     pub(crate) conn: Connection,
 }
 
+/// A source the person added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Feed {
+    pub id: i64,
+    pub name: String,
+    pub personal: bool,
+}
+
 impl Store {
     /// Opens the store in `data`. Only the upgrade and setup make one, so a missing store is
     /// `Updating`, and nothing is made.
@@ -378,6 +386,45 @@ impl Store {
             *byte = u8::from_str_radix(&hex[i..i + 2], 16)?;
         }
         Ok(key)
+    }
+
+    pub fn feed(&self, name: &str) -> anyhow::Result<Option<Feed>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, personal FROM feeds WHERE name = ?1",
+                [name],
+                |r| {
+                    Ok(Feed {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        personal: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn add_feed(
+        &self,
+        name: &str,
+        command: &[String],
+        every_mins: u32,
+        personal: bool,
+        now: Timestamp,
+    ) -> anyhow::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO feeds(name, command, every_mins, personal, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                name,
+                serde_json::to_string(command)?,
+                every_mins,
+                personal,
+                now.to_string()
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
