@@ -23,11 +23,26 @@ const KEPT: [&str; 2] = [
 /// `daemon.rs` and `brain-hours`' store). A session in any of
 /// those crates must load the process.
 const SPANNING: [(&str, &[&str]); 5] = [
-    ("The record, `store.db`, holds an id per note", &["brain-index", "brain", "brain-hours"]),
-    ("People are in the record (`brain_index::people`)", &["brain-index", "brain"]),
-    ("One process writes the record and the index", &["brain-index", "brain", "brain-note"]),
-    ("`brain memory trim` is the one thing brain writes", &["brain", "brain-note"]),
-    ("Past Claude Code sessions are read by the daemon", &["brain-index", "brain", "brain-hours"]),
+    (
+        "The record, `store.db`, holds an id per note",
+        &["brain-index", "brain", "brain-hours"],
+    ),
+    (
+        "People are in the record (`brain_index::people`)",
+        &["brain-index", "brain"],
+    ),
+    (
+        "One process writes the record and the index",
+        &["brain-index", "brain", "brain-note"],
+    ),
+    (
+        "`brain memory trim` is the one thing brain writes",
+        &["brain", "brain-note"],
+    ),
+    (
+        "Past Claude Code sessions are read by the daemon",
+        &["brain-index", "brain", "brain-hours"],
+    ),
 ];
 
 fn repo() -> PathBuf {
@@ -104,7 +119,11 @@ fn input_faults(root: &Path) -> Vec<String> {
         let targets = manifest.get("target").and_then(|t| t.as_table());
         let mut deps: Vec<String> = [Some(&manifest)]
             .into_iter()
-            .chain(targets.into_iter().flat_map(|t| t.values().map(|v| v.as_table())))
+            .chain(
+                targets
+                    .into_iter()
+                    .flat_map(|t| t.values().map(|v| v.as_table())),
+            )
             .flatten()
             .flat_map(|table| {
                 ["dependencies", "build-dependencies"]
@@ -115,7 +134,9 @@ fn input_faults(root: &Path) -> Vec<String> {
             .collect();
         deps.sort();
         if named != deps {
-            faults.push(format!("{name}: Inputs name {named:?}, Cargo.toml {deps:?}"));
+            faults.push(format!(
+                "{name}: Inputs name {named:?}, Cargo.toml {deps:?}"
+            ));
         }
     }
     faults
@@ -203,17 +224,25 @@ fn fixture() -> tempfile::TempDir {
         fs::write(p, text).unwrap();
     };
     for (name, deps, inputs) in [
-        ("brain-a", "brain-b = { path = \"../brain-b\" }\n", "`brain-b`."),
+        (
+            "brain-a",
+            "brain-b = { path = \"../brain-b\" }\n",
+            "`brain-b`.",
+        ),
         ("brain-b", "", "No brain crate."),
     ] {
         put(
             &format!("crates/{name}/Cargo.toml"),
-            &format!("[package]\nname = \"{name}\"\n\n[dependencies]\n{deps}\n[dev-dependencies]\nbrain-c = {{ path = \"../brain-c\" }}\n"),
+            &format!(
+                "[package]\nname = \"{name}\"\n\n[dependencies]\n{deps}\n[dev-dependencies]\nbrain-c = {{ path = \"../brain-c\" }}\n"
+            ),
         );
         put(&format!("crates/{name}/CLAUDE.md"), "@CONTEXT.md\n");
         put(
             &format!("crates/{name}/CONTEXT.md"),
-            &format!("# {name}\n\n## Inputs\n\n{inputs}\n\n## Process\n\n@../../processes/shared.md\n\n## Outputs\n\nx\n\n## Check\n\nx\n"),
+            &format!(
+                "# {name}\n\n## Inputs\n\n{inputs}\n\n## Process\n\n@../../processes/shared.md\n\n## Outputs\n\nx\n\n## Check\n\nx\n"
+            ),
         );
     }
     put(
@@ -257,9 +286,10 @@ fn every_crate_has_a_context_contract_and_imports_it() {
 fn a_contracts_inputs_are_its_brain_dependencies() {
     holds(input_faults, |root| {
         let p = root.join("crates/brain-b/Cargo.toml");
-        let text = read(&p)
-            .unwrap()
-            .replace("[dependencies]\n", "[dependencies]\nbrain-d = { path = \"../brain-d\" }\n");
+        let text = read(&p).unwrap().replace(
+            "[dependencies]\n",
+            "[dependencies]\nbrain-d = { path = \"../brain-d\" }\n",
+        );
         fs::write(p, text).unwrap()
     });
     holds(input_faults, |root| {
@@ -270,7 +300,8 @@ fn a_contracts_inputs_are_its_brain_dependencies() {
     });
     holds(input_faults, |root| {
         let p = root.join("crates/brain-b/Cargo.toml");
-        let text = read(&p).unwrap() + "\n[build-dependencies]\nbrain-d = { path = \"../brain-d\" }\n";
+        let text =
+            read(&p).unwrap() + "\n[build-dependencies]\nbrain-d = { path = \"../brain-d\" }\n";
         fs::write(p, text).unwrap()
     });
 }
@@ -306,7 +337,11 @@ fn each_crate_loads_the_processes_it_enforces() {
 #[test]
 fn the_architecture_router_and_each_contract_stay_small() {
     holds(size_faults, |root| {
-        fs::write(root.join("crates/brain-a/CONTEXT.md"), "x".repeat(CONTRACT_MAX + 1)).unwrap()
+        fs::write(
+            root.join("crates/brain-a/CONTEXT.md"),
+            "x".repeat(CONTRACT_MAX + 1),
+        )
+        .unwrap()
     });
     holds(size_faults, |root| {
         fs::write(root.join("ARCHITECTURE.md"), "x".repeat(ROUTER_MAX + 1)).unwrap()
@@ -322,10 +357,16 @@ fn the_router_keeps_what_every_crate_needs() {
     });
     holds(kept_faults, |root| {
         let p = root.join("ARCHITECTURE.md");
-        let text = read(&p).unwrap().replace(" GitHub's copy has been gone since November 2026.", "");
+        let text = read(&p)
+            .unwrap()
+            .replace(" GitHub's copy has been gone since November 2026.", "");
         fs::write(p, text).unwrap()
     });
     holds(kept_faults, |root| {
-        fs::write(root.join("CLAUDE.md"), "How the code fits together: `ARCHITECTURE.md`.\n").unwrap()
+        fs::write(
+            root.join("CLAUDE.md"),
+            "How the code fits together: `ARCHITECTURE.md`.\n",
+        )
+        .unwrap()
     });
 }
