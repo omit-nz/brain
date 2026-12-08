@@ -16,7 +16,7 @@ owner=robinslange
 # the package and bundle, the scripts the release workflow runs with its secrets, the keys a
 # release and an update are checked against, and what decides which checks, tests and toolchain
 # run.
-held='^(\.github/|\.githooks/|plugin/|pkg/|mcpb/|scripts/|crates/brain/src/keys/|\.config/|\.gitleaksignore$|rust-toolchain\.toml$)'
+held='^(\.github/|\.githooks/|plugin/|pkg/|mcpb/|scripts/|crates/brain/src/keys/|\.config/|\.gitleaksignore$|rust-toolchain(\.toml)?$)'
 
 # A name outside these may be quoted or cut by whatever reads it, so it is never trusted.
 plain='^[A-Za-z0-9._/-]+$'
@@ -38,16 +38,20 @@ decide() {
 
 # land <pr> <sha>: merges <pr> at <sha> if it may merge; fails when it does not.
 land() {
-  local pr=$1 sha=$2 view author draft base state status count files verdict tries=0
+  local pr=$1 sha=$2 view author draft base state status count head labelled files verdict tries=0
   # GitHub works out whether a pull request can merge after its checks finish, not with them.
   while :; do
-    view=$(gh pr view "$pr" --json author,isDraft,baseRefName,state,mergeStateStatus,changedFiles \
-      --jq '[.author.login, .isDraft, .baseRefName, .state, .mergeStateStatus, .changedFiles] | @tsv')
-    IFS=$'\t' read -r author draft base state status count <<<"$view"
+    view=$(gh pr view "$pr" --json author,isDraft,baseRefName,state,mergeStateStatus,changedFiles,headRefOid,labels \
+      --jq '[.author.login, .isDraft, .baseRefName, .state, .mergeStateStatus, .changedFiles, .headRefOid,
+             (.labels | any(.name == "automerge"))] | @tsv')
+    IFS=$'\t' read -r author draft base state status count head labelled <<<"$view"
     [ "$status" = UNKNOWN ] && [ $((tries += 1)) -lt 6 ] || break
     sleep "${AUTOMERGE_WAIT:-10}"
   done
   [ "$state" = OPEN ] || { echo "#$pr is $state"; return 1; }
+  # The list comes from search, which can lag a label taken off or a push.
+  [ "$labelled" = true ] || { echo "#$pr: hold: no longer labelled"; return 1; }
+  [ "$head" = "$sha" ] || { echo "#$pr: hold: moved past ${sha:0:7}"; return 1; }
   [ "$base" = main ] || { echo "#$pr: hold: into $base"; return 1; }
   # Any other state waits: a check still running, or one that failed.
   [ "$status" = CLEAN ] || { echo "#$pr is $status"; return 1; }
@@ -57,24 +61,25 @@ land() {
   files=$(gh api --paginate "repos/{owner}/{repo}/pulls/$pr/files" \
     --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')
   [ "$(grep -c . <<<"$files")" = "$count" ] || { echo "#$pr: hold: not every file listed"; return 1; }
-  verdict=$(tr '\t' '\n' <<<"$files" | { grep . || true; } | decide "$author" "$draft")
+  verdict=$(tr '\t' '\n' <<<"$files" | decide "$author" "$draft")
   echo "#$pr: $verdict"
   [ "$verdict" = merge ] || return 1
   # Called as a condition, so a failure here would not stop the script: say it and move on.
   gh pr merge "$pr" --merge --match-head-commit "$sha" || { echo "#$pr: the merge was refused"; return 1; }
-  gh pr comment "$pr" --body "Merged by automerge at ${sha:0:7}: labelled, ci passed on it, it was up to date with main, and it touches no workflow, hook, installer, key or release script."
+  gh pr comment "$pr" --body "Merged by automerge at ${sha:0:7}: labelled, ci passed on it, it was up to date with main, and it touches no workflow, hook, installer, key or release script." ||
+    die "#$pr merged, but saying so on it failed"
 }
 
 # Only what its author has said is ready to land carries the label: a spec or a feature still
 # awaiting its review or a ruling stays open however green it is. After one merge the rest are
 # behind main, so one is enough.
 sweep() {
-  local pr sha
-  while IFS=$'\t' read -r pr sha; do
-    land "$pr" "$sha" && return
-  done < <(gh pr list --state open --label automerge --json number,headRefOid \
+  local list pr sha
+  list=$(gh pr list --state open --label automerge --limit 100 --json number,headRefOid \
     --jq '.[] | [.number, .headRefOid] | @tsv')
-  return 0
+  while IFS=$'\t' read -r pr sha; do
+    [ -z "$pr" ] || ! land "$pr" "$sha" || return 0
+  done <<<"$list"
 }
 
 case ${1:-} in

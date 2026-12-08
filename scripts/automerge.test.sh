@@ -22,8 +22,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$asked" in
-  "pr list --state open --label automerge --json number,headRefOid --jq "*) answer=list ;;
-  "pr view "[0-9]*" --json author,isDraft,baseRefName,state,mergeStateStatus,changedFiles --jq "*)
+  "pr list --state open --label automerge --limit 100 --json number,headRefOid --jq "*) [ ! -f "$GH/listfail" ] || exit 1; answer=list ;;
+  "pr view "[0-9]*" --json author,isDraft,baseRefName,state,mergeStateStatus,changedFiles,headRefOid,labels --jq "*)
     pr=${asked#pr view }
     pr=${pr%% *}
     n=$(($(cat "$GH/views.$pr" 2>/dev/null || echo 0) + 1))
@@ -40,7 +40,7 @@ case "$asked" in
     answer=files.${pr%%/*}
     ;;
   "pr merge "*) [ ! -f "$GH/refuse" ] || exit 1; exit 0 ;;
-  "pr comment "*) exit 0 ;;
+  "pr comment "*) [ ! -f "$GH/commentfail" ] || exit 1; exit 0 ;;
   *) echo "gh stand-in: not expected: $asked" >&2; exit 1 ;;
 esac
 [ -f "$GH/$answer" ] || { echo "gh stand-in: nothing for $asked" >&2; exit 1; }
@@ -60,7 +60,7 @@ check() {
 
 # fresh: no pull request labelled.
 fresh() {
-  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/compare.* "$work"/files.* "$work/refuse"
+  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/compare.* "$work"/files.* "$work"/refuse "$work"/listfail "$work"/commentfail
   echo '[]' >"$work/list"
   : >"$work/log"
 }
@@ -76,9 +76,10 @@ pr() {
   printf '%s\n' "$@" |
     jq -R 'select(. != "") | split("\t") | {filename: .[0]} + (if .[1] then {previous_filename: .[1]} else {} end)' |
     jq -s . >"$work/files.$n"
-  jq -n --arg a "$author" --argjson d "$draft" --argjson c "$(jq length "$work/files.$n")" \
+  jq -n --arg a "$author" --argjson d "$draft" --argjson n "$n" --argjson c "$(jq length "$work/files.$n")" \
     '{author: {login: $a}, isDraft: $d, baseRefName: "main", state: "OPEN",
-      mergeStateStatus: "CLEAN", changedFiles: $c}' >"$work/view.$n"
+      mergeStateStatus: "CLEAN", changedFiles: $c,
+      headRefOid: "sha\($n)", labels: [{name: "automerge"}]}' >"$work/view.$n"
 }
 
 # view <number> <field> <value>: what gh pr view says of that pull request, one field changed.
@@ -108,7 +109,7 @@ check "with nothing labelled, nothing but the list is asked" "$(cat "$work/log" 
 
 for path in .github/workflows/ci.yml .githooks/pre-commit plugin/hooks.json scripts/install.sh \
   scripts/sign-macos.sh pkg/scripts/postinstall mcpb/manifest.json crates/brain/src/keys/release.pub \
-  crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore rust-toolchain.toml; do
+  crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore rust-toolchain.toml rust-toolchain; do
   fresh
   pr 7 robinslange false docs/rooms.md "$path"
   out=$(run)
@@ -205,6 +206,43 @@ run >/dev/null
 check "a held pull request does not stop the next" "$(merged 8)" 1
 check "and one merge is all a run makes" "$(merged 9)" 0
 check "nor is the one after it asked about" "$(grep -c ' 9 \|sha9\|pulls/9/' "$work/log" || true)" 0
+
+# Search can still list a pull request whose label was just taken off, or at its old head.
+fresh
+pr 7 robinslange false docs/rooms.md
+jq '.labels = []' "$work/view.7" >"$work/v" && mv "$work/v" "$work/view.7"
+check "a pull request no longer labelled is held" "$(run)" "#7: hold: no longer labelled"
+
+fresh
+pr 7 robinslange false docs/rooms.md
+view 7 headRefOid sha9
+check "a pull request that has moved past its listed head is held" "$(run)" "#7: hold: moved past sha7"
+
+fresh
+pr 7 robinslange-x false docs/rooms.md
+check "an author whose name only starts like Robin's is held" "$(run)" "#7: hold: opened by robinslange-x"
+
+fresh
+pr 7 robinslange false docs/rooms.md
+touch "$work/listfail"
+check "a list that fails fails the run" "$(run >/dev/null 2>&1 && echo passed || echo failed)" failed
+
+fresh
+pr 7 robinslange false docs/rooms.md
+pr 8 robinslange false docs/sessions.md
+touch "$work/commentfail"
+check "a merge it cannot say so on fails the run" "$(run >/dev/null 2>&1 && echo passed || echo failed)" failed
+check "and stops there" "$(merged 8)" 0
+
+# Five times UNKNOWN is waited out; the sixth is not.
+fresh
+pr 7 robinslange false docs/rooms.md
+cp "$work/view.7" "$work/view.7.6"
+view 7 mergeStateStatus UNKNOWN
+for n in 1 2 3 4 5; do cp "$work/view.7" "$work/view.7.$n"; done
+cp "$work/view.7.6" "$work/view.7"
+run >/dev/null
+check "a merge GitHub works out on the sixth look is merged" "$(merged 7)" 1
 
 # A path that only starts like a held one is not held.
 check "a look-alike path is merged" "$(printf 'docs/scripts/x.md\n' | "$automerge" decide robinslange false)" merge
