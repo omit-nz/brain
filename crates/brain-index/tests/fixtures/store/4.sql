@@ -169,7 +169,7 @@ CREATE TABLE items (
 );
 CREATE TABLE item_keys (
     item INTEGER NOT NULL REFERENCES items(id),
-    kind TEXT NOT NULL CHECK (kind IN ('company', 'note', 'app', 'release', 'flag')),
+    kind TEXT NOT NULL CHECK (kind IN ('company', 'note', 'app', 'release', 'flag', 'person')),
     value TEXT NOT NULL
 );
 CREATE TABLE item_measures (

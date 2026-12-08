@@ -2333,10 +2333,10 @@ fn the_sources_tables_refuse_what_the_spec_rules_out() {
             [kind],
         )
     };
-    for kind in ["company", "note", "app", "release", "flag"] {
+    for kind in ["company", "note", "app", "release", "flag", "person"] {
         key(kind).unwrap();
     }
-    assert!(key("person").is_err(), "a key kind the spec does not name");
+    assert!(key("email").is_err(), "a key kind the spec does not name");
     let measure = |end: &str| {
         c.execute(
             "INSERT INTO item_measures(feed, item, name, dims, window, window_start, window_end,
