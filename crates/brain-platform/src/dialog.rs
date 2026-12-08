@@ -36,15 +36,25 @@ pub fn supported() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// The program a debug build with `BRAIN_TEST_DIALOG=<program>` runs in the window's place.
+fn stand_in() -> Option<PathBuf> {
+    cfg!(debug_assertions)
+        .then(|| std::env::var_os("BRAIN_TEST_DIALOG"))
+        .flatten()
+        .map(PathBuf::from)
+}
+
+/// Whether `ask` has anything to open: a window, or the program in its place.
+pub fn can_ask() -> bool {
+    supported() || stand_in().is_some()
+}
+
 /// Opens the window and waits for the answer. A debug build with `BRAIN_TEST_DIALOG=<program>`
 /// runs that program with the title, text and label instead.
 pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
     let args = osascript_args(ask);
-    if let Some(stub) = cfg!(debug_assertions)
-        .then(|| std::env::var_os("BRAIN_TEST_DIALOG"))
-        .flatten()
-    {
-        return run(&PathBuf::from(stub), &args[2..], true);
+    if let Some(stub) = stand_in() {
+        return run(&stub, &args[2..], true);
     }
     if !supported() {
         return Err(io::Error::new(

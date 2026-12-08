@@ -228,6 +228,65 @@ fn a_runtime_that_cannot_be_loaded_is_named_not_waited_on() {
     assert!(err.contains(&bogus.display().to_string()), "{err}");
 }
 
+/// A library that loads, built with the system's C compiler, that says `reported` as its ONNX
+/// Runtime version, or has no ONNX Runtime entry point at all when it says none.
+#[cfg(unix)]
+fn fake_runtime(dir: &std::path::Path, reported: Option<&str>) -> std::path::PathBuf {
+    let source = match reported {
+        Some(v) => format!(
+            "#include <stddef.h>\n\
+             typedef struct {{ const void *(*GetApi)(unsigned); const char *(*GetVersionString)(void); }} Base;\n\
+             static const void *api(unsigned v) {{ (void)v; return NULL; }}\n\
+             static const char *version(void) {{ return \"{v}\"; }}\n\
+             static const Base base = {{api, version}};\n\
+             const Base *OrtGetApiBase(void) {{ return &base; }}\n"
+        ),
+        None => "int not_onnx_runtime(void) { return 0; }\n".to_string(),
+    };
+    let c = dir.join("fake.c");
+    fs::write(&c, source).unwrap();
+    let lib = dir.join(format!(
+        "libonnxruntime-{}.dylib",
+        reported.unwrap_or("none")
+    ));
+    let built = std::process::Command::new("cc")
+        .args(["-shared", "-o"])
+        .arg(&lib)
+        .arg(&c)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    lib
+}
+
+/// The ort crate builds its error inside its own one-time setup and waits on itself, so a runtime
+/// older than it takes, or one that is not ONNX Runtime at all, is refused here by name.
+#[cfg(unix)]
+#[test]
+fn a_runtime_the_ort_crate_cannot_take_is_named_not_waited_on() {
+    let dir = tempfile::tempdir().unwrap();
+    for (reported, said) in [
+        (Some("1.20.0"), "version \"1.20.0\""),
+        (Some("2.0.0"), "version \"2.0.0\""),
+        (Some(""), "version \"\""),
+        (None, "not ONNX Runtime"),
+    ] {
+        let lib = fake_runtime(dir.path(), reported);
+        // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
+        unsafe { std::env::set_var("ORT_DYLIB_PATH", &lib) };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(embed::runtime().err().map(|e| format!("{e:#}")));
+        });
+        let err = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("embed::runtime waited on {said}"))
+            .unwrap_or_else(|| panic!("embed::runtime accepted {said}"));
+        assert!(err.contains(said), "{err}");
+        assert!(err.contains(&lib.display().to_string()), "{err}");
+    }
+}
+
 #[test]
 fn the_hash_embedder_is_deterministic_and_sized() {
     let h = HashEmbedder::new(16);
@@ -359,4 +418,78 @@ fn a_vector_of_another_model_is_made_again() {
         f.count("SELECT count(*) FROM vectors WHERE model = 'hash'"),
         3
     );
+}
+
+fn copy_vault(from: &Fixture, to: &Fixture) {
+    for entry in fs::read_dir(from.vault.path()).unwrap() {
+        let p = entry.unwrap().path();
+        fs::copy(&p, to.vault.path().join(p.file_name().unwrap())).unwrap();
+    }
+}
+
+#[test]
+fn vectors_taken_from_another_index_are_not_made_again() {
+    let first = Fixture::with_notes(2);
+    let mut idx = first.indexed();
+    let hash = HashEmbedder::new(8);
+    idx.embed_pending(&hash, 10, crate::today()).unwrap();
+
+    let second = Fixture::new();
+    copy_vault(&first, &second);
+    second.put("n001.md", "note number 1 corrected\n");
+    let mut other = second.index();
+    second.pass(&mut other);
+    let taken = other.take_vectors(first.data.path(), "hash").unwrap();
+    assert_eq!(taken, 1);
+    let e = other.embed_pending(&hash, 10, crate::today()).unwrap();
+    assert_eq!((e.done, e.pending), (1, 0));
+}
+
+#[test]
+fn a_retired_vector_is_not_taken() {
+    let first = Fixture::with_notes(2);
+    let mut idx = first.indexed();
+    let hash = HashEmbedder::new(8);
+    idx.embed_pending(&hash, 10, crate::today()).unwrap();
+
+    let second = Fixture::new();
+    copy_vault(&first, &second);
+    second.put("n001.md", "note number 1 corrected\n");
+    let mut other = second.index();
+    second.pass(&mut other);
+    other.take_vectors(first.data.path(), "hash").unwrap();
+    let held: i64 = rusqlite::Connection::open(second.db())
+        .unwrap()
+        .query_row("SELECT count(*) FROM vectors", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 1);
+}
+
+#[test]
+fn a_counter_counts_past_the_models_window() {
+    use tokenizers::models::wordlevel::WordLevel;
+    use tokenizers::pre_tokenizers::whitespace::Whitespace;
+    use tokenizers::{Tokenizer, TruncationParams};
+
+    let vocab = (0..10).map(|i| (format!("w{i}"), i)).collect();
+    let model = WordLevel::builder()
+        .vocab(vocab)
+        .unk_token("w0".into())
+        .build()
+        .unwrap();
+    let mut tokenizer = Tokenizer::new(model);
+    tokenizer.with_pre_tokenizer(Some(Whitespace {}));
+    tokenizer
+        .with_truncation(Some(TruncationParams {
+            max_length: 4,
+            ..Default::default()
+        }))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tokenizer.json");
+    tokenizer.save(&path, false).unwrap();
+
+    let count = embed::token_counter(&path).unwrap();
+    assert_eq!(count("w1 w2 w3 w4 w5 w6 w7 w8 w9 w1"), 10);
+    assert_eq!(count(""), 0);
 }

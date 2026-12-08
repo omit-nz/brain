@@ -94,7 +94,7 @@ impl Daemon {
         self.stderr.lock().unwrap().clone()
     }
 
-    fn passes(&self) -> usize {
+    pub(crate) fn passes(&self) -> usize {
         self.stderr()
             .lines()
             .filter(|l| l.starts_with("pass "))
@@ -1536,6 +1536,16 @@ fn a_folder_moved_into_the_trash_is_not_followed() {
 }
 
 #[test]
+fn a_slip_tick_while_the_folder_is_away_is_no_failure() {
+    let (h, root) = movable();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "100")]);
+    d.wait_for_passes(1);
+    fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
+    said_waiting(&d);
+    assert!(!d.stderr().contains("slips failed"), "{}", d.stderr());
+}
+
+#[test]
 fn a_daemon_waiting_for_its_folder_takes_a_new_one() {
     let (h, root) = movable();
     h.run(&["index"]);
@@ -1859,4 +1869,210 @@ fn update_waits_for_the_daemon() {
     assert!(!said.contains("Search will find it"), "{said}");
     let v = h.json(&["search", "--json", "albatrosses"]);
     assert_eq!(v["hits"][0]["path"], rel, "{v}");
+}
+
+/// A copy of the notes with no mark, which a hand-edited config names after the recorded folder is
+/// gone: the pass cannot tell it from the vault moved, and only a person can say.
+fn unmarked_copy_named_by_the_config(h: &Home, root: &std::path::Path) {
+    fs::create_dir(root.join("copy")).unwrap();
+    for entry in fs::read_dir(root.join("old")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != ".brain" && entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), root.join("copy").join(entry.file_name())).unwrap();
+        }
+    }
+    fs::remove_dir_all(root.join("old")).unwrap();
+    let config = h.home.path().join("config/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let old = root.join("old").to_str().unwrap().to_string();
+    assert!(text.contains(&old), "{text}");
+    fs::write(
+        &config,
+        text.replace(&old, root.join("copy").to_str().unwrap()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_by_status_once() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let d = Daemon::start(&h);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    let said = h.run(&["status"]);
+    assert_eq!(
+        said.matches("looks like your vault moved").count(),
+        1,
+        "{said}"
+    );
+    // Two retries later, each failing the same way, it is not said again.
+    std::thread::sleep(Duration::from_secs(14));
+    assert!(!h.run(&["status"]).contains("looks like your vault moved"));
+}
+
+/// What a session is given at its start, with its folder at `cwd`.
+fn doubt_session_start(h: &Home, cwd: &std::path::Path) -> String {
+    let payload =
+        json!({ "session_id": "s-1", "cwd": cwd, "transcript_path": cwd.join("t.jsonl") });
+    let out = h
+        .brain()
+        .args(["hook", "session-start"])
+        .write_stdin(payload.to_string())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_to_the_next_session_once() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let d = Daemon::start(&h);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    let said = doubt_session_start(&h, &root);
+    assert!(said.contains("looks like your vault moved"), "{said}");
+    assert!(!doubt_session_start(&h, &root).contains("looks like your vault moved"));
+}
+
+#[test]
+fn a_doubt_left_by_an_earlier_daemon_is_taken_back_by_the_first_pass_that_goes_through() {
+    let (h, _) = movable();
+    h.run(&["index"]);
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .raise(
+            brain_index::store::DOUBT,
+            "the copy looks like your vault moved",
+        )
+        .unwrap();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let said = h.run(&["status"]);
+    assert!(!said.contains("looks like your vault moved"), "{said}");
+}
+
+#[test]
+fn a_doubt_a_later_pass_settles_is_not_said_after() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let d = Daemon::start(&h);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    // The recorded folder is there again, so the copy is a vault of its own and a pass goes through.
+    fs::create_dir(root.join("old")).unwrap();
+    until(
+        "a pass that went through",
+        || d.stderr().contains("\npass ") && d.stderr().contains(" added"),
+        || d.stderr(),
+    );
+    assert!(
+        !h.run(&["status"]).contains("looks like your vault moved"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// The daemon raises an ask nobody was shown on its own clock, with no session asking it to.
+#[test]
+fn the_daemon_raises_a_slip_on_its_own() {
+    let h = Home::new();
+    h.init();
+    let ago =
+        |hours: i64| (SystemClock.now() - jiff::SignedDuration::from_hours(hours)).to_string();
+    let run = |now: String, args: &[&str]| {
+        let mut all = vec!["--now", now.as_str()];
+        all.extend_from_slice(args);
+        h.run(&all)
+    };
+    run(ago(4), &["slips", "tick"]);
+    run(
+        ago(4),
+        &["room", "post", "--room", "lane-ana", "--as", "ana", "up"],
+    );
+    run(
+        ago(4),
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    let posted = run(
+        ago(3),
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For ana: the export is in.",
+        ],
+    );
+    assert!(posted.contains("copied to lane-ana"), "{posted}");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "200")]);
+    let slips = || {
+        fs::read_dir(h.vault.path().join("rooms/lane-bo"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            // The daemon's temporary files come and go while it writes.
+            .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+            .filter(|p| fs::read_to_string(p).unwrap().contains("slip_of: "))
+            .count()
+    };
+    until("a slip", || slips() == 1, || d.stderr());
+    // Ticks go on every 200 ms, and raise it once.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(slips(), 1, "{}", d.stderr());
+    assert_eq!(
+        d.stderr().matches("slips: 1 posted").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+/// CPU seconds `pid` has used, as `ps` prints them (`1:02.50` on macOS, `00:01:02` on Linux).
+#[cfg(unix)]
+fn cpu_seconds(pid: u32) -> f64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .trim()
+        .split(':')
+        .fold(0.0, |total, part| {
+            total * 60.0 + part.parse::<f64>().unwrap()
+        })
+}
+
+/// A tick that runs past the next is waited on, not spun for: the loop sleeps until something
+/// else is due.
+#[cfg(unix)]
+#[test]
+fn a_tick_held_up_costs_the_daemon_no_cpu() {
+    let h = Home::new();
+    h.init();
+    let data = h.home.path().join("data");
+    let _held = brain_platform::fs::Lock::acquire(&data.join("slips.lock")).unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "100")]);
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(1));
+    let before = cpu_seconds(d.child.id());
+    std::thread::sleep(Duration::from_secs(3));
+    let used = cpu_seconds(d.child.id()) - before;
+    assert!(used < 1.0, "{used} CPU seconds in 3: {}", d.stderr());
 }

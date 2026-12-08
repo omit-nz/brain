@@ -11,6 +11,9 @@ const LAYERS: &[&str] = &[
     "brain-platform",
     "brain-note",
     "brain-index",
+    "brain-hours",
+    "brain-release",
+    "brain-serve",
     "brain-reflex",
     "brain",
     "brain-usage",
@@ -86,6 +89,17 @@ fn repo_sources() -> Vec<Source> {
     }
     assert!(!out.is_empty(), "no production sources found");
     out
+}
+
+/// The root manifest's `[workspace.dependencies]`.
+fn workspace_dependencies() -> toml::Table {
+    let text = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    let mut root: toml::Table = text.parse().unwrap();
+    let workspace = root.remove("workspace").and_then(|w| w.as_table().cloned());
+    workspace
+        .and_then(|mut w| w.remove("dependencies"))
+        .and_then(|d| d.as_table().cloned())
+        .unwrap()
 }
 
 fn repo_manifests() -> Vec<(String, toml::Table)> {
@@ -700,4 +714,177 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
         ),
     ];
     assert_eq!(folder_compares(&fine), Vec::<String>::new());
+}
+
+const USAGE_RS: &str = "crates/brain/src/usage.rs";
+
+/// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
+/// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no
+/// HTTP client but the usage report's. A model stage comes only with the person's yes in a
+/// window, so the first one fails here until its own spec moves this rule. It reads text: a name
+/// in one file and its flag in another get past it, which `http_clients` does not need to care
+/// about, since a crate with no client reaches no host.
+fn model_doors(sources: &[Source]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources {
+        for door in ["api.anthropic.com", "/v1/messages"] {
+            if s.text.contains(door) {
+                out.push(format!("{}: names {door}", s.path));
+            }
+        }
+        if ["\"claude\"", "/claude\"", "/claude-code\""]
+            .iter()
+            .any(|n| s.text.contains(n))
+            && ["\"-p\"", "\"--print\""].iter().any(|f| s.text.contains(f))
+        {
+            out.push(format!("{}: runs claude to print an answer", s.path));
+        }
+        if s.path != USAGE_RS && s.text.contains("reqwest") {
+            out.push(format!("{}: an HTTP client outside {USAGE_RS}", s.path));
+        }
+    }
+    out
+}
+
+/// Crates that speak HTTP as a client.
+const HTTP_CLIENTS: [&str; 8] = [
+    "reqwest",
+    "ureq",
+    "hyper",
+    "isahc",
+    "attohttpc",
+    "minreq",
+    "surf",
+    "curl",
+];
+
+/// Only `brain` lists an HTTP client, and only the one its usage report is held to, by its name
+/// or renamed, in its own manifest or the workspace's table. A client another dependency brings
+/// along (self_update's, in `brain`) is not read here.
+fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) -> Vec<String> {
+    fn listed(workspace: &toml::Table, table: &toml::Table, out: &mut Vec<String>) {
+        for (key, value) in table {
+            let Some(inner) = value.as_table() else {
+                continue;
+            };
+            if key.ends_with("dependencies") {
+                // A dependency renamed is the crate its `package` names, where it is declared.
+                out.extend(inner.iter().map(|(dep, spec)| {
+                    let inherited = spec.get("workspace").and_then(toml::Value::as_bool);
+                    let declared = match inherited {
+                        Some(true) => workspace.get(dep).unwrap_or(spec),
+                        _ => spec,
+                    };
+                    let package = declared.get("package").and_then(toml::Value::as_str);
+                    package.unwrap_or(dep).to_string()
+                }));
+            } else {
+                listed(workspace, inner, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (name, m) in manifests {
+        let mut deps = Vec::new();
+        listed(workspace, m, &mut deps);
+        for dep in deps.iter().filter(|d| HTTP_CLIENTS.contains(&d.as_str())) {
+            if name != "brain" || dep != "reqwest" {
+                out.push(format!("{name}: lists the HTTP client {dep}"));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn only_brain_lists_an_http_client() {
+    assert_eq!(
+        http_clients(&workspace_dependencies(), &repo_manifests()),
+        Vec::<String>::new()
+    );
+    let workspace: toml::Table = "web = { package = \"reqwest\", version = \"0.13\" }"
+        .parse()
+        .unwrap();
+    let planted = [
+        manifest("brain-hours", "[dependencies]\nureq = \"3\""),
+        manifest(
+            "brain-index",
+            "[dev-dependencies]\nreqwest.workspace = true",
+        ),
+        manifest(
+            "brain-platform",
+            "[target.'cfg(unix)'.dependencies]\nhyper = \"1\"",
+        ),
+        manifest("brain", "[dependencies]\nisahc = \"1\""),
+        manifest(
+            "brain-hours",
+            "[dependencies]\nweb = { package = \"reqwest\", version = \"0.13\" }",
+        ),
+        manifest("brain-index", "[dependencies]\nweb.workspace = true"),
+    ];
+    assert_eq!(http_clients(&workspace, &planted).len(), 6);
+    let kept = [manifest(
+        "brain",
+        "[dependencies]\nreqwest.workspace = true\nserde = \"1\"",
+    )];
+    assert_eq!(http_clients(&workspace, &kept), Vec::<String>::new());
+}
+
+#[test]
+fn no_model_endpoint_in_sources() {
+    assert_eq!(model_doors(&repo_sources()), Vec::<String>::new());
+    let planted = [
+        src(
+            "brain",
+            "crates/brain/src/a.rs",
+            "\"https://api.anthropic.com\"",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/b.rs",
+            "url.push_str(\"/v1/messages\")",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/c.rs",
+            "Command::new(\"claude\").args([\"-p\", q])",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/d.rs",
+            "Command::new(\"claude\").arg(\"--print\")",
+        ),
+        src(
+            "brain-hours",
+            "crates/brain-hours/src/e.rs",
+            "reqwest::blocking::Client::new()",
+        ),
+        // The program's name held apart from the call that runs it.
+        src(
+            "brain",
+            "crates/brain/src/f.rs",
+            "const CLAUDE: &str = \"claude\";\nCommand::new(CLAUDE).arg(flag(\"-p\"))",
+        ),
+        // By the path it is installed at, as the daemon must, and through npx.
+        src(
+            "brain",
+            "crates/brain/src/g.rs",
+            "Command::new(home.join(\".local/bin/claude\")).args([\"-p\", q])",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/h.rs",
+            "Command::new(\"npx\").args([\"@anthropic-ai/claude-code\", \"--print\", q])",
+        ),
+    ];
+    assert_eq!(model_doors(&planted).len(), 8);
+    let kept = [
+        src(
+            "brain",
+            "crates/brain/src/connect.rs",
+            "Command::new(\"claude\").args([\"mcp\", \"add\"])",
+        ),
+        src("brain", USAGE_RS, "reqwest::blocking::Client::builder()"),
+    ];
+    assert_eq!(model_doors(&kept), Vec::<String>::new());
 }

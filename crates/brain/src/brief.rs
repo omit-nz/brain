@@ -110,8 +110,8 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             index => index?,
         };
         let unsaid = index.notices(Door::Session)?;
-        for (kind, _) in &unsaid {
-            if let Err(e) = index.said(kind, Door::Session) {
+        for (kind, text) in &unsaid {
+            if let Err(e) = index.said(kind, Door::Session, text) {
                 eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
             }
         }
