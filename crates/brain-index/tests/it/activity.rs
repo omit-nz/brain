@@ -512,9 +512,6 @@ mod stuck {
         a.tie(&tie("c", "need", "#c")).unwrap();
         a.untie("k", "need").unwrap();
         assert_eq!(a.ties_of("k").unwrap(), vec![tie("a", "replaces", "")]);
-        a.tie(&tie("b", "need", "#b")).unwrap();
-        a.untie_name("#b").unwrap();
-        assert_eq!(a.ties_of("k").unwrap(), vec![tie("a", "replaces", "")]);
     }
 
     #[test]
@@ -617,6 +614,15 @@ mod stuck {
         assert_eq!(a.need("need:gst").unwrap(), Some(n.clone()));
         assert_eq!(a.needs_naming("pr #1198").unwrap(), vec![n.clone()]);
         assert_eq!(a.needs_naming("#77").unwrap(), vec![]);
+        let mut muller = n.clone();
+        muller.key = "need:muller".into();
+        muller.text = "Müller quote".into();
+        a.put_need(&muller).unwrap();
+        assert_eq!(
+            a.needs_naming("MÜLLER QUOTE").unwrap(),
+            vec![muller.clone()]
+        );
+        a.drop_need("need:muller").unwrap();
         let mut done = n.clone();
         done.status = "done".into();
         a.put_need(&done).unwrap();
@@ -683,6 +689,8 @@ mod stuck {
         a.set_holds(id, "AskWent", &holds).unwrap();
         a.mark_stuck_posting(id, Some("squads")).unwrap();
         a.mark_stuck_posted(id, t(7)).unwrap();
+        // A second mark, as a crash check may make, keeps the first post time.
+        a.mark_stuck_posted(id, t(9)).unwrap();
         let s = &a.open_stuck().unwrap()[0];
         assert_eq!((s.reason.as_str(), &s.holds), ("AskWent", &holds));
         assert_eq!(
@@ -709,19 +717,21 @@ mod stuck {
         assert_eq!(a.case(id).unwrap(), Some(c));
     }
 
+    /// The activity migrations of the last release, 0.8.0.
+    const RELEASED: &[&str] = &[
+        include_str!("../../migrations/activity/0001_activity.sql"),
+        include_str!("../../migrations/activity/0002_sends.sql"),
+        include_str!("../../migrations/activity/0003_misses.sql"),
+        include_str!("../../migrations/activity/0004_one_gap_a_question.sql"),
+        include_str!("../../migrations/activity/0005_slips.sql"),
+    ];
+
     #[test]
     fn activity_from_a_newer_brain_is_refused_as_newer() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("activity.db");
         Activity::open(&path).unwrap();
-        let released: &[&str] = &[
-            include_str!("../../migrations/activity/0001_activity.sql"),
-            include_str!("../../migrations/activity/0002_sends.sql"),
-            include_str!("../../migrations/activity/0003_misses.sql"),
-            include_str!("../../migrations/activity/0004_one_gap_a_question.sql"),
-            include_str!("../../migrations/activity/0005_slips.sql"),
-        ];
-        let err = brain_index::db::open(&path, released, brain_index::db::Durability::Normal)
+        let err = brain_index::db::open(&path, RELEASED, brain_index::db::Durability::Normal)
             .err()
             .expect("refused");
         assert!(
@@ -738,6 +748,12 @@ mod stuck {
         let err = Activity::open_current(&path, busy).err().expect("missing");
         assert!(err.downcast_ref::<brain_index::store::Updating>().is_some());
         assert!(!path.exists());
+        // A store the last release made is not migrated by a reader.
+        let old = dir.path().join("old.db");
+        drop(brain_index::db::open(&old, RELEASED, brain_index::db::Durability::Normal).unwrap());
+        let err = Activity::open_current(&old, busy).err().expect("behind");
+        assert!(err.downcast_ref::<brain_index::store::Updating>().is_some());
+        assert!(Activity::open_current(&old, busy).is_err());
         Activity::open(&path)
             .unwrap()
             .put_work(&work("a", Some(t(1))))

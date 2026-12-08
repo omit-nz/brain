@@ -48,6 +48,8 @@ mod tests {
     #[test]
     fn limit_is_the_90th_percentile_of_waits() {
         assert_eq!(limit(h(2), &one_to(20)), h(18));
+        // Nearest rank rounds up: 0.9 of 21 is 18.9, the 19th.
+        assert_eq!(limit(h(2), &one_to(21)), h(19));
         assert_eq!(limit(h(1), &one_to(50)), h(45));
     }
 

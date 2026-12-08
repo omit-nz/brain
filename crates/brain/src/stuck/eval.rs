@@ -199,6 +199,15 @@ mod tests {
         let f = facts(&act, &n, None).unwrap();
         assert!(f.asked && f.ties_open);
         assert_eq!(f.need.map(|n| n.review_start), Some(t(48)));
+
+        // Its tied item closed: it ties nothing open.
+        act.put_work(&row_of(&Item { open: false, ..x.clone() }, "pr:1", None))
+            .unwrap();
+        assert!(!facts(&act, &n, None).unwrap().ties_open);
+
+        // A status other than open, as a hand-written file may say, is no ask.
+        act.put_need(&need("need:c", "waiting", None)).unwrap();
+        assert!(!facts(&act, &n, None).unwrap().asked);
     }
 
     #[test]

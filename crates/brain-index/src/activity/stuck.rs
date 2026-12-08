@@ -262,10 +262,11 @@ impl Activity {
     /// The open needs whose text holds `name` in any case. The caller keeps those that name it
     /// at word edges.
     pub fn needs_naming(&self, name: &str) -> anyhow::Result<Vec<NeedRow>> {
-        self.needs_where(
-            "status = 'open' AND instr(lower(text), lower(?1)) > 0 ORDER BY key",
-            [name],
-        )
+        // SQLite's lower() folds ASCII only; a name is matched in any case, Unicode included.
+        let name = name.to_lowercase();
+        let mut open = self.needs_where("status = 'open' ORDER BY key", [])?;
+        open.retain(|n| n.text.to_lowercase().contains(&name));
+        Ok(open)
     }
 
     pub fn tie(&self, t: &Tie) -> anyhow::Result<()> {
@@ -282,13 +283,6 @@ impl Activity {
             "DELETE FROM ties WHERE key = ?1 AND kind = ?2",
             params![key, kind],
         )?;
-        Ok(())
-    }
-
-    /// Drops every tie made by `name`.
-    pub fn untie_name(&self, name: &str) -> anyhow::Result<()> {
-        self.conn
-            .execute("DELETE FROM ties WHERE name = ?1", [name])?;
         Ok(())
     }
 
