@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,24 @@ fn settled(vault: &Vault, p: &Post) -> bool {
             .map_or(true, |t| t.elapsed().map_or(true, |age| age >= SETTLE))
 }
 
+/// One room a reader hears: its posts are printed only while the room's watch mark holds `mark`.
+#[derive(Clone)]
+pub(crate) struct Follow {
+    pub room: String,
+    pub reader: String,
+    pub named: bool,
+    pub mark: String,
+}
+
+/// What a follow does when its mark has been taken by a newer reader under its name.
+pub(crate) enum Lost {
+    /// Say so and stop hearing anything: `brain room watch`.
+    Stop,
+    /// Say so once and go on hearing the other follows: a session's listener, whose follow may be
+    /// taken back by a later join of its own.
+    Skip,
+}
+
 /// Writes each unseen post `keep` takes to `out` as one line, then again on every change to the
 /// room's folder, until the reader goes, a newer watch under the same name takes over, or, with
 /// `once`, a line was written. A post is marked seen only once its line is written, and the
@@ -81,23 +99,51 @@ pub fn watch(
 ) -> anyhow::Result<()> {
     room::check_room(name)?;
     room::check_name(reader)?;
-    let dir = room::folder(name);
-    room::refuse_link(vault, Path::new(room::ROOMS))?;
-    room::refuse_link(vault, &dir)?;
-    // The newest watch under a name wins: each read and each line first checks this still holds
-    // its own mark.
+    // The newest watch under a name wins: each read and each line first checks the mark is still
+    // its own.
     let mark = uuid::Uuid::now_v7().to_string();
-    let marked = room::reader_file(name, reader, "watch");
     create_dir_private(data)?;
-    write_atomic(data, &marked, mark.as_bytes(), Privacy::Private)?;
-    let ours = || fs::read(data.join(&marked)).ok().as_deref() == Some(mark.as_bytes());
-    let gave_way = || {
-        let _ = writeln!(
-            io::stderr(),
-            "a newer watch for {reader} in {name} took over"
-        );
+    write_atomic(
+        data,
+        &room::reader_file(name, reader, "watch"),
+        mark.as_bytes(),
+        Privacy::Private,
+    )?;
+    let follow = Follow {
+        room: name.to_string(),
+        reader: reader.to_string(),
+        named,
+        mark,
     };
+    hear(
+        vault,
+        data,
+        &mut || vec![follow.clone()],
+        None,
+        Lost::Stop,
+        once,
+        &format!("watching {name} as {reader}"),
+        clock,
+        out,
+    )
+}
 
+/// What `watch` does for one room, for every room `follows` gives, through one watcher. `follows`
+/// is asked again whenever anything in `also`'s folder changes and at every re-read. `ready` is
+/// said on stderr once the first read of every follow is done, so a post made after it is never
+/// half-read by that read.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hear(
+    vault: &Vault,
+    data: &Path,
+    follows: &mut dyn FnMut() -> Vec<Follow>,
+    also: Option<&Path>,
+    lost: Lost,
+    once: bool,
+    ready: &str,
+    clock: &dyn Clock,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
     let (tx, rx) = mpsc::channel();
     let mut watcher = notify::RecommendedWatcher::new(
         tx,
@@ -105,129 +151,198 @@ pub fn watch(
             .with_event_kinds(EventKindMask::CORE)
             .with_follow_symlinks(false),
     )?;
-    // The room never made here, since a person who removed it meant it: the rooms folder is
+    let rooms = vault.root.join(room::ROOMS);
+    let also_in = also.and_then(Path::parent);
+    // A room is never made here, since a person who removed it meant it: the rooms folder is
     // watched for the room to come, and the vault for the rooms folder. inotify watches a folder,
     // not a path, so each is watched again whenever one of them comes or goes.
-    let rooms = vault.root.join(room::ROOMS);
-    let root = vault.root.join(&dir);
-    let arm = |w: &mut notify::RecommendedWatcher| -> notify::Result<()> {
-        for at in [&vault.root, &rooms, &root] {
-            let _ = w.unwatch(at);
+    let arm = |w: &mut notify::RecommendedWatcher, roots: &[PathBuf]| -> notify::Result<()> {
+        let _ = w.unwatch(&vault.root);
+        let _ = w.unwatch(&rooms);
+        for root in roots {
+            let _ = w.unwatch(root);
+            watch_if_there(w, root);
         }
-        watch_if_there(w, &root);
         if !watch_if_there(w, &rooms) {
             w.watch(&vault.root, RecursiveMode::NonRecursive)?;
         }
+        if let Some(at) = also_in {
+            let _ = w.unwatch(at);
+            watch_if_there(w, at);
+        }
         Ok(())
     };
-    arm(&mut watcher)?;
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
+    let denied = |e: &anyhow::Error| {
+        e.chain().any(|c| {
+            c.downcast_ref::<io::Error>()
+                .is_some_and(|io| io.kind() == io::ErrorKind::PermissionDenied)
+        })
+    };
 
+    let mut current: Vec<Follow> = Vec::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    // Each follow's room and reader once it has said it gave way, denied a read, or could not be
+    // heard, so each is said once.
+    let mut said: std::collections::HashSet<(String, String, &'static str)> = Default::default();
+    let mut load = |said: &mut std::collections::HashSet<(String, String, &'static str)>|
+     -> anyhow::Result<Vec<Follow>> {
+        let mut kept = Vec::new();
+        for f in follows() {
+            let fine = room::check_room(&f.room)
+                .and_then(|()| room::check_name(&f.reader))
+                .and_then(|()| room::refuse_link(vault, Path::new(room::ROOMS)))
+                .and_then(|()| room::refuse_link(vault, &room::folder(&f.room)));
+            match (fine, &lost) {
+                (Ok(()), _) => kept.push(f),
+                (Err(e), Lost::Stop) => return Err(e),
+                (Err(e), Lost::Skip) => {
+                    if said.insert((f.room.clone(), f.reader.clone(), "bad")) {
+                        let _ = writeln!(io::stderr(), "not hearing {}: {e:#}", f.room);
+                    }
+                }
+            }
+        }
+        Ok(kept)
+    };
+    let mut reload = true;
     let mut printed = false;
-    let mut said_watching = false;
-    let mut said_denied = false;
+    let mut said_ready = false;
     loop {
-        // Set when a post was left for the rest of its write, so the watch reads again once it
+        if reload {
+            current = load(&mut said)?;
+            roots = current
+                .iter()
+                .map(|f| vault.root.join(room::folder(&f.room)))
+                .collect();
+            arm(&mut watcher, &roots)?;
+            reload = false;
+        }
+        // Set when a post was left for the rest of its write, so the room is read again once it
         // has had time to settle rather than at the next re-read.
         let unsettled = std::cell::Cell::new(false);
-        loop {
-            if !ours() {
-                gave_way();
-                return Ok(());
-            }
-            // Each post's file, its line and the ask it puts to the reader; a post of the
-            // reader's own has no line.
-            let read = room::read_new(
-                vault,
-                data,
-                name,
-                reader,
-                clock.now(),
-                |p| {
-                    let wait = !settled(vault, p);
-                    unsettled.set(unsettled.get() || wait);
-                    !wait && keep(p, reader, named)
-                },
-                |page| {
-                    let lines: Vec<_> = page
-                        .posts
-                        .iter()
-                        .map(|p| {
-                            let line =
-                                (!own(p, reader)).then(|| fence_post(p).replace('\n', "&#10;"));
-                            (p.file.clone(), line, slips::asked_of(p, reader))
-                        })
-                        .collect();
-                    ((lines, page.more), 0)
-                },
-            );
-            // Said once the first read is done, so a post made after it is never half-read by
-            // that read and left for a settle the caller did not ask for.
-            if !said_watching {
-                eprintln!("watching {name} as {reader}");
-                said_watching = true;
-            }
-            let denied = |e: &anyhow::Error| {
-                e.chain().any(|c| {
-                    c.downcast_ref::<io::Error>()
-                        .is_some_and(|io| io.kind() == io::ErrorKind::PermissionDenied)
-                })
-            };
-            let (lines, more) = match read {
-                Ok(read) => read,
-                // Windows denies a folder while it is being deleted: read it again once that
-                // has had time to settle, saying so once in case it never does.
-                Err(e) if denied(&e) => {
-                    if !said_denied {
-                        let _ = writeln!(io::stderr(), "{e:#}; reading it again shortly");
-                        said_denied = true;
+        for f in &current {
+            let marked = room::reader_file(&f.room, &f.reader, "watch");
+            let ours = || fs::read(data.join(&marked)).ok().as_deref() == Some(f.mark.as_bytes());
+            let gave_way =
+                |said: &mut std::collections::HashSet<(String, String, &'static str)>| {
+                    if matches!(lost, Lost::Stop)
+                        || said.insert((f.room.clone(), f.reader.clone(), "lost"))
+                    {
+                        let _ = writeln!(
+                            io::stderr(),
+                            "a newer watch for {} in {} took over",
+                            f.reader,
+                            f.room
+                        );
                     }
-                    unsettled.set(true);
-                    (Vec::new(), 0)
+                };
+            loop {
+                if !ours() {
+                    gave_way(&mut said);
+                    match lost {
+                        Lost::Stop => return Ok(()),
+                        Lost::Skip => break,
+                    }
                 }
-                Err(e) => return Err(e),
-            };
-            let mut written = Vec::new();
-            let mut asked = Vec::new();
-            let mut gone = false;
-            let mut lost = false;
-            for (file, line, ask) in lines {
-                if let Some(line) = &line {
-                    if !ours() {
-                        lost = true;
-                        break;
-                    }
-                    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
-                        gone = true;
-                        break;
-                    }
-                    printed = true;
+                said.remove(&(f.room.clone(), f.reader.clone(), "lost"));
+                // Each post's file, its line and the ask it puts to the reader; a post of the
+                // reader's own has no line.
+                let read = room::read_new(
+                    vault,
+                    data,
+                    &f.room,
+                    &f.reader,
+                    clock.now(),
+                    |p| {
+                        let wait = !settled(vault, p);
+                        unsettled.set(unsettled.get() || wait);
+                        !wait && keep(p, &f.reader, f.named)
+                    },
+                    |page| {
+                        let lines: Vec<_> = page
+                            .posts
+                            .iter()
+                            .map(|p| {
+                                let line = (!own(p, &f.reader))
+                                    .then(|| fence_post(p).replace('\n', "&#10;"));
+                                (p.file.clone(), line, slips::asked_of(p, &f.reader))
+                            })
+                            .collect();
+                        ((lines, page.more), 0)
+                    },
+                );
+                // Said once the first read is done, so a post made after it is never half-read by
+                // that read and left for a settle the caller did not ask for.
+                if !said_ready {
+                    eprintln!("{ready}");
+                    said_ready = true;
                 }
-                written.push(file);
-                asked.extend(ask);
+                let (lines, more) = match read {
+                    Ok(read) => read,
+                    // Windows denies a folder while it is being deleted: read it again once that
+                    // has had time to settle, saying so once in case it never does.
+                    Err(e) if denied(&e) => {
+                        if said.insert((f.room.clone(), f.reader.clone(), "denied")) {
+                            let _ = writeln!(io::stderr(), "{e:#}; reading it again shortly");
+                        }
+                        unsettled.set(true);
+                        (Vec::new(), 0)
+                    }
+                    Err(e) => return Err(e),
+                };
+                let mut written = Vec::new();
+                let mut asked = Vec::new();
+                let mut gone = false;
+                let mut taken = false;
+                for (file, line, ask) in lines {
+                    if let Some(line) = &line {
+                        if !ours() {
+                            taken = true;
+                            break;
+                        }
+                        if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+                            gone = true;
+                            break;
+                        }
+                        printed = true;
+                    }
+                    written.push(file);
+                    asked.extend(ask);
+                }
+                slips::keep_asked(data, asked.into_iter());
+                // A post whose mark Windows denied while the room is deleted is shown again: at
+                // least once.
+                match room::mark_seen(
+                    vault,
+                    data,
+                    &f.room,
+                    &f.reader,
+                    &written.iter().collect::<Vec<_>>(),
+                ) {
+                    Err(e) if !denied(&e) => return Err(e),
+                    _ => {}
+                }
+                if gone {
+                    return Ok(());
+                }
+                if taken {
+                    gave_way(&mut said);
+                    match lost {
+                        Lost::Stop => return Ok(()),
+                        Lost::Skip => break,
+                    }
+                }
+                if more == 0 {
+                    break;
+                }
             }
-            slips::keep_asked(data, asked.into_iter());
-            // A post whose mark Windows denied while the room is deleted is shown again: at least once.
-            match room::mark_seen(
-                vault,
-                data,
-                name,
-                reader,
-                &written.iter().collect::<Vec<_>>(),
-            ) {
-                Err(e) if !denied(&e) => return Err(e),
-                _ => {}
-            }
-            if lost {
-                gave_way();
-            }
-            if gone || lost {
-                return Ok(());
-            }
-            if more == 0 {
-                break;
-            }
+        }
+        // With nothing to follow yet there was no read to say it after.
+        if !said_ready {
+            eprintln!("{ready}");
+            said_ready = true;
         }
         if once && printed {
             return Ok(());
@@ -242,35 +357,47 @@ pub fn watch(
             match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(_) if deaf => continue,
                 Ok(Ok(event)) => {
-                    // The room, a post in it not starting with `.`, or the rooms folder itself:
-                    // a post in another room, or a note in the vault, wakes nothing.
-                    let touches = |p: &std::path::PathBuf| {
+                    // A followed room, a post in it not starting with `.`, the rooms folder
+                    // itself, or the follows: a post in another room, or a note in the vault,
+                    // wakes nothing.
+                    let follows_changed = event
+                        .paths
+                        .iter()
+                        .any(|p| also_in.is_some_and(|at| p.starts_with(at)));
+                    let touches = |p: &PathBuf| {
                         p == &rooms
-                            || (p.starts_with(&root)
-                                && !p
-                                    .file_name()
-                                    .is_some_and(|n| n.to_string_lossy().starts_with('.')))
+                            || roots.iter().any(|root| {
+                                p.starts_with(root)
+                                    && !p
+                                        .file_name()
+                                        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                            })
                     };
                     if !event.need_rescan()
                         && !event.paths.is_empty()
+                        && !follows_changed
                         && !event.paths.iter().any(touches)
                     {
                         continue;
                     }
-                    if event.need_rescan() || event.paths.iter().any(|p| p == &root || p == &rooms)
+                    if follows_changed {
+                        reload = true;
+                    } else if event.need_rescan()
+                        || event.paths.iter().any(|p| p == &rooms || roots.contains(p))
                     {
-                        arm(&mut watcher)?;
+                        arm(&mut watcher, &roots)?;
                     }
                     break;
                 }
                 // Windows reports a watched folder going as an error: watch what is there again,
                 // which fails for good only if watching itself does.
                 Ok(Err(_)) => {
-                    arm(&mut watcher).context("watching the room")?;
+                    arm(&mut watcher, &roots).context("watching the room")?;
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    arm(&mut watcher)?;
+                    reload = also.is_some();
+                    arm(&mut watcher, &roots)?;
                     break;
                 }
                 Err(RecvTimeoutError::Disconnected) => bail!("the room's watch stopped"),

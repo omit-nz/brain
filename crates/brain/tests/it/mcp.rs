@@ -124,7 +124,12 @@ impl Mcp {
 
     /// Calls `tool` with each of `args`, `apart` from each other and without waiting for a reply,
     /// and returns when all have answered.
-    fn call_together(&mut self, tool: &str, args: [Value; 2], apart: std::time::Duration) {
+    pub(crate) fn call_together(
+        &mut self,
+        tool: &str,
+        args: [Value; 2],
+        apart: std::time::Duration,
+    ) {
         let first = self.next;
         let ids = args.map(|a| {
             let id = self.next;
@@ -220,6 +225,7 @@ fn the_server_lists_the_twenty_tools() {
             "report_miss",
             "report_slip",
             "room_join",
+            "room_leave",
             "room_list",
             "room_new",
             "room_post",
