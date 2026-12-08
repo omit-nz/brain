@@ -14,9 +14,9 @@ owner=robinslange
 
 # Paths a person reads before they reach main: workflows, git and plugin hooks, the installer,
 # the package and bundle, the scripts the release workflow runs with its secrets, the keys a
-# release and an update are checked against, and what decides which checks, tests and toolchain
-# run.
-held='^(\.github/|\.githooks/|plugin/|pkg/|mcpb/|scripts/|crates/brain/src/keys/|\.config/|\.gitleaksignore$|rust-toolchain(\.toml)?$)'
+# release and an update are checked against, what decides which checks, tests and toolchain run,
+# and what the secret scan lets through.
+held='^(\.github/|\.githooks/|plugin/|pkg/|mcpb/|scripts/|crates/brain/src/keys/|\.config/|\.gitleaks|rust-toolchain(\.toml)?$)'
 
 # A name outside these may be quoted or cut by whatever reads it, so it is never trusted.
 plain='^[A-Za-z0-9._/-]+$'
@@ -62,6 +62,9 @@ land() {
   files=$(gh api --paginate "repos/{owner}/{repo}/pulls/$pr/files" \
     --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')
   [ "$(grep -c . <<<"$files")" = "$count" ] || { echo "#$pr: hold: not every file listed"; return 1; }
+  # The files are read at whatever the head is now; they count only if it is still the one judged.
+  [ "$(gh pr view "$pr" --json headRefOid --jq .headRefOid)" = "$sha" ] ||
+    { echo "#$pr: hold: moved past ${sha:0:7}"; return 1; }
   verdict=$(tr '\t' '\n' <<<"$files" | decide "$author" "$draft")
   echo "#$pr: $verdict"
   [ "$verdict" = merge ] || return 1

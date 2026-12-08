@@ -31,6 +31,12 @@ case "$asked" in
     answer=view.$pr.$n
     [ -f "$GH/$answer" ] || answer=view.$pr
     ;;
+  "pr view "[0-9]*" --json headRefOid --jq .headRefOid")
+    pr=${asked#pr view }
+    pr=${pr%% *}
+    answer=head.$pr
+    [ -f "$GH/$answer" ] || answer=view.$pr
+    ;;
   "api repos/{owner}/{repo}/compare/main..."*" --jq .behind_by")
     sha=${asked#api repos/\{owner\}/\{repo\}/compare/main...}
     answer=compare.${sha%% *}
@@ -60,7 +66,7 @@ check() {
 
 # fresh: no pull request labelled.
 fresh() {
-  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/compare.* "$work"/files.* "$work"/refuse "$work"/listfail "$work"/commentfail
+  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/head.* "$work"/compare.* "$work"/files.* "$work"/refuse "$work"/listfail "$work"/commentfail
   echo '[]' >"$work/list"
   : >"$work/log"
 }
@@ -109,7 +115,7 @@ check "with nothing labelled, nothing but the list is asked" "$(wc -l <"$work/lo
 
 for path in .github/workflows/ci.yml .githooks/pre-commit plugin/hooks.json scripts/install.sh \
   scripts/sign-macos.sh pkg/scripts/postinstall mcpb/manifest.json crates/brain/src/keys/release.pub \
-  crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore rust-toolchain.toml rust-toolchain; do
+  crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore .gitleaks.toml rust-toolchain.toml rust-toolchain; do
   fresh
   pr 7 robinslange false docs/rooms.md "$path"
   out=$(run)
@@ -195,6 +201,7 @@ fresh
 pr 7 robinslange false docs/rooms.md
 view 7 mergeStateStatus UNKNOWN
 check "one GitHub never works out is left" "$(run)" "#7 is UNKNOWN"
+check "after six looks" "$(cat "$work/views.7")" 6
 
 # Each pull request is judged at its own head; the first that may merge does, and the rest wait
 # for a later run, since they are now behind main.
@@ -210,13 +217,20 @@ check "nor is the one after it asked about" "$(grep -c ' 9 \|sha9\|pulls/9/' "$w
 # Search can still list a pull request whose label was just taken off, or at its old head.
 fresh
 pr 7 robinslange false docs/rooms.md
-jq '.labels = []' "$work/view.7" >"$work/v" && mv "$work/v" "$work/view.7"
+jq '.labels = [{name: "spec"}]' "$work/view.7" >"$work/v" && mv "$work/v" "$work/view.7"
 check "a pull request no longer labelled is held" "$(run)" "#7: hold: no longer labelled"
 
 fresh
 pr 7 robinslange false docs/rooms.md
 view 7 headRefOid sha9
 check "a pull request that has moved past its listed head is held" "$(run)" "#7: hold: moved past sha7"
+
+# A push between the look and the file list: the files are of a head that was never judged.
+fresh
+pr 7 robinslange false docs/rooms.md
+echo '{"headRefOid": "sha9"}' >"$work/head.7"
+check "a pull request that moved while its files were read is held" "$(run)" "#7: hold: moved past sha7"
+check "and is not merged" "$(merged 7)" 0
 
 fresh
 pr 7 robinslange-x false docs/rooms.md
