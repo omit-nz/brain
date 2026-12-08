@@ -352,7 +352,8 @@ for path in docs/scripts/x.md plugins/meet/Sources/x.swift .configure/x scriptsx
   docs/my-rust-toolchain.toml docs/rust-toolchain-notes.md docs/x.gitattributes docs/.gitattributes.md docs/build.rs.md \
   docs/.gitleaks.md docs/crates/brain/src/update.rs xgithub/x xgithooks/x xconfig/x crates/brain/src/update_rs \
   xgitleaks xcargo/x docs/xgitattributes docs/build_rs docs/rust-toolchain_toml \
-  docs/crates/brain-platform/src/codesign.rs crates/brain-platform/src/codesign_rs; do
+  docs/crates/brain-platform/src/codesign.rs crates/brain-platform/src/codesign_rs \
+  crates/brain-platform/src/process.rs crates/brain-platform/src/codesign2.rs crates/brain-platform-x/src/codesign.rs; do
   check "a look-alike path $path is merged" "$(printf '%s\n' "$path" | "$automerge" decide robinslange false)" merge
 done
 
