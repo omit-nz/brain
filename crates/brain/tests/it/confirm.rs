@@ -490,12 +490,19 @@ fn a_note_whose_record_names_another_owner_is_refused() {
 #[test]
 fn a_command_refuses_another_vaults_index() {
     let h = home(&[(NOTE, TEXT)]);
+    let mut m = Mcp::spawn(&h, &[], &["--now", TODAY]);
+    m.text("search_my_brain", json!({"query": "egret"}));
     let other = tempfile::tempdir().unwrap();
+    fs::create_dir_all(other.path().join("3-permanent")).unwrap();
+    fs::write(other.path().join(NOTE), TEXT).unwrap();
     let path = h.home.path().join("config/config.toml");
-    let config = fs::read_to_string(&path).unwrap();
-    let was = h.vault.path().to_str().unwrap();
-    fs::write(&path, config.replace(was, other.path().to_str().unwrap())).unwrap();
-    let (said, failed) = confirm(&h, TODAY, NOTE);
+    let mut config: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    config.insert(
+        "vault".into(),
+        other.path().to_str().unwrap().to_string().into(),
+    );
+    fs::write(&path, config.to_string()).unwrap();
+    let (said, failed) = m.text("confirm", json!({ "target": NOTE }));
     assert!(failed, "{said}");
     assert_eq!(record(&h, NOTE).1, None);
 }
