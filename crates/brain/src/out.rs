@@ -7,6 +7,9 @@ use std::str::Chars;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 
+/// What follows a due note whose words changed since they were confirmed.
+pub const CHANGED: &str = " (changed since confirmed)";
+
 /// Names a note brain lost track of: `name` is its path as the reader is shown one.
 pub fn lost(name: &str, l: &brain_index::store::Lost) -> String {
     let what = match l.what.split_last() {

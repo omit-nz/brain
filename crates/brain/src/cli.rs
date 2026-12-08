@@ -1597,10 +1597,13 @@ fn due(
     let today = clock.today();
     let by = today.checked_add(within.days())?;
     let index = reader(dirs, &config)?;
-    let due = index.due(&config.me, by)?;
-    let mut changed = index.changed_since_confirmed(&config.me)?;
-    // A due note is marked changed on its own line.
-    changed.retain(|c| !due.iter().any(|d| d.note == c.note));
+    // The JSON lists every due note.
+    let listed = if all || as_json {
+        usize::MAX
+    } else {
+        mcp::DUE_SHOWN
+    };
+    let (due, changed) = index.due_and_changed(&config.me, by, listed)?;
     let items = index.open_items(&config.me)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
@@ -1665,7 +1668,6 @@ fn due(
     if due.is_empty() {
         println!("nothing of yours is due");
     }
-    let listed = if all { due.len() } else { mcp::DUE_SHOWN };
     for d in due.iter().take(listed) {
         println!(
             "{}",
@@ -1675,7 +1677,7 @@ fn due(
                 d.path,
                 d.title,
                 if d.changed_since {
-                    " (changed since confirmed)"
+                    crate::out::CHANGED
                 } else {
                     ""
                 }

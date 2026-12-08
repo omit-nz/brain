@@ -385,6 +385,20 @@ impl Index {
         )
     }
 
+    /// `due` of `owner` by `by`, and `changed_since_confirmed` without the first `listed` of
+    /// those due, which say it on their own line.
+    pub fn due_and_changed(
+        &self,
+        owner: &str,
+        by: jiff::civil::Date,
+        listed: usize,
+    ) -> anyhow::Result<(Vec<Due>, Vec<Due>)> {
+        let due = self.due(owner, by)?;
+        let mut changed = self.changed_since_confirmed(owner)?;
+        changed.retain(|c| !due.iter().take(listed).any(|d| d.note == c.note));
+        Ok((due, changed))
+    }
+
     fn dues(&self, only: &str, params: impl rusqlite::Params) -> anyhow::Result<Vec<Due>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT note, path, title, COALESCE(told_review, confirmed), kind,
