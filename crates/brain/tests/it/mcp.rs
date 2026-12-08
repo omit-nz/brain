@@ -104,7 +104,7 @@ impl Mcp {
     }
 
     /// The whole response to one request: `result` or `error`.
-    fn request(&mut self, method: &str, params: Value) -> Value {
+    pub(crate) fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next;
         self.next += 1;
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
@@ -212,6 +212,7 @@ fn the_server_lists_the_fourteen_tools() {
         names,
         vec![
             "capture",
+            "close",
             "confirm",
             "correct",
             "due",
@@ -1530,6 +1531,7 @@ fn no_tool_can_flood_a_session() {
         ),
         ("correct", json!({"target": huge, "correction": "x"})),
         ("confirm", json!({"target": huge})),
+        ("close", json!({"target": huge})),
         ("tutorial", json!({"step": 3})),
         ("tutorial", json!({"step": 1})),
         ("room_post", json!({"text": huge})),
@@ -1583,7 +1585,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 13] {
+fn each_tool(word: &str) -> [(&'static str, Value); 14] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1595,6 +1597,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 13] {
         ("room_list", json!({})),
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
+        ("close", json!({"target": "a.md"})),
         ("tutorial", json!({})),
         ("share", json!({"folder": word})),
         ("share_off", json!({})),
