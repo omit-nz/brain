@@ -1,6 +1,6 @@
 # Waiting conversations: brain knows who is waiting on the person, and a thank-you is not waiting
 
-Status: design, not built. 8 December 2026. Written against `origin/main` at `6e2f813`, four cold reviews folded in. It stands on specs that are not merged, each on its own branch (the stuck work one is not pushed yet): the WhatsApp source (pull request 77, open), sources (`worktree-brain-sources-spec`), stuck work (`spec/stuck-work`, for pushed sources only), the CRM (`worktree-brain-crm-spec`), people profiles (`feat/people-profiles`, for `wa_own`, its naming and consent rules and its phone handle) and needs in brain (`worktree-needs-in-brain-spec`, for the order of `due` only).
+Status: design, approved by the owner's answers, not built. 8 December 2026. Written against `origin/main` at `6e2f813`, four cold reviews folded in. It stands on specs that are not merged, each on its own branch (the stuck work one is not pushed yet): the WhatsApp source (pull request 77, open), sources (`worktree-brain-sources-spec`), stuck work (`spec/stuck-work`, for pushed sources only), the CRM (`worktree-brain-crm-spec`), people profiles (`feat/people-profiles`, for `wa_own`, its naming and consent rules and its phone handle) and needs in brain (`worktree-needs-in-brain-spec`, for the order of `due` only).
 
 ## Why
 
@@ -158,7 +158,7 @@ A name that is only a number or an address is never shown: the entry says "someo
 
 `at` is required. A higher `rev` replaces a turn. `gone` keeps the id and `rev` and clears the rest, so a replay cannot bring it back. As for items, the same `rev` changes nothing. brain reads `text` as it arrives, keeps whether it is a closer and drops the text. A changed closer table applies to a pushed turn only when its source sends a higher `rev`. A person with a record decline has their turns dropped on arrival, as the sources design does for items, and their name is not kept as `with` on the person's own turns either.
 
-This amends the sources design, in the pull request that builds it: a turn record is not an item; a source carrying personal information keeps a turn's `with`, `from` and `open` (questions 2 and 3); and removing a source, or restoring a store, treats its turns as it treats its items. brain reads no mail itself.
+This amends the sources design, in the pull request that builds it: a turn record is not an item; a source carrying personal information keeps a turn's `with`, `from` and `open` (Settled 2 and 3); and removing a source, or restoring a store, treats its turns as it treats its items. brain reads no mail itself.
 
 ## The store
 
@@ -196,7 +196,7 @@ An app, such as a mail client, may show who is waiting without keeping its own r
 - `brain waiting done <ref>`, `later <ref> <date>` and `undo <ref> <kind>`.
 - `not_current`, as above.
 
-Local only: brain opens no port. The program keeps no copy of the state; it reads again. brain cannot tell an app from an agent with a shell, so what this command gives, an agent can read. The tool does not give `open`. Giving it here changes the sources design, which hands out no link until its name filter exists (question 3).
+Local only: brain opens no port. The program keeps no copy of the state; it reads again. brain cannot tell an app from an agent with a shell, so what this command gives, an agent can read. The tool does not give `open`. Giving it here changes the sources design, which hands out no link until its name filter exists: the owner allows an opaque id, never a link or words (Settled 3).
 
 ## Slices
 
@@ -218,13 +218,11 @@ Each is one lane and one release, in this order. All are features, so minor vers
 8. **Pushed turns.** A replayed `gone`, a lower `rev`, an automatic reply and a removed source each leave the right list, and a done from the command line is gone from the next read.
 9. **Context and commands.** A client is ordered before an open deal and that before the rest, and the company view and `--company` name who waits.
 
-## Questions for the owner
+## Settled by the owner, 8 December
 
-Open question: Should every direct conversation count, with clients ordered first (as written), or only people at a client or with an open deal? Recommended: every direct one, so a new customer's first message is never missed; "leave them out" handles the rest.
-
-Open question: May brain keep, and show an agent, the name and company of someone waiting, though never their words, including for a source that carries personal information (the sources design drops names from those today)? Recommended: yes, shown when the person asks what needs them, and never in the session-start line. It is the same question the CRM design asks about names.
-
-Open question: May `brain waiting --json` give a source's opaque conversation id, so a mail client can mark the right thread, before the sources design's name filter exists? Recommended: yes, an id only, never a link or words.
+1. Every direct conversation counts, with clients ordered first.
+2. brain may keep, and show an agent, the name and company of someone waiting, never their words, including for a source that carries personal information. It is shown only when the person asks what needs them, and never in the session-start line.
+3. `brain waiting --json` may give a source's opaque conversation id, never a link or words.
 
 ## Calls made in this spec
 
