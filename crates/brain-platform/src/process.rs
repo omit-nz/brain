@@ -63,7 +63,8 @@ pub struct Ran {
 /// Runs `command[0]` with the rest as its arguments, no shell, with only `envs` for an
 /// environment, nothing on its standard input and a new empty folder of its own as its working
 /// folder, removed after the run. Past `limit`, or past `OUTPUT_CAP_BYTES` of output, the child
-/// is killed, on Unix with every process it started.
+/// is killed; on Unix every process it started is killed when the run ends, however it ends. An
+/// empty `command` is refused.
 pub fn run_child(
     command: &[String],
     envs: &[(&str, OsString)],
@@ -81,9 +82,15 @@ pub fn run_child_capped(
     stderr: Stderr,
     cap: usize,
 ) -> io::Result<Ran> {
+    let Some((program, args)) = command.split_first() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no command to run",
+        ));
+    };
     let folder = tempfile::TempDir::new()?;
-    let mut run = Command::new(&command[0]);
-    run.args(&command[1..])
+    let mut run = Command::new(program);
+    run.args(args)
         .env_clear()
         .envs(envs.iter().map(|(key, value)| (key, value)))
         .current_dir(folder.path())
@@ -107,29 +114,27 @@ pub fn run_child_capped(
                 .map(|_| bytes),
         );
     });
-    let ended = match read.recv_timeout(limit) {
-        Ok(Ok(stdout)) if stdout.len() <= cap => loop {
-            if let Some(status) = child.try_wait()? {
-                let ended = status.code().map_or(Ended::Signal, Ended::Exit);
-                return Ok(Ran { ended, stdout });
+    let ran = match read.recv_timeout(limit) {
+        Ok(read) => read.and_then(|stdout| {
+            if stdout.len() > cap {
+                return Ok((Ended::TooMuchOutput, Vec::new()));
             }
-            if Instant::now() >= deadline {
-                break Ended::TimedOut;
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return Ok((status.code().map_or(Ended::Signal, Ended::Exit), stdout));
+                }
+                if Instant::now() >= deadline {
+                    return Ok((Ended::TimedOut, Vec::new()));
+                }
+                thread::sleep(Duration::from_millis(10));
             }
-            thread::sleep(Duration::from_millis(10));
-        },
-        Ok(Ok(_)) => Ended::TooMuchOutput,
-        Ok(Err(e)) => {
-            kill(&mut child);
-            return Err(e);
-        }
-        Err(_) => Ended::TimedOut,
+        }),
+        Err(_) => Ok((Ended::TimedOut, Vec::new())),
     };
+    // Every run ends with its group killed, so nothing it started outlives it.
     kill(&mut child);
-    Ok(Ran {
-        ended,
-        stdout: Vec::new(),
-    })
+    let (ended, stdout) = ran?;
+    Ok(Ran { ended, stdout })
 }
 
 /// Kills `child`, with its process group on Unix, and reaps it.

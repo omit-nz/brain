@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,25 @@ fn script(text: &str, args: &[&str]) -> Vec<String> {
 
 fn path_only() -> [(&'static str, OsString); 1] {
     [("PATH", system_path())]
+}
+
+/// Waits up to 5 s for the process whose pid is in `pid_file` to be gone.
+fn assert_gone(pid_file: &Path) {
+    let pid: i32 = std::fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let pid = rustix::process::Pid::from_raw(pid).unwrap();
+    // A killed process is gone once its new parent has reaped it.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rustix::process::test_kill_process(pid).is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the background sleep outlived the run"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
@@ -88,21 +107,33 @@ fn the_time_limit_kills_the_process_group() {
     assert!(matches!(ran.ended, Ended::TimedOut), "{:?}", ran.ended);
     assert!(started.elapsed() < limit + Duration::from_secs(1));
 
-    let pid: i32 = std::fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let pid = rustix::process::Pid::from_raw(pid).unwrap();
-    // A killed process is gone once its new parent has reaped it.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while rustix::process::test_kill_process(pid).is_ok() {
-        assert!(
-            Instant::now() < deadline,
-            "the background sleep outlived the run"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert_gone(&pid_file);
+}
+
+#[test]
+fn a_finished_run_leaves_nothing_running() {
+    let owned = tempfile::tempdir().unwrap();
+    let pid_file = owned.path().join("background.pid");
+    let ran = run_child(
+        &script(
+            r#"sleep 30 >/dev/null 2>&1 & echo $! > "$1"; exit 0"#,
+            &[pid_file.to_str().unwrap()],
+        ),
+        &path_only(),
+        LIMIT,
+        Stderr::Drop,
+    )
+    .unwrap();
+    assert!(matches!(ran.ended, Ended::Exit(0)), "{:?}", ran.ended);
+    assert_gone(&pid_file);
+}
+
+#[test]
+fn an_empty_command_is_refused() {
+    let Err(e) = run_child(&[], &[], LIMIT, Stderr::Drop) else {
+        panic!("an empty command ran");
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
 }
 
 #[test]
