@@ -10,8 +10,17 @@ refuses to judge when a case names a note that is not there, when no case can be
 either release could not search with embeddings.
 
 A case is one JSON object a line: id, question, expect (paths, all of which must be in the top 5),
-must_not_present_as_current (paths each absent, below every expected one, or marked overtaken),
-and optionally required_for (a version it must pass in) and status.
+must_not_present_as_current (paths each absent, below every expected one, or marked overtaken; with
+none expected, absent or marked overtaken), and optionally required_for (a version it must pass in),
+status and must_not_be_gap (a search must not reply with a gap, whichever notes it picks).
+The notes a gap names as close count as shown, below the hits: the reader of the reply sees them.
+One counts as an expected note only on a case with "close": true, one a gap is an honest reply to,
+so an answer that turns into a gap still fails.
+
+A case `brain misses cases` folded from a session's report carries `report`, which no two cases
+share. When its expected note has moved since, it is not measured and the gate goes on; a must-not
+note that moved is dropped from it alone. A hand-written or required case naming a missing note
+still stops the gate.
 
 A case whose real_path.brain_calls holds a call of `due` is asked as that call, not as a search: the
 expected notes must each be among the oldest 20 due or the notes listed as left open, and no
@@ -37,6 +46,7 @@ ASKED = 10
 # As many review rows as the `due` tool's reply lists; `due --json` prints them all.
 DUE_SHOWN = 20
 HOME = pathlib.Path.home()
+DATA = HOME / "Library/Application Support/nz.omit.brain"
 
 
 def run(binary, env, *args):
@@ -81,12 +91,21 @@ def home(binary, root, vault, data, runtime):
         shutil.copytree(data / "models", scratch / "data/models")
     (scratch / "config/config.toml").write_text(
         f'vault = "{copy}"\nme = "{me(data)}"\n\n[usage]\nsend = false\n')
-    seed = data / "index.db"
-    if seed.exists():
+    # The store and its index, or a release before the store's index, each moved to the copy: the
+    # store names a vault by its canonical path, the old index by the path it was given.
+    for name in ("store.db", "index-2.db", "index.db"):
+        seed = data / name
+        if not seed.exists():
+            continue
         with sqlite3.connect(f"file:{seed}?mode=ro", uri=True) as source, \
-                sqlite3.connect(scratch / "data/index.db") as copied:
+                sqlite3.connect(scratch / "data" / name) as copied:
             source.backup(copied)
-            copied.execute("UPDATE meta SET value = ? WHERE key = 'vault'", [str(copy)])
+            if name == "store.db":
+                moved = [os.path.realpath(copy), os.path.realpath(vault)]
+                copied.execute("UPDATE vaults SET path = ? WHERE path = ?", moved)
+                copied.execute("UPDATE sources SET path = ? WHERE path = ?", moved)
+            elif name == "index.db":
+                copied.execute("UPDATE meta SET value = ? WHERE key = 'vault'", [str(copy)])
     env = scratch_env(scratch)
     env["ORT_DYLIB_PATH"] = runtime
     said = run(binary, env, "index")
@@ -110,29 +129,47 @@ def due_call(case):
 
 
 def measured(case):
-    return bool(case["expect"] or due_call(case) and case["must_not_present_as_current"])
+    if due_call(case):
+        return bool(case["expect"] or case["must_not_present_as_current"])
+    return bool(case["expect"] or case.get("must_not_be_gap"))
 
 
 def check(cases, vault):
     """Exits on cases that would let the gate pass having measured nothing or the wrong thing."""
     ids = [case["id"] for case in cases]
+    reports = [case["report"] for case in cases if "report" in case]
     for case in cases:
         n, named = case["id"], case["expect"] + case["must_not_present_as_current"]
         if ids.count(n) > 1:
             sys.exit(f"case {n}: id used twice")
+        if reports.count(case.get("report")) > 1:
+            sys.exit(f"case {n}: report used twice")
         if case.get("required_for") and not measured(case):
             sys.exit(f"case {n}: required, and expects no note")
         if not all((vault / path).is_file() for path in named):
-            sys.exit(f"case {n}: names a note that is not in the vault")
+            # A reported case names the note as it was then; a hand-written or required one is
+            # kept current.
+            if "report" not in case or case.get("required_for"):
+                sys.exit(f"case {n}: names a note that is not in the vault")
+            gone = [p for p in case["must_not_present_as_current"] if not (vault / p).is_file()]
+            case["must_not_present_as_current"] = [
+                p for p in case["must_not_present_as_current"] if p not in gone]
+            if not all((vault / path).is_file() for path in case["expect"]):
+                case.update(expect=[], must_not_present_as_current=[], status="its note has moved")
     if not any(measured(case) for case in cases):
         sys.exit("no case can be measured")
 
 
-def passes(case, hits):
+def passes(case, found):
+    hits = found["hits"] + found.get("near", [])
     paths = [h["path"] for h in hits]
-    if any(p not in paths[:TOP] for p in case["expect"]):
+    answered = [] if found["gap"] else [h["path"] for h in found["hits"]]
+    if any(p not in (paths if case.get("close") else answered)[:TOP] for p in case["expect"]):
         return False
-    lowest = max(paths.index(p) for p in case["expect"])
+    if case.get("must_not_be_gap") and found["gap"]:
+        return False
+    # With no note expected there is nothing for a must-not note to be below.
+    lowest = max((paths.index(p) for p in case["expect"]), default=len(paths))
     return all(
         path not in paths or paths.index(path) > lowest or hits[paths.index(path)].get("overtaken_by")
         for path in case["must_not_present_as_current"])
@@ -154,12 +191,21 @@ def answers(binary, env, cases):
             out[case["id"]] = due_passes(case, json.loads(said))
         else:
             said = run(binary, env, "search", "--json", "--limit", str(ASKED), case["question"])
-            out[case["id"]] = passes(case, json.loads(said[said.index("{"):])["hits"])
+            out[case["id"]] = passes(case, json.loads(said[said.index("{"):]))
     return out
 
 
+def runtime(data):
+    """The ONNX Runtime embeddings need: the one named, else the installed brain's."""
+    found = os.environ.get("ORT_DYLIB_PATH") or next(
+        (str(p) for p in data.glob("bin/brain-current/lib/*onnxruntime*")), None)
+    if not found:
+        sys.exit("no ONNX Runtime: install brain or set ORT_DYLIB_PATH")
+    return found
+
+
 def main():
-    data = HOME / "Library/Application Support/nz.omit.brain"
+    data = DATA
     args = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     args.add_argument("cases", type=pathlib.Path)
     args.add_argument("--candidate", required=True, help="the binary to be released")
@@ -170,10 +216,7 @@ def main():
     cases = [json.loads(line) for line in args.cases.read_text().splitlines() if line.strip()]
     check(cases, args.vault)
     candidate = str(pathlib.Path(args.candidate).resolve())
-    runtime = os.environ.get("ORT_DYLIB_PATH") or next(
-        (str(p) for p in args.data.glob("bin/brain-current/lib/*onnxruntime*")), None)
-    if not runtime:
-        sys.exit("no ONNX Runtime: install brain or set ORT_DYLIB_PATH")
+    found = runtime(args.data)
     with tempfile.TemporaryDirectory(prefix="brain-eval-") as tmp:
         root = pathlib.Path(tmp).resolve()
         last = args.last
@@ -184,7 +227,7 @@ def main():
         versions, results = {}, {}
         for name, binary in (("last", last), ("candidate", candidate)):
             versions[name] = run(binary, scratch_env(root / "tool"), "--version").split()[1]
-            env = home(binary, root / name, args.vault, args.data, runtime)
+            env = home(binary, root / name, args.vault, args.data, found)
             results[name] = answers(binary, env, cases)
     version = versions["candidate"]
     blocked = 0

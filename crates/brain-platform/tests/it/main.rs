@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -5,9 +6,18 @@ use std::path::Path;
 use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
-    Lock, Privacy, archive, create_dir_private, create_new, ensure_private_file, rename_within,
-    replace_unchanged, write_atomic,
+    DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
+    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
 };
+
+#[cfg(unix)]
+#[test]
+fn a_closed_pipe_reader_is_gone() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    assert!(!brain_platform::process::reader_gone(&writer));
+    drop(reader);
+    assert!(brain_platform::process::reader_gone(&writer));
+}
 
 #[test]
 fn create_new_never_replaces_a_file() {
@@ -78,6 +88,41 @@ fn a_replace_refuses_a_file_changed_since_it_was_read() {
         fs::read_to_string(root.path().join(fresh)).unwrap(),
         "first\n"
     );
+}
+
+/// The flush is the slow part of a write, so a save made during it must still be seen.
+#[test]
+fn a_replace_compares_again_once_the_new_bytes_are_written() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("n.md");
+    fs::write(root.path().join(rel), "read\n").unwrap();
+    let held = || {
+        let mut held: Vec<String> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        held.sort();
+        held
+    };
+    let during = RefCell::new(Vec::new());
+    // Accepts until the new bytes are beside the file.
+    let refuse = |_: Option<&[u8]>| {
+        during.replace(held());
+        during.borrow().len() < 2
+    };
+    replace_unchanged(root.path(), rel, refuse, b"new\n", Privacy::Normal).unwrap_err();
+    assert_eq!(*during.borrow(), ["new\n", "read\n"]);
+    assert_eq!(held(), ["read\n"], "a refused write leaves nothing behind");
+}
+
+#[test]
+fn a_refused_replace_does_not_bring_back_a_moved_folder() {
+    let root = tempfile::tempdir().unwrap();
+    // Read from `clients`, which was renamed before the write.
+    let was = |now: Option<&[u8]>| now == Some(b"read\n".as_slice());
+    let rel = Path::new("clients/n.md");
+    replace_unchanged(root.path(), rel, was, b"new\n", Privacy::Normal).unwrap_err();
+    assert!(!root.path().join("clients").exists());
 }
 
 #[test]
@@ -242,6 +287,7 @@ fn a_write_to_a_linked_final_component_is_refused() {
 fn paths_that_leave_the_root_are_refused() {
     let root = tempfile::tempdir().unwrap();
     let inner = root.path().join("vault");
+    fs::create_dir(&inner).unwrap();
     write_atomic(&inner, Path::new("a.md"), b"a", Privacy::Normal).unwrap();
     let escapes = [Path::new("../x.md"), Path::new("a/../../x.md"), root.path()];
     for rel in escapes {
@@ -570,4 +616,293 @@ fn a_path_with_xml_characters_is_escaped() {
     assert!(p.contains("<string>/Users/a&amp;b/&lt;x&gt;/&quot;q&quot;/brain</string>"));
     assert!(p.contains("<string>/h&amp;&lt;</string>"));
     assert!(!p.contains("a&b"));
+}
+
+#[test]
+fn replace_file_puts_a_file_over_one_that_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("built"), dir.path().join("live"));
+    fs::write(&from, b"new").unwrap();
+    fs::write(&to, b"old").unwrap();
+    replace_file(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"new");
+    assert!(!from.exists());
+}
+
+#[test]
+fn remove_takes_a_file_away_and_a_missing_one_is_already_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x");
+    fs::write(&path, b"x").unwrap();
+    remove(&path).unwrap();
+    assert!(!path.exists());
+    remove(&path).unwrap();
+}
+
+/// A folder on the runner's main disk (APFS, ext4 or NTFS), which keeps file ids and birth times.
+fn main_disk() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
+#[test]
+fn a_file_keeps_its_id_through_a_rename() {
+    let dir = main_disk();
+    let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+    fs::write(&a, b"a note").unwrap();
+    let before = file_id(&a).unwrap().expect("the main disk keeps file ids");
+    fs::rename(&a, &b).unwrap();
+    assert_eq!(file_id(&b).unwrap(), Some(before));
+}
+
+/// NTFS gives a file renamed to a name freed in the last 15 seconds that name's old creation time
+/// (tunneling), so two files swapped through a third name must keep their own ids.
+#[test]
+fn two_files_swapped_keep_their_ids() {
+    let dir = main_disk();
+    let [a, b, t] = ["a.md", "b.md", "t.md"].map(|n| dir.path().join(n));
+    fs::write(&a, b"a").unwrap();
+    // Created on different clock ticks, so the two creation times differ.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    fs::write(&b, b"b").unwrap();
+    let (ia, ib) = (file_id(&a).unwrap(), file_id(&b).unwrap());
+    fs::rename(&a, &t).unwrap();
+    fs::rename(&b, &a).unwrap();
+    fs::rename(&t, &b).unwrap();
+    assert_eq!((file_id(&b).unwrap(), file_id(&a).unwrap()), (ia, ib));
+}
+
+#[test]
+fn a_replaced_file_has_another_id() {
+    let dir = main_disk();
+    let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+    fs::write(&a, b"first").unwrap();
+    let before = file_id(&a).unwrap().unwrap();
+    fs::write(&b, b"second").unwrap();
+    fs::rename(&b, &a).unwrap();
+    assert_ne!(file_id(&a).unwrap().unwrap().file, before.file);
+}
+
+#[test]
+fn a_link_is_not_followed() {
+    let dir = main_disk();
+    let (target, link) = (dir.path().join("t.md"), dir.path().join("l.md"));
+    fs::write(&target, b"t").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
+        println!("skipped: this runner may not make a symbolic link: {e}");
+        return;
+    }
+    let (t, l) = (
+        file_id(&target).unwrap().unwrap(),
+        file_id(&link).unwrap().unwrap(),
+    );
+    assert_ne!(l.file, t.file);
+}
+
+#[test]
+fn file_systems_without_stable_ids_fall_back_to_bytes() {
+    for name in [
+        "msdos", "exfat", "FAT32", "FAT", "smbfs", "cifs", "nfs", "webdav", "ExFAT", "SMBFS",
+    ] {
+        assert!(!stable_ids(name), "{name}");
+    }
+    for name in ["apfs", "ext4", "NTFS", "ReFS"] {
+        assert!(stable_ids(name), "{name}");
+    }
+}
+
+mod dialog;
+
+#[test]
+fn dir_id_text_round_trips() {
+    for id in [
+        DirId::Mac {
+            fsid: [0x0100_000e, 26],
+            inode: 7,
+            birth_ns: 1_700_000_000_000_000_001,
+        },
+        DirId::Windows {
+            volume: u64::MAX,
+            file: u128::MAX,
+        },
+        DirId::Linux {
+            volume: 0xfd01,
+            inode: 2,
+            birth_ns: -5,
+        },
+    ] {
+        assert_eq!(id.to_string().parse::<DirId>().unwrap(), id, "{id}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir_id(dir.path())
+        .unwrap()
+        .expect("the main disk keeps folder ids");
+    assert_eq!(held.to_string().parse::<DirId>().unwrap(), held);
+    for bad in ["", "m:1:2:3", "w:1:2", "x:1:2:3", "l:1:2:3:4"] {
+        assert!(bad.parse::<DirId>().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_negative_fsid_word_round_trips() {
+    let id = DirId::Mac {
+        fsid: [-1, 26],
+        inode: 7,
+        birth_ns: 3,
+    };
+    assert_eq!(id.to_string(), "m:ffffffff:1a:7:3");
+    assert_eq!(id.to_string().parse::<DirId>().unwrap(), id);
+}
+
+#[test]
+fn a_folders_identity_survives_a_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    let before = dir_id(&a).unwrap().expect("the main disk keeps folder ids");
+    std::fs::rename(&a, &b).unwrap();
+    assert_eq!(dir_id(&b).unwrap(), Some(before));
+    std::fs::create_dir(&a).unwrap();
+    assert_ne!(dir_id(&a).unwrap(), Some(before));
+    std::fs::write(dir.path().join("f"), "x").unwrap();
+    assert_eq!(dir_id(&dir.path().join("f")).unwrap(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_is_found_after_it_moved_while_nothing_held_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, into) = (dir.path().join("a"), dir.path().join("into"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&into).unwrap();
+    let id: DirId = dir_id(&a)
+        .unwrap()
+        .expect("the main disk keeps folder ids")
+        .to_string()
+        .parse()
+        .unwrap();
+    let moved = into.join("b");
+    std::fs::rename(&a, &moved).unwrap();
+    let found = id.resolve().expect("found where it went");
+    assert_eq!(found, moved.canonicalize().unwrap());
+    assert_eq!(dir_id(&found).unwrap().unwrap(), id);
+    std::fs::remove_dir(&moved).unwrap();
+    assert_eq!(id.resolve(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_directory_that_took_the_inode_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir_id(dir.path())
+        .unwrap()
+        .expect("the main disk keeps folder ids");
+    let DirId::Mac {
+        fsid,
+        inode,
+        birth_ns,
+    } = held
+    else {
+        panic!("{held}")
+    };
+    assert!(held.resolve().is_some());
+    let other = DirId::Mac {
+        fsid,
+        inode,
+        birth_ns: birth_ns + 1,
+    };
+    assert_eq!(other.resolve(), None);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn resolve_is_none_off_macos() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir_id(dir.path())
+        .unwrap()
+        .expect("the main disk keeps folder ids");
+    assert_eq!(held.resolve(), None);
+}
+
+#[test]
+fn a_file_system_without_stable_ids_has_no_dir_id() {
+    for name in ["exfat", "smbfs", "nfs"] {
+        assert!(!stable_ids(name), "{name}");
+    }
+}
+
+#[test]
+fn a_write_under_a_folder_that_is_gone_makes_nothing() {
+    use brain_platform::fs::{Privacy, create_new, ensure_private_file, write_atomic};
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("gone");
+    for rel in [".brain", "working-memory/p/a.md"] {
+        let rel = std::path::Path::new(rel);
+        assert!(write_atomic(&gone, rel, b"words\n", Privacy::Normal).is_err());
+        assert!(create_new(&gone, rel, b"words\n", Privacy::Normal).is_err());
+        assert!(ensure_private_file(&gone, rel).is_err());
+        assert!(!gone.exists(), "{}", rel.display());
+    }
+    // Folders under a root that is there are made as ever.
+    let rel = std::path::Path::new("a/b/c.md");
+    write_atomic(dir.path(), rel, b"words\n", Privacy::Normal).unwrap();
+    assert!(dir.path().join(rel).is_file());
+}
+
+/// Opens `path` as a holder Windows lets nothing replace: reading and writing shared, deleting not.
+#[cfg(windows)]
+fn hold(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (read_shared, write_shared) = (1, 2);
+    fs::File::options()
+        .read(true)
+        .write(true)
+        .share_mode(read_shared | write_shared)
+        .open(path)
+        .unwrap()
+}
+
+/// A reader holding the old file, as the slip tick does with a seen set, or a program that lets
+/// nobody delete it, delays a replace on Windows and never fails it.
+#[cfg(windows)]
+#[test]
+fn write_atomic_waits_for_a_reader_to_let_go() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("seen");
+    let path = root.path().join(rel);
+    for open in [|p: &Path| fs::File::open(p).unwrap(), hold] {
+        write_atomic(root.path(), rel, b"old", Privacy::Private).unwrap();
+        let held = open(&path);
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(held);
+        });
+        write_atomic(root.path(), rel, b"new", Privacy::Private).unwrap();
+        reader.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_save_made_while_a_replace_waits_stands() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("note.md");
+    let path = root.path().join(rel);
+    write_atomic(root.path(), rel, b"old", Privacy::Normal).unwrap();
+    let mut held = hold(&path);
+    let person = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        held.set_len(0).unwrap();
+        held.write_all(b"the person's save").unwrap();
+    });
+    let unchanged = |now: Option<&[u8]>| now == Some(b"old".as_slice());
+    let done = replace_unchanged(root.path(), rel, unchanged, b"new", Privacy::Normal);
+    person.join().unwrap();
+    let err = done.unwrap_err().to_string();
+    assert!(err.contains("changed since it was read"), "{err}");
+    assert_eq!(fs::read(&path).unwrap(), b"the person's save");
 }

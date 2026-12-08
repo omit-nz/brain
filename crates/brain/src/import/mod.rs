@@ -18,19 +18,24 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, bail};
-use brain_note::{Layout, Place, Skip, Vault, holds_secret, is_withheld, rel_key};
+use brain_index::store::{Store, Updating};
+use brain_index::vaults::Recognised;
+use brain_note::{Layout, Place, Skip, Vault, holds_secret, is_withheld, mark, rel_key};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, replace_unchanged, set_modified, write_atomic};
+use brain_platform::fs::{Lock, Privacy, replace_unchanged, set_modified, write_atomic};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::out::terminal;
+use crate::setup::resolved;
 
 pub use archived::{Archive, archived_line};
 pub use blocklist::Blocklist;
 pub use follow::{Followed, sync};
 use hashes::Hashes;
-pub use memory::any as any_memory;
+pub use memory::{any as any_memory, trim_facts};
 pub use report::report;
-pub use review::{Left, plan as plan_clearing, rewrite_one, write_over};
+pub use review::{Left, plan as plan_clearing, rewrite_one, wait_at_gate, write_over};
 
 pub const LEDGER: &str = "import-ledger.json";
 /// Held by whoever reads, changes and saves the ledger.
@@ -46,9 +51,13 @@ pub struct LedgerEntry {
     /// from; unknown for a copy made before this was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<PathBuf>,
-    /// The vault the copy is in.
+    /// Where the vault the copy is in was when this was recorded; a release that knows no vault
+    /// ids compares this alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<PathBuf>,
+    /// The id of that vault, once it has one on record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_id: Option<String>,
     /// The last pass did not find the source.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing: bool,
@@ -56,9 +65,124 @@ pub struct LedgerEntry {
 
 impl LedgerEntry {
     /// Whether this records a copy in `vault`; an entry that names no vault counts as this one.
-    fn of(&self, vault: &Path) -> bool {
-        self.vault.as_deref().is_none_or(|v| v == vault)
+    fn of(&self, vault: &VaultId) -> bool {
+        vault.holds(self.vault_id.as_deref(), self.vault.as_deref())
     }
+
+    /// Records the copy as in `vault`, where it is now.
+    fn place(&mut self, vault: &VaultId) {
+        self.vault = Some(vault.root.clone());
+        if vault.id.is_some() {
+            self.vault_id.clone_from(&vault.id);
+        }
+    }
+}
+
+/// The vault a record is matched against: its id in brain's record, where it is and where it was.
+#[derive(Debug, Default)]
+pub struct VaultId {
+    id: Option<String>,
+    root: PathBuf,
+    was: Vec<PathBuf>,
+}
+
+impl VaultId {
+    /// `vault` known by its place alone.
+    pub fn at(vault: &Vault) -> VaultId {
+        VaultId {
+            root: vault.root.clone(),
+            ..VaultId::default()
+        }
+    }
+
+    /// `vault` as brain has it on record. Before there is a record, its mark alone names it.
+    pub fn of(dirs: &Dirs, vault: &Vault) -> anyhow::Result<VaultId> {
+        let mut of = VaultId::at(vault);
+        let store = match Store::open(&dirs.data) {
+            Err(e) if e.is::<Updating>() => None,
+            store => Some(store?),
+        };
+        if let Some(store) = &store
+            && let Some(id) = store.vault_here(&vault.root)?
+        {
+            for path in store.vault_paths(&id)? {
+                let at = PathBuf::from(path);
+                // A place another vault is at now is that vault's.
+                if store
+                    .vault_at(&at)?
+                    .is_none_or(|(other, _)| other.to_string() == id)
+                {
+                    of.was.push(at);
+                }
+            }
+            of.id = Some(id);
+        } else if let Ok(Some(mark)) = mark::read(&vault.root) {
+            // With a record, only a mark no vault on it holds: another's is a copy's.
+            of.id = match &store {
+                None => Some(mark.id),
+                Some(store) => match store.recognise(&vault.root)? {
+                    Recognised::New { id } => id,
+                    _ => None,
+                },
+            }
+            .map(|id| id.to_string());
+        }
+        Ok(of)
+    }
+
+    /// Whether a record naming the vault `id`, or only the place `at`, is of this one.
+    fn holds(&self, id: Option<&str>, at: Option<&Path>) -> bool {
+        match id {
+            Some(id) => self.id.as_deref() == Some(id),
+            None => at
+                .is_none_or(|at| self.was.iter().any(|was| was == at) || resolved(at) == self.root),
+        }
+    }
+}
+
+/// Brings every record of a copy in `vault` to its id and the place it is at now, and says how
+/// many it changed. For a writer that has passed over the vault, holding the import lock.
+pub fn rekey(dirs: &Dirs, vault: &Vault) -> anyhow::Result<usize> {
+    let of = VaultId::of(dirs, vault)?;
+    let mut ledger = Ledger::load(dirs)?;
+    let mut in_ledger = 0;
+    for entry in ledger.0.values_mut() {
+        if entry.vault.is_some() && entry.of(&of) {
+            let before = (entry.vault.clone(), entry.vault_id.clone());
+            entry.place(&of);
+            in_ledger += usize::from(before != (entry.vault.clone(), entry.vault_id.clone()));
+        }
+    }
+    if in_ledger > 0 {
+        ledger.save(dirs)?;
+    }
+    let mut archive = Archive::load(dirs)?;
+    let in_archive = archive.rekey(&of);
+    if in_archive > 0 {
+        archive.save(dirs)?;
+    }
+    Ok(in_ledger + in_archive)
+}
+
+/// `rekey` after a pass that may have found nothing else amiss. False while another command holds
+/// the import lock, for the next pass to try.
+pub fn rekey_if_free(dirs: &Dirs, vault: &Vault) -> bool {
+    let done = Lock::try_acquire(&dirs.data.join(LOCK))
+        .map_err(anyhow::Error::from)
+        .and_then(|held| held.map(|_held| rekey(dirs, vault)).transpose());
+    match done {
+        Ok(done) => done.is_some(),
+        Err(e) => {
+            say_not_rekeyed(&e);
+            true
+        }
+    }
+}
+
+/// A rekey that failed is said and no more: entries still match by their place.
+pub fn say_not_rekeyed(e: &anyhow::Error) {
+    let said = format!("the memory records keep their old vault path: {e:#}");
+    eprintln!("{}", terminal(&said));
 }
 
 /// What each import copied, keyed by the source's key (`vault/<path>` or
@@ -78,13 +202,6 @@ pub fn memory_was_copied(dirs: &Dirs) -> anyhow::Result<bool> {
 }
 
 impl Ledger {
-    /// Whether any copy of a memory is recorded in `vault`.
-    pub fn holds_memory(&self, vault: &Path) -> bool {
-        self.0
-            .iter()
-            .any(|(key, entry)| key.starts_with("memory/") && entry.of(vault))
-    }
-
     pub fn load(dirs: &Dirs) -> anyhow::Result<Ledger> {
         let path = dirs.data.join(LEDGER);
         match std::fs::read_to_string(&path) {
@@ -97,20 +214,20 @@ impl Ledger {
     }
 
     /// What was recorded of `key`'s copy in `vault`; a copy in another vault is no record.
-    fn current(&self, key: &str, vault: &Path) -> Option<&LedgerEntry> {
+    fn current(&self, key: &str, vault: &VaultId) -> Option<&LedgerEntry> {
         self.0.get(key).filter(|e| e.of(vault))
     }
 
     /// The source of the copy at `path` in `vault`, when that file no longer reads as it did when
     /// copied. A source that is gone or cannot be read says nothing, and so does a copy whose
     /// source folder was never recorded.
-    pub fn moved_on(&self, vault: &Vault, path: &str) -> Option<PathBuf> {
-        let (entry, source) = match self.current(&format!("vault/{path}"), &vault.root) {
+    pub fn moved_on(&self, vault: &Vault, of: &VaultId, path: &str) -> Option<PathBuf> {
+        let (entry, source) = match self.current(&format!("vault/{path}"), of) {
             Some(entry) => (entry, entry.from.as_ref()?.join(path)),
             None => {
                 let rest = vault.layout.in_memory(Path::new(path))?;
                 let key = format!("memory/{}", rel_key(rest));
-                let entry = self.current(&key, &vault.root)?;
+                let entry = self.current(&key, of)?;
                 (entry, follow::source_of(entry.from.as_ref()?, &key))
             }
         };
@@ -119,7 +236,7 @@ impl Ledger {
     }
 
     /// How many copies still in `vault` are behind their source.
-    pub fn behind(&self, vault: &Vault) -> usize {
+    pub fn behind(&self, vault: &Vault, of: &VaultId) -> usize {
         self.0
             .keys()
             .filter_map(|key| match key.split_once('/')? {
@@ -127,22 +244,24 @@ impl Ledger {
                 ("memory", rest) => Some(rel_key(&vault.layout.memory.join(rest))),
                 _ => None,
             })
-            .filter(|path| vault.root.join(path).is_file() && self.moved_on(vault, path).is_some())
+            .filter(|path| {
+                vault.root.join(path).is_file() && self.moved_on(vault, of, path).is_some()
+            })
             .count()
     }
 
     /// Whether a memory copy that is still there came from `folder`, or may have.
-    fn holds_memory_of(&self, folder: &Path, vault: &Vault) -> bool {
+    fn holds_memory_of(&self, folder: &Path, vault: &Vault, of: &VaultId) -> bool {
         self.0.iter().any(|(key, e)| {
             key.starts_with("memory/")
-                && e.of(&vault.root)
+                && e.of(of)
                 && e.from.as_deref().is_none_or(|from| from == folder)
                 && vault.root.join(follow::copy_of(vault, key)).is_file()
         })
     }
 
     /// The keys of the sources an import wrote the note `id` into `vault` from.
-    fn keys_of<'a>(&'a self, vault: &'a Path, id: &'a str) -> impl Iterator<Item = &'a str> {
+    fn keys_of<'a>(&'a self, vault: &'a VaultId, id: &'a str) -> impl Iterator<Item = &'a str> {
         self.0
             .iter()
             .filter(move |(_, e)| e.of(vault) && e.id.as_deref() == Some(id))
@@ -151,7 +270,7 @@ impl Ledger {
 
     /// Records brain's rewrite of the copies in `vault` that read as `from`, and says whether
     /// any record changed.
-    fn rewrite(&mut self, vault: &Path, from: &str, to: &str) -> bool {
+    fn rewrite(&mut self, vault: &VaultId, from: &str, to: &str) -> bool {
         let mut changed = false;
         for entry in self.0.values_mut().filter(|e| e.of(vault)) {
             changed |= entry.copy.rewrite(from, to);
@@ -160,9 +279,9 @@ impl Ledger {
     }
 
     /// Notes that the copy at `rel` in `vault` reads `now`, before brain rewrites it.
-    fn reads(&mut self, vault: &Vault, rel: &Path, now: &str) {
+    fn reads(&mut self, vault: &Vault, of: &VaultId, rel: &Path, now: &str) {
         for (key, entry) in &mut self.0 {
-            if entry.of(&vault.root) && copy_at(key, &vault.layout).as_deref() == Some(rel) {
+            if entry.of(of) && copy_at(key, &vault.layout).as_deref() == Some(rel) {
                 entry.copy.reads(now);
             }
         }
@@ -323,17 +442,19 @@ fn classify(
     src: &Vault,
     memory: Option<&Path>,
     dst: &Vault,
+    of: &VaultId,
     ledger: &Ledger,
 ) -> anyhow::Result<(ImportPlan, Vec<Todo>)> {
     let mut plan = ImportPlan::default();
     let all = sources(src, memory, dst, &mut plan.skipped)?;
-    let todo = classify_sources(all, dst, ledger, &mut plan);
+    let todo = classify_sources(all, dst, of, ledger, &mut plan);
     Ok((plan, todo))
 }
 
 fn classify_sources(
     all: Vec<Source>,
     dst: &Vault,
+    of: &VaultId,
     ledger: &Ledger,
     plan: &mut ImportPlan,
 ) -> Vec<Todo> {
@@ -363,7 +484,7 @@ fn classify_sources(
         // Vault notes come first, so a vault note under working-memory/ keeps its path and the
         // memory note meant for it is the conflict.
         let first = claimed.insert(s.dst_rel.clone());
-        match ledger.current(&s.key, &dst.root) {
+        match ledger.current(&s.key, of) {
             _ if !first => plan.conflicts.push(rel_key(&s.dst_rel)),
             None if dst_hash.is_some() => plan.conflicts.push(rel_key(&s.dst_rel)),
             None => {
@@ -385,9 +506,10 @@ pub fn plan(
     src: &Vault,
     memory: Option<&Path>,
     dst: &Vault,
+    of: &VaultId,
     ledger: &Ledger,
 ) -> anyhow::Result<ImportPlan> {
-    Ok(classify(src, memory, dst, ledger)?.0)
+    Ok(classify(src, memory, dst, of, ledger)?.0)
 }
 
 /// Classifies, then writes every new and updated copy, each with its id, and records it in the
@@ -398,6 +520,7 @@ pub fn apply(
     src: &Vault,
     memory: Option<&Path>,
     dst: &Vault,
+    of: &VaultId,
     ledger: &mut Ledger,
     w: &Written<'_>,
 ) -> anyhow::Result<(ImportPlan, Vec<String>)> {
@@ -407,17 +530,17 @@ pub fn apply(
     for s in &all {
         let present = dst.root.join(&s.dst_rel).is_file();
         if let Some(entry) = ledger.0.get_mut(&s.key)
-            && entry.of(&dst.root)
+            && entry.of(of)
             && present
         {
             entry.from = entry.from.take().or_else(|| s.from.clone());
-            entry.vault = Some(dst.root.clone());
+            entry.place(of);
         }
     }
-    let todo = classify_sources(all, dst, ledger, &mut plan);
+    let todo = classify_sources(all, dst, of, ledger, &mut plan);
     let mut written = Vec::new();
     for (s, seen) in todo {
-        write_one(&s, seen, None, dst, ledger, w)?;
+        write_one(&s, seen, None, dst, of, ledger, w)?;
         written.push(s.key);
     }
     Ok((plan, written))
@@ -430,11 +553,12 @@ fn write_one(
     seen: Option<String>,
     returning: Option<String>,
     dst: &Vault,
+    of: &VaultId,
     ledger: &mut Ledger,
     w: &Written<'_>,
 ) -> anyhow::Result<()> {
     let prior = ledger
-        .current(&s.key, &dst.root)
+        .current(&s.key, of)
         .and_then(|e| e.id.clone())
         .or(returning);
     let (text, id) = if s.memory {
@@ -468,7 +592,8 @@ fn write_one(
             src_hash: hash(s.raw.as_bytes()),
             copy: Hashes::of(hash(text.as_bytes())),
             from: s.from.clone(),
-            vault: Some(dst.root.clone()),
+            vault: Some(of.root.clone()),
+            vault_id: of.id.clone(),
             missing: false,
         },
     );
@@ -536,9 +661,10 @@ mod tests {
             }
         }))
         .unwrap();
+        let of = VaultId::at(&vault);
         assert!(
             ledger
-                .moved_on(&vault, "Working-Memory/kiln/one.md")
+                .moved_on(&vault, &of, "Working-Memory/kiln/one.md")
                 .is_some()
         );
     }

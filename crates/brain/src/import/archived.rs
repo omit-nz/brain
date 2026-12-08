@@ -14,7 +14,7 @@ use brain_platform::fs::{Privacy, archive_name, rename_within, write_atomic};
 use serde::{Deserialize, Serialize};
 
 use super::follow::{Change, Followed, copy_of, source_of};
-use super::{Hashes, Ledger, LedgerEntry, Source, hash};
+use super::{Hashes, Ledger, LedgerEntry, Source, VaultId, hash};
 use crate::daemon;
 
 const FILE: &str = "follow-archive.json";
@@ -35,6 +35,8 @@ struct Record {
     copy: Hashes,
     from: PathBuf,
     vault: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vault_id: Option<String>,
 }
 
 impl Record {
@@ -46,8 +48,13 @@ impl Record {
             copy: self.copy.clone(),
             from: Some(self.from.clone()),
             vault: Some(self.vault.clone()),
+            vault_id: self.vault_id.clone(),
             missing: false,
         }
+    }
+
+    fn of(&self, vault: &VaultId) -> bool {
+        vault.holds(self.vault_id.as_deref(), Some(&self.vault))
     }
 
     /// Whether `entry` records this very copy of this source.
@@ -104,28 +111,41 @@ impl Archive {
     }
 
     /// Where `vault`'s archived copies are, relative to it.
-    pub(super) fn files<'a>(&'a self, vault: &'a Path) -> impl Iterator<Item = &'a Path> {
-        let of = self.0.iter().filter(move |r| r.vault == vault);
+    pub(super) fn files<'a>(&'a self, vault: &'a VaultId) -> impl Iterator<Item = &'a Path> {
+        let of = self.0.iter().filter(move |r| r.of(vault));
         of.map(|r| r.path.as_path())
     }
 
     /// The keys of the sources whose archived copy in `vault` is the note `id`.
     pub(super) fn keys_of<'a>(
         &'a self,
-        vault: &'a Path,
+        vault: &'a VaultId,
         id: &'a str,
     ) -> impl Iterator<Item = &'a str> {
         self.0
             .iter()
-            .filter(move |r| r.vault == vault && r.id.as_deref() == Some(id))
+            .filter(move |r| r.of(vault) && r.id.as_deref() == Some(id))
             .map(|r| r.key.as_str())
     }
 
     /// As `Ledger::rewrite`, for the archived records.
-    pub(super) fn rewrite(&mut self, vault: &Path, from: &str, to: &str) -> bool {
+    pub(super) fn rewrite(&mut self, vault: &VaultId, from: &str, to: &str) -> bool {
         let mut changed = false;
-        for r in self.0.iter_mut().filter(|r| r.vault == vault) {
+        for r in self.0.iter_mut().filter(|r| r.of(vault)) {
             changed |= r.copy.rewrite(from, to);
+        }
+        changed
+    }
+
+    /// As `import::rekey`, for the archived records.
+    pub(super) fn rekey(&mut self, vault: &VaultId) -> usize {
+        let mut changed = 0;
+        for r in self.0.iter_mut().filter(|r| r.of(vault)) {
+            if r.vault != vault.root || r.vault_id != vault.id {
+                r.vault.clone_from(&vault.root);
+                r.vault_id.clone_from(&vault.id);
+                changed += 1;
+            }
         }
         changed
     }
@@ -136,19 +156,19 @@ impl Archive {
     }
 
     /// How many archived copies of `vault` are there to come back.
-    pub fn waiting(&self, vault: &Vault) -> usize {
+    pub fn waiting(&self, vault: &Vault, of: &VaultId) -> usize {
         self.0
             .iter()
-            .filter(|r| r.vault == vault.root)
+            .filter(|r| r.of(of))
             .filter(|r| matches!(holds(vault, &r.path, r.id.as_deref()), Ok(Some(_))))
             .count()
     }
 
     /// The source hash of `key`'s archived copy in `vault`.
-    pub(super) fn src_hash_of(&self, key: &str, vault: &Path) -> Option<&str> {
+    pub(super) fn src_hash_of(&self, key: &str, vault: &VaultId) -> Option<&str> {
         self.0
             .iter()
-            .find(|r| r.key == key && r.vault == vault)
+            .find(|r| r.key == key && r.of(vault))
             .map(|r| r.src_hash.as_str())
     }
 
@@ -164,11 +184,11 @@ impl Archive {
         path: PathBuf,
         entry: &LedgerEntry,
         followed: &Path,
-        vault: &Path,
+        vault: &VaultId,
     ) {
         // One record a source: an older one, left only while its file could not be read, gives
         // way, and its file stays where it is.
-        self.0.retain(|r| r.key != key || r.vault != vault);
+        self.0.retain(|r| r.key != key || !r.of(vault));
         self.0.push(Record {
             key: key.to_string(),
             path,
@@ -177,7 +197,8 @@ impl Archive {
             src_hash: entry.src_hash.clone(),
             copy: entry.copy.clone(),
             from: followed.to_path_buf(),
-            vault: vault.to_path_buf(),
+            vault: vault.root.clone(),
+            vault_id: vault.id.clone(),
         });
     }
 
@@ -190,12 +211,13 @@ impl Archive {
         &mut self,
         dirs: &Dirs,
         vault: &Vault,
+        of: &VaultId,
         ledger: &mut Ledger,
     ) -> anyhow::Result<Vec<(String, String)>> {
         let (mut in_ledger, mut in_archive) = (false, false);
         let (mut deleted, mut unread) = (Vec::new(), Vec::new());
         self.0.retain_mut(|r| {
-            if r.vault != vault.root {
+            if !r.of(of) {
                 return true;
             }
             let id = r.id.as_deref();
@@ -210,7 +232,7 @@ impl Archive {
                     return true;
                 }
             };
-            let keep = match ledger.current(&r.key, &vault.root) {
+            let keep = match ledger.current(&r.key, of) {
                 // Cut short after the move: the ledger has not let go of it, and nothing of it
                 // is left at the copy's path.
                 Some(l) if r.is(l) && archived.is_some() && copied.is_none() => {
@@ -252,7 +274,7 @@ impl Archive {
         if !deleted.is_empty() {
             // A file the person moved into their notes is a note there: its traces stay. An id
             // the index cannot answer for is not purged.
-            let index = Index::open(&dirs.data.join("index.db"))?;
+            let index = Index::open(&dirs.data)?;
             let nowhere = |id: &String| {
                 uuid::Uuid::parse_str(id).is_ok_and(|id| matches!(index.path_of(&id), Ok(None)))
             };
@@ -270,9 +292,11 @@ impl Archive {
     /// Moves back the archived copy of each source that has returned as it was. Returns the
     /// sources still to be classified, and the id each returned and changed one is to be copied
     /// under: its archived copy stays where it is, with the old words.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn restore(
         &self,
         vault: &Vault,
+        of: &VaultId,
         followed: &Path,
         sources: Vec<Source>,
         ledger: &mut Ledger,
@@ -285,9 +309,8 @@ impl Archive {
             let record = self
                 .0
                 .iter()
-                .find(|r| r.key == source.key && r.vault == vault.root && r.from == followed);
-            let Some(r) = record.filter(|_| ledger.current(&source.key, &vault.root).is_none())
-            else {
+                .find(|r| r.key == source.key && r.of(of) && r.from == followed);
+            let Some(r) = record.filter(|_| ledger.current(&source.key, of).is_none()) else {
                 left.push(source);
                 continue;
             };
@@ -347,6 +370,10 @@ mod tests {
     const KEY: &str = "memory/-proj/one.md";
     const ID: &str = "0195f2e0-0000-7000-8000-000000000001";
 
+    fn at(vault: &Vault) -> VaultId {
+        VaultId::at(vault)
+    }
+
     /// Writes a file in `root`, making its folders.
     fn put(root: &Path, rel: &str, text: &str) {
         write_atomic(root, Path::new(rel), text.as_bytes(), Privacy::Private).unwrap();
@@ -359,6 +386,10 @@ mod tests {
         let dirs = Dirs::from_home(home.path());
         put(home.path(), "vault/other.md", "x");
         let vault = Vault::open(&home.path().join("vault")).unwrap();
+        // brain's record, as a writer makes it: a reader answers nothing without one.
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let now = brain_platform::clock::Clock::now(&brain_platform::clock::SystemClock);
+        brain_index::upgrade::ready(&dirs.data, &vault, now).unwrap();
         let text = format!("---\nid: {ID}\n---\nwords\n");
         if back {
             put(&vault.root, "working-memory/-proj/one.md", &text);
@@ -372,6 +403,7 @@ mod tests {
             copy: Hashes::of(hash(text.as_bytes())),
             from: home.path().join("projects"),
             vault: vault.root.clone(),
+            vault_id: None,
         }]);
         (home, dirs, vault, archive)
     }
@@ -382,7 +414,7 @@ mod tests {
             let (_home, dirs, vault, mut archive) = moving(back);
             // A folder where the ledger goes.
             put(&dirs.data, "import-ledger.json/x", "x");
-            let done = archive.reconcile(&dirs, &vault, &mut Ledger::default());
+            let done = archive.reconcile(&dirs, &vault, &at(&vault), &mut Ledger::default());
             assert!(done.is_err(), "back {back}");
             assert!(!dirs.data.join(FILE).exists(), "back {back}: saved first");
         }
@@ -393,10 +425,10 @@ mod tests {
         for back in [true, false] {
             let (_home, dirs, vault, mut archive) = moving(back);
             put(&dirs.data, "follow-archive.json/x", "x");
-            let done = archive.reconcile(&dirs, &vault, &mut Ledger::default());
+            let done = archive.reconcile(&dirs, &vault, &at(&vault), &mut Ledger::default());
             assert!(done.is_err(), "back {back}");
             let ledger = Ledger::load(&dirs).unwrap();
-            assert!(ledger.current(KEY, &vault.root).is_some(), "back {back}");
+            assert!(ledger.current(KEY, &at(&vault)).is_some(), "back {back}");
         }
     }
 }

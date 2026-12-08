@@ -27,6 +27,10 @@ pub const HOW_TO_START: &str = if SUPPORTED {
     "run brain daemon in a terminal"
 };
 
+/// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
+/// `Launchctl::check_owner`.
+const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
+
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -40,7 +44,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     let s = |p: &Path| xml(&p.to_string_lossy());
     let env = brain_home.map_or(String::new(), |h| {
         format!(
-            "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>BRAIN_HOME</key>\n    <string>{}</string>\n  </dict>\n",
+            "  <key>EnvironmentVariables</key>\n  <dict>\n    {HOME_KEY}{}</string>\n  </dict>\n",
             s(h)
         )
     });
@@ -77,48 +81,98 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     )
 }
 
-/// `launchctl`, named by the path the caller passes, so a test can hand it a stub.
-pub struct Launchctl(pub PathBuf);
+fn agent() -> PathBuf {
+    Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
+}
+
+/// The person's one login item and the `launchctl` that loads it, named by the paths the caller
+/// passes, so a test can hand it a stub.
+pub struct Launchctl {
+    pub program: PathBuf,
+    pub home: PathBuf,
+    /// The `BRAIN_HOME` this brain runs under, if any.
+    pub brain_home: Option<PathBuf>,
+}
 
 impl Launchctl {
-    /// Writes the agent under `home` and loads it, replacing any agent loaded before, and lets
-    /// it start at every login again.
-    pub fn start(&self, home: &Path, plist: &str) -> io::Result<()> {
+    /// Refuses a brain run under `BRAIN_HOME` the login item of another: there is one per person,
+    /// so a scratch brain would otherwise become what starts at their next login. Their own brain,
+    /// with no `BRAIN_HOME`, may always take it back.
+    fn check_owner(&self) -> io::Result<()> {
+        let Some(brain_home) = &self.brain_home else {
+            return Ok(());
+        };
+        let path = self.home.join(agent());
+        let found = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            read => {
+                read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
+            }
+        };
+        let mine = xml(&brain_home.to_string_lossy());
+        let theirs = found
+            .split_once(HOME_KEY)
+            .and_then(|(_, rest)| rest.split_once("</string>"));
+        // As paths, so a trailing slash or `.` is the same brain.
+        if theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)) {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
+                path.display()
+            )))
+        }
+    }
+
+    /// Writes the agent and loads it, replacing any agent loaded before, and lets it start at
+    /// every login again.
+    pub fn start(&self, plist: &str) -> io::Result<()> {
         unsupported()?;
-        create_dir_private(&home.join("Library/Logs/brain"))?;
-        let rel = Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"));
-        write_atomic(home, &rel, plist.as_bytes(), Privacy::Normal)?;
+        self.check_owner()?;
+        create_dir_private(&self.home.join("Library/Logs/brain"))?;
+        let rel = agent();
+        write_atomic(&self.home, &rel, plist.as_bytes(), Privacy::Normal)?;
         let domain = domain()?;
         let service = format!("{domain}/{LABEL}");
         self.run(&["enable", &service])?;
         let _ = self.run(&["bootout", &service]);
-        self.run(&["bootstrap", &domain, &home.join(&rel).to_string_lossy()])
+        self.run(&["bootstrap", &domain, &self.home.join(&rel).to_string_lossy()])
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
+                ))
+            })
     }
 
     /// Unloads the agent and keeps it from starting at the next login.
     pub fn stop(&self) -> io::Result<()> {
         unsupported()?;
+        self.check_owner()?;
         let service = format!("{}/{LABEL}", domain()?);
         self.run(&["bootout", &service])?;
         self.run(&["disable", &service])
     }
 
-    /// Restarts the agent when one is loaded; `Ok(false)` when none is, or on a system without
-    /// agents.
+    /// Restarts the agent when this home has a login item and one is loaded; `Ok(false)` when
+    /// either is missing, or on a system without agents. launchd knows the agent by its label
+    /// alone, so a brain in a home with no login item of its own would otherwise restart the
+    /// person's daemon.
     pub fn restart_if_loaded(&self) -> io::Result<bool> {
-        if !SUPPORTED {
+        if !SUPPORTED || !self.home.join(agent()).try_exists()? {
             return Ok(false);
         }
+        self.check_owner()?;
         let service = format!("{}/{LABEL}", domain()?);
         if self.run(&["print", &service]).is_err() {
             return Ok(false);
         }
-        self.run(&["kickstart", "-k", &service])?;
+        self.run(&["kickstart", "-k", &service])
+            .map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))?;
         Ok(true)
     }
 
     fn run(&self, args: &[&str]) -> io::Result<()> {
-        let out = Command::new(&self.0).args(args).output()?;
+        let out = Command::new(&self.program).args(args).output()?;
         if out.status.success() {
             Ok(())
         } else {

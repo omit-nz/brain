@@ -11,12 +11,12 @@ use super::update::{archive, key, public};
 
 /// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
 /// and answers `print` as loaded until a `bootout` with no `bootstrap` after it.
-struct Stub {
+pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
 
 impl Stub {
-    fn new() -> Stub {
+    pub(crate) fn new() -> Stub {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("launchctl");
         fs::write(
@@ -40,11 +40,11 @@ impl Stub {
         Stub { dir }
     }
 
-    fn path(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> PathBuf {
         self.dir.path().join("launchctl")
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         fs::read_to_string(self.dir.path().join("calls"))
             .unwrap_or_default()
             .lines()
@@ -157,6 +157,18 @@ fn stop_boots_out_and_disables() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_typed_start_forgets_an_old_no_to_the_offer() {
+    let s = Setup::new(true);
+    s.h.init();
+    let marker = s.h.home.path().join("data/updating-declined");
+    fs::write(&marker, "").unwrap();
+    let out = s.brain(&["start"]);
+    assert!(out.status.success());
+    assert!(!marker.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn start_refuses_without_an_install() {
     let s = Setup::new(false);
     s.h.init();
@@ -173,10 +185,11 @@ fn start_refuses_without_a_config_or_index() {
     let out = s.brain(&["start"]);
     assert_eq!(out.status.code(), Some(1), "no config");
     s.h.init();
-    let index = s.h.home.path().join("data/index.db");
+    let index = s.h.index_db();
+    fs::remove_file(&index).unwrap();
     fs::create_dir_all(&index).unwrap();
     let out = s.brain(&["start"]);
-    assert_eq!(out.status.code(), Some(1), "an index that will not open");
+    assert_eq!(out.status.code(), Some(1), "an index that cannot be made");
     assert!(s.stub.calls().is_empty());
 }
 
@@ -193,6 +206,237 @@ fn the_plist_is_not_written_through_a_link() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     assert!(s.stub.calls().is_empty());
+}
+
+/// The login item of the brain under test, the one run with its `BRAIN_HOME`.
+#[cfg(unix)]
+fn scratch_agent(s: &Setup) {
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.plist");
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    let plist = brain_platform::service::plist(
+        Path::new("/Users/sam/brain"),
+        Path::new("/Users/sam/daemon.log"),
+        Some(s.h.home.path()),
+    );
+    fs::write(&agent, plist).unwrap();
+}
+
+/// The login item of the person's own brain, the one with no `BRAIN_HOME`.
+#[cfg(target_os = "macos")]
+fn own_agent(s: &Setup) -> (PathBuf, String) {
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.plist");
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    let plist = brain_platform::service::plist(
+        Path::new("/Users/sam/brain"),
+        Path::new("/Users/sam/daemon.log"),
+        None,
+    );
+    fs::write(&agent, &plist).unwrap();
+    (agent, plist)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brain_leaves_the_persons_login_item_alone() {
+    for command in ["start", "stop"] {
+        let s = Setup::new(true);
+        s.h.init();
+        let (agent, before) = own_agent(&s);
+        let out = s.brain(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command}: {said}");
+        assert!(said.contains("belongs to another brain"), "{said}");
+        assert!(said.contains("`brain daemon` in a terminal"), "{said}");
+        assert_eq!(fs::read_to_string(&agent).unwrap(), before, "{command}");
+        assert!(s.stub.calls().is_empty(), "{command}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_brain_replaces_and_stops_its_own_login_item() {
+    let s = Setup::new(true);
+    s.h.init();
+    for command in ["start", "start", "stop"] {
+        let out = s.brain(&[command]);
+        assert!(
+            out.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_brains_update_restarts_no_one_elses_daemon() {
+    let s = Setup::new(true);
+    own_agent(&s);
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(!stdout.contains("restarted the daemon"), "{stdout}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("belongs to another brain"), "{said}");
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_says_when_it_cannot_read_the_login_item() {
+    let s = Setup::new(true);
+    let (agent, _) = own_agent(&s);
+    fs::remove_file(&agent).unwrap();
+    fs::create_dir(&agent).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("did not restart"), "{said}");
+    assert!(said.contains(&agent.display().to_string()), "{said}");
+}
+
+/// A login item that cannot be looked at is said, not taken for none: the daemon would keep
+/// running the old release with nothing said.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_that_cannot_look_for_its_login_item_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    let agents = s.user.path().join("Library/LaunchAgents");
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o000)).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("did not restart"), "{said}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_restart_says_what_tries_again() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    fs::write(
+        s.stub.path(),
+        "#!/bin/sh\n[ \"$1\" != kickstart ] || exit 5\n",
+    )
+    .unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("`brain start` tries again"), "{said}");
+}
+
+/// A scratch brain run from its own install, beside the person's login item.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scratch_init_names_only_what_it_can_do() {
+    let s = Setup::new(true);
+    own_agent(&s);
+    let exe =
+        s.h.home
+            .path()
+            .join("data/bin/brain-current")
+            .join(brain::update::exe_name());
+    fs::copy(crate::built(), &exe).unwrap();
+    for run in ["first", "second"] {
+        let out = crate::confined(&exe, s.user.path())
+            .args(["init", "--me", "robin", "--vault"])
+            .arg(s.h.vault.path())
+            .env("BRAIN_HOME", s.h.home.path())
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .env_remove("ORT_DYLIB_PATH")
+            .env_remove("LL_MODELS_DIR")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{run}: {said}");
+        assert!(
+            said.contains("`brain daemon` in a terminal"),
+            "{run}: {said}"
+        );
+        assert!(!said.contains("`brain start`"), "{run}: {said}");
+        assert!(s.stub.calls().is_empty(), "{run}: {:?}", s.stub.calls());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_persons_own_brain_may_change_a_scratch_brains_item() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["start"]).status.success());
+    let out =
+        s.h.brain()
+            .env_remove("BRAIN_HOME")
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .arg("stop")
+            .output()
+            .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_brain_home_spelled_another_way_is_still_its_own() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["start"]).status.success());
+    let out =
+        s.h.brain()
+            .env("BRAIN_HOME", format!("{}/./", s.h.home.path().display()))
+            .env("HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .arg("stop")
+            .output()
+            .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_bootstrap_says_where_to_run_it_from() {
+    let s = Setup::new(true);
+    s.h.init();
+    fs::write(
+        s.stub.path(),
+        "#!/bin/sh\n[ \"$1\" != bootstrap ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }\n",
+    )
+    .unwrap();
+    let out = s.brain(&["start"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("Input/output error"), "{said}");
+    assert!(said.contains("new Terminal window"), "{said}");
 }
 
 /// A newer release, signed with a test key the debug build is told to trust.
@@ -225,6 +469,7 @@ fn newer_script(s: &Setup, dir: &Path, code: u8) -> String {
 #[test]
 fn update_has_the_new_release_write_the_plugin() {
     let s = Setup::new(true);
+    scratch_agent(&s);
     fs::create_dir_all(s.h.home.path().join("data/claude-plugin")).unwrap();
     let releases = tempfile::tempdir().unwrap();
     let hex = newer_script(&s, releases.path(), 0);
@@ -284,8 +529,23 @@ fn update_from(s: &Setup, releases: &Path, hex: &str) -> std::process::Output {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn an_update_in_a_home_with_no_login_item_restarts_no_daemon() {
+    let s = Setup::new(true);
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("9.9.9 installed"), "{stdout}");
+    assert!(!stdout.contains("restarted the daemon"), "{stdout}");
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn update_restarts_a_loaded_daemon() {
     let s = Setup::new(true);
+    scratch_agent(&s);
     let releases = tempfile::tempdir().unwrap();
     let hex = newer_release(releases.path());
     let out = update_from(&s, releases.path(), &hex);

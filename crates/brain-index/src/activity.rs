@@ -3,18 +3,23 @@
 //! is kept when the index is rebuilt. Counts hold names and numbers only; a gap's question stays
 //! in `gaps`, which no report reads.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use brain_report::{Door, Event};
 use jiff::Timestamp;
 use jiff::civil::Date;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db;
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/activity/0001_activity.sql"),
     include_str!("../migrations/activity/0002_sends.sql"),
+    include_str!("../migrations/activity/0003_misses.sql"),
+    include_str!("../migrations/activity/0004_one_gap_a_question.sql"),
+    include_str!("../migrations/activity/0005_slips.sql"),
 ];
 
 pub struct Activity {
@@ -31,6 +36,67 @@ pub struct Gap {
     pub area: Option<String>,
 }
 
+/// What a session said brain missed, as it said it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Miss {
+    pub id: i64,
+    pub at: Timestamp,
+    pub door: Door,
+    pub kind: String,
+    pub query: String,
+    pub expected: String,
+    pub truth: String,
+    pub source: String,
+    pub shown: Option<String>,
+}
+
+/// A miss as it is reported.
+pub struct Reported<'a> {
+    pub kind: &'a str,
+    pub query: &'a str,
+    pub expected: &'a str,
+    pub truth: &'a str,
+    pub source: &'a str,
+    pub shown: Option<&'a str>,
+}
+
+/// An ask that slipped, as it is raised: who asked whom, in which post, and when.
+pub struct NewSlip<'a> {
+    /// `daemon`, or the door of the session that reported it.
+    pub source: &'a str,
+    /// `unshown`, `unanswered` or `reported`.
+    pub kind: &'a str,
+    /// The ask's post id.
+    pub ask: &'a str,
+    pub room: &'a str,
+    pub asker: &'a str,
+    pub owes: &'a str,
+    pub asked_at: Timestamp,
+    pub title: &'a str,
+    pub rel: &'a str,
+    pub what: Option<&'a str>,
+}
+
+/// A slip as kept, and when it was posted, if it was.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slip {
+    pub id: i64,
+    pub at: Timestamp,
+    pub source: String,
+    pub kind: String,
+    pub ask: String,
+    pub room: String,
+    pub asker: String,
+    pub owes: String,
+    pub asked_at: Timestamp,
+    pub title: String,
+    pub rel: String,
+    pub what: Option<String>,
+    /// The room its post was last being written to.
+    pub posting: Option<String>,
+    pub posted: Option<Timestamp>,
+}
+
 /// A day's report as ledgered: the bytes sent, their signature and what came of sending them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Send {
@@ -44,7 +110,7 @@ pub struct Send {
 impl Activity {
     pub fn open(path: &Path) -> anyhow::Result<Activity> {
         Ok(Activity {
-            conn: db::open(path, MIGRATIONS)?,
+            conn: db::open(path, MIGRATIONS, db::Durability::Normal)?,
         })
     }
 
@@ -186,17 +252,56 @@ impl Activity {
         Ok(day.map(|d| d.parse()).transpose()?)
     }
 
+    /// Logs a gap and gives its id and whether it is new. A question whose gap is already open
+    /// (`gaps_one_open`) is that gap asked again: it keeps its id and is last asked `at`, so a
+    /// question still being asked stays among the newest a recheck reads.
     pub fn log_gap(
         &self,
         at: Timestamp,
         door: Door,
         query: &str,
         area: Option<&str>,
-    ) -> anyhow::Result<()> {
-        self.conn.execute(
-            "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)",
+    ) -> anyhow::Result<(i64, bool)> {
+        // One write lock over both steps, so no fill or withdraw closes the gap between them.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let new = tx.execute(
+            "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO NOTHING",
             params![at.to_string(), door.as_str(), query, area],
+        )? > 0;
+        let id = if new {
+            tx.last_insert_rowid()
+        } else {
+            tx.query_row(
+                "UPDATE gaps SET at = max(at, ?1) WHERE filled_at IS NULL
+                 AND lower(trim(query)) = lower(trim(?2)) RETURNING id",
+                params![at.to_string(), query],
+                |r| r.get(0),
+            )?
+        };
+        tx.commit()?;
+        Ok((id, new))
+    }
+
+    /// Takes back a gap still open, and its count on `day`: it was no miss. Its row stays, so its
+    /// id never passes to a later gap while a recheck holds it, with an empty filled time that is
+    /// neither open nor ever counted as filled.
+    pub fn withdraw_gap(&self, id: i64, day: Date, door: Door) -> anyhow::Result<()> {
+        let gone = self.conn.execute(
+            "UPDATE gaps SET filled_at = '' WHERE id = ?1 AND filled_at IS NULL",
+            [id],
         )?;
+        if gone > 0 {
+            let of = params![day.to_string(), Event::GapLogged.as_str(), door.as_str()];
+            self.conn.execute(
+                "UPDATE counts SET n = n - 1 WHERE day = ?1 AND kind = ?2 AND door = ?3",
+                of,
+            )?;
+            self.conn.execute(
+                "DELETE FROM counts WHERE day = ?1 AND kind = ?2 AND door = ?3 AND n <= 0",
+                of,
+            )?;
+        }
         Ok(())
     }
 
@@ -229,13 +334,208 @@ impl Activity {
         Ok(out)
     }
 
-    /// Marks a gap filled at `at`; a gap already filled keeps its first time.
-    pub fn fill_gap(&self, id: i64, at: Timestamp) -> anyhow::Result<()> {
-        self.conn.execute(
+    /// Marks a gap filled at `at`; a gap already filled keeps its first time. Says whether it
+    /// was open.
+    pub fn fill_gap(&self, id: i64, at: Timestamp) -> anyhow::Result<bool> {
+        let filled = self.conn.execute(
             "UPDATE gaps SET filled_at = ?2 WHERE id = ?1 AND filled_at IS NULL",
             params![id, at.to_string()],
         )?;
+        Ok(filled > 0)
+    }
+
+    pub fn report_miss(&self, at: Timestamp, door: Door, r: &Reported) -> anyhow::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO misses(at, door, kind, query, expected, truth, source, shown)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                at.to_string(),
+                door.as_str(),
+                r.kind,
+                r.query,
+                r.expected,
+                r.truth,
+                r.source,
+                r.shown
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Every reported miss, newest first.
+    pub fn misses(&self) -> anyhow::Result<Vec<Miss>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, at, door, kind, query, expected, truth, source, shown FROM misses
+             ORDER BY at DESC, id DESC",
+        )?;
+        let rows = st.query_map([], |r| {
+            let at: String = r.get(1)?;
+            Ok(Miss {
+                id: r.get(0)?,
+                at: at.parse().map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(e))
+                })?,
+                door: Door::parse(&r.get::<_, String>(2)?).unwrap_or(Door::Other),
+                kind: r.get(3)?,
+                query: r.get(4)?,
+                expected: r.get(5)?,
+                truth: r.get(6)?,
+                source: r.get(7)?,
+                shown: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Keeps a slip, once for its ask, owner and kind: `None` when it was kept already.
+    pub fn record_slip(&self, at: Timestamp, s: &NewSlip) -> anyhow::Result<Option<i64>> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO slips(at, source, kind, ask, room, asker, owes, asked_at, title,
+                                         rel, what)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                at.to_string(),
+                s.source,
+                s.kind,
+                s.ask,
+                s.room,
+                s.asker,
+                s.owes,
+                s.asked_at.to_string(),
+                s.title,
+                s.rel,
+                s.what
+            ],
+        )?;
+        Ok((n > 0).then(|| self.conn.last_insert_rowid()))
+    }
+
+    /// Every slip, newest first.
+    pub fn slips(&self) -> anyhow::Result<Vec<Slip>> {
+        self.slips_where("1")
+    }
+
+    /// The unshown slips not yet posted, oldest first.
+    pub fn unposted_slips(&self) -> anyhow::Result<Vec<Slip>> {
+        let mut out = self.slips_where("kind = 'unshown' AND posted IS NULL")?;
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Each ask and name it owes kept as shown, with when it was asked.
+    pub fn shown(&self) -> anyhow::Result<HashMap<(String, String), Timestamp>> {
+        let mut st = self.conn.prepare("SELECT ask, owes, asked_at FROM shown")?;
+        let rows = st.query_map([], |r| {
+            let at = r.get::<_, String>(2)?.parse().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(e))
+            })?;
+            Ok(((r.get(0)?, r.get(1)?), at))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Keeps what was seen shown, and drops what was asked before `from`, which no tick raises.
+    pub fn keep_shown(
+        &self,
+        shown: &HashMap<(String, String), Timestamp>,
+        from: Timestamp,
+    ) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for ((ask, owes), asked_at) in shown {
+            tx.execute(
+                "INSERT OR IGNORE INTO shown(ask, owes, asked_at) VALUES (?1, ?2, ?3)",
+                params![ask, owes, asked_at.to_string()],
+            )?;
+        }
+        tx.execute("DELETE FROM shown WHERE asked_at < ?1", [from.to_string()])?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Kept before a slip's post is written, so a later tick knows where to look for it, and
+    /// cleared when the write fails.
+    pub fn mark_slip_posting(&self, id: i64, room: Option<&str>) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE slips SET posting = ?2 WHERE id = ?1",
+            params![id, room],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_slip_posted(&self, id: i64, at: Timestamp) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE slips SET posted = ?2 WHERE id = ?1 AND posted IS NULL",
+            params![id, at.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// When brain began raising slips, set by the first call: asks from before it are never
+    /// raised, so an update never floods its first tick with old asks.
+    pub fn slips_since(&self, now: Timestamp) -> anyhow::Result<Timestamp> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('slips_since', ?1)",
+            [now.to_string()],
+        )?;
+        let at: String = self.conn.query_row(
+            "SELECT value FROM meta WHERE key = 'slips_since'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(at.parse()?)
+    }
+
+    fn slips_where(&self, only: &str) -> anyhow::Result<Vec<Slip>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT id, at, source, kind, ask, room, asker, owes, asked_at, title, rel, what, posted,
+                    posting
+             FROM slips WHERE {only} ORDER BY at DESC, id DESC"
+        ))?;
+        let time = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<Timestamp> {
+            r.get::<_, String>(i)?
+                .parse()
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, Type::Text, Box::new(e)))
+        };
+        let rows = st.query_map([], |r| {
+            Ok(Slip {
+                id: r.get(0)?,
+                at: time(r, 1)?,
+                source: r.get(2)?,
+                kind: r.get(3)?,
+                ask: r.get(4)?,
+                room: r.get(5)?,
+                asker: r.get(6)?,
+                owes: r.get(7)?,
+                asked_at: time(r, 8)?,
+                title: r.get(9)?,
+                rel: r.get(10)?,
+                what: r.get(11)?,
+                posting: r.get(13)?,
+                posted: r
+                    .get::<_, Option<String>>(12)?
+                    .map(|t| {
+                        t.parse().map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(12, Type::Text, Box::new(e))
+                        })
+                    })
+                    .transpose()?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// This store's own name, made the first time it is asked for, so a miss is told apart from
+    /// one with the same number in another store.
+    pub fn store_id(&self) -> anyhow::Result<String> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('store', ?1)",
+            [uuid::Uuid::now_v7().to_string()],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'store'", [], |r| {
+                r.get(0)
+            })?)
     }
 
     /// How many gaps were filled at or after `since`.

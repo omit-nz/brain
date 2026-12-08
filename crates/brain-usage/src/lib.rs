@@ -2,7 +2,7 @@
 //! counts with the date it arrived; nothing else of the request is stored. The statements are plain SQL with their
 //! parameters, so the native tests run them on SQLite and the Worker shell runs them on D1.
 
-use brain_report::{Refused, Report};
+use brain_report::Report;
 use jiff::civil::Date;
 
 #[cfg(target_arch = "wasm32")]
@@ -74,13 +74,5 @@ pub fn limit_key(address: &str) -> String {
             }
         },
         _ => address.to_string(),
-    }
-}
-
-pub fn status(refused: &Refused) -> u16 {
-    match refused {
-        Refused::TooLarge => 413,
-        Refused::BadSignature | Refused::BadKey => 401,
-        Refused::Malformed | Refused::DayOutOfRange | Refused::TooMany => 422,
     }
 }

@@ -261,7 +261,7 @@ fn on(h: &Home, day: &str, args: &[&str]) -> String {
 }
 
 /// One count on each of `days`.
-fn counted(days: &[&str]) -> Home {
+pub(super) fn counted(days: &[&str]) -> Home {
     let h = Home::new();
     h.init();
     for day in days {
@@ -656,13 +656,15 @@ fn a_redirect_is_never_followed() {
 
 #[test]
 fn a_refused_day_is_never_resent() {
-    let h = counted(&["2026-11-24"]);
-    let e = Endpoint::start(Answer::Status(422));
-    e.point(&h);
-    send(&h);
-    assert_eq!(ledger(&h)[0].3, "refused: 422");
-    send(&h);
-    assert_eq!(e.got().len(), 1);
+    for code in [400, 401, 413, 422] {
+        let h = counted(&["2026-11-24"]);
+        let e = Endpoint::start(Answer::Status(code));
+        e.point(&h);
+        send(&h);
+        assert_eq!(ledger(&h)[0].3, format!("refused: {code}"));
+        send(&h);
+        assert_eq!(e.got().len(), 1, "{code}");
+    }
 }
 
 #[test]

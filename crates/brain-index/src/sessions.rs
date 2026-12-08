@@ -18,7 +18,10 @@ pub use crate::db::Newer;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/sessions/0001_sessions.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/sessions/0001_sessions.sql"),
+    include_str!("../migrations/sessions/0002_typed.sql"),
+];
 
 /// Days kept when the person has set none, and the least and most they can set.
 pub const DAYS: u16 = 90;
@@ -42,9 +45,18 @@ pub struct Exchange {
     pub until: Timestamp,
     /// Said by or to an agent the session started, not by the person.
     pub agent: bool,
+    /// The person typed its question into a session already running.
+    pub typed: bool,
     pub text: String,
     /// The question the person typed, as a title shows it.
     pub title: Option<String>,
+}
+
+/// Where the person last typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Typed {
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
 }
 
 /// What one session file came to.
@@ -150,14 +162,43 @@ impl Sessions {
     /// The store at `path`. Opened by another `version` of brain, whose rule may know more keys,
     /// it first drops what now looks like holding one.
     pub fn open(path: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
-        let conn = db::open(path, MIGRATIONS)?;
-        conn.pragma_update(None, "secure_delete", "ON")
-            .with_context(|| format!("opening {}", path.display()))?;
+        let conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
         let mut sessions = Sessions { conn, now };
         if meta(&sessions.conn, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
         }
         Ok(sessions)
+    }
+
+    /// `open`, for a store the person may never have switched on: `None`, and nothing made,
+    /// when there is none.
+    pub fn open_existing(
+        path: &Path,
+        now: Timestamp,
+        version: &str,
+    ) -> anyhow::Result<Option<Sessions>> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        Sessions::open(path, now, version).map(Some)
+    }
+
+    /// Where the person last typed in the `within_ms` up to `at_ms`, both ends included.
+    pub fn typed_before(&self, at_ms: i64, within_ms: i64) -> anyhow::Result<Option<Typed>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT cwd, branch FROM exchanges
+                 WHERE typed = 1 AND at BETWEEN ?1 AND ?2 ORDER BY at DESC LIMIT 1",
+                [at_ms - within_ms, at_ms],
+                |r| {
+                    Ok(Typed {
+                        cwd: r.get(0)?,
+                        branch: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     fn scrub(&mut self, version: &str) -> anyhow::Result<()> {
@@ -308,8 +349,15 @@ impl Sessions {
 
     /// The exchanges that answer `query`, best first: those sharing a word, judged by the
     /// cross-encoder when `judge` asks. As in a search of notes, a query that names a topic also
-    /// keeps the judged exchanges holding every word of it that names something.
-    pub fn search(&self, query: &str, limit: usize, judge: bool) -> anyhow::Result<Vec<Hit>> {
+    /// keeps the judged exchanges holding every word of it that names something. The session
+    /// named `asking` is left out: what it is asking now is no answer to it.
+    pub fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        judge: bool,
+        asking: Option<&str>,
+    ) -> anyhow::Result<Vec<Hit>> {
         if judge {
             crate::embed::runtime().context("reranking needs ONNX Runtime")?;
         }
@@ -328,9 +376,10 @@ impl Sessions {
                     e.at, e.agent, e.text, e.id
              FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
              LEFT JOIN titles t ON t.session = e.session
-             WHERE exchanges_fts MATCH ?1 ORDER BY bm25(exchanges_fts), e.at DESC LIMIT ?2",
+             WHERE exchanges_fts MATCH ?1 AND e.session IS NOT ?3
+             ORDER BY bm25(exchanges_fts), e.at DESC LIMIT ?2",
         )?;
-        let rows = st.query_map(params![words, JUDGED as i64], |r| {
+        let rows = st.query_map(params![words, JUDGED as i64, asking], |r| {
             Ok((
                 Hit {
                     session: r.get(0)?,
@@ -485,7 +534,7 @@ impl Sessions {
     /// Takes over from the store at `old` what is never to be read: its tombstones and the
     /// folders left out.
     pub fn take_over(&mut self, old: &Path) -> anyhow::Result<()> {
-        let from = db::open(old, MIGRATIONS)?;
+        let from = db::open(old, MIGRATIONS, db::Durability::Normal)?;
         let tombstones = {
             let mut st = from.prepare("SELECT kind, value, last, folder, made FROM tombstones")?;
             let rows = st.query_map([], |r| {
@@ -750,6 +799,12 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
             ],
         )?;
     }
+    // A copy that holds the exchange as its first cannot tell it from the prompt the session
+    // was started with, so what a fuller file said of it stands.
+    conn.execute(
+        "UPDATE exchanges SET typed = max(typed, ?2) WHERE id = ?1",
+        params![id, exchange.typed],
+    )?;
     for record in records {
         conn.execute(
             "INSERT INTO records(exchange, record, held) VALUES (?1, ?2, ?3)

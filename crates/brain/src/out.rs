@@ -4,6 +4,44 @@
 use std::iter::Peekable;
 use std::str::Chars;
 
+use brain_platform::dirs::Dirs;
+use brain_platform::fs::Lock;
+
+/// Names a note brain lost track of: `name` is its path as the reader is shown one.
+pub fn lost(name: &str, l: &brain_index::store::Lost) -> String {
+    let what = match l.what.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    let day = l.gone_at.to_zoned(jiff::tz::TimeZone::system()).date();
+    format!("brain lost track of {name}, which you had {what}; it went {day}.")
+}
+
+/// What a reader says while brain has no record of the notes to answer from: a writer holding
+/// `writer.lock` is making it, or none is running to make it and `idle` says what then.
+pub fn updating(dirs: &Dirs, idle: impl FnOnce() -> String) -> String {
+    if writer_at_work(dirs) {
+        return "brain is updating its record of your notes; ask again in a moment".into();
+    }
+    idle()
+}
+
+/// A daemon, or another command that writes.
+pub fn writer_at_work(dirs: &Dirs) -> bool {
+    Lock::is_held(&dirs.data.join(brain_index::files::WRITER_LOCK))
+}
+
+/// What a person at a terminal is told to do when no writer is making the record.
+pub fn make_the_record() -> String {
+    let how = if brain_platform::service::SUPPORTED {
+        "start brain with `brain start`, or run `brain index`"
+    } else {
+        "run `brain index`"
+    };
+    format!("brain needs to update its record of your notes: {how}")
+}
+
 /// `text` with every escape sequence and every C0 and C1 control character removed, except
 /// newline and tab.
 pub fn terminal(text: &str) -> String {

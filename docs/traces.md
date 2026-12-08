@@ -14,17 +14,21 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   is kept.
 - The same file holds a run for each call of a tool an AI tool makes through `brain mcp`: the
   tool, the door it came by, when it was answered, what it asked, how long the reply was, whether
-  it failed, and the ids of the notes the reply named. No reply is kept. A capture, a correction,
-  a room post, their titles, the note a correction names and the room and session names of a call
+  it failed, and the ids of the notes the reply named. The folder a `share` call names is kept as asked,
+  as every argument is. No reply is kept. A capture, a correction,
+  a room post, their titles, the text of a `report_miss` call (its kind is kept as asked), the note a correction names, the post and what of a `report_slip` and the room and session names (a `report_slip`'s `owes` among them) of a call
   that failed are kept as their length, and so is anything over 2,000 characters. A question is kept as asked, so it holds whatever words were put
   in it. A call refused before it reaches its tool is not recorded, nor is one brain fails inside,
   and one can be missed when the store stays busy or brain is ended. `brain calls` reads them
   back, and they age out and are purged as the other runs are.
 - The same file holds a run for each pass of `brain memory follow` that changed something, with the
   full text of each memory it copied or updated.
-- When a note is removed, or stops being shared, the runs and verdicts holding its text, and the
+- When a note is removed, or stops being shared by a change to its file or its place (a change of
+  the shared folder, `share off` included, purges nothing), the runs and verdicts holding its text, and the
   tool calls that named it, are purged at the next index pass, labelled verdicts too. That is tried once: what a pass that was cut short
   or a busy store misses ages out with the rest.
+- A pass of `brain memory trim` that changed an index records, for each project, how many lines it moved and dropped: no line and no file name.
+- Before `brain memory trim` or its `undo` changes a file it copies it into `memory-trim/` in brain's data folder, readable by you alone, never searched or sent: the first copy of each file and the newest 19. A copy is no trace and no purge reaches it. Copies stay, those of lines you have since removed included, through `trim off`, `trim undo` and `memory unfollow`, until you delete that folder.
 - A followed memory that `brain memory follow` archived is set aside, not removed: archiving purges
   nothing. brain tracks the file it would bring back, the latest one it archived for that project
   and file name, until a copy for them is in the vault again. Deleting a tracked file purges the
@@ -43,4 +47,15 @@ that named a session it deletes.
 
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
 counts only and reads neither. To remove everything brain has recorded, delete the two files and
-their `-wal` and `-shm` neighbours.
+their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
+reported and, from the next release, the slips and which asks brain showed to whom, by the ask's id
+and the session name, written at the read and dropped by the daemon after a week
+([usage.md](usage.md)).
+
+From the next release, each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
+when the reader last read, the room and the reader's name, so a post addressed to it can tell where
+it reads and whether it is still there. The file stays on your machine and is replaced at the next
+read; the daemon deletes one older than a week unless it is the newest of its reader's name. If you
+delete one yourself, brain stops counting that room as one the reader reads, and may take the
+reader's last read from an older file; delete every file of a name and brain takes it as a reader
+it has not seen.

@@ -19,7 +19,7 @@ use jiff::civil::Date;
 use serde_json::json;
 
 use super::review;
-use super::{Archive, Ledger, Written, classify_sources, hash, memory, settle, write_one};
+use super::{Archive, Ledger, VaultId, Written, classify_sources, hash, memory, settle, write_one};
 use crate::daemon;
 
 /// What one pass did, by vault path.
@@ -104,7 +104,8 @@ pub fn sync(
     let mut skipped = Vec::new();
     let all = memory::sources(followed, &vault.layout.memory, &mut skipped)?;
     let mut ledger = Ledger::load(dirs)?;
-    if all.is_empty() && ledger.holds_memory_of(followed, vault) {
+    let of = VaultId::of(dirs, vault)?;
+    if all.is_empty() && ledger.holds_memory_of(followed, vault, &of) {
         bail!(
             "{} holds no memory file, while brain has copies from it; nothing changed",
             followed.display()
@@ -113,11 +114,12 @@ pub fn sync(
     let found: Vec<String> = all.iter().map(|s| s.key.clone()).collect();
     let mut archive = Archive::load(dirs)?;
     let mut out = Followed {
-        skipped: archive.reconcile(dirs, vault, &mut ledger)?,
+        skipped: archive.reconcile(dirs, vault, &of, &mut ledger)?,
         ..Followed::default()
     };
     let second = renamed(
         vault,
+        &of,
         followed,
         &mut skipped,
         &found,
@@ -149,20 +151,27 @@ pub fn sync(
         })
         .collect();
     let mut written = Vec::new();
-    let (all, returning) =
-        archive.restore(vault, followed, all, &mut ledger, &mut written, &mut out);
+    let (all, returning) = archive.restore(
+        vault,
+        &of,
+        followed,
+        all,
+        &mut ledger,
+        &mut written,
+        &mut out,
+    );
     if !out.restored.is_empty() {
         ledger.save(dirs)?;
     }
     let mut plan = Default::default();
-    let todo = classify_sources(all, vault, &ledger, &mut plan);
+    let todo = classify_sources(all, vault, &of, &ledger, &mut plan);
     out.kept.extend(plan.conflicts);
     for (source, seen) in todo {
         let what = if seen.is_some() { "update" } else { "copy" };
         let (key, rel) = (source.key.clone(), rel_key(&source.dst_rel));
         let (file, text) = (source_of(followed, &key), source.raw.clone());
         let was = returning.get(&key).cloned();
-        match write_one(&source, seen, was, vault, &mut ledger, w) {
+        match write_one(&source, seen, was, vault, &of, &mut ledger, w) {
             Ok(()) => {
                 let id = ledger.0.get(&key).and_then(|e| e.id.clone());
                 // Traces of what a stub replaced go with it, under an id the memory had before
@@ -189,16 +198,17 @@ pub fn sync(
     // A source seen here is this folder's from now on, and is not missing.
     for key in &found {
         if let Some(entry) = ledger.0.get_mut(key)
-            && entry.of(&vault.root)
+            && entry.of(&of)
         {
             entry.from = Some(followed.to_path_buf());
-            entry.vault = Some(vault.root.clone());
+            entry.place(&of);
             entry.missing = false;
         }
     }
     date_copies(
         dirs,
         vault,
+        &of,
         today,
         &stamps,
         &mut ledger,
@@ -206,10 +216,11 @@ pub fn sync(
         &mut written,
         &mut out,
     )?;
-    date_back(vault, &ledger, &dated);
+    date_back(vault, &of, &ledger, &dated);
     archive_due(
         dirs,
         vault,
+        &of,
         followed,
         Look { second, unread },
         &mut ledger,
@@ -243,6 +254,7 @@ struct Stamp {
 fn date_copies(
     dirs: &Dirs,
     vault: &Vault,
+    of: &VaultId,
     today: Date,
     stamps: &[Stamp],
     ledger: &mut Ledger,
@@ -253,7 +265,7 @@ fn date_copies(
     let mut changes = Vec::new();
     let mut keys = Vec::new();
     for stamp in stamps {
-        let Some(entry) = ledger.current(&stamp.key, &vault.root) else {
+        let Some(entry) = ledger.current(&stamp.key, of) else {
             continue;
         };
         let Ok(raw) = std::fs::read_to_string(vault.root.join(&stamp.rel)) else {
@@ -300,6 +312,7 @@ fn date_copies(
     }
     let done = review::write_over(
         vault,
+        of,
         &changes,
         ledger,
         archive,
@@ -342,14 +355,19 @@ fn listed_before(data: &Path) -> std::io::Result<HashSet<String>> {
 /// A copy brain made that says it changed after its source did, as one made before copies took
 /// their source's date, is stamped with the source's. Never forward: a source only touched has
 /// the words it had.
-fn date_back(vault: &Vault, ledger: &Ledger, dated: &[(String, PathBuf, SystemTime)]) {
+fn date_back(
+    vault: &Vault,
+    of: &VaultId,
+    ledger: &Ledger,
+    dated: &[(String, PathBuf, SystemTime)],
+) {
     for (key, rel, at) in dated {
         let copy = vault.root.join(rel);
         let later = std::fs::metadata(&copy)
             .and_then(|m| m.modified())
             .is_ok_and(|has| has > *at);
         let untouched = || {
-            ledger.current(key, &vault.root).is_some_and(|entry| {
+            ledger.current(key, of).is_some_and(|entry| {
                 std::fs::read(&copy).is_ok_and(|text| entry.copy.accepts(&hash(&text)))
             })
         };
@@ -377,8 +395,10 @@ pub(super) fn copy_of(vault: &Vault, key: &str) -> PathBuf {
 /// with the person's edits and removals. Where the new name already has its own copy, archived or
 /// not, the old one is a second copy and goes as a gone source's would. Such a link is read where
 /// it leads, so it is taken out of `skipped`.
+#[allow(clippy::too_many_arguments)]
 fn renamed(
     vault: &Vault,
+    of: &VaultId,
     followed: &Path,
     skipped: &mut Vec<(String, Skip)>,
     found: &[String],
@@ -400,7 +420,7 @@ fn renamed(
             .iter()
             .filter(|(key, e)| {
                 key.starts_with(&under)
-                    && e.of(&vault.root)
+                    && e.of(of)
                     && e.from.as_deref().is_none_or(|from| from == followed)
             })
             .map(|(key, _)| key.clone())
@@ -417,9 +437,9 @@ fn renamed(
             // name has no record of its own, or one of the same words. An archived copy's record
             // is the name's record too: the name has had a memory of its own.
             let theirs = ledger
-                .current(&new, &vault.root)
+                .current(&new, of)
                 .map(|e| e.src_hash.as_str())
-                .or_else(|| archive.src_hash_of(&new, &vault.root));
+                .or_else(|| archive.src_hash_of(&new, of));
             let same = theirs.is_none_or(|hash| hash == ledger.0[&key].src_hash);
             match (there(&from), there(&to) || !same) {
                 // The new name has its own: the old name's copy is archived, as a gone one is.
@@ -483,9 +503,11 @@ struct Look {
 /// The one way a copy is archived. Due are those whose source was not found on this pass and the
 /// one before, and the `second` copies of memories already under another name. Each is recorded,
 /// and the record saved, before any file moves, so a pass cut short never loses where one went.
+#[allow(clippy::too_many_arguments)]
 fn archive_due(
     dirs: &Dirs,
     vault: &Vault,
+    of: &VaultId,
     followed: &Path,
     look: Look,
     ledger: &mut Ledger,
@@ -500,7 +522,7 @@ fn archive_due(
         }
         if !key.starts_with("memory/")
             || entry.from.as_deref() != Some(followed)
-            || !entry.of(&vault.root)
+            || !entry.of(of)
             || look.unread.iter().any(|project| key.starts_with(project))
         {
             continue;
@@ -521,7 +543,7 @@ fn archive_due(
         match std::fs::read(vault.root.join(&rel)) {
             Ok(copy) if entry.copy.accepts(&hash(&copy)) => {
                 let to = archive.name_for(vault, &rel);
-                archive.add(&key, to.clone(), entry, followed, &vault.root);
+                archive.add(&key, to.clone(), entry, followed, of);
                 moves.push((key, rel, to));
             }
             // The person's own words now: kept, said once and no longer followed.
@@ -622,12 +644,14 @@ mod tests {
                 copy: Hashes::of(hash(b"words\n")),
                 from: None,
                 vault: None,
+                vault_id: None,
                 missing: false,
             },
         );
         let done = archive_due(
             &dirs,
             &vault,
+            &VaultId::of(&dirs, &vault).unwrap(),
             home.path(),
             Look {
                 second: vec![key.clone()],

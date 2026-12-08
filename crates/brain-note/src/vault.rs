@@ -20,6 +20,17 @@ pub enum Skip {
     Unreadable(String),
     /// A memory copy that looks like it holds a credential, or the note standing in for one.
     Credential,
+    /// A room post brain copied to the room its addressee reads: its original is searched.
+    RoomCopy,
+}
+
+/// The frontmatter key naming the post a room copy was made of.
+pub const COPY_OF: &str = "copy_of";
+
+/// Whether the file at `rel` is a room post brain copied from another room.
+pub fn is_room_copy(rel: &Path, raw: &str) -> bool {
+    rel.starts_with("rooms")
+        && matches!(&crate::Split::parse(raw).fm, Ok(Some(fm)) if fm.get(COPY_OF).is_some())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +60,9 @@ impl Skip {
             Skip::Unreadable(e) => format!("unreadable: {e}"),
             Skip::Credential => {
                 "credential: looks like it holds a key or password, so it is not searched".into()
+            }
+            Skip::RoomCopy => {
+                "room copy: a post copied to its addressee's room; the original is searched".into()
             }
         }
     }
@@ -90,6 +104,9 @@ impl Layout {
         self.is_memory(rel).then_some(parts.as_path())
     }
 }
+
+/// A second name for a folder of notes not yet kept, private wherever it is.
+pub const INBOX: &str = "inbox";
 
 /// What the walk leaves out: dot folders and files, underscore folders and the archive.
 fn hidden(layout: &Layout, rel: &Path, name: &str, is_dir: bool) -> bool {

@@ -6,8 +6,12 @@ mod frontmatter;
 pub mod gate;
 pub mod guard;
 mod links;
+pub mod mark;
+pub mod memory_trim;
+mod no_ai;
 mod note;
 mod prose;
+pub mod sharing;
 mod vault;
 
 pub use disclosure::{
@@ -16,6 +20,7 @@ pub use disclosure::{
 };
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
-pub use note::{Kind, Note, owner, rel_key};
+pub use no_ai::kept_from_ai;
+pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};
-pub use vault::{Entry, Layout, MAX_NOTE_BYTES, Skip, Vault, Walk, under};
+pub use vault::{COPY_OF, Entry, Layout, MAX_NOTE_BYTES, Skip, Vault, Walk, is_room_copy, under};

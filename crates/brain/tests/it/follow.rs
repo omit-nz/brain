@@ -12,6 +12,7 @@ use super::Home;
 mod accepts;
 mod clearing;
 mod dated;
+mod moved;
 mod restore;
 
 /// Claude Code's projects folder, with one project's memory.
@@ -866,14 +867,14 @@ fn a_call_that_named_an_archived_memory_says_so() {
     let said = h.run(&["calls"]);
     assert!(said.trim_end().ends_with("(1 archived)"), "{said}");
     // An index that cannot say is no answer.
-    let index = rusqlite::Connection::open(h.home.path().join("data/index.db")).unwrap();
+    let index = rusqlite::Connection::open(h.index_db()).unwrap();
     let rename = |from: &str, to: &str| {
         let sql = format!("ALTER TABLE notes RENAME COLUMN {from} TO {to}");
         index.execute_batch(&sql).unwrap();
     };
-    rename("note_uuid", "aside");
+    rename("note", "aside");
     h.brain().args(["calls"]).assert().failure();
-    rename("aside", "note_uuid");
+    rename("aside", "note");
     // The records still name it once it is back; the index holding it says it is not archived.
     p.write("one", "one first");
     pass(&h);
@@ -1140,7 +1141,7 @@ fn status_says_when_another_brain_built_the_index() {
     let (h, _p) = keyed(&["one".to_string()]);
     let line = "the index was built by another version of brain";
     assert!(!h.run(&["status"]).contains(line));
-    rusqlite::Connection::open(h.home.path().join("data/index.db"))
+    rusqlite::Connection::open(h.index_db())
         .unwrap()
         // As one left by a newer brain and read after going back.
         .execute("UPDATE meta SET value = '99' WHERE key = 'rules'", [])
@@ -1198,7 +1199,7 @@ fn an_index_from_before_a_rule_change_drops_what_now_holds_a_key() {
         .unwrap()
         .set_modified(before)
         .unwrap();
-    rusqlite::Connection::open(h.home.path().join("data/index.db"))
+    rusqlite::Connection::open(h.index_db())
         .unwrap()
         .execute("UPDATE meta SET value = '6' WHERE key = 'rules'", [])
         .unwrap();

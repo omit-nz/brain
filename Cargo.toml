@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.93"
 license = "Apache-2.0"
@@ -11,8 +11,10 @@ repository = "https://github.com/omit-nz/brain"
 
 [workspace.dependencies]
 ll-core = { version = "=0.2.3", features = ["bge"] }
-rusqlite = { version = "0.41", features = ["bundled"] }
-uuid = { version = "1", features = ["v7"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-24"] }
+rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
+uuid = { version = "1", features = ["v7", "serde"] }
 jiff = { version = "0.2", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
@@ -43,4 +45,13 @@ schemars = "1"
 ed25519-dalek = "2"
 base64 = "0.22"
 getrandom = "0.3"
+# prefer-post-quantum: reqwest turns rustls's defaults off, so the hybrid would not lead. Shipped
+# code never names rustls; it is a dependency for this feature.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+
+[profile.dev]
+# Incremental state is a third of each worktree's target/ and is never garbage-collected; with it
+# off sccache can cache workspace crates too. Opt back in for one shell with
+# CARGO_PROFILE_DEV_INCREMENTAL=true.
+incremental = false

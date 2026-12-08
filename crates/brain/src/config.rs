@@ -14,7 +14,12 @@ use crate::setup::resolved;
 /// Days from a note's creation, or a person's "still true", to its next review, unless set.
 pub const REVIEW_DAYS: i64 = 90;
 /// What `[review] days` may be.
-const REVIEW_RANGE: std::ops::RangeInclusive<u16> = 7..=365;
+pub(crate) const REVIEW_RANGE: std::ops::RangeInclusive<u16> = 7..=365;
+
+/// `REVIEW_RANGE` as a person is told it.
+pub(crate) fn review_range() -> String {
+    format!("{} to {}", REVIEW_RANGE.start(), REVIEW_RANGE.end())
+}
 
 pub(crate) const FILE: &str = "config.toml";
 
@@ -39,6 +44,40 @@ pub struct Config {
     pub review: ReviewConfig,
     #[serde(default, skip_serializing_if = "GuardsConfig::is_default")]
     pub guards: GuardsConfig,
+    #[serde(default, skip_serializing_if = "RoomsConfig::is_default")]
+    pub rooms: RoomsConfig,
+    #[serde(default, skip_serializing_if = "HoursConfig::is_default")]
+    pub hours: HoursConfig,
+}
+
+/// Where brain posts in rooms of its own accord.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomsConfig {
+    /// The room slips go to; unset, each goes to the room its asker reads.
+    pub slips: Option<String>,
+}
+
+impl RoomsConfig {
+    fn is_default(&self) -> bool {
+        *self == RoomsConfig::default()
+    }
+}
+
+/// Where hours come from before brain's own capture runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HoursConfig {
+    /// The segment file of a screen capture already running on this computer, read only.
+    pub old_capture: Option<PathBuf>,
+    /// Apps to count as a terminal, by bundle id, besides those that capture calls one.
+    pub terminals: Vec<String>,
+}
+
+impl HoursConfig {
+    fn is_default(&self) -> bool {
+        *self == HoursConfig::default()
+    }
 }
 
 /// The checks of a written note that are off until asked for.
@@ -51,6 +90,28 @@ pub struct GuardsConfig {
     pub require: Vec<String>,
     /// The folders `require` holds in; every folder when empty.
     pub require_in: Vec<PathBuf>,
+}
+
+impl Config {
+    /// Names `to` as where the notes folder moved: what the guards name in full under the old
+    /// place moves with it.
+    pub fn move_vault(&mut self, to: &Path) {
+        let from = std::mem::replace(&mut self.vault, to.to_path_buf());
+        for entry in self
+            .guards
+            .require_in
+            .iter_mut()
+            .filter(|e| e.is_absolute())
+        {
+            if let Some(rel) = GuardsConfig::folder(&from, entry) {
+                // Joining nothing would leave a separator on the end.
+                *entry = match rel.as_os_str().is_empty() {
+                    true => to.to_path_buf(),
+                    false => to.join(rel),
+                };
+            }
+        }
+    }
 }
 
 impl GuardsConfig {
@@ -188,7 +249,7 @@ impl Default for UsageConfig {
     fn default() -> UsageConfig {
         UsageConfig {
             send: true,
-            endpoint: "https://usage.brain.omit.nz/v1/day".into(),
+            endpoint: format!("https://usage.brain.omit.nz{}", brain_report::DAY_PATH),
         }
     }
 }
@@ -212,6 +273,8 @@ impl Config {
             meetings: MeetingsConfig::default(),
             review: ReviewConfig::default(),
             guards: GuardsConfig::default(),
+            rooms: RoomsConfig::default(),
+            hours: HoursConfig::default(),
         }
     }
 
@@ -230,9 +293,8 @@ impl Config {
         let days = self.review.days.filter(|d| !REVIEW_RANGE.contains(d));
         let days = days.map(|days| {
             format!(
-                "[review] days = {days} is outside {} to {}; brain uses {}",
-                REVIEW_RANGE.start(),
-                REVIEW_RANGE.end(),
+                "[review] days = {days} is outside {}; brain uses {}",
+                review_range(),
                 self.review_days()
             )
         });
@@ -246,7 +308,15 @@ impl Config {
                     f.display()
                 )
             });
-        days.into_iter().chain(folders).collect()
+        let slips = self
+            .rooms
+            .slips
+            .as_ref()
+            .filter(|r| crate::room::check_room(r).is_err());
+        let slips = slips.map(|r| {
+            format!("[rooms] slips = \"{r}\" is no room name; brain posts no slip until it is one")
+        });
+        days.into_iter().chain(folders).chain(slips).collect()
     }
 
     /// The config, or `None` when there is none yet; one that cannot be read is an error.

@@ -2,49 +2,23 @@ use std::fs;
 use std::sync::Mutex;
 
 use brain_index::{HashEmbedder, Index, embed};
-use brain_note::Vault;
-use ll_core::embed::{EmbeddingProvider, ModelConfig};
-use rusqlite::Connection;
 
-struct Fixture {
-    vault: tempfile::TempDir,
-    data: tempfile::TempDir,
-}
+use crate::Fixture;
+use ll_core::embed::{EmbeddingProvider, ModelConfig};
 
 impl Fixture {
     fn with_notes(n: usize) -> Fixture {
-        let f = Fixture {
-            vault: tempfile::tempdir().unwrap(),
-            data: tempfile::tempdir().unwrap(),
-        };
+        let f = Fixture::new();
         for i in 0..n {
             f.put(&format!("n{i:03}.md"), &format!("note number {i}\n"));
         }
         f
     }
 
-    fn put(&self, rel: &str, text: &str) {
-        fs::write(self.vault.path().join(rel), text).unwrap();
-    }
-
     fn indexed(&self) -> Index {
-        let mut idx = Index::open(&self.data.path().join("index.db")).unwrap();
-        idx.reindex(&Vault::open(self.vault.path()).unwrap())
-            .unwrap();
+        let mut idx = self.index();
+        self.pass(&mut idx);
         idx
-    }
-
-    fn reindex(&self, idx: &mut Index) {
-        idx.reindex(&Vault::open(self.vault.path()).unwrap())
-            .unwrap();
-    }
-
-    fn sql(&self) -> Connection {
-        Connection::open(self.data.path().join("index.db")).unwrap()
-    }
-
-    fn count(&self, sql: &str) -> i64 {
-        self.sql().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 }
 
@@ -89,13 +63,13 @@ fn pending_notes_are_embedded_in_batches() {
     let f = Fixture::with_notes(25);
     let mut idx = f.indexed();
     let p = Picky::new("never", false);
-    let e = idx.embed_pending(&p, 10).unwrap();
+    let e = idx.embed_pending(&p, 10, crate::today()).unwrap();
     assert_eq!((e.done, e.failed, e.pending, e.stopped), (25, 0, 0, None));
     let sizes: Vec<usize> = p.batches.lock().unwrap().iter().map(Vec::len).collect();
     assert_eq!(sizes, vec![10, 10, 5]);
-    assert_eq!(f.count("SELECT count(*) FROM embeddings"), 25);
+    assert_eq!(f.count("SELECT count(*) FROM vectors"), 25);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 25);
-    let e = idx.embed_pending(&p, 10).unwrap();
+    let e = idx.embed_pending(&p, 10, crate::today()).unwrap();
     assert_eq!((e.done, e.pending), (0, 0));
 }
 
@@ -104,7 +78,7 @@ fn embed_batch_embeds_one_batch_and_counts_the_rest() {
     let f = Fixture::with_notes(25);
     let mut idx = f.indexed();
     let p = Picky::new("never", false);
-    let e = idx.embed_batch(&p, 10).unwrap();
+    let e = idx.embed_batch(&p, 10, crate::today()).unwrap();
     assert_eq!((e.done, e.failed, e.pending), (10, 0, 15));
     let sizes: Vec<usize> = p.batches.lock().unwrap().iter().map(Vec::len).collect();
     assert_eq!(sizes, vec![10]);
@@ -114,11 +88,12 @@ fn embed_batch_embeds_one_batch_and_counts_the_rest() {
 fn a_changed_note_is_embedded_again() {
     let f = Fixture::with_notes(3);
     let mut idx = f.indexed();
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     let before: Vec<u8> = f
         .sql()
         .query_row(
-            "SELECT data FROM embeddings JOIN notes USING (id) WHERE path = 'n001.md'",
+            "SELECT v.data FROM vectors v JOIN notes n ON n.text_hash = v.text_hash WHERE n.path = 'n001.md'",
             [],
             |r| r.get(0),
         )
@@ -128,14 +103,16 @@ fn a_changed_note_is_embedded_again() {
         "n001.md",
         &raw.replace("note number 1", "an entirely new subject"),
     );
-    f.reindex(&mut idx);
+    f.pass(&mut idx);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 0"), 1);
-    let e = idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    let e = idx
+        .embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     assert_eq!(e.done, 1);
     let after: Vec<u8> = f
         .sql()
         .query_row(
-            "SELECT data FROM embeddings JOIN notes USING (id) WHERE path = 'n001.md'",
+            "SELECT v.data FROM vectors v JOIN notes n ON n.text_hash = v.text_hash WHERE n.path = 'n001.md'",
             [],
             |r| r.get(0),
         )
@@ -147,12 +124,16 @@ fn a_changed_note_is_embedded_again() {
 fn a_failed_embedder_marks_no_note() {
     let f = Fixture::with_notes(5);
     let mut idx = f.indexed();
-    let e = idx.embed_pending(&Picky::new("", true), 2).unwrap();
+    let e = idx
+        .embed_pending(&Picky::new("", true), 2, crate::today())
+        .unwrap();
     assert_eq!((e.done, e.failed, e.pending), (0, 0, 5));
     assert!(e.stopped.unwrap().contains("the runtime is gone"));
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded != 0"), 0);
     assert_eq!(f.count("SELECT count(*) FROM skipped"), 0);
-    let e = idx.embed_pending(&HashEmbedder::new(8), 2).unwrap();
+    let e = idx
+        .embed_pending(&HashEmbedder::new(8), 2, crate::today())
+        .unwrap();
     assert_eq!((e.done, e.pending, e.stopped), (5, 0, None));
 }
 
@@ -161,7 +142,7 @@ fn a_note_that_fails_alone_is_marked_and_the_rest_embed() {
     let f = Fixture::with_notes(300);
     let mut idx = f.indexed();
     let e = idx
-        .embed_pending(&Picky::new("note number 137\n", false), 64)
+        .embed_pending(&Picky::new("note number 137\n", false), 64, crate::today())
         .unwrap();
     assert_eq!((e.done, e.failed, e.pending, e.stopped), (299, 1, 0, None));
     assert_eq!(
@@ -187,9 +168,9 @@ fn a_bad_note_alone_in_the_last_batch_is_marked_not_blamed_on_the_embedder() {
     let f = Fixture::with_notes(33);
     let mut idx = f.indexed();
     let picky = Picky::new("note number 32\n", false);
-    let e = idx.embed_pending(&picky, 32).unwrap();
+    let e = idx.embed_pending(&picky, 32, crate::today()).unwrap();
     assert_eq!((e.done, e.failed, e.pending, e.stopped), (32, 1, 0, None));
-    let again = idx.embed_pending(&picky, 32).unwrap();
+    let again = idx.embed_pending(&picky, 32, crate::today()).unwrap();
     assert_eq!(
         (again.done, again.failed, again.pending, again.stopped),
         (0, 0, 0, None)
@@ -206,7 +187,7 @@ fn the_index_never_byte_cuts_embed_input() {
     );
     let mut idx = f.indexed();
     let p = Picky::new("never", false);
-    idx.embed_pending(&p, 10).unwrap();
+    idx.embed_pending(&p, 10, crate::today()).unwrap();
     let batches = p.batches.lock().unwrap();
     assert_eq!(batches[0], vec![format!("Wïde\na b\n{body}")]);
 }
@@ -247,6 +228,65 @@ fn a_runtime_that_cannot_be_loaded_is_named_not_waited_on() {
     assert!(err.contains(&bogus.display().to_string()), "{err}");
 }
 
+/// A library that loads, built with the system's C compiler, that says `reported` as its ONNX
+/// Runtime version, or has no ONNX Runtime entry point at all when it says none.
+#[cfg(unix)]
+fn fake_runtime(dir: &std::path::Path, reported: Option<&str>) -> std::path::PathBuf {
+    let source = match reported {
+        Some(v) => format!(
+            "#include <stddef.h>\n\
+             typedef struct {{ const void *(*GetApi)(unsigned); const char *(*GetVersionString)(void); }} Base;\n\
+             static const void *api(unsigned v) {{ (void)v; return NULL; }}\n\
+             static const char *version(void) {{ return \"{v}\"; }}\n\
+             static const Base base = {{api, version}};\n\
+             const Base *OrtGetApiBase(void) {{ return &base; }}\n"
+        ),
+        None => "int not_onnx_runtime(void) { return 0; }\n".to_string(),
+    };
+    let c = dir.join("fake.c");
+    fs::write(&c, source).unwrap();
+    let lib = dir.join(format!(
+        "libonnxruntime-{}.dylib",
+        reported.unwrap_or("none")
+    ));
+    let built = std::process::Command::new("cc")
+        .args(["-shared", "-o"])
+        .arg(&lib)
+        .arg(&c)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    lib
+}
+
+/// The ort crate builds its error inside its own one-time setup and waits on itself, so a runtime
+/// older than it takes, or one that is not ONNX Runtime at all, is refused here by name.
+#[cfg(unix)]
+#[test]
+fn a_runtime_the_ort_crate_cannot_take_is_named_not_waited_on() {
+    let dir = tempfile::tempdir().unwrap();
+    for (reported, said) in [
+        (Some("1.20.0"), "version \"1.20.0\""),
+        (Some("2.0.0"), "version \"2.0.0\""),
+        (Some(""), "version \"\""),
+        (None, "not ONNX Runtime"),
+    ] {
+        let lib = fake_runtime(dir.path(), reported);
+        // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
+        unsafe { std::env::set_var("ORT_DYLIB_PATH", &lib) };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(embed::runtime().err().map(|e| format!("{e:#}")));
+        });
+        let err = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("embed::runtime waited on {said}"))
+            .unwrap_or_else(|| panic!("embed::runtime accepted {said}"));
+        assert!(err.contains(said), "{err}");
+        assert!(err.contains(&lib.display().to_string()), "{err}");
+    }
+}
+
 #[test]
 fn the_hash_embedder_is_deterministic_and_sized() {
     let h = HashEmbedder::new(16);
@@ -264,7 +304,7 @@ fn the_hash_embedder_is_deterministic_and_sized() {
 fn embedded(f: &Fixture) -> Vec<String> {
     let c = f.sql();
     let mut st = c
-        .prepare("SELECT path FROM notes JOIN embeddings USING (id) ORDER BY path")
+        .prepare("SELECT DISTINCT n.path FROM notes n JOIN vectors v ON v.text_hash = n.text_hash ORDER BY n.path")
         .unwrap();
     st.query_map([], |r| r.get(0))
         .unwrap()
@@ -278,19 +318,25 @@ fn embedded(f: &Fixture) -> Vec<String> {
 fn a_reread_under_new_rules_keeps_the_vectors_of_unchanged_text() {
     let f = Fixture::with_notes(3);
     let mut idx = f.indexed();
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     f.sql()
         .execute("UPDATE meta SET value = '0' WHERE key = 'rules'", [])
         .unwrap();
     // n001 read differently under the old rules, so its vector is of other text.
-    f.sql()
-        .execute(
-            "UPDATE notes_content SET title = 'as the old rules read it'
-             WHERE id = (SELECT id FROM notes WHERE path = 'n001.md')",
-            [],
-        )
-        .unwrap();
-    f.reindex(&mut idx);
+    let c = f.sql();
+    c.execute(
+        "UPDATE vectors SET text_hash = x'00'
+         WHERE text_hash = (SELECT text_hash FROM notes WHERE path = 'n001.md')",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE notes SET text_hash = x'00' WHERE path = 'n001.md'",
+        [],
+    )
+    .unwrap();
+    f.pass(&mut idx);
     assert_eq!(embedded(&f), ["n000.md", "n002.md"]);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 2);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 0"), 1);
@@ -300,10 +346,11 @@ fn a_reread_under_new_rules_keeps_the_vectors_of_unchanged_text() {
 fn an_edit_outside_the_embedded_text_keeps_the_vector() {
     let f = Fixture::with_notes(1);
     let mut idx = f.indexed();
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     let raw = fs::read_to_string(f.vault.path().join("n000.md")).unwrap();
     f.put("n000.md", &format!("---\nowner: sam\n---\n{raw}"));
-    f.reindex(&mut idx);
+    f.pass(&mut idx);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE owner = 'sam'"), 1);
     assert_eq!(embedded(&f), ["n000.md"]);
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 1);
@@ -328,7 +375,8 @@ fn the_newest_notes_are_embedded_first() {
             )
             .unwrap();
     }
-    idx.embed_batch(&HashEmbedder::new(8), 2).unwrap();
+    idx.embed_batch(&HashEmbedder::new(8), 2, crate::today())
+        .unwrap();
     assert_eq!(embedded(&f), ["n001.md", "n003.md"]);
 }
 
@@ -337,12 +385,15 @@ fn the_newest_notes_are_embedded_first() {
 fn a_failed_note_is_tried_again_after_any_edit() {
     let f = Fixture::with_notes(1);
     let mut idx = f.indexed();
-    idx.embed_pending(&Picky::new("number", false), 10).unwrap();
+    idx.embed_pending(&Picky::new("number", false), 10, crate::today())
+        .unwrap();
     assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = -1"), 1);
     let raw = fs::read_to_string(f.vault.path().join("n000.md")).unwrap();
     f.put("n000.md", &format!("---\nowner: sam\n---\n{raw}"));
-    f.reindex(&mut idx);
-    let e = idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    f.pass(&mut idx);
+    let e = idx
+        .embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     assert_eq!(e.done, 1);
 }
 
@@ -352,15 +403,93 @@ fn a_failed_note_is_tried_again_after_any_edit() {
 fn a_vector_of_another_model_is_made_again() {
     let f = Fixture::with_notes(3);
     let mut idx = f.indexed();
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
-    f.sql()
-        .execute("UPDATE embeddings SET model = 'an older model'", [])
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
         .unwrap();
-    let e = idx.embed_batch(&HashEmbedder::new(8), 2).unwrap();
+    f.sql()
+        .execute("UPDATE vectors SET model = 'an older model'", [])
+        .unwrap();
+    let e = idx
+        .embed_batch(&HashEmbedder::new(8), 2, crate::today())
+        .unwrap();
     assert_eq!((e.done, e.pending), (2, 1));
-    idx.embed_pending(&HashEmbedder::new(8), 10).unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
     assert_eq!(
-        f.count("SELECT count(*) FROM embeddings WHERE model = 'hash'"),
+        f.count("SELECT count(*) FROM vectors WHERE model = 'hash'"),
         3
     );
+}
+
+fn copy_vault(from: &Fixture, to: &Fixture) {
+    for entry in fs::read_dir(from.vault.path()).unwrap() {
+        let p = entry.unwrap().path();
+        fs::copy(&p, to.vault.path().join(p.file_name().unwrap())).unwrap();
+    }
+}
+
+#[test]
+fn vectors_taken_from_another_index_are_not_made_again() {
+    let first = Fixture::with_notes(2);
+    let mut idx = first.indexed();
+    let hash = HashEmbedder::new(8);
+    idx.embed_pending(&hash, 10, crate::today()).unwrap();
+
+    let second = Fixture::new();
+    copy_vault(&first, &second);
+    second.put("n001.md", "note number 1 corrected\n");
+    let mut other = second.index();
+    second.pass(&mut other);
+    let taken = other.take_vectors(first.data.path(), "hash").unwrap();
+    assert_eq!(taken, 1);
+    let e = other.embed_pending(&hash, 10, crate::today()).unwrap();
+    assert_eq!((e.done, e.pending), (1, 0));
+}
+
+#[test]
+fn a_retired_vector_is_not_taken() {
+    let first = Fixture::with_notes(2);
+    let mut idx = first.indexed();
+    let hash = HashEmbedder::new(8);
+    idx.embed_pending(&hash, 10, crate::today()).unwrap();
+
+    let second = Fixture::new();
+    copy_vault(&first, &second);
+    second.put("n001.md", "note number 1 corrected\n");
+    let mut other = second.index();
+    second.pass(&mut other);
+    other.take_vectors(first.data.path(), "hash").unwrap();
+    let held: i64 = rusqlite::Connection::open(second.db())
+        .unwrap()
+        .query_row("SELECT count(*) FROM vectors", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 1);
+}
+
+#[test]
+fn a_counter_counts_past_the_models_window() {
+    use tokenizers::models::wordlevel::WordLevel;
+    use tokenizers::pre_tokenizers::whitespace::Whitespace;
+    use tokenizers::{Tokenizer, TruncationParams};
+
+    let vocab = (0..10).map(|i| (format!("w{i}"), i)).collect();
+    let model = WordLevel::builder()
+        .vocab(vocab)
+        .unk_token("w0".into())
+        .build()
+        .unwrap();
+    let mut tokenizer = Tokenizer::new(model);
+    tokenizer.with_pre_tokenizer(Some(Whitespace {}));
+    tokenizer
+        .with_truncation(Some(TruncationParams {
+            max_length: 4,
+            ..Default::default()
+        }))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tokenizer.json");
+    tokenizer.save(&path, false).unwrap();
+
+    let count = embed::token_counter(&path).unwrap();
+    assert_eq!(count("w1 w2 w3 w4 w5 w6 w7 w8 w9 w1"), 10);
+    assert_eq!(count(""), 0);
 }

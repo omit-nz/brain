@@ -1,0 +1,18 @@
+# What works today
+
+Everything the latest release does, in full.
+
+brain keeps a folder of your Markdown notes searchable on your own computer, and gives your AI tool the same search, so it answers from what you have written down. A Rust daemon and command line with a local MCP server. Apache-2.0. Built by [omit](https://omit.nz).
+
+- Search over your notes on your own computer, by words, meaning and links. When no note answers a question it says so, and names the closest few apart, as notes that may not answer it. For three words or fewer it also lists notes holding every one of them, common words such as "the" aside. It says when each note it finds was written, marks one that another note corrects or supersedes, orders by date when you ask for the latest decision, says for a copy whose source it has recorded whether that file has changed since, and keeps the questions nothing answered (`brain gaps`).
+- Claude Code and Claude Desktop search your notes, capture new ones into an inbox, correct a note and list what is due for review.
+- A background daemon indexes a note soon after you save it (macOS; on Linux you run `brain daemon` yourself).
+- Rooms, so AI sessions on one computer can leave each other messages.
+- A Claude Code plugin: a session starts with the notes due for review and the memory indexes you name. What brain reads and decides at each hook is kept on your computer ([docs/traces.md](traces.md) says what, and when it is dropped); the check of a written note keeps nothing.
+- Note guards: when Claude Code writes a note, brain says what the write put wrong and offers the fix. It never stops a save. This needs the plugin, which `brain connect claude-code` installs.
+- Copies of Claude Code's auto-memory that follow their sources (`brain memory follow`).
+- Import of a learning-loop vault.
+- `brain setup`, and `/brain:setup` in Claude Code: your notes folder, the index and the settings in one step.
+- Signed releases and updates.
+
+brain is pre-1.0 and early. A Mac with Apple silicon is the platform it is used on. Linux and Windows builds are published and tested in CI; connecting an AI tool is not supported on Windows yet.

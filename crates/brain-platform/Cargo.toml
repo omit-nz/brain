@@ -13,8 +13,11 @@ directories.workspace = true
 jiff.workspace = true
 tempfile.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-rustix = { version = "1.1", features = ["process"] }
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process", "fs", "event"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [[test]]
 name = "it"

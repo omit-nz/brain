@@ -81,6 +81,7 @@ fn a_call_is_recorded_with_what_was_asked_and_what_came_back() {
 #[test]
 fn no_note_text_is_kept() {
     let h = one_note();
+    h.share_all();
     let mut m = Mcp::start(&h);
     let ok = |m: &mut Mcp, tool: &str, args: Value| {
         let (text, err) = m.text(tool, args);
@@ -88,7 +89,8 @@ fn no_note_text_is_kept() {
         text
     };
     ok(&mut m, "search_my_brain", json!({"query": "orchard"}));
-    ok(&mut m, "search_company", json!({"query": "orchard"}));
+    let company = ok(&mut m, "search_company", json!({"query": "orchard"}));
+    assert!(company.contains("waters the orchard"), "{company}");
     ok(&mut m, "due", json!({}));
     ok(
         &mut m,
@@ -108,9 +110,27 @@ fn no_note_text_is_kept() {
     let read = ok(&mut m, "room_new", json!({"as": "other"}));
     assert!(read.contains("saffron lynx"), "{read}");
     ok(&mut m, "room_list", json!({}));
+    ok(
+        &mut m,
+        "report_miss",
+        json!({"query": "amber vole", "kind": "wrong", "expected": "teal", "truth": "umber",
+               "source": "plan.md", "shown": "plan.md"}),
+    );
+    let file = std::fs::read_dir(h.vault.path().join("rooms/squads"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let posted = format!("rooms/squads/{}", file.to_str().unwrap());
+    ok(
+        &mut m,
+        "report_slip",
+        json!({"room": "squads", "post": posted, "owes": "ana", "what": "never seen"}),
+    );
     drop(m);
     let held = calls(&h);
-    assert_eq!(held.len(), 8, "{held:?}");
+    assert_eq!(held.len(), 10, "{held:?}");
     let of = |tool: &str| held.iter().find(|c| c["tool"] == tool).unwrap();
     assert_eq!(
         of("capture")["args"],
@@ -119,6 +139,16 @@ fn no_note_text_is_kept() {
     assert_eq!(
         of("correct")["args"],
         json!({"target": "7 characters", "correction": "16 characters"})
+    );
+    assert_eq!(
+        of("report_miss")["args"],
+        json!({"query": "10 characters", "kind": "wrong", "expected": "4 characters",
+               "truth": "5 characters", "source": "7 characters", "shown": "7 characters"})
+    );
+    assert_eq!(
+        of("report_slip")["args"],
+        json!({"room": "squads", "post": format!("{} characters", posted.len()),
+               "owes": "ana", "what": "10 characters"})
     );
     assert_eq!(
         of("room_post")["args"],
@@ -163,6 +193,8 @@ fn a_removed_note_takes_the_calls_that_named_it() {
     m.text("room_list", json!({}));
     drop(m);
     fs::remove_file(h.vault.path().join("plan.md")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     let held = calls(&h);
     assert_eq!(held.len(), 1, "{held:?}");
@@ -311,6 +343,8 @@ fn a_corrected_note_is_kept_as_a_source_and_never_by_name() {
     assert_eq!(held[0]["notes"].as_array().unwrap().len(), 2, "{held:?}");
     h.run(&["index"]);
     fs::remove_file(h.vault.path().join(path)).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(calls(&h), Vec::<Value>::new(), "both calls named it");
 }
@@ -405,6 +439,9 @@ fn the_count_asked_for_is_of_calls() {
 fn a_name_that_is_none_is_kept_as_its_length() {
     let h = one_note();
     let mut m = Mcp::start(&h);
+    let report = json!({"room": "squads", "post": "none", "owes": "the otter owes money"});
+    let (said, err) = m.text("report_slip", report);
+    assert!(err, "{said}");
     for args in [
         json!({"room": "Ferret text of a message", "text": "t"}),
         json!({"as": "gibbon line one\ngibbon line two", "text": "t"}),
@@ -429,20 +466,22 @@ fn a_name_that_is_none_is_kept_as_its_length() {
         json!({"room": "12 characters", "as": "2 characters"})
     );
     assert_eq!(held[3]["args"]["room"], "24 characters");
+    assert_eq!(held[4]["args"]["owes"], "20 characters");
     let kept = kept(&h);
-    for words in ["Ferret", "gibbon", "Marmot", "stoat"] {
+    for words in ["Ferret", "gibbon", "Marmot", "stoat", "otter"] {
         assert!(!kept.contains(words), "{words} was kept");
     }
 }
 
 /// With no index brain cannot say what is archived, and reading makes none.
 #[test]
-fn the_calls_are_refused_without_an_index() {
+fn without_an_index_the_calls_wait_for_brains_record() {
     let h = one_note();
     Mcp::start(&h).text("room_list", json!({}));
-    let index = h.home.path().join("data/index.db");
+    let index = h.index_db();
     fs::remove_file(&index).unwrap();
-    h.brain().args(["calls"]).assert().failure();
+    let said = h.run(&["calls"]);
+    assert!(said.contains("brain needs to update its record"), "{said}");
     assert!(!index.exists());
 }
 
@@ -457,6 +496,8 @@ fn a_note_listed_as_left_open_takes_its_calls_with_it() {
     Mcp::start(&h).text("due", json!({}));
     assert_eq!(calls(&h)[0]["notes"], json!([ID]));
     fs::remove_file(h.vault.path().join("open.md")).unwrap();
+    // Gone on the second pass running (spec, "two passes running").
+    h.run(&["index"]);
     h.run(&["index"]);
     assert_eq!(calls(&h), Vec::<Value>::new());
 }

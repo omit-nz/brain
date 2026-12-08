@@ -1,6 +1,8 @@
-//! Every file write and move brain makes. Nothing here deletes: taking a file away is a move into
-//! the archive, so nothing is lost without its owner saying so.
+//! Every file write and move brain makes, and who a file is. Nothing here deletes a note: taking
+//! one away is a move into the archive, so nothing is lost without its owner saying so. `remove`
+//! is for brain's own files: leftovers and old copies of its stores.
 
+use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
@@ -19,6 +21,12 @@ pub enum Privacy {
 /// covers both. Cloud placeholders (OneDrive, iCloud) are reparse points too but are not links.
 pub fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// A folder at `path` itself: a link there is not the folder, which may have moved and left it
+/// behind, and may lead anywhere.
+pub fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 /// Refuses a relative path that leaves `root` or passes through a link on the way, so a vault
@@ -47,11 +55,23 @@ fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     Ok(at)
 }
 
-fn parent_dirs(path: &Path) -> io::Result<&Path> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "no parent"))?;
-    fs::create_dir_all(parent)?;
+/// The folder `path` goes in, made a level at a time below `root`. `root` itself is never made: a
+/// notes folder moved away a moment ago must stay away, not come back empty.
+fn parent_dirs<'a>(root: &Path, path: &'a Path) -> io::Result<&'a Path> {
+    let outside = || io::Error::new(ErrorKind::InvalidInput, "no folder under its root");
+    let parent = path.parent().ok_or_else(outside)?;
+    let mut at = root.to_path_buf();
+    for part in parent
+        .strip_prefix(root)
+        .map_err(|_| outside())?
+        .components()
+    {
+        at.push(part);
+        match fs::create_dir(&at) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
     Ok(parent)
 }
 
@@ -68,37 +88,53 @@ pub fn set_modified(root: &Path, rel: &Path, at: SystemTime) -> io::Result<()> {
     open.open(path)?.set_modified(at)
 }
 
-/// `write_atomic`, but only when `unchanged` accepts the file as it is now (`None` when there is
-/// none), so brain never writes over a save made since it read the file. The check and the rename
-/// are two steps; the window between them is what a file system allows without a lock.
+/// `write_atomic`, but only when `unchanged` accepts the file as it is (`None` when there is
+/// none), both before anything is made and once the new bytes are on disk, so brain never writes
+/// over a save made since it read the file. The check and the rename are two steps; the window
+/// between them is what a file system allows without a lock.
 pub fn replace_unchanged(
     root: &Path,
     rel: &Path,
-    unchanged: impl FnOnce(Option<&[u8]>) -> bool,
+    unchanged: impl Fn(Option<&[u8]>) -> bool,
     bytes: &[u8],
     privacy: Privacy,
 ) -> io::Result<()> {
-    let now = match fs::read(checked(root, rel)?) {
-        Ok(b) => Some(b),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
-    if !unchanged(now.as_deref()) {
-        return Err(io::Error::other(format!(
+    write_checked(root, rel, bytes, privacy, |path| {
+        let now = match fs::read(path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if unchanged(now.as_deref()) {
+            return Ok(());
+        }
+        Err(io::Error::other(format!(
             "{} changed since it was read; nothing written",
             rel.display()
-        )));
-    }
-    write_atomic(root, rel, bytes, privacy)
+        )))
+    })
 }
 
 pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
+    write_checked(root, rel, bytes, privacy, |_| Ok(()))
+}
+
+/// Writes `bytes` to a temporary file, flushes it, and renames it to `rel`. `check` is asked
+/// before any folder is made and again before each try at the rename.
+fn write_checked(
+    root: &Path,
+    rel: &Path,
+    bytes: &[u8],
+    privacy: Privacy,
+    check: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let path = checked(root, rel)?;
     let existing = match privacy {
         Privacy::Normal => fs::metadata(&path).ok().map(|m| m.permissions()),
         Privacy::Private => None,
     };
-    let parent = parent_dirs(&path)?;
+    check(&path)?;
+    let parent = parent_dirs(root, &path)?;
     let mut tmp = temp_in(parent, privacy)?;
     tmp.write_all(bytes)?;
     // Set on the open file, after the write: the create mode is masked by the umask, this is not.
@@ -106,8 +142,11 @@ pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> 
         tmp.as_file().set_permissions(p)?;
     }
     tmp.as_file().sync_all()?;
-    tmp.persist(&path).map_err(|e| e.error)?;
-    Ok(())
+    let (file, from) = tmp.keep().map_err(|e| e.error)?;
+    drop(file);
+    rename_when_free(&from, &path, || check(&path)).inspect_err(|_| {
+        let _ = fs::remove_file(&from);
+    })
 }
 
 /// Writes a new file at `rel`, whole or not at all, and never over one that exists: a file that
@@ -115,7 +154,7 @@ pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> 
 /// bytes once the second picks another.
 pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
     let path = checked(root, rel)?;
-    let mut tmp = temp_in(parent_dirs(&path)?, privacy)?;
+    let mut tmp = temp_in(parent_dirs(root, &path)?, privacy)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(&path).map_err(|e| e.error)?;
@@ -153,7 +192,7 @@ fn permissions(_: Privacy) -> Option<fs::Permissions> {
 /// tightened to `0600` on Unix.
 pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     let path = checked(root, rel)?;
-    let parent = parent_dirs(&path)?;
+    let parent = parent_dirs(root, &path)?;
     let tmp = temp_in(parent, Privacy::Private)?;
     match tmp.persist_noclobber(&path) {
         Ok(_) => Ok(()),
@@ -203,8 +242,47 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
             format!("{} exists", dst.display()),
         ));
     }
-    parent_dirs(&dst)?;
+    parent_dirs(root, &dst)?;
     fs::rename(src, dst)
+}
+
+/// Puts `from` in place of `to`, replacing a file there: a reader sees the old file or the new
+/// one, never a mix. A link at `to` is replaced, never followed. On Windows a file another
+/// process holds open cannot be replaced, so the rename is tried again for up to five seconds.
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    rename_when_free(from, to, || Ok(()))
+}
+
+/// `replace_file`, asking `check` before every try: the file may be saved while brain waits.
+fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        check()?;
+        match fs::rename(from, to) {
+            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Removes the file at `path`; one already gone is no error, so processes clearing the same
+/// leftover at once all succeed.
+pub fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+/// Removes whatever is at `path`, a folder with all in it, and following no link.
+pub fn remove_any(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        _ => remove(path),
+    }
 }
 
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.
@@ -290,6 +368,307 @@ fn lock_file(path: &Path) -> io::Result<fs::File> {
         (Some(dir), Some(name)) => (dir, name),
         _ => return Err(io::Error::new(ErrorKind::InvalidInput, "not a file path")),
     };
+    fs::create_dir_all(dir)?;
     ensure_private_file(dir, Path::new(name))?;
     fs::OpenOptions::new().read(true).write(true).open(path)
+}
+
+/// Who a file is apart from its name and bytes: its volume, its id on that volume and its birth
+/// time. A rename within the volume keeps all three; a copy, or an editor that saves by replacing
+/// the file, makes a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FileId {
+    pub volume: u64,
+    pub file: u128,
+    pub birth_ns: i128,
+}
+
+/// File systems whose ids do not survive a rename: FAT, FAT32 and exFAT take them from the
+/// directory entry, and a network share's server may not keep them.
+const NO_STABLE_IDS: &[&str] = &[
+    "msdos", "exfat", "fat", "fat32", "smbfs", "cifs", "nfs", "webdav",
+];
+
+/// Whether a file system's ids follow a file through a rename, by its name, in any case.
+pub fn stable_ids(file_system: &str) -> bool {
+    !NO_STABLE_IDS
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(file_system))
+}
+
+/// The identity of the file at `path`, never following a link there. `None` when the platform
+/// cannot give one that lasts: no birth time, no volume id, or a file system without stable ids.
+pub fn file_id(path: &Path) -> io::Result<Option<FileId>> {
+    let meta = fs::symlink_metadata(path)?;
+    let Some(birth_ns) = birth_ns(&meta) else {
+        return Ok(None);
+    };
+    let (volume, file, file_system) = volume_and_file(path, &meta)?;
+    Ok((volume != 0 && stable_ids(&file_system)).then_some(FileId {
+        volume,
+        file,
+        birth_ns,
+    }))
+}
+
+/// A folder's identity, which follows it through a rename on its volume. Its text is only ever
+/// compared with another of this machine's, or read back to find the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirId {
+    Mac {
+        fsid: [i32; 2],
+        inode: u64,
+        birth_ns: i128,
+    },
+    /// With no birth time, as `FileId` there.
+    Windows { volume: u64, file: u128 },
+    Linux {
+        volume: u64,
+        inode: u64,
+        birth_ns: i128,
+    },
+}
+
+/// `m:`, `w:` or `l:`, then the ids as the hex of their bits and the birth time in decimal.
+impl fmt::Display for DirId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            DirId::Mac {
+                fsid: [a, b],
+                inode,
+                birth_ns,
+            } => write!(f, "m:{a:x}:{b:x}:{inode:x}:{birth_ns}"),
+            DirId::Windows { volume, file } => write!(f, "w:{volume:x}:{file:x}:0"),
+            DirId::Linux {
+                volume,
+                inode,
+                birth_ns,
+            } => write!(f, "l:{volume:x}:{inode:x}:{birth_ns}"),
+        }
+    }
+}
+
+impl std::str::FromStr for DirId {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> anyhow::Result<DirId> {
+        let hex = |s: &str| u64::from_str_radix(s, 16);
+        let word = |s: &str| u32::from_str_radix(s, 16).map(|w| w as i32);
+        Ok(match text.split(':').collect::<Vec<_>>()[..] {
+            ["m", a, b, inode, birth] => DirId::Mac {
+                fsid: [word(a)?, word(b)?],
+                inode: hex(inode)?,
+                birth_ns: birth.parse()?,
+            },
+            ["w", volume, file, "0"] => DirId::Windows {
+                volume: hex(volume)?,
+                file: u128::from_str_radix(file, 16)?,
+            },
+            ["l", volume, inode, birth] => DirId::Linux {
+                volume: hex(volume)?,
+                inode: hex(inode)?,
+                birth_ns: birth.parse()?,
+            },
+            _ => anyhow::bail!("{text:?} is no folder identity"),
+        })
+    }
+}
+
+impl DirId {
+    /// Where the folder is now, when the system can find it again: macOS, on the volume it was
+    /// on. `None` off macOS, and for a folder that is deleted or left its volume. What is found
+    /// has to be this very folder: an inode taken over by another has another birth time.
+    pub fn resolve(&self) -> Option<PathBuf> {
+        let found = find(self)?;
+        (dir_id(&found).ok().flatten() == Some(*self)).then_some(found)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn find(id: &DirId) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    unsafe extern "C" {
+        fn fsgetpath(buf: *mut u8, len: usize, fsid: *const [i32; 2], obj_id: u64) -> isize;
+    }
+    let DirId::Mac { fsid, inode, .. } = *id else {
+        return None;
+    };
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: the buffer is as long as it is said to be, `fsid` has the two words of `fsid_t`,
+    // and the call writes only into the buffer.
+    let wrote = unsafe { fsgetpath(buf.as_mut_ptr(), buf.len(), &fsid, inode) };
+    if wrote <= 0 {
+        return None;
+    }
+    buf.truncate(buf.iter().position(|b| *b == 0)?);
+    Some(OsString::from_vec(buf).into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn find(_: &DirId) -> Option<PathBuf> {
+    None
+}
+
+/// The identity of the folder at `path`, never following a link there. `None` when it is no
+/// folder or the platform cannot give one that lasts, as for `file_id`.
+pub fn dir_id(path: &Path) -> io::Result<Option<DirId>> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Ok(None);
+    }
+    own_id(path, &meta)
+}
+
+#[cfg(target_os = "macos")]
+fn own_id(path: &Path, meta: &fs::Metadata) -> io::Result<Option<DirId>> {
+    use std::os::unix::fs::MetadataExt;
+    let stat = rustix::fs::statfs(path)?;
+    // SAFETY: `fsid_t` is two `i32` words and nothing else; `libc` keeps its field private.
+    let fsid: [i32; 2] = unsafe { std::mem::transmute(stat.f_fsid) };
+    Ok(birth_ns(meta)
+        .filter(|_| stable_ids(&file_system_name(&stat)))
+        .map(|birth_ns| DirId::Mac {
+            fsid,
+            inode: meta.ino(),
+            birth_ns,
+        }))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn own_id(path: &Path, meta: &fs::Metadata) -> io::Result<Option<DirId>> {
+    use std::os::unix::fs::MetadataExt;
+    let volume = rustix::fs::statvfs(path)?.f_fsid;
+    let file_system = file_system_name(&rustix::fs::statfs(path)?);
+    Ok(birth_ns(meta)
+        .filter(|_| volume != 0 && stable_ids(&file_system))
+        .map(|birth_ns| DirId::Linux {
+            volume,
+            inode: meta.ino(),
+            birth_ns,
+        }))
+}
+
+#[cfg(windows)]
+fn own_id(path: &Path, meta: &fs::Metadata) -> io::Result<Option<DirId>> {
+    let (volume, file, file_system) = volume_and_file(path, meta)?;
+    Ok((volume != 0 && stable_ids(&file_system)).then_some(DirId::Windows { volume, file }))
+}
+
+/// The birth time tells a reused inode from the file that had it.
+#[cfg(unix)]
+fn birth_ns(meta: &fs::Metadata) -> Option<i128> {
+    Some(
+        match meta.created().ok()?.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => after.as_nanos() as i128,
+            Err(before) => -(before.duration().as_nanos() as i128),
+        },
+    )
+}
+
+/// Always 0 on Windows: NTFS gives a file renamed to a name freed in the last 15 seconds that name's
+/// old creation time (tunneling), so a swap would trade it, and a file id there already changes
+/// when its slot is reused (NTFS keeps a sequence number in it, ReFS never reuses one).
+#[cfg(windows)]
+fn birth_ns(_: &fs::Metadata) -> Option<i128> {
+    Some(0)
+}
+
+/// The volume id, the file's id on it, and the file system's name. The volume calls follow
+/// links, so they ask about the parent folder, which the walk has checked is no link.
+#[cfg(unix)]
+fn volume_and_file(path: &Path, meta: &fs::Metadata) -> io::Result<(u64, u128, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let volume = rustix::fs::statvfs(parent)?.f_fsid;
+    let file_system = file_system_name(&rustix::fs::statfs(parent)?);
+    Ok((volume, u128::from(meta.ino()), file_system))
+}
+
+#[cfg(target_os = "macos")]
+fn file_system_name(stat: &rustix::fs::StatFs) -> String {
+    let name: Vec<u8> = stat
+        .f_fstypename
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| *c as u8)
+        .collect();
+    String::from_utf8_lossy(&name).into_owned()
+}
+
+/// Linux gives a magic number, not a name: the ones without stable ids are named, the rest are
+/// all one name `stable_ids` accepts.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn file_system_name(stat: &rustix::fs::StatFs) -> String {
+    match stat.f_type as u32 {
+        0x4d44 => "msdos",
+        0x2011_bab0 => "exfat",
+        0x517b => "smbfs",
+        0xff53_4d42 | 0xfe53_4d42 => "cifs",
+        0x6969 => "nfs",
+        _ => "linux",
+    }
+    .into()
+}
+
+#[cfg(windows)]
+fn volume_and_file(path: &Path, _: &fs::Metadata) -> io::Result<(u64, u128, String)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_128, FILE_ID_INFO,
+        FileIdInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+    // Attributes only, and a link read as itself.
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let handle = file.as_raw_handle();
+    let mut info = FILE_ID_INFO {
+        VolumeSerialNumber: 0,
+        FileId: FILE_ID_128 {
+            Identifier: [0; 16],
+        },
+    };
+    // SAFETY: `handle` is open for the life of `file`, and `info` is a FILE_ID_INFO of the size
+    // given, as FileIdInfo requires.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut name = [0u16; 64];
+    // SAFETY: `name` holds the number of UTF-16 units given; every other out pointer is null,
+    // which the call allows.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    Ok((
+        info.VolumeSerialNumber,
+        u128::from_le_bytes(info.FileId.Identifier),
+        String::from_utf16_lossy(&name[..len]),
+    ))
 }

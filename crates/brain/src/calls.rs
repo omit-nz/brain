@@ -101,7 +101,7 @@ impl Records {
     ) {
         for (key, value) in args.as_object_mut().into_iter().flatten() {
             // A refused room or name may be anything, a note's words among them.
-            let refused = failed && matches!(key.as_str(), "room" | "as");
+            let refused = failed && matches!(key.as_str(), "room" | "as" | "owes");
             if let Value::String(text) = value
                 && (refused || text.chars().count() > LONGEST)
             {
@@ -174,10 +174,7 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
     }
     let store = Store::open(&path)?;
     let archive = Archive::load(dirs)?;
-    let held = dirs.data.join("index.db");
-    // Opening would make an empty one, which holds no note.
-    anyhow::ensure!(held.exists(), "no index here; run `brain index`");
-    let index = Index::open(&held)?;
+    let index = Index::open(&dirs.data)?;
     // Archived: set aside by brain and held by no note now.
     let archived = |id: &str| -> anyhow::Result<bool> {
         Ok(match uuid::Uuid::parse_str(id) {

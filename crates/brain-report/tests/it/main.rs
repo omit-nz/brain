@@ -102,6 +102,20 @@ fn accept_refuses_a_day_out_of_range() {
 }
 
 #[test]
+fn refusals_map_to_statuses() {
+    for (refused, code) in [
+        (Refused::TooLarge, 413),
+        (Refused::BadSignature, 401),
+        (Refused::BadKey, 401),
+        (Refused::Malformed, 422),
+        (Refused::DayOutOfRange, 422),
+        (Refused::TooMany, 422),
+    ] {
+        assert_eq!(refused.status(), code, "{refused:?}");
+    }
+}
+
+#[test]
 fn accept_refuses_a_body_over_64_kib() {
     let (mut body, signature) = sign(&report(date(2026, 11, 24), one()), &key());
     body.resize(65_537, b' ');

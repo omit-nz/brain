@@ -175,6 +175,28 @@ pub fn set_reminders(data: &Path, clock: &dyn Clock, on: bool) -> anyhow::Result
     )
 }
 
+/// Kept apart from `setup.json`, which a release before this one rewrites without a field it
+/// does not know, and which can be unreadable: a no must survive both.
+const UPDATING_DECLINED: &str = "updating-declined";
+
+/// Whether they said no to turning background updating back on.
+pub fn updating_declined(data: &Path) -> bool {
+    data.join(UPDATING_DECLINED).exists()
+}
+
+/// Remembers their no to turning background updating back on.
+pub fn decline_updating(data: &Path) -> anyhow::Result<()> {
+    create_dir_private(data)?;
+    write_atomic(data, Path::new(UPDATING_DECLINED), b"", Privacy::Private)?;
+    Ok(())
+}
+
+/// Forgets that no once the daemon runs, however it was started. A marker that cannot be removed
+/// only leaves the offer unmade, so it never fails the start.
+pub fn updating_started(data: &Path) {
+    let _ = brain_platform::fs::remove(&data.join(UPDATING_DECLINED));
+}
+
 /// The names of the files set aside as unreadable.
 pub fn set_aside(data: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(data)

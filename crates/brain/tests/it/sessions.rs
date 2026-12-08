@@ -9,7 +9,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
 use super::Home;
-use super::daemon::{Daemon, until};
+use super::daemon::{Daemon, count, notes, until};
 use super::import::link_dir;
 
 /// A minute, an hour, a day.
@@ -163,23 +163,26 @@ fn a_pass_reads_no_session_until_switched_on() {
 }
 
 #[test]
-fn a_session_is_read_once_it_is_quiet() {
+fn a_session_is_read_while_it_is_worked_in() {
     let h = ready();
-    let path = session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
-    settle(&path, 9 * MINUTE as u64);
-    h.run(&["transcripts", "run"]);
-    assert!(!found(&h, "celadon").contains("top shelf"));
-    settle(&path, 11 * MINUTE as u64);
+    // Read at once, though it changed a minute ago and is still being written.
+    let live = session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    settle(&live, MINUTE as u64);
     h.run(&["transcripts", "run"]);
     assert!(found(&h, "celadon").contains("top shelf"));
-    // An answer appended later is there once the file is quiet again.
+    // What it adds waits while the copy held is newer than five minutes.
     let more = glaze("s1", "tenmoku");
-    fs::write(&path, format!("{}{more}", glaze("s1", "celadon"))).unwrap();
+    fs::write(&live, format!("{}{more}", glaze("s1", "celadon"))).unwrap();
     h.run(&["transcripts", "run"]);
     assert!(!found(&h, "tenmoku").contains("top shelf"));
-    settle(&path, 11 * MINUTE as u64);
+    // Read from a copy six minutes old, what it adds is read at the next pass.
+    let held = session(&h, "-work-kiln", "s3", &glaze("s3", "raku"));
+    settle(&held, 6 * MINUTE as u64);
     h.run(&["transcripts", "run"]);
-    assert!(found(&h, "tenmoku").contains("top shelf"));
+    let more = glaze("s3", "oribe");
+    fs::write(&held, format!("{}{more}", glaze("s3", "raku"))).unwrap();
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "oribe").contains("top shelf"));
     // A file last changed before the window is not opened, whatever it holds.
     let old = session(&h, "-work-kiln", "s2", &glaze("s2", "shino"));
     settle(&old, 91 * DAY as u64);
@@ -228,7 +231,8 @@ fn a_nested_agent_file_is_read_only_once_ticked() {
     assert!(!found(&h, "shino").contains("top shelf"));
     let said = h.run(&["transcripts", "status"]);
     assert!(said.contains("1 agent file"), "{said}");
-    h.run(&["transcripts", "agents", "on"]);
+    let said = h.run(&["transcripts", "agents", "on"]);
+    assert!(said.contains("every session file is read again"), "{said}");
     h.run(&["transcripts", "run"]);
     let hits = found(&h, "tenmoku");
     assert!(
@@ -236,7 +240,8 @@ fn a_nested_agent_file_is_read_only_once_ticked() {
         "{hits}"
     );
     assert!(found(&h, "shino").contains("(agent)"));
-    h.run(&["transcripts", "agents", "off"]);
+    let said = h.run(&["transcripts", "agents", "off"]);
+    assert!(said.contains("2 exchanges dropped."), "{said}");
     assert!(!found(&h, "tenmoku").contains("top shelf"));
     assert!(found(&h, "celadon").contains("top shelf"));
 }
@@ -510,7 +515,7 @@ fn off_holds_while_a_daemon_runs() {
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
     until(
         "the first session read",
-        || sessions_json(&h)["exchanges"] == 1,
+        || exchanges(&h) == 1,
         || d.stderr(),
     );
     h.run(&["transcripts", "off"]);
@@ -536,11 +541,7 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
         session(&h, "-work-kiln", name, &said);
     }
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "60000")]);
-    until(
-        "every session read",
-        || sessions_json(&h)["exchanges"] == 3,
-        || d.stderr(),
-    );
+    until("every session read", || exchanges(&h) == 3, || d.stderr());
     let batches = d
         .stderr()
         .lines()
@@ -548,11 +549,7 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
         .count();
     assert_eq!(batches, 2, "{}", d.stderr());
     fs::write(h.vault.path().join("kiln.md"), "the kiln log\n").unwrap();
-    until(
-        "the new note indexed",
-        || h.json(&["status", "--json"])["notes"] == 1,
-        || d.stderr(),
-    );
+    until("the new note indexed", || notes(&h) == 1, || d.stderr());
 }
 
 /// `count` sessions over folders of long names, read into the store.
@@ -570,7 +567,7 @@ fn many(h: &Home, count: usize, folders: usize) -> Vec<(String, String)> {
 }
 
 fn exchanges(h: &Home) -> u64 {
-    sessions_json(h)["exchanges"].as_u64().unwrap()
+    count(&sessions_json(h), "exchanges")
 }
 
 fn today(offset: i64) -> String {
@@ -738,6 +735,37 @@ fn a_delete_purges_the_calls_that_named_it() {
     assert_eq!(named(), 1);
     h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
     assert_eq!(named(), 0);
+}
+
+/// A session asking brain is not shown what it said itself, and is shown another session's work.
+#[test]
+fn a_session_searching_is_shown_others_and_never_itself() {
+    let h = ready();
+    h.run(&["index"]);
+    for s in ["s1", "s2"] {
+        let said = turn(
+            s,
+            &format!("{s}-u1"),
+            "/work/kiln",
+            ago(HOUR),
+            "where is the celadon glaze kept",
+            &format!("In session {s}: the celadon glaze is on the top shelf of the kiln shed."),
+        );
+        session(&h, "-work-kiln", s, &said);
+    }
+    h.run(&["transcripts", "run"]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = super::mcp::Mcp::start_with(
+        &h,
+        &[("ORT_DYLIB_PATH", &ort), ("CLAUDE_CODE_SESSION_ID", "s1")],
+    );
+    let (text, _) = m.text(
+        "search_my_brain",
+        json!({"query": "where is the celadon glaze kept"}),
+    );
+    assert!(text.contains("In session s2"), "{text}");
+    assert!(!text.contains("In session s1"), "{text}");
 }
 
 /// One question about `word` and its answer, as session `session` records it. The records are
@@ -945,7 +973,7 @@ fn a_title_never_outlives_the_words_it_was_made_from() {
 }
 
 /// Holds a read of the store open, so its log cannot be emptied.
-fn reader(h: &Home) -> rusqlite::Connection {
+pub(crate) fn reader(h: &Home) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(h.home.path().join("data/transcripts.db")).unwrap();
     conn.execute_batch("BEGIN").unwrap();
     conn.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
@@ -970,6 +998,7 @@ fn every_removal_a_person_asks_for_says_when_the_log_was_kept() {
     assert_eq!(exchanges(&h), 2);
     let held = reader(&h);
     let said = h.run(&["transcripts", "skip", &work("kiln")]);
+    assert!(said.contains("1 exchange dropped."), "{said}");
     assert!(said.contains("may stay in its log"), "{said}");
     drop(held);
     let held = reader(&h);

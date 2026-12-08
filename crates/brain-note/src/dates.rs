@@ -20,28 +20,36 @@ const MONTHS: [&str; 12] = [
     "december",
 ];
 
-/// A note's dates in the order they are tried: its frontmatter's `date` or `created`, the one in
-/// its file name, and the first in its first line of text; for a copy of an AI tool's memory, then
-/// the first in its second line, and last the day the memory says it was `modified`. A search
-/// takes the first that has come.
+/// A note's dates in the order they are tried, each with where it came from: its frontmatter's
+/// `date` or `created`, the one in its file `name`, and the first in its first `line` of text; for
+/// a copy of an AI tool's memory, then the first in its second line (`memory-line`), and last the
+/// day the memory says it was `modified`. A search takes the first that has come.
 pub(crate) fn candidates(
-    frontmatter: Option<&str>,
+    frontmatter: Option<(&str, &'static str)>,
     stem: &str,
     body: &str,
     memory: bool,
     modified: Option<&str>,
-) -> Vec<Date> {
+) -> Vec<(Date, &'static str)> {
     let day = |v: &str| v.get(..10)?.parse::<Date>().ok();
-    let written = frontmatter.and_then(day);
-    let changed = modified.filter(|_| memory).and_then(day);
-    let named = first_iso(&stem.replace('_', "-"));
+    let written = frontmatter.and_then(|(v, key)| Some((day(v)?, key)));
+    let changed = modified
+        .filter(|_| memory)
+        .and_then(day)
+        .map(|d| (d, "modified"));
+    let named = first_iso(&stem.replace('_', "-")).map(|d| (d, "name"));
     let mut lines = body.lines().filter(|l| !l.trim().is_empty());
-    let said = lines.next().and_then(first_date);
+    let said = lines.next().and_then(first_date).map(|d| (d, "line"));
     // A copy opens with a line about the memory; the memory's own first line comes after it.
     // One made before 0.2.10 may not, where the memory had no one-line description, until the
     // memory changes.
-    let own = lines.next().filter(|_| memory).and_then(first_date);
-    let bulk = matches!((written, named), (Some(w), Some(n)) if (w - n).get_days() > BULK_DAYS);
+    let own = lines
+        .next()
+        .filter(|_| memory)
+        .and_then(first_date)
+        .map(|d| (d, "memory-line"));
+    let bulk =
+        matches!((written, named), (Some((w, _)), Some((n, _))) if (w - n).get_days() > BULK_DAYS);
     let order = if bulk {
         [named, written, said]
     } else {

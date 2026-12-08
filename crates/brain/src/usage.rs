@@ -8,15 +8,15 @@ use std::time::Duration;
 
 use anyhow::Context;
 use brain_index::activity::{self, Activity};
-use brain_index::{Found, Index, is_gap};
+use brain_index::{Found, Index, embed, is_gap};
 use brain_note::Place;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new};
-use brain_report::{Count, Door, Event, Report, sign};
+use brain_report::{Count, Door, Event, Refused, Report, SIGNATURE_HEADER, sign};
 use ed25519_dalek::SigningKey;
-use jiff::ToSpan;
 use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp, ToSpan};
 
 use crate::config::Config;
 use crate::gaps;
@@ -59,17 +59,78 @@ pub fn latency(ms: u128) -> Event {
     }
 }
 
+/// A gap this process logged, kept so a save that answers it can take it back.
+#[derive(Clone)]
+pub struct Logged {
+    pub id: i64,
+    pub day: Date,
+    pub at: Timestamp,
+    pub query: String,
+}
+
+/// The gap a search fell in: one it logged, or one already open that it asked again.
+pub struct Asked {
+    gap: Logged,
+    new: bool,
+}
+
+impl Asked {
+    /// Keeps the gap in `held` if this process logged it. Asked again, a gap it holds was last
+    /// asked now, so a save soon after the latest asking still takes it back; one another
+    /// process logged is not this one's to take back.
+    pub fn hold(self, held: &mut Vec<Logged>) {
+        match held.iter_mut().find(|h| h.id == self.gap.id) {
+            Some(h) => h.at = self.gap.at,
+            None if self.new => held.push(self.gap),
+            None => {}
+        }
+    }
+}
+
+/// Lets go of the gaps a save `judged` and did not keep. The save judged a copy, so a gap asked
+/// meanwhile is still in `held`, as it was asked.
+pub fn let_go(held: &mut Vec<Logged>, judged: &[i64], kept: &[Logged]) {
+    held.retain(|h| !judged.contains(&h.id) || kept.iter().any(|k| k.id == h.id));
+}
+
 /// What every door records after a search: the question and its speed, and either the gap (its
 /// question kept in the gap log, never in a count) or, when a kept note answered, the answer.
-pub fn searched(store: &Path, clock: &dyn Clock, door: Door, query: &str, found: &Found, ms: u128) {
+pub fn searched(
+    store: &Path,
+    clock: &dyn Clock,
+    door: Door,
+    query: &str,
+    found: &Found,
+    ms: u128,
+) -> Option<Asked> {
     let today = clock.today();
+    let mut asked = None;
     record(store, |a| {
         a.count(today, Event::Question, Some(door))?;
         a.count(today, latency(ms), Some(door))?;
         if is_gap(found) {
-            let area = gaps::area(&found.hits);
-            a.log_gap(clock.now(), door, query, area.as_deref())?;
-            a.count(today, Event::GapLogged, Some(door))
+            let shown = if found.hits.is_empty() {
+                &found.near
+            } else {
+                &found.hits
+            };
+            let area = gaps::area(shown);
+            let at = clock.now();
+            let (id, new) = a.log_gap(at, door, query, area.as_deref())?;
+            asked = Some(Asked {
+                gap: Logged {
+                    id,
+                    day: today,
+                    at,
+                    query: query.to_string(),
+                },
+                new,
+            });
+            // A question whose gap is already open is that gap asked again, not a new one.
+            if new {
+                a.count(today, Event::GapLogged, Some(door))?;
+            }
+            Ok(())
         } else if found
             .hits
             .iter()
@@ -78,6 +139,36 @@ pub fn searched(store: &Path, clock: &dyn Clock, door: Door, query: &str, found:
             a.count(today, Event::AnswerKept, Some(door))
         } else {
             Ok(())
+        }
+    });
+    asked
+}
+
+/// How long after a search a save still takes its gap back: a longer wait was a real miss.
+const BEFORE_A_SAVE: SignedDuration = SignedDuration::from_hours(1);
+
+/// Takes back each recent one of `logged` that the note just saved answers: the search before a
+/// save finds nothing because the thing is new, which is no miss.
+pub fn withdraw(
+    store: &Path,
+    now: Timestamp,
+    door: Door,
+    logged: &mut Vec<Logged>,
+    (title, body): &(String, String),
+) {
+    logged.retain(|gap| now.duration_since(gap.at) <= BEFORE_A_SAVE);
+    if embed::runtime().is_err() {
+        return;
+    }
+    logged.retain(|gap| match brain_index::answers(&gap.query, title, body) {
+        Ok(true) => {
+            record(store, |a| a.withdraw_gap(gap.id, gap.day, door));
+            false
+        }
+        Ok(false) => true,
+        Err(e) => {
+            eprintln!("{}", terminal(&format!("brain: a gap was kept: {e:#}")));
+            true
         }
     });
 }
@@ -248,7 +339,7 @@ fn report(
 fn post(client: &reqwest::blocking::Client, endpoint: &str, row: &activity::Send) -> String {
     let sent = client
         .post(endpoint)
-        .header("brain-signature", &row.signature)
+        .header(SIGNATURE_HEADER, &row.signature)
         .header("content-type", "application/json")
         .body(row.body.clone())
         .send();
@@ -257,9 +348,11 @@ fn post(client: &reqwest::blocking::Client, endpoint: &str, row: &activity::Send
             let status = r.status();
             if status.is_success() {
                 "sent".into()
-            } else if matches!(status.as_u16(), 400 | 401 | 413 | 422) {
-                // Only the endpoint's own refusals settle a day; a 403 or 404 from a proxy or a
-                // wrong path says nothing about the report.
+            } else if status.as_u16() == 400
+                || Refused::ALL.iter().any(|r| r.status() == status.as_u16())
+            {
+                // Only a bad request and the endpoint's own refusals settle a day; a 403 or 404
+                // from a proxy or a wrong path says nothing about the report.
                 format!("refused: {}", status.as_u16())
             } else {
                 format!("failed: {}", status.as_u16())
@@ -322,6 +415,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_held_gap_asked_again_was_last_asked_then_and_anothers_gap_is_not_held() {
+        let at = |s: &str| s.parse::<Timestamp>().unwrap();
+        let asked = |id, t, new| Asked {
+            gap: Logged {
+                id,
+                day: "2026-12-07".parse().unwrap(),
+                at: at(t),
+                query: "who signs the lease".into(),
+            },
+            new,
+        };
+        let mut held = Vec::new();
+        asked(1, "2026-12-07T10:00:00Z", true).hold(&mut held);
+        asked(1, "2026-12-07T10:30:00Z", false).hold(&mut held);
+        asked(2, "2026-12-07T10:40:00Z", false).hold(&mut held);
+        // A save judges a copy and keeps gap 1; asked again and joined by gap 3 meanwhile, the
+        // list holds both as they were asked.
+        let (judged, kept) = (vec![1], held.clone());
+        asked(1, "2026-12-07T10:50:00Z", false).hold(&mut held);
+        asked(3, "2026-12-07T10:55:00Z", true).hold(&mut held);
+        let_go(&mut held, &judged, &kept);
+        let times: Vec<_> = held.iter().map(|h| (h.id, h.at)).collect();
+        assert_eq!(
+            times,
+            vec![
+                (1, at("2026-12-07T10:50:00Z")),
+                (3, at("2026-12-07T10:55:00Z"))
+            ]
+        );
+        // One the save took back leaves.
+        let_go(&mut held, &[1, 3], &kept);
+        assert_eq!(held.len(), 1);
+    }
+
+    #[test]
     fn latency_buckets_split_at_100_300_and_1000() {
         let cases = [
             (0, Event::SearchUnder100ms),
@@ -335,5 +463,36 @@ mod tests {
         for (ms, event) in cases {
             assert_eq!(latency(ms), event, "{ms} ms");
         }
+    }
+}
+
+#[cfg(test)]
+mod withdrawal {
+    use super::*;
+
+    #[test]
+    fn a_gap_older_than_an_hour_is_no_longer_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let held = |at: &str| Logged {
+            id: 1,
+            day: "2026-12-05".parse().unwrap(),
+            at: at.parse().unwrap(),
+            query: "a question".into(),
+        };
+        let mut logged = vec![held("2026-12-05T01:59:59Z"), held("2026-12-05T02:00:00Z")];
+        let note = (
+            "Unrelated".to_string(),
+            "Nothing to do with it.".to_string(),
+        );
+        withdraw(
+            &dir.path().join("activity.db"),
+            now,
+            Door::Cli,
+            &mut logged,
+            &note,
+        );
+        let kept: Vec<_> = logged.iter().map(|g| g.at.to_string()).collect();
+        assert_eq!(kept, ["2026-12-05T02:00:00Z"]);
     }
 }

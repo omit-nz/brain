@@ -20,7 +20,7 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{Archive, Ledger, hash};
+use super::{Archive, Ledger, VaultId, hash};
 use crate::config::REVIEW_DAYS;
 
 /// The days an import spread its first reviews over.
@@ -71,6 +71,7 @@ pub struct Plan {
 /// Nothing is written.
 pub fn plan(
     vault: &Vault,
+    of: &VaultId,
     ledger: &Ledger,
     archive: &Archive,
     days: &[Date],
@@ -87,7 +88,7 @@ pub fn plan(
     }
     // An archived file that is not there has nothing to clear; one that cannot be reached is
     // named with the rest not looked at.
-    let archived = archive.files(&vault.root).filter(|rel| {
+    let archived = archive.files(of).filter(|rel| {
         !std::fs::symlink_metadata(vault.root.join(rel))
             .is_err_and(|e| e.kind() == ErrorKind::NotFound)
     });
@@ -121,8 +122,8 @@ pub fn plan(
         // The sources it was imported from, archived or not.
         let keys: Vec<&str> = id.as_deref().map_or_else(Vec::new, |id| {
             ledger
-                .keys_of(&vault.root, id)
-                .chain(archive.keys_of(&vault.root, id))
+                .keys_of(of, id)
+                .chain(archive.keys_of(of, id))
                 .collect()
         });
         let known = !keys.is_empty();
@@ -178,10 +179,10 @@ fn abort_at(hook: &str, reached: usize) {
     }
 }
 
-/// A test that acts while a run is part-way makes the file this names: the run renames it to
+/// A test that acts while a run is part-way makes the file `var` names: the run renames it to
 /// `<name>.waiting` to say it is there, and waits until that is gone.
-fn wait_at_gate() {
-    let gate = std::env::var_os("BRAIN_TEST_CLEAR_GATE").filter(|_| cfg!(debug_assertions));
+pub fn wait_at_gate(var: &str) {
+    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
     let Some(gate) = gate.map(PathBuf::from) else {
         return;
     };
@@ -217,9 +218,11 @@ pub fn rewrite_one(
 ) -> anyhow::Result<()> {
     let (before, before_archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
     let (mut ledger, mut archive) = (Ledger::load(dirs)?, Archive::load(dirs)?);
+    let of = VaultId::of(dirs, vault)?;
     let change = [Change::new(rel, raw, text)];
     let out = write_over(
         vault,
+        &of,
         &change,
         &mut ledger,
         &mut archive,
@@ -242,6 +245,7 @@ pub fn rewrite_one(
 /// takes what it reads, so a rewrite cut short before never keeps this one from being recorded.
 pub fn write_over(
     vault: &Vault,
+    of: &VaultId,
     changes: &[Change],
     ledger: &mut Ledger,
     archive: &mut Archive,
@@ -249,9 +253,17 @@ pub fn write_over(
     save_archive: &mut dyn FnMut(&Archive) -> anyhow::Result<()>,
 ) -> Outcome {
     for c in changes {
-        ledger.reads(vault, &c.rel, &hash(c.raw.as_bytes()));
+        ledger.reads(vault, of, &c.rel, &hash(c.raw.as_bytes()));
     }
-    write(vault, changes, ledger, archive, save_ledger, save_archive)
+    write(
+        vault,
+        of,
+        changes,
+        ledger,
+        archive,
+        save_ledger,
+        save_archive,
+    )
 }
 
 /// Writes each change that its note still reads as planned, leaving the file's time. Each batch's
@@ -259,6 +271,7 @@ pub fn write_over(
 /// stops the run there.
 fn write(
     vault: &Vault,
+    of: &VaultId,
     changes: &[Change],
     ledger: &mut Ledger,
     archive: &mut Archive,
@@ -274,8 +287,8 @@ fn write(
         let (mut in_ledger, mut in_archive) = (false, false);
         for c in batch {
             let (from, to) = (hash(c.raw.as_bytes()), hash(c.text.as_bytes()));
-            in_ledger |= ledger.rewrite(&vault.root, &from, &to);
-            in_archive |= archive.rewrite(&vault.root, &from, &to);
+            in_ledger |= ledger.rewrite(of, &from, &to);
+            in_archive |= archive.rewrite(of, &from, &to);
         }
         // One chain, so the second save never answers for a first that failed.
         out.stopped = if in_ledger {
@@ -295,7 +308,7 @@ fn write(
             break;
         }
         abort_at("BRAIN_TEST_ABORT_AFTER_CLEARED", 0);
-        wait_at_gate();
+        wait_at_gate("BRAIN_TEST_CLEAR_GATE");
         for c in batch {
             let at = std::fs::metadata(vault.root.join(&c.rel)).and_then(|m| m.modified());
             let done = replace_unchanged(
@@ -346,15 +359,26 @@ mod tests {
         serde_json::from_value(serde_json::json!({ key: entry })).unwrap()
     }
 
+    fn at(vault: &Vault) -> VaultId {
+        VaultId::at(vault)
+    }
+
     fn stored(ledger: &Ledger) -> serde_json::Value {
         serde_json::to_value(ledger).unwrap()
     }
 
     fn run(vault: &Vault, changes: &[Change], ledger: &mut Ledger) -> Vec<Left> {
         let none = &mut Archive::default();
-        write(vault, changes, ledger, none, &mut |_| Ok(()), &mut |_| {
-            Ok(())
-        })
+        let of = at(vault);
+        write(
+            vault,
+            &of,
+            changes,
+            ledger,
+            none,
+            &mut |_| Ok(()),
+            &mut |_| Ok(()),
+        )
         .left
     }
 
@@ -382,6 +406,7 @@ mod tests {
         let today = jiff::civil::date(2027, 1, 1);
         let plan = plan(
             &vault,
+            &at(&vault),
             &Ledger::default(),
             &Archive::default(),
             &[],
@@ -410,6 +435,7 @@ mod tests {
             let ledger = recorded("memory/-proj/one.md", None, "");
             let plan = plan(
                 &vault,
+                &at(&vault),
                 &ledger,
                 &Archive::default(),
                 &[day],
@@ -519,6 +545,7 @@ mod tests {
             let (mut in_ledger, mut in_archive) = before.clone();
             let done = write(
                 &vault,
+                &at(&vault),
                 &changes,
                 &mut ledger,
                 &mut archive,

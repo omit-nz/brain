@@ -120,6 +120,63 @@ fn a_search_with_nothing_above_the_floor_logs_a_gap() {
     assert_eq!(gaps[0]["door"], "cli");
 }
 
+/// A gap still names the notes on its subject, apart from the hits, at the terminal and in JSON.
+#[test]
+fn a_gap_names_the_closest_notes() {
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let h = Home::new();
+    h.init();
+    h.put(
+        "garden/pruning.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    );
+    h.run(&["index"]);
+    let run = |args: &[&str]| {
+        let out = h.brain().env("ORT_DYLIB_PATH", &ort).args(args).output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    let words = "orchard pruning frost spray diary harvest";
+    let out = run(&["search", words]);
+    assert!(
+        out.starts_with(
+            "no note answers this; logged as a gap\nclosest notes, which may not answer it:\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("pruning.md"), "{out}");
+    let out = run(&["search", "--json", words]);
+    let found: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(found["gap"], true, "{found}");
+    assert_eq!(found["hits"], serde_json::json!([]), "{found}");
+    assert_eq!(found["near"][0]["path"], "garden/pruning.md", "{found}");
+    assert_eq!(open_gaps(&h)[0]["area"], "garden");
+}
+
+/// Without a reranker a gap can still list hits by meaning, under the same line.
+#[test]
+fn an_unreranked_gap_says_its_notes_may_not_answer() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "the acme account renews in march\n");
+    let run = |args: &[&str]| {
+        let out = h
+            .brain()
+            .env("BRAIN_TEST_EMBEDDER", "1")
+            .args(args)
+            .output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    run(&["index"]);
+    let out = run(&["search", "what", "is", "the", "wifi", "password"]);
+    assert!(
+        out.starts_with(
+            "no note answers this; logged as a gap\nclosest notes, which may not answer it:\n"
+        ),
+        "{out}"
+    );
+}
+
 #[test]
 fn a_search_that_matches_a_word_logs_no_gap() {
     let h = Home::new();
@@ -154,6 +211,22 @@ fn a_gap_names_the_nearest_area() {
     let gaps = open_gaps(&h);
     assert_eq!(gaps.len(), 1, "{gaps:?}");
     assert_eq!(gaps[0]["area"], "clients");
+}
+
+/// A question asked again while its gap is open is the same gap, listed and counted once, however
+/// it is cased or spaced.
+#[test]
+fn a_question_asked_again_is_one_gap() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    h.run(&["index"]);
+    h.run(&["search", "zeppelin hangar"]);
+    h.run(&["search", " Zeppelin Hangar "]);
+    let gaps = open_gaps(&h);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let usage = h.run(&["usage"]);
+    assert!(usage.contains("gap_logged  cli  1"), "{usage}");
 }
 
 #[test]
@@ -223,4 +296,35 @@ fn with_the_runtime_a_gap_is_filled_only_by_an_answer() {
     );
     let out = run(&["index"]);
     assert!(out.contains("1 gap filled"), "{out}");
+}
+
+#[test]
+fn a_gap_taken_back_while_a_recheck_holds_it_is_not_counted_filled() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    h.run(&["index"]);
+    h.run(&["search", "zeppelin"]);
+    h.put("z.md", "the zeppelin is moored at the north field\n");
+    let rechecking = crate::confined(&crate::built(), h.user.path())
+        .arg("index")
+        .env("BRAIN_HOME", h.home.path())
+        .env_remove("ORT_DYLIB_PATH")
+        .env("BRAIN_TEST_RECHECK_PAUSE_MS", "5000")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The recheck has read the gap and is held before it searches.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let today = SystemClock.today();
+    let gap = activity.open_gaps(1).unwrap().remove(0);
+    activity.withdraw_gap(gap.id, today, gap.door).unwrap();
+    let out = rechecking.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let filled = activity.day(today).unwrap();
+    assert!(
+        !filled.iter().any(|(e, _, _)| *e == Event::GapFilled),
+        "{filled:?}"
+    );
 }
