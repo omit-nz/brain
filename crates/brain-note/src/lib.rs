@@ -24,3 +24,9 @@ pub use no_ai::kept_from_ai;
 pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};
 pub use vault::{COPY_OF, Entry, Layout, MAX_NOTE_BYTES, Skip, Vault, Walk, is_room_copy, under};
+
+/// Bidi embeddings, overrides and isolates, which reorder what a reader sees, and the tag block,
+/// which spells hidden ASCII. Joiners stay: emoji and several scripts need them.
+pub fn hidden(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{E0000}'..='\u{E007F}')
+}
