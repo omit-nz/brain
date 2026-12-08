@@ -14,6 +14,7 @@ mod prose;
 pub mod sharing;
 mod vault;
 
+pub use dates::{first_date, is_month};
 pub use disclosure::{
     Disclosure, Place, RULES, WITHHELD, disclosure, holds_secret, holds_secret_as_written,
     is_withheld,

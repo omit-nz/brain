@@ -59,7 +59,7 @@ pub(crate) fn candidates(
 }
 
 /// The first date of a line, written `2026-11-27` or `27 Nov 2026`.
-fn first_date(line: &str) -> Option<Date> {
+pub fn first_date(line: &str) -> Option<Date> {
     let words: Vec<&str> = line
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
         .filter(|w| !w.is_empty())
@@ -80,6 +80,12 @@ fn first_iso(text: &str) -> Option<Date> {
         });
         (alone && shaped).then(|| found.parse().ok())?
     })
+}
+
+/// Whether `word` names a month, by its first three letters or in full.
+pub fn is_month(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    word.len() >= 3 && MONTHS.iter().any(|m| m.starts_with(&word))
 }
 
 /// `27 Nov 2026`, the month by its first three letters or in full.
