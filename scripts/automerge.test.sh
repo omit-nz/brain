@@ -24,6 +24,7 @@ done
 case "$asked" in
   "pr list --state open --label automerge --limit 100 --json number,headRefOid --jq "*) [ ! -f "$GH/listfail" ] || exit 1; answer=list ;;
   "pr view "[0-9]*" --json author,isDraft,baseRefName,state,mergeStateStatus,changedFiles,headRefOid,labels --jq "*)
+    [ ! -f "$GH/viewfail" ] || exit 1
     pr=${asked#pr view }
     pr=${pr%% *}
     n=$(($(cat "$GH/views.$pr" 2>/dev/null || echo 0) + 1))
@@ -71,7 +72,7 @@ check() {
 
 # fresh: no pull request labelled.
 fresh() {
-  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/events.* "$work"/runs.* "$work"/answer.* "$work"/compare.* "$work"/files.* "$work"/refuse "$work"/listfail "$work"/commentfail "$work"/eventsfail "$work"/runsfail "$work"/comparefail
+  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/events.* "$work"/runs.* "$work"/answer.* "$work"/compare.* "$work"/files.* "$work"/refuse "$work"/listfail "$work"/commentfail "$work"/eventsfail "$work"/runsfail "$work"/comparefail "$work"/viewfail
   echo '[]' >"$work/list"
   : >"$work/log"
 }
@@ -125,7 +126,7 @@ for path in .github/workflows/ci.yml .githooks/pre-commit plugin/hooks.json scri
   crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore .gitleaks.toml rust-toolchain.toml rust-toolchain \
   crates/brain/src/update.rs crates/brain/src/plugin.rs .gitattributes docs/.gitattributes \
   .cargo/config.toml crates/brain/.cargo/config.toml build.rs crates/brain-index/build.rs crates/brain/rust-toolchain.toml \
-  scripts .cargo .CARGO/config.toml Rust-Toolchain Scripts/x.sh .GitHub/workflows/x.yml; do
+  scripts .cargo crates/brain/.cargo .CARGO/config.toml Rust-Toolchain Scripts/x.sh .GitHub/workflows/x.yml; do
   fresh
   pr 7 robinslange false docs/rooms.md "$path"
   out=$(run)
@@ -242,6 +243,12 @@ echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}]}' >"$work/runs.
 check "a pull request pushed after it was labelled is held" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
 check "and is not merged" "$(merged 7)" 0
 
+# GitHub's times are to the second: a push in the label's second may have come after it.
+fresh
+pr 7 robinslange false docs/rooms.md
+echo '{"workflow_runs": [{"created_at": "2026-12-08T02:00:00Z"}]}' >"$work/runs.sha7"
+check "a pull request pushed in its label's second is held" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
+
 # Labelled, unlabelled, pushed, labelled again: the last label counts, not the first.
 fresh
 pr 7 robinslange false docs/rooms.md
@@ -288,7 +295,7 @@ jq '. + [{event: "head_ref_force_pushed", created_at: "2026-12-08T03:00:00Z"}]' 
 check "a pull request force pushed after its label is held" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
 
 # land runs as a condition, so each read that fails must fail the run itself, not read as a hold.
-for read in events runs compare; do
+for read in view events runs compare; do
   fresh
   pr 7 robinslange false docs/rooms.md
   # Read whole, these events would hold it; a failed read must not lose that.

@@ -18,6 +18,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      # The label, retarget and force push events, and the ci runs at the head.
+      issues: read
+      actions: read
     # One at a time: two pull requests checked against the same main would both read as up to
     # date, and land together untested.
     concurrency:
