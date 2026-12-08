@@ -350,7 +350,8 @@ check "a merge GitHub works out on the sixth look is merged" "$(merged 7)" 1
 for path in docs/scripts/x.md plugins/meet/Sources/x.swift .configure/x scriptsx crates/brain/src/rebuild.rs \
   crates/brain/src/update.rs.md docs/x.cargo/y .cargox/config.toml \
   docs/my-rust-toolchain.toml docs/rust-toolchain-notes.md docs/x.gitattributes docs/.gitattributes.md docs/build.rs.md \
-  docs/.gitleaks.md; do
+  docs/.gitleaks.md docs/crates/brain/src/update.rs xgithub/x xgithooks/x xconfig/x crates/brain/src/update_rs \
+  xgitleaks xcargo/x docs/xgitattributes docs/build_rs docs/rust-toolchain_toml; do
   check "a look-alike path $path is merged" "$(printf '%s\n' "$path" | "$automerge" decide robinslange false)" merge
 done
 
