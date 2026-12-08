@@ -781,3 +781,27 @@ fn a_skipped_note_is_not_named_as_lost() {
     assert_eq!(h.json(&["due", "--json"])["lost"], json!([]));
     assert!(!h.run(&["status"]).contains("lost track"));
 }
+
+/// A skipped note the person moves back out of the archive is theirs again, so its going is
+/// named, whether or not a pass ran while it was archived.
+#[test]
+fn a_skipped_note_moved_back_is_named_as_lost() {
+    for passes in [0, 2] {
+        let h = Home::new();
+        h.init();
+        let rel = h.run(&["add", "the old gate code", "--title", "Old gate"]);
+        let rel = rel.trim();
+        let archived = h.run(&["inbox", "skip", rel]);
+        let archived = archived.trim().strip_prefix("archived: ").unwrap();
+        for _ in 0..passes {
+            h.run(&["index"]);
+        }
+        std::fs::rename(h.vault.path().join(archived), h.vault.path().join(rel)).unwrap();
+        h.run(&["index"]);
+        std::fs::remove_file(h.vault.path().join(rel)).unwrap();
+        h.run(&["index"]);
+        h.run(&["index"]);
+        let lost = h.json(&["due", "--json"])["lost"].clone();
+        assert_eq!(lost[0]["path"], rel, "{passes}: {lost}");
+    }
+}

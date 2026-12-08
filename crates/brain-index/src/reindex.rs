@@ -70,6 +70,8 @@ struct Record {
     ids: Vec<Uuid>,
     /// The shared folder it was last shown shared under.
     shown: Option<String>,
+    /// The person skipped it from the inbox, which moved it into the archive.
+    skipped: bool,
 }
 
 /// A file the walk found and the pass claims a record for.
@@ -416,6 +418,17 @@ impl Index {
                 [id.to_string()],
             )?;
         }
+        // A skip read before the walk began had moved its file into the archive, which the walk
+        // never enters, so a skipped record the walk found was moved back out of it.
+        for c in claims
+            .iter()
+            .filter(|c| c.step != Step::New && records[record_of[&c.id]].skipped)
+        {
+            tx.execute(
+                "UPDATE store.notes SET kept = NULL WHERE id = ?1 AND kept = 'skipped'",
+                [c.id.to_string()],
+            )?;
+        }
         // A purge for what leaves sharing is owed here, in the write that moves the record and
         // before the index follows: what was shown shared and, as its file and place now are,
         // would not be shared under that folder.
@@ -701,7 +714,7 @@ impl Index {
         let mut st = self.conn.prepare(
             "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id, birth_ns, here,
                     missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status,
-                    shown_under
+                    shown_under, kept IS 'skipped'
              FROM store.notes WHERE source = ?1",
         )?;
         let rows = st.query_map([source], |r| {
@@ -723,6 +736,7 @@ impl Index {
                     lines: [r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?],
                     ids: Vec::new(),
                     shown: r.get(16)?,
+                    skipped: r.get(17)?,
                 },
             ))
         })?;

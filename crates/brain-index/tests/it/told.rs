@@ -266,6 +266,58 @@ fn a_pass_a_command_beat_does_not_fail() {
     assert_eq!(indexed_rows(&f, &id), 1);
 }
 
+/// A skip recorded after a pass read its records, whose walk can still find the file in the
+/// inbox, stays a skip.
+#[test]
+fn a_skip_a_pass_began_before_stays() {
+    let (f, mut idx) = indexed();
+    f.put("0-inbox/hose.md", "the hose is by the tank\n");
+    f.pass(&mut idx);
+    let id: Uuid = f.record_of("0-inbox/hose.md").unwrap().parse().unwrap();
+    let gate = f.data.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    // nextest runs each test in its own process, so this reaches no other test.
+    unsafe { std::env::set_var("BRAIN_TEST_PASS_GATE", &gate) };
+    let vault = f.vault();
+    let pass = std::thread::spawn(move || idx.reindex(&vault, now()));
+    let waiting = gate.with_extension("waiting");
+    while !waiting.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    open(&f).set_kept(&id, Sorted::Skipped, now()).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    pass.join().unwrap().unwrap();
+    unsafe { std::env::remove_var("BRAIN_TEST_PASS_GATE") };
+    let kept: Option<String> = one(&f, "SELECT kept FROM notes WHERE id = ?1", &id);
+    assert_eq!(kept.as_deref(), Some("skipped"));
+}
+
+/// A skipped note the person moved back and then kept while a pass ran stays kept.
+#[test]
+fn a_keep_a_pass_began_before_stays() {
+    let (f, mut idx) = indexed();
+    f.put("0-inbox/hose.md", "the hose is by the tank\n");
+    f.pass(&mut idx);
+    let id: Uuid = f.record_of("0-inbox/hose.md").unwrap().parse().unwrap();
+    open(&f).set_kept(&id, Sorted::Skipped, now()).unwrap();
+    let gate = f.data.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    // nextest runs each test in its own process, so this reaches no other test.
+    unsafe { std::env::set_var("BRAIN_TEST_PASS_GATE", &gate) };
+    let vault = f.vault();
+    let pass = std::thread::spawn(move || idx.reindex(&vault, now()));
+    let waiting = gate.with_extension("waiting");
+    while !waiting.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    open(&f).set_kept(&id, Sorted::Kept, now()).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    pass.join().unwrap().unwrap();
+    unsafe { std::env::remove_var("BRAIN_TEST_PASS_GATE") };
+    let kept: Option<String> = one(&f, "SELECT kept FROM notes WHERE id = ?1", &id);
+    assert_eq!(kept.as_deref(), Some("kept"));
+}
+
 /// A fixture holding `gate.md`, confirmed by kim, and its record id.
 fn confirmed_gate() -> (Fixture, brain_index::Index, Uuid) {
     let (f, mut idx) = indexed();
