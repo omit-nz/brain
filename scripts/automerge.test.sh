@@ -34,14 +34,18 @@ case "$asked" in
   "api --paginate repos/{owner}/{repo}/issues/"*"/events --jq "*)
     pr=${asked#api --paginate repos/\{owner\}/\{repo\}/issues/}
     answer=events.${pr%%/*}
+    # A later page that fails after the first was printed.
+    [ ! -f "$GH/eventsfail" ] || { jq -r "$filter" "$GH/$answer"; exit 1; }
     ;;
   "api repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha="*"&event=pull_request --jq "*)
     sha=${asked#api repos/\{owner\}/\{repo\}/actions/workflows/ci.yml/runs?head_sha=}
     answer=runs.${sha%%&*}
+    [ ! -f "$GH/runsfail" ] || exit 1
     ;;
   "api repos/{owner}/{repo}/compare/heads/main..."*" --jq "*)
     sha=${asked#api repos/\{owner\}/\{repo\}/compare/heads/main...}
     sha=${sha%% *}
+    [ ! -f "$GH/comparefail" ] || exit 1
     # The commit's files are the pull request's that has it as its head.
     jq -s '.[0] + {files: .[1]}' "$GH/compare.$sha" "$GH/files.${sha#sha}" >"$GH/answer.$sha"
     answer=answer.$sha
@@ -67,7 +71,7 @@ check() {
 
 # fresh: no pull request labelled.
 fresh() {
-  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/events.* "$work"/runs.* "$work"/answer.* "$work"/compare.* "$work"/files.* "$work"/refuse "$work"/listfail "$work"/commentfail
+  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/events.* "$work"/runs.* "$work"/answer.* "$work"/compare.* "$work"/files.* "$work"/refuse "$work"/listfail "$work"/commentfail "$work"/eventsfail "$work"/runsfail "$work"/comparefail
   echo '[]' >"$work/list"
   : >"$work/log"
 }
@@ -120,7 +124,8 @@ for path in .github/workflows/ci.yml .githooks/pre-commit plugin/hooks.json scri
   scripts/sign-macos.sh pkg/scripts/postinstall mcpb/manifest.json crates/brain/src/keys/release.pub \
   crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore .gitleaks.toml rust-toolchain.toml rust-toolchain \
   crates/brain/src/update.rs crates/brain/src/plugin.rs .gitattributes docs/.gitattributes \
-  .cargo/config.toml crates/brain/.cargo/config.toml build.rs crates/brain-index/build.rs crates/brain/rust-toolchain.toml; do
+  .cargo/config.toml crates/brain/.cargo/config.toml build.rs crates/brain-index/build.rs crates/brain/rust-toolchain.toml \
+  scripts .cargo .CARGO/config.toml Rust-Toolchain Scripts/x.sh .GitHub/workflows/x.yml; do
   fresh
   pr 7 robinslange false docs/rooms.md "$path"
   out=$(run)
@@ -264,7 +269,6 @@ check "another label after the push is no review" "$(run)" "#7: hold: not labell
 
 fresh
 pr 7 robinslange false docs/rooms.md
-echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}]}' >"$work/runs.sha7"
 jq '. + [{event: "unlabeled", label: {name: "automerge"}, created_at: "2026-12-08T04:00:00Z"}]' \
   "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
 check "nor is taking the label off while the view still lists it" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
@@ -276,6 +280,26 @@ pr 7 robinslange false docs/rooms.md
 jq '. + [{event: "base_ref_changed", created_at: "2026-12-08T03:00:00Z"}]' \
   "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
 check "a pull request retargeted after its label is held" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
+
+fresh
+pr 7 robinslange false docs/rooms.md
+jq '. + [{event: "head_ref_force_pushed", created_at: "2026-12-08T03:00:00Z"}]' \
+  "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
+check "a pull request force pushed after its label is held" "$(run)" "#7: hold: not labelled since its last push, reopen or retarget"
+
+# land runs as a condition, so each read that fails must fail the run itself, not read as a hold.
+for read in events runs compare; do
+  fresh
+  pr 7 robinslange false docs/rooms.md
+  # Read whole, these events would hold it; a failed read must not lose that.
+  if [ "$read" = events ]; then
+    jq '. + [{event: "base_ref_changed", created_at: "2026-12-08T03:00:00Z"}]' "$work/events.7" >"$work/e"
+    mv "$work/e" "$work/events.7"
+  fi
+  touch "$work/${read}fail"
+  check "a $read read that fails fails the run" "$(run >/dev/null 2>&1 && echo passed || echo failed)" failed
+  check "and merges nothing" "$(merged 7)" 0
+done
 
 fresh
 pr 7 robinslange false docs/rooms.md

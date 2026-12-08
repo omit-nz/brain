@@ -17,7 +17,9 @@ owner=robinslange
 # release and an update are checked against and the code that checks them and embeds the hooks,
 # what decides which checks, tests and toolchain run, what the secret scan reads, and build scripts,
 # which run at every build. Dependencies are not held: ci builds every pull request's anyway.
-held='^(\.github/|\.githooks/|plugin/|pkg/|mcpb/|scripts/|crates/brain/src/keys/|crates/brain/src/update\.rs$|crates/brain/src/plugin\.rs$|\.config/|\.gitleaks)|(^|/)(\.cargo/|\.gitattributes$|build\.rs$|rust-toolchain(\.toml)?$)'
+# Matched in any case, as macOS and Windows read them, and a folder by its name alone, so a link in
+# its place is held too.
+held='^(\.github|\.githooks|plugin|pkg|mcpb|scripts|crates/brain/src/keys|\.config)(/|$)|^crates/brain/src/(update|plugin)\.rs$|^\.gitleaks|(^|/)(\.cargo(/|$)|\.gitattributes$|build\.rs$|rust-toolchain(\.toml)?$)'
 
 # A name outside these may be quoted or cut by whatever reads it, so it is never trusted.
 plain='^[A-Za-z0-9._/-]+$'
@@ -28,7 +30,7 @@ decide() {
   local author=$1 draft=$2 paths odd hit
   paths=$(cat)
   odd=$(grep -vE "$plain" <<<"$paths" || true)
-  hit=$(grep -E "$held" <<<"$paths" || true)
+  hit=$(grep -iE "$held" <<<"$paths" || true)
   [ "$author" = "$owner" ] || { echo "hold: opened by $author"; return; }
   [ "$draft" = false ] || { echo "hold: a draft"; return; }
   [ -n "$paths" ] || { echo "hold: no files"; return; }
@@ -44,7 +46,7 @@ land() {
   while :; do
     view=$(gh pr view "$pr" --json author,isDraft,baseRefName,state,mergeStateStatus,changedFiles,headRefOid,labels \
       --jq '[.author.login, .isDraft, .baseRefName, .state, .mergeStateStatus, .changedFiles, .headRefOid,
-             (.labels | any(.name == "automerge"))] | @tsv')
+             (.labels | any(.name == "automerge"))] | @tsv') || die "#$pr could not be read"
     IFS=$'\t' read -r author draft base state status count head labelled <<<"$view"
     [ "$status" = UNKNOWN ] || break
     [ $((tries += 1)) -lt 6 ] || break
@@ -59,21 +61,22 @@ land() {
   [ "$status" = CLEAN ] || { echo "#$pr is $status"; return 1; }
   # The label says what it was reviewed against only if nothing changed that since: no push, reopen
   # or retarget after it. A push or a reopen starts a ci run for a pull request at the head (a rerun
-  # keeps its run's time); a retarget starts none, so its event must not follow the label. All the
-  # times are GitHub's.
+  # keeps its run's time); a retarget or a force push must not follow the label either. All the
+  # times are GitHub's. land runs as a condition, so a read that fails must stop the run itself.
   labelled_at=$(gh api --paginate "repos/{owner}/{repo}/issues/$pr/events" \
-    --jq '.[] | select(.label.name == "automerge" or .event == "base_ref_changed")
-          | "\(.event) \(.created_at)"' | tail -1)
+    --jq '.[] | select(.label.name == "automerge" or .event == "base_ref_changed" or .event == "head_ref_force_pushed")
+          | "\(.event) \(.created_at)"' | tail -1) || die "#$pr: its events could not be read"
   [ "${labelled_at%% *}" = labeled ] || labelled_at=
   labelled_at=${labelled_at#* }
   pushed=$(gh api "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=$sha&event=pull_request" \
-    --jq '[.workflow_runs[].created_at] | max // ""')
+    --jq '[.workflow_runs[].created_at] | max // ""') || die "#$pr: the ci runs of ${sha:0:7} could not be read"
   [ -n "$pushed" ] && [[ "$labelled_at" > "$pushed" ]] ||
     { echo "#$pr: hold: not labelled since its last push, reopen or retarget"; return 1; }
   # Read at the commit, not the pull request, so the files are those of the head judged. Each file
   # comes with the name it had before a rename, so a move out of a held path is held too.
   compare=$(gh api "repos/{owner}/{repo}/compare/heads/main...$sha" \
-    --jq '(.behind_by | tostring), (.files[] | [.filename, (.previous_filename // "")] | @tsv)')
+    --jq '(.behind_by | tostring), (.files[] | [.filename, (.previous_filename // "")] | @tsv)') ||
+    die "#$pr: ${sha:0:7} could not be compared with main"
   [ "$(head -1 <<<"$compare")" = 0 ] || { echo "#$pr: hold: behind main"; return 1; }
   files=$(tail -n +2 <<<"$compare")
   [ "$(grep -c . <<<"$files")" = "$count" ] || { echo "#$pr: hold: not every file listed"; return 1; }
