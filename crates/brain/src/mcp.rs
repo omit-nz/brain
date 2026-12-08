@@ -23,6 +23,7 @@ use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
+use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
 use jiff::ToSpan;
@@ -1172,7 +1173,7 @@ impl Server {
             if let Some(id) = &listening {
                 room::check_room(name)?;
                 room::check_name(reader)?;
-                crate::push::sweep(&s.data, std::time::SystemTime::now());
+                crate::push::sweep(&s.data, s.clock.now().into());
                 crate::push::add(
                     &s.data,
                     id,
@@ -1184,12 +1185,12 @@ impl Server {
                 )?;
                 let marked = s.data.join(room::reader_file(name, reader, "watch"));
                 took = std::fs::read_to_string(&marked).ok();
-                brain_platform::fs::create_dir_private(&s.data)?;
-                brain_platform::fs::write_atomic(
+                create_dir_private(&s.data)?;
+                write_atomic(
                     &s.data,
                     &room::reader_file(name, reader, "watch"),
                     crate::push::mark(id).as_bytes(),
-                    brain_platform::fs::Privacy::Private,
+                    Privacy::Private,
                 )?;
             }
             let new = room::read_new(&vault, &s.data, name, reader, s.clock.now(), keep, |page| {
@@ -1236,6 +1237,8 @@ impl Server {
                 .reader
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
+            room::check_room(name)?;
+            room::check_name(reader)?;
             let left = match crate::push::session() {
                 Some(id) => crate::push::remove(&s.data, &id, name, reader)?,
                 None => false,

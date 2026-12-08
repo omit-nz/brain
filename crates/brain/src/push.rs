@@ -150,7 +150,7 @@ pub(crate) fn sweep(data: &Path, now: SystemTime) {
                 lock_file(session),
                 write_lock(session),
             ] {
-                let _ = fs::remove_file(data.join(rel));
+                let _ = brain_platform::fs::remove(&data.join(rel));
             }
         }
     }

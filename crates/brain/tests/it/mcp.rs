@@ -1729,6 +1729,8 @@ fn no_tool_can_flood_a_session() {
         ("room_new", json!({"as": huge})),
         ("room_join", json!({})),
         ("room_join", json!({"as": huge})),
+        ("room_leave", json!({"room": huge})),
+        ("room_leave", json!({"as": huge})),
         ("share", json!({"folder": huge})),
         ("share_off", json!({})),
         ("turn_updating_on", json!({"agreed": false})),

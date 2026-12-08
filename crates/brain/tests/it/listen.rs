@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -81,14 +81,16 @@ impl Listener {
         }
         let mut child = cmd.spawn().unwrap();
         let mut err = BufReader::new(child.stderr.take().unwrap());
-        let mut first = String::new();
-        err.read_line(&mut first).unwrap();
+        // A follow that does not read or has given way is said before the ready line.
+        let mut said = String::new();
         if let Some(s) = session {
-            assert!(
-                first.starts_with(&format!("listening for {s}"))
-                    || first.starts_with("another listener"),
-                "{first:?}"
-            );
+            while !said.lines().any(|l| {
+                l.starts_with(&format!("listening for {s}")) || l.starts_with("another listener")
+            }) {
+                assert!(err.read_line(&mut said).unwrap() > 0, "{said:?}");
+            }
+        } else {
+            err.read_line(&mut said).unwrap();
         }
         std::thread::spawn(move || for _ in err.lines() {});
         let out = BufReader::new(child.stdout.take().unwrap());
@@ -276,12 +278,12 @@ fn a_quiet_followed_room_still_counts_as_read() {
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "300")]);
     assert!(l.next(BOUND).is_some());
-    let heard = SystemTime::now();
+    let read = watch_mark(&h, "squads", "lane").with_extension("read");
+    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).unwrap();
+    let heard = stamp();
     // Read again on the re-read, with nothing new to show.
     std::thread::sleep(Duration::from_secs(1));
-    let read = watch_mark(&h, "squads", "lane").with_extension("read");
-    let stamped = fs::metadata(&read).and_then(|m| m.modified()).unwrap();
-    assert!(stamped > heard, "the quiet room was not read again");
+    assert!(stamp() > heard, "the quiet room was not read again");
 }
 
 /// `brain listen` whose stdout nobody reads, once it has said what it is doing.
@@ -473,7 +475,8 @@ fn leftover_follows_are_swept() {
     let _l = Listener::start(&h, Some("s1"), &[]);
     follows(&h, "old", json!([]));
     let old = data(&h).join("push/old.json");
-    let week_ago = SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
+    let week_ago = fs::metadata(&old).and_then(|m| m.modified()).unwrap()
+        - Duration::from_secs(8 * 24 * 60 * 60);
     fs::File::options()
         .write(true)
         .open(&old)
