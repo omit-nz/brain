@@ -20,7 +20,7 @@ use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
-use brain_index::store::{Lost, Store, Updating};
+use brain_index::store::{Lost, Updating};
 use brain_index::{Due, Hit, Index, Made, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Status, Vault};
@@ -291,8 +291,13 @@ fn due_reply(
     );
     let mut listed = 0;
     for d in due.iter().take(DUE_SHOWN) {
+        let changed = if d.changed_since {
+            " (changed since confirmed)"
+        } else {
+            ""
+        };
         let line = format!(
-            "\n{}  {}",
+            "\n{}  {}{changed}",
             d.review,
             fence_ref(d.note, &d.path, &d.title, None)
         );
@@ -462,7 +467,7 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
-    /// The hash of the words the record held for each note a reply named, which a confirm checks.
+    /// The hash of the words the record held for each note a reply showed, which a confirm checks.
     shown: Mutex<HashMap<uuid::Uuid, [u8; 32]>>,
 }
 
@@ -485,18 +490,13 @@ impl State {
         usage::let_go(&mut self.gaps(), &judged, &kept);
     }
 
-    /// Keeps what the record holds of each note a reply names, so a confirm that follows can tell
-    /// whether the words changed since.
-    fn show(&self, notes: impl Iterator<Item = uuid::Uuid>) {
-        let Ok(store) = Store::open(&self.dirs.data) else {
-            return;
-        };
-        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
-        for id in notes {
-            if let Ok(hash) = store.words_hash_of(&id) {
-                shown.insert(id, hash);
-            }
-        }
+    /// Keeps the hash of the words each note a reply showed was read with, so a confirm that
+    /// follows can tell whether they changed since.
+    fn show(&self, notes: impl Iterator<Item = (uuid::Uuid, [u8; 32])>) {
+        self.shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(notes);
     }
 
     /// The vault and the owner's name, as configured now.
@@ -624,7 +624,7 @@ impl State {
             out.push(left_stopped(&self.dirs, NO_DAEMON));
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
-        self.show(shown.iter().map(|h| h.note));
+        self.show(shown.iter().map(|h| (h.note, h.words_hash)));
         if is_gap(&found) {
             out.push(GAP.to_string());
             if !shown.is_empty() {
@@ -1306,11 +1306,12 @@ impl Server {
             let (vault, me) = s.current()?;
             let index = s.index_of(&vault)?;
             let due = index.due(&me, by)?;
-            let changed = index.changed_since_confirmed(&me)?;
+            let mut changed = index.changed_since_confirmed(&me)?;
+            // A due note is marked changed on its own line.
+            changed.retain(|c| !due.iter().any(|d| d.note == c.note));
             let items = index.open_items(&me)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            s.show(due.iter().chain(&changed).map(|d| d.note));
             let told = told_part(&changed, &items);
             Ok(due_reply(&due, today, within, &told, &open, &lost))
         })
@@ -1494,7 +1495,7 @@ impl Server {
                 s.clock.today(),
                 a.step,
             )?;
-            s.show(said.shown.iter().copied());
+            s.show(said.shown.into_iter());
             if let Some(step) = said.reached {
                 offer::reach(&s.dirs.data, &*s.clock, step)?;
             }

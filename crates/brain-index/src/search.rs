@@ -66,6 +66,8 @@ pub struct Hit {
     /// Open or done, as the record holds it, and the day that was set.
     pub status: Option<brain_note::Status>,
     pub status_at: Option<Date>,
+    /// The hash of its title and body as the record held them when `body` was read.
+    pub words_hash: [u8; 32],
     /// Listed only because it overtakes a hit: the search did not judge it, so it never counts as
     /// an answer.
     pub added: bool,
@@ -533,7 +535,7 @@ impl Index {
             "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
                     k.changed, k.told_said, k.confirmed,
                     k.confirmed IS NOT NULL AND k.confirmed_hash IS NOT k.told_words,
-                    k.status, k.status_at
+                    k.status, k.status_at, k.told_words
              FROM {items} n JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
              {}
              WHERE n.path = ?1",
@@ -557,6 +559,7 @@ impl Index {
                         changed_since: r.get(10)?,
                         status: r.get(11)?,
                         status_at: r.get(12)?,
+                        words_hash: r.get(13)?,
                     },
                 ))
             })
@@ -589,6 +592,7 @@ impl Index {
             changed_since_confirmed: told.changed_since,
             status: told.status.as_deref().and_then(brain_note::Status::parse),
             status_at: told.status_at.as_deref().map(str::parse).transpose()?,
+            words_hash: told.words_hash,
             added: false,
         }))
     }
@@ -702,6 +706,7 @@ struct Columns {
     changed_since: bool,
     status: Option<String>,
     status_at: Option<String>,
+    words_hash: [u8; 32],
 }
 
 #[cfg(test)]

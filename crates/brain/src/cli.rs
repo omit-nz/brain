@@ -1598,7 +1598,9 @@ fn due(
     let by = today.checked_add(within.days())?;
     let index = reader(dirs, &config)?;
     let due = index.due(&config.me, by)?;
-    let changed = index.changed_since_confirmed(&config.me)?;
+    let mut changed = index.changed_since_confirmed(&config.me)?;
+    // A due note is marked changed on its own line.
+    changed.retain(|c| !due.iter().any(|d| d.note == c.note));
     let items = index.open_items(&config.me)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
@@ -1613,6 +1615,7 @@ fn due(
                     "path": d.path,
                     "title": d.title,
                     "review": d.review.to_string(),
+                    "changed_since": d.changed_since,
                 })
             })
             .collect();
@@ -1666,7 +1669,17 @@ fn due(
     for d in due.iter().take(listed) {
         println!(
             "{}",
-            terminal(&format!("{}  {}  {}", d.review, d.path, d.title))
+            terminal(&format!(
+                "{}  {}  {}{}",
+                d.review,
+                d.path,
+                d.title,
+                if d.changed_since {
+                    " (changed since confirmed)"
+                } else {
+                    ""
+                }
+            ))
         );
     }
     let rest = due.len().saturating_sub(listed);

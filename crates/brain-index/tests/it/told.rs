@@ -170,7 +170,8 @@ fn a_confirm_keeps_the_words_and_an_owner_it_found() {
     assert_eq!(owner, "kim");
     let hash: Vec<u8> = one(&f, "SELECT confirmed_hash FROM notes WHERE id = ?1", &id);
     assert_eq!(hash, words_hash(&note));
-    assert_eq!(open(&f).words_hash_of(&id).unwrap(), words_hash(&note));
+    let held: Vec<u8> = one(&f, "SELECT words_hash FROM notes WHERE id = ?1", &id);
+    assert_eq!(held, words_hash(&note));
     let body: String = one(&f, "SELECT body FROM confirmed_words WHERE note = ?1", &id);
     assert!(body.contains("mailbox"), "{body}");
 }

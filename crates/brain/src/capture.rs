@@ -261,7 +261,7 @@ pub fn update(
 /// Records the person's word that the indexed note `target` (an id or a vault path) still holds:
 /// when they said so, and a review `days` on. Only a kept note of theirs, or of nobody's, which
 /// is what `due` lists. The record holds it and the file is left as it is. `shown` is the hash of
-/// the words the person was shown, when they were shown some.
+/// the words the person was shown; a note they were not shown is refused.
 #[allow(clippy::too_many_arguments)]
 pub fn confirm(
     dirs: &Dirs,
@@ -304,9 +304,16 @@ pub fn confirm(
         "{}: it is another person's note, or its owner cannot be read",
         noted.path
     );
+    let Some(seen) = shown(&noted) else {
+        anyhow::bail!(
+            "brain has not shown {} in this conversation; search for it first so they see its \
+             words, then confirm",
+            noted.path
+        );
+    };
     let note = Note::parse(&rel, &bytes, place);
     ensure!(
-        shown(&noted).is_none_or(|hash| hash == words_hash(&note)),
+        seen == words_hash(&note),
         "{} has changed since brain showed it to you; search for it again, then confirm",
         noted.path
     );
