@@ -653,3 +653,49 @@ fn the_topic_is_also_judged_against_what_the_whole_question_found() {
     let framed = ask(&f, "most recent decision about hall rental");
     assert_eq!(paths(&framed)[0], "direction.md", "{:?}", paths(&framed));
 }
+
+const POST: &str = "rooms/r/20261120T100000Z-bond.md";
+
+/// A post as brain writes one, with `more` frontmatter lines after its own. 10:00 UTC is the 20th
+/// from UTC-10 to UTC+13, so the test holds wherever it runs.
+fn post(f: &Fixture, more: &str) {
+    f.put(
+        POST,
+        &format!(
+            "---\nroom: r\nauthor: a\nposted: 2026-11-20T10:00:00Z\ntitle: bond\n{more}---\nhall rental bond fee\n"
+        ),
+    );
+}
+
+#[test]
+fn a_room_post_is_said_on_the_day_it_was_posted() {
+    let f = Fixture::new();
+    post(&f, "");
+    assert_eq!(
+        hit(&words(&f, "hall rental bond"), POST).said,
+        Some(date(2026, 11, 20))
+    );
+}
+
+#[test]
+fn a_post_holding_both_keys_is_said_when_posted() {
+    let f = Fixture::new();
+    post(&f, "date: 2026-11-02\n");
+    assert_eq!(
+        hit(&words(&f, "hall rental bond"), POST).said,
+        Some(date(2026, 11, 20))
+    );
+}
+
+#[test]
+fn a_note_saying_posted_keeps_its_date() {
+    let f = Fixture::new();
+    f.put(
+        "notes/bond.md",
+        "---\nposted: 2026-11-20T10:00:00Z\ndate: 2026-11-02\n---\nhall rental bond fee\n",
+    );
+    assert_eq!(
+        hit(&words(&f, "hall rental bond"), "notes/bond.md").said,
+        Some(date(2026, 11, 2))
+    );
+}
