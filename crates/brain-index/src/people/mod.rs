@@ -5,4 +5,4 @@ mod consent;
 mod name;
 
 pub use consent::{Scope, Source, Unknown, Verdict, may_record, note_decline};
-pub use name::Name;
+pub use name::{Name, fold_chars};

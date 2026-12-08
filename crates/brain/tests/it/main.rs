@@ -1,6 +1,7 @@
 mod brief;
 mod calls;
 mod capture;
+mod clients;
 mod confirm;
 // The doors run on macOS; their stubs are shell scripts.
 #[cfg(unix)]
@@ -13,6 +14,8 @@ mod extension;
 mod follow;
 mod gaps;
 mod hook;
+mod hours;
+mod hours_bridge;
 mod import;
 mod mcp;
 #[cfg(unix)]
@@ -29,6 +32,7 @@ mod service;
 mod sessions;
 mod setup;
 mod share;
+mod slips;
 mod tls;
 mod tutorial;
 mod update;
