@@ -1,6 +1,11 @@
 //! People profiles: what a writer says on more than one day, joined by brain's own code. Lines
 //! are embedded with the bundled model and joined here by plain counting; no model writes any part
 //! of a profile, and this module loads none.
+//!
+//! Joins by meaning are held: no bound or check is chosen, and nothing calls `cluster` yet. On
+//! the bundled models a line and its opposite news score above a paraphrase in other words, and
+//! a line joined to its opposite is a wrong answer. A join comes back only with a check that
+//! passes the opposites gate in brain-index's `profiles_measure` tests.
 
 use std::collections::BTreeSet;
 
@@ -24,12 +29,6 @@ pub struct Cluster {
     pub days: usize,
 }
 
-/// The cosine at or above which a line joins the cluster holding its nearest line. Not yet chosen:
-/// no bound met Part 3's bar (`docs/omit/plans/2026-12-08-people-profiles-1-measure.md`).
-pub const JOIN_BOUND: f32 = 0.80;
-/// A cluster is common speech when more than this share of the writers with a pattern have a line
-/// within the bound of it.
-pub const COMMON_SHARE: f64 = 0.25;
 /// A line of fewer words says too little to be a pattern.
 pub const MIN_WORDS: usize = 4;
 /// Letters that stand in for the word floor in scripts written without spaces.

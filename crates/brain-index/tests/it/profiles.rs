@@ -1,6 +1,10 @@
 use brain_index::HashEmbedder;
-use brain_index::profiles::{Cluster, JOIN_BOUND, Line, cluster, long_enough};
+use brain_index::profiles::{Cluster, Line, cluster, long_enough};
 use ll_core::embed::EmbeddingProvider;
+
+/// The hash embedder's bound for lines that share most of their words. Not a production value:
+/// joins by meaning are held (`profiles` module doc).
+const BOUND: f32 = 0.8;
 
 /// `(writer, day, text)` lines as a source would give them, each with its hash vector.
 fn lines(given: &[(&str, &str, &str)]) -> Vec<(Line, Vec<f32>)> {
@@ -44,7 +48,7 @@ fn three_days_make_one_pattern_shown_as_newest() {
         ("ana", "2026-10-01", OVEN),
         ("ana", "2026-10-02", OVEN),
     ]);
-    let found = cluster(&given, JOIN_BOUND, 0.25);
+    let found = cluster(&given, BOUND, 0.25);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].days, 3);
     assert_eq!(given[*found[0].lines.last().unwrap()].0.day, "2026-10-03");
@@ -57,7 +61,7 @@ fn one_day_makes_no_pattern() {
         ("ana", "2026-10-01", OVEN),
         ("ana", "2026-10-01", OVEN),
     ]);
-    assert_eq!(cluster(&given, JOIN_BOUND, 0.25), []);
+    assert_eq!(cluster(&given, BOUND, 0.25), []);
 }
 
 #[test]
@@ -70,7 +74,7 @@ fn unlike_lines_make_no_pattern() {
             "the swimming lessons moved to Saturday mornings",
         ),
     ]);
-    assert_eq!(cluster(&given, JOIN_BOUND, 0.25), []);
+    assert_eq!(cluster(&given, BOUND, 0.25), []);
 }
 
 /// A near B and B near C, A far from C: read in day order the three are one cluster, so a line
@@ -135,13 +139,13 @@ fn few_writers_keep_their_own_patterns() {
             "the van needs a new clutch before winter",
         ),
     ]);
-    assert_eq!(cluster(&given, JOIN_BOUND, 0.25).len(), 2);
+    assert_eq!(cluster(&given, BOUND, 0.25).len(), 2);
 }
 
 #[test]
 fn common_speech_is_in_no_profile() {
     let given = lines(&group());
-    let found = said(&given, &cluster(&given, JOIN_BOUND, 0.25));
+    let found = said(&given, &cluster(&given, BOUND, 0.25));
     assert_eq!(found.len(), 4, "{found:?}");
     assert!(
         found.iter().all(|(_, texts)| texts[0] != HELLO),
@@ -155,7 +159,7 @@ fn a_pattern_becomes_common_speech_when_others_start_saying_it() {
     given.push(("ana", "2026-10-03", "the hall roof leaks whenever it rains"));
     given.push(("ana", "2026-10-07", "the hall roof leaks whenever it rains"));
     let alone = lines(&given);
-    let found = said(&alone, &cluster(&alone, JOIN_BOUND, 0.25));
+    let found = said(&alone, &cluster(&alone, BOUND, 0.25));
     assert_eq!(
         found.iter().filter(|(w, _)| w == "ana").count(),
         2,
@@ -169,7 +173,7 @@ fn a_pattern_becomes_common_speech_when_others_start_saying_it() {
         "the hall roof leaks whenever it rains",
     ));
     let shared = lines(&given);
-    let found = said(&shared, &cluster(&shared, JOIN_BOUND, 0.25));
+    let found = said(&shared, &cluster(&shared, BOUND, 0.25));
     assert_eq!(
         found.iter().filter(|(w, _)| w == "ana").count(),
         1,
@@ -186,7 +190,7 @@ fn a_quiet_group_does_not_stop_common_speech() {
         given.push((writer, "2026-10-04", "is the meeting still on tonight"));
     }
     let given = lines(&given);
-    let found = said(&given, &cluster(&given, JOIN_BOUND, 0.25));
+    let found = said(&given, &cluster(&given, BOUND, 0.25));
     assert!(
         found.iter().all(|(_, texts)| texts[0] != HELLO),
         "{found:?}"
@@ -201,7 +205,7 @@ fn quiet_writers_saying_a_line_do_not_make_it_common() {
         given.push((writer, "2026-10-04", OVEN));
     }
     let given = lines(&given);
-    let found = said(&given, &cluster(&given, JOIN_BOUND, 0.25));
+    let found = said(&given, &cluster(&given, BOUND, 0.25));
     assert!(found.iter().any(|(_, texts)| texts[0] == OVEN), "{found:?}");
 }
 
@@ -212,7 +216,7 @@ fn one_line_writers_make_no_patterns() {
         .iter()
         .map(|w| (w.as_str(), "2026-10-01", OVEN))
         .collect();
-    assert_eq!(cluster(&lines(&given), JOIN_BOUND, 0.25), []);
+    assert_eq!(cluster(&lines(&given), BOUND, 0.25), []);
 }
 
 #[test]

@@ -1472,6 +1472,68 @@ fn reaches_out(code: &str) -> Option<&'static str> {
     REACHES_OUT.into_iter().find(|word| code.contains(word))
 }
 
+/// Joins by meaning are held until a join check passes the opposites gate in brain-index's
+/// `profiles_measure` tests: so the profile module keeps no join bound or share, and no other code
+/// calls `cluster`. The change that brings a check lifts this rule.
+fn holds_a_join(path: &Path, code: &str) -> Option<String> {
+    let module = path.ends_with("crates/brain-index/src/profiles.rs");
+    code.lines()
+        .map(str::trim)
+        .find(|line| {
+            if module {
+                (line.contains("const ") || line.contains("static "))
+                    && (line.contains(": f32") || line.contains(": f64"))
+            } else {
+                line.contains("profiles::cluster(")
+                    || (line.starts_with("use ")
+                        && line.contains("profiles::")
+                        && line.contains("cluster"))
+            }
+        })
+        .map(String::from)
+}
+
+#[test]
+fn profiles_hold_no_join() {
+    let mut files = Vec::new();
+    for krate in fs::read_dir(root().join("crates")).unwrap() {
+        let src = krate.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    let module = root().join("crates/brain-index/src/profiles.rs");
+    assert!(files.iter().any(|(p, _)| *p == module));
+    for (path, code) in &files {
+        assert_eq!(holds_a_join(path, code), None, "{}", path.display());
+    }
+    for planted in [
+        "pub const JOIN_BOUND: f32 = 0.74;",
+        "const SHARE: f64 = 0.4;",
+        "static B: f32 = 0.7;",
+    ] {
+        assert!(holds_a_join(&module, planted).is_some(), "{planted}");
+    }
+    let other = root().join("crates/brain/src/daemon.rs");
+    for planted in [
+        "let c = profiles::cluster(&l, b, s);",
+        "use brain_index::profiles::{cluster, Line};",
+    ] {
+        assert!(holds_a_join(&other, planted).is_some(), "{planted}");
+    }
+    assert_eq!(
+        holds_a_join(&module, "pub const MIN_WORDS: usize = 4;"),
+        None
+    );
+    assert_eq!(
+        holds_a_join(
+            &module,
+            "pub fn cluster(lines: &[(Line, Vec<f32>)], bound: f32) {"
+        ),
+        None
+    );
+}
+
 /// The profile pass embeds through the provider it is given, as the daemon's notes do: its module
 /// names no way out of the computer, no model but that provider, and nothing that loads one.
 fn profiles_reach_out(code: &str) -> Option<&'static str> {
