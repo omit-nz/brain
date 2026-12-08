@@ -166,17 +166,25 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     let clock = Clock()
     let capture = FakeCapture()
     let terminal = FakeTerminal(["y", ""], key: nil)
-    terminal.onStatus = { _, terminal in
-        steps.n += 1
-        switch steps.n {
-        case 1, 2:
+    // Each step waits until the row shows both levels, so the clock never moves ahead of them.
+    terminal.onStatus = { line, terminal in
+        let heard = line.contains("you [#") && line.contains("them [#")
+        let speak = {
+            steps.n += 1
             clock.advance(10)
             capture.emit(.level(.you, 0.5))
             capture.emit(.level(.them, 0.5))
-        default: terminal.press(.stop)
+        }
+        switch steps.n {
+        case 0: speak()
+        case 1 where heard: speak()
+        case 2 where heard:
+            terminal.press(.stop)
+        default: break
         }
     }
     _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
+    #expect(steps.n == 2)
     #expect(!terminal.everything.contains("nothing heard"))
 }
 
@@ -215,31 +223,57 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     #expect(terminal.said.filter { $0.hasPrefix("them: nothing heard") }.count == 1)
 }
 
-/// A new device can lack what the old one had, so it is warned about until it is heard.
-@Test func aNewDeviceThatStaysSilentIsWarnedAbout() async throws {
-    final class Steps: @unchecked Sendable { var n = 0 }
+/// `you` starts on Yeti with `events`, is left 20 seconds, then moves to AirPods and stays silent.
+/// Returns the warnings about `you` said one second after the move, and all of them at the end.
+private func switchToAirPods(after events: [CaptureEvent]) async throws -> (early: Int, all: [String]) {
+    final class Steps: @unchecked Sendable { var n = 0, early = -1 }
     let steps = Steps()
     let folders = try Folders()
     let clock = Clock()
     let capture = FakeCapture()
-    capture.events = [.device(.you, "Yeti"), .level(.you, 0.5)]
+    capture.events = [.device(.you, "Yeti")] + events
     let terminal = FakeTerminal(["y", ""], key: nil)
+    let warnings: @Sendable () -> [String] = { terminal.said.filter { $0.hasPrefix("you: nothing heard") } }
+    // Each step waits on what the log or the row shows, so the clock never moves ahead of an event.
     terminal.onStatus = { line, terminal in
-        let silent = line.contains("you silent")
         switch steps.n {
         case 0:
             steps.n = 1
+            clock.advance(20)
+        case 1:
+            steps.n = 2
             capture.emit(.device(.you, "AirPods"))
-            clock.advance(16)
-        case 1 where silent:
+        case 2 where terminal.said.contains("you: now listening to AirPods"):
+            steps.n = 3
+            clock.advance(1)
+        case 3:
+            steps.n = 4
+            steps.early = warnings().count
+            clock.advance(15)
+        case 4 where line.contains("you silent"):
             terminal.press(.stop)
         default: break
         }
     }
     _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
-    let warnings = terminal.said.filter { $0.hasPrefix("you: nothing heard") }
-    #expect(warnings.count == 1)
-    #expect(warnings.first?.contains("AirPods") == true)
+    return (steps.early, warnings())
+}
+
+/// A new device can lack what the old one had, so it is warned about until it is heard. It gets the
+/// same 15 seconds any side does, however long the old one had been quiet.
+@Test func aNewDeviceThatStaysSilentIsWarnedAboutAfterFifteenSeconds() async throws {
+    let (early, all) = try await switchToAirPods(after: [.level(.you, 0.5)])
+    #expect(early == 0)
+    #expect(all.count == 1)
+    #expect(all.first?.contains("AirPods") == true)
+}
+
+/// A side already warned about is warned again on its new device, not a minute after the old warning.
+@Test func aSideWarnedAboutIsWarnedAgainOnItsNewDevice() async throws {
+    let (_, all) = try await switchToAirPods(after: [])
+    #expect(all.count == 2)
+    #expect(all.first?.contains("Yeti") == true)
+    #expect(all.last?.contains("AirPods") == true)
 }
 
 @Test func aNewDeviceIsNamedAndRecordingCarriesOn() async throws {

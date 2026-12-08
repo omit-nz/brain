@@ -36,6 +36,11 @@ public struct SilenceWatch {
         if heard([peak]) { lastHeard[side] = at }
     }
 
+    /// A new device starts its own 15 seconds.
+    public mutating func restart(_ side: Side, at: TimeInterval) {
+        lastHeard[side] = at
+    }
+
     public func tick(at: TimeInterval) -> [Side] {
         [Side.you, Side.them].filter { at - (lastHeard[$0] ?? at) >= silenceAfter }
     }
@@ -135,6 +140,7 @@ public func record(
         case .capture(.device(let side, let name)):
             if let before = devices[side], before != name {
                 terminal.say("\(side.rawValue): now listening to \(name)")
+                watch.restart(side, at: now().timeIntervalSinceReferenceDate)
                 heardOn.remove(side)
                 warnedAt[side] = nil
             }
