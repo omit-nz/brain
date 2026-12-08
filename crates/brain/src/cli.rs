@@ -897,6 +897,10 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
                     "changed": h.changed.map(|d| d.to_string()),
                     "first_seen": h.first_seen.to_string(),
                     "overtaken_by": h.overtaken_by,
+                    "confirmed": h.confirmed.map(|d| d.to_string()),
+                    "changed_since_confirmed": h.changed_since_confirmed,
+                    "status": h.status.map(Status::as_str),
+                    "status_at": h.status_at.map(|d| d.to_string()),
                     "source_newer": newer.is_some(),
                 })
             })
@@ -935,6 +939,17 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
             .changed
             .map(|d| format!(", changed {d}"))
             .unwrap_or_default();
+        let confirmed = match (h.confirmed, h.changed_since_confirmed) {
+            (Some(d), true) => format!(", confirmed {d}, changed since"),
+            (Some(d), false) => format!(", confirmed {d}"),
+            (None, _) => String::new(),
+        };
+        let status = match (h.status, h.status_at) {
+            (Some(Status::Done), Some(d)) => format!(", done {d}"),
+            (Some(Status::Open), Some(d)) => format!(", open since {d}"),
+            (Some(status), None) => format!(", {}", status.as_str()),
+            (None, _) => String::new(),
+        };
         let overtaken = h
             .overtaken_by
             .as_ref()
@@ -943,7 +958,7 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
         println!(
             "{}",
             terminal(&format!(
-                "{}  ({}{said}{changed})\n    {}{overtaken}{stale}",
+                "{}  ({}{said}{changed}{confirmed}{status})\n    {}{overtaken}{stale}",
                 h.title, h.path, h.snippet
             ))
         );
@@ -1069,6 +1084,8 @@ fn due(
     let by = today.checked_add(within.days())?;
     let index = reader(dirs, &config)?;
     let due = index.due(&config.me, by)?;
+    let changed = index.changed_since_confirmed(&config.me)?;
+    let items = index.open_items(&config.me)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
     let shown = open.notes.iter().take(open::SHOWN);
@@ -1095,8 +1112,31 @@ fn due(
                 })
             })
             .collect();
+        let changed: Vec<_> = changed
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.note.to_string(),
+                    "path": d.path,
+                    "title": d.title,
+                })
+            })
+            .collect();
+        let items: Vec<_> = items
+            .iter()
+            .map(|o| {
+                json!({
+                    "id": o.note.to_string(),
+                    "path": o.path,
+                    "title": o.title,
+                    "status_at": o.status_at.map(|d| d.to_string()),
+                })
+            })
+            .collect();
         let all = json!({
             "due": rows,
+            "changed_since": changed,
+            "open_items": items,
             "lost": lost_rows(&lost),
             "open": left,
             "open_more": more,
@@ -1118,6 +1158,22 @@ fn due(
     let rest = due.len().saturating_sub(listed);
     if rest > 0 {
         println!("{rest} more not listed: `brain due --within {within} --all` prints them all.");
+    }
+    if !changed.is_empty() {
+        println!("Changed since confirmed:");
+    }
+    for d in &changed {
+        println!("{}", terminal(&format!("{}  {}", d.path, d.title)));
+    }
+    if !items.is_empty() {
+        println!("Open:");
+    }
+    for o in &items {
+        let set = o
+            .status_at
+            .map(|d| format!("set {d}  "))
+            .unwrap_or_default();
+        println!("{}", terminal(&format!("{set}{}  {}", o.path, o.title)));
     }
     for l in &lost {
         println!("{}", terminal(&brain::out::lost(&l.path, l)));
@@ -1152,8 +1208,54 @@ fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
+    // With no index, or one that lacks the note, the file is all there is to show.
+    let told = index(dirs)
+        .ok()
+        .and_then(|idx| idx.told(&path).ok().flatten());
+    if let Some(told) = told {
+        let note = brain_note::Note::parse(Path::new(&path), &text, brain_note::Place::Kept);
+        print!("{}", terminal(&told_lines(&told, &note)));
+    }
     print!("{}", terminal(&text));
     Ok(())
+}
+
+/// What the record holds of a note, as `brain show` says it before the file: its status, and its
+/// confirmation with what changed in the body since.
+fn told_lines(told: &brain_index::Told, now: &brain_note::Note) -> String {
+    let mut out = String::new();
+    match (told.status, told.status_at) {
+        (Some(status), Some(d)) => out.push_str(&format!("brain: {}, set {d}\n", status.as_str())),
+        (Some(status), None) => out.push_str(&format!("brain: {}\n", status.as_str())),
+        (None, _) => {}
+    }
+    let Some(day) = told.confirmed else {
+        return out;
+    };
+    if !told.changed_since {
+        out.push_str(&format!("brain: confirmed {day}\n"));
+        return out;
+    }
+    let Some((_, body)) = &told.words else {
+        out.push_str(&format!(
+            "brain: confirmed {day}; brain kept no copy of the words, confirm it again\n"
+        ));
+        return out;
+    };
+    out.push_str(&format!("brain: confirmed {day}, changed since:\n"));
+    if *body == now.body {
+        out.push_str("brain: the title changed\n");
+    } else {
+        out.push_str(
+            &similar::TextDiff::configure()
+                .timeout(std::time::Duration::from_secs(1))
+                .diff_lines(body.as_str(), now.body.as_str())
+                .unified_diff()
+                .header("as confirmed", "now")
+                .to_string(),
+        );
+    }
+    out
 }
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.

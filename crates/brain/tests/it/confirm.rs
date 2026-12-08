@@ -165,6 +165,27 @@ fn a_confirmed_copy_still_follows_its_source() {
     assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
     assert!(!read(&h, COPY).contains("review:"));
     assert_eq!(record(&h, COPY).1.as_deref(), Some("2026-11-29"));
+    h.run(&["index"]);
+    let out = h.json(&["--now", TODAY, "due", "--json"]);
+    assert_eq!(out["changed_since"][0]["path"], COPY, "{out}");
+}
+
+/// What a confirm sets is what `due` reads: the note comes due on the day it was given.
+#[test]
+fn due_takes_the_review_a_confirm_set() {
+    let h = home(&[(NOTE, TEXT)]);
+    confirmed(&h, TODAY, NOTE);
+    let (said, failed) = Mcp::spawn(&h, &[], &["--now", TODAY]).text("due", json!({}));
+    assert!(
+        !failed && said.starts_with("Nothing of theirs is due."),
+        "{said}"
+    );
+    let (said, failed) = Mcp::spawn(&h, &[], &["--now", LATER]).text("due", json!({}));
+    assert!(
+        !failed && said.starts_with("Due for review: 1 now"),
+        "{said}"
+    );
+    assert!(said.contains(NOTE), "{said}");
 }
 
 /// Clearing the dates old imports wrote leaves a date a person confirmed, whatever days are named.

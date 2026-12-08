@@ -38,6 +38,9 @@ struct Overdue {
     id: uuid::Uuid,
     path: String,
     title: String,
+    /// Its words changed since they were confirmed; a trace from before this was kept has none.
+    #[serde(default)]
+    changed: bool,
 }
 
 fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
@@ -67,6 +70,7 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
                 id: d.note,
                 path: d.path,
                 title: d.title.chars().take(TITLE_CHARS).collect(),
+                changed: d.changed_since,
             })
             .collect();
         let sources = shown.iter().map(|d| format!("note:{}", d.id)).collect();
@@ -210,6 +214,9 @@ fn assemble(notice: Option<&str>, due: &Due, indexes: &[(String, String)]) -> St
         out.push_str("Notes due for review:\n");
         for d in &due.shown {
             out.push_str(&fence_ref(d.id, &d.path, &d.title, None));
+            if d.changed {
+                out.push_str(" (changed since confirmed)");
+            }
             out.push('\n');
         }
         if due.all > due.shown.len() {
