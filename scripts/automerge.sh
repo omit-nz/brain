@@ -14,9 +14,9 @@ owner=robinslange
 
 # Paths a person reads before they reach main: workflows, git and plugin hooks, the installer,
 # the package and bundle, the scripts the release workflow runs with its secrets, the keys a
-# release and an update are checked against, what decides which checks, tests and toolchain run,
-# and what the secret scan lets through.
-held='^(\.github/|\.githooks/|plugin/|pkg/|mcpb/|scripts/|crates/brain/src/keys/|\.config/|\.gitleaks|rust-toolchain(\.toml)?$)'
+# release and an update are checked against and the code that checks them and embeds the hooks,
+# what decides which checks, tests and toolchain run, and what the secret scan reads.
+held='^(\.github/|\.githooks/|plugin/|pkg/|mcpb/|scripts/|crates/brain/src/keys/|crates/brain/src/update\.rs$|crates/brain/src/plugin\.rs$|\.config/|\.gitleaks|rust-toolchain(\.toml)?$)|(^|/)(\.cargo/|\.gitattributes$)'
 
 # A name outside these may be quoted or cut by whatever reads it, so it is never trusted.
 plain='^[A-Za-z0-9._/-]+$'
@@ -38,7 +38,7 @@ decide() {
 
 # land <pr> <sha>: merges <pr> at <sha> if it may merge; fails when it does not.
 land() {
-  local pr=$1 sha=$2 view author draft base state status count head labelled files verdict tries=0
+  local pr=$1 sha=$2 view author draft base state status count head labelled labelled_at pushed compare files verdict tries=0
   # GitHub works out whether a pull request can merge after its checks finish, not with them.
   while :; do
     view=$(gh pr view "$pr" --json author,isDraft,baseRefName,state,mergeStateStatus,changedFiles,headRefOid,labels \
@@ -56,15 +56,20 @@ land() {
   [ "$base" = main ] || { echo "#$pr: hold: into $base"; return 1; }
   # Any other state waits: a check still running, or one that failed.
   [ "$status" = CLEAN ] || { echo "#$pr is $status"; return 1; }
-  [ "$(gh api "repos/{owner}/{repo}/compare/main...$sha" --jq .behind_by)" = 0 ] ||
-    { echo "#$pr: hold: behind main"; return 1; }
-  # Each file with the name it had before a rename, so a move out of a held path is held too.
-  files=$(gh api --paginate "repos/{owner}/{repo}/pulls/$pr/files" \
-    --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')
+  # The label says this head was reviewed only if it came after the head did. Both times are
+  # GitHub's: when it last labelled the pull request, and when ci first ran on the head.
+  labelled_at=$(gh api --paginate "repos/{owner}/{repo}/issues/$pr/events" \
+    --jq '.[] | select(.event == "labeled" and .label.name == "automerge") | .created_at' | tail -1)
+  pushed=$(gh api "repos/{owner}/{repo}/actions/runs?head_sha=$sha" --jq '[.workflow_runs[].created_at] | min // ""')
+  [ -n "$labelled_at" ] && [ -n "$pushed" ] && [[ "$labelled_at" > "$pushed" ]] ||
+    { echo "#$pr: hold: labelled before ${sha:0:7} was pushed"; return 1; }
+  # Read at the commit, not the pull request, so the files are those of the head judged. Each file
+  # comes with the name it had before a rename, so a move out of a held path is held too.
+  compare=$(gh api "repos/{owner}/{repo}/compare/heads/main...$sha" \
+    --jq '(.behind_by | tostring), (.files[] | [.filename, (.previous_filename // "")] | @tsv)')
+  [ "$(head -1 <<<"$compare")" = 0 ] || { echo "#$pr: hold: behind main"; return 1; }
+  files=$(tail -n +2 <<<"$compare")
   [ "$(grep -c . <<<"$files")" = "$count" ] || { echo "#$pr: hold: not every file listed"; return 1; }
-  # The files are read at whatever the head is now; they count only if it is still the one judged.
-  [ "$(gh pr view "$pr" --json headRefOid --jq .headRefOid)" = "$sha" ] ||
-    { echo "#$pr: hold: moved past ${sha:0:7}"; return 1; }
   verdict=$(tr '\t' '\n' <<<"$files" | decide "$author" "$draft")
   echo "#$pr: $verdict"
   [ "$verdict" = merge ] || return 1

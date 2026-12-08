@@ -31,19 +31,20 @@ case "$asked" in
     answer=view.$pr.$n
     [ -f "$GH/$answer" ] || answer=view.$pr
     ;;
-  "pr view "[0-9]*" --json headRefOid --jq .headRefOid")
-    pr=${asked#pr view }
-    pr=${pr%% *}
-    answer=head.$pr
-    [ -f "$GH/$answer" ] || answer=view.$pr
+  "api --paginate repos/{owner}/{repo}/issues/"*"/events --jq "*)
+    pr=${asked#api --paginate repos/\{owner\}/\{repo\}/issues/}
+    answer=events.${pr%%/*}
     ;;
-  "api repos/{owner}/{repo}/compare/main..."*" --jq .behind_by")
-    sha=${asked#api repos/\{owner\}/\{repo\}/compare/main...}
-    answer=compare.${sha%% *}
+  "api repos/{owner}/{repo}/actions/runs?head_sha="*" --jq "*)
+    sha=${asked#api repos/\{owner\}/\{repo\}/actions/runs?head_sha=}
+    answer=runs.${sha%% *}
     ;;
-  "api --paginate repos/{owner}/{repo}/pulls/"*"/files --jq "*)
-    pr=${asked#api --paginate repos/\{owner\}/\{repo\}/pulls/}
-    answer=files.${pr%%/*}
+  "api repos/{owner}/{repo}/compare/heads/main..."*" --jq "*)
+    sha=${asked#api repos/\{owner\}/\{repo\}/compare/heads/main...}
+    sha=${sha%% *}
+    # The commit's files are the pull request's that has it as its head.
+    jq -s '.[0] + {files: .[1]}' "$GH/compare.$sha" "$GH/files.${sha#sha}" >"$GH/answer.$sha"
+    answer=answer.$sha
     ;;
   "pr merge "*) [ ! -f "$GH/refuse" ] || exit 1; exit 0 ;;
   "pr comment "*) [ ! -f "$GH/commentfail" ] || exit 1; exit 0 ;;
@@ -66,7 +67,7 @@ check() {
 
 # fresh: no pull request labelled.
 fresh() {
-  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/head.* "$work"/compare.* "$work"/files.* "$work"/refuse "$work"/listfail "$work"/commentfail
+  rm -f "$work"/list "$work"/view.* "$work"/views.* "$work"/events.* "$work"/runs.* "$work"/answer.* "$work"/compare.* "$work"/files.* "$work"/refuse "$work"/listfail "$work"/commentfail
   echo '[]' >"$work/list"
   : >"$work/log"
 }
@@ -79,6 +80,8 @@ pr() {
   jq --argjson n "$n" '. + [{number: $n, headRefOid: "sha\($n)"}]' "$work/list" >"$work/l"
   mv "$work/l" "$work/list"
   echo '{"behind_by": 0}' >"$work/compare.sha$n"
+  echo '{"workflow_runs": [{"created_at": "2026-12-08T01:00:00Z"}, {"created_at": "2026-12-08T01:30:00Z"}]}' >"$work/runs.sha$n"
+  echo '[{"event": "labeled", "label": {"name": "automerge"}, "created_at": "2026-12-08T02:00:00Z"}]' >"$work/events.$n"
   printf '%s\n' "$@" |
     jq -R 'select(. != "") | split("\t") | {filename: .[0]} + (if .[1] then {previous_filename: .[1]} else {} end)' |
     jq -s . >"$work/files.$n"
@@ -115,7 +118,9 @@ check "with nothing labelled, nothing but the list is asked" "$(wc -l <"$work/lo
 
 for path in .github/workflows/ci.yml .githooks/pre-commit plugin/hooks.json scripts/install.sh \
   scripts/sign-macos.sh pkg/scripts/postinstall mcpb/manifest.json crates/brain/src/keys/release.pub \
-  crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore .gitleaks.toml rust-toolchain.toml rust-toolchain; do
+  crates/brain/src/keys/team_id .config/nextest.toml .gitleaksignore .gitleaks.toml rust-toolchain.toml rust-toolchain \
+  crates/brain/src/update.rs crates/brain/src/plugin.rs .gitattributes docs/.gitattributes \
+  .cargo/config.toml crates/brain/.cargo/config.toml; do
   fresh
   pr 7 robinslange false docs/rooms.md "$path"
   out=$(run)
@@ -225,12 +230,35 @@ pr 7 robinslange false docs/rooms.md
 view 7 headRefOid sha9
 check "a pull request that has moved past its listed head is held" "$(run)" "#7: hold: moved past sha7"
 
-# A push between the look and the file list: the files are of a head that was never judged.
+# The label says the head was reviewed only if it came after the head: a push after it is held.
 fresh
 pr 7 robinslange false docs/rooms.md
-echo '{"headRefOid": "sha9"}' >"$work/head.7"
-check "a pull request that moved while its files were read is held" "$(run)" "#7: hold: moved past sha7"
+echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}]}' >"$work/runs.sha7"
+check "a pull request pushed after it was labelled is held" "$(run)" "#7: hold: labelled before sha7 was pushed"
 check "and is not merged" "$(merged 7)" 0
+
+# Labelled, unlabelled, pushed, labelled again: the last label counts, not the first.
+fresh
+pr 7 robinslange false docs/rooms.md
+echo '{"workflow_runs": [{"created_at": "2026-12-08T03:00:00Z"}]}' >"$work/runs.sha7"
+jq '. + [{event: "unlabeled", label: {name: "automerge"}, created_at: "2026-12-08T02:30:00Z"},
+         {event: "labeled", label: {name: "spec"}, created_at: "2026-12-08T04:00:00Z"},
+         {event: "labeled", label: {name: "automerge"}, created_at: "2026-12-08T05:00:00Z"}]' \
+  "$work/events.7" >"$work/e" && mv "$work/e" "$work/events.7"
+run >/dev/null
+check "one labelled again after its last push is merged" "$(merged 7)" 1
+
+# A rerun of ci on the head is newer than the label; the head's first run is when it was pushed.
+fresh
+pr 7 robinslange false docs/rooms.md
+echo '{"workflow_runs": [{"created_at": "2026-12-08T06:00:00Z"}, {"created_at": "2026-12-08T01:00:00Z"}]}' >"$work/runs.sha7"
+run >/dev/null
+check "a rerun after the label does not hold it" "$(merged 7)" 1
+
+fresh
+pr 7 robinslange false docs/rooms.md
+echo '{"workflow_runs": []}' >"$work/runs.sha7"
+check "a head ci never ran on is held" "$(run)" "#7: hold: labelled before sha7 was pushed"
 
 fresh
 pr 7 robinslange-x false docs/rooms.md
