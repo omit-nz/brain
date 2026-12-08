@@ -1827,6 +1827,24 @@ fn a_pass_a_save_beat_is_tried_again_soon() {
 
 /// A save with the daemon running is found before the command replies, whoever indexes it.
 #[test]
+fn update_waits_for_the_daemon() {
+    let h = Home::new();
+    h.init();
+    let rel = h.run(&["add", "the gate code is 1234", "--title", "Gate"]);
+    let rel = rel.trim();
+    let d = Daemon::watching(&h);
+    d.wait_for_passes(1);
+    let (said, err) = crate::mcp::Mcp::start(&h).text(
+        "update",
+        serde_json::json!({ "target": rel, "text": "albatrosses glide past the gate" }),
+    );
+    assert!(!err, "{said}");
+    assert!(!said.contains("Search will find it"), "{said}");
+    let v = h.json(&["search", "--json", "albatrosses"]);
+    assert_eq!(v["hits"][0]["path"], rel, "{v}");
+}
+
+#[test]
 fn a_capture_waits_for_the_daemon() {
     let h = Home::new();
     h.init();

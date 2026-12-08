@@ -651,6 +651,19 @@ struct CorrectArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct UpdateArgs {
+    /// The id, or the path in the vault, of the note brain saved.
+    #[serde(serialize_with = "calls::counted")]
+    target: String,
+    /// The note's words as they should now read.
+    #[serde(serialize_with = "calls::counted")]
+    text: String,
+    /// A new title, when it changes.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    title: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct LinkArgs {
     /// The note that repeats, corrects or replaces: its id or its path in the vault.
     #[serde(serialize_with = "calls::counted")]
@@ -907,6 +920,41 @@ impl Server {
                 "Saved the correction to the inbox: {}, correcting {}{told}{}",
                 fence_ref(w.id, &w.rel, &w.title, Some(wrong.kind)),
                 fence_ref(wrong.note, &wrong.path, &wrong.title, None),
+                said(&settled)
+            ))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Replace the words of a note brain saved and the person has not changed since, keeping its id. Only when they ask. Anything else: use correct."
+    )]
+    async fn update(&self, Parameters(a): Parameters<UpdateArgs>) -> Result<String, String> {
+        self.blocking("update", a, |s, a| {
+            let (vault, _) = s.current()?;
+            let config = Config::load(&s.dirs)?;
+            let (text, told) = kept_to_dash_rule(&config, a.text);
+            let (w, noted) = capture::update(
+                &s.dirs,
+                &vault,
+                &a.target,
+                &text,
+                a.title.as_deref(),
+                s.clock.today(),
+                s.clock.now(),
+            )?;
+            let made = Made {
+                rel: Path::new(&w.rel),
+                id: w.id,
+                hash: w.hash,
+                status: None,
+                corrects: None,
+            };
+            let settled = save::after_write(&s.dirs, &vault, &made, s.clock.now(), s.clock.today());
+            s.withdraw(&w);
+            Ok(format!(
+                "Updated: {}{told}{}",
+                fence_ref(w.id, &w.rel, &w.title, Some(noted.kind)),
                 said(&settled)
             ))
         })

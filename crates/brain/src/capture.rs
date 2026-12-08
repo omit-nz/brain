@@ -9,7 +9,7 @@ use brain_index::store::Store;
 use brain_index::{Index, Noted, words_hash};
 use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_new};
+use brain_platform::fs::{Privacy, create_new, replace_unchanged};
 use jiff::Timestamp;
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -165,6 +165,93 @@ pub fn correct(
         },
     )?;
     Ok((written, noted))
+}
+
+/// Replaces the words of the note `target` names, which brain made and nobody has changed since.
+/// Its id, path and frontmatter stay as they are, but for `title` when one is given and `date`,
+/// which becomes today when the note has one: the words are today's.
+pub fn update(
+    dirs: &Dirs,
+    vault: &Vault,
+    target: &str,
+    text: &str,
+    title: Option<&str>,
+    today: Date,
+    now: Timestamp,
+) -> anyhow::Result<(Written, Noted)> {
+    let Fresh { noted, bytes } = save::fresh(dirs, vault, target, now)?;
+    let use_correct = "use correct, which writes a new note and marks this one overtaken";
+    let made = Store::open(&dirs.data)?
+        .made_hash(&noted.note)?
+        .with_context(|| {
+            format!(
+                "brain did not make {}, so it never rewrites it; {use_correct}",
+                noted.path
+            )
+        })?;
+    let read: [u8; 32] = Sha256::digest(bytes.as_bytes()).into();
+    ensure!(
+        read == made,
+        "{} has changed since brain wrote it; {use_correct}",
+        noted.path
+    );
+    let split = Split::parse(&bytes);
+    let Ok(Some(mut fm)) = split.fm else {
+        anyhow::bail!("{}: its frontmatter cannot be read", noted.path);
+    };
+    let mut fields = Vec::new();
+    if let Some(t) = title {
+        fields.push(("title", t.to_string()));
+    }
+    if fm.get("date").is_some() {
+        fields.push(("date", today.to_string()));
+    }
+    for (key, value) in fields {
+        fm.set(key, &value)
+            .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
+    }
+    let body = format!("{}\n", text.trim_end());
+    let note = Split {
+        bom: split.bom,
+        fm: Ok(Some(fm)),
+        body: &body,
+    }
+    .render();
+    ensure!(
+        note.len() as u64 <= MAX_NOTE_BYTES,
+        "a note is at most 2 MiB"
+    );
+    crate::import::wait_at_gate("BRAIN_TEST_UPDATE_GATE");
+    let rel = Path::new(&noted.path);
+    let mut changed = false;
+    replace_unchanged(
+        &vault.root,
+        rel,
+        |now| {
+            changed = now != Some(bytes.as_bytes());
+            !changed
+        },
+        note.as_bytes(),
+        Privacy::Normal,
+    )
+    .map_err(|e| match changed {
+        true => anyhow::anyhow!(
+            "{} changed while brain was writing it; try again",
+            noted.path
+        ),
+        false => anyhow::Error::new(e).context(format!("writing {}", noted.path)),
+    })?;
+    let title = Note::parse(rel, &note, vault.layout.place(rel)).title;
+    Ok((
+        Written {
+            hash: Sha256::digest(note.as_bytes()).into(),
+            indexed: (title.clone(), body),
+            rel: noted.path.clone(),
+            id: noted.note,
+            title,
+        },
+        noted,
+    ))
 }
 
 /// Records the person's word that the indexed note `target` (an id or a vault path) still holds:
