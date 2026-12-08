@@ -182,7 +182,7 @@ none
 - Asks found in sessions: slice 3. The feedback loop, its cases from sessions and the missed-stall cap on limits (spec:91): slice 4; the `cases` table is made here for the real set. Goal dates, acting on a stall, the phone: slices 5 to 7.
 - The second half of Done means 4 (a real week within 10%): a real week of non-brain items needs slice 2's pushed source (spec:236); plan 1b says where it lands.
 - The needs-in-brain build: this slice reads need files in that spec's shape and writes none.
-- A need whose whole review day passed while the daemon was down, and which the needs pass then expired, is not raised: the start scan sees it already closed. Raising a closed need would need a row that matches closed items, which the one rule does not have.
+- A need whose whole review day passed while the daemon was down, and which the needs pass then expired, is not raised: the start scan sees it already closed. This lands in 1b: Settled 3 is Robin's own walk and is not waived (chief of staff, 8 Dec 14:56), so plan 1b carries the start-scan rule that raises it.
 
 ## Live check
 
