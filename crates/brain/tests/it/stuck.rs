@@ -278,6 +278,34 @@ fn one_unreadable_need_stops_nothing() {
 }
 
 #[test]
+fn two_need_files_differing_by_md_are_two_items() {
+    let h = home();
+    let dir = h.vault.path().join("needs");
+    fs::create_dir_all(&dir).unwrap();
+    let need = "---\ntitle: x\nreview: 2026-12-04\nstatus: open\n---\n";
+    fs::write(dir.join("a.md"), need).unwrap();
+    fs::write(dir.join("a.md.md"), need).unwrap();
+    saw(&h, NOW, &["needs/a.md", "needs/a.md.md"]);
+    fs::remove_file(dir.join("a.md.md")).unwrap();
+    saw(&h, NOW, &["needs/a.md.md"]);
+    assert!(work(&h, "need:a").unwrap().open);
+    assert!(!work(&h, "need:a.md").unwrap().open);
+}
+
+#[test]
+fn a_name_with_no_letter_or_digit_ties_nothing() {
+    let h = home();
+    put(
+        &h,
+        NOW,
+        r##"{"key":"pr:1","source":"gh","open":true,"next":"owner","names":["", "#"]}"##,
+    );
+    let post = post_file(&h, "r", "20261201T010000Z-a.md", "ana", "", "taking #2.");
+    saw(&h, "2026-12-01T01:00:00Z", &[&post]);
+    assert_eq!(work(&h, "pr:1").unwrap().owner, None);
+}
+
+#[test]
 fn a_need_file_removed_closes_its_item_through_saw() {
     let h = home();
     let dir = h.vault.path().join("needs");
@@ -299,7 +327,7 @@ mod posting {
 
     use jiff::{SignedDuration, Timestamp};
 
-    use super::{NOW, home, put};
+    use super::{NOW, PR_BO, home, post_file, put, saw};
     use crate::Home;
 
     fn at(hours: i64) -> String {
@@ -398,6 +426,42 @@ mod posting {
                 fs::remove_file(p).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_post_taken_again_keeps_its_stall_and_posts_nothing() {
+        let h = home();
+        slips_room(&h, "slips-inbox");
+        put(&h, NOW, PR_BO);
+        let post = post_file(&h, "r", "20261201T010000Z-a.md", "ana", "", "taking #1");
+        saw(&h, &at(1), &[&post]);
+        assert_eq!(tick(&h, &at(4)), "1 stall posted");
+        // The daemon's start scan takes the newest post again.
+        saw(&h, &at(5), &[&post]);
+        assert_eq!(tick(&h, &at(5)), "0 stalls posted");
+        assert_eq!(stalls_in(&h, "slips-inbox").len(), 1);
+        let cleared: i64 = db(&h)
+            .query_row("SELECT count(*) FROM stuck WHERE cleared IS NOT NULL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cleared, 0);
+    }
+
+    #[test]
+    fn a_post_that_fails_to_be_taken_is_taken_by_the_next_start_scan() {
+        let h = home();
+        put(&h, NOW, PR_BO);
+        tick(&h, &at(4));
+        // A stall the store cannot read fails the post that touches its piece.
+        let broken = db(&h).execute("UPDATE stuck SET holds = 'x'", []).unwrap();
+        assert_eq!(broken, 1);
+        let failing = post_file(&h, "r", "20261201T050000Z-a.md", "ana", "", "taking #1");
+        let fine = post_file(&h, "r", "20261201T060000Z-b.md", "ana", "", "hello");
+        saw(&h, &at(7), &[&failing, &fine]);
+        let taken = brain_index::activity::Activity::open(&h.home.path().join("data/activity.db"))
+            .unwrap()
+            .posts_taken_at()
+            .unwrap();
+        assert_eq!(taken, Some(at(5).parse().unwrap()));
     }
 
     #[test]
@@ -860,6 +924,7 @@ mod raising {
             "session:a",
             "taking #1 and #2",
             "p0",
+            t(0),
             t(0),
             &|_| None,
             SignedDuration::from_hours(2),

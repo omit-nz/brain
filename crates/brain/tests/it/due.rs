@@ -491,6 +491,19 @@ pub(crate) mod stuck {
     }
 
     #[test]
+    fn the_stuck_part_of_mcp_due_is_escaped() {
+        let h = home();
+        stalled(
+            &h,
+            r#"{"key":"pr:<1>","source":"gh","open":true,"next":"person","why":"a <b> & c"}"#,
+        );
+        let text = mcp_due(&h);
+        let first = text.lines().next().unwrap();
+        assert!(first.starts_with("Stuck: pr:&lt;1&gt;."), "{text}");
+        assert!(first.contains("a &lt;b&gt; &amp; c"), "{text}");
+    }
+
+    #[test]
     fn due_with_full_stuck_stays_within_due_bytes() {
         let h = home();
         let long = "n".repeat(80);

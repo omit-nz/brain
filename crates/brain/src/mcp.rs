@@ -1068,8 +1068,16 @@ impl Server {
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
             let stalls = brain::stuck::line::open_stalls(&s.activity)?;
-            let stuck = stuck_part(&stalls, &me, STUCK_BYTES, s.clock.now());
-            let rest = due_reply_in(DUE_BYTES - stuck.len(), &due, today, within, &open, &lost);
+            // Source text, so escaped as the notes are.
+            let stuck = escape(&stuck_part(&stalls, &me, STUCK_BYTES, s.clock.now()));
+            let rest = due_reply_in(
+                DUE_BYTES.saturating_sub(stuck.len()),
+                &due,
+                today,
+                within,
+                &open,
+                &lost,
+            );
             Ok(format!("{stuck}{rest}"))
         })
         .await

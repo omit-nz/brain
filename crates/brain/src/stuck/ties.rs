@@ -6,12 +6,12 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::words;
 
-/// The keys whose names `text` holds at word edges. A name more than one open item claims ties
-/// to nothing.
+/// The keys whose names `text` holds at word edges. A name more than one open item claims, in
+/// any case, ties to nothing.
 pub fn named_in(text: &str, open_names: &[(String, String)]) -> Vec<String> {
-    let mut claims: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut claims: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (name, key) in open_names {
-        let keys = claims.entry(name).or_default();
+        let keys = claims.entry(name.to_lowercase()).or_default();
         if !keys.contains(&key.as_str()) {
             keys.push(key);
         }
@@ -75,6 +75,12 @@ mod tests {
         assert_eq!(named_in("the iOS app and #3", &open), ["pr:3"]);
         let one = names(&[("ios app", "pr:1"), ("ios app", "pr:1")]);
         assert_eq!(named_in("the iOS app", &one), ["pr:1"]);
+    }
+
+    #[test]
+    fn a_name_two_items_claim_in_different_case_ties_neither() {
+        let open = names(&[("iOS app", "pr:1"), ("ios app", "pr:2")]);
+        assert_eq!(named_in("the iOS app", &open), Vec::<String>::new());
     }
 
     #[test]

@@ -93,13 +93,13 @@ pub fn saw(
                 }
             }
             [n, file] if *n == NEEDS && file.ends_with(".md") && !file.starts_with('.') => {
-                needs.push((rel.clone(), file.trim_end_matches(".md").to_string()));
+                needs.push((rel.clone(), file.strip_suffix(".md").unwrap_or(file).to_string()));
             }
             _ => {}
         }
     }
     posts.sort();
-    let newest = posts.last().map(|p| p.0.min(now));
+    let mut newest = posts.last().map(|p| p.0.min(now));
     for (at, rel, room_name, file) in posts {
         if !vault.root.join(&rel).is_file() {
             continue;
@@ -120,8 +120,10 @@ pub fn saw(
         let text = format!("{}\n{}", m.title, m.body);
         // A post taken late, as the start scan takes them, counts from when it was written.
         let at = at.min(now);
-        if let Err(e) = on_post(&act, &RULES, &author, &text, &m.id, at, &read, asks::LIVE) {
+        if let Err(e) = on_post(&act, &RULES, &author, &text, &m.id, at, now, &read, asks::LIVE) {
             eprintln!("stuck: {rel} not taken: {e:#}");
+            // The scan from the mark takes its own second, so this post is read again.
+            newest = newest.map(|n| n.min(at));
         }
     }
     // Marked once every post is taken, so a run that stops short reads them again.

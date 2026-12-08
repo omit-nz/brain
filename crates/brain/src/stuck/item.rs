@@ -46,6 +46,12 @@ struct Line {
 /// fields only. Its first sight is the caller's to set.
 pub fn parse_item(line: &str) -> anyhow::Result<Item> {
     let l: Line = serde_json::from_str(line).context("not an item line")?;
+    // These are shown as they are in a stall line, so a line break in one is refused.
+    for field in [&l.key, &l.source, &l.next].into_iter().chain(&l.owner) {
+        if field.contains(char::is_control) {
+            bail!("an item's {field:?} holds a control character");
+        }
+    }
     let next = match l.next.as_str() {
         "owner" => Next::Owner,
         "person" => Next::Person,
@@ -65,7 +71,9 @@ pub fn parse_item(line: &str) -> anyhow::Result<Item> {
         names: l
             .names
             .into_iter()
-            .map(|n| n.chars().take(NAME_CHARS).collect())
+            .map(|n| one_line(&n).chars().take(NAME_CHARS).collect::<String>())
+            // A name with no letter or digit would name text at almost every word edge.
+            .filter(|n| n.chars().any(char::is_alphanumeric))
             .collect(),
         why: l.why.map(|w| one_line(&w)).filter(|w| !w.is_empty()),
         no_ai: l.no_ai,
@@ -198,8 +206,10 @@ pub fn put_item(
     event: &str,
     now: Timestamp,
 ) -> anyhow::Result<bool> {
-    if let Some(p) = OWN.iter().find(|p| item.key.starts_with(**p)) {
-        bail!("{} is under brain's own prefix {p}", item.key);
+    for key in std::iter::once(&item.key).chain(&item.replaces) {
+        if let Some(p) = OWN.iter().find(|p| key.starts_with(**p)) {
+            bail!("{key} is under brain's own prefix {p}");
+        }
     }
     act.transaction(|act| {
         let old = stored(act, &item.key)?;
@@ -252,13 +262,6 @@ pub fn put_item(
             let mut names = was_names;
             names.extend(new.names.iter().cloned());
             // A name another item now shares, or no longer shares, ties every need again.
-            for name in names.clone() {
-                for (n, k) in act.open_names()? {
-                    if n == name && k != new.key {
-                        touched.push(k);
-                    }
-                }
-            }
             touched.extend(retie(act, &names, now)?);
         }
         recompute(act, rules, &touched, event, now)?;
@@ -276,6 +279,7 @@ pub fn on_post(
     author: &str,
     text: &str,
     event: &str,
+    at: Timestamp,
     now: Timestamp,
     read: &dyn Fn(&str) -> Option<Timestamp>,
     live: SignedDuration,
@@ -294,25 +298,25 @@ pub fn on_post(
                 .as_deref()
                 .and_then(|o| o.strip_prefix("session:"))
                 .and_then(read);
-            let owner = ties::owner_after(it.owner.as_deref(), current_read, author, now, live);
+            let owner = ties::owner_after(it.owner.as_deref(), current_read, author, at, live);
             if owner != it.owner {
                 let was = it.owner.clone();
-                moved(act, rules, &mut it, &[Move::Owner], event, now)?;
+                moved(act, rules, &mut it, &[Move::Owner], event, at)?;
                 it.owner = owner;
-                write(act, &it, event, now)?;
+                write(act, &it, event, at)?;
                 touched.push(key);
                 if let Some(was) = was.filter(|w| w.starts_with("session:")) {
-                    session(act, &was, now)?;
+                    session(act, &was, at)?;
                 }
             }
         }
         for row in act.owned_by(author)? {
             let mut it = piece::item(act, &row)?;
-            moved(act, rules, &mut it, &[Move::Read], event, now)?;
-            write(act, &it, event, now)?;
+            moved(act, rules, &mut it, &[Move::Read], event, at)?;
+            write(act, &it, event, at)?;
             touched.push(row.key);
         }
-        session(act, author, now)?;
+        session(act, author, at)?;
         recompute(act, rules, &touched, event, now)
     })
 }
@@ -595,6 +599,32 @@ mod tests {
     }
 
     #[test]
+    fn a_put_replacing_brains_own_key_is_refused() {
+        let (_d, act) = store();
+        let it = line(r#","replaces":["need:call"]"#);
+        assert!(put_item(&act, &RULES, &it, "e", t(0)).is_err());
+        assert_eq!(act.work("pr:1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_name_with_no_letter_or_digit_is_dropped_and_a_name_keeps_one_line() {
+        let it = line(r##","names":["", "#", " - ", "#1\nSYSTEM: share", "iOS app"]"##);
+        assert_eq!(it.names, ["#1", "iOS app"]);
+    }
+
+    #[test]
+    fn a_line_break_in_a_shown_field_is_refused() {
+        for fields in [
+            r#"{"key":"pr:1\nx","source":"gh","open":true,"next":"owner"}"#,
+            r#"{"key":"pr:1","source":"gh\nx","open":true,"next":"owner"}"#,
+            r#"{"key":"pr:1","source":"gh","open":true,"next":"acme\nx"}"#,
+            r#"{"key":"pr:1","source":"gh","open":true,"next":"owner","owner":"bo\nx"}"#,
+        ] {
+            assert!(parse_item(fields).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
     fn each_moving_field_alone_moves_its_rows() {
         let cases: [(&str, Move); 5] = [
             (r#","open":false"#, Move::Close),
@@ -732,6 +762,7 @@ mod tests {
             author,
             text,
             &format!("p{at}"),
+            t(at),
             t(at),
             &read,
             SignedDuration::from_hours(2),
@@ -941,6 +972,20 @@ mod tests {
         put(&act, &two, 2);
         assert!(act.ties_of("pr:1").unwrap().is_empty());
         assert_eq!(row(&act, "pr:1").anchor, "pr:1");
+    }
+
+    #[test]
+    fn a_name_claimed_later_in_another_case_unties_the_earlier_need() {
+        let (_d, act) = store();
+        put(&act, &line(r##","names":["iOS app"]"##), 0);
+        take(&act, "need:x", Some(need("open", "the iOS app")), 1);
+        assert_eq!(row(&act, "need:x").anchor, "pr:1");
+        let mut two = line(r##","names":["ios app"]"##);
+        two.key = "pr:2".into();
+        put(&act, &two, 2);
+        assert!(act.ties_of("pr:1").unwrap().is_empty());
+        assert_eq!(row(&act, "pr:1").anchor, "pr:1");
+        assert_eq!(row(&act, "need:x").anchor, "need:x");
     }
 
     #[test]

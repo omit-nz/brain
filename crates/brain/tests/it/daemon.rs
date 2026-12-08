@@ -2179,6 +2179,46 @@ mod stuck {
         assert_eq!(failed, 1, "{}", d.stderr());
     }
 
+    #[test]
+    fn a_stall_post_that_failed_is_tried_again() {
+        let h = home();
+        let config = h.home.path().join("config/config.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        let slips = |room: &str| format!("{text}\n[rooms]\nslips = \"{room}\"\n");
+        fs::write(&config, slips("broken")).unwrap();
+        // The slips room's folder is a file, so the first post cannot be written.
+        let broken = h.vault.path().join("rooms/broken");
+        fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        fs::write(&broken, "not a room").unwrap();
+        let day_ago = (SystemClock.now() - SignedDuration::from_hours(24)).to_string();
+        h.brain()
+            .args(["--now", &day_ago, "stuck", "put"])
+            .write_stdin(r#"{"key":"pr:1","source":"gh","open":true,"next":"owner","owner":"session:ana"}"#)
+            .assert()
+            .success();
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+                ("BRAIN_TEST_SLIPS_EVERY_MS", "1000"),
+            ],
+        );
+        until("the post failed", || d.stderr().contains("not posted"), || d.stderr());
+        // The config is outside the vault, so nothing but the retry runs stuck work again.
+        fs::write(&config, slips("slips-inbox")).unwrap();
+        let room = h.vault.path().join("rooms/slips-inbox");
+        until(
+            "the stall posted",
+            || {
+                fs::read_dir(&room).is_ok_and(|e| {
+                    e.flatten()
+                        .any(|f| fs::read_to_string(f.path()).is_ok_and(|t| t.contains("stuck_of: ")))
+                })
+            },
+            || d.stderr(),
+        );
+    }
+
     fn taking_1(h: &Home, at: jiff::Timestamp) {
         let file = format!("{}-a.md", at.strftime("%Y%m%dT%H%M%SZ"));
         let dir = h.vault.path().join("rooms/r");

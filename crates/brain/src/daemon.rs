@@ -38,7 +38,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, stuck_io, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, room, slips, stuck_io, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -1029,7 +1029,11 @@ fn run_stuck(
         0 => {}
         n => eprintln!("stuck: {n} posted"),
     }
-    Activity::open(&usage::store(dirs))?.earliest_stuck_at()
+    let act = Activity::open(&usage::store(dirs))?;
+    // A post still owed has no stuck_at to wake for, so the run fails and is tried again.
+    let owed = act.open_stuck()?.iter().any(|s| s.posting.is_some() && s.posted.is_none());
+    ensure!(!owed, "a stall post is still owed");
+    act.earliest_stuck_at()
 }
 
 /// Gathers the vault paths of `result` that stuck work reads, rooms and needs, into `rels`: true
@@ -1046,7 +1050,7 @@ fn gather_stuck(root: &Path, result: &DebounceEventResult, rels: &mut Vec<String
                 continue;
             };
             let rel = rel_key(rel);
-            if matches!(rel.split('/').next(), Some("rooms" | "needs")) && !rels.contains(&rel) {
+            if matches!(rel.split('/').next(), Some(room::ROOMS | stuck_io::NEEDS)) && !rels.contains(&rel) {
                 rels.push(rel);
             }
         }
