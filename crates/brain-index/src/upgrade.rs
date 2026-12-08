@@ -41,7 +41,7 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     let mut up = None::<Upgraded>;
     // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it; and a run cut
     // between the store's rename and its marker.
-    if fs::metadata(at(files::STORE)).is_ok_and(|m| m.len() == 0) {
+    if fs::metadata(at(files::STORE)).is_ok_and(|m| m.is_file() && m.len() == 0) {
         db::clear(&at(files::STORE))?;
     }
     if at(files::STORE).is_file() && !at(files::MADE).exists() {
