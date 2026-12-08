@@ -1451,25 +1451,67 @@ fn visibility_doc_names_the_shared_folder() {
 
 /// What answers whether brain may record is a local read: no file of it names a way to the
 /// network, to a model or to another program.
+const REACHES_OUT: [&str; 14] = [
+    "std::net",
+    "std::os::unix::net",
+    "UnixStream",
+    "UnixListener",
+    "TcpStream",
+    "TcpListener",
+    "UdpSocket",
+    "reqwest",
+    "ureq",
+    "hyper",
+    "self_update",
+    "Command::",
+    "embed",
+    "rerank",
+];
+
 fn reaches_out(code: &str) -> Option<&'static str> {
-    [
-        "std::net",
-        "std::os::unix::net",
-        "UnixStream",
-        "UnixListener",
-        "TcpStream",
-        "TcpListener",
-        "UdpSocket",
-        "reqwest",
-        "ureq",
-        "hyper",
-        "self_update",
-        "Command::",
-        "embed",
-        "rerank",
-    ]
-    .into_iter()
-    .find(|word| code.contains(word))
+    REACHES_OUT.into_iter().find(|word| code.contains(word))
+}
+
+/// The profile pass embeds through the provider it is given, as the daemon's notes do: its module
+/// names no way out of the computer, no model but that provider, and nothing that loads one.
+fn profiles_reach_out(code: &str) -> Option<&'static str> {
+    REACHES_OUT
+        .into_iter()
+        .filter(|word| *word != "embed")
+        .chain([
+            "crate::embed",
+            "embed::load",
+            "ensure_model",
+            "BgeSmallProvider",
+            "ll_core::models",
+            "ort::",
+        ])
+        .find(|word| code.contains(word))
+}
+
+#[test]
+fn profiles_reach_no_network_or_other_model() {
+    let path = root().join("crates/brain-index/src/profiles.rs");
+    let code = fs::read_to_string(&path).unwrap();
+    assert_eq!(profiles_reach_out(&code), None, "{}", path.display());
+    for planted in [
+        "use crate::rerank;",
+        "let c = std::process::Command::new(\"x\");",
+        "use std::net::TcpStream;",
+        "let a = ureq::get(u);",
+        "let p = embed::load()?;",
+        "use crate::embed::{load};",
+        "let (m, t) = ensure_model()?;",
+        "let p = BgeSmallProvider::from_files(m, t)?;",
+        "use ll_core::models::bge_small;",
+        "ort::init();",
+    ] {
+        assert!(profiles_reach_out(planted).is_some(), "{planted}");
+    }
+    assert_eq!(
+        profiles_reach_out("let v = provider.embed_batch(&texts)?;"),
+        None
+    );
 }
 
 #[test]
