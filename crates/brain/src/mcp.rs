@@ -95,6 +95,7 @@ A tool whose reply is only how to set brain up has no result until brain is set 
 
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer.";
 const NO_RECORD: &str = "brain needs to update its record of your notes before it can answer, and its background updating is not running. Say so in plain words.";
+const SAVED_STOPPED: &str = "Saved. Search will find it once brain has indexed it, and brain's background updating is not running. Say so in plain words.";
 const NO_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and what is shared has not changed. Say so in plain words.";
 
 /// The index still holds another vault's notes, which only a writer rebuilds. A writer at work
@@ -438,8 +439,12 @@ pub fn fence_post(p: &Post) -> String {
 type Read = (SystemTime, u64, Arc<Ledger>);
 
 /// What a save adds to a reply: a space and the line, none when search finds the note.
-fn said(settled: &save::Settled) -> String {
-    settled.line().map(|l| format!(" {l}")).unwrap_or_default()
+fn said(dirs: &Dirs, settled: &save::Settled) -> String {
+    let line = match settled {
+        save::Settled::Later { daemon: false } => Some(left_stopped(dirs, SAVED_STOPPED)),
+        _ => settled.line(),
+    };
+    line.map(|l| format!(" {l}")).unwrap_or_default()
 }
 
 struct State {
@@ -1079,7 +1084,7 @@ impl Server {
             Ok(format!(
                 "Saved to the inbox: {}{told}{}",
                 fence_ref(w.id, &w.rel, &w.title, kind),
-                said(&settled)
+                said(&s.dirs, &settled)
             ))
         })
         .await
@@ -1121,7 +1126,7 @@ impl Server {
                 "Saved the correction to the inbox: {}, correcting {}{told}{}",
                 fence_ref(w.id, &w.rel, &w.title, Some(wrong.kind)),
                 fence_ref(wrong.note, &wrong.path, &wrong.title, None),
-                said(&settled)
+                said(&s.dirs, &settled)
             ))
         })
         .await
@@ -1156,7 +1161,7 @@ impl Server {
             Ok(format!(
                 "Updated: {}{told}{}",
                 fence_ref(w.id, &w.rel, &w.title, Some(noted.kind)),
-                said(&settled)
+                said(&s.dirs, &settled)
             ))
         })
         .await

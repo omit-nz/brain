@@ -1100,6 +1100,22 @@ fn a_read_never_writes_the_index_and_a_save_indexes() {
     assert_eq!(h.json(&["status", "--json"])["notes"], 3);
 }
 
+/// A save left to a daemon that is not running is said as every stopped reply is.
+#[test]
+fn a_save_nobody_indexes_gives_no_command() {
+    let h = indexed(&[]);
+    h.install();
+    let mut m = Mcp::start(&h);
+    let _writer =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let (reply, _) = m.text("capture", json!({"text": "a note nobody indexes"}));
+    assert!(!reply.contains("brain start"), "{reply}");
+    assert!(
+        reply.contains("Do not start it yourself, and give no command"),
+        "{reply}"
+    );
+}
+
 #[test]
 fn a_capture_refuses_a_status_it_does_not_know() {
     let h = indexed(&[]);

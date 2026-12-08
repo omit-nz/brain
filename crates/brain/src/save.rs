@@ -39,7 +39,7 @@ impl Settled {
                 Some("Saved. Search will find it once brain has indexed it.".into())
             }
             Settled::Later { daemon: false } => Some(format!(
-                "Saved. Search will find it once brain has indexed it. {}.",
+                "Saved. Search will find it once brain has indexed it; {}.",
                 service::HOW_TO_START
             )),
             Settled::Unrecorded(why) => {
@@ -78,21 +78,20 @@ pub fn after_write(
                 Ok(idx) => idx,
                 Err(e) => return unrecorded(e),
             };
-            let mut store = match Store::open(&dirs.data) {
-                Ok(store) => store,
-                Err(e) => return unrecorded(e),
-            };
             // Recorded before the pass, so identity matching never hands this new file to a
-            // record that last held its path.
-            if let Err(e) = store.saved(vault, made, now, today) {
-                return unrecorded(e);
+            // record that last held its path. The vault row comes first, as in a pass: a folder
+            // chosen since the last one has none yet.
+            let recorded = idx
+                .vault_row(&vault.root)
+                .and_then(|_| Store::open(&dirs.data)?.saved(vault, made, now, today));
+            let indexed = idx.reindex(vault, now);
+            if let Ok(r) = &indexed {
+                daemon::forget(dirs, r, now);
             }
-            match idx.reindex(vault, now) {
-                Ok(r) => {
-                    daemon::forget(dirs, &r, now);
-                    Settled::Found
-                }
-                Err(_) => later(),
+            match (recorded, indexed) {
+                (Err(e), _) => unrecorded(e),
+                (Ok(()), Ok(_)) => Settled::Found,
+                (Ok(()), Err(_)) => later(),
             }
         }
         None => {
