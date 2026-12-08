@@ -9,7 +9,7 @@ use brain_index::store::Store;
 use brain_index::{Index, Noted, words_hash};
 use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_new, replace_unchanged};
+use brain_platform::fs::{Privacy, create_new, replace_unchanged, wait_at_gate};
 use jiff::Timestamp;
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -225,7 +225,7 @@ pub fn update(
         note.len() as u64 <= MAX_NOTE_BYTES,
         "a note is at most 2 MiB"
     );
-    crate::import::wait_at_gate("BRAIN_TEST_UPDATE_GATE");
+    wait_at_gate("BRAIN_TEST_UPDATE_GATE");
     let rel = Path::new(&noted.path);
     let changed = std::cell::Cell::new(false);
     replace_unchanged(

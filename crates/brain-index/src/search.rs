@@ -696,6 +696,14 @@ impl Index {
     }
 }
 
+/// What the record was told of a hit, as its columns hold it.
+struct Columns {
+    confirmed: Option<String>,
+    changed_since: bool,
+    status: Option<String>,
+    status_at: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,12 +714,4 @@ mod tests {
         let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
         assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
     }
-}
-
-/// What the record was told of a hit, as its columns hold it.
-struct Columns {
-    confirmed: Option<String>,
-    changed_since: bool,
-    status: Option<String>,
-    status_at: Option<String>,
 }

@@ -254,14 +254,14 @@ impl Index {
     }
 
     /// What the record was told of the indexed note at `path`: its status, its confirmation and
-    /// the words that were confirmed. `None` when the index does not hold it.
+    /// the body that was confirmed. `None` when the index does not hold it.
     pub fn told(&self, path: &str) -> anyhow::Result<Option<Told>> {
         let row = self
             .conn
             .query_row(
                 "SELECT k.status, k.status_at, k.confirmed,
                         k.confirmed IS NOT NULL AND k.confirmed_hash IS NOT k.told_words,
-                        w.title, w.body
+                        w.body
                  FROM known k LEFT JOIN store.confirmed_words w ON w.note = k.note
                  WHERE k.path = ?1",
                 [path],
@@ -272,12 +272,11 @@ impl Index {
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, bool>(3)?,
                         r.get::<_, Option<String>>(4)?,
-                        r.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((status, status_at, confirmed, changed_since, title, body)) = row else {
+        let Some((status, status_at, confirmed, changed_since, body)) = row else {
             return Ok(None);
         };
         Ok(Some(Told {
@@ -285,7 +284,7 @@ impl Index {
             status_at: status_at.as_deref().map(str::parse).transpose()?,
             confirmed: confirmed.as_deref().map(str::parse).transpose()?,
             changed_since,
-            words: title.zip(body),
+            body,
         }))
     }
 
@@ -599,8 +598,8 @@ pub struct Told {
     pub status_at: Option<jiff::civil::Date>,
     pub confirmed: Option<jiff::civil::Date>,
     pub changed_since: bool,
-    /// The title and body as they were confirmed, when brain kept them.
-    pub words: Option<(String, String)>,
+    /// The body as it was confirmed, when brain kept it.
+    pub body: Option<String>,
 }
 
 /// A note the record holds open, and the day that was set.

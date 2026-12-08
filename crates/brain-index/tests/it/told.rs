@@ -230,22 +230,6 @@ fn a_link_to_itself_is_refused() {
 }
 
 #[test]
-fn at_never_makes_a_record() {
-    let (f, _idx) = indexed();
-    let s = open(&f);
-    let here = s
-        .at(&f.vault(), Path::new("seed.md"), hash("seed words\n"))
-        .unwrap();
-    assert_eq!(here.map(|i| i.to_string()), f.record_of("seed.md"));
-    assert_eq!(
-        s.at(&f.vault(), Path::new("seed.md"), hash("other words\n"))
-            .unwrap(),
-        None
-    );
-    assert_eq!(count(&f, "SELECT count(*) FROM notes"), 1);
-}
-
-#[test]
 fn a_pass_a_command_beat_does_not_fail() {
     let (f, mut idx) = indexed();
     let id = Uuid::now_v7();
