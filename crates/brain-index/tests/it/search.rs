@@ -714,3 +714,242 @@ fn a_walk_follows_one_note_of_a_name_and_no_link_to_itself() {
     assert_eq!(paths(&found("gamma"))[2..], ["a.md", "b.md"]);
     assert_eq!(paths(&found("delta")), ["z.md", "two/dup.md"]);
 }
+
+/// Records that `from` repeats, corrects or replaces `to`, as `brain link` does.
+fn link(f: &Fixture, from: &str, kind: brain_index::Link, to: &str) {
+    let id = |p: &str| -> uuid::Uuid { f.record_of(p).expect(p).parse().unwrap() };
+    brain_index::store::Store::open(f.data.path())
+        .unwrap()
+        .link(&id(from), kind, &id(to), super::now())
+        .unwrap();
+}
+
+/// Each hit for "gate" and what overtakes it, by path.
+fn marks(idx: &Index, scope: Scope) -> std::collections::BTreeMap<String, Option<String>> {
+    let mut q = query("gate");
+    q.scope = scope;
+    let found = idx.search(&q, None).unwrap();
+    found
+        .hits
+        .into_iter()
+        .map(|h| (h.path, h.overtaken_by))
+        .collect()
+}
+
+fn by<'a>(
+    m: &'a std::collections::BTreeMap<String, Option<String>>,
+    path: &str,
+) -> Option<&'a str> {
+    m.get(path)
+        .unwrap_or_else(|| panic!("{path} not found: {m:?}"))
+        .as_deref()
+}
+
+fn gate_fixture(notes: &[(&str, &str)]) -> (Fixture, Index) {
+    let f = Fixture::new();
+    for (rel, text) in notes {
+        f.put(rel, text);
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    (f, idx)
+}
+
+use brain_index::Link::{CopyOf, Corrects, Supersedes};
+
+#[test]
+fn a_copy_of_an_overtaken_note_is_overtaken() {
+    let (f, idx) = gate_fixture(&[
+        ("orig.md", "the gate code is 1234\n"),
+        ("copy.md", "a copy: the gate code is 1234\n"),
+        ("copy2.md", "a copy of a copy: gate 1234\n"),
+        (
+            "fix.md",
+            "---\ncorrects: orig.md\n---\nthe gate code is 9999\n",
+        ),
+    ]);
+    link(&f, "copy.md", CopyOf, "orig.md");
+    link(&f, "copy2.md", CopyOf, "copy.md");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "orig.md"), Some("fix.md"));
+    assert_eq!(by(&m, "copy.md"), Some("fix.md"));
+    assert_eq!(by(&m, "copy2.md"), Some("fix.md"));
+    assert_eq!(by(&m, "fix.md"), None);
+}
+
+#[test]
+fn a_copy_is_not_overtaken_by_its_own_original() {
+    let (f, idx) = gate_fixture(&[
+        (
+            "orig.md",
+            "---\nsupersedes: copy.md\n---\nthe gate code is 1234\n",
+        ),
+        ("copy.md", "a copy: the gate code is 1234\n"),
+    ]);
+    link(&f, "copy.md", CopyOf, "orig.md");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "copy.md"), None);
+}
+
+#[test]
+fn a_note_is_never_marked_as_replaced_by_what_it_copies() {
+    let (f, idx) = gate_fixture(&[
+        ("orig.md", "the gate code is 1234\n"),
+        ("copy.md", "a copy: the gate code is 1234\n"),
+    ]);
+    link(&f, "copy.md", CopyOf, "orig.md");
+    link(&f, "orig.md", Corrects, "copy.md");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "copy.md"), None);
+    assert_eq!(by(&m, "orig.md"), None);
+}
+
+#[test]
+fn a_ring_of_copies_ends() {
+    let (f, idx) = gate_fixture(&[
+        ("a.md", "gate one\n"),
+        ("b.md", "gate two\n"),
+        ("fix.md", "---\ncorrects: a.md\n---\ngate three\n"),
+    ]);
+    link(&f, "a.md", CopyOf, "b.md");
+    link(&f, "b.md", CopyOf, "a.md");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "a.md"), Some("fix.md"));
+    assert_eq!(by(&m, "b.md"), Some("fix.md"));
+    // A copy that corrects its own original marks nothing wrong either.
+    link(&f, "fix.md", CopyOf, "a.md");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "fix.md"), None);
+}
+
+#[test]
+fn a_copy_of_a_mutual_pair_is_not_marked() {
+    let (f, idx) = gate_fixture(&[
+        ("a.md", "---\nsupersedes: b.md\n---\ngate one\n"),
+        ("b.md", "---\nsupersedes: a.md\n---\ngate two\n"),
+        ("copy.md", "gate copy\n"),
+    ]);
+    link(&f, "copy.md", CopyOf, "a.md");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "a.md"), None);
+    assert_eq!(by(&m, "copy.md"), None);
+}
+
+#[test]
+fn a_new_note_at_a_corrected_path_is_not_marked() {
+    let (f, mut idx) = gate_fixture(&[
+        ("target.md", "the gate code is 1234\n"),
+        (
+            "fix.md",
+            "---\ncorrects: target.md\n---\nthe gate code is 9999\n",
+        ),
+    ]);
+    link(&f, "fix.md", Corrects, "target.md");
+    std::fs::rename(
+        f.vault.path().join("target.md"),
+        f.vault.path().join("moved.md"),
+    )
+    .unwrap();
+    f.put("target.md", "a new note about the gate\n");
+    f.pass(&mut idx);
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "moved.md"), Some("fix.md"));
+    assert_eq!(by(&m, "target.md"), None);
+}
+
+#[test]
+fn a_correct_still_marks_through_its_row_with_no_line() {
+    let (f, mut idx) = gate_fixture(&[
+        ("target.md", "the gate code is 1234\n"),
+        (
+            "fix.md",
+            "---\ncorrects: target.md\n---\nthe gate code is 9999\n",
+        ),
+    ]);
+    link(&f, "fix.md", Corrects, "target.md");
+    f.put("fix.md", "the gate code is 9999 now\n");
+    f.pass(&mut idx);
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "target.md"), Some("fix.md"));
+}
+
+#[test]
+fn a_supersedes_link_ignores_the_dates() {
+    let (f, idx) = gate_fixture(&[
+        (
+            "old.md",
+            "---\ndate: 2026-06-01\n---\nthe gate code is 1234\n",
+        ),
+        (
+            "new.md",
+            "---\ndate: 2026-01-01\n---\nthe gate code is 9999\n",
+        ),
+    ]);
+    link(&f, "new.md", Supersedes, "old.md");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "old.md"), Some("new.md"));
+}
+
+#[test]
+fn a_shared_search_never_follows_a_private_copy_chain() {
+    let (f, idx) = gate_fixture(&[
+        ("orig.md", "the gate code is 1234\n"),
+        (
+            "mid.md",
+            "---\nvisibility: private\n---\nthe gate code is 1234\n",
+        ),
+        ("copy.md", "a copy: the gate code is 1234\n"),
+        (
+            "fix.md",
+            "---\ncorrects: orig.md\n---\nthe gate code is 9999\n",
+        ),
+    ]);
+    link(&f, "copy.md", CopyOf, "mid.md");
+    link(&f, "mid.md", CopyOf, "orig.md");
+    f.share_all();
+    let m = marks(&idx, Scope::SharedOnly);
+    assert_eq!(by(&m, "orig.md"), Some("fix.md"));
+    assert_eq!(by(&m, "copy.md"), None);
+    assert!(!m.contains_key("mid.md"), "{m:?}");
+    let m = marks(&idx, Scope::Mine);
+    assert_eq!(by(&m, "copy.md"), Some("fix.md"));
+}
+
+#[test]
+fn open_notes_leave_out_a_note_a_row_overtook() {
+    let day = jiff::civil::date(2026, 11, 20);
+    let (f, idx) = gate_fixture(&[
+        (
+            "a.md",
+            "---\nowner: robin\ndate: 2026-11-20\n---\ngate one\n",
+        ),
+        (
+            "b.md",
+            "---\nowner: robin\ndate: 2026-11-21\n---\ngate two\n",
+        ),
+    ]);
+    link(&f, "b.md", Supersedes, "a.md");
+    let written: Vec<String> = idx
+        .written_since("robin", day, jiff::civil::date(2026, 11, 28))
+        .unwrap()
+        .into_iter()
+        .map(|w| w.path)
+        .collect();
+    assert_eq!(written, ["b.md"]);
+}
+
+#[test]
+fn the_tutorial_never_offers_a_note_a_row_overtook() {
+    let (f, idx) = gate_fixture(&[
+        ("a.md", "---\nowner: robin\n---\ngate one\n"),
+        ("b.md", "---\nowner: robin\n---\ngate two\n"),
+    ]);
+    link(&f, "b.md", Corrects, "a.md");
+    let offered: Vec<String> = idx
+        .unconfirmed("robin", jiff::civil::date(2026, 11, 28), 10)
+        .unwrap()
+        .into_iter()
+        .map(|n| n.path)
+        .collect();
+    assert_eq!(offered, ["b.md"]);
+}

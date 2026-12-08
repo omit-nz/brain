@@ -651,6 +651,18 @@ struct CorrectArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct LinkArgs {
+    /// The note that repeats, corrects or replaces: its id or its path in the vault.
+    #[serde(serialize_with = "calls::counted")]
+    from: String,
+    /// copy_of, corrects or supersedes.
+    kind: String,
+    /// The note it repeats, corrects or replaces: its id or its path in the vault.
+    #[serde(serialize_with = "calls::counted")]
+    to: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct CloseArgs {
     /// The note's id or its path in the vault.
     #[serde(serialize_with = "calls::counted")]
@@ -925,6 +937,26 @@ impl Server {
             Ok(format!(
                 "Confirmed: {}. The file is unchanged. brain asks again on {review}.",
                 fence_ref(note.note, &note.path, &note.title, None)
+            ))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Record that one note repeats, corrects or replaces another. Ask the person one plain question first; call it only when they say yes."
+    )]
+    async fn link(&self, Parameters(a): Parameters<LinkArgs>) -> Result<String, String> {
+        self.blocking("link", a, |s, a| {
+            let kind = brain_index::Link::parse(&a.kind).with_context(|| {
+                format!("kind is copy_of, corrects or supersedes, not {}", a.kind)
+            })?;
+            let (vault, _) = s.current()?;
+            let (from, to) = save::link(&s.dirs, &vault, &a.from, kind, &a.to, s.clock.now())?;
+            Ok(format!(
+                "Linked: {} {} {}. The files are unchanged.",
+                fence_ref(from.note, &from.path, &from.title, None),
+                kind.as_str(),
+                fence_ref(to.note, &to.path, &to.title, None)
             ))
         })
         .await

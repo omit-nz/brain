@@ -572,11 +572,13 @@ impl Index {
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
+                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns),
+                    n.note
              FROM known n LEFT JOIN {view} v ON v.id = n.id"
         ))?;
         let notes = st.query_map([], |r| {
             Ok(Named {
+                record: crate::record_id(r, 7)?,
                 path: r.get(0)?,
                 id: r.get(1)?,
                 said: recent::said(r.get::<_, Option<String>>(2)?.as_deref(), today),
@@ -600,11 +602,12 @@ impl Index {
             [],
             |r| r.get(0),
         )?;
-        if !declares {
+        let rows = self.links_told()?;
+        if !declares && rows.is_empty() {
             return Ok(());
         }
         let notes = self.named(items, q.today)?;
-        let marks = recent::overtakers(&notes);
+        let marks = recent::overtakers(&notes, &rows);
         let mut raised = HashSet::new();
         let mut i = 0;
         while i < hits.len().min(q.limit) {

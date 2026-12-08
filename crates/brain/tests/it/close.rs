@@ -138,3 +138,96 @@ fn the_close_tool_asks_first() {
         "Mark a note done, or open again. Ask the person one plain question first; call it only when they say yes."
     );
 }
+
+/// What overtakes the hit at `path` in a search for `text`.
+fn overtaken(h: &Home, text: &str, path: &str) -> Option<String> {
+    let out = h.json(&["search", text, "--json"]);
+    let hit = out["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit["path"] == path)
+        .unwrap_or_else(|| panic!("{path} not found: {out}"))
+        .clone();
+    hit["overtaken_by"].as_str().map(String::from)
+}
+
+#[test]
+fn link_writes_no_file() {
+    let h = indexed(&[("a.md", "gate one\n"), ("b.md", "gate two\n")]);
+    let at = [
+        changed_at(&h.vault.path().join("a.md")),
+        changed_at(&h.vault.path().join("b.md")),
+    ];
+    let (said, err) = Mcp::start(&h).text(
+        "link",
+        json!({ "from": "b.md", "kind": "supersedes", "to": "a.md" }),
+    );
+    assert!(!err, "{said}");
+    assert!(said.starts_with("Linked: <note "), "{said}");
+    assert!(said.contains(" supersedes <note "), "{said}");
+    assert!(said.ends_with(". The files are unchanged."), "{said}");
+    assert_eq!(
+        fs::read_to_string(h.vault.path().join("a.md")).unwrap(),
+        "gate one\n"
+    );
+    assert_eq!(
+        fs::read_to_string(h.vault.path().join("b.md")).unwrap(),
+        "gate two\n"
+    );
+    assert_eq!(
+        at,
+        [
+            changed_at(&h.vault.path().join("a.md")),
+            changed_at(&h.vault.path().join("b.md"))
+        ]
+    );
+    assert_eq!(overtaken(&h, "gate", "a.md").as_deref(), Some("b.md"));
+    let (said, err) = Mcp::start(&h).text(
+        "link",
+        json!({ "from": "b.md", "kind": "replaces", "to": "a.md" }),
+    );
+    assert!(err && said.contains("replaces"), "{said}");
+}
+
+#[test]
+fn a_link_follows_a_rename() {
+    let h = indexed(&[("a.md", "gate one\n"), ("b.md", "gate two\n")]);
+    assert_eq!(
+        h.run(&["link", "b.md", "corrects", "a.md"]),
+        "linked: b.md corrects a.md\n"
+    );
+    fs::rename(h.vault.path().join("a.md"), h.vault.path().join("c.md")).unwrap();
+    h.run(&["index"]);
+    assert_eq!(overtaken(&h, "gate", "c.md").as_deref(), Some("b.md"));
+}
+
+/// A correction linked to a second note still marks the note its own line names.
+#[test]
+fn a_linked_correction_keeps_the_files_correction() {
+    let h = indexed(&[
+        ("a.md", "gate one\n"),
+        ("b.md", "gate two\n"),
+        ("fix.md", "---\ncorrects: a.md\n---\ngate three\n"),
+    ]);
+    h.run(&["link", "fix.md", "corrects", "b.md"]);
+    assert_eq!(overtaken(&h, "gate", "a.md").as_deref(), Some("fix.md"));
+    assert_eq!(overtaken(&h, "gate", "b.md").as_deref(), Some("fix.md"));
+}
+
+#[test]
+fn the_link_tool_asks_first() {
+    let h = indexed(&[]);
+    let r = Mcp::start(&h).request("tools/list", json!({}));
+    let link = r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "link")
+        .cloned()
+        .expect("a link tool");
+    assert_eq!(
+        link["description"],
+        "Record that one note repeats, corrects or replaces another. Ask the person one plain question first; call it only when they say yes."
+    );
+}

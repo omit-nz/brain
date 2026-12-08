@@ -6,7 +6,7 @@ use std::path::Path;
 
 use jiff::civil::Date;
 
-use crate::Hit;
+use crate::{Hit, Link};
 
 const LATEST_OF: [&str; 5] = ["decision", "ruling", "note", "change", "update"];
 
@@ -65,6 +65,7 @@ pub(crate) fn newest_first(hits: &mut [Hit]) {
 
 /// One note as far as a declaration can name it.
 pub(crate) struct Named {
+    pub record: uuid::Uuid,
     pub path: String,
     pub id: Option<String>,
     pub said: Option<Date>,
@@ -104,10 +105,30 @@ fn only(found: &[usize]) -> Option<usize> {
     }
 }
 
-/// Which note each overtaken note is overtaken by, by path: the newest of those that declare it.
-/// Names are resolved over every note, so they mean the same in each view, and a mark stands only
-/// when the view holds both its notes.
-pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
+/// Which note each overtaken note is overtaken by, by path: the newest of those that declare it,
+/// in a file's line or in a row the person told brain (`rows`, `(from, kind, to)`). Names are
+/// resolved over every note, so they mean the same in each view, and a mark or a row stands only
+/// when the view holds both its notes. A note with a `corrects` row means what the row says, so
+/// its `corrects:` line is not resolved again. A copy takes the mark of what it copies, never one
+/// by a note on its own copy chain.
+pub(crate) fn overtakers<'a>(
+    notes: &'a [Named],
+    rows: &[(uuid::Uuid, Link, uuid::Uuid)],
+) -> HashMap<&'a str, &'a str> {
+    let at: HashMap<uuid::Uuid, usize> = notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.record, i))
+        .collect();
+    let rows: Vec<(usize, Link, usize)> = rows
+        .iter()
+        .filter_map(|(from, kind, to)| Some((*at.get(from)?, *kind, *at.get(to)?)))
+        .collect();
+    let told_corrects: HashSet<usize> = rows
+        .iter()
+        .filter(|(_, kind, _)| *kind == Link::Corrects)
+        .map(|(from, _, _)| *from)
+        .collect();
     let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
     let mut files: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
@@ -140,7 +161,9 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
     let mut declared: HashSet<(usize, usize)> = HashSet::new();
     for (over, n) in notes.iter().enumerate() {
         // A correction is by construction the later note, whatever the two dates say.
-        if let Some(target) = n.corrects.as_deref().and_then(id_or_path) {
+        if !told_corrects.contains(&over)
+            && let Some(target) = n.corrects.as_deref().and_then(id_or_path)
+        {
             declared.insert((over, target));
         }
         for target in n
@@ -155,23 +178,55 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
             }
         }
     }
-    let mut marks: HashMap<usize, usize> = HashMap::new();
+    // What the person told brain needs no date: they said which is current.
+    for &(from, kind, to) in &rows {
+        if kind != Link::CopyOf {
+            declared.insert((from, to));
+        }
+    }
+    // Of one day's notes the later written wins, then by path.
+    let rank = |i: usize| (notes[i].said, notes[i].written(), &notes[i].path);
+    let mut direct: HashMap<usize, usize> = HashMap::new();
     for &(over, target) in &declared {
         // A pair naming each other marks neither, and so does a note naming itself.
         let mutual = declared.contains(&(target, over));
         if mutual || !(notes[over].seen && notes[target].seen) {
             continue;
         }
-        // Of one day's notes the later written wins, then by path.
-        let rank = |i: usize| (notes[i].said, notes[i].written(), &notes[i].path);
-        let held = marks.entry(target).or_insert(over);
+        let held = direct.entry(target).or_insert(over);
         if rank(over) > rank(*held) {
             *held = over;
         }
     }
-    marks
-        .into_iter()
-        .map(|(target, over)| (notes[target].path.as_str(), notes[over].path.as_str()))
+    let mut copies: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &(copy, kind, of) in &rows {
+        if kind == Link::CopyOf && notes[copy].seen && notes[of].seen {
+            copies.entry(copy).or_default().push(of);
+        }
+    }
+    // Everything `i` copies, through any number of copies, and `i` itself.
+    let chain = |i: usize| {
+        let mut seen = HashSet::from([i]);
+        let mut next = vec![i];
+        while let Some(c) = next.pop() {
+            for &of in copies.get(&c).into_iter().flatten() {
+                if seen.insert(of) {
+                    next.push(of);
+                }
+            }
+        }
+        seen
+    };
+    (0..notes.len())
+        .filter_map(|i| {
+            let own = chain(i);
+            // The direct marks of the note and of all it copies; a ring ends as `chain` does.
+            own.iter()
+                .filter_map(|c| direct.get(c).copied())
+                .filter(|over| !own.contains(over))
+                .max_by(|a, b| rank(*a).cmp(&rank(*b)))
+                .map(|over| (notes[i].path.as_str(), notes[over].path.as_str()))
+        })
         .collect()
 }
 

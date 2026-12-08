@@ -216,6 +216,7 @@ fn the_server_lists_the_fourteen_tools() {
             "confirm",
             "correct",
             "due",
+            "link",
             "room_list",
             "room_new",
             "room_post",
@@ -1532,6 +1533,10 @@ fn no_tool_can_flood_a_session() {
         ("correct", json!({"target": huge, "correction": "x"})),
         ("confirm", json!({"target": huge})),
         ("close", json!({"target": huge})),
+        (
+            "link",
+            json!({"from": huge, "kind": "corrects", "to": huge}),
+        ),
         ("tutorial", json!({"step": 3})),
         ("tutorial", json!({"step": 1})),
         ("room_post", json!({"text": huge})),
@@ -1585,7 +1590,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 14] {
+fn each_tool(word: &str) -> [(&'static str, Value); 15] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1598,6 +1603,10 @@ fn each_tool(word: &str) -> [(&'static str, Value); 14] {
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
         ("close", json!({"target": "a.md"})),
+        (
+            "link",
+            json!({"from": "a.md", "kind": "copy_of", "to": "b.md"}),
+        ),
         ("tutorial", json!({})),
         ("share", json!({"folder": word})),
         ("share_off", json!({})),

@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use anyhow::Context;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -260,6 +261,23 @@ impl Index {
         }))
     }
 
+    /// What the person told brain one note is of another: a copy, a correction or a replacement.
+    pub fn links_told(&self) -> anyhow::Result<Vec<(uuid::Uuid, Link, uuid::Uuid)>> {
+        let mut st = self.conn.prepare(
+            "SELECT from_note, kind, to_note FROM store.supersessions WHERE state = 'accepted'",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((record_id(r, 0)?, r.get::<_, String>(1)?, record_id(r, 2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (from, kind, to) = row?;
+            let kind = Link::parse(&kind).with_context(|| format!("no link is called {kind}"))?;
+            out.push((from, kind, to));
+        }
+        Ok(out)
+    }
+
     /// Whether the index holds the note as the file `hash` names.
     pub fn holds(&self, id: &uuid::Uuid, hash: &[u8; 32]) -> anyhow::Result<bool> {
         Ok(self.conn.query_row(
@@ -406,7 +424,7 @@ impl Index {
         limit: usize,
     ) -> anyhow::Result<Vec<Shown>> {
         let named = self.named("notes", today)?;
-        let overtaken = recent::overtakers(&named);
+        let overtaken = recent::overtakers(&named, &self.links_told()?);
         let mut out = self.shown(
             "n.told_review IS NULL AND (n.told_owner IS NULL OR n.told_owner = ?1)",
             [owner],
@@ -484,7 +502,7 @@ impl Index {
             });
         }
         let named = self.named("notes", today)?;
-        let overtaken = recent::overtakers(&named);
+        let overtaken = recent::overtakers(&named, &self.links_told()?);
         out.retain(|w| !overtaken.contains_key(w.path.as_str()));
         out.sort_by(|a, b| b.said.cmp(&a.said).then_with(|| a.path.cmp(&b.path)));
         Ok(out)

@@ -175,6 +175,12 @@ enum Command {
     },
     /// Print a note, by id or by its path in the vault.
     Show { target: String },
+    /// Record that one note repeats, corrects or replaces another; neither file is changed.
+    Link {
+        from: String,
+        kind: LinkArg,
+        to: String,
+    },
     /// Mark a note done, by id or by its path; the file is not changed.
     Close {
         target: String,
@@ -403,6 +409,24 @@ impl From<DoorArg> for Door {
     }
 }
 
+/// What one note is of another, as `brain link` takes it.
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum LinkArg {
+    CopyOf,
+    Corrects,
+    Supersedes,
+}
+
+impl LinkArg {
+    fn link(self) -> brain_index::Link {
+        match self {
+            LinkArg::CopyOf => brain_index::Link::CopyOf,
+            LinkArg::Corrects => brain_index::Link::Corrects,
+            LinkArg::Supersedes => brain_index::Link::Supersedes,
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum KindArg {
     Knowledge,
@@ -574,6 +598,17 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             indexes,
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
+        Command::Link { from, kind, to } => {
+            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let kind = kind.link();
+            let (from, to) = save::link(dirs, &vault, &from, kind, &to, clock.now())?;
+            let kind = kind.as_str().replace('_', "-");
+            println!(
+                "{}",
+                terminal(&format!("linked: {} {kind} {}", from.path, to.path))
+            );
+            Ok(())
+        }
         Command::Close { target, open } => {
             let status = if open { Status::Open } else { Status::Done };
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
