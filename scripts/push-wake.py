@@ -194,6 +194,26 @@ def holding(work, token):
     return [p for p in transcripts(work) if token in p.read_text(errors="replace")]
 
 
+def live_brains(root, build):
+    """Commands under `root`'s process tree that run a brain other than `build`."""
+    rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="],
+                          capture_output=True, text=True).stdout.splitlines()
+    kids, command = {}, {}
+    for row in rows:
+        pid, ppid, cmd = row.split(None, 2)
+        kids.setdefault(int(ppid), []).append(int(pid))
+        command[int(pid)] = cmd
+    found, todo = [], [root]
+    while todo:
+        pid = todo.pop()
+        cmd = command.get(pid, "")
+        exe = cmd.split(" ", 1)[0].strip("'")
+        if "brain" in Path(exe).name and Path(exe).resolve() != build.resolve():
+            found.append(cmd)
+        todo.extend(kids.get(pid, []))
+    return found
+
+
 def wait_for(check, within, every=0.05):
     end = time.monotonic() + within
     while time.monotonic() < end:
@@ -248,6 +268,8 @@ def main():
         sid = ids[0]
         if not wait_for(lambda: listener_alive(brain, sid), 30, 1):
             fail("no listener runs for the session")
+        if live := live_brains(first.pid, brain.exe):
+            fail(f"the session runs a brain other than the branch build: {live}")
         transcript = wait_for(lambda: next((p for p in transcripts(work) if sid in p.name), None), 60, 1)
         if not transcript:
             fail("no transcript for the session")
@@ -287,10 +309,21 @@ def main():
         wait_for(lambda: "sleep 20" in transcript.read_text(errors="replace"), 60)
         token = f"midturn-{random.randrange(10**9)}"
         brain.post(token)
-        if not wait_for(lambda: holding(work, token), 120):
+        # The turn ends with the reply DONE, which may carry the post's reply too: the post's
+        # first record must come before the record of that reply.
+        def reply_and_post():
+            lines = transcript.read_text(errors="replace").splitlines()
+            done = [i for i, x in enumerate(lines)
+                    if '"type":"assistant"' in x.replace(" ", "") and "DONE" in x]
+            post = [i for i, x in enumerate(lines) if token in x]
+            return done and post and (done[-1], post[0])
+        got = wait_for(reply_and_post, 120)
+        if not got:
             misses.append("a post during a running turn did not reach the session")
+        elif got[1] > got[0]:
+            misses.append("a post during a running turn arrived only after the turn ended")
         else:
-            print("mid-turn post: reached the session")
+            print("mid-turn post: reached the session before its turn ended")
 
         idle_turns(transcript)
         first.type("/clear")
