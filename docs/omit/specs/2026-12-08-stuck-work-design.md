@@ -1,6 +1,6 @@
 # Stuck work: brain notices that work the person asked for has stopped, and raises it before they ask
 
-Status: spec, not built. 8 December 2026. Written against `origin/main` at `b9c9f4f`. One cold review folded in, then Robin's walk of 8 December (chunk 1 approved with comments) folded in. Builds on three specs: dropped asks (built, `docs/omit/specs/2026-12-07-dropped-asks-design.md`), needs in brain (designed, branch `worktree-needs-in-brain-spec`) and sources (designed, branch `worktree-brain-sources-spec`). Its first test set is a private count of 59 stalled pieces of work, taken on 8 December (Why, below).
+Status: approved, not built. Robin's walk of 8 December 13:25, then questions 3 to 5 taken at their recommendations (chief of staff, 8 Dec 13:57). 8 December 2026. Written against `origin/main` at `b9c9f4f`. One cold review folded in, then Robin's walk of 8 December (chunk 1 approved with comments) folded in. Builds on three specs: dropped asks (built, `docs/omit/specs/2026-12-07-dropped-asks-design.md`), needs in brain (designed, branch `worktree-needs-in-brain-spec`) and sources (designed, branch `worktree-brain-sources-spec`). Its first test set is a private count of 59 stalled pieces of work, taken on 8 December (Why, below).
 
 ## Why
 
@@ -77,7 +77,7 @@ Stuck is one rule. **An open item is stuck when the event it waits for has not c
 | set to move, did not | `next: anyone`, nothing moved | `progress`; `next` changing; close | learned, floor 6 h | the owner |
 | past its date | `by` has passed | close; a new `by` | `by` | `next` |
 | replaced, still open | another item `replaces` it | close | learned, floor 24 h | the owner |
-| asked long ago | a need at its end day, unanswered (Open question 3) | an answer | its end day | the person |
+| asked long ago | a need at its end day, unanswered (Settled 3) | an answer | its end day | the person |
 | source silent | a source has pushed no line | any line, a heartbeat included | 3 h | the person |
 
 The 8 December shapes map onto these rows with no row of their own. A pull request labelled for merge that conflicts is "set to move, did not": its source says `next: anyone` and gives `why: conflicts with main`. A goal date in a session is "past its date" on that session's item. A client contract waiting on a signature, or an order waiting on a supplier, falls into the same rows.
@@ -240,7 +240,7 @@ Everything earlier held as "not goals" is built, as slices under the same minor 
 6. **Acting on a stall, with a yes.** brain offers the action in chat and, on the person's yes, does it: restarts a stopped session, posts the nudge, asks the source to close a replaced item. Nothing is done without the yes (Vision 6).
 7. **The phone.** Stalls are rows in `activity.db`, so they reach the phone when sync does. No public line claims the phone before then (Vision 8).
 
-Two former not-goals I have not made slices, because each meets an earlier ruling of Robin's (Open questions 4 and 5).
+Two former not-goals I have not made slices, because each meets an earlier ruling of Robin's (Settled 4 and 5).
 
 ## Calls (mine, unless the person corrects them)
 
@@ -256,12 +256,12 @@ Two former not-goals I have not made slices, because each meets an earlier rulin
 10. Misses and wrong raises come from any session through `report_miss`, become cases at once, and feed a fix run that starts on the person's yes.
 11. Release as a minor, after sources slice 1, with each slice above as its own release inside it.
 
-Open question 1, answered on the walk: work asked for is what the person asked for in their sessions, found by mechanical rules, saved when confident and asked about when not, plus the items their sources push and their needs.
+Settled 1, answered on the walk: work asked for is what the person asked for in their sessions, found by mechanical rules, saved when confident and asked about when not, plus the items their sources push and their needs.
 
-Open question 2, answered on the walk: in chat, since chat is the only way the person reaches brain.
+Settled 2, answered on the walk: in chat, since chat is the only way the person reaches brain.
 
-Open question 3: needs that reach their end day. The needs-in-brain spec closes such a need quietly as expired. Recommendation: the need is raised once as stuck instead, as "the ask went" when an item it names is still open and "asked long ago" otherwise. It then closes as the needs spec says, or when the person answers. Because this changes the needs spec's daemon pass, the change goes into the needs spec when either is planned. Alternative: plain expiry, which drops those two rows' need cases. (Asked 8 Dec 13:04.)
+Settled 3, taken at its recommendation (8 Dec 13:57): needs that reach their end day. The needs-in-brain spec closes such a need quietly as expired. Recommendation: the need is raised once as stuck instead, as "the ask went" when an item it names is still open and "asked long ago" otherwise. It then closes as the needs spec says, or when the person answers. Because this changes the needs spec's daemon pass, the change goes into the needs spec when either is planned. Alternative: plain expiry, which drops those two rows' need cases. (Asked 8 Dec 13:04.)
 
-Open question 4: a model reading stalls and asks. The former not-goal "any model" is held. Session transcripts are chats, and chats stay out of AI until the commercial plan, with WhatsApp the only lift so far (4 Dec). Recommendation: mechanical rules only in this minor. A model-read slice waits on your lift for session transcripts.
+Settled 4, taken at its recommendation (8 Dec 13:57): a model reading stalls and asks. The former not-goal "any model" is held. Session transcripts are chats, and chats stay out of AI until the commercial plan, with WhatsApp the only lift so far (4 Dec). Recommendation: mechanical rules only in this minor. A model-read slice waits on your lift for session transcripts.
 
-Open question 5: polling. The former not-goal "brain polling any service" contradicts your 12:52 rule. Recommendation: it stays out, and a source that goes silent is a raised stall.
+Settled 5, taken at its recommendation (8 Dec 13:57): polling. The former not-goal "brain polling any service" contradicts your 12:52 rule. Recommendation: it stays out, and a source that goes silent is a raised stall.
