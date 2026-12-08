@@ -232,6 +232,7 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "brain-hours",
  "brain-index",
  "brain-note",
  "brain-platform",
@@ -262,6 +263,18 @@ dependencies = [
  "toml",
  "uuid",
  "zipsign-api",
+]
+
+[[package]]
+name = "brain-hours"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "brain-index",
+ "brain-platform",
+ "jiff",
+ "rusqlite",
+ "tempfile",
 ]
 
 [[package]]

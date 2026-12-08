@@ -596,3 +596,272 @@ fn two_readers_of_one_name_at_once_see_each_post_once() {
         assert_eq!(n, 60, "round {round}: {outs:?}");
     }
 }
+
+const ASK: &str = "For ana, from bo: next job, the spring catalogue laid out for print.";
+const ASKED: &str = "2026-12-06T05:14:59Z";
+
+/// `reader` says it is up in `room` and reads it, at `at`.
+fn reads(h: &Home, room_name: &str, reader: &str, at: &str) {
+    room(h, at, &["post", "--room", room_name, "--as", reader, "up"]);
+    room(h, at, &["new", "--room", room_name, "--as", reader]);
+}
+
+/// The posts in a room, by file name.
+fn in_room(h: &Home, room_name: &str) -> Vec<String> {
+    files(&h.vault.path().join("rooms").join(room_name))
+}
+
+fn ask(h: &Home, at: &str) -> String {
+    room(
+        h,
+        at,
+        &["post", "--room", "lane-bo", "--as", "bo [c4e2a9]", ASK],
+    )
+}
+
+#[test]
+fn an_ask_in_a_room_its_addressee_left_days_ago_is_copied() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-03T04:44:29Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = ask(&h, ASKED);
+    assert!(out.contains("copied to lane-ana"), "{out}");
+}
+
+#[test]
+fn an_ask_in_a_room_read_two_hours_before_the_last_read_is_not_copied() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-06T02:44:29Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = ask(&h, ASKED);
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn an_ask_is_copied_to_the_room_its_addressee_reads() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = ask(&h, ASKED);
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    let new = room(&h, ASKED, &["new", "--room", "lane-ana", "--as", "ana"]);
+    assert!(new.contains("next job, the spring catalogue"), "{new}");
+    let copy = &in_room(&h, "lane-ana")[1];
+    let text = read(&h, &format!("rooms/lane-ana/{copy}"));
+    let original = read(&h, &format!("rooms/lane-bo/{}", in_room(&h, "lane-bo")[0]));
+    let id = original
+        .lines()
+        .find_map(|l| l.strip_prefix("id: "))
+        .unwrap();
+    assert!(text.contains(&format!("copy_of: {id}")), "{text}");
+    assert!(text.contains("posted_in: lane-bo"), "{text}");
+    assert!(text.contains("author: bo [c4e2a9]"), "{text}");
+}
+
+#[test]
+fn a_reader_last_read_1h59_ago_gets_a_copy() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:16:00Z");
+    assert!(ask(&h, ASKED).contains("copied to lane-ana"));
+}
+
+#[test]
+fn an_ask_for_the_person_is_never_copied_or_refused() {
+    let h = home();
+    // The terminal reads as the person's own name, robin, three hours before.
+    room(
+        &h,
+        "2026-12-06T02:14:59Z",
+        &["post", "--room", "lane-robin", "--as", "x", "up"],
+    );
+    room(&h, "2026-12-06T02:14:59Z", &["new", "--room", "lane-robin"]);
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For robin: the export is in.",
+        ],
+    );
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-robin").len(), 1);
+}
+
+#[test]
+fn a_gone_reader_is_said_to_read_each_room_it_last_read_once() {
+    let h = home();
+    reads(&h, "lane-old", "ana", "2026-12-03T03:13:58Z");
+    reads(&h, "lane-ana", "ana [a1b2c3]", "2026-12-06T03:12:58Z");
+    reads(&h, "lane-ana", "ana [d4e5f6]", "2026-12-06T03:13:58Z");
+    let out = h
+        .brain()
+        .args([
+            "--now", ASKED, "room", "post", "--room", "lane-bo", "--as", "bo", ASK,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("ana has read nothing since 2026-12-06T03:13:58Z (it reads lane-ana)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_reader_last_read_exactly_two_hours_ago_is_not_gone() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:14:59Z");
+    assert!(ask(&h, ASKED).lines().any(|l| l == "copied to lane-ana"));
+}
+
+#[test]
+fn a_bad_room_name_is_refused_as_one_before_any_addressee() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:13:58Z");
+    let out = h
+        .brain()
+        .args([
+            "--now", ASKED, "room", "post", "--room", "Lane Bo", "--as", "bo", ASK,
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("is not a room name"), "{err}");
+}
+
+#[test]
+fn a_reader_last_read_2h01_ago_is_gone() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:13:58Z");
+    let out = h
+        .brain()
+        .args([
+            "--now", ASKED, "room", "post", "--room", "lane-bo", "--as", "bo", ASK,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("ana has read nothing since 2026-12-06T03:13:58Z (it reads lane-ana)"),
+        "{err}"
+    );
+    assert!(in_room(&h, "lane-bo").is_empty());
+}
+
+#[test]
+fn a_reader_of_the_room_gets_no_copy() {
+    let h = home();
+    reads(&h, "inbox", "ana", "2026-12-06T04:52:36Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T05:02:36Z");
+    let out = room(
+        &h,
+        ASKED,
+        &["post", "--room", "inbox", "--as", "bo", "For the ana. x"],
+    );
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn a_name_nobody_reads_is_no_address() {
+    let h = home();
+    let out = room(
+        &h,
+        ASKED,
+        &["post", "--room", "inbox", "--as", "bo", "For every lane, x"],
+    );
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "inbox").len(), 1);
+}
+
+#[test]
+fn an_unknown_reader_is_copied_not_refused() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T00:52:36Z");
+    // What a reader on a brain that kept no stamp leaves: its lock alone.
+    for e in fs::read_dir(h.home.path().join("data/room-readers")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "read") {
+            fs::remove_file(p).unwrap();
+        }
+    }
+    assert!(ask(&h, ASKED).contains("copied to lane-ana"));
+}
+
+#[test]
+fn no_copy_into_a_removed_room() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:52:36Z");
+    fs::remove_dir_all(h.vault.path().join("rooms/lane-ana")).unwrap();
+    let out = ask(&h, ASKED);
+    assert!(out.contains("not copied to lane-ana"), "{out}");
+    assert_eq!(in_room(&h, "lane-bo").len(), 1);
+    assert!(!h.vault.path().join("rooms/lane-ana").exists());
+}
+
+#[test]
+fn a_reader_silent_five_hours_whose_watch_has_just_read_is_not_refused() {
+    let h = home();
+    let back = (brain_platform::clock::Clock::now(&brain_platform::clock::SystemClock)
+        - jiff::SignedDuration::from_hours(5))
+    .to_string();
+    reads(&h, "lane-other", "ana", &back);
+    // A lane's first post makes its room's folder, which a watch never does.
+    room(
+        &h,
+        &back,
+        &["post", "--room", "lane-ana", "--as", "ana", "up"],
+    );
+    let mut watch = h
+        .command()
+        .args(["room", "watch", "--room", "lane-ana", "--as", "ana"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(watch.stderr.take().unwrap()),
+        &mut said,
+    )
+    .unwrap();
+    assert!(said.starts_with("watching"), "{said}");
+    let out = h.run(&["room", "post", "--room", "lane-bo", "--as", "bo", ASK]);
+    let _ = watch.kill();
+    let _ = watch.wait();
+    assert!(out.lines().any(|l| l == "copied to lane-ana"), "{out}");
+}
+
+#[test]
+fn removing_the_original_leaves_the_copy() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:52:36Z");
+    ask(&h, ASKED);
+    fs::remove_dir_all(h.vault.path().join("rooms/lane-bo")).unwrap();
+    let new = room(&h, ASKED, &["new", "--room", "lane-ana", "--as", "ana"]);
+    assert!(new.contains("next job, the spring catalogue"), "{new}");
+}
+
+#[test]
+fn a_copy_never_shows_beside_its_original_in_search() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:52:36Z");
+    ask(&h, ASKED);
+    assert_eq!(in_room(&h, "lane-ana").len(), 2, "the copy is made");
+    h.run(&["index"]);
+    let found = h.json(&["search", "--json", "spring catalogue print"]);
+    let paths: Vec<&str> = found["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert!(paths[0].starts_with("rooms/lane-bo/"), "{paths:?}");
+}
