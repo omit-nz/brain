@@ -512,22 +512,29 @@ impl Index {
         Ok((found, judged))
     }
 
-    /// The paths in the scope's view holding the rarest word of `text` that names something: none
-    /// when even that word is held by more than `GROUP_NOTES` notes and `GROUP_SHARE` of the view,
-    /// so a common word never makes a subject. A word is a run of letters and digits, as the index
-    /// splits it, so "Acme's" counts as "acme".
+    /// The paths in the scope's view holding the two rarest words of `text` that name something,
+    /// or the one when it names one: none when even those are held by more than `GROUP_NOTES`
+    /// notes and `GROUP_SHARE` of the view, so common words never make a subject. One word alone
+    /// is not enough: a newer note sharing a client's name may be about another of their matters.
+    /// A word is a run of letters and digits, as the index splits it, so "Acme's" counts as "acme".
     fn subject(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
-        let mut rarest: Option<HashSet<String>> = None;
+        let mut held: Vec<HashSet<String>> = Vec::new();
         let runs = text
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.chars().count() > 1);
         for word in runs {
             let holding = self.holding_all(word, config)?;
-            if !holding.is_empty() && rarest.as_ref().is_none_or(|r| holding.len() < r.len()) {
-                rarest = Some(holding);
+            if !holding.is_empty() {
+                held.push(holding);
             }
         }
-        let Some(rarest) = rarest else {
+        held.sort_by_key(HashSet::len);
+        let rarest = match held.as_slice() {
+            [] => None,
+            [one] => Some(one.clone()),
+            [first, second, ..] => Some(first.intersection(second).cloned().collect()),
+        };
+        let Some(subject) = rarest else {
             return Ok(HashSet::new());
         };
         let view: i64 = self.conn.query_row(
@@ -535,8 +542,9 @@ impl Index {
             [],
             |r| r.get(0),
         )?;
-        let common = rarest.len() > GROUP_NOTES && rarest.len() as f64 > GROUP_SHARE * view as f64;
-        Ok(if common { HashSet::new() } else { rarest })
+        let common =
+            subject.len() > GROUP_NOTES && subject.len() as f64 > GROUP_SHARE * view as f64;
+        Ok(if common { HashSet::new() } else { subject })
     }
 
     /// Within the hits on the question's subject, the newest is placed above the older ones that

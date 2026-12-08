@@ -313,3 +313,21 @@ fn the_count_is_over_the_searched_view() {
     );
     assert_eq!(marks(&shared), []);
 }
+
+/// A newer note holding the question's rarest word but not its next is about something else:
+/// it does not jump the notes on the subject.
+#[test]
+fn a_newer_note_sharing_only_the_rarest_word_is_left_in_place() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    f.put(
+        "price-list.md",
+        "---\ntitle: Kiln price list\ndate: 2026-11-28\n---\nThe kiln price for each load is NZ$40, listed on the shed door with the glaze prices.\n",
+    );
+    fillers(&f, "firing-", 3, "firing schedule");
+    fillers(&f, "price-", 6, "price");
+    let found = ask(&f, NOW);
+    at(&found, "price-list.md");
+    assert_eq!(hit(&found, OLD).older_than.as_deref(), Some(NEW));
+    assert_eq!(hit(&found, "price-list.md").older_than, None);
+}
