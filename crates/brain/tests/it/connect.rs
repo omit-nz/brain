@@ -645,3 +645,24 @@ fn status_says_when_the_hooks_were_never_connected() {
     let after = h.run(&["status"]);
     assert!(!after.contains("hooks are not connected"), "{after}");
 }
+
+#[test]
+fn the_plugin_starts_a_listener_in_every_session() {
+    let h = Home::new();
+    let exe = install(&h);
+    let stub = stub_claude();
+    let home = tempfile::tempdir().unwrap();
+    assert!(connect(&h, stub.path(), home.path()).status.success());
+    let monitors = json(plugin(&h).join("brain/monitors/monitors.json"));
+    let all = monitors.as_array().unwrap();
+    assert_eq!(all.len(), 1);
+    let m = all[0].as_object().unwrap();
+    assert_eq!(m["name"], "brain");
+    assert_eq!(
+        m["description"],
+        "brain: posts in rooms this session follows"
+    );
+    assert_eq!(m["command"], format!("'{}' listen", exe.display()));
+    // Unset, a monitor starts with every session.
+    assert!(!m.contains_key("when"));
+}
