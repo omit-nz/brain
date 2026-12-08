@@ -85,7 +85,7 @@ public func check(
         good = good && result.heard
     }
     if !good {
-        terminal.say("A silent side usually means this terminal lacks a permission: System Settings, Privacy & Security, Microphone, and Screen & System Audio Recording.")
+        terminal.say("A silent side usually means this terminal lacks a permission: \(permissionHint).")
     }
     return good ? 0 : 1
 }
