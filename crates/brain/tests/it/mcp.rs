@@ -1604,6 +1604,49 @@ fn an_overtaken_note_names_its_overtaker_to_the_ai_and_the_terminal() {
     assert!(said.contains("overtaken by r&d.md"), "{said}");
 }
 
+/// A newer note on an older one's subject is named on it, escaped as any vault text is.
+#[test]
+fn an_older_note_names_the_newer_to_the_ai_and_the_terminal() {
+    let h = indexed(&[
+        (
+            "kiln-price.md",
+            "---\ntitle: Kiln firing price\ndate: 2026-11-20\n---\nThe kiln firing price is NZ$40 a load.\n",
+        ),
+        (
+            "r&d.md",
+            "---\ntitle: Power costs\ndate: 2026-11-27\n---\nPower went up, so each kiln firing now costs NZ$55 a load: that is the price from here on.\n",
+        ),
+    ]);
+    let asked = "what is the kiln firing price";
+    let mut m = reranking(&h);
+    let (text, _) = m.text("search_my_brain", json!({"query": asked}));
+    assert!(text.contains("older_than=\"r&amp;d.md\""), "{text}");
+    let ort = std::env::var("ORT_DYLIB_PATH").unwrap();
+    let search = |args: &[&str]| {
+        let out = h
+            .brain()
+            .env("ORT_DYLIB_PATH", &ort)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let json: Value = serde_json::from_str(&search(&["search", "--json", asked])).unwrap();
+    assert_eq!(json["hits"][0]["path"], "r&d.md", "{json}");
+    assert_eq!(json["hits"][0]["older_than"], Value::Null);
+    assert_eq!(json["hits"][1]["older_than"], "r&d.md");
+    let said = search(&["search", asked]);
+    assert!(
+        said.contains("\n    newer on this subject: r&d.md"),
+        "{said}"
+    );
+}
+
 /// In bytes: about 8,000 tokens, the most any one tool may put into a session.
 const REPLY_BUDGET: usize = 32_000;
 

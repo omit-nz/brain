@@ -273,6 +273,9 @@ pub fn fence(hit: &Hit, source_newer: bool, room: usize) -> Option<String> {
     if let Some(by) = &hit.overtaken_by {
         attrs.push_str(&format!(" overtaken_by=\"{}\"", escape(by)));
     }
+    if let Some(newer) = &hit.older_than {
+        attrs.push_str(&format!(" older_than=\"{}\"", escape(newer)));
+    }
     if source_newer {
         attrs.push_str(" source_newer=\"true\"");
     }
