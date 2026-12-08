@@ -449,10 +449,7 @@ pub fn read_new<T>(
     let shown = &page.posts[..shown];
     let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
     save_seen(data, room, reader, &names, &seen, &files)?;
-    slips::keep_asked(
-        data,
-        shown.iter().filter_map(|p| slips::asked_of(p, reader)),
-    );
+    slips::read_by(data, reader, shown);
     Ok(out)
 }
 

@@ -1708,6 +1708,7 @@ fn no_tool_can_flood_a_session() {
         ("room_new", json!({})),
         ("room_new", json!({"room": "accented"})),
         ("room_read", json!({"room": "accented", "last": 50})),
+        ("room_read", json!({"as": huge})),
         ("capture", json!({"text": huge, "title": huge})),
         (
             "correct",
