@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use brain_platform::process::{Ended, Stderr, run_child, run_child_capped, system_path};
+use brain_platform::process::{Ended, Stderr, Stop, run_child, run_child_capped, system_path};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -52,6 +52,7 @@ fn a_child_gets_only_the_environment_it_is_given() {
         ],
         LIMIT,
         Stderr::Drop,
+        &Stop::default(),
     )
     .unwrap();
     assert!(matches!(ran.ended, Ended::Exit(0)), "{:?}", ran.ended);
@@ -71,12 +72,26 @@ fn a_child_gets_only_the_environment_it_is_given() {
 
 #[test]
 fn a_child_runs_in_an_empty_folder_of_its_own() {
-    let listed = run_child(&words(&["/bin/ls", "-A"]), &[], LIMIT, Stderr::Drop).unwrap();
+    let listed = run_child(
+        &words(&["/bin/ls", "-A"]),
+        &[],
+        LIMIT,
+        Stderr::Drop,
+        &Stop::default(),
+    )
+    .unwrap();
     assert!(matches!(listed.ended, Ended::Exit(0)), "{:?}", listed.ended);
     assert_eq!(String::from_utf8(listed.stdout).unwrap(), "");
 
     let folder = || {
-        let ran = run_child(&words(&["/bin/pwd"]), &[], LIMIT, Stderr::Drop).unwrap();
+        let ran = run_child(
+            &words(&["/bin/pwd"]),
+            &[],
+            LIMIT,
+            Stderr::Drop,
+            &Stop::default(),
+        )
+        .unwrap();
         assert!(matches!(ran.ended, Ended::Exit(0)), "{:?}", ran.ended);
         PathBuf::from(String::from_utf8(ran.stdout).unwrap().trim_end())
     };
@@ -102,6 +117,7 @@ fn the_time_limit_kills_the_process_group() {
         &path_only(),
         limit,
         Stderr::Drop,
+        &Stop::default(),
     )
     .unwrap();
     assert!(matches!(ran.ended, Ended::TimedOut), "{:?}", ran.ended);
@@ -122,6 +138,7 @@ fn a_finished_run_leaves_nothing_running() {
         &path_only(),
         LIMIT,
         Stderr::Drop,
+        &Stop::default(),
     )
     .unwrap();
     assert!(matches!(ran.ended, Ended::Exit(0)), "{:?}", ran.ended);
@@ -130,7 +147,7 @@ fn a_finished_run_leaves_nothing_running() {
 
 #[test]
 fn an_empty_command_is_refused() {
-    let Err(e) = run_child(&[], &[], LIMIT, Stderr::Drop) else {
+    let Err(e) = run_child(&[], &[], LIMIT, Stderr::Drop, &Stop::default()) else {
         panic!("an empty command ran");
     };
     assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
@@ -145,6 +162,7 @@ fn a_child_that_closes_its_output_is_still_timed() {
         &path_only(),
         limit,
         Stderr::Drop,
+        &Stop::default(),
     )
     .unwrap();
     assert!(matches!(ran.ended, Ended::TimedOut), "{:?}", ran.ended);
@@ -158,6 +176,7 @@ fn output_past_the_cap_ends_the_run() {
         &[],
         LIMIT,
         Stderr::Drop,
+        &Stop::default(),
         1024 * 1024,
     )
     .unwrap();
@@ -171,6 +190,7 @@ fn output_up_to_the_cap_is_kept() {
         &path_only(),
         LIMIT,
         Stderr::Drop,
+        &Stop::default(),
         5,
     )
     .unwrap();
@@ -180,9 +200,23 @@ fn output_up_to_the_cap_is_kept() {
 
 #[test]
 fn how_a_child_ended_is_kept() {
-    let exited = run_child(&script("exit 3", &[]), &[], LIMIT, Stderr::Drop).unwrap();
+    let exited = run_child(
+        &script("exit 3", &[]),
+        &[],
+        LIMIT,
+        Stderr::Drop,
+        &Stop::default(),
+    )
+    .unwrap();
     assert!(matches!(exited.ended, Ended::Exit(3)), "{:?}", exited.ended);
-    let killed = run_child(&script("kill -9 $$", &[]), &[], LIMIT, Stderr::Drop).unwrap();
+    let killed = run_child(
+        &script("kill -9 $$", &[]),
+        &[],
+        LIMIT,
+        Stderr::Drop,
+        &Stop::default(),
+    )
+    .unwrap();
     assert!(matches!(killed.ended, Ended::Signal), "{:?}", killed.ended);
 }
 
@@ -200,6 +234,7 @@ fn run_child_child() {
         &path_only(),
         LIMIT,
         stderr,
+        &Stop::default(),
     )
     .unwrap();
     println!("ran: {}", String::from_utf8(ran.stdout).unwrap());
@@ -241,4 +276,107 @@ fn a_child_reads_nothing_and_its_errors_go_where_asked() {
     assert!(stdout.contains("ran: \n"), "{stdout}");
     assert!(!stdout.contains("typed"), "{stdout}");
     assert!(stderr.contains("said-on-stderr"), "{stderr}");
+}
+
+#[test]
+fn a_stop_kills_a_run_and_everything_it_started() {
+    let owned = tempfile::tempdir().unwrap();
+    let pid_file = owned.path().join("background.pid");
+    let stop = Stop::default();
+    let stopper = stop.clone();
+    let pid = pid_file.clone();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        // Once the background sleep's pid is written whole.
+        while !std::fs::read_to_string(&pid).is_ok_and(|p| p.ends_with('\n')) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stopper.now();
+    });
+    let ran = run_child(
+        &script(
+            r#"sleep 30 & echo $! > "$1"; sleep 30"#,
+            &[pid_file.to_str().unwrap()],
+        ),
+        &path_only(),
+        LIMIT,
+        Stderr::Drop,
+        &stop,
+    )
+    .unwrap();
+    assert!(matches!(ran.ended, Ended::Signal), "{:?}", ran.ended);
+    assert!(started.elapsed() < LIMIT);
+    assert_gone(&pid_file);
+}
+
+#[test]
+fn a_run_stopped_before_it_starts_never_runs() {
+    let owned = tempfile::tempdir().unwrap();
+    let ran_file = owned.path().join("ran");
+    let stop = Stop::default();
+    stop.now();
+    let Err(e) = run_child(
+        &script(r#"touch "$1""#, &[ran_file.to_str().unwrap()]),
+        &path_only(),
+        LIMIT,
+        Stderr::Drop,
+        &stop,
+    ) else {
+        panic!("a stopped run ran");
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::Interrupted);
+    assert!(!ran_file.exists());
+}
+
+/// Run by `end_in_a_child`: listens for an end request, sends itself SIGTERM held or after a
+/// hold as `BRAIN_TEST_END` says, and prints what it saw if it is still there.
+#[test]
+#[ignore]
+fn end_request_child() {
+    use brain_platform::process::EndRequest;
+    let term = || {
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let end = EndRequest::listen().unwrap();
+    if std::env::var("BRAIN_TEST_END").unwrap() == "held" {
+        let _held = end.hold();
+        term();
+        println!("asked: {}", end.asked());
+    } else {
+        drop(end.hold());
+        term();
+        println!("still here");
+    }
+}
+
+/// `end_request_child` in `mode`: what it printed, and the signal that ended it.
+fn end_in_a_child(mode: &str) -> (String, Option<i32>) {
+    use std::os::unix::process::ExitStatusExt;
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "process::end_request_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("BRAIN_TEST_END", mode)
+        .output()
+        .unwrap();
+    (String::from_utf8(out.stdout).unwrap(), out.status.signal())
+}
+
+#[test]
+fn an_end_request_waits_for_a_hold_and_ends_the_process_after_it() {
+    let (printed, signal) = end_in_a_child("held");
+    assert!(printed.contains("asked: true"), "{printed}");
+    assert_eq!(signal, Some(15), "{printed}");
+}
+
+#[test]
+fn an_end_request_with_no_hold_ends_the_process_at_once() {
+    let (printed, signal) = end_in_a_child("after");
+    assert!(!printed.contains("still here"), "{printed}");
+    assert_eq!(signal, Some(15), "{printed}");
 }

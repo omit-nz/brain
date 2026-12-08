@@ -465,9 +465,10 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
             terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
         );
     }
+    let end = process::EndRequest::listen().context("listening for a stop")?;
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
-        if let Some(v) = serve(dirs, &clock, from_dir)? {
+        if let Some(v) = serve(dirs, &clock, from_dir, &end)? {
             break v;
         }
     };
@@ -480,10 +481,12 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
 
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
 /// returns: with the version it installed, or with nothing when the config names another vault.
+/// Asked to stop, it stops its sources and the process ends as it returns.
 fn serve(
     dirs: &Dirs,
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
+    end: &process::EndRequest,
 ) -> anyhow::Result<Option<String>> {
     let wait_for = |path: &Path| -> anyhow::Result<Lock> {
         if let Some(lock) = Lock::try_acquire(path)? {
@@ -523,6 +526,8 @@ fn serve(
         started => started?,
     };
     let home = std::env::home_dir().context("this computer names no home folder")?;
+    // Taken before the runner, so it ends after the runner has stopped every source it started.
+    let _stop_held = end.hold();
     let mut runner = feeds::Runner::start(home, env!("CARGO_PKG_VERSION"));
     let mut sources_said = None;
     let store = usage::store(dirs);
@@ -569,6 +574,11 @@ fn serve(
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
+        // The hold's end ends the process, once the runner has stopped its sources.
+        if end.asked() {
+            eprintln!("asked to stop; stopping the sources first");
+            return Ok(None);
+        }
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
             eprintln!("the vault has changed; starting over on it");
@@ -752,10 +762,7 @@ fn serve(
                 hours_said = said;
             }
         }
-        let sources = Store::open(&dirs.data).and_then(|store| {
-            runner.turn(&store, clock.now())?;
-            Ok(runner.next_due(&store, clock.now()))
-        });
+        let sources = Store::open(&dirs.data).and_then(|store| runner.turn(&store, clock.now()));
         let said = sources.as_ref().err().map(|e| format!("sources: {e:#}"));
         if said.is_some() && said != sources_said {
             eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));

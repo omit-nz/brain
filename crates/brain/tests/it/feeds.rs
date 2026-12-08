@@ -76,17 +76,8 @@ impl Sources {
         Connection::open(self.h.store_db()).unwrap()
     }
 
-    fn feed_text(&self, name: &str, column: &str) -> Option<String> {
-        self.store()
-            .query_row(
-                &format!("SELECT {column} FROM feeds WHERE name = ?1"),
-                [name],
-                |r| r.get(0),
-            )
-            .unwrap()
-    }
-
-    fn feed_number(&self, name: &str, column: &str) -> i64 {
+    /// The column `column` of the source `name`.
+    fn feed<T: rusqlite::types::FromSql>(&self, name: &str, column: &str) -> T {
         self.store()
             .query_row(
                 &format!("SELECT {column} FROM feeds WHERE name = ?1"),
@@ -176,7 +167,10 @@ fn a_run_takes_its_records_and_the_next_run_gets_the_cursor() {
     said(&d, "notes", "0 taken, 3 unchanged, 0 refused");
     let logged = s.logged("notes");
     assert_eq!(logged.lines().take(2).collect::<Vec<_>>(), ["", "c1"]);
-    assert_eq!(s.feed_text("notes", "cursor").as_deref(), Some("c1"));
+    assert_eq!(
+        s.feed::<Option<String>>("notes", "cursor").as_deref(),
+        Some("c1")
+    );
     let at: Vec<(String, String)> = s
         .store()
         .prepare("SELECT source_id, at FROM items ORDER BY source_id")
@@ -274,7 +268,7 @@ fn three_failures_are_named_once_in_the_brief_and_status() {
     let d = s.daemon(&[("BRAIN_TEST_MINUTE_MS", "20")]);
     until(
         "three failures",
-        || s.feed_number("flaky", "failed_runs") >= 3,
+        || s.feed::<i64>("flaky", "failed_runs") >= 3,
         || d.stderr(),
     );
     until("the notice", || s.notice().is_some(), || d.stderr());
@@ -304,41 +298,41 @@ fn a_crash_after_two_records_takes_nothing() {
     let d = s.daemon(&[]);
     said(&d, "crash", "failed, exit code 1");
     assert_eq!(s.items(), 0);
-    assert_eq!(s.feed_text("crash", "cursor").as_deref(), Some("c0"));
+    assert_eq!(
+        s.feed::<Option<String>>("crash", "cursor").as_deref(),
+        Some("c0")
+    );
 }
 
 #[test]
 fn a_failing_source_runs_once_per_every() {
     let s = Sources::new();
     s.add("failing", "echo run >> LOG\nexit 1", 5);
-    // macOS checks a new program the first time it runs, which can take longer than the margin
-    // this test times starts by.
+    // macOS checks a new program the first time it runs, which would delay the first start
+    // alone.
     std::process::Command::new(s.dir.path().join("failing"))
         .status()
         .unwrap();
     fs::remove_file(s.log("failing")).unwrap();
-    // The loop turns every 100 ms, so a source due again early would run again within the
-    // first 0.9 s.
+    // Due every 5 s; the loop turns every 100 ms, so a source due again early would run again
+    // well within the first 4.5 s.
     let d = s.daemon(&[
-        ("BRAIN_TEST_MINUTE_MS", "200"),
+        ("BRAIN_TEST_MINUTE_MS", "1000"),
         ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
     ]);
+    let tried = || s.feed::<Option<String>>("failing", "last_tried");
+    until("the first run", || tried().is_some(), || d.stderr());
+    // Timed from the daemon's own stamp of the first start.
+    let first: jiff::Timestamp = tried().unwrap().parse().unwrap();
+    let at = |ms: i64| first + jiff::SignedDuration::from_millis(ms);
     let runs = || s.logged("failing").lines().count();
-    // Looked for closely, so the first run is timed from when it started.
-    let started = Instant::now();
-    while runs() == 0 {
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "{}",
-            d.stderr()
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let first = Instant::now();
-    std::thread::sleep(Duration::from_millis(900).saturating_sub(first.elapsed()));
+    // A time already past is no wait.
+    std::thread::sleep(
+        Duration::try_from(at(4500).duration_since(SystemClock.now())).unwrap_or_default(),
+    );
     assert_eq!(runs(), 1, "{}", d.stderr());
-    while runs() < 2 && first.elapsed() < Duration::from_millis(2500) {
-        std::thread::sleep(Duration::from_millis(20));
+    while runs() < 2 && SystemClock.now() < at(12_000) {
+        std::thread::sleep(Duration::from_millis(100));
     }
     assert!(runs() >= 2, "{}", d.stderr());
 }
@@ -358,7 +352,7 @@ fn a_held_source_runs_again_after_an_update() {
     let d = s.daemon(&[("BRAIN_TEST_VERSION", "0.0.1")]);
     until(
         "the hold",
-        || s.feed_text("newer", "held_newer").as_deref() == Some("0.0.1"),
+        || s.feed::<Option<String>>("newer", "held_newer").as_deref() == Some("0.0.1"),
         || d.stderr(),
     );
     until("the notice", || s.notice().is_some(), || d.stderr());
@@ -376,7 +370,7 @@ fn a_held_source_runs_again_after_an_update() {
         ("BRAIN_TEST_MINUTE_MS", "20"),
     ]);
     said(&d, "newer", "1 taken, 0 unchanged, 0 refused");
-    assert_eq!(s.feed_text("newer", "held_newer"), None);
+    assert_eq!(s.feed::<Option<String>>("newer", "held_newer"), None);
     until("the withdrawal", || s.notice().is_none(), || d.stderr());
 }
 
@@ -440,7 +434,7 @@ fn a_restored_store_holds_its_sources() {
         store::restore(&s.data(), today).unwrap(),
         store::Restored::FromCopy(_)
     ));
-    assert_eq!(s.feed_number("kept", "held_restored"), 1);
+    assert_eq!(s.feed::<i64>("kept", "held_restored"), 1);
     // The loop turns every 100 ms and the source is due each second.
     let d = s.daemon(&[
         ("BRAIN_TEST_MINUTE_MS", "200"),
@@ -473,11 +467,11 @@ fn a_run_the_store_cannot_keep_counts_as_failed() {
     said(&d, "unkept", "failed, brain could not keep its run");
     until(
         "three failures",
-        || s.feed_number("unkept", "failed_runs") >= 3,
+        || s.feed::<i64>("unkept", "failed_runs") >= 3,
         || d.stderr(),
     );
     assert_eq!(s.items(), 0);
-    assert_eq!(s.feed_text("unkept", "cursor"), None);
+    assert_eq!(s.feed::<Option<String>>("unkept", "cursor"), None);
     until("the notice", || s.notice().is_some(), || d.stderr());
     let status = s.h.run(&["status"]);
     assert!(status.contains("brain could not keep its run"), "{status}");
@@ -489,7 +483,7 @@ fn each_way_a_run_ends_is_kept() {
     let ends = [
         ("exits", "exit 3", "exit code 3"),
         ("killed", "kill -9 $$", "killed by a signal"),
-        ("slow", "sleep 30", "timed out"),
+        ("slow", "sleep 300", "timed out"),
         ("loud", "head -c 70000000 /dev/zero", "too much output"),
         (
             "binary",
@@ -502,15 +496,22 @@ fn each_way_a_run_ends_is_kept() {
     }
     let missing = s.dir.path().join("no-such-program");
     s.add_command("missing", &[missing.to_str().unwrap()], 15);
-    let d = s.daemon(&[("BRAIN_TEST_SOURCE_LIMIT_MS", "3000")]);
+    // Long enough that a new script's first run, which macOS checks, never reads as a time-out.
+    let d = s.daemon(&[("BRAIN_TEST_SOURCE_LIMIT_MS", "10000")]);
     let all = ends
         .iter()
         .map(|&(name, _, end)| (name, end))
         .chain([("missing", "could not start")]);
+    let missing_said = "source missing: could not start: No such file or directory";
+    until(
+        missing_said,
+        || d.stderr().contains(missing_said),
+        || d.stderr(),
+    );
     for (name, end) in all {
         said(&d, name, &format!("failed, {end}"));
         assert_eq!(
-            s.feed_text(name, "last_end").as_deref(),
+            s.feed::<Option<String>>(name, "last_end").as_deref(),
             Some(end),
             "{name}"
         );
@@ -543,7 +544,10 @@ fn a_run_whose_source_changed_is_not_taken() {
         .unwrap();
     said(&d, "moving", "not taken, the source changed while it ran");
     assert_eq!(s.items(), 0);
-    assert_eq!(s.feed_text("moving", "cursor").as_deref(), Some("moved"));
+    assert_eq!(
+        s.feed::<Option<String>>("moving", "cursor").as_deref(),
+        Some("moved")
+    );
 }
 
 #[test]
@@ -584,4 +588,109 @@ fn a_running_source_is_not_started_again() {
     );
     std::thread::sleep(Duration::from_millis(2000));
     assert_eq!(s.logged("long").lines().count(), 1, "{}", d.stderr());
+}
+
+#[test]
+fn a_run_that_panics_is_counted_and_runs_again() {
+    let s = Sources::new();
+    s.add("panics", &format!("echo run >> LOG\n{}", cursor("c")), 5);
+    let d = s.daemon(&[
+        ("BRAIN_TEST_RUN_PANICS", "1"),
+        ("BRAIN_TEST_MINUTE_MS", "20"),
+    ]);
+    until(
+        "two counted runs",
+        || s.feed::<i64>("panics", "failed_runs") >= 2,
+        || d.stderr(),
+    );
+    assert_eq!(
+        s.feed::<Option<String>>("panics", "last_end").as_deref(),
+        Some("brain could not keep its run")
+    );
+    assert!(s.logged("panics").lines().count() >= 2);
+}
+
+#[test]
+fn a_source_running_when_the_daemon_starts_over_is_killed() {
+    let s = Sources::new();
+    let pid = s.dir.path().join("pid");
+    s.add(
+        "sleeper",
+        &format!(
+            "echo $$ > '{}.new'\nmv '{0}.new' '{0}'\nexec sleep 300",
+            pid.display()
+        ),
+        15,
+    );
+    let d = s.daemon(&[]);
+    until("the run", || pid.exists(), || d.stderr());
+    let pid = fs::read_to_string(&pid).unwrap();
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(alive());
+    let next = tempfile::tempdir().unwrap();
+    s.h.run(&[
+        "init",
+        "--me",
+        "robin",
+        "--vault",
+        next.path().to_str().unwrap(),
+    ]);
+    until(
+        "the start over",
+        || d.stderr().contains("starting over"),
+        || d.stderr(),
+    );
+    until("the source killed", || !alive(), || d.stderr());
+}
+
+#[test]
+fn a_stop_ends_every_running_source() {
+    let s = Sources::new();
+    let pid = s.dir.path().join("pid");
+    s.add(
+        "sleeper",
+        &format!(
+            "echo $$ > '{}.new'\nmv '{0}.new' '{0}'\nexec sleep 300",
+            pid.display()
+        ),
+        15,
+    );
+    let mut d = s.daemon(&[]);
+    until("the run", || pid.exists(), || d.stderr());
+    let pid = fs::read_to_string(&pid).unwrap();
+    let alive = |pid: &str| {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(alive(&pid));
+    let daemon = d.pid().to_string();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-TERM", &daemon])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let stopped = Instant::now();
+    while d.ended().is_none() {
+        assert!(
+            stopped.elapsed() < Duration::from_secs(20),
+            "{}",
+            d.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(d.stderr().contains("asked to stop"), "{}", d.stderr());
+    assert!(!alive(&pid), "{}", d.stderr());
 }

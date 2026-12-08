@@ -5,7 +5,8 @@ use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,56 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
     }
 }
 
+/// A request that this process end: SIGTERM on Unix, which `brain stop` sends through launchd.
+/// While a `Hold` lasts, a request only marks itself `asked`, so the holder can stop what it
+/// started; at any other time, and once a hold ends after one came, the process ends as the
+/// request would end it.
+pub struct EndRequest {
+    asked: Arc<AtomicBool>,
+    at_once: Arc<AtomicBool>,
+}
+
+/// Defers an `EndRequest` while it lives.
+pub struct Hold<'a>(&'a EndRequest);
+
+impl EndRequest {
+    /// Windows sends no SIGTERM: a stopped program there is ended outright.
+    pub fn listen() -> io::Result<EndRequest> {
+        let request = EndRequest {
+            asked: Arc::new(AtomicBool::new(false)),
+            at_once: Arc::new(AtomicBool::new(true)),
+        };
+        #[cfg(unix)]
+        {
+            use signal_hook::consts::SIGTERM;
+            signal_hook::flag::register_conditional_default(SIGTERM, request.at_once.clone())?;
+            signal_hook::flag::register(SIGTERM, request.asked.clone())?;
+        }
+        Ok(request)
+    }
+
+    pub fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    pub fn hold(&self) -> Hold<'_> {
+        self.at_once.store(false, Ordering::SeqCst);
+        Hold(self)
+    }
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.0.at_once.store(true, Ordering::SeqCst);
+        // A request the holder did not get to is not lost.
+        #[cfg(unix)]
+        if self.0.asked() {
+            signal_hook::low_level::emulate_default_handler(signal_hook::consts::SIGTERM)
+                .expect("SIGTERM has a default action");
+        }
+    }
+}
+
 /// The most standard output `run_child` keeps before it ends the run.
 pub const OUTPUT_CAP_BYTES: usize = 64 * 1024 * 1024;
 
@@ -60,18 +111,47 @@ pub struct Ran {
     pub stdout: Vec<u8>,
 }
 
+/// Ends a run of `run_child` from another thread, as its time limit does: a run going on is
+/// killed, and one not started yet is refused. Once the run is over it does nothing.
+#[derive(Clone, Default)]
+pub struct Stop(Arc<Mutex<Running>>);
+
+#[derive(Default)]
+enum Running {
+    #[default]
+    NotYet,
+    Child(Child),
+    Over,
+}
+
+impl Stop {
+    pub fn now(&self) {
+        let mut running = self.lock();
+        match &mut *running {
+            Running::NotYet => *running = Running::Over,
+            Running::Child(child) => kill(child),
+            Running::Over => {}
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Running> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Runs `command[0]` with the rest as its arguments, no shell, with only `envs` for an
 /// environment, nothing on its standard input and a new empty folder of its own as its working
-/// folder, removed after the run. Past `limit`, or past `OUTPUT_CAP_BYTES` of output, the child
-/// is killed; on Unix every process it started is killed when the run ends, however it ends. An
-/// empty `command` is refused.
+/// folder, removed after the run. Past `limit`, past `OUTPUT_CAP_BYTES` of output, or on `stop`,
+/// the child is killed; on Unix every process it started is killed when the run ends, however it
+/// ends. An empty `command` is refused, and so is a run `stop` ended before it started.
 pub fn run_child(
     command: &[String],
     envs: &[(&str, OsString)],
     limit: Duration,
     stderr: Stderr,
+    stop: &Stop,
 ) -> io::Result<Ran> {
-    run_child_capped(command, envs, limit, stderr, OUTPUT_CAP_BYTES)
+    run_child_capped(command, envs, limit, stderr, stop, OUTPUT_CAP_BYTES)
 }
 
 /// `run_child` with the output cap as an argument, so a test can reach it without 64 MiB.
@@ -80,6 +160,7 @@ pub fn run_child_capped(
     envs: &[(&str, OsString)],
     limit: Duration,
     stderr: Stderr,
+    stop: &Stop,
     cap: usize,
 ) -> io::Result<Ran> {
     let Some((program, args)) = command.split_first() else {
@@ -102,9 +183,18 @@ pub fn run_child_capped(
         });
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut run, 0);
+    let mut running = stop.lock();
+    if matches!(*running, Running::Over) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "stopped before it started",
+        ));
+    }
     let mut child = run.spawn()?;
     let deadline = Instant::now() + limit;
     let out = child.stdout.take().expect("standard output is piped");
+    *running = Running::Child(child);
+    drop(running);
     let (sent, read) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -120,7 +210,11 @@ pub fn run_child_capped(
                 return Ok((Ended::TooMuchOutput, Vec::new()));
             }
             loop {
-                if let Some(status) = child.try_wait()? {
+                let status = match &mut *stop.lock() {
+                    Running::Child(child) => child.try_wait()?,
+                    _ => unreachable!("only the run itself lets go of its child"),
+                };
+                if let Some(status) = status {
                     return Ok((status.code().map_or(Ended::Signal, Ended::Exit), stdout));
                 }
                 if Instant::now() >= deadline {
@@ -132,7 +226,9 @@ pub fn run_child_capped(
         Err(_) => Ok((Ended::TimedOut, Vec::new())),
     };
     // Every run ends with its group killed, so nothing it started outlives it.
-    kill(&mut child);
+    if let Running::Child(mut child) = std::mem::replace(&mut *stop.lock(), Running::Over) {
+        kill(&mut child);
+    }
     let (ended, stdout) = ran?;
     Ok(Ran { ended, stdout })
 }

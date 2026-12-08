@@ -1,17 +1,19 @@
 //! Sources: each due source's program run on a thread of its own, and each finished run taken
 //! into the store by the daemon loop, so a slow source never delays another or a save.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::OsString;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
+use anyhow::Context;
 use brain::out::terminal;
 use brain_index::items::{self, End, FLOOD, Outcome, Run, read_run};
 use brain_index::store::{Feed, SOURCES, Store};
-use brain_platform::process::{self, Ended, Ran, Stderr};
+use brain_platform::process::{self, Ended, Ran, Stderr, Stop};
 use jiff::Timestamp;
 
 use crate::daemon::test_ms;
@@ -34,7 +36,8 @@ struct Finished {
 pub struct Runner {
     home: PathBuf,
     version: String,
-    running: HashSet<i64>,
+    /// The sources running, each with what ends its run.
+    running: HashMap<i64, Stop>,
     sent: Sender<Finished>,
     finished: Receiver<Finished>,
 }
@@ -52,10 +55,15 @@ fn minute() -> Duration {
     test_ms("BRAIN_TEST_MINUTE_MS").unwrap_or(Duration::from_secs(60))
 }
 
+/// Whether `feed` printed what the brain at `version` does not know; a later brain runs it again.
+fn held_newer(feed: &Feed, version: &str) -> bool {
+    feed.held_newer.as_deref() == Some(version)
+}
+
 /// How long until `feed` is due, zero when it is; `None` while it is held. A clock set back
 /// before its last start leaves it due, so no source waits out the gap.
 fn due_in(feed: &Feed, version: &str, now: Timestamp) -> Option<Duration> {
-    if feed.held_restored || feed.held_newer.as_deref() == Some(version) {
+    if feed.held_restored || held_newer(feed, version) {
         return None;
     }
     let every = minute() * feed.every_mins.max(LEAST_MINS);
@@ -67,17 +75,20 @@ fn due_in(feed: &Feed, version: &str, now: Timestamp) -> Option<Duration> {
 
 /// What the person is told of the sources: one line for each that keeps failing, is held, or
 /// flooded.
-fn notice(feeds: &[Feed]) -> Vec<String> {
+fn notice(feeds: &[Feed], version: &str) -> anyhow::Result<Vec<String>> {
     let mut lines = Vec::new();
     for feed in feeds {
         let name = &feed.name;
         if feed.failed_runs >= FAILED_TO_SAY {
-            let end = feed.last_end.as_deref().unwrap_or_default();
+            let end = feed
+                .last_end
+                .as_deref()
+                .with_context(|| format!("the source {name} failed with no end kept"))?;
             lines.push(format!(
                 "the source {name} keeps failing; how its last run ended: {end}"
             ));
         }
-        if feed.held_newer.is_some() {
+        if held_newer(feed, version) {
             lines.push(format!(
                 "the source {name} printed what this brain does not know, so it needs a brain update"
             ));
@@ -93,7 +104,7 @@ fn notice(feeds: &[Feed]) -> Vec<String> {
             ));
         }
     }
-    lines
+    Ok(lines)
 }
 
 impl Runner {
@@ -108,15 +119,16 @@ impl Runner {
         Runner {
             home,
             version,
-            running: HashSet::new(),
+            running: HashMap::new(),
             sent,
             finished,
         }
     }
 
     /// Takes every finished run, starts every due source, and says the sources that need the
-    /// person. Never waits on a run.
-    pub fn turn(&mut self, store: &Store, now: Timestamp) -> anyhow::Result<()> {
+    /// person; then how long until a source is due, `None` when none will be. Never waits on a
+    /// run.
+    pub fn turn(&mut self, store: &Store, now: Timestamp) -> anyhow::Result<Option<Duration>> {
         for run in self.finished.try_iter() {
             self.running.remove(&run.feed);
             let from = run.started_from.as_deref();
@@ -139,60 +151,72 @@ impl Runner {
             };
             eprintln!("{}", terminal(&format!("source {}: {said}", run.name)));
         }
-        let feeds = store.feeds()?;
-        for feed in &feeds {
-            if !self.running.contains(&feed.id)
+        let mut feeds = store.feeds()?;
+        for feed in &mut feeds {
+            if !self.running.contains_key(&feed.id)
                 && due_in(feed, &self.version, now) == Some(Duration::ZERO)
             {
                 // Before it runs, so a run that cannot be taken never makes it due again early.
                 store.tried(feed.id, now)?;
+                feed.last_tried = Some(now);
                 self.run(feed.clone(), store.item_key()?);
             }
         }
-        match notice(&feeds).join("\n") {
-            lines if lines.is_empty() => store.withdraw(SOURCES),
-            lines => store.raise(SOURCES, &lines),
+        match notice(&feeds, &self.version)?.join("\n") {
+            lines if lines.is_empty() => store.withdraw(SOURCES)?,
+            lines => store.raise(SOURCES, &lines)?,
         }
+        Ok(self.soonest(&feeds, now))
     }
 
-    /// How long until a source not running is due, or one running falls due; `None` when none
-    /// will be. A run that outlasts its source's every is waited for, not polled.
-    pub fn next_due(&self, store: &Store, now: Timestamp) -> Option<Duration> {
-        self.soonest(&store.feeds().ok()?, now)
-    }
-
+    /// How long until a source not running is due, or one running falls due. A run that
+    /// outlasts its source's every is waited for, not polled.
     fn soonest(&self, feeds: &[Feed], now: Timestamp) -> Option<Duration> {
         feeds
             .iter()
             .filter_map(|feed| {
                 let left = due_in(feed, &self.version, now)?;
-                (!left.is_zero() || !self.running.contains(&feed.id)).then_some(left)
+                (!left.is_zero() || !self.running.contains_key(&feed.id)).then_some(left)
             })
             .min()
     }
 
     /// Runs `feed` once on a thread of its own, read there with `key`, its end sent to the loop.
     fn run(&mut self, feed: Feed, key: [u8; 32]) {
-        self.running.insert(feed.id);
+        let stop = Stop::default();
+        self.running.insert(feed.id, stop.clone());
         let env = env(&self.home, feed.cursor.as_deref());
         let sent = self.sent.clone();
         let limit = test_ms("BRAIN_TEST_SOURCE_LIMIT_MS").unwrap_or(LIMIT);
         thread::spawn(move || {
-            let ran = match process::run_child(&feed.command, &env, limit, Stderr::Drop) {
-                Ok(Ran {
-                    ended: Ended::Exit(0),
-                    stdout,
-                }) => String::from_utf8(stdout)
-                    .map(|out| read_run(&out, &key))
-                    .map_err(|_| End::Unreadable),
-                Ok(Ran { ended, .. }) => Err(match ended {
-                    Ended::Exit(code) => End::Exit(code),
-                    Ended::Signal => End::Signal,
-                    Ended::TimedOut => End::TimedOut,
-                    Ended::TooMuchOutput => End::TooMuchOutput,
-                }),
-                Err(_) => Err(End::NotStarted),
+            let ran = || {
+                let ran = match process::run_child(&feed.command, &env, limit, Stderr::Drop, &stop)
+                {
+                    Ok(Ran {
+                        ended: Ended::Exit(0),
+                        stdout,
+                    }) => String::from_utf8(stdout)
+                        .map(|out| read_run(&out, &key))
+                        .map_err(|_| End::Unreadable),
+                    Ok(Ran { ended, .. }) => Err(match ended {
+                        Ended::Exit(code) => End::Exit(code),
+                        Ended::Signal => End::Signal,
+                        Ended::TimedOut => End::TimedOut,
+                        Ended::TooMuchOutput => End::TooMuchOutput,
+                    }),
+                    Err(e) => {
+                        let said = format!("source {}: could not start: {e}", feed.name);
+                        eprintln!("{}", terminal(&said));
+                        Err(End::NotStarted)
+                    }
+                };
+                if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_RUN_PANICS").is_some() {
+                    panic!("BRAIN_TEST_RUN_PANICS is set");
+                }
+                ran
             };
+            // A panic is said by the panic hook and counted here, so the source runs again.
+            let ran = catch_unwind(AssertUnwindSafe(ran)).unwrap_or(Err(End::NotKept));
             // The loop has gone only when the daemon is going too.
             let _ = sent.send(Finished {
                 feed: feed.id,
@@ -201,6 +225,15 @@ impl Runner {
                 ran,
             });
         });
+    }
+}
+
+/// Whatever ends the daemon's work, no source it started runs on without its time limit.
+impl Drop for Runner {
+    fn drop(&mut self) {
+        for stop in self.running.values() {
+            stop.now();
+        }
     }
 }
 
@@ -292,7 +325,7 @@ mod tests {
             r.soonest(&[later.clone(), sooner.clone()], now()),
             Some(Duration::from_secs(60))
         );
-        r.running.insert(2);
+        r.running.insert(2, Stop::default());
         assert_eq!(
             r.soonest(&[later.clone(), sooner.clone()], now()),
             Some(Duration::from_secs(60))
@@ -315,7 +348,11 @@ mod tests {
         let mut failing = feed(1);
         failing.failed_runs = FAILED_TO_SAY - 1;
         failing.last_end = Some("exit code 3".into());
-        assert!(notice(std::slice::from_ref(&failing)).is_empty());
+        assert!(
+            notice(std::slice::from_ref(&failing), "1.2.3")
+                .unwrap()
+                .is_empty()
+        );
         failing.failed_runs = FAILED_TO_SAY;
         let mut newer = feed(2);
         newer.held_newer = Some("1.2.3".into());
@@ -324,7 +361,7 @@ mod tests {
         let mut flooded = feed(4);
         flooded.flooded = true;
         assert_eq!(
-            notice(&[failing, newer, restored, flooded, feed(5)]),
+            notice(&[failing, newer, restored, flooded, feed(5)], "1.2.3").unwrap(),
             [
                 "the source source1 keeps failing; how its last run ended: exit code 3",
                 "the source source2 printed what this brain does not know, so it needs a brain update",
@@ -332,6 +369,20 @@ mod tests {
                 "the source source4 printed more than 10000 records in its last run",
             ]
         );
+    }
+
+    #[test]
+    fn a_hold_from_an_older_version_is_not_said() {
+        let mut f = feed(1);
+        f.held_newer = Some("1.2.2".into());
+        assert!(notice(&[f], "1.2.3").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failing_source_with_no_end_kept_is_an_error() {
+        let mut f = feed(1);
+        f.failed_runs = FAILED_TO_SAY;
+        assert!(notice(&[f], "1.2.3").is_err());
     }
 
     #[test]
