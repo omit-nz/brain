@@ -61,7 +61,7 @@ pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
 /// A letter that is not a modifier or a filler, or a digit.
 fn is_name_char(c: char) -> bool {
     use GeneralCategory::*;
-    !is_silent_letter(c)
+    !is_silent(c)
         && matches!(
             get_general_category(c),
             UppercaseLetter
@@ -74,9 +74,11 @@ fn is_name_char(c: char) -> bool {
         )
 }
 
-/// A letter folding drops: a modifier (an okina is an apostrophe to the person typing it) or one
-/// of the Hangul fillers, which show as nothing. Being a letter, it never parts a word.
-pub(super) fn is_silent_letter(c: char) -> bool {
+/// What folding drops that never parts a word: a modifier letter (an okina is an apostrophe to
+/// the person typing it), a Hangul filler, or a format character (a zero-width space, a soft
+/// hyphen, a joiner). Each shows as nothing or as part of a letter.
+pub(super) fn is_silent(c: char) -> bool {
+    use GeneralCategory::*;
     matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
-        || matches!(get_general_category(c), GeneralCategory::ModifierLetter)
+        || matches!(get_general_category(c), ModifierLetter | Format)
 }

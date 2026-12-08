@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::name::is_silent_letter;
+use super::name::is_silent;
 use super::{Name, fold_chars};
 use crate::store::Store;
 
@@ -137,11 +137,11 @@ pub fn names_in(held: &HeldNames, text: &str) -> Vec<Name> {
         .collect()
 }
 
-/// Folded words, split at every character that is not a letter or a digit. Marks and the letters
-/// folding drops go before the split, so `In\u{303}igo` and `Ka\u{2bb}iulani` stay one word, as
-/// a name holds them.
+/// Folded words, split at every character that is not a letter or a digit. Marks and what folding
+/// drops silently go before the split, so `In\u{303}igo`, `Ka\u{2bb}iulani` and `B\u{200b}o`
+/// stay one word, as a name holds them.
 fn words(text: &str) -> Vec<String> {
-    fold_chars(text, |c| if is_silent_letter(c) { "" } else { " " })
+    fold_chars(text, |c| if is_silent(c) { "" } else { " " })
         .split_whitespace()
         .map(str::to_owned)
         .collect()

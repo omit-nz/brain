@@ -78,7 +78,16 @@ fn dim(v: &str) -> Line {
 
 #[test]
 fn a_dimension_that_looks_like_an_email_is_refused() {
-    assert!(matches!(dim("ana@shop.example"), Line::Bad { .. }));
+    for v in [
+        "ana@shop.example",
+        "Ana Ruiz <ana@shop.example>",
+        "ana@shop.example.",
+        "ana@shop.example ",
+        "ana@my-shop.example",
+        "ana\u{FF20}shop.example",
+    ] {
+        assert!(matches!(dim(v), Line::Bad { .. }), "{v}");
+    }
 }
 
 #[test]
@@ -89,6 +98,11 @@ fn a_dimension_that_looks_like_a_phone_number_is_refused() {
         "(09) 555-1234",
         "555-1234",
         "0215551234",
+        "021\u{A0}555\u{A0}1234",
+        "555\u{2013}1234",
+        "\u{FF15}\u{FF15}\u{FF15}-\u{FF11}\u{FF12}\u{FF13}\u{FF14}",
+        "tel:+64215551234",
+        "tel:5551234",
     ] {
         assert!(matches!(dim(v), Line::Bad { .. }), "{v}");
     }
@@ -109,6 +123,18 @@ fn ordinary_labels_are_kept_as_sent() {
         "@team",
     ] {
         assert!(matches!(dim(v), Line::Record(_)), "{v}");
+    }
+}
+
+#[test]
+fn an_id_a_fence_would_change_is_refused() {
+    assert!(matches!(
+        one(r#"{"id":"a","rev":1,"at":null}"#),
+        Line::Record(_)
+    ));
+    for id in ["a<b", "a>b", "a\\\"b"] {
+        let line = format!(r#"{{"id":"{id}","rev":1,"at":null}}"#);
+        assert!(matches!(one(&line), Line::Bad { .. }), "{line}");
     }
 }
 
@@ -386,10 +412,11 @@ fn labels_at_the_edges_of_the_rules() {
         "shop@1.4.20",
         "555-123",
         "+1234567890123456",
+        "shop@1.4.2.",
     ] {
         assert!(matches!(dim(v), Line::Record(_)), "{v}");
     }
-    for v in ["a@b@shop.example", "+6421555", "2026-12-0"] {
+    for v in ["a@b@shop.example", "+6421555", "2026-12-0", "(09)-55-51234"] {
         assert!(matches!(dim(v), Line::Bad { .. }), "{v}");
     }
 }
@@ -866,6 +893,29 @@ fn points_are_kept_through_revisions_and_overlaps_refused() {
 }
 
 #[test]
+fn points_of_two_series_are_kept_apart() {
+    let f = Feeds::new();
+    let errors = f.add("errors", false);
+    let second = f.add("second", false);
+    let at = "2026-12-07T12:00:00Z";
+    let mut admin = point(1, at, "PT1H", 2.0);
+    admin["id"] = "admin".into();
+    admin["measures"][0]["dims"] = json!({"app": "admin"});
+    let mut crashes = point(1, at, "PT1H", 3.0);
+    crashes["id"] = "crashes".into();
+    crashes["measures"][0]["name"] = "crashes".into();
+    for (feed, p) in [
+        (errors, point(1, at, "PT1H", 1.0)),
+        (errors, admin),
+        (errors, crashes),
+        (second, point(1, at, "PT1H", 4.0)),
+    ] {
+        assert_eq!(f.take(feed, &[p]), taken(1));
+    }
+    assert_eq!(f.count("SELECT count(*) FROM item_measures"), 4);
+}
+
+#[test]
 fn a_point_from_a_higher_rev_takes_its_value() {
     let f = Feeds::new();
     let feed = f.add("errors", false);
@@ -1070,6 +1120,7 @@ fn names_in_finds_held_names_of_others_as_whole_words() {
         ("p3", "--", "person"),
         ("p4", "I\u{f1}igo Ek", "person"),
         ("p5", "Ka\u{2bb}iulani Ek", "person"),
+        ("p6", "Di\u{2060}a Ek", "person"),
     ] {
         sql.execute(
             "INSERT INTO people VALUES (?1, ?2, ?3, 'user', ?4)",
@@ -1097,6 +1148,9 @@ fn names_in_finds_held_names_of_others_as_whole_words() {
     assert_eq!(found("In\u{303}igo Ek"), ["I\u{f1}igo Ek"]);
     assert_eq!(found("Kaiulani Ek"), ["Ka\u{2bb}iulani Ek"]);
     assert_eq!(found("B\u{3164}o Ek"), ["Bo Ek"]);
+    assert_eq!(found("B\u{200B}o Ek"), ["Bo Ek"]);
+    assert_eq!(found("Bo E\u{AD}k"), ["Bo Ek"]);
+    assert_eq!(found("Dia Ek"), ["Di\u{2060}a Ek"]);
 }
 
 #[test]

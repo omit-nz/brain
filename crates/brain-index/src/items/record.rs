@@ -9,6 +9,8 @@ use jiff::tz::TimeZone;
 use jiff::{SpanRound, Timestamp, Unit};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use unicode_general_category::{GeneralCategory, get_general_category};
+use unicode_normalization::UnicodeNormalization;
 
 pub const GIST_WORDS: usize = 60;
 pub const TITLE_CHARS: usize = 120;
@@ -410,7 +412,9 @@ fn dim(name: &str, v: &Value) -> Result<(String, String), Refused> {
     let label = short(Some(v), LABEL_CHARS).ok_or(Bad(
         "a dimension's value is not text of at most 120 characters",
     ))?;
-    if email(&label) || phone(&label) {
+    // Read as a person sees it: a full-width digit is a digit and a no-break space a space.
+    let seen: String = label.nfkc().collect();
+    if email(&seen) || phone(&seen) {
         return Err(Bad(
             "a dimension's value looks like an email or a phone number",
         ));
@@ -418,10 +422,16 @@ fn dim(name: &str, v: &Value) -> Result<(String, String), Refused> {
     Ok((name.to_owned(), label))
 }
 
-/// `ana@shop.example`, and not `shop@1.4.2`: the address must end in a name of letters.
+/// `ana@shop.example` anywhere in the label, as in `Ana <ana@shop.example>.`, and not
+/// `shop@1.4.2`: something before the `@`, and after it an address ending in a name of letters.
 fn email(label: &str) -> bool {
-    label.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty()
+    label.match_indices('@').any(|(at, _)| {
+        let domain = label[at + 1..]
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-')))
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        at > 0
             && domain.rsplit_once('.').is_some_and(|(_, last)| {
                 last.chars().count() >= 2 && last.chars().all(char::is_alphabetic)
             })
@@ -429,25 +439,30 @@ fn email(label: &str) -> bool {
 }
 
 /// 7 to 15 digits after spaces, dashes and brackets go, with a sign of a phone number about
-/// them: a leading `+`, a separator, or 9 or more digits. A date is not one, and since `.` is not
-/// a separator, neither is a version.
+/// them: a leading `tel:` or `+`, a separator, or 9 or more digits. A date is not one, and since
+/// `.` is not a separator, neither is a version.
 fn phone(label: &str) -> bool {
     let date = label.len() >= 10
         && label.bytes().take(10).enumerate().all(|(i, b)| match i {
             4 | 7 => b == b'-',
             _ => b.is_ascii_digit(),
         });
-    let digits: String = label
+    let number = label.strip_prefix("tel:").unwrap_or(label);
+    let digits: Vec<char> = number
         .strip_prefix('+')
-        .unwrap_or(label)
+        .unwrap_or(number)
         .chars()
-        .filter(|c| !matches!(c, ' ' | '-' | '(' | ')'))
+        .filter(|&c| {
+            !(c.is_whitespace()
+                || matches!(c, '(' | ')')
+                || get_general_category(c) == GeneralCategory::DashPunctuation)
+        })
         .collect();
-    // A removed `+` or separator leaves fewer characters than the label had.
-    let marked = digits.len() < label.len();
+    // A removed prefix or separator leaves fewer characters than the label had.
+    let marked = digits.len() < label.chars().count();
     !date
         && (7..=15).contains(&digits.len())
-        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.iter().all(char::is_ascii_digit)
         && (marked || digits.len() >= 9)
 }
 
