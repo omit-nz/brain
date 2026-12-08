@@ -4,7 +4,7 @@
 
 ## Result
 
-Neither of brain's bundled models joins every typed line and transcript pair within 2 false joins of the 40 different pairs: not bge-small at any bound, and not the search reranker (below). The plan stops here for the chief (Handoffs).
+Neither of brain's bundled models joins every typed line and transcript pair within 2 false joins of the 40 different pairs: not bge-small at any bound, and not the search reranker (below). The plan stops here for the chief (Handoffs); the ruling is under Outcome.
 
 | bound | text-text same joined | text-voice same joined | other-language same joined | different kept apart (of 40) |
 |---|---|---|---|---|
@@ -54,3 +54,18 @@ The rule as specified (nearest line within one cosine bound) cannot meet Part 3'
 1. Ship at 0.74 or 0.72, saying in the limits that a transcript in other words joins about three times in four, and that a line and its opposite may join.
 2. Change the rule before the build: for example, a bound that differs for a line and a transcript, or a second test against negation. Each is a new rule to measure on a larger fixture, and the second is close to a list of phrasings, which the design rules out.
 3. Another bundled model, measured on the same fixture first.
+
+## Outcome
+
+The chief ruled on 9 December 2026: joins by meaning are held, typed lines and transcripts alike. On both bundled models a line and its opposite news score above a paraphrase in other words, and a line joined to its opposite is a wrong answer: a wrong join is worse than a missed one. None of the three choices above is taken.
+
+A confirm step does not save it. brain has no seam that judges same meaning, so the reranker was tried as a second check behind bge-small: of the 52 candidate pairs bge-small puts at or above 0.644, 13 are different. The reranker, at a floor that keeps all 12 transcript pairs, lets 6 of the 13 through and loses 7 of the 39 same pairs.
+
+Slice 1a (`docs/omit/plans/2026-12-09-people-profiles-1a.md`) ships `cluster`, the text floor and two repository rules, and sets no bound or share. The false joins stay as regression tests:
+
+- The fixture labels nine different pairs `opposite` (a line and its contrary news, on one subject) and holds three triples of a line, a spoken paraphrase and its opposite. `the_fixture_marks_its_opposites` pins the labels.
+- `refuses_opposites`, in `crates/brain-index/tests/it/profiles_measure.rs`, is the gate a join check must pass: every `text-voice` same pair joined, no `opposite` pair joined, at most 2 of the 40 different pairs joined, no triple's line or paraphrase joined to its opposite, and the same answer either way round. `the_gate_fails_what_the_bar_fails` shows it refuses a check that joins everything, nothing, everything but the opposites, by order, or a paraphrase to its line's opposite, and passes the labels themselves.
+- `the_cosine_bound_fails_the_gate`, ignored and run with the model, shows bge-small fails the gate at the lowest transcript pair's cosine and at 0.70, 0.72 and 0.74, naming an opposite pair. It turns red when a model keeps every opposite apart, which is the time to measure again.
+- `profiles_hold_no_join`, in `crates/brain-repo-rules/tests/rules.rs`, refuses a join constant in `crates/brain-index/src/profiles.rs` and any call of `cluster` from other source code.
+
+A join comes back only with a check that passes `refuses_opposites`, in a change that lifts `profiles_hold_no_join`.

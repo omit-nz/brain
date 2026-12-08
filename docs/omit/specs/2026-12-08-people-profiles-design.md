@@ -1,6 +1,6 @@
 # People profiles: every source feeds one profile per person, richer and never bigger than it needs to be
 
-Status: spec, not built. 8 December 2026. Written against `origin/main` at `6e2f813`, with the people design (`docs/omit/specs/2026-12-03-brain-people.md`), the WhatsApp source as it stands on pull request 77, the sources design (branch `worktree-brain-sources-spec`) and the newer wins design (pull request 109) as its seams. Six cold reviews, their findings folded in, the sixth with no blocker; the fourth moved slice 1 off a copy of WhatsApp's senders in the people store, which every review found a new way for a hold or a decline to miss. Its private half (the case that prompted it and the people it names) is kept outside this repository.
+Status: spec, 8 December 2026; slice 1a built. Joins by meaning are held, typed lines and transcripts alike, by the chief's ruling of 9 December 2026: on both bundled models a line and its opposite news score above a paraphrase, and a line joined to its opposite is a wrong answer. Slice 1a ships `cluster`, the text floor and two repository rules. A join comes back only with a check that passes `refuses_opposites`, in a change that lifts `profiles_hold_no_join` (Build order). Written against `origin/main` at `6e2f813`, with the people design (`docs/omit/specs/2026-12-03-brain-people.md`), the WhatsApp source as it stands on pull request 77, the sources design (branch `worktree-brain-sources-spec`) and the newer wins design (pull request 109) as its seams. Six cold reviews, their findings folded in, the sixth with no blocker; the fourth moved slice 1 off a copy of WhatsApp's senders in the people store, which every review found a new way for a hold or a decline to miss. Its private half (the case that prompted it and the people it names) is kept outside this repository.
 
 ## Questions for the chief
 
@@ -28,12 +28,12 @@ A person's recurring pain, said in passing on many days across chats and voice n
 | # | | Slice |
 |---|---|---|
 | 1 | Every WhatsApp writer's text and voice lines that search shows are that writer's evidence, with no step from anyone, including lines stored before this release. | 1 |
-| 2 | Lines of one writer that say the same thing on at least two days become one pattern: one line in their own words, its first and last day, how many days, and which sources. | 1 |
-| 3 | A line said alike by many writers (a greeting, a thanks) is not a pattern of anyone's. | 1 |
-| 4 | A profile shows at most ten patterns, most days first, and says how many more there are. | 1 |
-| 5 | A line search stops showing, or a source deletes, leaves every pattern at the next pass; a pattern left with fewer than two days goes. An edited line is read again with its new words. | 1 |
+| 2 | Lines of one writer that say the same thing on at least two days become one pattern: one line in their own words, its first and last day, how many days, and which sources. Held (9 December): no join by meaning yet (Build order). | 1 |
+| 3 | A line said alike by many writers (a greeting, a thanks) is not a pattern of anyone's. Held (9 December): it needs a join by meaning. | 1 |
+| 4 | A profile shows at most ten patterns, most days first, and says how many more there are. Held (9 December): there are no patterns until a join comes back. | 1 |
+| 5 | A line search stops showing, or a source deletes, leaves every pattern at the next pass; a pattern left with fewer than two days goes. An edited line is read again with its new words. Held (9 December): the half on patterns. | 1 |
 | 6 | A writer with a `record` or `ai` decline under their address-book name or newest name, or whose own address is held, has no profile in any reply and is not named when a name fits several writers. | 1 |
-| 7 | A writer first seen by a linked id and later resolved to a number is one profile. | 1 |
+| 7 | A writer first seen by a linked id and later resolved to a number is one profile. Held (9 December): the half on patterns; the lines are still one writer's. | 1 |
 | 8 | Two patterns of one person on the same subject show the newer first, the older marked as older. Neither is dropped. Measured before it is built. | 2 |
 | 9 | A person known to WhatsApp and to another source by one phone number is one profile, joined to the people store; sources items with a `person` key and calls whose recorder gives a speaker's handle feed it. Waits on the sources design's amendment for `person` keys. | 2 |
 | 10 | A search whose question names exactly one person brain knows adds that person's top three patterns after the notes. | 2 |
@@ -52,7 +52,7 @@ A person's recurring pain, said in passing on many days across chats and voice n
 - People records hold names and consent facts only (`crates/brain-index/migrations/store/0003_people.sql`, `crates/brain-index/src/people/`). `person_handles` and the `person` tool are designed and not built. `may_record` resolves every person holding a name, so a decline denies everyone who shares it.
 - The repository rule `people_reach_no_model_or_network` refuses any file under `brain-index/src/people/` that names `embed` (`crates/brain-repo-rules/tests/rules.rs`).
 - WhatsApp, on pull request 77, keeps each line in `wa_lines`, keyed by `(chat, sender, msg_id)`, with `sender` a keyed hash of the writer's address, `sender_name`, `day`, `kind`, `text` and `state`. The account's own lines carry `sender_name` `Me`, set from the message's own flag; the session knows the account's two addresses (`own`, its number and its linked id). A known writer's address-book name is in `wa_contacts` and overwrites `sender_name` on every one of their lines, so a name they wrote under is lost once they are a contact; with no name at all, `sender_name` falls back to the number. `readdress` moves a linked id's lines to its number's `sender` once resolved, except under a company hold. Before a line is kept, WhatsApp asks `may_record` with the address-book name, the sent-under name and the number. A writer with no name at all has the number as `sender_name` (`short`), and `readdress` writes it there too; otherwise the number is held only in the encrypted session. A voice line's text starts with `[voice, m:ss]` before its transcript. A hold (`WaTx::forget`) deletes the chat's lines, contacts and chat row; a hold on a person keeps their lines in groups, and only a company hold deletes a sender's lines everywhere. Search reads WhatsApp days through the `readable` view (`whatsapp.rs`), which leaves out held days, withheld and kept folders; a day the person edited, moved, archived or deleted is `stopped` in `wa_days`; history taken before the hold screen closes has no note. A `record` decline stops new lines and keeps what was stored.
-- Sources items carry no `person` key, and a personal source keeps no title or gist (sources design). Its lane said on 8 December it adds `person` to `item_keys`' kinds in its slice 1; the key's shape is an amendment to that spec, not yet made, and slice 2 here cites it once it lands.
+- Sources items carry no `person` key, and a personal source keeps no title or gist (sources design). Its owner said on 8 December it adds `person` to `item_keys`' kinds in its slice 1; the key's shape is an amendment to that spec, not yet made, and slice 2 here cites it once it lands.
 - brain bundles one embedding model, bge-small (`crates/brain-index/src/embed.rs`), run on the computer, and embeds whole notes. Debug tests run a `HashEmbedder` that only matches shared words.
 - A `no-ai` tag is parsed and read by nothing yet (`docs/visibility.md`).
 - Newer wins groups judged hits on one subject by the question's rarest naming word and marks the older `older_than` the newer (pull request 109). It is not built.
@@ -85,9 +85,9 @@ A writer's evidence is their lines in `wa_lines` where `kind` is text, or voice 
 The profile pass runs in the daemon after each index pass, so it follows every purge. It lives in its own module, `crates/brain-index/src/profiles.rs`, outside `people/`, with its own repository rule: the module names no network crate, and its only model is `embed`'s (no `rerank`, no other model loader).
 
 1. Each evidence line of at least four words (or twelve characters, in a script written without spaces) is embedded with the bundled model into `evidence_vectors` in `index-2.db`, keyed by source, line key and a hash of its text. The pass deletes every vector whose line is no longer evidence or whose text changed, and every vector, pattern and pattern line of a hidden writer (Ruling 5), so nothing derived from a withdrawn, held or declined line outlives the next pass.
-2. A writer's lines are read in a fixed order (day, time, line key). A line joins the pattern holding the line nearest it, when that distance is within a bound; otherwise it starts a pattern. The same lines always give the same patterns, and the whole writer is worked out again whenever any of their evidence changed. The bound is measured, not guessed (Part 3).
+2. A writer's lines are read in a fixed order (day, time, line key). A line joins the pattern holding the line nearest it, when that distance is within a bound; otherwise it starts a pattern. The same lines always give the same patterns, and the whole writer is worked out again whenever any of their evidence changed. The bound is measured, not guessed (Part 3). Held (9 December): no bound joins a paraphrase and keeps a line from its opposite, so no line joins another until a check passes `refuses_opposites`.
 3. A pattern is kept when its lines fall on at least two days.
-4. A pattern is common speech when lines within the bound of its lines come from more than a share of the writers who have a pattern of two or more days, so a group's quiet members neither count for it nor against it. That share is measured with the bound, worked out over every writer on each pass that changes any evidence, and common speech is dropped from every profile.
+4. A pattern is common speech when lines within the bound of its lines come from more than a share of the writers who have a pattern of two or more days, so a group's quiet members neither count for it nor against it. That share is measured with the bound, worked out over every writer on each pass that changes any evidence, and common speech is dropped from every profile. Held (9 December): the share is measured only once a join exists.
 5. The pattern's line is its newest line, word for word, read from `wa_lines` when shown.
 
 This is one general rule, measured, not a list of phrasings. bge-small is trained on English; a line in another language may join poorly, and Part 3 says how poorly.
@@ -135,7 +135,7 @@ On a synthetic fixture of invented writers and lines, written for the test and k
 - the common-speech share: how many fixture patterns it drops, and whether any was labelled as the writer's own;
 - the cost: embedding time per thousand lines on the builder's Mac, and the pass's extra time on a vault of 20,000 notes with 50,000 lines.
 
-The chosen bound joins the fixture's paraphrase pairs across a typed line and a transcript, or the report says it does not and the chief takes the miss to the person before the build.
+The chosen bound joins the fixture's paraphrase pairs across a typed line and a transcript, or the report says it does not and the chief takes the miss to the person before the build. Held (9 December): no bound does, on either bundled model; the measurement report's Outcome (`docs/omit/plans/2026-12-08-people-profiles-1-measure.md`) gives the ruling, and the gate `refuses_opposites` now holds this sentence.
 
 ## Store and index
 
@@ -143,7 +143,7 @@ Slice 1, in `store.db`'s next migration: `wa_own(hash)`, the account's own addre
 
 ## Tests that prove it
 
-Written first, each shown red. Names and lines are invented. Tests of the pass's order, consent and deletion run the debug `HashEmbedder` with lines that share words; tests that need meaning (a paraphrase joins, common speech drops) need the bundled model, which CI does not have: they are ignored tests that load it from the path `BRAIN_TEST_MODEL` names, run on the builder's Mac with the Part 3 measurement and before release, and their run is reported with the release check.
+Written first, each shown red. Names and lines are invented. Tests of the pass's order, consent and deletion run the debug `HashEmbedder` with lines that share words; tests that need meaning (a paraphrase joins, common speech drops) need the bundled model, which CI does not have: they are ignored tests that load it from the path `BRAIN_TEST_MODEL` names, run on the builder's Mac with the Part 3 measurement and before release, and their run is reported with the release check. Held (9 December): the meaning tests wait for a join check; until then `refuses_opposites` and `the_cosine_bound_fails_the_gate` stand in their place.
 
 - Lines stored before this release, from a writer and from the account itself under both its addresses: after the first pass, the writer has a profile and the account has none. A first link: the account's lines after it are never a writer, with no restart.
 - A voice line is shown and embedded without its `[voice, m:ss]` prefix; a photo caption is not evidence.
@@ -175,4 +175,8 @@ Written first, each shown red. Names and lines are invented. Tests of the pass's
 
 ## Build order
 
-Slice 1 waits for pull request 77 (WhatsApp) to merge, since its lines are the evidence, and for Part 3's measurement. Slice 2 waits for newer wins (pull request 109), the sources build and its own design of the phone handle.
+Slice 1a is built first. It ships what is right without a join by meaning: `cluster` over given lines and vectors, the text floor (`long_enough`) and two repository rules, `profiles_reach_no_network_or_other_model` and `profiles_hold_no_join`.
+
+Joins by meaning are held, typed lines and transcripts alike, by the chief's ruling of 9 December 2026. On both bundled models a line and its opposite news score above a paraphrase in other words, and a line joined to its opposite is a wrong answer: a wrong join is worse than a missed one. A join comes back only with a check that passes `refuses_opposites`, in a change that lifts `profiles_hold_no_join`.
+
+The rest of slice 1 also waits for pull request 77 (WhatsApp) to merge, since its lines are the evidence. Slice 2 waits for newer wins (pull request 109), the sources build and its own design of the phone handle.
