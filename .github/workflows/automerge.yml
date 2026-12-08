@@ -1,8 +1,8 @@
 name: automerge
 
-# Runs main's copy of this file and of scripts/automerge.sh once ci passes on a pull request,
-# never the pull request's own copy, so no pull request can change the rule that arms it. The
-# main ruleset's required checks still decide when an armed pull request merges.
+# Runs main's copy of this file and of scripts/automerge.sh each time ci passes, never a pull
+# request's own copy, so no pull request can change the rule that merges it. ci runs twice on a
+# pull request's head (push and pull_request); the run that finishes last finds every check done.
 on:
   workflow_run:
     workflows: [ci]
@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 jobs:
-  arm:
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
+  merge:
+    if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -27,8 +27,5 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          [ -n "$PR" ] || { echo "no pull request in this repository for $SHA"; exit 0; }
-          scripts/automerge.sh arm "$PR" "$SHA"
+        run: scripts/automerge.sh merge "$SHA"
