@@ -346,7 +346,12 @@ cp "$work/view.7.6" "$work/view.7"
 run >/dev/null
 check "a merge GitHub works out on the sixth look is merged" "$(merged 7)" 1
 
-# A path that only starts like a held one is not held.
-check "a look-alike path is merged" "$(printf 'docs/scripts/x.md\n' | "$automerge" decide robinslange false)" merge
+# A path that only looks like a held one is not held.
+for path in docs/scripts/x.md plugins/meet/Sources/x.swift .configure/x scriptsx crates/brain/src/rebuild.rs \
+  crates/brain/src/update.rs.md docs/x.cargo/y .cargox/config.toml \
+  docs/my-rust-toolchain.toml docs/rust-toolchain-notes.md docs/x.gitattributes docs/.gitattributes.md docs/build.rs.md \
+  docs/.gitleaks.md; do
+  check "a look-alike path $path is merged" "$(printf '%s\n' "$path" | "$automerge" decide robinslange false)" merge
+done
 
 exit $failed
