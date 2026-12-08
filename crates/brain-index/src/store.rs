@@ -24,6 +24,8 @@ use crate::vaults::{self, Recognised};
 
 /// How often sharing has been turned off.
 const SHARE_OFFS: &str = "share.offs";
+/// The key item content hashes are taken with, as 64 hex characters.
+const ITEMS_KEY: &str = "items.key";
 /// The days a restored store never saw, as `<the copy's day> <the restore's day>`.
 pub(crate) const RESTORED_GAP: &str = "restored.gap";
 /// The notice the upgrade leaves of the notes a release before the shared folder shared only
@@ -62,6 +64,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/store/0001_store.sql"),
     include_str!("../migrations/store/0002_shown.sql"),
     include_str!("../migrations/store/0003_people.sql"),
+    include_str!("../migrations/store/0004_sources.sql"),
 ];
 
 /// The store does not exist yet: brain is still making it.
@@ -358,6 +361,23 @@ impl Store {
             .conn
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .optional()?)
+    }
+
+    /// The key every item's content hash is taken with, made once by the store's migration so a
+    /// guessed record cannot be matched by its hash.
+    pub fn item_key(&self) -> anyhow::Result<[u8; 32]> {
+        let hex = self
+            .meta(ITEMS_KEY)?
+            .context("the store holds no items key")?;
+        anyhow::ensure!(
+            hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "the items key is not 64 hex characters"
+        );
+        let mut key = [0; 32];
+        for (byte, i) in key.iter_mut().zip((0..64).step_by(2)) {
+            *byte = u8::from_str_radix(&hex[i..i + 2], 16)?;
+        }
+        Ok(key)
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {

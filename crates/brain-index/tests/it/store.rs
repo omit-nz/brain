@@ -165,6 +165,10 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
             "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
              ORDER BY id",
         ),
+        (
+            "feeds",
+            "SELECT id, name, command, every_mins, personal, added_at FROM feeds ORDER BY id",
+        ),
     ];
     let mut out = Vec::new();
     for (table, q) in queries {
@@ -2252,4 +2256,105 @@ fn a_fence_left_open_for_a_pass_tells_the_record_nothing() {
     );
     pass(&f);
     assert_eq!(told(&f, &a), before, "once it closes");
+}
+
+#[test]
+fn the_sources_migration_makes_its_tables_and_one_key() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::make(dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    let raw = Connection::open(dir.path().join(files::STORE)).unwrap();
+    for table in [
+        "feeds",
+        "items",
+        "item_keys",
+        "item_measures",
+        "item_purges",
+    ] {
+        let n: i64 = raw
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "{table}");
+    }
+    let key = store.item_key().unwrap();
+    assert_ne!(key, [0; 32]);
+    drop(store);
+    assert_eq!(Store::open(dir.path()).unwrap().item_key().unwrap(), key);
+}
+
+#[test]
+fn the_item_key_is_read_as_hex_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::make(dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    let hex: String = (0..32u8).map(|b| format!("{b:02X}")).collect();
+    store.set_meta("items.key", &hex).unwrap();
+    let counting: Vec<u8> = (0..32).collect();
+    assert_eq!(store.item_key().unwrap().to_vec(), counting);
+    for bad in ["", "AB", &"+F".repeat(32), &"G".repeat(64), &"A".repeat(66)] {
+        store.set_meta("items.key", bad).unwrap();
+        assert!(store.item_key().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_sources_tables_refuse_what_the_spec_rules_out() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::make(dir.path());
+    let c = Connection::open(dir.path().join(files::STORE)).unwrap();
+    let add = |name: &str| {
+        c.execute(
+            "INSERT INTO feeds(name, command, every_mins, added_at) VALUES (?1, '[]', 15, 'now')",
+            [name],
+        )
+    };
+    add("a").unwrap();
+    assert!(add("a").is_err(), "one source per name");
+    c.execute("DELETE FROM feeds WHERE name = 'a'", []).unwrap();
+    add("a").unwrap();
+    let id: i64 = one(&c, "SELECT id FROM feeds WHERE name = 'a'", []);
+    assert_eq!(id, 2, "a removed source's id is never given again");
+    let item = |source_id: &str| {
+        c.execute(
+            "INSERT INTO items(feed, source_id, rev, content, no_ai, first_read, last_revised)
+             VALUES (2, ?1, 'r', x'00', 0, 'now', 'now')",
+            [source_id],
+        )
+    };
+    item("x").unwrap();
+    assert!(item("x").is_err(), "one item per source id in a source");
+    let key = |kind: &str| {
+        c.execute(
+            "INSERT INTO item_keys(item, kind, value) VALUES (1, ?1, 'v')",
+            [kind],
+        )
+    };
+    for kind in ["company", "note", "app", "release", "flag"] {
+        key(kind).unwrap();
+    }
+    assert!(key("person").is_err(), "a key kind the spec does not name");
+    let measure = |end: &str| {
+        c.execute(
+            "INSERT INTO item_measures(feed, item, name, dims, window, window_start, window_end,
+                                       value, unit, rev)
+             VALUES (2, 1, 'signups', '{}', 'day', 'a', ?1, 1, 'count', 'r')",
+            [end],
+        )
+    };
+    measure("b").unwrap();
+    measure("c").unwrap();
+    assert!(measure("b").is_err(), "one point per window");
+    let owe = || {
+        c.execute(
+            "INSERT OR IGNORE INTO item_purges(source, prefix) VALUES ('item:a:', 1)",
+            [],
+        )
+        .unwrap()
+    };
+    assert_eq!(owe(), 1);
+    assert_eq!(owe(), 0, "a purge owed twice is one row");
 }
