@@ -38,7 +38,7 @@ A no is remembered by one place and forgotten by the rest. A call recorder keeps
 
 - Recording because "they probably did not mind". Unknown is not a yes, and a no is not guessed away.
 - A model deciding a match, a consent or a lift.
-- A person's words, handles or names reaching a hosted model through this feature.
+- A person's words, handles or names reaching a hosted model through this feature. Amended 8 December 2026, subject to that spec's Question 2: a people profile (`2026-12-08-people-profiles-design.md`) may show a person's own lines to the person's own agent, as search already does; their handles never.
 - Two lists of the same people, both edited by hand.
 
 ## What exists
@@ -58,7 +58,7 @@ A typed core in the store and a loose part made of ordinary notes.
 
 - `people(id, display_name, kind, made_by, created_at)`. `id` is a uuid v7, so two computers can both create people. `kind` is `self | person`; `self` is the user, who is never declined. `made_by` is `source | user | proposal`.
 - `person_names(person, name, folded, origin)`: the display name and every alias, with a folded form (NFKD, combining marks dropped, case folded, strokes written plain, only letters and digits kept).
-- `person_handles(person, kind, value, origin)`, one handle to one live person. `value` is only what the handle parser returns, never raw text. A phone with no country code parses only when the user's region is set; today only `NZ` local numbers parse, and elsewhere such a number stays a name.
+- `person_handles(person, kind, value, origin)`, one handle to one live person. `value` is only what the handle parser returns, never raw text, kept as a keyed hash under a key the store holds (amended 8 December 2026 by the people profiles design, Ruling 1). A phone with no country code parses only when the user's region is set; today only `NZ` local numbers parse, and elsewhere such a number stays a name.
 - `person_facts(id, person, scope, source, state, at, evidence_key)`: consent facts, append only (Q3).
 - `person_links(person, system, external_id, by)`: the same person in another system.
 - `person_notes(person, note, via, by, state)`: notes a source says the person attended or sent.

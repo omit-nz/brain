@@ -1,13 +1,13 @@
 # People profiles: every source feeds one profile per person, richer and never bigger than it needs to be
 
-Status: spec, not built. 8 December 2026. Written against `origin/main` at `6e2f813`, with the people design (`docs/omit/specs/2026-12-03-brain-people.md`), the WhatsApp source as it stands on pull request 77, the sources design (branch `worktree-brain-sources-spec`) and the newer wins design (pull request 109) as its seams. One cold review, its findings folded in. Its private half (the case that prompted it and the people it names) is kept outside this repository.
+Status: spec, not built. 8 December 2026. Written against `origin/main` at `6e2f813`, with the people design (`docs/omit/specs/2026-12-03-brain-people.md`), the WhatsApp source as it stands on pull request 77, the sources design (branch `worktree-brain-sources-spec`) and the newer wins design (pull request 109) as its seams. Two cold reviews, their findings folded in. Its private half (the case that prompted it and the people it names) is kept outside this repository.
 
 ## Questions for the chief
 
 Each has a recommended answer, and the design below assumes it.
 
 1. **Patterns only, or wants too.** Recommended: slice 1 keeps what a person says on more than one day (a pattern), by one general rule. A want said once is found by search, as today. Telling a want from any other line without a model takes a list of phrasings, which this design does not build; if the chief wants one, it is measured on its own fixture first and asked for again with the numbers.
-2. **Who reads a profile.** Recommended: the agent the person already uses, through the `person` tool, as it already reads the same lines through search. No model writes or summarises a profile; the profile is brain's own code on the computer, with the embedding model brain already bundles. The words an agent sees are lines the person's chats already hold and search already gives, so nothing reaches a model that search does not already reach. Where a client's words must reach no model, that is said where the words arrive (a hold on the chat, an `ai` decline on the person, a `no-ai` day), and the profile follows it.
+2. **Who reads a profile.** Recommended: the agent the person already uses, through the `person` tool, as it already reads the same lines through search. No model writes or summarises a profile; the profile is brain's own code on the computer, with the embedding model brain already bundles. The words an agent sees are lines the person's chats already hold and search already gives, so nothing reaches a model that search does not already reach. Where a client's words must reach no model, that is said where the words arrive (a hold on the chat, an `ai` decline on the person), and the profile follows it. This bends the people design's anti-goal that a person's words do not reach a hosted model through that feature: this change amends that line to say a profile may show them to the person's own agent, as search does, and the amendment stands or falls with this answer.
 3. **Release.** A profile is a feature, so a minor version, after the versions already promised (WhatsApp first: slice 1 needs its lines).
 
 ## Why
@@ -20,7 +20,7 @@ A person's recurring pain, said in passing on many days across chats and voice n
 - Never in the way (2): the profile is built in the daemon's pass, on its own clock. No hook, save or search waits for it.
 - No commands (3): the normal path is the `person` tool. `brain person <name>` exists for tests.
 - Local first (5): a profile lives in brain's own index, derived from the store, never in a note. A pattern points at the lines it was made from and keeps no copy of their words.
-- Consent first (6): a profile holds only lines a source keeps and shows. A hold, a delete for everyone, a `record` or `ai` decline, a `no-ai` day and a source removed each take a line or a whole profile out of every reply.
+- Consent first (6): a profile holds only lines a source keeps and shows. A hold, a delete for everyone and a removal each take a line out; a `record` or `ai` decline and a hold on the person take the whole profile out of every reply.
 - Model agnostic (9): patterns come from the bundled embedding model and plain counting. No model call, local or hosted, writes any part of a profile.
 
 ## Done means
@@ -31,11 +31,11 @@ A person's recurring pain, said in passing on many days across chats and voice n
 | 2 | Lines of one person that say the same thing on at least two days become one pattern: one line in their own words, its first and last day, how many days, and which sources. | 1 |
 | 3 | A line said alike by many people (a greeting, a thanks) is not a pattern of anyone's. | 1 |
 | 4 | A profile shows at most ten patterns, most days first, and says how many more there are. | 1 |
-| 5 | A line that stops being shown (deleted for everyone, edited, its day marked `no-ai` or held) leaves every pattern at the next pass, and a pattern left with fewer than two days goes. | 1 |
+| 5 | A line that stops being shown (deleted for everyone, its chat held, its words held, its account's history deleted) leaves every pattern at the next pass, and a pattern left with fewer than two days goes. An edited line is read again with its new words. | 1 |
 | 6 | A person with a `record` or `ai` decline under any of their names, or a hold on any of their handles (a pending hold included), has no profile in any reply. | 1 |
-| 7 | One human known to WhatsApp and to another source by the same phone number is one person. | 1 |
+| 7 | One human known to WhatsApp, once WhatsApp knows their number, and to another source by the same phone number is one person. | 1 |
 | 8 | Two patterns of one person on the same subject show the newer first, the older marked `older_than` it, as newer wins marks hits. Neither is dropped. Measured before it is built. | 2 |
-| 9 | Lines from a sources item with a `person` key, and from a call whose recorder gives a speaker's handle, feed the same profile. | 2 |
+| 9 | Lines from a sources item with a `person` key, and from a call whose recorder gives a speaker's handle, feed the same profile. Waits on the sources design's amendment for `person` keys. | 2 |
 | 10 | A search whose question names exactly one person brain knows adds that person's top three patterns after the notes. | 2 |
 
 ## Not goals
@@ -51,9 +51,10 @@ A person's recurring pain, said in passing on many days across chats and voice n
 
 - People records hold names and consent facts only (`crates/brain-index/migrations/store/0003_people.sql`, `crates/brain-index/src/people/`). `person_handles`, `person_notes` and the `person` tool are designed and not built. No code writes a `self` row. `note_decline` writes a decline onto every person holding the name (`people/consent.rs`), so a person made later under the same name has no fact of their own.
 - The repository rule `people_reach_no_model_or_network` refuses any file under `brain-index/src/people/` that names `embed` (`crates/brain-repo-rules/tests/rules.rs`).
-- WhatsApp, on pull request 77, keeps each line in `wa_lines`, keyed by `(chat, sender, msg_id)`, with its sender as a keyed hash of the sender's address, the name it was sent under, its day, its text and its state. Lines are rewritten, not only added and deleted: a linked id resolving to a number moves `sender`, a chat moves `chat`, a delete for everyone clears `text`, and a restore deletes every row. History taken at link is kept in the store only, not indexed or embedded, until the person closes the hold screen (WhatsApp design, R7). A hold on a person covers their direct chat; their lines in groups stay. A hold waiting for its yes keeps its lines. A `record` decline stops new lines and keeps what was stored. A voice note's line holds its on-device transcript.
-- Sources items carry no `person` key, and a personal source keeps no title or gist (sources design, Rulings 3 and 4). That lane adds `person` to `item_keys`' kinds in its slice 1 and holds a run that carries one as from a newer source (its lane, 8 December; its spec is amended in its own change).
+- WhatsApp, on pull request 77, keeps each line in `wa_lines`, keyed by `(chat, sender, msg_id)`, with its sender as a keyed hash of the sender's address, the name it was sent under, its day, its text and its state. Lines are rewritten, not only added and deleted: a linked id resolving to a number moves `sender`, a chat moves `chat`, a delete for everyone clears `text`, and a restore deletes every row. History taken at link is kept in the store only, not indexed or embedded, until the person closes the hold screen, which sets one flag for the account (`wa_account.reviewed`). A sender known only by a linked id has no number until `readdress` resolves it, and the plain number lives in `brain-whatsapp`, not in `brain-index`. Words held from a day are marked per chat and day (`wa_days.held_words`). A held chat, pending or not, is in `wa_holds`, and the renderer leaves it out. A hold on a person covers their direct chat; their lines in groups stay. A hold waiting for its yes keeps its lines. A `record` decline stops new lines and keeps what was stored. A voice note's line holds its on-device transcript.
+- Sources items carry no `person` key, and a personal source keeps no title or gist (sources design, Rulings 3 and 4). Its spec still lists `person` keys as a not-goal and refuses a phone-shaped value; its lane said on 8 December it adds `person` to `item_keys`' kinds in its slice 1, so slice 2 here needs no table rebuild, and the rest of the key's shape is its amendment to make.
 - brain bundles one embedding model, bge-small (`crates/brain-index/src/embed.rs`), run on the computer, and embeds whole notes. Nothing embeds a single line. Debug tests run a `HashEmbedder` that only matches shared words.
+- A `no-ai` tag is parsed (`brain_note::kept_from_ai`) and read by nothing yet (`docs/visibility.md`). No day of a chat carries a `no-ai` mark.
 - Newer wins groups judged hits on one subject by the question's rarest naming word, counted in the notes index, and marks the older `older_than` the newer (pull request 109, Part 1). It is not built.
 
 ## Words
@@ -68,18 +69,20 @@ A person's recurring pain, said in passing on many days across chats and voice n
 
 `person_handles(person, kind, value, origin)` arrives in slice 1 with its first source, as the people design ruled. Two kinds:
 
-- `phone`: a keyed hash of the number in E.164, as the people design's handle parser returns it, under a key the people store makes and keeps. Any source that has the number (WhatsApp at arrival, a contact list, a user telling brain) makes the same value, so one number is one person across sources, and the store holds no plain number.
-- `whatsapp`: the line's own `sender` hash, the join to `wa_lines`. WhatsApp writes it with the `phone` handle in the transaction that keeps the line. When a linked id resolves to a number and WhatsApp moves `sender`, it moves the handle in the same transaction, so the person does not split.
+- `phone`: a keyed hash of the number in E.164, as the people design's handle parser returns it, under a key the people store makes and keeps. Any source that has the number (WhatsApp, a contact list, a user telling brain) makes the same value, so one number is one person across sources, and the store holds no plain number. WhatsApp writes it when the line arrives with a number, or when `readdress` resolves a linked id to one; `brain-whatsapp` passes the number to that call, which keeps it no longer than the hash takes. This change amends the people design's handle line: a value is the keyed hash of what the parser returns.
+- `whatsapp`: the line's own `sender` hash, the join to `wa_lines`, written in the transaction that keeps the line. When `readdress` moves `sender`, the handle moves with it in the same transaction. When the lines stay put (a held address, which `readdress` leaves), the handle stays put too.
 
-A sender no handle matches makes a person (`made_by = source`) with the name the line was sent under as its display name, as the people design rules for a source that finds nobody. A second person with the same name is a second person; the people design's proposals are how two become one. The WhatsApp link makes `self` with the account's own handles, and `self` has no profile.
+When a resolved number already belongs to another person (lines came under both addresses before the pair was known), nothing merges: one handle names two people, which the people design turns into a proposed pair for the person to accept. Until then they are two profiles.
+
+A sender no handle matches makes a person (`made_by = source`) with the name the line was sent under as its display name, as the people design rules for a source that finds nobody. Every name WhatsApp knows the sender by (the address book's, each name they sent under, the short number it asks `may_record` with) is added to `person_names` with origin `whatsapp`, so a decline under any of them reaches the person. A second person with the same name is a second person; the people design's proposals are how two become one. The WhatsApp link makes `self` with the account's own handles, and `self` has no profile.
 
 ### Ruling 2: evidence is found, not kept
 
-There is no evidence table. At each pass, a person's evidence is the join of their `whatsapp` handles to `wa_lines.sender`, for lines whose state is not `deleted`, in chats whose review is done, on days not marked `no-ai` and with no held words. So whatever WhatsApp rewrites, moves or deletes is what the next pass reads, and there is one copy of each fact. Each later source adds its own join (Ruling 7).
+There is no evidence table. At each pass, a person's evidence is the join of their `whatsapp` handles to `wa_lines.sender`, for lines whose state is not `deleted`, in an account whose history is reviewed (`wa_account.reviewed`), in chats with no row in `wa_holds` (a hold awaiting its yes included), on days whose words are not held. An unlinked account keeps its lines, as WhatsApp rules, so they stay evidence; deleting what it stored deletes them. So whatever WhatsApp rewrites, moves or deletes is what the next pass reads, and there is one copy of each fact. Each later source adds its own join (Ruling 7).
 
 ### Ruling 3: a pattern is a repeat, found by brain's own code
 
-The profile pass runs in the daemon after the notes are indexed. It lives in its own module, `crates/brain-index/src/profiles.rs`, outside `people/`, with its own repository rule: it reaches no network and no model but the bundled embedder. It reads `people/` through its public functions; `people/` never reads it.
+The profile pass runs in the daemon after the notes are indexed. It lives in its own module, `crates/brain-index/src/profiles.rs`, outside `people/`, with its own repository rule: the module names no network crate, and its only model is `embed`'s (no `rerank`, no other model loader). It reads `people/` through its public functions; `people/` never reads it.
 
 1. Each evidence line of at least four words is embedded with the bundled model into `evidence_vectors` in `index-2.db`, keyed by source, line key and a hash of its text. A line that is gone, or whose text changed, has its vector deleted in the same pass, so an edited or withdrawn line keeps no vector.
 2. A person's lines are read in a fixed order (day, time, line key). A line joins the pattern holding the line nearest it, when that distance is within a bound; otherwise it starts a pattern. The same lines in the same order always give the same patterns, and the whole person is worked out again whenever any of their evidence changed. The bound is measured, not guessed (Part 3).
@@ -108,18 +111,19 @@ Patterns are ordered by days seen, then by last day. Text inside a pattern is th
 Before the pass reads a person and before any reply shows one, brain checks:
 
 - `may_record` with every name the person holds, for `record` and for `ai`. Either deny hides the profile in every reply (`person`, search, `due`) and stops the pass embedding their lines. Asking by every name catches a decline written onto someone else of the same name, which is the people design's rule that a name match may only deny.
-- every hold, live or awaiting its yes, on any of the person's handles. A hold hides the profile, including the lines WhatsApp keeps from them in groups.
-- the line's own day: a day marked `no-ai` or holding held words gives no evidence.
+- every hold, live or awaiting its yes, matched against each of the person's `whatsapp` hashes, by the same query WhatsApp's renderer uses for a held chat. A hold on the person hides the profile, including the lines WhatsApp keeps from them in groups.
+
+A `no-ai` tag on a day note does nothing here, as it does nothing to search today. When brain reads that tag, the profile reads it the same way, through the same function.
 
 Hiding deletes nothing: the lines are the source's, and stay or go by the source's own rules. A lift, an unhold or an unmarked day brings the profile back at the next pass.
 
 ### Ruling 6: newer wins, reused (slice 2)
 
-Newer wins finds a subject from a question; a profile has none. Slice 2 gives each pattern its subject by the same rule with the pattern's line as the question, its rarest naming word counted over the person's own evidence rather than the notes index. Two patterns of one person sharing that word are one group: the newer leads, and the older is marked `older_than` it, shown under it with its dates. Nothing is dropped. Before it is built, slice 2 measures it on Part 3's fixture as newer wins measured its own rule: the pairs it groups, the pairs it wrongly groups, and the marks it makes. It ships only if it wrongly groups none. It calls newer wins' ordering and marking code through a caller that takes text and a day, which slice 2 asks that rule's owner for; it does not copy the rule.
+Newer wins finds a subject from a question; a profile has none. Slice 2 gives each pattern its subject by the same rule with the pattern's line as the question, its rarest naming word counted over the person's own evidence rather than the notes index. Two patterns of one person sharing that word are one group: the newer leads, and the older is marked `older_than` the newer pattern's days, since a pattern has no path, and shown under it. Nothing is dropped. Before it is built, slice 2 measures it on Part 3's fixture as newer wins measured its own rule: the pairs it groups, the pairs it wrongly groups, and the marks it makes. It ships only if it wrongly groups none. It calls newer wins' ordering and marking code through a caller that takes text and a day, which slice 2 asks that rule's owner for; it does not copy the rule.
 
 ### Ruling 7: more sources (slice 2)
 
-- Sources items: a `person` key whose value is a handle the people store holds ties the item to that person; the item's gist is its line. Slice 2 opens the key in the record reader. A personal source keeps no gist, so its items add days to a pattern and no words. While the sources hold on item words stands, an item's gist is shown to no agent, so an item adds days and its words are not the pattern's line.
+- Sources items: a `person` key ties an item to a person once the sources design says how a source names one without sending a phone-shaped value (its amendment), and brain turns that value into a `phone` handle with the people store's key on arrival. The item's gist is its line. An item with no words (a personal source, or any item while the sources hold on item words stands) cannot be embedded and joins no pattern.
 - Calls: when a call recorder gives a speaker's handle, the speaker's transcript lines are evidence. Today's recorder gives typed names only, and a name ties nothing.
 - Mail: a mail source is a sources item with a `person` key. brain reads no mail of its own.
 
@@ -146,8 +150,10 @@ Written first, each shown red. Names and lines are invented. Tests of the pass's
 - Two senders with the same name are two people, and `person` with that name asks which.
 - Three lines meaning the same on three days make one pattern of three days, shown as the newest line; the same three on one day make none. The same lines read in another arrival order give the same patterns.
 - A line every fixture person says is in no profile.
-- A delete for everyone, an edit and a `no-ai` day each change the pattern at the next pass, and leave no vector for the old text.
-- History before the hold screen closes is in no profile.
+- A delete for everyone and held words on a day each take the line out of the pattern at the next pass; an edit changes its words; neither leaves a vector for the old text.
+- History before the hold screen closes is in no profile. A group chat held, its hold awaiting its yes, gives no evidence from any member.
+- A sender first seen by linked id, later resolved: one person, `phone` handle written at the resolve. A resolved number already held by another person: two people and one proposed pair.
+- A decline written under the address book's name, not the sent-under name, hides the profile.
 - A `record` decline and an `ai` decline, each written under a name the person shares with someone made later, hide that person's profile in `person` and search; their lines stay in the store.
 - A hold on a person's direct chat, and a hold awaiting its yes, hide their profile, group lines included.
 - Eleven patterns: ten shown, most days first, "1 more" said.
