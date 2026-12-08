@@ -20,7 +20,11 @@ Later parts of brain add answers from a colleague's note, notes due and reviewed
 
 Note text, titles, search or prompt text, names, email addresses, file paths, app or window names, URLs and screen text. No count carries a person's identity. omit sees how many people were active, never who.
 
-A question no note answered is kept as a gap, with its words, so brain can tell you when a note answers it later. Gaps stay in `activity.db` on your machine; no report reads them.
+A question no note answered is kept as a gap, with its words, so brain can tell you when a note answers it later. A question asked again while its gap is open, whatever the case of its letters A to Z or the spaces around it, and from whichever AI tool, is the same gap, listed once under the day it was last asked and counted once, on the day it was first asked. Gaps stay in `activity.db` on your machine; no report reads them.
+
+When an AI session finds that brain missed, buried, misdated or got wrong something, its `report_miss` call keeps a miss in `activity.db` too: the search, what the session expected, what was true and where the truth lives, in the session's words. Misses stay on your machine until you delete `activity.db`, no report reads them, and they change no note. `brain misses` lists them, and `brain misses cases` turns them into search test cases.
+
+`activity.db` also keeps the slips: asks posted in a room for a session that was never shown them, or shown and never answered ([rooms.md](rooms.md)). Each holds the ask's room, its author, who it was for, when it was posted, its first line and its path, and for one an AI session reported, what it said went wrong. Slips stay on your machine and no report reads them.
 
 ## Seeing the counts and switching sending off
 

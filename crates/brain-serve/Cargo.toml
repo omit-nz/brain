@@ -1,0 +1,28 @@
+[package]
+name = "brain-serve"
+description = "A knowledge service's core: takes a signed release, builds it beside the one served, and answers a question with passages that are word for word from one release."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+brain-index = { path = "../brain-index" }
+brain-note = { path = "../brain-note" }
+brain-platform = { path = "../brain-platform" }
+brain-release = { path = "../brain-release" }
+ed25519-dalek.workspace = true
+jiff.workspace = true
+ll-core.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

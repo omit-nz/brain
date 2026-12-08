@@ -1,6 +1,6 @@
 #[cfg(not(target_os = "macos"))]
 use brain_platform::dialog::ask;
-use brain_platform::dialog::{Ask, osascript_args, supported};
+use brain_platform::dialog::{Ask, can_ask, osascript_args, supported};
 
 #[test]
 fn the_script_does_not_depend_on_the_text() {
@@ -26,6 +26,11 @@ fn the_script_does_not_depend_on_the_text() {
 #[test]
 fn a_window_is_supported_on_macos_only() {
     assert_eq!(supported(), cfg!(target_os = "macos"));
+}
+
+#[test]
+fn with_no_stand_in_there_is_something_to_ask_only_where_windows_open() {
+    assert_eq!(can_ask(), cfg!(target_os = "macos"));
 }
 
 #[cfg(not(target_os = "macos"))]

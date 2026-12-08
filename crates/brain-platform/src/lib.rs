@@ -8,4 +8,5 @@ pub mod dirs;
 pub mod editor;
 pub mod fs;
 pub mod process;
+pub mod screen;
 pub mod service;

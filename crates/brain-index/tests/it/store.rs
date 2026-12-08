@@ -130,18 +130,54 @@ fn open_existing_creates_nothing() {
 /// Every row of what a person told brain, in a fixed order, each column as SQLite holds it.
 fn told(path: &Path) -> Vec<Vec<Value>> {
     let conn = Connection::open(path).unwrap();
+    // Each with the table it reads: an older fixture does not hold the later ones.
     let queries = [
-        "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
-                status_at
-         FROM notes ORDER BY id",
-        "SELECT id, note FROM ids ORDER BY id",
-        "SELECT id, note, at, what, old_path, new_path, file_hash, size, file_ns, who
-         FROM history ORDER BY id",
-        "SELECT note, title, body FROM confirmed_words ORDER BY note",
-        "SELECT id, from_note, to_note, kind, by, state, at FROM supersessions ORDER BY id",
+        (
+            "notes",
+            "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
+                    status_at
+             FROM notes ORDER BY id",
+        ),
+        ("ids", "SELECT id, note FROM ids ORDER BY id"),
+        (
+            "history",
+            "SELECT id, note, at, what, old_path, new_path, file_hash, size, file_ns, who
+             FROM history ORDER BY id",
+        ),
+        (
+            "confirmed_words",
+            "SELECT note, title, body FROM confirmed_words ORDER BY note",
+        ),
+        (
+            "supersessions",
+            "SELECT id, from_note, to_note, kind, by, state, at FROM supersessions ORDER BY id",
+        ),
+        (
+            "people",
+            "SELECT id, display_name, kind, made_by, created_at FROM people ORDER BY id",
+        ),
+        (
+            "person_names",
+            "SELECT id, person, name, folded, origin FROM person_names ORDER BY id",
+        ),
+        (
+            "person_facts",
+            "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
+             ORDER BY id",
+        ),
     ];
     let mut out = Vec::new();
-    for q in queries {
+    for (table, q) in queries {
+        let held: bool = conn
+            .query_row(
+                "SELECT count(*) > 0 FROM sqlite_master WHERE name = ?1",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if !held {
+            continue;
+        }
         let mut stmt = conn.prepare(q).unwrap();
         let n = stmt.column_count();
         let rows = stmt
@@ -1185,6 +1221,38 @@ fn a_pass_writes_nothing_once_the_mark_is_there() {
 }
 
 #[test]
+fn a_grant_and_what_is_kept_with_it_are_one_commit() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    let id = store.vault_id(&f.vault().root).unwrap().unwrap();
+    let shared = || -> Option<String> { one(&f.store(), "SELECT shared_folder FROM vaults", []) };
+    // What is kept cannot be written: the grant goes with it.
+    f.store()
+        .execute_batch(
+            "CREATE TRIGGER stop BEFORE INSERT ON meta WHEN NEW.key = 'kept'
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+        )
+        .unwrap();
+    let offs = store.share_offs().unwrap();
+    assert!(
+        store
+            .grant_share(&id, "work", offs, &[("kept", "yes")])
+            .is_err()
+    );
+    assert_eq!(shared(), None);
+    f.store().execute_batch("DROP TRIGGER stop").unwrap();
+    assert!(
+        store
+            .grant_share(&id, "work", offs, &[("kept", "yes")])
+            .unwrap()
+    );
+    assert_eq!(shared().as_deref(), Some("work"));
+    assert_eq!(store.meta("kept").unwrap().as_deref(), Some("yes"));
+}
+
+#[test]
 fn clear_share_clears_every_vault_and_refuses_a_yes_asked_before() {
     let f = Fixture::new();
     f.put("a.md", "a note\n");
@@ -1207,16 +1275,20 @@ fn clear_share_clears_every_vault_and_refuses_a_yes_asked_before() {
     };
     let other_id: String = one(&f.store(), "SELECT id FROM vaults WHERE id != ?1", [&id]);
     let before = store.share_offs().unwrap();
-    assert!(store.grant_share(&id, "work", before).unwrap());
-    assert!(store.grant_share(&other_id, "", before).unwrap());
+    assert!(store.grant_share(&id, "work", before, &[]).unwrap());
+    assert!(store.grant_share(&other_id, "", before, &[]).unwrap());
     assert_eq!(rows(), [Some("work".to_string()), Some(String::new())]);
-    assert!(store.grant_share("no such vault", "work", before).is_err());
+    assert!(
+        store
+            .grant_share("no such vault", "work", before, &[])
+            .is_err()
+    );
     store.clear_share().unwrap();
     assert_eq!(rows(), [None, None]);
-    assert!(!store.grant_share(&id, "work", before).unwrap());
+    assert!(!store.grant_share(&id, "work", before, &[]).unwrap());
     assert_eq!(rows(), [None, None]);
     let after = store.share_offs().unwrap();
-    assert!(store.grant_share(&id, "work", after).unwrap());
+    assert!(store.grant_share(&id, "work", after, &[]).unwrap());
     assert_eq!(rows(), [Some("work".to_string()), None]);
 }
 
@@ -1339,13 +1411,13 @@ fn an_attached_store_from_a_newer_brain_is_refused() {
     drop(f.index());
     f.store()
         .execute(
-            "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
+            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
             [],
         )
         .unwrap();
     let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
     assert!(
-        err.contains("schema version 3") && err.contains("brain's 2"),
+        err.contains("schema version 99") && err.contains(&format!("brain's {}", MIGRATIONS.len())),
         "{err}"
     );
 }
@@ -1538,6 +1610,32 @@ fn restore_takes_the_highest_numbered_copy_that_reads() {
         store::Restored::FromCopy(d) if d == day(0)
     ));
     assert_eq!(record_ids(&f), copied);
+}
+
+#[test]
+fn a_no_written_after_the_latest_copy_is_gone_with_a_restored_store() {
+    use brain_index::people::{Name, Scope, Source, Verdict, may_record, note_decline};
+    let f = Fixture::new();
+    f.put("a.md", "alpha words\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    store::copy_today(f.data.path(), day(0)).unwrap();
+    let ana = [Name::new("Ana Example").unwrap()];
+    let open = || Store::open_current(f.data.path(), std::time::Duration::from_secs(1)).unwrap();
+    note_decline(
+        &open(),
+        &ana,
+        Scope::Record,
+        Source::Meet,
+        "room",
+        crate::now(),
+    )
+    .unwrap();
+    assert_eq!(may_record(&open(), &ana, Scope::Record), Verdict::Declined);
+    drop(idx);
+    lose_store(&f);
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    assert_eq!(may_record(&open(), &ana, Scope::Record), Verdict::Allow);
 }
 
 #[test]

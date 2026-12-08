@@ -9,6 +9,7 @@ pub mod embed;
 pub mod files;
 pub mod identity;
 mod links;
+pub mod people;
 mod recent;
 mod reindex;
 mod search;
@@ -20,19 +21,41 @@ pub mod upgrade;
 pub mod vaults;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
-pub use embed::{Embedded, HashEmbedder};
+pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
 pub use reindex::words_hash;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
 pub use told::{Link, Made, Sorted};
+
+/// The index holds another vault's notes than the one asked for, and only a writer rebuilds it.
+/// Displayed as a person at a terminal reads it.
+#[derive(Debug)]
+pub struct OtherVault {
+    pub held: String,
+    pub asked: PathBuf,
+}
+
+impl fmt::Display for OtherVault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "brain's index still holds {}; it is being rebuilt for {} (or run `brain index`)",
+            self.held,
+            self.asked.display()
+        )
+    }
+}
+
+impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
@@ -83,26 +106,30 @@ impl Index {
         Ok(unsaid)
     }
 
-    /// The notice `kind`, unless `door` has said it.
+    /// The notice `kind`, unless `door` has said these very words (or, as an earlier release
+    /// marked it, said the kind).
     pub fn notice(&self, kind: &str, door: store::Door) -> anyhow::Result<Option<String>> {
         Ok(self
             .conn
             .query_row(
                 "SELECT value FROM store.meta WHERE key = ?1
-                 AND NOT EXISTS (SELECT 1 FROM store.meta WHERE key = ?2)",
+                 AND NOT EXISTS (SELECT 1 FROM store.meta s WHERE s.key = ?2
+                                 AND (s.value = 'yes' OR s.value = store.meta.value))",
                 [store::notice_key(kind), store::said_key(kind, door)],
                 |r| r.get(0),
             )
             .optional()?)
     }
 
-    /// Records that `door` has said the notice `kind`. A store another writer holds is given up
-    /// on at once, since a session start has five seconds in all; the notice is then said again.
-    pub fn said(&self, kind: &str, door: store::Door) -> anyhow::Result<()> {
+    /// Records that `door` has said the notice `kind` in these `text` words, so a notice raised
+    /// with other words meanwhile is still said. A store another writer holds is given up on at
+    /// once, since a session start has five seconds in all; the notice is then said again.
+    pub fn said(&self, kind: &str, door: store::Door, text: &str) -> anyhow::Result<()> {
         self.conn.busy_timeout(Duration::from_millis(100))?;
         let wrote = self.conn.execute(
-            "INSERT INTO store.meta(key, value) VALUES (?1, 'yes') ON CONFLICT DO NOTHING",
-            [store::said_key(kind, door)],
+            "INSERT INTO store.meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [store::said_key(kind, door), text.to_string()],
         );
         self.conn.busy_timeout(Duration::from_millis(db::BUSY_MS))?;
         wrote?;
@@ -148,10 +175,11 @@ impl Index {
             .optional()?
             .filter(|path: &String| !path.is_empty())
             .unwrap_or_else(|| "another vault's notes".into());
-        anyhow::bail!(
-            "brain's index still holds {path}; it is being rebuilt for {} (or run `brain index`)",
-            vault.display()
-        )
+        Err(OtherVault {
+            held: path,
+            asked: vault,
+        }
+        .into())
     }
 
     /// What is wrong with the mark in `root`, the vault this index holds.

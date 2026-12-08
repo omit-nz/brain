@@ -179,7 +179,10 @@ pub fn update(
     today: Date,
     now: Timestamp,
 ) -> anyhow::Result<(Written, Noted)> {
-    ensure!(!text.trim().is_empty(), "an update needs the note's new words");
+    ensure!(
+        !text.trim().is_empty(),
+        "an update needs the note's new words"
+    );
     let Fresh { noted, bytes } = save::fresh(dirs, vault, target, now)?;
     let use_correct = "use correct, which writes a new note and marks this one overtaken";
     let made = Store::open(&dirs.data)?
@@ -224,18 +227,18 @@ pub fn update(
     );
     crate::import::wait_at_gate("BRAIN_TEST_UPDATE_GATE");
     let rel = Path::new(&noted.path);
-    let mut changed = false;
+    let changed = std::cell::Cell::new(false);
     replace_unchanged(
         &vault.root,
         rel,
         |now| {
-            changed = now != Some(bytes.as_bytes());
-            !changed
+            changed.set(now != Some(bytes.as_bytes()));
+            !changed.get()
         },
         note.as_bytes(),
         Privacy::Normal,
     )
-    .map_err(|e| match changed {
+    .map_err(|e| match changed.get() {
         true => anyhow::anyhow!(
             "{} changed while brain was writing it; try again",
             noted.path

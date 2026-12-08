@@ -110,9 +110,27 @@ fn no_note_text_is_kept() {
     let read = ok(&mut m, "room_new", json!({"as": "other"}));
     assert!(read.contains("saffron lynx"), "{read}");
     ok(&mut m, "room_list", json!({}));
+    ok(
+        &mut m,
+        "report_miss",
+        json!({"query": "amber vole", "kind": "wrong", "expected": "teal", "truth": "umber",
+               "source": "plan.md", "shown": "plan.md"}),
+    );
+    let file = std::fs::read_dir(h.vault.path().join("rooms/squads"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let posted = format!("rooms/squads/{}", file.to_str().unwrap());
+    ok(
+        &mut m,
+        "report_slip",
+        json!({"room": "squads", "post": posted, "owes": "ana", "what": "never seen"}),
+    );
     drop(m);
     let held = calls(&h);
-    assert_eq!(held.len(), 8, "{held:?}");
+    assert_eq!(held.len(), 10, "{held:?}");
     let of = |tool: &str| held.iter().find(|c| c["tool"] == tool).unwrap();
     assert_eq!(
         of("capture")["args"],
@@ -121,6 +139,16 @@ fn no_note_text_is_kept() {
     assert_eq!(
         of("correct")["args"],
         json!({"target": "7 characters", "correction": "16 characters"})
+    );
+    assert_eq!(
+        of("report_miss")["args"],
+        json!({"query": "10 characters", "kind": "wrong", "expected": "4 characters",
+               "truth": "5 characters", "source": "7 characters", "shown": "7 characters"})
+    );
+    assert_eq!(
+        of("report_slip")["args"],
+        json!({"room": "squads", "post": format!("{} characters", posted.len()),
+               "owes": "ana", "what": "10 characters"})
     );
     assert_eq!(
         of("room_post")["args"],
@@ -411,6 +439,9 @@ fn the_count_asked_for_is_of_calls() {
 fn a_name_that_is_none_is_kept_as_its_length() {
     let h = one_note();
     let mut m = Mcp::start(&h);
+    let report = json!({"room": "squads", "post": "none", "owes": "the otter owes money"});
+    let (said, err) = m.text("report_slip", report);
+    assert!(err, "{said}");
     for args in [
         json!({"room": "Ferret text of a message", "text": "t"}),
         json!({"as": "gibbon line one\ngibbon line two", "text": "t"}),
@@ -435,8 +466,9 @@ fn a_name_that_is_none_is_kept_as_its_length() {
         json!({"room": "12 characters", "as": "2 characters"})
     );
     assert_eq!(held[3]["args"]["room"], "24 characters");
+    assert_eq!(held[4]["args"]["owes"], "20 characters");
     let kept = kept(&h);
-    for words in ["Ferret", "gibbon", "Marmot", "stoat"] {
+    for words in ["Ferret", "gibbon", "Marmot", "stoat", "otter"] {
         assert!(!kept.contains(words), "{words} was kept");
     }
 }
