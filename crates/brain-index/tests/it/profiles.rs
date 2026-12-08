@@ -318,6 +318,12 @@ fn a_link_alone_is_not_evidence_text() {
     ));
     assert!(!long_enough("see http://a.example http://b.example now"));
     assert!(!long_enough(
+        "see https://a.example/x\u{2026}https://b.example/y and now"
+    ));
+    assert!(!long_enough(
+        "see www.a.example\u{2026}www.b.example and now"
+    ));
+    assert!(!long_enough(
         "\u{1F600} \u{1F600} \u{1F600} \u{1F600} -- !!"
     ));
 }

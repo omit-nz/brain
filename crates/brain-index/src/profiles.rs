@@ -41,21 +41,24 @@ pub fn long_enough(text: &str) -> bool {
     let words: Vec<String> = text
         .split_whitespace()
         .map(|w| {
-            let lower = w.to_ascii_lowercase();
-            let scheme = lower.find("://").map(|i| {
-                i - lower[..i]
-                    .bytes()
-                    .rev()
-                    .take_while(u8::is_ascii_alphabetic)
-                    .count()
-            });
-            let Some(start) = [scheme, lower.find("www.")].into_iter().flatten().min() else {
-                return w.to_string();
-            };
-            let end = w[start..]
-                .find(|c: char| !c.is_ascii())
-                .map_or(w.len(), |e| start + e);
-            format!("{}{}", &w[..start], &w[end..])
+            let mut w = w.to_string();
+            loop {
+                let lower = w.to_ascii_lowercase();
+                let scheme = lower.find("://").map(|i| {
+                    i - lower[..i]
+                        .bytes()
+                        .rev()
+                        .take_while(u8::is_ascii_alphabetic)
+                        .count()
+                });
+                let Some(start) = [scheme, lower.find("www.")].into_iter().flatten().min() else {
+                    break w;
+                };
+                let end = w[start..]
+                    .find(|c: char| !c.is_ascii())
+                    .map_or(w.len(), |e| start + e);
+                w = format!("{}{}", &w[..start], &w[end..]);
+            }
         })
         .collect();
     let spaced = words
