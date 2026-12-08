@@ -1,6 +1,6 @@
 # Waiting conversations: brain knows who is waiting on the person, and a thank-you is not waiting
 
-Status: design, not built. 8 December 2026. Written against `origin/main` at `6e2f813`, three cold reviews folded in. It stands on specs that are not merged, each on its own branch (the stuck work one is not pushed yet): the WhatsApp source (pull request 77, open), sources (`worktree-brain-sources-spec`), stuck work (`spec/stuck-work`, for pushed sources only), the CRM (`worktree-brain-crm-spec`), people profiles (`feat/people-profiles`, for `wa_own`, its naming and consent rules and its phone handle) and needs in brain (`worktree-needs-in-brain-spec`, for the order of `due` only).
+Status: design, not built. 8 December 2026. Written against `origin/main` at `6e2f813`, four cold reviews folded in. It stands on specs that are not merged, each on its own branch (the stuck work one is not pushed yet): the WhatsApp source (pull request 77, open), sources (`worktree-brain-sources-spec`), stuck work (`spec/stuck-work`, for pushed sources only), the CRM (`worktree-brain-crm-spec`), people profiles (`feat/people-profiles`, for `wa_own`, its naming and consent rules and its phone handle) and needs in brain (`worktree-needs-in-brain-spec`, for the order of `due` only).
 
 ## Why
 
@@ -100,7 +100,7 @@ So the person can ask what was **left off**: conversations that do not wait, who
 
 Every direct conversation counts unless the person leaves it out. A group counts only once the person keeps it, and then anyone's turn in it counts, under the group's name.
 
-The list is ordered, not filtered: kept conversations first, then people at a client, then people at a company with an open deal, then everyone else; within each, longest wait first. Client and deal are read from the CRM where there is one. Without it, or for a writer brain cannot join to a CRM person, the order is kept first and then longest wait.
+The list is ordered, not filtered: kept conversations first, then people at a client, then people at a company with an open deal, then everyone else; within each, longest wait first. Client and deal are read from the CRM where there is one, by a pushed conversation's company key or a joined WhatsApp writer. Without either, the order is kept first and then longest wait.
 
 A conversation whose newest answerable turn is more than 14 days old leaves the list and is counted: "and 4 that went quiet". A later date, when it comes, counts as new. Someone who writes again is listed again, with the age of their first unanswered turn.
 
@@ -110,7 +110,7 @@ Four lists and one search reach every conversation, each with refs: waiting; lef
 
 ## When a source is not current
 
-A list built on a source that has stopped is wrong in both directions. WhatsApp is not current when it is not linked (logged out and banned included), or has not been heard from for 3 hours. Pull request 77 keeps no such time, so slice 1 adds it: the client writes when it last heard from the server while connected. A restored store has none until it does. A pushed source is not current when it has failed or gone silent, as stuck work defines.
+A list built on a source that has stopped is wrong in both directions. WhatsApp is not current when brain holds its messages and either it is not linked (logged out and banned included) or it has not been heard from for 3 hours. A person who never linked it, or erased what was stored, has no source there and sees nothing about it. A restored store that still shows an account but no messages counts as holding them. Pull request 77 keeps no such time, so slice 1 adds it: the client writes when it last heard from the server while connected. A restored store has none until it does. A pushed source is not current when it has failed or gone silent, as stuck work defines.
 
 Every list then says so: "WhatsApp has not been read since 3 December; what it shows may be answered." `due` shows that line even with nobody waiting, since an empty list would read as nobody. Its entries stay listed and are not counted in the session line, and `--json` carries a `not_current` list of source and time.
 
@@ -132,7 +132,7 @@ A name that is only a number or an address is never shown: the entry says "someo
 **WhatsApp** is read where it already lives (`wa_lines`, pull request 77). Nothing is copied, so an edit, a delete, a hold, an unlink and a restore apply at the next read.
 
 - Which lines are the person's: `wa_own`, the account's own address hashes, as people profiles designs it. Whichever of the two ships first builds it.
-- Every line of a chat is read, whatever the state of its day note. A message the person can see is a turn: text, voice, a picture or file, and one brain could not read (answerable). A deleted or removed message and a call line are not. The builder keeps a table over every line kind, and an unknown kind fails a test. Some messages keep no line today (contact cards, polls, live locations, orders among them), so slice 1 has the client keep a bare line for each, with no content, which reads as answerable.
+- Every line of a chat is read, whatever the state of its day note. A message the person can see is a turn: text, voice, a picture or file, and one brain could not read (answerable). A deleted or removed message and a call line are not. The builder keeps a table over every line kind, and an unknown kind fails a test. Some messages keep no line today (contact cards, polls, live locations, orders among them), so slice 1 has the client keep a bare line for each, with null text, which reads as answerable and adds nothing to a day note or to search.
 - Reactions keep no line today and the WhatsApp spec leaves them out. This spec changes that in one place: the person's own reaction writes a done mark. Reactions in history are not read.
 - The conversation key is made from the chat's address hash. When WhatsApp changes a chat's address or joins two chats, the marks move in the same transaction; where both chats had a mark of one kind, the later time wins. A ref handed out before the move is refused and the list is read again. Two chats that WhatsApp's code never joins stay two conversations here, so a reply in one does not clear the other.
 - An automatic reply set up in WhatsApp itself looks like the person's own message and answers the conversation.
@@ -141,7 +141,7 @@ A name that is only a number or an address is never shown: the entry says "someo
 
 ```json
 {"id": "m-123", "rev": 1, "at": "2026-12-08T00:32:00Z",
- "turn": {"conversation": "c-9", "by": "them", "with": "Ana Example",
+ "turn": {"conversation": "c-9", "by": "them", "with": "Ana Example", "from": "Ana Example",
           "text": "Brilliant, thank you!", "attachment": false, "auto": false,
           "group": false, "open": "c-9"},
  "about": [{"company": "example.test"}]}
@@ -151,19 +151,20 @@ A name that is only a number or an address is never shown: the entry says "someo
 |---|---|
 | `conversation`, `by` | required; `by` is `me` or `them` |
 | `with` | on every turn, the person's own included: the other party's name, or the group's |
+| `from` | on `them` turns: the writer's name, which is what a decline is matched against, in a group above all |
 | `text` | the newest part only: the source removes quoted history and signatures. Absent means answerable |
 | `attachment`, `auto`, `group` | true or false, false when absent |
 | `open` | optional opaque id a program uses to open the conversation; one shaped like an address or a number is refused |
 
-`at` is required. A higher `rev` replaces a turn. `gone` keeps the id and `rev` and clears the rest, so a replay cannot bring it back. As for items, the same `rev` changes nothing. brain reads `text` as it arrives, keeps whether it is a closer and drops the text. A changed closer table applies to a pushed turn only when its source sends a higher `rev`. A person with a record decline has their turns dropped on arrival, as the sources design does for items.
+`at` is required. A higher `rev` replaces a turn. `gone` keeps the id and `rev` and clears the rest, so a replay cannot bring it back. As for items, the same `rev` changes nothing. brain reads `text` as it arrives, keeps whether it is a closer and drops the text. A changed closer table applies to a pushed turn only when its source sends a higher `rev`. A person with a record decline has their turns dropped on arrival, as the sources design does for items, and their name is not kept as `with` on the person's own turns either.
 
-This amends the sources design, in the pull request that builds it: a turn record is not an item; a source carrying personal information keeps a turn's `with` and `open` (questions 2 and 3); and removing a source, or restoring a store, treats its turns as it treats its items. brain reads no mail itself.
+This amends the sources design, in the pull request that builds it: a turn record is not an item; a source carrying personal information keeps a turn's `with`, `from` and `open` (questions 2 and 3); and removing a source, or restoring a store, treats its turns as it treats its items. brain reads no mail itself.
 
 ## The store
 
 In `store.db`:
 
-- `turns` (pushed sources only): source, record id as the sources design keeps it, `rev`, conversation key, time, by, closer, word count, attachment, group, auto, `with`, company key, `no_ai`, `open`. Unique on source and record id. A turn older than the person's last turn in its conversation is removed after 90 days; nothing after it, and never a conversation's newest turn.
+- `turns` (pushed sources only): source, record id as the sources design keeps it, `rev`, conversation key, time, by, closer, word count, attachment, group, auto, `with`, `from`, company key, `no_ai`, `open`. Unique on source and record id. A turn older than the person's last turn in its conversation is removed after 90 days; nothing after it, and never a conversation's newest turn.
 - `waiting_marks`: conversation key, kind, ref time, date. One row per conversation and kind.
 - `waiting_cases`: when, kind (wrong or missed), source, conversation key, and the facts of the turn: closer, word count, attachment. No text and no free words.
 
@@ -175,17 +176,17 @@ A **conversation key** is a short id brain makes from the source and the source'
 
 `due` gains a "Waiting on you" section: up to five, each with name, company, source, how long and ref, then "and N more" and the quiet count. With nobody to list and every source current there is no section. `brain due` and `brain due --json` gain it too. It shares `due`'s size limit, and `due`'s description and its "nothing is due" reply change to match. When stuck work and needs in brain are there too, the order is Stuck, Waiting on you, Needs you, Due for review (this changes the needs design, which puts "Needs you" first).
 
-The session-start brief gains one line, with no names: "3 conversations are waiting on you, the longest for 2 days." It appears even when nothing else is due, after any stuck work and needs lines. The read looks only at conversations with a turn in the last 14 days, which is all the line counts, so it fits the hook's time budget.
+The session-start brief gains one line, with no names: "3 conversations are waiting on you, the longest for 2 days." It appears even when nothing else is due, after any stuck work and needs lines. The read looks only at conversations with a turn in the last 14 days or a later date that came due in them, which is all the line counts, so it fits the hook's time budget. It runs after the brief's notices are read, so a slow read costs only itself.
 
 The server instructions have almost no room left, so the line for this tool costs a trim, and the trim is rehearsed.
 
-**Misses become cases.** "That was only a thank-you" (wrong) and "that one does need me" (a miss) are each recorded. A word joins the closer table only by a change with its test.
+**Misses become cases.** "That was only a thank-you" (wrong) and "that one does need me" (a miss) are each recorded, once per ref however often they are said. A word joins the closer table only by a change with its test.
 
 ## Company context
 
 Where the CRM is there, its company view (`crm`) and person view (`person`) gain who is waiting and since when, and the date of the last exchange per source. No message text.
 
-A pushed conversation is ordered by its `company` key. Joining a WhatsApp writer to a CRM person needs a phone handle. The CRM design keeps handles as written and people profiles keeps a phone as a keyed hash; those two must settle that before slice 3. A writer not joined is ordered by wait alone.
+Joining a WhatsApp writer to a CRM person needs a phone handle. The CRM design keeps handles as written and people profiles keeps a phone as a keyed hash; those two must settle that before slice 3. A writer not joined is ordered by wait alone.
 
 ## Another program reads it
 
