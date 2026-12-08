@@ -345,10 +345,10 @@ fn filler(n: usize) -> Vec<Exchange> {
         .collect()
 }
 
-/// However many of a session's exchanges repeat a question's words, its answer is judged while
-/// the store holds room for it.
+/// A few exchanges that repeat a question's words never keep their session's answer from being
+/// judged.
 #[test]
-fn a_session_answer_is_judged_behind_any_number_of_busier_exchanges() {
+fn a_session_answer_is_judged_behind_its_busier_exchanges() {
     let mut t = Store::new();
     let soup = "glaze firing check ok\n".repeat(12);
     let mut said = filler(200);
@@ -377,6 +377,80 @@ fn a_session_answer_is_judged_behind_any_number_of_busier_exchanges() {
         .unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(hits[0].text.contains("1222"), "{hits:?}");
+}
+
+/// Other sessions sharing one common word with a question never push a session's answer, behind
+/// its busier exchanges, out of the judging.
+#[test]
+fn a_session_answer_is_judged_behind_other_sessions_sharing_a_word() {
+    let mut t = Store::new();
+    let soup = "glaze firing check ok\n".repeat(12);
+    let mut said = filler(200);
+    for n in 0..30 {
+        said.push(ex(
+            &format!("o{n}"),
+            &format!("o{}", n / 3),
+            19,
+            "we decided to push the branch after the tests passed",
+        ));
+    }
+    for n in 0..4 {
+        said.push(ex(
+            &format!("l{n}"),
+            "s",
+            20,
+            &format!("run the glaze firing\n\n{soup}"),
+        ));
+    }
+    said.push(ex(
+        "a0",
+        "s",
+        21,
+        "and the kiln for the pots?\n\nWe decided on 1222 C for the glaze.",
+    ));
+    t.take("a.jsonl", said);
+    let hits =
+        t.s.search(
+            "what did we decide about the glaze firing temperature",
+            10,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        hits.first().map(|h| h.session.as_str()),
+        Some("s"),
+        "{hits:?}"
+    );
+    assert!(hits[0].text.contains("1222"), "{hits:?}");
+}
+
+/// The session working in a named folder now is found however many older, shorter sessions
+/// worked there before it.
+#[test]
+fn the_newest_session_in_a_named_folder_is_found_behind_older_ones() {
+    let mut t = Store::new();
+    let older: Vec<(String, String)> = (0..12)
+        .map(|n| (format!("k{n}"), format!("old{n}")))
+        .collect();
+    let mut said: Vec<(&str, &str, i8, &str)> = older
+        .iter()
+        .map(|(u, s)| (u.as_str(), s.as_str(), 10, "ok, merged it"))
+        .collect();
+    said.push((
+        "c0",
+        "building",
+        27,
+        "Plan approved, so I'm running it inline, 13 tasks. The branch is behind main, so I'm \
+         merging main first.\n\nBaseline: 102 of 102 slides tests pass.",
+    ));
+    t.take("a.jsonl", in_folder("deck-process", &said));
+    let found = judged(&t, "who is working on deck process right now");
+    assert_eq!(
+        found.first().map(String::as_str),
+        Some("building"),
+        "{found:?}"
+    );
 }
 
 /// A folder sharing a word with a question never crowds out an answer said in another folder.

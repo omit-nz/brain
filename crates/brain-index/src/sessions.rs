@@ -2,7 +2,7 @@
 //! is not a cache, and what a person deletes from it stays deleted: nothing of it is left in the
 //! file or its log, and a tombstone keeps it from being read again.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -31,14 +31,34 @@ const DAYS_ALLOWED: (u16, u16) = (7, 365);
 /// How many of the best word matches the cross-encoder judges.
 const JUDGED: usize = 30;
 
-/// How many of a session's best word matches are judged before any session's next ones: the one
-/// holding the most of a question's words may only repeat them, and the session's answer is beside
-/// it.
+/// How many of a session's best word matches come before any session's next ones in a second cut
+/// as long as the first: one long session never fills every place.
 const JUDGED_PER_SESSION: i64 = 3;
 
-/// How many sessions working in a folder named by a word of the question are judged beside the best
-/// word matches, each by its best exchange: a busy folder never crowds out what was said elsewhere.
-const JUDGED_BY_FOLDER: i64 = 10;
+/// How many sessions working in a folder the question names are judged beside the word matches,
+/// newest first, each by its newest exchange: a busy folder never crowds out what was said
+/// elsewhere, and a folder's words never crowd out what was said.
+const JUDGED_BY_FOLDER: usize = 10;
+
+type Candidate = (Hit, i64, i64, Option<String>);
+
+/// A row of the candidates `search` judges: the hit, when it was said, its id and its folder.
+fn candidate(r: &rusqlite::Row) -> rusqlite::Result<Candidate> {
+    Ok((
+        Hit {
+            session: r.get(0)?,
+            cwd: r.get(1)?,
+            title: r.get(2)?,
+            at: Timestamp::UNIX_EPOCH,
+            agent: r.get(4)?,
+            text: r.get(5)?,
+            score: None,
+        },
+        r.get(3)?,
+        r.get(6)?,
+        r.get(7)?,
+    ))
+}
 
 /// A question and the answer to it.
 #[derive(Debug, Clone, PartialEq)]
@@ -390,55 +410,47 @@ impl Sessions {
         }
         let mut st = self.conn.prepare(
             // A question about who is working on something asks about sessions: each session
-            // first by its few best exchanges, so one long session never fills every place. A
-            // session nobody named is titled by the first question still held. Words said and the
-            // words of a folder are ranked apart, each with its own cut.
+            // first by its few best exchanges, by words (`?5` 1) or by time (`?5` 0). A session
+            // nobody named is titled by the first question still held.
             "SELECT e.session, e.cwd,
                     ifnull(t.title, (SELECT f.title FROM exchanges f
                                      WHERE f.session = e.session AND f.title IS NOT NULL
                                      ORDER BY f.at LIMIT 1)),
                     e.at, e.agent, e.text, e.id, e.folder
              FROM (SELECT id, words, row_number() OVER (PARTITION BY session
-                                                       ORDER BY words, at DESC) AS nth
-                   FROM (SELECT e.id, e.session, e.at,
-                                bm25(exchanges_fts, ?5, 1.0 - ?5) AS words
+                                                       ORDER BY words * ?5, at DESC) AS nth
+                   FROM (SELECT e.id, e.session, e.at, bm25(exchanges_fts) AS words
                          FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
                          WHERE exchanges_fts MATCH ?1 AND e.session IS NOT ?3)) best
              JOIN exchanges e ON e.id = best.id
              LEFT JOIN titles t ON t.session = e.session
-             ORDER BY best.nth > ?4, best.words, e.at DESC LIMIT ?2",
+             ORDER BY best.nth > ?4, best.words * ?5, e.at DESC LIMIT ?2",
         )?;
-        let said = (
-            format!("text : ({words})"),
-            JUDGED as i64,
-            JUDGED_PER_SESSION,
-            1.0,
-        );
-        let worked_in = (format!("folder : ({words})"), JUDGED_BY_FOLDER, 1, 0.0);
-        let mut rows = Vec::new();
-        for (matching, cut, per_session, said_weight) in [said, worked_in] {
-            rows.extend(
-                st.query_map(
-                    params![matching, cut, asking, per_session, said_weight],
-                    |r| {
-                        Ok((
-                            Hit {
-                                session: r.get(0)?,
-                                cwd: r.get(1)?,
-                                title: r.get(2)?,
-                                at: Timestamp::UNIX_EPOCH,
-                                agent: r.get(4)?,
-                                text: r.get(5)?,
-                                score: None,
-                            },
-                            r.get::<_, i64>(3)?,
-                            r.get::<_, i64>(6)?,
-                            r.get::<_, Option<String>>(7)?,
-                        ))
-                    },
-                )?
+        let said = format!("text : ({words})");
+        let cut = JUDGED as i64;
+        // The best word matches as they come, and again with each session's few best first.
+        let mut rows = st
+            .query_map(params![said, cut, asking, i64::MAX, 1], candidate)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.extend(
+            st.query_map(params![said, cut, asking, JUDGED_PER_SESSION, 1], candidate)?
                 .collect::<Result<Vec<_>, _>>()?,
-            );
+        );
+        let worked_in = format!("folder : ({words})");
+        let mut names = HashMap::new();
+        let mut by_folder = HashSet::new();
+        for row in st.query_map(params![worked_in, -1, asking, 1, 0], candidate)? {
+            if by_folder.len() == JUDGED_BY_FOLDER {
+                break;
+            }
+            let row = row?;
+            let folder = row.3.clone().unwrap_or_default();
+            if !names.contains_key(&folder) {
+                names.insert(folder.clone(), names_folder(query, Some(&folder))?);
+            }
+            if names[&folder] && by_folder.insert(row.0.session.clone()) {
+                rows.push(row);
+            }
         }
         let mut hits = Vec::new();
         let mut ids = Vec::new();
@@ -478,18 +490,23 @@ impl Sessions {
                     .map(|f| names_folder(query, f.as_deref()))
                     .collect::<anyhow::Result<Vec<bool>>>()?;
                 let mut found: Vec<Option<Hit>> = hits.into_iter().map(Some).collect();
-                hits = order
+                let mut kept: Vec<(bool, Hit)> = order
                     .iter()
-                    .filter(|r| {
-                        r.score >= RERANK_FLOOR || holding.contains(&ids[r.index]) || named[r.index]
-                    })
                     .filter_map(|r| {
+                        let judged = r.score >= RERANK_FLOOR || holding.contains(&ids[r.index]);
+                        (judged || named[r.index]).then_some(())?;
                         found[r.index].take().map(|mut h| {
                             h.score = Some(r.score as f32);
-                            h
+                            (!judged, h)
                         })
                     })
                     .collect();
+                // What only its folder keeps comes after what was judged to answer, newest first:
+                // the judge has no say on which of a folder's sessions is working there now.
+                kept.sort_by_key(|(by_folder, h)| {
+                    (*by_folder, std::cmp::Reverse(by_folder.then_some(h.at)))
+                });
+                hits = kept.into_iter().map(|(_, h)| h).collect();
             }
         }
         // Each session once, by the exchange that came first in that order.
