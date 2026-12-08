@@ -258,7 +258,7 @@ mod posting {
         let posts = stalls_in(&h, "slips-inbox");
         assert_eq!(posts.len(), 1, "{posts:?}");
         assert!(
-            posts[0].contains("its owner session:ana stopped reading"),
+            posts[0].contains("Its owner ana stopped reading"),
             "{}",
             posts[0]
         );

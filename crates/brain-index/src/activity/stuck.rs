@@ -118,6 +118,8 @@ const STUCK: &str = "SELECT id, at, anchor, reason, holds, raised_to, action, \"
                             posting, posted, recheck_at, rechecks, cleared, cleared_by FROM stuck";
 
 const NEEDS: &str = "SELECT key, status, closed_by, closed_at, said, review_start, text FROM needs";
+/// The rows `due_work` reads: the `work_due` index serves only a clause that implies its `WHERE`.
+const DUE: &str = "open = 1 AND stuck_at IS NOT NULL AND stuck_at <= ?1 ORDER BY stuck_at, key";
 
 impl Activity {
     /// Runs `f` in one immediate transaction: all of it is written, or none.
@@ -189,10 +191,7 @@ impl Activity {
 
     /// The open items whose `stuck_at` is at or before `now`, earliest first.
     pub fn due_work(&self, now: Timestamp) -> anyhow::Result<Vec<WorkRow>> {
-        self.work_where(
-            "open = 1 AND stuck_at IS NOT NULL AND stuck_at <= ?1 ORDER BY stuck_at, key",
-            [ms(now)],
-        )
+        self.work_where(DUE, [ms(now)])
     }
 
     pub fn earliest_stuck_at(&self) -> anyhow::Result<Option<Timestamp>> {
@@ -592,12 +591,9 @@ mod tests {
         assert_eq!(keys, ["k00000", "k01000", "k02000"]);
         let plan: Vec<String> = a
             .conn
-            .prepare(&format!(
-                "EXPLAIN QUERY PLAN {WORK} WHERE open = 1 AND stuck_at IS NOT NULL AND stuck_at <= 1
-                 ORDER BY stuck_at, key"
-            ))
+            .prepare(&format!("EXPLAIN QUERY PLAN {WORK} WHERE {DUE}"))
             .unwrap()
-            .query_map([], |r| r.get::<_, String>(3))
+            .query_map([1i64], |r| r.get::<_, String>(3))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
