@@ -274,10 +274,10 @@ let permissionHint = "System Settings, Privacy & Security, Microphone, and Scree
 /// heard on an earlier device has the permission, so its new device is muted or off.
 func silenceWarning(_ side: Side, device: String?, heardBefore: Bool) -> String {
     let named = device.map { " (\($0))" } ?? ""
-    let cause = heardBefore
-        ? "it was heard on the device before, so check this one is on and not muted"
-        : "this terminal may lack a permission: \(permissionHint)"
-    return "\(side.rawValue): nothing heard yet\(named). If this is not a quiet moment, \(cause). Fix it before you rely on this recording."
+    let advice = heardBefore
+        ? "This side was heard on its last device, so if this is not a quiet moment, check this one is on and not muted."
+        : "If this is not a quiet moment, this terminal may lack a permission: \(permissionHint)."
+    return "\(side.rawValue): nothing heard yet\(named). \(advice) Fix it before you rely on this recording."
 }
 
 /// One row of an 80 column window: a silent side shows its device in place of its meter.

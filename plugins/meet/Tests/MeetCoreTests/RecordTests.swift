@@ -259,8 +259,8 @@ private func switchToAirPods(after events: [CaptureEvent]) async throws -> (earl
     return (steps.early, warnings())
 }
 
-/// A new device can lack what the old one had, so it is warned about until it is heard. It gets the
-/// same 15 seconds any side does, however long the old one had been quiet.
+/// A new device can be off or muted, so it is warned about until it is heard, as a device and not
+/// a permission. It gets the same 15 seconds any side does, however long the old one had been quiet.
 @Test func aNewDeviceThatStaysSilentIsWarnedAboutAfterFifteenSeconds() async throws {
     let (early, all) = try await switchToAirPods(after: [.level(.you, 0.5)])
     #expect(early == 0)
