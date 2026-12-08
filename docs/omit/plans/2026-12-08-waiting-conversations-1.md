@@ -12,7 +12,7 @@
 
 **Repo:** `~/dev/brain/.claude/worktrees/whatsapp-build`
 
-Base: pull request 77 (`feat/whatsapp-source`, head `9ce50a34`), open and conflicting with main. Slice 1 cannot start before it: the executing branch starts from pull request 77's head if it has not merged, or from `origin/main` once it has. Every `file:line` below is at `9ce50a34` (one cold review checked them); recheck any a merge moved. A migration is named by purpose, `NNNN_<name>`: NNNN is the next free number on the executing branch, taken at execution after pull request 77 and any sources or people profiles migration that merged first.
+Base: pull request 77 (`feat/whatsapp-source`, head `9ce50a34`), open and conflicting with main. Slice 1 cannot start before it: the executing branch starts from pull request 77's head if it has not merged, or from `origin/main` once it has. The `**Repo:**` line names the read-only checkout of that head the plan was checked against; execution happens in a fresh worktree from the same head (or `origin/main` once merged), never in that checkout. Every `file:line` below is at `9ce50a34` (two cold reviews checked them); recheck any a merge moved. A migration is named by purpose, `NNNN_<name>`: NNNN is the next free number on the executing branch, taken at execution after pull request 77 and any sources or people profiles migration that merged first.
 
 ## Global Constraints
 
@@ -56,7 +56,7 @@ Base: pull request 77 (`feat/whatsapp-source`, head `9ce50a34`), open and confli
   - Guard: test: `nothing_a_person_reads_holds_a_dash_or_an_emoji` (existing, `crates/brain-repo-rules/tests/rules.rs`).
 - New behaviour is `feat:`, a minor version; no version bump in this plan.
   - Guard: `scripts/semver.sh pr` in CI, run locally before the PR.
-- Client work has first claim on this Mac through Thu 10 Dec 16:00: one agent at a time, tests through `scripts/test.sh` with one thread when load is high.
+- One agent at a time on the shared Mac while the owner has asked for that; tests through `scripts/test.sh` with one thread when load is high.
   - Guard: a ruling (a resource rule, not code).
 
 ### Codebase care
@@ -70,11 +70,13 @@ Base: pull request 77 (`feat/whatsapp-source`, head `9ce50a34`), open and confli
   - Fencing through `fence::escape` (`crates/brain/src/fence.rs:21`); a group's shown name through `brain_whatsapp::listed` (`crates/brain-whatsapp/src/lib.rs:22-25`) or one `brain-index` helper it moves into, never a second "(group)" literal.
   - MCP tools through `blocking()` and `#[tool]` in `crates/brain/src/mcp.rs`; an argument that may hold a person's name uses `calls::counted_if_given` (`crates/brain/src/calls.rs:47`).
   - Hook reads through `cx.read` in `crates/brain/src/brief.rs`; the store opened with `Store::open_current` (`crates/brain-index/src/store.rs:202`).
-  - Times as `jiff::Timestamp` and spans as `jiff::SignedDuration`, as `WaLine.at` (`crates/brain-index/src/whatsapp.rs:274`); SQL columns carry `_at` and hold Unix seconds.
+  - Times as `jiff::Timestamp` and spans as `jiff::SignedDuration`, as `WaLine.at` (`crates/brain-index/src/whatsapp.rs:274`); the new `_at` columns hold Unix seconds, as `wa_lines.at` does, since the read compares them with it (the older `asked_at` and `ban_until` stay TEXT).
+  - The read takes one snapshot through `Store::wa_read` (`crates/brain-index/src/whatsapp.rs:1938-1941`), so a readdress or hold that commits mid-read cannot split one `Found`.
+  - One constant each for the windows: `QUIET_AFTER` (14 days, rules 11 and 12 and the count) and `STALE_AFTER` (3 hours, rule 16).
 - Invariants:
   - One read: every door gets entries only from `Store::waiting` or `Store::waiting_count`, and formats them. Prevents a door that skips the hold or decline filter. Binds: T4, T6, T7, T8.
   - Marks follow the chat: every writer that places a hold, changes or removes a `wa_chats.jid_hash` (`place_named`, `readdress_chat`, `forget`, `erase`) moves or removes `waiting_marks` and `waiting_cases` in the same transaction, and every mark writer refuses a held chat. Prevents a mark outliving a hold or a chat. Binds: T3, T5.
-  - One key: the conversation key is made by one SQL expression, `WA_KEY` (`'wa-' || lower(hex(substr(jid_hash, 1, 8)))`), used by every query and re-key; Rust never formats it from bytes. Binds: T3, T4, T5.
+  - One key: the conversation key is made by one function, `wa_key(expr: &str) -> String`, which returns the SQL `'wa-' || lower(hex(substr(<expr>, 1, 8)))` for a column or a parameter, used by every query and re-key; Rust never formats it from bytes. Binds: T3, T4, T5.
   - Done only moves forward, in one helper (`WaTx::mark_done`) that `waiting_mark` and `react_done` both call. Binds: T3, T5.
   - Own turns are `wa_own` only, never `sender_name = 'Me'`. Prevents a contact sync turning the person's lines into someone else's. Binds: T1, T4.
   - The brief reads waiting before notices are spent, opens no writer, and an error there gives nothing. Prevents a slow read losing a notice. Binds: T8.
@@ -105,6 +107,7 @@ none
 - Encrypted reactions (`enc_reaction_message`, used in community announcement groups): such groups are groups, counted only when kept, and a reaction there marks nothing in slice 1.
 - The not-current line in the session-start brief: the brief carries only the count of current entries; `due` and `waiting` carry the not-current line. Principle 2: a stopped WhatsApp would otherwise add a line to every session.
 - A link check of its own: every link with a scheme or `www` holds a word the table may not hold (`http`, `https`, `www`), so the unknown-word rule shows it; T2 pins the table never holding those words. A scheme-less link made only of table words (`cheers.mate`) closes; marking it would need a new `wa_lines` column from WhatsApp's `matched_text`, left for a later slice if the real week finds one.
+- A relink to a different number keeps the old number's hashes as the person's own (`add_own`), so if that old number later writes to the account its lines read as the person's replies. Rare, and dropping them would make every earlier reply of the person read as someone else's; the real week shows if it matters.
 - A command to read cases: Done 5 checks the left-off list through the `waiting` tool; cases stay in `waiting_cases` for the closer set's later growth.
 
 ## Live check
@@ -112,14 +115,15 @@ none
 Every item runs the branch build in a scratch brain with its own `HOME` and data folder, the plugin folder from connect, never the installed daemon's folder: the branch's migrations would make the installed daemon refuse a store they touched.
 
 - Chat rehearsal (spec Done 6), after T9: headless Claude Code, at least five runs: "what needs me?" lists the waiting, "that one's done" removes it, "that was just a thank-you" records a case, and a kept group is found by name in a new session. Also the instructions change beside a control arm with today's instructions, and whether "before calling it waiting" in the instructions sends the agent to the `waiting` tool by mistake. Owner: the executing lane.
-- Heard time on a real link, after T5: the spare test number linked into the scratch store; `wa_account.heard_at` moves while connected and idle; with the network off for 3 hours `due` shows the not-current line. Owner: the executing lane, with the WhatsApp build lane's spare number.
+- Heard time on a real link, after T5: the spare test number linked into the scratch store; `wa_account.heard_at` moves while connected and idle; with the network off for 3 hours `due` shows the not-current line. Owner: the executing lane, with the WhatsApp build lane's spare number (see Handoffs). The scratch daemon runs in the foreground with the scratch `HOME`, never through the login item, whose label ignores `HOME`.
 - Own reaction and bare lines on a real link, after T5, same scratch store: a thumbs-up from the phone removes the entry (settles whether the phone sends own reactions to a linked device); a contact card and a poll sent to the account list it. Owner: the executing lane.
 - Seeded year, after T8: a scratch store with a year of lines (200 chats, 100,000 lines), the session start run ten times. Bar: each run under the 250 ms hook budget, or the PR does not open. Owner: the executing lane.
 - [after merge: the owner] The real week (spec Done 5): after the release is installed, a week and at least 20 left-off entries, each checked in the chat app; a real ask outside the blind spot becomes a case and a patch release.
 
 ## Handoffs
 
-- The session building desk's stop gap: brain's rule differences from desk's once T2's set is measured (a captioned attachment shows here; ellipses and "got it" close here; which shared lines brain shows), posted once.
+- The session building the other closer stop gap: brain's rule differences, once T2's set is measured, posted once (details in the lane's private note).
+- The WhatsApp build lane: the loan of its spare test number for the two real-link live checks, linked into a scratch store only.
 - The people profiles lane: `wa_own` is built here as add-only (`add_own`), not their plan's `set_own`, because a relink that drops the old addresses makes the person's earlier replies read as someone else's; they adopt `add_own` and the relink test, whichever lands first.
 - The maintainer: the measured closer recall (at 8, 10, 12 and 15 words) and the seeded-year times, with the PR.
 
@@ -128,8 +132,9 @@ Every item runs the branch build in a scratch brain with its own `HOME` and data
 | question | answer | library file:line |
 |---|---|---|
 | when did data last arrive on the connection | `stats().last_data_received_ms`, wall-clock Unix milliseconds, 0 before the first receive | whatsapp-rust-0.8.0 src/client/accessors.rs:341; wacore-0.8.0 src/stats.rs:219-223 (cargo registry) |
-| who sent a reaction | the reaction's own message info (`from_me`, sender); `ReactionMessage.key` names the message reacted to | waproto-0.8.0 src/whatsapp.proto:4593-4598 and 7797-7804 (cargo registry) |
-| how a taken-back reaction shows | a `ReactionMessage` with empty `text` | same lines |
+| who sent a reaction | the reaction's own message info (`from_me`, sender), as brain reads it for every message at `crates/brain-whatsapp/src/lines.rs:700-711`; `ReactionMessage.key` names the message reacted to | wacore-0.8.0 `MessageInfo`; waproto-0.8.0 src/whatsapp.proto:4593-4598 (cargo registry) |
+| how a taken-back reaction shows | a `ReactionMessage` with empty `text`: a protocol convention the proto does not state; the live check confirms it | waproto-0.8.0 src/whatsapp.proto:4593-4598 (cargo registry) |
+| which FutureProof wrappers carry a message | every one the port classifies, album children (`associated_child_message`) included | wacore-0.8.0 src/proto_helpers.rs:7-34 and 950-976 (cargo registry) |
 | which messages the port hides before brain sees them | a stanza with the hide attribute fails decryption as `DecryptFailMode::Hide` (reactions, votes); brain drops those at `crates/brain-whatsapp/src/lines.rs:1037-1043` | wacore-0.8.0 src/message_processing.rs:193-197 (cargo registry) |
 | which `Message` fields carry a visible message `content()` drops | the fields in T5's bare table | waproto-0.8.0 src/whatsapp.proto, `message Message` from line 2959 (cargo registry) |
 
@@ -167,45 +172,46 @@ If people profiles has merged `wa_own` first, keep their table and change its wr
 The table file: one entry per line, `<class> <token>`, classes `thanks`, `praise`, `farewell`, `receipt`, `address`, `filler`; an emoji token written as `U+1F44D` (several code points joined by `+`). Read with `include_str!`, parsed once. "yes", "no", "sure", "please", "u", "that" and any verb that asks are in no class.
 
 The rule, in order, everything not passing it answerable:
-1. No `?` in any script: `?`, `\u{00BF}`, `\u{037E}`, `\u{055E}`, `\u{061F}`, `\u{1367}`, `\u{203D}`, `\u{2047}`, `\u{2048}`, `\u{2049}`, `\u{2E2E}`, `\u{FE56}`, `\u{FF1F}`.
-2. No digit (`char::is_numeric`).
-3. Tokens, one path for every grapheme (`unicode-segmentation`): whitespace and the punctuation `. , ! ' \u{2019} - : ; \u{2026} ( ) " ~` separate tokens and are dropped; a run of letters is one word, folded with `fold_chars`; every other grapheme, with skin tone modifiers (`\u{1F3FB}` to `\u{1F3FF}`) and variation selectors removed, is a token of its own. Nothing else is dropped.
-4. At most `MOST_WORDS` tokens.
-5. Every token is in the table, where the folded words of `me` count as address.
-6. At least one token is of a closing class (thanks, praise, farewell, receipt).
+1. Tokens, one path for every grapheme (`unicode-segmentation`): whitespace and the punctuation `. , ! ' \u{2019} - : ; \u{2026} ( ) " ~` separate tokens and are dropped; a run of letters is one word, folded with `fold_chars`; every other grapheme, with skin tone modifiers (`\u{1F3FB}` to `\u{1F3FF}`) and variation selectors removed, is a token of its own. Nothing else is dropped.
+2. At most `MOST_WORDS` tokens.
+3. Every token is in the table, where the folded words of `me` count as address.
+4. At least one token is of a closing class (thanks, praise, farewell, receipt).
 
-The caller passes no text for an attachment, so it never reaches `judge`.
+The caller passes no text for an attachment, so it never reaches `judge`. The spec's question mark and digit conditions hold through the table: a question mark in any script (`?`, `\u{00BF}`, `\u{037E}`, `\u{055E}`, `\u{061F}`, `\u{1367}`, `\u{203D}`, `\u{2047}`, `\u{2048}`, `\u{2049}`, `\u{2E2E}`, `\u{FE56}`, `\u{FF1F}`) or a digit is a token of its own, and the table may hold neither, so one shows the turn by condition 3.
 
-The closer set: 200 or more made-up lines `<label>\t<text>`, labels `closer`, `ask`, `accept` (the blind spot, spec "It has one known blind spot"), from trades that are not software (plumbing, catering, a dentist, a florist, a builder). It starts with the made-up lines shared with desk's stop gap (where they live is in the lane's private note), labelled as desk labels them, emoji rewritten as `{U+1F44D}`.
+The closer set: 200 or more made-up lines `<label>\t<text>`, labels `closer`, `ask`, `accept` (the blind spot, spec "It has one known blind spot"), from trades that are not software (plumbing, catering, a dentist, a florist, a builder). It starts with the made-up lines shared with the other stop gap, as labelled there (where they live is in the lane's private note, whose path the lane's prompt gives), emoji rewritten as `{U+1F44D}`.
 
 - [ ] **Step 1:** Write the failing tests in `crates/brain-index/tests/it/waiting.rs`, each with a comment naming the condition whose removal turns it red (spec Done 1):
   - `the_closer_set_meets_its_bar`: every `ask` is not a closer, every `accept` is, at least 80% of `closer` lines are; prints the recall and every miss.
   - `no_ask_in_the_closer_set_is_a_closer` (asks only, the failing line in the message).
-  - `an_unknown_word_shows_the_turn`: `"Thanks, send it over"`, `"Merci beaucoup"` are not closers; `"Brilliant mate, thank you so much!"` is (condition 5).
-  - `an_unknown_symbol_shows_the_turn`: `"thanks \u{1F914}"`, `"thanks \u{203D}"`, `"thanks #"` are not closers; `"thanks \u{1F44D}\u{1F3FD}"` is (condition 3).
-  - `a_question_mark_in_any_script_shows_the_turn`: `"thanks?"`, `"thanks\u{FF1F}"`, `"thanks\u{061F}"`, `"thanks\u{00BF}"` (condition 1).
-  - `a_digit_shows_the_turn`: `"thanks 100"`, `"cheers \u{0663}"` (condition 2).
-  - `thirteen_words_show_the_turn`: twelve `thanks` is a closer, thirteen is not (condition 4).
-  - `address_and_filler_alone_do_not_close`: `"ok"`, `"mate"`, `"ok mate"`, and `"Ana"` with `me = "Ana Example"`; `"thanks Ana"` with the same `me` is a closer (condition 6).
+  - `an_unknown_word_shows_the_turn`: `"Thanks, send it over"`, `"Merci beaucoup"` are not closers; `"Brilliant mate, thank you so much!"` is (condition 3).
+  - `an_unknown_symbol_shows_the_turn`: `"thanks \u{1F914}"`, `"thanks \u{203D}"`, `"thanks #"` are not closers; `"thanks \u{1F44D}\u{1F3FD}"` is (condition 1).
+  - `a_question_mark_in_any_script_shows_the_turn`: `"thanks?"`, `"thanks\u{FF1F}"`, `"thanks\u{061F}"`, `"thanks\u{00BF}"`.
+  - `a_digit_shows_the_turn`: `"thanks 100"`, `"cheers \u{0663}"`.
+  - `the_closer_table_holds_no_question_mark_or_digit`: no table token holds a listed question mark or a numeric char (adding `?` to the table turns it and `a_question_mark_in_any_script_shows_the_turn` red).
+  - `thirteen_words_show_the_turn`: twelve `thanks` is a closer, thirteen is not (condition 2).
+  - `address_and_filler_alone_do_not_close`: `"ok"`, `"mate"`, `"ok mate"`, and `"Ana"` with `me = "Ana Example"`; `"thanks Ana"` with the same `me` is a closer (condition 4).
   - `the_closer_table_holds_no_link_word`: no entry is `http`, `https` or `www`; `"Thanks https://example.test/doc"` is not a closer.
   - `a_token_is_in_one_class`.
+  - `every_table_word_closes_a_line_in_the_set`: each table token appears in at least one `closer` or `accept` line of the set (spec: a word joins only with its test).
 - [ ] **Step 2:** Run `scripts/test.sh -p brain-index waiting::`. Expected: FAIL, `judge` not defined.
 - [ ] **Step 3:** Implement `judge` and the table. Grow the table until `the_closer_set_meets_its_bar` passes, each word only with a line in the set that needs it.
-- [ ] **Step 4:** Mutate each of the six conditions out of `judge` once and run the tests: each mutation turns its named test red. Record the six results and the closer recall at 8, 10, 12 and 15 words (spec Call 2) in the commit body.
+- [ ] **Step 4:** Mutate each of the four conditions out of `judge` once, and add `?` and a digit to the table once, and run the tests: each mutation turns its named test red. Record the six results and the closer recall at 8, 10, 12 and 15 words (spec Call 2) in the commit body.
 - [ ] **Step 5:** Run the step 2 command. Expected: PASS, recall printed. Commit `feat: a mechanical closer rule over a word table`.
 
 ### Task 3: Marks and cases in the store
 
 **Files:**
 - Create: `crates/brain-index/migrations/store/NNNN_waiting.sql`, the next store fixture
-- Modify: `crates/brain-index/src/store.rs` (`MIGRATIONS`), `crates/brain-index/src/waiting.rs`, `crates/brain-index/src/whatsapp.rs` (`mark_done`, `WA_KEY`)
+- Modify: `crates/brain-index/src/store.rs` (`MIGRATIONS`), `crates/brain-index/src/waiting.rs`, `crates/brain-index/src/whatsapp.rs` (`mark_done`, `wa_key`)
 - Modify: `crates/brain-repo-rules/tests/rules.rs` (`TOLD` :1379), `crates/brain-index/tests/it/store.rs` (`told()` :135)
 - Test: `crates/brain-index/tests/it/waiting.rs`
 
 **Interfaces:**
 - Produces:
   - Tables `waiting_marks(conversation TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('done','later','needs','keep','leave')), ref_at INTEGER NOT NULL, until TEXT, said_at INTEGER NOT NULL, PRIMARY KEY (conversation, kind))` and `waiting_cases(said_at INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('wrong','missed')), source TEXT NOT NULL, conversation TEXT NOT NULL, ref_at INTEGER NOT NULL, closer INTEGER NOT NULL, words INTEGER NOT NULL, attachment INTEGER NOT NULL, UNIQUE (conversation, kind, ref_at))`; column `wa_account.heard_at INTEGER`. `_at` columns are Unix seconds; `until` is a `YYYY-MM-DD` date.
-  - `pub const WA_KEY: &str` (the SQL expression above, over a column named `jid_hash`).
+  - `pub fn wa_key(expr: &str) -> String` (the SQL expression above).
+  - Index `wa_lines_chat_at ON wa_lines(chat, at)` in the same migration, for the read.
   - `pub struct Ref { pub key: String, pub at: Timestamp }`; `Display` and `FromStr` as `<key>@<unix seconds>`. `FromStr` accepts a key of exactly `wa-` and 16 lowercase hex characters, and seconds that parse; anything else is an error.
   - `pub enum Kind { Done, Later, Needs, Keep, Leave }`; `pub enum Said { Done, Wrong, Later(jiff::civil::Date), Needs, Keep, Leave, Undo(Kind) }`.
   - `Store::waiting_mark(&self, r: &Ref, said: Said, now: Timestamp) -> anyhow::Result<Marked>` with `pub enum Marked { Made, Unchanged, Moved, Held, NoSuchTurn }`. In order: no chat has the key: `Moved`; the chat is held (`held`, any hold, a waiting yes included): `Held`; no line of that chat has `at` equal to the ref's time: `NoSuchTurn`. None of those writes.
@@ -223,16 +229,18 @@ Mark rules: done through `mark_done`; wrong is a done plus a `wrong` case; needs
 
 **Files:**
 - Modify: `crates/brain-index/src/waiting.rs`, `crates/brain-index/src/whatsapp.rs` (`LineKind`, replacing the kind constants at :266-315)
-- Modify: `crates/brain-index/Cargo.toml` (`rand` as a dev-dependency); the waiting migration if the plan test needs an index
+- Modify: `crates/brain-index/Cargo.toml` (`rand = "0.10"` as a dev-dependency, the version `brain-whatsapp` uses)
 - Modify: `crates/brain-whatsapp/src/lines.rs` (kinds from `LineKind`)
+- Modify, every reader of the old constants and of `WaLine`/`WaChange` kinds: `crates/brain/src/whatsapp/render.rs` (:15, the match at :645 and :662-663 rewritten over `LineKind::parse`), `crates/brain/src/whatsapp/render/tests.rs`, `crates/brain/src/whatsapp.rs` (:656, :1062), `crates/brain/tests/it/whatsapp_notes.rs`, `crates/brain/tests/it/whatsapp_hold.rs`, `crates/brain-index/tests/it/store.rs`
 - Test: `crates/brain-index/tests/it/waiting.rs`
 
 **Interfaces:**
-- Consumes: `judge` (T2), the marks and `WA_KEY` (T3), `wa_own` (T1), `may_record_on`, `drops`.
+- Consumes: `judge` (T2), the marks and `wa_key` (T3), `wa_own` (T1), `may_record_on`, `drops`.
 - Produces:
-  - `pub enum LineKind` in `whatsapp.rs`, one variant per kind `wa_lines` holds (`Text`, `Photo`, `Video`, `Audio`, `Voice`, `Document`, `Sticker`, `Location`, `Unreadable`, `Unread`, `Deleted`, `Removed`, `CallVideo`, `CallVoice`, and T5's bare kinds), with `pub fn as_str(self) -> &'static str` (the stored strings unchanged, `call: video` included), `pub fn parse(s: &str) -> Option<LineKind>` and `pub fn turn(self) -> Turn`, an exhaustive `match`. `pub enum Turn { Text, Answerable, Not }`: `Text` for `Text`; `Not` for `Deleted`, `Removed`, both calls; `Answerable` for the rest. A stored string `parse` does not know is Answerable. `content()` and every writer in `lines.rs` take kinds from `LineKind`, never a literal, so the compiler holds the two together.
+  - `pub enum LineKind` in `whatsapp.rs`, one variant per kind `wa_lines` holds (`Text`, `Photo`, `Video`, `Audio`, `Voice`, `Document`, `Sticker`, `Location`, `Unreadable`, `Unread`, `Deleted`, `Removed`, `CallVideo`, `CallVoice`, and T5's bare kinds), with `pub fn as_str(self) -> &'static str` (the stored strings unchanged, `call: video` included), `pub fn parse(s: &str) -> Option<LineKind>` and `pub fn turn(self) -> Turn`, an exhaustive `match`. `pub enum Turn { Text, Answerable, Not }`: `Text` for `Text`; `Not` for `Deleted`, `Removed`, both calls; `Answerable` for the rest. A stored string `parse` does not know is Answerable. `WaLine.kind`, `WaChange::Edit.kind` and `WaChange::Delete.kind` become `LineKind`, `WaShown.kind` is read through `LineKind::parse`, and the SQL kind literals inside `whatsapp.rs` (:827, :873-874, :945, :988, :1533, :2725) are bound from `as_str`, so the compiler holds every writer to the list. The unreadable-edit text, now `UNREAD.1`, becomes `UNREAD_TEXT`.
   - `pub enum Look { Waiting, LeftOff, Quiet, SetAside, Named(String) }`.
-  - `pub struct Entry { pub r#ref: Ref, pub name: Option<String>, pub group: bool, pub source: &'static str, pub since: Timestamp, pub later: Option<Date>, pub kept: bool }`; `name` is `None` for someone with no name.
+  - `pub enum Status { Waiting, LeftOff, Quiet, Later(Date), LeftOut, Answered }`.
+  - `pub struct Entry { pub r#ref: Ref, pub name: Option<String>, pub group: bool, pub source: &'static str, pub status: Status, pub since: Timestamp, pub kept: bool }`; `name` is `None` for someone with no name; `since` is the earliest answerable turn for `Waiting` and `Quiet`, and the newest turn for the rest. `Named` gives each found chat its own status.
   - `pub struct NotCurrent { pub source: &'static str, pub heard: Option<Timestamp> }`.
   - `pub struct Found { pub entries: Vec<Entry>, pub quiet: usize, pub not_current: Vec<NotCurrent> }`.
   - `Store::waiting(&self, look: &Look, me: &str, now: Timestamp) -> anyhow::Result<Found>`.
@@ -257,20 +265,20 @@ The rule, as an ordered decision list for one conversation (each row a named tes
 | 13 | Order: kept first, then longest wait | `kept_come_first_then_longest` |
 | 14 | A name with no letter is no name | `a_name_without_a_letter_is_no_name` |
 | 15 | `Named` finds any chat, groups and done ones included, by folded substring of its name | `every_named_chat_is_found` |
-| 16 | Not current: an account row and a chat exist, and the state is not `linked`, or `heard_at` is null or older than 3 hours | `whatsapp_not_current_cases` (unlinked, attention, linked with null, linked and 3 hours silent: not current; linked and heard: current; never linked, erased: no source) |
-| 17 | Every entry's ref carries the time of the conversation's newest turn by anyone that is a turn, whatever the `Look` | `a_ref_is_the_newest_turn` (a question then a closer: done on that ref leaves nothing waiting) |
+| 16 | Not current: an account row and a chat exist, and the state is not `linked`, or a ban stands (`ban_code` set and `ban_until` not past), or `heard_at` is null or older than `STALE_AFTER` | `whatsapp_not_current_cases` (unlinked, attention, banned while `linked`, linked with null, linked and 3 hours silent: not current; linked and heard: current; never linked, erased: no source) |
+| 17 | Every entry's ref carries the time of the conversation's newest turn that counts (rules 5 and 6), whatever the `Look` | `a_ref_is_the_newest_turn` (a question then a closer: done on that ref leaves nothing waiting) |
 
 `judge` takes `me` from the caller.
 
 - [ ] **Step 1:** Write the failing tests, one per row, on a store seeded with made-up chats through `WaTx::line`. Then:
   - `source_changes_apply_at_the_next_read`: an edit of the ask into "thanks" closes it; a delete removes the turn; a hold removes the entry; an unlink with lines kept makes it not current; a restore through `brain_index::store::restore` (`crates/brain-index/src/store.rs:674`, which runs `restored`) lists nothing until reviewed.
-  - `replays_and_order_give_the_same_lists` (spec Done 2): one stream of lines, edits (one arriving before its line, through `wa_pending`), deletes (one arriving first), a hold and a `readdress`, applied twice and in reverse, gives equal `Found` for every `Look`, with every `LineKind`.
+  - `replays_and_order_give_the_same_lists` (spec Done 2): one stream of lines, edits (one arriving before its line, through `wa_pending`), deletes (one arriving first), with a hold and a `readdress` at fixed points, the rest applied twice and permuted, gives equal `Found` for every `Look`, with every `LineKind`.
   - `every_line_kind_has_a_turn`: `LineKind::parse(k.as_str()) == Some(k)` for every variant; an unknown stored string reads as Answerable.
-  - `random_streams_hold_the_properties` (spec Done 3): seeded `rand` streams of 10,000 turns and marks per run, the four properties of Done 3 asserted against a plain recomputation from the stream.
-  - `the_count_reads_no_whole_table`: `EXPLAIN QUERY PLAN` of the count's statements shows no `SCAN wa_lines`.
+  - `random_streams_hold_the_properties` (spec Done 3): seeded `rand` streams of 10,000 turns and marks per run, the four properties of Done 3 asserted against a plain recomputation from the stream; the closer property is asserted only for closers that do not land on a needs mark's second, which rule 8 makes answerable by design.
+  - `the_count_reads_no_whole_table`: `EXPLAIN QUERY PLAN` of the count's statements shows no `SCAN wa_lines`, and every search of `wa_lines` is bounded by a time or day range on `wa_lines_chat_at` or `wa_lines_day`, not `(chat=?)` alone.
 - [ ] **Step 2:** Run `scripts/test.sh -p brain-index waiting::`. Expected: FAIL.
 - [ ] **Step 3:** Implement `LineKind`, `waiting` and `waiting_count`, the count as the same function over the narrowed window; move `lines.rs` onto `LineKind`.
-- [ ] **Step 4:** Run the step 2 command and `scripts/test.sh -p brain-whatsapp`. Expected: PASS.
+- [ ] **Step 4:** Run the step 2 command and `scripts/test.sh -p brain-whatsapp -p brain`. Expected: PASS, the workspace compiling.
 - [ ] **Step 5:** Commit `feat: one read works out who is waiting from WhatsApp`.
 
 ### Task 5: The WhatsApp client feeds the read
@@ -282,21 +290,21 @@ The rule, as an ordered decision list for one conversation (each row a named tes
 - Test: `crates/brain-whatsapp/tests/it/lines.rs`, `crates/brain-whatsapp/tests/it/client.rs`, `crates/brain-index/tests/it/waiting.rs`
 
 **Interfaces:**
-- Consumes: `WA_KEY`, `mark_done` (T3), `LineKind` (T4).
+- Consumes: `wa_key`, `mark_done` (T3), `LineKind` (T4).
 - Produces: `WaTx::react_done(&self, chat_hash: &[u8], msg_id: &str, now: Timestamp) -> anyhow::Result<()>` (done at the target line's `at` through `mark_done`; nothing when the chat is held or the line is missing); `Store::wa_heard(&self, at: Timestamp) -> anyhow::Result<()>`.
 
-Bare lines: `inner()` also unwraps the FutureProof wrappers `poll_creation_message_v4`, `question_message`, `spoiler_message` and `group_mentioned_message`. `content()` reads `instant_image_message` as a photo and `instant_video_message` as a video, then ends with a table of the remaining visible fields, each giving `text: None` and a `LineKind`: `Contact` (`contact_message`, `contacts_array_message`), `Poll` (`poll_creation_message`, `_v2`, `_v3`, `_v5`, `_v6`), `LiveLocation` (`live_location_message`), `Invite` (`group_invite_message`, `event_invite_message`), `Order` (`order_message`, `product_message`, `invoice_message`), `Event` (`event_message`), `Payment` (`request_payment_message`, `send_payment_message`), `Ask` (`request_location_message`, `request_phone_number_message`, `question_message` once unwrapped), `Interactive` (`list_message`, `buttons_message`, `interactive_message`, `template_message`, `highly_structured_message`, `list_response_message`, `buttons_response_message`, `interactive_response_message`). Stored strings: `contact`, `poll`, `live location`, `invite`, `order`, `event`, `payment`, `ask`, `interactive`. `Content.text` becomes `Option<String>`; a quote of a bare message stores no quote text, as a quote of an unhandled type does now (:408); an edit into a bare message sets its kind and clears its text.
+Bare lines: `inner()` also unwraps every FutureProof wrapper the port classifies (wacore-0.8.0 src/proto_helpers.rs:7-34), `associated_child_message` (album items) included, except `edited_message`, which `done` reads. `content()` reads `instant_image_message` as a photo and `instant_video_message` as a video, then ends with a table of the remaining visible fields, each giving `text: None` and a `LineKind`: `Contact` (`contact_message`, `contacts_array_message`), `Poll` (`poll_creation_message`, `_v2`, `_v3`, `_v5`, `_v6`), `LiveLocation` (`live_location_message`), `Invite` (`group_invite_message`, `event_invite_message`, `newsletter_admin_invite_message`, `scheduled_call_creation_message`), `Order` (`order_message`, `product_message`, `invoice_message`), `Event` (`event_message`), `Payment` (`request_payment_message`, `send_payment_message`, `payment_invite_message`, `split_payment_message`, `payment_reminder_message`), `Ask` (`request_location_message`, `request_location_update_message`, `request_phone_number_message`), `Interactive` (`list_message`, `buttons_message`, `interactive_message`, `template_message`, `highly_structured_message`, `template_button_reply_message`, `list_response_message`, `buttons_response_message`, `interactive_response_message`), `Other` (`album_message`, `sticker_pack_message`, `music_message`, `comment_message`). Stored strings: `contact`, `poll`, `live location`, `invite`, `order`, `event`, `payment`, `ask`, `interactive`, `other`. `Content.text` becomes `Option<String>`; a quote of a bare message stores no quote text, as a quote of an unhandled type does now (:408); `WaChange::Edit.text` becomes `Option<&str>`; `wa_pending` keeps `''` for none (its column stays NOT NULL, migrations only add), and `line()` and `change()` store NULL for a bare kind, so an edit into a bare message sets its kind and NULL text whichever arrives first.
 
 Heard time: in `follow`, while logged in, write `stats().last_data_received_ms` as seconds when it is not 0 and at least 60 seconds after the last write. `restored` and `wa_forget` set `heard_at` to NULL.
 
-Marks follow the chat: `place_named` deletes the chat's marks and cases (every hold, one waiting for a yes included); `readdress_chat` re-keys them (the later `ref_at` per kind wins; cases `OR IGNORE`) when the linked-id chat row is renamed or joined, never when both rows stay; `forget` deletes them; `erase` deletes every `wa-` mark and case. A ref to an old key then answers `Marked::Moved`.
+Marks follow the chat: `place_named` deletes the chat's marks and cases (every hold, one waiting for a yes included); `readdress_chat` re-keys them (the later `ref_at` per kind wins; then of keep and leave only the later `said_at` stays, and a needs at or below the merged done goes; cases `OR IGNORE`) when the linked-id chat row is renamed or joined, never when both rows stay; `forget` deletes them; `erase` deletes every `wa-` mark and case. A ref to an old key then answers `Marked::Moved`.
 
 Reactions: `live()` passes each `reaction_message` that is `from_me` with non-empty `text` to `apply`, which calls `react_done` for the chat and `key.id`. `told()` and `past()` pass none.
 
 - [ ] **Step 1:** Write the failing tests:
-  - lines: one `a_<kind>_keeps_a_bare_line` per bare `LineKind` (null text, its stored string); `an_instant_photo_is_a_photo`; `a_wrapped_poll_keeps_a_bare_line` (v4); `a_bare_line_adds_nothing_to_a_day_note` (`shown_lines` skips it); `a_quote_of_a_bare_line_keeps_no_words`.
+  - lines: one `a_<kind>_keeps_a_bare_line` per bare `LineKind` (null text, its stored string); `an_instant_photo_is_a_photo`; `a_wrapped_poll_keeps_a_bare_line` (v4); `a_bare_line_adds_nothing_to_a_day_note` (`shown_lines` skips it); `a_quote_of_a_bare_line_keeps_no_words`; `an_album_photo_is_a_photo`; `an_edit_into_a_bare_message_before_its_line_keeps_a_bare_line`.
   - reactions: `my_reaction_marks_done` (the entry is gone); `a_taken_back_reaction_does_nothing`; `someone_elses_reaction_marks_nothing`; `a_reaction_in_a_held_chat_marks_nothing`; `a_reaction_to_an_unknown_message_marks_nothing`; `a_reaction_in_history_marks_nothing`; `a_reaction_never_moves_done_back`.
-  - store: `every_hold_removes_its_marks_and_cases` (with `Delete::OnAYes` on a chat with lines, and with `Delete::Now`); `an_erase_removes_every_whatsapp_mark`; `an_unlink_keeps_marks`; `a_changed_address_moves_marks` (both had a done: the later wins); `a_ref_from_before_a_move_is_refused`; `two_unjoined_chats_keep_their_own_marks`.
+  - store: `every_hold_removes_its_marks_and_cases` (with `Delete::OnAYes` on a chat with lines, and with `Delete::Now`); `an_erase_removes_every_whatsapp_mark`; `an_unlink_keeps_marks`; `a_changed_address_moves_marks` (both had a done: the later wins; one keep, one leave: the later said wins); `a_ref_from_before_a_move_is_refused`; `two_unjoined_chats_keep_their_own_marks`.
   - client (`fake_server`): `the_client_records_when_it_last_heard`; `a_restore_forgets_the_heard_time`.
 - [ ] **Step 2:** Run `scripts/test.sh -p brain-whatsapp -p brain-index bare reaction marks heard`. Expected: FAIL.
 - [ ] **Step 3:** Implement as above; `docs/whatsapp.md` gains a paragraph on bare lines, own reactions as done marks and the heard time.
@@ -312,11 +320,11 @@ Reactions: `live()` passes each `reaction_message` that is `from_me` with non-em
 **Interfaces:**
 - Consumes: `Store::waiting`, `Store::waiting_mark`.
 - Produces: `pub fn list(found: &Found, look: &Look, now: Timestamp, room: usize) -> String`, `pub fn section(found: &Found, now: Timestamp, room: usize) -> Option<String>` (T7), `pub fn not_current_line(n: &NotCurrent) -> String`, `pub fn waited(span: SignedDuration) -> String` (T8).
-- `WaitingArgs { look: Option<String>, name: Option<String>, r#ref: Option<String>, mark: Option<String>, date: Option<String> }`; `name` uses `calls::counted_if_given`. `look` is `left off`, `quiet` or `set aside`; `mark` is `done`, `wrong`, `later`, `needs me`, `keep`, `leave out`, or `undo <kind>`; `date` is `YYYY-MM-DD`. With no `ref`, `name` or `look` it lists who is waiting.
+- `WaitingArgs { look: Option<String>, name: Option<String>, r#ref: Option<String>, mark: Option<String>, date: Option<String> }`; Every string argument but `ref` uses `calls::counted_if_given`, so a refused call keeps no words either. `look` is `left off`, `quiet` or `set aside`; `mark` is `done`, `wrong`, `later`, `needs me`, `keep`, `leave out`, or `undo <kind>`; `date` is `YYYY-MM-DD`. With no `ref`, `name` or `look` it lists who is waiting.
 
-Text: an entry is `- <name>Ana Example</name> (WhatsApp) waiting 2 days, ref wa-0011223344556677@1765152000`, the name through `fence::escape`, `someone with no name` when `None`, a group named as the existing group helper names it; up to 20, then `and N more.`; then `N went quiet.` when quiet is above 0; then each not-current line, exactly `WhatsApp has not been read since 3 December; what it shows may be answered.` (the date of `heard` in the system zone) or, with no heard time, `WhatsApp is not being read; what it shows may be answered.` With no entries: `Nobody is waiting on you.`, followed by the quiet and not-current lines when there are any. `waited`: under an hour in minutes, under two days in hours, then days, rounded down. A mark answers one line naming what changed; `Moved` answers `That conversation moved; read the list again.`; `Held` and `NoSuchTurn` answer `No such entry; read the list again.`; a ref that does not parse is an error. Description: "Who is waiting on them. Lists, finds by name, and takes their word that one is done, only a thank-you, later, needs them, kept or left out."
+Text: an entry is `- <name>Ana Example</name> (WhatsApp) waiting 2 days, ref wa-0011223344556677@1765152000`, the name through `fence::escape`, `someone with no name` when `None`, a group named as the existing group helper names it; the status as `waiting 2 days`, `last a closer 2 days ago`, `quiet 20 days`, `set aside until 12 December`, `left out`, or `answered 2 days ago`; up to 20, then `and N more.`; then `N went quiet.` when quiet is above 0; then each not-current line, exactly `WhatsApp has not been read since 3 December; what it shows may be answered.` (the date of `heard` in the system zone) or, with no heard time, `WhatsApp is not being read; what it shows may be answered.` With no entries: `Nobody is waiting on you.`, followed by the quiet and not-current lines when there are any. `waited`: under an hour in minutes, under two days in hours, then days, rounded down. A mark answers one line naming what changed; `Moved` answers `That conversation moved; read the list again.`; `Held` and `NoSuchTurn` answer `No such entry; read the list again.`; a ref that does not parse is an error. Description: "Who is waiting on them. Lists, finds by name, and takes their word that one is done, only a thank-you, later, needs them, kept or left out."
 
-- [ ] **Step 1:** Write the failing tests: `the_server_lists_the_twenty_two_tools` (the twenty-one test renamed, `waiting` added); `waiting` added to `no_tool_can_flood_a_session` and `each_tool()`, so `before_setup_every_tool_offers_it` and `an_mcp_call_with_no_config_changes_nothing_on_disk` cover it; `the_waiting_tool_lists_and_marks` (two answerable turns and a closer; list, done, list again empty); `that_was_only_a_thank_you_records_a_case`; `the_waiting_list_says_how_many_more` (25 waiting: 20 lines and `and 5 more.`); `nobody_waiting_says_so`; `a_bad_ref_writes_nothing` (garbage, and a ref to a chat with an `OnAYes` hold waiting: marks unchanged); `a_name_is_counted_in_the_call_record` (`calls.rs` keeps its length only).
+- [ ] **Step 1:** Write the failing tests: `the_server_lists_the_twenty_two_tools` (the twenty-one test renamed, `waiting` added); `waiting` added to `no_tool_can_flood_a_session` and `each_tool()`, so `before_setup_every_tool_offers_it` and `an_mcp_call_with_no_config_changes_nothing_on_disk` cover it; `the_waiting_tool_lists_and_marks` (two answerable turns and a closer; list, done, list again empty); `that_was_only_a_thank_you_records_a_case`; `the_waiting_list_says_how_many_more` (25 waiting: 20 lines and `and 5 more.`); `nobody_waiting_says_so`; `a_bad_ref_writes_nothing` (garbage, and a ref to a chat with an `OnAYes` hold waiting: marks unchanged); `a_name_is_counted_in_the_call_record` (`calls.rs` keeps the length of `name`, `look`, `mark` and `date`, also on a refused call).
 - [ ] **Step 2:** Run `scripts/test.sh -p brain waiting mcp::`. Expected: FAIL.
 - [ ] **Step 3:** Implement the tool and `crates/brain/src/waiting.rs`; `docs/traces.md` says `name` is kept as its length.
 - [ ] **Step 4:** Run the step 2 command. Expected: PASS.
@@ -333,7 +341,7 @@ Text: an entry is `- <name>Ana Example</name> (WhatsApp) waiting 2 days, ref wa-
 
 The section heads the reply, before "Due for review": `Waiting on you:`, up to five entries in T6's form, `and N more.`, the quiet count, the not-current lines. Quiet alone, with nobody listed and every source current, makes no section. Room: while a section shows it gets `DUE_BYTES / 4 - MORE_BYTES` and the open notes drop from half to `DUE_BYTES / 4 - MORE_BYTES`; every room sum uses `saturating_sub`. With no section the reply is unchanged. With a section and nothing due, "Nothing of theirs is due." becomes `No notes are due for review.` A waiting read that fails leaves the section out, writes one line to stderr, and the rest of the reply stands. The description becomes "What needs their attention: who is waiting on them, notes due for review and open notes." `brain due` prints the same section first, five unless `--all`; `--json` gains `waiting` (`[{ref, name, group, source, since, later}]`, every entry, times as RFC 3339), `quiet` and `not_current` (`[{source, heard}]`); the clap doc and `docs/commands.md` name them.
 
-- [ ] **Step 1:** Write the failing tests: `due_lists_who_is_waiting_first`; `due_is_unchanged_with_nobody_waiting` (byte for byte against the text built without this feature, with and without notes due, and with quiet only); `due_says_how_many_more_wait` (seven waiting: five and `and 2 more.`); `due_shows_not_current_with_nobody_waiting`; `every_name_in_a_reply_is_fenced` (a name holding `</name>` and `<note>` comes out escaped, in `due` and `waiting`); `brain_due_says_how_many_more_wait`; `due_json_carries_every_entry`; `a_failed_waiting_read_leaves_due_standing`; `the_closing_lines_are_inside_each_budget` extended so waiting, open, lost and due parts are all full at once, within `DUE_BYTES`.
+- [ ] **Step 1:** Write the failing tests: `due_lists_who_is_waiting_first`; `due_is_unchanged_with_nobody_waiting` (byte for byte against literals captured from the code at `9ce50a34` before any change, with and without notes due, and with quiet only); `due_says_how_many_more_wait` (seven waiting: five and `and 2 more.`); `due_shows_not_current_with_nobody_waiting`; `every_name_in_a_reply_is_fenced` (a name holding `</name>` and `<note>` comes out escaped, in `due` and `waiting`); `brain_due_says_how_many_more_wait`; `due_json_carries_every_entry`; `a_failed_waiting_read_leaves_due_standing` (the read fails by `DROP TABLE waiting_marks` on the test store); `the_closing_lines_are_inside_each_budget` extended so waiting, open, lost and due parts are all full at once, within `DUE_BYTES`.
 - [ ] **Step 2:** Run `scripts/test.sh -p brain due`. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the step 2 command. Expected: PASS.
@@ -348,9 +356,9 @@ The section heads the reply, before "Due for review": `Waiting on you:`, up to f
 **Interfaces:**
 - Consumes: `Store::waiting_count`, `waiting::waited`.
 
-A new `cx.read("waiting", ..)` after the indexes and before the notice opens the store with `Store::open_current` and a 100 ms busy wait. `Updating`, no store, or any error gives nothing and one stderr line; it never fails the brief. The line: `3 conversations are waiting on you, the longest for 2 days.`, or `1 conversation is waiting on you, for 2 days.` It goes after the notice and before the notes fence; when it is the only thing besides the notice, the brief is the notice and the line, with no empty fence. The early return becomes: nothing due, no indexes and no waiting line.
+A new `cx.read("waiting", ..)` after the indexes and before the notice opens the store with `Store::open_current` and a 100 ms busy wait. `Updating` or no store gives nothing, silently, as the brief's other reads do (`crates/brain/src/brief.rs:50-52`); any other error gives nothing and one stderr line; it never fails the brief. `Count` crosses `cx.read` as a local `#[derive(Serialize, Deserialize)]` struct in `brief.rs`, since `brain-index` has no `serde`. For the order test the read sleeps for `BRAIN_TEST_WAITING_DELAY_MS` when set, read as `BRAIN_TEST_HOOK_BUDGET_MS` is (`crates/brain/src/hook.rs:28-30`). The line: `3 conversations are waiting on you, the longest for 2 days.`, or `1 conversation is waiting on you, for 2 days.` It goes after the notice and before the notes fence; when it is the only thing besides the notice, the brief is the notice and the line, with no empty fence. The early return becomes: nothing due, no indexes and no waiting line.
 
-- [ ] **Step 1:** Write the failing tests: `the_brief_counts_waiting_when_nothing_else_is_due` (no empty `<brain-notes>` fence); `the_brief_names_nobody` (the seeded names appear nowhere); `the_brief_does_not_count_an_unkept_group`; `the_brief_does_not_count_a_stale_source` (linked, `heard_at` 4 hours old, one waiting: no line); `the_brief_is_unchanged_without_whatsapp` (no store, a store updating, never linked, nobody waiting: output equal to the output without this feature); `a_slow_waiting_read_spends_no_notice` (a notice pending, the store locked by a writer for longer than the budget set through `BRAIN_TEST_HOOK_BUDGET_MS`, `crates/brain/src/hook.rs:28-30`: the hook says nothing, and the next start still shows the notice; red when the waiting read runs after the notice read).
+- [ ] **Step 1:** Write the failing tests: `the_brief_counts_waiting_when_nothing_else_is_due` (no empty `<brain-notes>` fence); `the_brief_names_nobody` (the seeded names appear nowhere); `the_brief_does_not_count_an_unkept_group`; `the_brief_does_not_count_a_stale_source` (linked, `heard_at` 4 hours old, one waiting: no line); `the_brief_is_unchanged_without_whatsapp` (no store, a store updating, never linked, nobody waiting: output equal to literals captured from the code at `9ce50a34` before any change); `a_slow_waiting_read_spends_no_notice` (a notice pending, `BRAIN_TEST_WAITING_DELAY_MS` above `BRAIN_TEST_HOOK_BUDGET_MS`: the hook says nothing, and the next start still shows the notice; red when the waiting read runs after the notice read, since the notice is then spent before the delay).
 - [ ] **Step 2:** Run `scripts/test.sh -p brain brief`. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the step 2 command and `scripts/test.sh -p brain hook`. Expected: PASS.
