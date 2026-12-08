@@ -529,6 +529,30 @@ fn confirm_refuses_a_note_nothing_showed() {
     assert_eq!(record(&h, NOTE).1, None);
 }
 
+/// A hit a search reply had no room for was never shown with its words.
+#[test]
+fn confirm_refuses_a_hit_the_search_left_out() {
+    let body = format!(
+        "---\nowner: robin\n---\negret nests {}\n",
+        "reeds ".repeat(800)
+    );
+    let long = format!("3-permanent/{0}/{0}.md", "&".repeat(200));
+    let mut notes: Vec<(String, &str)> = (0..19)
+        .map(|n| (format!("3-permanent/n{n}.md"), body.as_str()))
+        .collect();
+    notes.push((long.clone(), body.as_str()));
+    let refs: Vec<(&str, &str)> = notes.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    let h = home(&refs);
+    let mut m = Mcp::spawn(&h, &[], &["--now", TODAY]);
+    let (found, _) = m.text("search_my_brain", json!({"query": "egret", "limit": 20}));
+    assert!(found.contains("1 more not shown"), "{found}");
+    assert!(!found.contains("&amp;&amp;&amp;"), "{found}");
+    let (said, failed) = m.text("confirm", json!({ "target": long }));
+    // The path alone fills an error's room, so only the refusal's start is said.
+    assert!(failed && said.contains("brain has not shown"), "{said}");
+    assert_eq!(record(&h, &long).1, None);
+}
+
 /// A record that cannot be read is not an empty one: nothing is cleared on its say-so.
 #[test]
 fn clearing_stops_when_the_record_cannot_be_read() {
