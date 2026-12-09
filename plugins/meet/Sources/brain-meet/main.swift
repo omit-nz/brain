@@ -31,12 +31,12 @@ if mode == .check {
     exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))
 }
 // brain's daemon runs this one for a voice note, with none of a call's environment.
-if mode == .transcribe {
+if case .transcribe(let locale) = mode {
     // brain kills a run after 300 s, but one that has since ended cannot, and a hung engine would
     // stay with the audio in memory. `_exit` waits on nothing the engine holds.
     deadline(.seconds(330)) { _exit(1) }
     let heard = await transcribe(FileHandle.standardInput.readDataToEndOfFile()) { samples in
-        try await AppleTranscriber().words(samples, locale: Locale(identifier: "en_US"))
+        try await AppleTranscriber().words(samples, locale: Locale(identifier: locale))
     }
     print(heard.said, terminator: "")
     exit(heard.code)

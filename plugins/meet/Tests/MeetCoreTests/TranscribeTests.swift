@@ -10,8 +10,13 @@ struct Deaf: Error {}
     #expect(Mode(arguments: ["check"]) == .check)
     #expect(Mode(arguments: ["retry"]) == .retry)
     #expect(Mode(arguments: ["drop"]) == .drop)
-    #expect(Mode(arguments: ["transcribe"]) == .transcribe)
-    for wrong in [[""], ["record"], ["Transcribe"], ["transcribe", "x"], ["retry", "drop"]] {
+    #expect(Mode(arguments: ["transcribe"]) == .transcribe(locale: "en_NZ"))
+    #expect(Mode(arguments: ["transcribe", "en_AU"]) == .transcribe(locale: "en_AU"))
+    #expect(Mode(arguments: ["transcribe", "mi"]) == .transcribe(locale: "mi"))
+    for wrong in [
+        [""], ["record"], ["Transcribe"], ["transcribe", "x"], ["transcribe", "en-AU"],
+        ["transcribe", "en_au"], ["transcribe", "en_NZ", "x"], ["retry", "drop"],
+    ] {
         #expect(Mode(arguments: wrong) == nil, "\(wrong)")
     }
     // Signed, two bytes each, the low one first.
