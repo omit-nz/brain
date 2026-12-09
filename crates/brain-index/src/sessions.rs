@@ -2,7 +2,7 @@
 //! is not a cache, and what a person deletes from it stays deleted: nothing of it is left in the
 //! file or its log, and a tombstone keeps it from being read again.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -15,12 +15,13 @@ use ll_core::scoring::fts_escape_or;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::db::Newer;
-use crate::search::{every_word, is_topic};
+use crate::search::{every_word, holds_alone, is_topic};
 use crate::{RERANK_FLOOR, db};
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/sessions/0001_sessions.sql"),
     include_str!("../migrations/sessions/0002_typed.sql"),
+    include_str!("../migrations/sessions/0003_folder_words.sql"),
 ];
 
 /// Days kept when the person has set none, and the least and most they can set.
@@ -29,6 +30,35 @@ const DAYS_ALLOWED: (u16, u16) = (7, 365);
 
 /// How many of the best word matches the cross-encoder judges.
 const JUDGED: usize = 30;
+
+/// How many of a session's best word matches come before any session's next ones in a second cut
+/// as long as the first: one long session never fills every place.
+const JUDGED_PER_SESSION: i64 = 3;
+
+/// How many sessions working in a folder the question names are judged beside the word matches,
+/// newest first, each by its newest exchange: a busy folder never crowds out what was said
+/// elsewhere, and a folder's words never crowd out what was said.
+const JUDGED_BY_FOLDER: usize = 10;
+
+type Candidate = (Hit, i64, i64, Option<String>);
+
+/// A row of the candidates `search` judges: the hit, when it was said, its id and its folder.
+fn candidate(r: &rusqlite::Row) -> rusqlite::Result<Candidate> {
+    Ok((
+        Hit {
+            session: r.get(0)?,
+            cwd: r.get(1)?,
+            title: r.get(2)?,
+            at: Timestamp::UNIX_EPOCH,
+            agent: r.get(4)?,
+            text: r.get(5)?,
+            score: None,
+        },
+        r.get(3)?,
+        r.get(6)?,
+        r.get(7)?,
+    ))
+}
 
 /// A question and the answer to it.
 #[derive(Debug, Clone, PartialEq)]
@@ -162,7 +192,17 @@ impl Sessions {
     /// The store at `path`. Opened by another `version` of brain, whose rule may know more keys,
     /// it first drops what now looks like holding one.
     pub fn open(path: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
-        let conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
+        let mut conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
+        let unfilled: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM exchanges WHERE folder IS NULL)",
+            [],
+            |r| r.get(0),
+        )?;
+        if unfilled {
+            let tx = write(&mut conn)?;
+            fill_folders(&tx)?;
+            tx.commit()?;
+        }
         let mut sessions = Sessions { conn, now };
         if meta(&sessions.conn, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
@@ -307,6 +347,7 @@ impl Sessions {
                  withheld = excluded.withheld",
             params![key(file), state.0 as i64, state.1, read.withheld as i64],
         )?;
+        fill_folders(&tx)?;
         tx.commit()?;
         Ok(Taken::Read { stored, refused })
     }
@@ -368,37 +409,58 @@ impl Sessions {
             return Ok(Vec::new());
         }
         let mut st = self.conn.prepare(
-            // A session nobody named is titled by the first question still held.
+            // A question about who is working on something asks about sessions: each session
+            // first by its few best exchanges, by words (`?5` 1) or by time (`?5` 0). A session
+            // nobody named is titled by the first question still held.
             "SELECT e.session, e.cwd,
                     ifnull(t.title, (SELECT f.title FROM exchanges f
                                      WHERE f.session = e.session AND f.title IS NOT NULL
                                      ORDER BY f.at LIMIT 1)),
-                    e.at, e.agent, e.text, e.id
-             FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
+                    e.at, e.agent, e.text, e.id, e.folder
+             FROM (SELECT id, words, row_number() OVER (PARTITION BY session
+                                                       ORDER BY words * ?5, at DESC) AS nth
+                   FROM (SELECT e.id, e.session, e.at, bm25(exchanges_fts) AS words
+                         FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
+                         WHERE exchanges_fts MATCH ?1 AND e.session IS NOT ?3)) best
+             JOIN exchanges e ON e.id = best.id
              LEFT JOIN titles t ON t.session = e.session
-             WHERE exchanges_fts MATCH ?1 AND e.session IS NOT ?3
-             ORDER BY bm25(exchanges_fts), e.at DESC LIMIT ?2",
+             ORDER BY best.nth > ?4, best.words * ?5, e.at DESC LIMIT ?2",
         )?;
-        let rows = st.query_map(params![words, JUDGED as i64, asking], |r| {
-            Ok((
-                Hit {
-                    session: r.get(0)?,
-                    cwd: r.get(1)?,
-                    title: r.get(2)?,
-                    at: Timestamp::UNIX_EPOCH,
-                    agent: r.get(4)?,
-                    text: r.get(5)?,
-                    score: None,
-                },
-                r.get::<_, i64>(3)?,
-                r.get::<_, i64>(6)?,
-            ))
-        })?;
+        let said = format!("text : ({words})");
+        let cut = JUDGED as i64;
+        // The best word matches as they come, and again with each session's few best first.
+        let mut rows = st
+            .query_map(params![said, cut, asking, i64::MAX, 1], candidate)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.extend(
+            st.query_map(params![said, cut, asking, JUDGED_PER_SESSION, 1], candidate)?
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        let worked_in = format!("folder : ({words})");
+        let mut names = HashMap::new();
+        let mut by_folder = HashSet::new();
+        for row in st.query_map(params![worked_in, -1, asking, 1, 0], candidate)? {
+            if by_folder.len() == JUDGED_BY_FOLDER {
+                break;
+            }
+            let row = row?;
+            let folder = row.3.clone().unwrap_or_default();
+            if !names.contains_key(&folder) {
+                names.insert(folder.clone(), names_folder(query, Some(&folder))?);
+            }
+            if names[&folder] && by_folder.insert(row.0.session.clone()) {
+                rows.push(row);
+            }
+        }
         let mut hits = Vec::new();
         let mut ids = Vec::new();
-        for row in rows {
-            let (mut hit, at, id) = row?;
+        let mut folders = Vec::new();
+        for (mut hit, at, id, folder) in rows {
+            if ids.contains(&id) {
+                continue;
+            }
             ids.push(id);
+            folders.push(folder);
             hit.at = Timestamp::from_millisecond(at)?;
             hits.push(hit);
         }
@@ -416,25 +478,40 @@ impl Sessions {
                 Some(every) => self
                     .conn
                     .prepare("SELECT rowid FROM exchanges_fts WHERE exchanges_fts MATCH ?1")?
-                    .query_map([every], |r| r.get(0))?
+                    // Said, not worked in: a folder's words never count as holding them.
+                    .query_map([format!("text : ({every})")], |r| r.get(0))?
                     .collect::<Result<HashSet<i64>, _>>()?,
                 None => HashSet::new(),
             };
             // A cross-encoder that scored nothing leaves the word order, unjudged.
             if !order.is_empty() {
-                let mut found: Vec<Option<Hit>> = hits.into_iter().map(Some).collect();
-                hits = order
+                let named = folders
                     .iter()
-                    .filter(|r| r.score >= RERANK_FLOOR || holding.contains(&ids[r.index]))
+                    .map(|f| names_folder(query, f.as_deref()))
+                    .collect::<anyhow::Result<Vec<bool>>>()?;
+                let mut found: Vec<Option<Hit>> = hits.into_iter().map(Some).collect();
+                let mut kept: Vec<(bool, Hit)> = order
+                    .iter()
                     .filter_map(|r| {
+                        let judged = r.score >= RERANK_FLOOR || holding.contains(&ids[r.index]);
+                        (judged || named[r.index]).then_some(())?;
                         found[r.index].take().map(|mut h| {
                             h.score = Some(r.score as f32);
-                            h
+                            (!judged, h)
                         })
                     })
                     .collect();
+                // What only its folder keeps comes after what was judged to answer, newest first:
+                // the judge has no say on which of a folder's sessions is working there now.
+                kept.sort_by_key(|(by_folder, h)| {
+                    (*by_folder, std::cmp::Reverse(by_folder.then_some(h.at)))
+                });
+                hits = kept.into_iter().map(|(_, h)| h).collect();
             }
         }
+        // Each session once, by the exchange that came first in that order.
+        let mut listed = HashSet::new();
+        hits.retain(|h| listed.insert(h.session.clone()));
         hits.truncate(limit);
         Ok(hits)
     }
@@ -743,6 +820,54 @@ impl Refusals {
     }
 }
 
+/// Gives each exchange whose folder is not yet worked out the words of the folder it was said in.
+fn fill_folders(conn: &Connection) -> anyhow::Result<()> {
+    let cwds = conn
+        .prepare("SELECT DISTINCT ifnull(cwd, '') FROM exchanges WHERE folder IS NULL")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for cwd in cwds {
+        conn.execute(
+            "UPDATE exchanges SET folder = ?2 WHERE folder IS NULL AND ifnull(cwd, '') = ?1",
+            params![cwd, folder_words(Path::new(&cwd))],
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether `query` holds every word of the folder an exchange was said in, matched as the index
+/// matches words: a question naming the work a folder is named for asks about the sessions there,
+/// whatever was said in them. A folder named in one word is a common word (crates, kiln,
+/// Documents), not the name of a piece of work.
+fn names_folder(query: &str, folder: Option<&str>) -> anyhow::Result<bool> {
+    match folder
+        .and_then(every_word)
+        .filter(|every| every.split_whitespace().count() > 1)
+    {
+        Some(every) => holds_alone(&every, "", query),
+        None => Ok(false),
+    }
+}
+
+/// The words a session's folder names its work by: its name split on `-` and `_`, so
+/// `deck-process` reads as `deck process`. None for a folder that names no work: home, the temp
+/// folder, or a repository's main checkout, which holds a `.git` folder where a worktree holds a
+/// `.git` file, so every session there would match the repository's name. Worked out from the disk
+/// as it is when the exchange is stored, or when an older store is first opened, and never again
+/// while its folder stays the same: a main checkout gone by then reads as any other folder.
+fn folder_words(cwd: &Path) -> String {
+    let generic = [Some(std::env::temp_dir()), std::env::home_dir()]
+        .into_iter()
+        .flatten()
+        .chain(["/tmp", "/private/tmp"].map(PathBuf::from))
+        .any(|p| p == cwd)
+        || cwd.join(".git").is_dir();
+    match cwd.file_name() {
+        Some(name) if !generic => name.to_string_lossy().replace(['-', '_'], " "),
+        _ => String::new(),
+    }
+}
+
 /// Stores `exchange`, or only what it was seen with when the stored one holds records it lacks:
 /// a fork may hold a shorter copy under another session id.
 fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
@@ -784,7 +909,8 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
     if replaces {
         conn.execute(
             "UPDATE exchanges SET session = ?2, cwd = ?3, branch = ?4, at = ?5, agent = ?6,
-                 text = ?7, until = ?8, title = ?9
+                 text = ?7, until = ?8, title = ?9,
+                 folder = CASE WHEN cwd IS ?3 THEN folder END
              WHERE id = ?1",
             params![
                 id,

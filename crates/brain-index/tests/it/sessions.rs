@@ -106,6 +106,422 @@ fn an_exchange_is_found_by_one_of_its_words() {
     assert_eq!(hit.score, None);
 }
 
+/// The folder a session works in names the work, so its name is found with what was said there;
+/// a repo's main checkout names only the repo, so its name is not.
+#[test]
+fn a_session_is_found_by_the_name_of_its_folder() {
+    let mut t = Store::new();
+    let repo = t.dir.path().join("glaze-repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let mut worktree = ex("u1", "s1", 20, "plan approved, running its thirteen tasks");
+    worktree.cwd = Some("/work/.claude/worktrees/deck-process".into());
+    let mut checkout = ex("u2", "s2", 21, "the tests pass on main");
+    checkout.cwd = Some(repo.to_string_lossy().into_owned());
+    t.take("a.jsonl", vec![worktree, checkout]);
+    let sessions = |q| t.find(q).into_iter().map(|h| h.session).collect::<Vec<_>>();
+    assert_eq!(sessions("who is on the deck process"), ["s1"]);
+    assert!(sessions("glaze repo").is_empty());
+}
+
+/// An exchange read again from another folder is found by that folder's name, not the old one's.
+#[test]
+fn an_exchange_read_from_another_folder_takes_its_name() {
+    let mut t = Store::new();
+    let mut first = ex("u1", "s1", 20, "plan approved");
+    first.cwd = Some("/work/.claude/worktrees/deck-process".into());
+    t.take("a.jsonl", vec![first.clone()]);
+    first.cwd = Some("/work/.claude/worktrees/glaze_chart".into());
+    t.take("a.jsonl", vec![first]);
+    assert!(t.find("deck process").is_empty());
+    assert_eq!(t.texts("glaze chart"), ["plan approved"]);
+}
+
+/// Exchanges said in `folder`, one session each, for the judged searches below.
+fn in_folder(folder: &str, said: &[(&str, &str, i8, &str)]) -> Vec<Exchange> {
+    said.iter()
+        .map(|&(uuid, session, on, text)| {
+            let mut e = ex(uuid, session, on, text);
+            e.cwd = Some(format!("/work/.claude/worktrees/{folder}"));
+            e
+        })
+        .collect()
+}
+
+fn judged(t: &Store, query: &str) -> Vec<String> {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    t.s.search(query, 10, true, None)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.session)
+        .collect()
+}
+
+/// Two sessions in a folder talking about its work, and one that only says what it is doing.
+fn deck_process() -> Store {
+    let mut t = Store::new();
+    let mut said = Vec::new();
+    for n in 0..7 {
+        let uuid = format!("a{n}");
+        said.push((
+            uuid,
+            "talk",
+            1 + n,
+            "the deck process spec: the price is one slide in the main deck",
+        ));
+    }
+    for n in 0..6 {
+        let uuid = format!("b{n}");
+        said.push((
+            uuid,
+            "chief",
+            8 + n,
+            "the deck process walk is done and the plan is on its way",
+        ));
+    }
+    let mut said: Vec<(&str, &str, i8, &str)> = said
+        .iter()
+        .map(|(u, s, on, text)| (u.as_str(), *s, *on, *text))
+        .collect();
+    said.push((
+        "c0",
+        "building",
+        20,
+        "Plan approved, so I'm running it inline, 13 tasks. The branch is behind main, so I'm \
+         merging main first.\n\nBaseline: 102 of 102 slides tests pass.",
+    ));
+    t.take("a.jsonl", in_folder("deck-process", &said));
+    t
+}
+
+/// Case 26: the session building in a folder is found by a question naming the folder, though
+/// nothing said in it names the work, and the folder's longer sessions do not fill every place.
+#[test]
+fn a_question_naming_a_folder_finds_the_session_working_in_it() {
+    let t = deck_process();
+    let found = judged(&t, "who is working on deck process right now");
+    assert!(found.contains(&"building".to_string()), "{found:?}");
+    assert_eq!(
+        found.iter().filter(|s| *s == "talk").count(),
+        1,
+        "{found:?}"
+    );
+}
+
+/// A folder's words are matched as the index matches words, marks and endings aside.
+#[test]
+fn a_folder_is_named_as_the_index_reads_words() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        in_folder(
+            "café-roster",
+            &[(
+                "c0",
+                "building",
+                20,
+                "Plan approved, so I'm running it inline, 13 tasks. Baseline: 102 of 102 tests pass.",
+            )],
+        ),
+    );
+    let found = judged(&t, "who is working on the cafe rosters right now");
+    assert_eq!(found, ["building"]);
+}
+
+/// A long question naming no folder keeps the floor: an exchange it judges off-topic stays out.
+#[test]
+fn a_question_naming_no_folder_keeps_the_floor() {
+    let t = deck_process();
+    let found = judged(&t, "which tests are failing on the slides branch today");
+    assert!(!found.contains(&"talk".to_string()), "{found:?}");
+}
+
+/// A question naming a folder and more lists the folder's sessions below an exchange that says
+/// the rest of it.
+#[test]
+fn a_folder_named_in_a_question_ranks_below_what_answers_it() {
+    let mut t = deck_process();
+    t.take(
+        "b.jsonl",
+        vec![ex(
+            "p0",
+            "pricing",
+            21,
+            "what did we decide about deck process pricing\n\n5% of net revenue with a $1,500 floor",
+        )],
+    );
+    let found = judged(&t, "what did we decide about deck process pricing");
+    assert_eq!(
+        found.first().map(String::as_str),
+        Some("pricing"),
+        "{found:?}"
+    );
+    assert!(found.contains(&"building".to_string()), "{found:?}");
+}
+
+/// A folder named in one word is a common word, not the name of a piece of work: a question
+/// holding it keeps the floor, in a project folder as in a checkout's subfolder.
+#[test]
+fn a_one_word_folder_named_in_a_question_keeps_the_floor() {
+    let mut t = Store::new();
+    let mut crates = ex("u2", "s2", 20, "the tests pass on main, merging now");
+    crates.cwd = Some("/work/glaze-repo/crates".into());
+    t.take(
+        "a.jsonl",
+        vec![
+            ex(
+                "u1",
+                "s1",
+                20,
+                "what colour should the kiln shed door be\n\ngreen would suit it",
+            ),
+            crates,
+        ],
+    );
+    assert_eq!(
+        judged(&t, "which rust crates fire the glaze in the kiln"),
+        Vec::<String>::new()
+    );
+}
+
+/// A short search naming a one-word folder keeps the floor too: holding its words means saying
+/// them, not working in a folder called that.
+#[test]
+fn a_short_search_naming_a_one_word_folder_keeps_the_floor() {
+    let mut t = Store::new();
+    let mut crates = ex("u1", "s1", 20, "the tests pass on main, merging now");
+    crates.cwd = Some("/work/glaze-repo/crates".into());
+    let mut documents = ex("u2", "s2", 20, "the tests pass on main, merging now");
+    documents.cwd = Some("/Users/someone/Documents".into());
+    t.take("a.jsonl", vec![crates, documents]);
+    for words in ["crates", "documents", "my documents"] {
+        assert_eq!(judged(&t, words), Vec::<String>::new(), "{words}");
+    }
+}
+
+/// A session is judged by more than the exchange holding the most of the question's words, so a
+/// log that repeats them never hides the answer said beside it.
+#[test]
+fn a_session_is_judged_by_its_answer_not_its_busiest_words() {
+    let mut t = Store::new();
+    let soup = "glaze firing check ok\n".repeat(12);
+    t.take(
+        "a.jsonl",
+        vec![
+            ex("u1", "s", 20, &format!("run the glaze firing\n\n{soup}")),
+            ex(
+                "u2",
+                "s",
+                21,
+                "and the kiln for the pots?\n\nWe decided on 1222 C for the glaze.",
+            ),
+        ],
+    );
+    let hits =
+        t.s.search(
+            "what did we decide about the glaze firing temperature",
+            10,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].text.contains("1222"), "{hits:?}");
+}
+
+/// Talk that names nothing anyone asks about, so a store has the size of a real one.
+fn filler(n: usize) -> Vec<Exchange> {
+    (0..n)
+        .map(|i| {
+            ex(
+                &format!("f{i}"),
+                &format!("f{}", i / 4),
+                3,
+                "the kettle is on and the cat wants feeding",
+            )
+        })
+        .collect()
+}
+
+/// A few exchanges that repeat a question's words never keep their session's answer from being
+/// judged.
+#[test]
+fn a_session_answer_is_judged_behind_its_busier_exchanges() {
+    let mut t = Store::new();
+    let soup = "glaze firing check ok\n".repeat(12);
+    let mut said = filler(200);
+    for n in 0..4 {
+        said.push(ex(
+            &format!("l{n}"),
+            "s",
+            20,
+            &format!("run the glaze firing\n\n{soup}"),
+        ));
+    }
+    said.push(ex(
+        "a0",
+        "s",
+        21,
+        "and the kiln for the pots?\n\nWe decided on 1222 C for the glaze.",
+    ));
+    t.take("a.jsonl", said);
+    let hits =
+        t.s.search(
+            "what did we decide about the glaze firing temperature",
+            10,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].text.contains("1222"), "{hits:?}");
+}
+
+/// Other sessions sharing one common word with a question never push a session's answer, behind
+/// its busier exchanges, out of the judging.
+#[test]
+fn a_session_answer_is_judged_behind_other_sessions_sharing_a_word() {
+    let mut t = Store::new();
+    let soup = "glaze firing check ok\n".repeat(12);
+    let mut said = filler(200);
+    for n in 0..30 {
+        said.push(ex(
+            &format!("o{n}"),
+            &format!("o{}", n / 3),
+            19,
+            "we decided to push the branch after the tests passed",
+        ));
+    }
+    for n in 0..4 {
+        said.push(ex(
+            &format!("l{n}"),
+            "s",
+            20,
+            &format!("run the glaze firing\n\n{soup}"),
+        ));
+    }
+    said.push(ex(
+        "a0",
+        "s",
+        21,
+        "and the kiln for the pots?\n\nWe decided on 1222 C for the glaze.",
+    ));
+    t.take("a.jsonl", said);
+    let hits =
+        t.s.search(
+            "what did we decide about the glaze firing temperature",
+            10,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        hits.first().map(|h| h.session.as_str()),
+        Some("s"),
+        "{hits:?}"
+    );
+    assert!(hits[0].text.contains("1222"), "{hits:?}");
+}
+
+/// The session working in a named folder now is found however many older, shorter sessions
+/// worked there before it.
+#[test]
+fn the_newest_session_in_a_named_folder_is_found_behind_older_ones() {
+    let mut t = Store::new();
+    let older: Vec<(String, String)> = (0..12)
+        .map(|n| (format!("k{n}"), format!("old{n}")))
+        .collect();
+    let mut said: Vec<(&str, &str, i8, &str)> = older
+        .iter()
+        .map(|(u, s)| (u.as_str(), s.as_str(), 10, "ok, merged it"))
+        .collect();
+    said.push((
+        "c0",
+        "building",
+        27,
+        "Plan approved, so I'm running it inline, 13 tasks. The branch is behind main, so I'm \
+         merging main first.\n\nBaseline: 102 of 102 slides tests pass.",
+    ));
+    t.take("a.jsonl", in_folder("deck-process", &said));
+    let found = judged(&t, "who is working on deck process right now");
+    assert_eq!(
+        found.first().map(String::as_str),
+        Some("building"),
+        "{found:?}"
+    );
+}
+
+/// A folder sharing a word with a question never crowds out an answer said in another folder.
+#[test]
+fn a_busy_folder_never_crowds_out_an_answer_elsewhere() {
+    let mut t = Store::new();
+    let mut said = filler(200);
+    let busy: Vec<(String, String)> = (0..60)
+        .map(|n| (format!("d{n}"), format!("deck{}", n / 3)))
+        .collect();
+    let busy: Vec<(&str, &str, i8, &str)> = busy
+        .iter()
+        .map(|(u, s)| {
+            (
+                u.as_str(),
+                s.as_str(),
+                20,
+                "we decided to push the branch after the tests passed",
+            )
+        })
+        .collect();
+    said.extend(in_folder("deck-process", &busy));
+    said.push(ex(
+        "k0",
+        "kiln",
+        21,
+        &format!(
+            "what did we land on for the slides\n\nWe decided the deck pricing is 5% of net revenue \
+         with a $1,500 floor, shown on one slide near the end, after the case studies and before \
+         the team page, so the number lands once the buyer has seen the work. The floor covers \
+         the setup and the first month of hosting, and anything past it is billed as it happens. \
+         Nothing else on the deck names a price, and the proposal repeats it word for word.\n\n{}",
+            "Then we went through the rest of the slides one at a time and tidied the wording. "
+                .repeat(25)
+        ),
+    ));
+    t.take("a.jsonl", said);
+    assert_eq!(
+        judged(&t, "what did we decide about deck pricing")
+            .first()
+            .map(String::as_str),
+        Some("kiln")
+    );
+}
+
+/// Each session is listed by its best exchange before the candidates are cut, so a long session
+/// in a folder never pushes another session there out of the list.
+#[test]
+fn a_long_session_leaves_room_for_another() {
+    let mut t = Store::new();
+    let mut said: Vec<Exchange> = (0..40)
+        .map(|n| {
+            ex(
+                &format!("a{n}"),
+                "long",
+                20,
+                "deck process, deck process, the deck process",
+            )
+        })
+        .collect();
+    said.push(ex("b0", "other", 1, "working on the deck process"));
+    t.take("a.jsonl", said);
+    let mut found: Vec<String> = t
+        .find("deck process")
+        .into_iter()
+        .map(|h| h.session)
+        .collect();
+    found.sort();
+    assert_eq!(found, ["long", "other"]);
+}
+
 /// A session never finds itself: what it is asking now is not an answer to it.
 #[test]
 fn a_search_leaves_out_the_session_asking() {
@@ -750,6 +1166,50 @@ fn typed_migration_reads_every_file_again() {
     // What was stored before is kept, typed by nobody until its file is read again.
     assert_eq!(s.counts().unwrap().exchanges, 1);
     assert!(s.typed_before(1, 1).unwrap().is_none());
+}
+
+const TYPED_SCHEMA: &str = include_str!("../../migrations/sessions/0002_typed.sql");
+
+/// What a store held before folders were searched is searched by its folder's words once it is
+/// opened, whether or not reading is on, and its words are still found.
+#[test]
+fn folder_migration_fills_what_was_stored_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    let old = brain_index::db::open(
+        &path,
+        &[FIRST_SCHEMA, TYPED_SCHEMA],
+        brain_index::db::Durability::Normal,
+    )
+    .unwrap();
+    old.execute_batch(
+        "INSERT INTO exchanges(uuid, session, cwd, at, until, agent, text)
+         VALUES ('u1', 's1', '/work/.claude/worktrees/deck-process', 1, 1, 0,
+                 'said before the folder');",
+    )
+    .unwrap();
+    drop(old);
+    let s = Sessions::open(&path, at(28), "1").unwrap();
+    for words in ["deck process", "said before"] {
+        let found: Vec<String> = s
+            .search(words, 10, false, None)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.session)
+            .collect();
+        assert_eq!(found, ["s1"], "{words}");
+    }
+}
+
+/// A store whose every folder is worked out opens while another process is writing: a search
+/// never waits on the daemon.
+#[test]
+fn opening_a_filled_store_waits_for_no_writer() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "where is the glaze")]);
+    let writer = rusqlite::Connection::open(t.path()).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    Sessions::open(&t.path(), at(28), "1").unwrap();
 }
 
 /// The last released brain knows one migration: it refuses the store.
