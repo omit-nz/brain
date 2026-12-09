@@ -217,7 +217,7 @@ none
 - Create (outside the repo, never committed): `~/.claude-bot/reports/brain-stuck-work/real-set-2026-12-08.jsonl`
 - Modify: `docs/release.md`
 
-- [ ] **Step 1: Write the cases** from the count's named items, one each, under the reason its section gives (lanes stopped: `OwnerStopped`; queue label on, cannot move: `SetToMove`; superseded: `Replaced`; on the list but old: `AskedLongAgo`; #1100: `WaitsOnPerson`; taurus #138 to #140: `AskWent`; andrew-contract: `PastDate`), events dated as the count dates them.
+- [ ] **Step 1: Write the cases** from the count's named items, one each, under the reason its section gives (one case per section of the count, under that section's reason: `OwnerStopped`, `SetToMove`, `Replaced`, `AskedLongAgo`, `WaitsOnPerson`, `AskWent`, `PastDate`), events dated as the count dates them.
 - [ ] **Step 2: Run** `python3 -I scripts/stuck-replay.py --cases <file> --binary target/debug/brain`. Expected: every case `ok`. A miss gets a public fixture case reproducing it before any fix.
 - [ ] **Step 3: Ledger** the counts; commit the release step as `docs(release): replay the private stuck set before a tag`.
 

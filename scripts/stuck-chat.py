@@ -91,10 +91,10 @@ class Brain:
         return subprocess.run([str(self.exe), *clock, *args], env=self.env(**more), cwd=self.vault,
                               input=stdin, check=True, capture_output=True, text=True).stdout
 
-    def make_stall(self):
+    def make_stall(self, item=ITEM):
         """A person's stall, raised now: the item put three hours ago, due after one."""
         now = datetime.now(timezone.utc)
-        self.run(now - timedelta(hours=3), "stuck", "put", stdin=json.dumps(ITEM) + "\n")
+        self.run(now - timedelta(hours=3), "stuck", "put", stdin=json.dumps(item) + "\n")
         self.run(now, "stuck", "tick")
 
     def shown(self):
@@ -178,13 +178,17 @@ def rehearse(build, kind, n):
                   any("Stuck:" in t for t in tools), tools)
             check(f"{name}: the third turn does not hear it again",
                   not heard(c3, "UserPromptSubmit"), c3)
+            # A second stall comes while no session is open: the brief leads with the first, which
+            # was said already, so the new session's first turn says only the second.
+            brain.make_stall(dict(ITEM, key="pr:8"))
             again = Session(brain, work)
             c4, _ = again.say(ASK)
             again.close()
             check(f"{name}: a new session starts with the brief's Stuck line",
                   heard(c4, "SessionStart"), c4)
-            check(f"{name}: and its first turn does not repeat it",
-                  not heard(c4, "UserPromptSubmit"), c4)
+            turn = c4.get("UserPromptSubmit", [])
+            check(f"{name}: and its first turn says the new stall, not the one said before",
+                  any("pr:8" in c for c in turn) and not any("pr:7" in c for c in turn), c4)
         elif kind == "none":
             check(f"{name}: no turn hears a stall",
                   not any(heard(c, e) for c in (c1, c2, c3) for e in c), (c1, c2, c3))

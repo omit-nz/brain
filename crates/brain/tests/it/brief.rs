@@ -692,6 +692,31 @@ mod stuck {
     }
 
     #[test]
+    fn the_brief_marks_only_its_lead_and_the_next_turn_says_the_other() {
+        let claude = Claude::new();
+        let h = brain(&[]);
+        stalled(
+            &h,
+            concat!(
+                r#"{"key":"pr:1","source":"gh","open":true,"next":"person","why":"one"}"#,
+                "\n",
+                r#"{"key":"pr:2","source":"gh","open":true,"next":"person","why":"two"}"#,
+            ),
+        );
+        let brief = started(&h, &claude, Path::new("/nowhere")).unwrap();
+        assert_eq!(shown_count(&h), 1);
+        let (lead, other) = if brief.contains("Stuck: pr:1.") {
+            ("pr:1", "pr:2")
+        } else {
+            ("pr:2", "pr:1")
+        };
+        let turn = prompted(&h, &[]).unwrap();
+        assert!(turn.contains(&format!("Stuck: {other}.")), "{turn}");
+        assert!(!turn.contains(lead), "{turn}");
+        assert_eq!(prompted(&h, &[]), None);
+    }
+
+    #[test]
     fn a_stall_another_turn_marked_is_not_said() {
         let h = brain(&[]);
         stalled(&h, PERSON);
