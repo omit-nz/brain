@@ -19,7 +19,8 @@ SOURCES_SQL = (
     "command TEXT, every_mins INTEGER, added_at TEXT);"
     "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, feed INTEGER);"
     "CREATE TABLE IF NOT EXISTS item_keys (item INTEGER);"
-    "CREATE TABLE IF NOT EXISTS item_measures (item INTEGER);")
+    "CREATE TABLE IF NOT EXISTS item_measures (item INTEGER);"
+    "CREATE TABLE IF NOT EXISTS item_purges (source TEXT PRIMARY KEY, prefix INTEGER);")
 
 # A stand-in brain: `search` and `due` answer from the table written beside it, and `index` writes
 # to its vault and index as a real one would. With "sources" in the table, `index` makes the
@@ -305,7 +306,7 @@ NOTE = "0b3f6e8e-4f0a-4c53-9b1e-6a1d2f3c4b5a"
 LONG = "why does the checkout fail for some people " * 5
 
 
-def vault_data(tmp, feeds, sources, note_path="new.md"):
+def vault_data(tmp, feeds, sources, note_path="new.md", item_words=True):
     """A data folder with its store, its index with one note and the stand-in binaries, as
     `gate.home` is given them; `feeds` is a feed name the store already holds, if any."""
     vault = tmp / "vault"
@@ -327,10 +328,16 @@ def vault_data(tmp, feeds, sources, note_path="new.md"):
             db.execute("INSERT INTO items(feed) VALUES (1)")
             db.execute("INSERT INTO item_keys(item) VALUES (1)")
             db.execute("INSERT INTO item_measures(item) VALUES (1)")
+            db.execute("INSERT INTO item_purges VALUES ('item:mine:', 1)")
     with sqlite3.connect(data / "index-2.db") as db:
         db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
         db.execute("CREATE TABLE notes (path TEXT, note TEXT)")
         db.execute("INSERT INTO notes VALUES (?, ?)", [note_path, NOTE])
+        if feeds and item_words:
+            # The index's own table of item words, with its search table and the triggers between.
+            db.executescript((SCRIPT.parent.parent /
+                              "crates/brain-index/migrations/index2/0003_items.sql").read_text())
+            db.execute("INSERT INTO item_words VALUES ('mine:1', 1, 'checkout fails', x'00', 0)")
     binary = tmp / "brain"
     binary.write_text(STUB)
     binary.chmod(0o755)
@@ -340,11 +347,11 @@ def vault_data(tmp, feeds, sources, note_path="new.md"):
     return vault, data, binary
 
 
-def gate_home(feeds=None, sources=False):
+def gate_home(feeds=None, sources=False, item_words=True):
     """What `gate.home` leaves for a stand-in binary: the calls its `index` saw, and the store."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp).resolve()
-        vault, data, binary = vault_data(tmp, feeds, sources)
+        vault, data, binary = vault_data(tmp, feeds, sources, item_words=item_words)
         cases = [case(1, ["new.md"])]
         gate.home(str(binary), tmp / "scratch", vault, data, "runtime", cases)
         calls = [json.loads(l) for l in (tmp / "scratch/home/data/../calls.log").read_text().splitlines()]
@@ -352,8 +359,12 @@ def gate_home(feeds=None, sources=False):
             fed = (db.execute("SELECT name FROM feeds ORDER BY name").fetchall()
                    if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'feeds'").fetchone() else None)
             kept = [db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
-                    for t in ("items", "item_keys", "item_measures")] if fed is not None else None
-        return calls, fed, kept
+                    for t in ("items", "item_keys", "item_measures", "item_purges")
+                    ] if fed is not None else None
+        with sqlite3.connect(tmp / "scratch/home/data/index-2.db") as db:
+            words = [db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+                     for t in ("item_words", "item_words_fts_docsize")] if feeds and item_words else None
+        return calls, fed, kept, words
 
 
 def seeded(cases):
@@ -374,21 +385,34 @@ def seeded(cases):
 
 cases = [case(1, ["new.md"]), case(2, ["gone.md"]), case(3, [], must_not_be_gap=True),
          {**case(4, ["new.md"]), "question": LONG}]
-feeds, out, inside = seeded(cases)
+feeds, out, inside = seeded([cases[0], cases[3]])
 lines = [json.loads(l) for l in out.stdout.splitlines()]
 check("seed_items writes one feed row for a source under the temporary folder",
       len(feeds) == 1 and feeds[0][0] == "search-gate" and feeds[0][2] == 5 and inside, str(feeds))
 check("the source prints one record per case and then a cursor",
-      out.returncode == 0 and [l.get("id") for l in lines[:-1]] == ["1", "2", "3", "4"] and
+      out.returncode == 0 and [l.get("id") for l in lines[:-1]] == ["1", "4"] and
       lines[-1] == {"cursor": "seed"} and all(l["rev"] == 1 and "at" in l for l in lines[:-1]),
       out.stdout + out.stderr)
 check("a case's record is about the note it expects", lines[0]["about"] == [{"note": NOTE}],
       out.stdout)
-check("a case with no note row, or none expected, is about nothing",
-      "about" not in lines[1] and "about" not in lines[2], out.stdout)
-wordy = seeded([{**case(5, []), "question": " ".join(["w"] * 90)}])[1]
+
+
+def about_nothing(case):
+    """Whether the record of `case` alone is about nothing, or what stopped `seed_items`."""
+    try:
+        record = json.loads(seeded([case])[1].stdout.splitlines()[0])
+    except Exception as stopped:
+        return f"seed_items stopped: {stopped!r}"
+    return "about" not in record or f"about: {record['about']}"
+
+
+check("a case whose note has no row is about nothing", about_nothing(cases[1]) is True,
+      str(about_nothing(cases[1])))
+check("a case that expects no note is about nothing", about_nothing(cases[2]) is True,
+      str(about_nothing(cases[2])))
+wordy = seeded([{**case(5, ["new.md"]), "question": " ".join(["w"] * 90)}])[1]
 check("a title is cut to 120 characters and a gist to 60 words",
-      len(lines[3]["title"]) == 120 and
+      len(lines[1]["title"]) == 120 and
       len(json.loads(wordy.stdout.splitlines()[0])["gist"].split()) == 60, out.stdout)
 
 binary = pathlib.Path(__file__).resolve().parent.parent / "target/debug/brain"
@@ -398,7 +422,7 @@ if binary.exists():
         _, data, _ = vault_data(tmp, "unused", False)
         with sqlite3.connect(data / "store.db") as db:
             db.execute("DELETE FROM feeds")
-        gate.seed_items(data / "store.db", tmp, cases)
+        gate.seed_items(data / "store.db", tmp, [cases[0], cases[3]])
         script = json.loads(sqlite3.connect(data / "store.db")
                             .execute("SELECT command FROM feeds").fetchone()[0])[0]
         (tmp / "brain-home").mkdir()
@@ -409,21 +433,30 @@ if binary.exists():
                  "PATH": "/usr/bin:/bin"})
     check("the seeded lines pass the record reader, a 200 character question too",
           checked.returncode == 0 and "line " not in checked.stdout and
-          checked.stdout.count("record ") == 4 and "cursor seed" in checked.stdout,
+          checked.stdout.count("record ") == 2 and "cursor seed" in checked.stdout,
           checked.stdout + checked.stderr)
 else:
     print("skip the seeded lines pass the record reader: no target/debug/brain")
 
-calls, fed, _ = gate_home()
+calls, fed, _, _ = gate_home()
 check("a store with no feeds table seeds nothing and runs index once",
       calls == [None] and fed is None, str((calls, fed)))
-calls, fed, _ = gate_home(sources=True)
+calls, fed, _, _ = gate_home(sources=True)
 check("one whose index makes the table is seeded and runs index twice",
       calls == [None, ["search-gate"]] and fed == [("search-gate",)], str((calls, fed)))
-calls, fed, kept = gate_home("mine", sources=True)
+calls, fed, kept, words = gate_home("mine", sources=True)
 check("the copied sources are dropped before the first index, with what they read",
-      calls == [[], ["search-gate"]] and fed == [("search-gate",)] and kept == [0, 0, 0],
+      calls == [[], ["search-gate"]] and fed == [("search-gate",)] and kept[:3] == [0, 0, 0],
       str((calls, fed, kept)))
+check("so are the purges they were owed", kept[3] == 0, str(kept))
+check("and the words of their items, with the search rows of them", words == [0, 0], str(words))
+try:
+    calls, fed, kept, _ = gate_home("mine", sources=True, item_words=False)
+    said = str((calls, kept))
+except Exception as stopped:
+    calls, kept, said = None, None, f"home stopped: {stopped!r}"
+check("an index with no item words is no reason to keep the sources",
+      calls == [[], ["search-gate"]] and kept == [0, 0, 0, 0], said)
 
 item = {"item": "item:search-gate:1"}
 for name, said_by, count in (

@@ -85,22 +85,32 @@ def release(version, candidate, into):
     return str(into / f"brain-{version}" / "brain")
 
 
+def has_table(path, table):
+    """Whether the database at `path` exists and holds `table`."""
+    if not path.exists():
+        return False
+    with sqlite3.connect(path) as db:
+        return db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", [table]).fetchone() is not None
+
+
 def has_feeds(store):
     """Whether `store` exists and is of a brain with sources."""
-    if not store.exists():
-        return False
-    with sqlite3.connect(store) as db:
-        return db.execute("SELECT 1 FROM sqlite_master WHERE name = 'feeds'").fetchone() is not None
+    return has_table(store, "feeds")
 
 
 def drop_sources(store):
-    """Deletes the person's own sources and what they read from the scratch store, so none runs in
-    the gate."""
+    """Deletes the person's own sources, what they read and the purges they were owed from the
+    scratch store, and the words of their items from its index (the index's triggers take the words
+    from the search table), so none runs or is searched in the gate."""
     if not has_feeds(store):
         return
     with sqlite3.connect(store) as db:
-        for table in ("item_keys", "item_measures", "items", "feeds"):
+        for table in ("item_keys", "item_measures", "items", "item_purges", "feeds"):
             db.execute(f"DELETE FROM {table}")
+    index = store.with_name("index-2.db")
+    if has_table(index, "item_words"):
+        with sqlite3.connect(index) as db:
+            db.execute("DELETE FROM item_words")
 
 
 def seed_items(store, root, cases):

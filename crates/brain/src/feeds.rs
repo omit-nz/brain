@@ -492,6 +492,18 @@ fn execute(feed: &Feed, home: &Path, key: &[u8; 32], stop: &Stop) -> Result<Run,
     }
 }
 
+/// `execute`, with a panic counted as a run brain could not keep, as the panic hook says it.
+fn execute_counted(feed: &Feed, home: &Path, key: &[u8; 32], stop: &Stop) -> Result<Run, End> {
+    let ran = || {
+        let ran = execute(feed, home, key, stop);
+        if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_RUN_PANICS").is_some() {
+            panic!("BRAIN_TEST_RUN_PANICS is set");
+        }
+        ran
+    };
+    catch_unwind(AssertUnwindSafe(ran)).unwrap_or(Err(End::NotKept))
+}
+
 /// Takes a run of the source `feed` that started from `from`, and says what it came to; a run
 /// the store could not keep is counted as failed, as any failed run is.
 fn take(
@@ -530,13 +542,17 @@ pub fn run_due_once(store: &Store, home: &Path, now: Timestamp) -> anyhow::Resul
     let _held = end.hold();
     let mut ran = 0;
     for feed in store.feeds()? {
+        // An interrupt that came while the last run was taken starts nothing and marks nothing.
+        if end.asked() {
+            break;
+        }
         if !is_due(&feed, &version, now) {
             continue;
         }
         // Before it runs, as the daemon does.
         store.tried(feed.id, now)?;
         let key = store.item_key()?;
-        let run = interruptible(&end, |stop| execute(&feed, home, &key, stop));
+        let run = interruptible(&end, |stop| execute_counted(&feed, home, &key, stop));
         // The hold ends with this function, and the interrupt with it.
         if end.asked() {
             break;
@@ -663,15 +679,8 @@ impl<'a> Runner<'a> {
         let home = self.home.clone();
         let sent = self.sent.clone();
         thread::spawn(move || {
-            let ran = || {
-                let ran = execute(&feed, &home, &key, &stop);
-                if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_RUN_PANICS").is_some() {
-                    panic!("BRAIN_TEST_RUN_PANICS is set");
-                }
-                ran
-            };
-            // A panic is said by the panic hook and counted here, so the source runs again.
-            let ran = catch_unwind(AssertUnwindSafe(ran)).unwrap_or(Err(End::NotKept));
+            // A panic is said by the panic hook and counted, so the source runs again.
+            let ran = execute_counted(&feed, &home, &key, &stop);
             // A run the loop never takes, once the daemon stops or starts over, kept nothing:
             // the cursor has not moved, so the next run prints the same again.
             let _ = sent.send(Finished {

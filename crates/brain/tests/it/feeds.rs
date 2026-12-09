@@ -1940,6 +1940,33 @@ fn brain_index_leaves_a_source_not_yet_due_alone() {
     assert_eq!(s.logged("notes"), "ran\n");
 }
 
+/// Interrupts `brain`, as Ctrl-C does.
+fn interrupt(brain: &std::process::Child) {
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-INT", &brain.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+/// How `brain` ended, `None` if it did not within 20 s, when it is killed.
+fn ended_within_20s(brain: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let waited = Instant::now();
+    loop {
+        if let Some(ended) = brain.try_wait().unwrap() {
+            return Some(ended);
+        }
+        if waited.elapsed() >= Duration::from_secs(20) {
+            let _ = brain.kill();
+            let _ = brain.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn brain_index_interrupted_ends_its_source_and_takes_nothing() {
     use std::os::unix::process::ExitStatusExt;
@@ -1956,29 +1983,10 @@ fn brain_index_interrupted_ends_its_source_and_takes_nothing() {
             .unwrap();
     until("the run", || pid.exists(), String::new);
     let pid = fs::read_to_string(&pid).unwrap();
-    assert!(
-        std::process::Command::new("kill")
-            .args(["-INT", &brain.id().to_string()])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let interrupted = Instant::now();
-    let ended = loop {
-        if let Some(ended) = brain.try_wait().unwrap() {
-            break Some(ended);
-        }
-        if interrupted.elapsed() >= Duration::from_secs(20) {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    interrupt(&brain);
+    let ended = ended_within_20s(&mut brain);
     let left = alive(&pid);
     // However it failed, nothing the test started runs on.
-    if ended.is_none() {
-        let _ = brain.kill();
-        let _ = brain.wait();
-    }
     if left {
         let _ = std::process::Command::new("kill")
             .args(["-KILL", pid.trim()])
@@ -1989,4 +1997,67 @@ fn brain_index_interrupted_ends_its_source_and_takes_nothing() {
     assert_eq!(ended.signal(), Some(2));
     assert_eq!(s.logged("b-next"), "");
     assert_eq!(s.feed::<i64>("a-sleeper", "failed_runs"), 0);
+}
+
+#[test]
+fn brain_index_interrupted_between_feeds_starts_nothing() {
+    use std::os::unix::process::ExitStatusExt;
+    let s = Sources::new();
+    let started = s.dir.path().join("started");
+    let locked = s.dir.path().join("locked");
+    s.add(
+        "a-first",
+        &format!(
+            "touch '{}'\n{}\n{}\n{}",
+            started.display(),
+            wait_for(&locked),
+            record("a", "2026-12-01T09:00:00Z"),
+            cursor("c1")
+        ),
+        5,
+    );
+    s.add("b-next", &format!("echo ran >> LOG\n{}", cursor("c1")), 5);
+    let mut brain =
+        s.h.command()
+            .arg("index")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+    until("the first run", || started.exists(), String::new);
+    // Its run ends at once, and taking it waits on the store until the lock is let go.
+    let lock = s.store();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    fs::write(&locked, "").unwrap();
+    // Several times what the run takes to end, so the interrupt comes while its take waits.
+    std::thread::sleep(Duration::from_secs(1));
+    interrupt(&brain);
+    lock.execute_batch("COMMIT").unwrap();
+    let ended = ended_within_20s(&mut brain).expect("brain did not end after the interrupt");
+    assert_eq!(ended.signal(), Some(2));
+    assert_eq!(s.items(), 1);
+    assert_eq!(s.logged("b-next"), "");
+    assert_eq!(s.feed::<Option<String>>("b-next", "last_tried"), None);
+}
+
+#[test]
+fn brain_index_counts_a_run_that_panics_and_goes_on() {
+    let s = Sources::new();
+    s.add("a-first", &format!("echo ran >> LOG\n{}", cursor("c1")), 5);
+    s.add("b-next", &format!("echo ran >> LOG\n{}", cursor("c1")), 5);
+    let out =
+        s.h.command()
+            .arg("index")
+            .env("BRAIN_TEST_RUN_PANICS", "1")
+            .output()
+            .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2 sources run"));
+    for name in ["a-first", "b-next"] {
+        assert_eq!(s.feed::<i64>(name, "failed_runs"), 1, "{name}");
+        assert_eq!(
+            s.feed::<Option<String>>(name, "last_end").as_deref(),
+            Some("brain could not keep its run")
+        );
+        assert_eq!(s.logged(name), "ran\n");
+    }
 }
