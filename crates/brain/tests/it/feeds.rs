@@ -19,6 +19,11 @@ use super::mcp::{Mcp, every_value};
 #[cfg(target_os = "macos")]
 use super::share::{shown, window};
 
+/// For a daemon a test holds a reader against: it waits half a second for a lock and not five, so
+/// a pass that tries several forgets of the log the reader keeps takes seconds, however far a slow
+/// runner stretches its sleeps.
+const SHORT_BUSY: (&str, &str) = ("BRAIN_TEST_BUSY_MS", "500");
+
 /// A brain with a folder for its sources' scripts and the logs they keep.
 struct Sources {
     h: Home,
@@ -130,15 +135,18 @@ impl Sources {
         Daemon::start_with(&self.h, env)
     }
 
-    /// A daemon that answers each window as `then` does, and looks for requests often.
+    /// A daemon that answers each window as `then` does, and looks for requests often, with `env`
+    /// besides.
     #[cfg(target_os = "macos")]
-    fn asking(&self, then: &str) -> Daemon {
+    fn asking(&self, then: &str, env: &[(&str, &str)]) -> Daemon {
         let window = window(&self.h, then);
-        let d = self.daemon(&[
-            ("BRAIN_TEST_DIALOG", &window),
+        let mut all = vec![
+            ("BRAIN_TEST_DIALOG", window.as_str()),
             ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
             ("BRAIN_TEST_MINUTE_MS", "20"),
-        ]);
+        ];
+        all.extend_from_slice(env);
+        let d = self.daemon(&all);
         d.wait_for_passes(1);
         d
     }
@@ -1227,7 +1235,7 @@ fn window_came_to(d: &Daemon, outcome: &str) {
 fn source_add_opens_a_window_and_adds_nothing_on_no() {
     let s = Sources::new();
     let script = s.script("errors", &format!("echo ran >> LOG\n{}", cursor("c1")));
-    let d = s.asking("exit 1");
+    let d = s.asking("exit 1", &[]);
     let mut m = Mcp::start(&s.h);
     let command = json!([script, "--since", "1 hour"]);
     let args = json!({"name": "errors", "command": command, "personal": false});
@@ -1272,7 +1280,7 @@ fn source_add_opens_a_window_and_adds_nothing_on_no() {
 fn source_add_on_yes_runs_the_source() {
     let s = Sources::new();
     let script = s.script("errors", &format!("echo ran >> LOG\n{}", cursor("c1")));
-    let d = s.asking("exit 0");
+    let d = s.asking("exit 0", &[]);
     let mut m = Mcp::start(&s.h);
     let args = json!({"name": "errors", "command": [script], "personal": true});
     let (reply, error) = m.text("source_add", args);
@@ -1299,7 +1307,7 @@ fn a_new_yes_lifts_a_restore_hold() {
     s.store()
         .execute("UPDATE feeds SET held_restored = 1", [])
         .unwrap();
-    let d = s.asking("exit 0");
+    let d = s.asking("exit 0", &[]);
     let (reply, error) =
         Mcp::start(&s.h).text("source_add", json!({"name": "kept", "personal": false}));
     assert!(!error, "{reply}");
@@ -1466,7 +1474,7 @@ fn source_remove_after_yes_leaves_no_row() {
         trace(&s, source);
         miss(&s, source);
     }
-    let d = s.asking("exit 0");
+    let d = s.asking("exit 0", &[]);
     let mut m = Mcp::start(&s.h);
     let (said, error) = m.text("source_remove", json!({"name": "errors"}));
     assert!(!error, "{said}");
@@ -1519,7 +1527,7 @@ fn a_run_for_a_removed_source_takes_nothing() {
         ),
         15,
     );
-    let d = s.asking("exit 0");
+    let d = s.asking("exit 0", &[]);
     until(
         "the run",
         || s.logged("moving").contains("start"),
@@ -1686,7 +1694,7 @@ fn a_removed_source_is_stopped_at_once() {
     let s = Sources::new();
     let pid = s.dir.path().join("pid");
     s.add("slow", &sleeps_with_pid(&pid), 15);
-    let d = s.asking("exit 0");
+    let d = s.asking("exit 0", &[]);
     until("the run", || pid.exists(), || d.stderr());
     let pid = fs::read_to_string(&pid).unwrap();
     let (reply, error) = Mcp::start(&s.h).text("source_remove", json!({"name": "slow"}));
@@ -1708,7 +1716,7 @@ fn a_purge_behind_a_reader_stays_owed() {
         .execute_batch("BEGIN; SELECT count(*) FROM misses")
         .unwrap();
     Store::open(&s.data()).unwrap().remove_feed(feed).unwrap();
-    let d = s.daemon(&[]);
+    let d = s.daemon(&[SHORT_BUSY]);
     let kept = "a reader kept the log";
     until(kept, || d.stderr().contains(kept), || d.stderr());
     assert_eq!(owed(&s), [trace_id("errors", "")]);
@@ -1758,7 +1766,7 @@ fn a_removal_behind_a_reader_says_removed_and_owes_the_forget() {
         feed,
         &[json!({"id": "a", "rev": 1, "at": null, "title": "Title of a"})],
     );
-    let d = s.asking("exit 0");
+    let d = s.asking("exit 0", &[SHORT_BUSY]);
     let reader = s.store();
     reader
         .execute_batch("BEGIN; SELECT count(*) FROM items")
@@ -1811,7 +1819,7 @@ fn a_source_made_personal_behind_a_reader_owes_the_forget() {
     assert!(!error, "{said}");
     assert!(said.starts_with("orders is personal now"), "{said}");
     assert!(forget_owed(&s));
-    let d = s.daemon(&[]);
+    let d = s.daemon(&[SHORT_BUSY]);
     let kept = "a reader kept the log";
     until(kept, || d.stderr().contains(kept), || d.stderr());
     assert!(forget_owed(&s));
@@ -1863,7 +1871,7 @@ fn a_busy_store_log_does_not_hold_back_the_trace_purge() {
     store.remove_feed(errors).unwrap();
     assert!(forget_owed(&s));
     assert_eq!(traced(&s, &gone), 1);
-    let d = s.daemon(&[]);
+    let d = s.daemon(&[SHORT_BUSY]);
     // The line `purge_items` says once it has purged and the reader kept the log.
     let kept = "what removed and personal sources held is cleared next pass";
     until(kept, || d.stderr().contains(kept), || d.stderr());

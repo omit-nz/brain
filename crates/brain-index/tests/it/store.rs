@@ -1909,6 +1909,32 @@ fn a_hashed_path_a_reader_kept_in_the_log_leaves_it_on_a_later_forget() {
     assert_eq!(forget_owed_in_store(&f), 0);
 }
 
+/// A debug build told a busy time by `BRAIN_TEST_BUSY_MS` gives up on a log a reader keeps in
+/// that time and not in the five seconds a runner may stretch to ten, so a test that holds a
+/// reader does not wait out several of them.
+#[test]
+fn a_log_a_reader_keeps_is_waited_for_as_long_as_a_test_says() {
+    // This test runs in a process of its own, and sets it before any database opens.
+    unsafe { std::env::set_var("BRAIN_TEST_BUSY_MS", "200") };
+    let f = Fixture::new();
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    let reader = f.store();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    // Written after the reader's snapshot, so the log cannot be emptied while it is held.
+    store.set_meta("log.forget_owed", "").unwrap();
+    let started = std::time::Instant::now();
+    let kept = store.forget_owed().unwrap_err();
+    let waited = started.elapsed();
+    assert!(kept.is::<db::LogKept>(), "{kept:#}");
+    assert!(
+        waited < Duration::from_secs(2),
+        "waited {waited:?} for a reader the test said to wait 200 ms for"
+    );
+}
+
 /// How many forgets the store owes.
 fn forget_owed_in_store(f: &Fixture) -> i64 {
     one(

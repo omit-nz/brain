@@ -49,7 +49,7 @@ pub fn open(
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
     let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-    conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
+    conn.pragma_update(None, "busy_timeout", busy_ms() as i64)?;
     use_wal(&conn)?;
     let sync = match durability {
         Durability::Normal => "NORMAL",
@@ -262,6 +262,16 @@ fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
 }
 
 pub(crate) const BUSY_MS: u64 = 5000;
+
+/// The milliseconds a lock is waited for: `BUSY_MS`, or in a debug build what a test sets
+/// `BRAIN_TEST_BUSY_MS` to, so one that holds a reader on a log does not wait out five seconds at
+/// each forget.
+pub(crate) fn busy_ms() -> u64 {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("BRAIN_TEST_BUSY_MS").ok()?.parse().ok())
+        .flatten()
+        .unwrap_or(BUSY_MS)
+}
 
 /// Writes `schema`'s WAL into its database and empties it, so rows deleted with secure_delete
 /// leave no copy in it. A reader still holding an older snapshot keeps the WAL past the busy
