@@ -1518,3 +1518,209 @@ fn people_are_asked_before_a_model_loads() {
     ));
     assert!(!people_before_prepare("runtime::prepare(&dirs)?;"));
 }
+
+/// What reads a source into items is a local read: no file of it names a way to the network, to a
+/// model or to another program.
+#[test]
+fn sources_reach_no_model_or_network() {
+    let mut files = Vec::new();
+    rust_files(&root().join("crates/brain-index/src/items"), &mut files);
+    assert!(!files.is_empty());
+    for own in ["feeds.rs", "items.rs"] {
+        let path = root().join("crates/brain/src").join(own);
+        files.push((path.clone(), fs::read_to_string(&path).unwrap()));
+    }
+    for (path, code) in files {
+        assert_eq!(reaches_out(&code), None, "{}", path.display());
+        let planted = format!("{code}\nuse std::net::TcpStream;");
+        assert!(reaches_out(&planted).is_some(), "{}", path.display());
+    }
+}
+
+/// A source's words in lower case: letters, digits, `_` and `.`, so `main.items` stays one word
+/// and a `\n` inside a SQL string is a space.
+fn words(code: &str) -> Vec<String> {
+    code.to_lowercase()
+        .replace("\\n", " ")
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether a word is one of `names`, or a schema prefix before one (`main.items`).
+fn names_one_of(word: &str, names: &[&str]) -> bool {
+    word.split('.').any(|part| names.contains(&part))
+}
+
+/// The tables an item is made of: its row, its keys and its measure points.
+const ITEM_TABLES: &[&str] = &["items", "item_keys", "item_measures"];
+
+/// The files, but `take.rs`, whose SQL inserts into an item table in any form: `INSERT INTO`,
+/// `INSERT OR REPLACE INTO`, `INSERT OR IGNORE INTO` and `REPLACE INTO`. One writer takes an item
+/// in whole, so no second path can leave a row without its keys.
+fn inserting_items(files: &[(PathBuf, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, text)| {
+            let name = path.to_string_lossy().replace('\\', "/");
+            !name.ends_with("crates/brain-index/src/items/take.rs")
+                && words(text).windows(3).any(|w| {
+                    ["insert", "replace", "ignore", "abort", "fail", "rollback"]
+                        .contains(&w[0].as_str())
+                        && w[1] == "into"
+                        && names_one_of(&w[2], ITEM_TABLES)
+                })
+        })
+        .map(|(path, _)| path.display().to_string())
+        .collect()
+}
+
+#[test]
+fn only_take_inserts_items() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 20);
+    assert!(
+        files
+            .iter()
+            .any(|(path, _)| path.ends_with("brain-index/src/items/take.rs"))
+    );
+    assert_eq!(inserting_items(&files), Vec::<String>::new());
+    let planted = |sql: &str| {
+        [(
+            PathBuf::from("crates/brain-index/src/store.rs"),
+            sql.to_string(),
+        )]
+    };
+    for sql in [
+        "INSERT INTO items(feed) VALUES (?1)",
+        "insert into item_keys(item) values (?1)",
+        "INSERT INTO item_measures(feed) VALUES (?1)",
+        "Insert   Into\n    items (feed)",
+        "\"INSERT INTO\\nitems(feed)\"",
+        "INSERT INTO main.items(feed) VALUES (?1)",
+        "INSERT INTO store.item_keys(item) VALUES (?1)",
+        "INSERT OR REPLACE INTO items(feed) VALUES (?1)",
+        "INSERT OR IGNORE INTO item_measures(feed) VALUES (?1)",
+        "REPLACE INTO item_keys(item) VALUES (?1)",
+        "INSERT OR ABORT INTO items(feed) VALUES (?1)",
+        "INSERT OR FAIL INTO items(feed) VALUES (?1)",
+        "INSERT OR ROLLBACK INTO items(feed) VALUES (?1)",
+    ] {
+        assert_eq!(inserting_items(&planted(sql)).len(), 1, "{sql}");
+    }
+    for fine in [
+        "INSERT INTO main.item_words(key, item) VALUES (?1, ?2)",
+        "INSERT OR IGNORE INTO item_purges(source, prefix) VALUES (?1, ?2)",
+        "UPDATE items SET gone = 1",
+        "DELETE FROM item_keys WHERE item = ?1",
+        "INSERT INTO notes(id) VALUES (?1)",
+        "// we ignore all items",
+        "// split a note into items",
+    ] {
+        assert_eq!(
+            inserting_items(&planted(fine)),
+            Vec::<String>::new(),
+            "{fine}"
+        );
+    }
+    let take = [(
+        PathBuf::from("crates/brain-index/src/items/take.rs"),
+        "INSERT INTO items(feed) VALUES (?1)".to_string(),
+    )];
+    assert_eq!(inserting_items(&take), Vec::<String>::new());
+}
+
+/// The files of `brain/src`, but `items.rs`, that call what reads items out of the store: the
+/// ones that answer a question about items, so every answer is made in one place.
+fn reading_items(files: &[(PathBuf, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, text)| {
+            let name = path.to_string_lossy().replace('\\', "/");
+            !name.ends_with("crates/brain/src/items.rs")
+                && [".points(", ".held(", ".items_tied_to_note("]
+                    .iter()
+                    .any(|call| text.contains(call))
+        })
+        .map(|(path, _)| path.display().to_string())
+        .collect()
+}
+
+#[test]
+fn only_items_rs_reads_items() {
+    let mut files = Vec::new();
+    rust_files(&root().join("crates/brain/src"), &mut files);
+    assert!(files.len() > 20);
+    assert!(
+        files
+            .iter()
+            .any(|(path, _)| path.ends_with("brain/src/items.rs"))
+    );
+    assert_eq!(reading_items(&files), Vec::<String>::new());
+    for call in [
+        "store.points(&name, &dims, &about, since)?",
+        "store\n    .held(&items)?",
+        "store.items_tied_to_note(note)?",
+    ] {
+        let planted = [(PathBuf::from("crates/brain/src/mcp.rs"), call.to_string())];
+        assert_eq!(reading_items(&planted).len(), 1, "{call}");
+    }
+    let own = [(
+        PathBuf::from("crates/brain/src/items.rs"),
+        "store.points(&name, &dims, &about, since)?".to_string(),
+    )];
+    assert_eq!(reading_items(&own), Vec::<String>::new());
+}
+
+/// The files that name an item table, its words or its search: items are the person's own, and
+/// what a colleague is served never touches them.
+fn naming_items(files: &[(PathBuf, String)]) -> Vec<String> {
+    let names: Vec<&str> = ITEM_TABLES
+        .iter()
+        .copied()
+        .chain(["item_words", "search_items"])
+        .collect();
+    files
+        .iter()
+        .filter(|(_, text)| words(text).iter().any(|w| names_one_of(w, &names)))
+        .map(|(path, _)| path.display().to_string())
+        .collect()
+}
+
+#[test]
+fn shared_doors_name_no_items() {
+    let mut files = Vec::new();
+    rust_files(&root().join("crates/brain-serve/src"), &mut files);
+    let sharing = root().join("crates/brain-index/src/sharing.rs");
+    files.push((sharing.clone(), fs::read_to_string(&sharing).unwrap()));
+    assert!(files.len() > 2);
+    assert_eq!(naming_items(&files), Vec::<String>::new());
+    for planted in [
+        "SELECT * FROM items",
+        "select * from ITEMS where gone = 0",
+        "JOIN main.item_keys k ON k.item = i.id",
+        "FROM item_measures",
+        "FROM item_words w",
+        "index.search_items(&q)?",
+    ] {
+        let found = [(
+            PathBuf::from("crates/brain-serve/src/lib.rs"),
+            planted.to_string(),
+        )];
+        assert_eq!(naming_items(&found).len(), 1, "{planted}");
+    }
+    for fine in ["SELECT * FROM notes", "let bitems = 1; // item_purges"] {
+        let found = [(
+            PathBuf::from("crates/brain-serve/src/lib.rs"),
+            fine.to_string(),
+        )];
+        assert_eq!(naming_items(&found), Vec::<String>::new(), "{fine}");
+    }
+}
