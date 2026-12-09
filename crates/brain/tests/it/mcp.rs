@@ -201,7 +201,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_tools() {
+fn the_server_lists_every_tool() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -229,6 +229,9 @@ fn the_server_lists_the_twenty_tools() {
             "setup",
             "share",
             "share_off",
+            "source_add",
+            "source_personal",
+            "source_remove",
             "turn_updating_on",
             "tutorial"
         ]
@@ -1746,6 +1749,12 @@ fn no_tool_can_flood_a_session() {
             "report_slip",
             json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
         ),
+        (
+            "source_add",
+            json!({"name": huge, "command": [huge, huge], "personal": false}),
+        ),
+        ("source_personal", json!({"name": huge})),
+        ("source_remove", json!({"name": huge})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -1769,6 +1778,7 @@ fn no_tool_can_flood_a_session() {
         // Cut replies still close every fence they open.
         for (open, close) in [
             ("<note ", "</note>"),
+            ("<item ", "</item>"),
             ("<post ", "</post>"),
             ("<session ", "</session>"),
         ] {
@@ -1792,7 +1802,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 16] {
+fn each_tool(word: &str) -> [(&'static str, Value); 19] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1816,6 +1826,12 @@ fn each_tool(word: &str) -> [(&'static str, Value); 16] {
             "report_slip",
             json!({"room": "squads", "post": word, "owes": word}),
         ),
+        (
+            "source_add",
+            json!({"name": word, "command": [word], "personal": false}),
+        ),
+        ("source_personal", json!({"name": word})),
+        ("source_remove", json!({"name": word})),
     ]
 }
 
@@ -2608,4 +2624,300 @@ fn a_miss_reported_while_the_record_is_rebuilt_is_kept() {
     );
     drop(m);
     assert_eq!(h.json(&["misses", "--json"]).as_array().unwrap().len(), 1);
+}
+
+/// What `source_add` replies to `name` running `command`, and whether it is an error.
+fn add_source(m: &mut Mcp, name: &str, command: &[&str], every: Option<u32>) -> (String, bool) {
+    let mut args = json!({"name": name, "command": command, "personal": false});
+    if let Some(every) = every {
+        args["every_minutes"] = every.into();
+    }
+    m.text("source_add", args)
+}
+
+/// What brain says of a source command that holds a key.
+const HOLDS_A_KEY: &str =
+    "holds a key; keep keys in the Keychain or a password manager, not in the command";
+
+/// Commands that hold a key, built here so no line of this file holds one: in one argument, in
+/// one argument with its flag, only once the arguments are joined, and only in its own argument,
+/// since joined the next one reads as a sentence going on.
+fn keyed_commands() -> [Vec<String>; 4] {
+    let bearer = "a1B2c3D4e5".repeat(3)[..26].to_string();
+    let token = format!("{}{}", "ghp", "_") + &"a1B2".repeat(9);
+    let password = format!("{}: {}", "password", ["correct", "horse"].concat());
+    [
+        vec!["tool".into(), password, "staple".into()],
+        vec![
+            "curl".into(),
+            "-H".into(),
+            format!("Authorization: Bearer {bearer}"),
+        ],
+        vec!["tool".into(), format!("--token={token}")],
+        vec![
+            "curl".into(),
+            "-H".into(),
+            "Authorization:".into(),
+            "Bearer".into(),
+            bearer,
+        ],
+    ]
+}
+
+fn source_request(h: &Home) -> PathBuf {
+    h.home.path().join("data/requests/source.json")
+}
+
+#[test]
+fn a_command_with_a_key_is_refused() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    for command in keyed_commands() {
+        let words: Vec<&str> = command.iter().map(String::as_str).collect();
+        let (said, error) = add_source(&mut m, "errors", &words, None);
+        assert!(error, "{said}");
+        assert!(said.contains(HOLDS_A_KEY), "{said}");
+        assert!(!source_request(&h).exists());
+    }
+}
+
+/// Every value of every row of the database at `path`, as text.
+pub(crate) fn every_value(path: &Path) -> String {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let tables: Vec<String> = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut all = String::new();
+    for table in tables {
+        let mut st = db.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let columns = st.column_count();
+        let mut rows = st.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for c in 0..columns {
+                let value: rusqlite::types::Value = row.get(c).unwrap();
+                all += &format!("{value:?}\n");
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn a_command_with_a_control_character_is_refused() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    for argument in [
+        "a\n\nWhat it reads stays private to you.",
+        "a\tb",
+        "a\u{1b}[2J",
+        // Not controls, and still a line break, a space or a reordering where none is seen.
+        "a\u{2028}What it reads stays private to you.",
+        "a\u{a0}b",
+        "a\u{202e}b",
+        "a\u{3164}b",
+    ] {
+        let (said, error) = add_source(&mut m, "errors", &["tool", argument], None);
+        assert!(error, "{said}");
+        assert!(said.contains("no control characters"), "{said}");
+        assert!(!source_request(&h).exists());
+    }
+}
+
+#[test]
+fn a_name_with_a_key_is_never_recorded() {
+    let h = indexed(&[]);
+    let token = format!("{}{}", "ghp", "_") + &"c3D4".repeat(9);
+    let mut m = Mcp::start(&h);
+    add_source(&mut m, &token, &["/bin/true"], None);
+    m.text("source_personal", json!({ "name": token }));
+    m.text("source_remove", json!({ "name": token }));
+    m.hang_up();
+    m.exited();
+    let kept = every_value(&h.home.path().join("data/traces.db"));
+    let counted = format!("{} characters", token.chars().count());
+    assert_eq!(kept.matches(&counted).count(), 3, "{kept}");
+    assert!(!kept.contains("c3D4c3D4"), "{kept}");
+}
+
+#[test]
+fn a_command_with_a_key_is_never_recorded() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    for command in keyed_commands() {
+        let words: Vec<&str> = command.iter().map(String::as_str).collect();
+        add_source(&mut m, "errors", &words, None);
+    }
+    m.hang_up();
+    m.exited();
+    let kept = every_value(&h.home.path().join("data/traces.db"));
+    assert!(
+        kept.contains("3 arguments") && kept.contains("5 arguments"),
+        "{kept}"
+    );
+    for part in ["a1B2c3D4e5", "a1B2a1B2", "Bearer", "--token"] {
+        assert!(!kept.contains(part), "{part}");
+    }
+}
+
+#[test]
+fn bad_names_and_intervals_are_refused() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let rule = "1 to 40 lowercase letters, digits and dashes";
+    let longest = "a".repeat(40);
+    for name in [
+        "Rollouts",
+        "rollouts",
+        "a b",
+        "-errors",
+        "",
+        &"a".repeat(41),
+    ] {
+        let (said, error) = add_source(&mut m, name, &["/bin/true"], None);
+        assert!(error && said.contains(rule), "{name}: {said}");
+    }
+    let (said, error) = add_source(&mut m, "errors", &["/bin/true"], Some(4));
+    assert!(error && said.contains("at least 5 minutes"), "{said}");
+    let (said, error) = add_source(&mut m, "errors", &[], None);
+    assert!(error && said.contains("needs a command"), "{said}");
+    // At the edges of the rules a call goes on, to the window it needs.
+    for (name, every) in [(longest.as_str(), Some(5)), ("0-errors", None)] {
+        let (said, error) = add_source(&mut m, name, &["/bin/true"], every);
+        assert!(error, "{said}");
+        assert!(
+            !said.contains(rule) && !said.contains("at least 5 minutes"),
+            "{name}: {said}"
+        );
+        assert!(
+            said.contains("cannot ask them on their screen") || said.contains("macOS only"),
+            "{name}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_source_brain_holds_is_not_added_again() {
+    let h = indexed(&[]);
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    let held = ["/bin/true".to_string()];
+    store
+        .add_feed("errors", &held, 15, false, SystemClock.now())
+        .unwrap();
+    let mut m = Mcp::start(&h);
+    let other = add_source(&mut m, "errors", &["/bin/false"], None);
+    assert!(other.1 && other.0.contains("remove it first"), "{other:?}");
+    for command in [&["/bin/true"][..], &[]] {
+        let again = add_source(&mut m, "errors", command, None);
+        assert!(again.1 && again.0.contains("already added"), "{again:?}");
+    }
+    // Held since a restore, a name alone or its own command asks again, and another does not.
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute("UPDATE feeds SET held_restored = 1", [])
+        .unwrap();
+    for command in [&["/bin/true"][..], &[]] {
+        let (said, error) = add_source(&mut m, "errors", command, None);
+        assert!(error, "{said}");
+        assert!(
+            said.contains("cannot ask them on their screen") || said.contains("macOS only"),
+            "{command:?}: {said}"
+        );
+    }
+    let other = add_source(&mut m, "errors", &["/bin/false"], None);
+    assert!(other.1 && other.0.contains("remove it first"), "{other:?}");
+}
+
+#[test]
+fn what_the_last_source_window_came_to_is_said_once() {
+    let h = indexed(&[]);
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .set_meta("source.result", "added errors")
+        .unwrap();
+    let mut m = Mcp::start(&h);
+    let (said, error) = m.text("source_personal", json!({"name": "errors"}));
+    assert!(error, "{said}");
+    assert!(
+        said.starts_with("the last source window: added errors\n"),
+        "{said}"
+    );
+    let (said, _) = m.text("source_personal", json!({"name": "errors"}));
+    assert!(!said.contains("the last source window"), "{said}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_source_with_no_daemon_is_not_asked_about() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let (said, error) = add_source(&mut m, "errors", &["/bin/true"], None);
+    assert!(error, "{said}");
+    assert!(
+        said.starts_with(
+            "brain's background updating is not running, so it cannot ask them on their screen, \
+             and no source was added. Say so in plain words."
+        ),
+        "{said}"
+    );
+    assert!(!source_request(&h).exists());
+}
+
+/// A home where brain holds the source `errors`, so a call to remove it goes on to its window.
+fn holding_a_source() -> Home {
+    let h = indexed(&[]);
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .add_feed(
+            "errors",
+            &["/bin/true".into()],
+            15,
+            false,
+            SystemClock.now(),
+        )
+        .unwrap();
+    h
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn removing_a_source_with_no_daemon_is_not_asked_about() {
+    let h = holding_a_source();
+    let (said, error) = Mcp::start(&h).text("source_remove", json!({"name": "errors"}));
+    assert!(error, "{said}");
+    assert!(
+        said.starts_with(
+            "brain's background updating is not running, so it cannot ask them on their screen, \
+             and no source was removed. Say so in plain words."
+        ),
+        "{said}"
+    );
+    assert!(!source_request(&h).exists());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn removing_a_source_needs_macos() {
+    let h = holding_a_source();
+    let (said, error) = Mcp::start(&h).text("source_remove", json!({"name": "errors"}));
+    assert!(error, "{said}");
+    assert!(
+        said.contains("removing a source needs a window, which is macOS only at first"),
+        "{said}"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn adding_a_source_needs_macos() {
+    let h = indexed(&[]);
+    let (said, error) = add_source(&mut Mcp::start(&h), "errors", &["/bin/true"], None);
+    assert!(error, "{said}");
+    assert!(
+        said.contains("adding a source needs a window, which is macOS only at first"),
+        "{said}"
+    );
 }

@@ -1,5 +1,6 @@
+use brain_index::activity::{Activity, Reported};
 use brain_index::files;
-use brain_index::items::{Counts, End, FLOOD, Line, Outcome, Rev, Run, read_run, take};
+use brain_index::items::{Counts, End, FLOOD, Line, Outcome, Rev, Run, read_run, take, trace_id};
 use brain_index::people::{
     Name, Scope, Source as PersonSource, held_names, names_in, note_decline,
 };
@@ -586,6 +587,18 @@ impl Feeds {
         self.sql().query_row(query, [], |r| r.get(0)).unwrap()
     }
 
+    /// What the store keeps on disk, its WAL included.
+    fn on_disk(&self) -> String {
+        let mut on_disk = Vec::new();
+        for entry in std::fs::read_dir(self.data.path()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_string_lossy().contains(files::STORE) {
+                on_disk.extend(std::fs::read(path).unwrap());
+            }
+        }
+        String::from_utf8_lossy(&on_disk).into_owned()
+    }
+
     /// The cursor, how many items the feed holds, failed runs, the last end, held_newer and
     /// flooded.
     fn feed_row(&self, feed: i64) -> FeedRow {
@@ -625,6 +638,17 @@ impl Feeds {
             })
             .unwrap()
             .map(Result::unwrap)
+            .collect()
+    }
+
+    /// `id` as a personal source keeps it: hashed with the store's items key.
+    fn hashed(&self, id: &str) -> String {
+        Sha256::new()
+            .chain_update(self.store.item_key().unwrap())
+            .chain_update(id)
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
             .collect()
     }
 
@@ -846,18 +870,10 @@ fn a_personal_source_keeps_no_words_or_plain_ids() {
     };
     f.take(feed, &[order(1)]);
     f.take(feed, &[order(2)]);
-    let key = f.store.item_key().unwrap();
-    let hashed: String = Sha256::new()
-        .chain_update(key)
-        .chain_update("order-7")
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     assert_eq!(
         f.items(),
         [(
-            hashed,
+            f.hashed("order-7"),
             "2".into(),
             Some("2026-12-07T09:00:00Z".into()),
             None,
@@ -1289,4 +1305,183 @@ fn words_come_back_once_the_decline_record_reads_again() {
     );
     assert_eq!(outcome.unwrap(), Some(Outcome::Taken(taken(1))));
     assert_eq!(f.items()[0].3.as_deref(), Some("Ana Ruiz"));
+}
+
+#[test]
+fn a_trace_names_an_item_by_its_source_and_id() {
+    assert_eq!(trace_id("errors", "e-1"), "item:errors:e-1");
+    assert_eq!(trace_id("errors", ""), "item:errors:");
+}
+
+#[test]
+fn purge_misses_deletes_by_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Activity::open(&dir.path().join("activity.db")).unwrap();
+    let report = |at: [&str; 5]| {
+        let r = Reported {
+            kind: "missing",
+            query: at[0],
+            expected: at[1],
+            truth: at[2],
+            source: at[3],
+            shown: Some(at[4]),
+        };
+        a.report_miss(time(NOW), brain_report::Door::Cli, &r)
+            .unwrap()
+    };
+    // Each field alone names the source.
+    for field in 0..5 {
+        let mut at = ["x"; 5];
+        at[field] = "the error item:errors:e-1 again";
+        report(at);
+    }
+    let kept = report(["item:errors2:e-1"; 5]);
+    assert_eq!(a.purge_misses(&[trace_id("errors", "")]).unwrap(), 5);
+    let left: Vec<i64> = a.misses().unwrap().iter().map(|m| m.id).collect();
+    assert_eq!(left, [kept]);
+}
+
+#[test]
+fn a_miss_purge_behind_a_reader_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.db");
+    let a = Activity::open(&path).unwrap();
+    let r = Reported {
+        kind: "missing",
+        query: "see item:errors:e-1",
+        expected: "x",
+        truth: "x",
+        source: "x",
+        shown: None,
+    };
+    a.report_miss(time(NOW), brain_report::Door::Cli, &r)
+        .unwrap();
+    // A reader's snapshot from before the purge keeps the log it would empty.
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM misses")
+        .unwrap();
+    let purged = a.purge_misses(&[trace_id("errors", "")]);
+    let e = purged.unwrap_err().to_string();
+    assert!(e.contains("a reader kept the log"), "{e}");
+}
+
+#[test]
+fn making_a_source_personal_hashes_its_ids_and_clears_its_words_once() {
+    let f = Feeds::new();
+    let feed = f.add("orders", false);
+    let order = |rev: i64| {
+        json!({"id": "order-7", "rev": rev, "at": "2026-12-07T09:00:00Z", "title": "Order 7",
+               "gist": "seven ordered", "link": "https://shop.example.com/orders/7"})
+    };
+    f.take(feed, &[order(1)]);
+    assert!(f.store.make_personal(feed).unwrap());
+    assert!(f.store.feed("orders").unwrap().unwrap().personal);
+    let personal = [(
+        f.hashed("order-7"),
+        "1".to_string(),
+        Some("2026-12-07T09:00:00Z".to_string()),
+        None,
+        None,
+        None,
+    )];
+    assert_eq!(f.items(), personal);
+    // Nor is any of it left in what the store keeps on disk.
+    let on_disk = f.on_disk();
+    for plain in ["order-7", "Order 7", "seven ordered", "shop.example.com"] {
+        assert!(!on_disk.contains(plain), "{plain}");
+    }
+    // Hashed again, every item would part from its next revision.
+    assert!(!f.store.make_personal(feed).unwrap());
+    assert_eq!(f.items(), personal);
+    f.take(feed, &[order(2)]);
+    assert_eq!(f.items().len(), 1);
+    assert_eq!(f.items()[0].1, "2");
+}
+
+#[test]
+fn a_restore_hold_is_lifted_from_a_source_brain_holds() {
+    let f = Feeds::new();
+    let feed = f.add("orders", false);
+    f.sql()
+        .execute("UPDATE feeds SET held_restored = 1", [])
+        .unwrap();
+    f.store.lift_restore_hold(feed).unwrap();
+    assert!(!f.store.feed("orders").unwrap().unwrap().held_restored);
+    assert!(f.store.lift_restore_hold(feed + 1).is_err());
+}
+
+/// A record of `id` with a title, a company key and a point, as a source prints one.
+fn keyed(id: &str) -> Value {
+    json!({"id": id, "rev": 1, "at": "2026-12-07T09:00:00Z", "title": format!("Title of {id}"),
+           "about": [{"company": "example.com"}],
+           "measures": [{"name": "errors", "value": 3, "unit": "count", "window": "PT1H",
+                         "dims": {}}]})
+}
+
+#[test]
+fn removing_a_source_deletes_its_rows_and_owes_the_purges_of_its_items() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    let other = f.add("other", false);
+    f.take(feed, &[keyed("e-1"), keyed("e-2")]);
+    f.take(other, &[keyed("o-1")]);
+    assert_eq!(f.store.remove_feed(feed).unwrap(), 2);
+    for table in ["feeds", "items", "item_keys", "item_measures"] {
+        assert_eq!(
+            f.count(&format!("SELECT count(*) FROM {table}")),
+            1,
+            "{table}"
+        );
+    }
+    assert_eq!(f.store.feeds().unwrap()[0].name, "other");
+    assert_eq!(f.items()[0].0, "o-1");
+    assert_eq!(
+        f.store.owed_purges(false).unwrap(),
+        [trace_id("errors", "e-1"), trace_id("errors", "e-2")]
+    );
+    assert_eq!(f.store.owed_purges(true).unwrap(), [trace_id("errors", "")]);
+    // Letting go of a purge empties the log of what the removal deleted.
+    f.store
+        .purges_done(&f.store.owed_purges(false).unwrap())
+        .unwrap();
+    let on_disk = f.on_disk();
+    for plain in ["Title of e-1", "Title of e-2"] {
+        assert!(!on_disk.contains(plain), "{plain}");
+    }
+    assert!(f.store.remove_feed(feed).is_err());
+}
+
+#[test]
+fn a_purge_is_owed_until_it_is_done_and_once_for_a_name_removed_again() {
+    let f = Feeds::new();
+    for _ in 0..2 {
+        let feed = f.add("errors", false);
+        f.take(feed, &[rec("a", 1, "t")]);
+        f.store.remove_feed(feed).unwrap();
+    }
+    let traced = [trace_id("errors", "a")];
+    let named = [trace_id("errors", "")];
+    assert_eq!(f.store.owed_purges(false).unwrap(), traced);
+    f.store.purges_done(&traced).unwrap();
+    assert_eq!(f.store.owed_purges(false).unwrap(), [""; 0]);
+    assert_eq!(f.store.owed_purges(true).unwrap(), named);
+    f.store.purges_done(&named).unwrap();
+    assert_eq!(f.count("SELECT count(*) FROM item_purges"), 0);
+    assert!(!f.on_disk().contains("item:errors:"));
+}
+
+#[test]
+fn a_run_for_a_re_added_source_takes_nothing() {
+    let f = Feeds::new();
+    let old = f.add("errors", false);
+    f.store.remove_feed(old).unwrap();
+    let new = f.add("errors", false);
+    assert_ne!(new, old);
+    let ran = Ok(f.run(&[rec("a", 1, "t")], Some("1")));
+    assert_eq!(
+        take(&f.store, old, None, ran, VERSION, time(NOW)).unwrap(),
+        None
+    );
+    assert_eq!(f.count("SELECT count(*) FROM items"), 0);
 }

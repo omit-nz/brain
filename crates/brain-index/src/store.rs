@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
+use crate::items::{personal_id, trace_id};
 use crate::reindex::new_vault;
 use crate::vaults::{self, Recognised};
 
@@ -26,6 +27,10 @@ use crate::vaults::{self, Recognised};
 const SHARE_OFFS: &str = "share.offs";
 /// The key item content hashes are taken with, as 64 hex characters.
 const ITEMS_KEY: &str = "items.key";
+/// What a source brain has no row of is told.
+const NO_FEED: &str = "brain has no record of this source";
+/// Set while words a commit cleared may still be in the log, until a forget of it succeeds.
+const FORGET_OWED: &str = "log.forget_owed";
 /// The days a restored store never saw, as `<the copy's day> <the restore's day>`.
 pub(crate) const RESTORED_GAP: &str = "restored.gap";
 /// The notice the upgrade leaves of the notes a release before the shared folder shared only
@@ -384,6 +389,18 @@ impl Store {
             .optional()?)
     }
 
+    /// The value of `key`, cleared as it is read.
+    pub fn take_meta(&self, key: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "DELETE FROM meta WHERE key = ?1 RETURNING value",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// The key every item's content hash is taken with, made once by the store's migration so a
     /// guessed record cannot be matched by its hash.
     pub fn item_key(&self) -> anyhow::Result<[u8; 32]> {
@@ -475,6 +492,116 @@ impl Store {
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Lets the source `feed`, held since a restore, run again, on the person's new yes.
+    pub fn lift_restore_hold(&self, feed: i64) -> anyhow::Result<()> {
+        let rows = self
+            .conn
+            .execute("UPDATE feeds SET held_restored = 0 WHERE id = ?1", [feed])?;
+        anyhow::ensure!(rows == 1, NO_FEED);
+        Ok(())
+    }
+
+    /// The ids of the items the source `feed` holds, as held: hashed when it is personal.
+    pub fn source_ids(&self, feed: i64) -> anyhow::Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT source_id FROM items WHERE feed = ?1 ORDER BY source_id")?;
+        let ids = st.query_map([feed], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
+
+    /// Makes the source `feed` personal, as if it had been from the start: no item keeps a title,
+    /// gist or link, and each id is kept hashed with the items key. Nothing, and `false`, when it
+    /// is personal already: its ids are hashed, and hashed again every item would part from its
+    /// next revision. The old words leave the log at once, or when `forget_owed` next runs if a
+    /// reader keeps it.
+    pub fn make_personal(&self, feed: i64) -> anyhow::Result<bool> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let personal: bool =
+            tx.query_row("SELECT personal FROM feeds WHERE id = ?1", [feed], |r| {
+                r.get(0)
+            })?;
+        if personal {
+            return Ok(false);
+        }
+        let key = self.item_key()?;
+        for id in self.source_ids(feed)? {
+            tx.execute(
+                "UPDATE items SET source_id = ?3, title = NULL, gist = NULL, link = NULL
+                 WHERE feed = ?1 AND source_id = ?2",
+                params![feed, id, personal_id(&key, &id)],
+            )?;
+        }
+        tx.execute("UPDATE feeds SET personal = 1 WHERE id = ?1", [feed])?;
+        self.set_meta(FORGET_OWED, "")?;
+        tx.commit()?;
+        // A reader keeping the log now leaves the forget owed, to the daemon's next pass.
+        let _ = self.forget_owed();
+        Ok(true)
+    }
+
+    /// Empties the log when a commit still owes it, and then owes nothing.
+    pub fn forget_owed(&self) -> anyhow::Result<()> {
+        if self.meta(FORGET_OWED)?.is_some() {
+            db::forget_wal(&self.conn, "main")?;
+            self.conn
+                .execute("DELETE FROM meta WHERE key = ?1", [FORGET_OWED])?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the source `feed` with its items and their keys and points, and owes a purge of
+    /// what traces and misses hold of them: each item's name in a trace, and the start every one
+    /// of its names shares for the misses that quote any. `purges_done` empties the log of what it
+    /// deleted. How many items it held.
+    pub fn remove_feed(&self, feed: i64) -> anyhow::Result<usize> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let name: String = tx
+            .query_row("SELECT name FROM feeds WHERE id = ?1", [feed], |r| r.get(0))
+            .optional()?
+            .context(NO_FEED)?;
+        // A name removed again while its purge is owed owes it once.
+        let owe = |source: String, prefix: bool| {
+            tx.execute(
+                "INSERT OR IGNORE INTO item_purges(source, prefix) VALUES (?1, ?2)",
+                params![source, prefix],
+            )
+        };
+        for id in self.source_ids(feed)? {
+            owe(trace_id(&name, &id), false)?;
+        }
+        owe(trace_id(&name, ""), true)?;
+        tx.execute("DELETE FROM item_measures WHERE feed = ?1", [feed])?;
+        tx.execute(
+            "DELETE FROM item_keys WHERE item IN (SELECT id FROM items WHERE feed = ?1)",
+            [feed],
+        )?;
+        let items = tx.execute("DELETE FROM items WHERE feed = ?1", [feed])?;
+        tx.execute("DELETE FROM feeds WHERE id = ?1", [feed])?;
+        tx.commit()?;
+        Ok(items)
+    }
+
+    /// The purges removed sources owe: with `prefix`, the starts of every name of a source's items,
+    /// else each item's own name.
+    pub fn owed_purges(&self, prefix: bool) -> anyhow::Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT source FROM item_purges WHERE prefix = ?1 ORDER BY source")?;
+        let owed = st.query_map([prefix], |r| r.get(0))?;
+        Ok(owed.collect::<Result<_, _>>()?)
+    }
+
+    /// Lets go of the purges of `sources`, once they are done.
+    pub fn purges_done(&self, sources: &[String]) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        for source in sources {
+            tx.execute("DELETE FROM item_purges WHERE source = ?1", [source])?;
+        }
+        tx.commit()?;
+        db::forget_wal(&self.conn, "main")
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {

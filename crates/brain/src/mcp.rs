@@ -1,8 +1,9 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty tools: search my brain, search
-//! the company, capture, correct, due, confirm, report_miss, report_slip, share and share_off,
-//! room_post, room_new, room_join, room_read and room_list for the person's sessions to talk
-//! through a room, clients for the client list hours are placed on, hours for a week of them and
-//! the person's fixes, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-three tools: search my brain,
+//! search the company, capture, correct, due, confirm, report_miss, report_slip, share and
+//! share_off, source_add, source_personal and source_remove, room_post, room_new, room_join,
+//! room_read and room_list for the person's sessions to talk through a room, clients for the
+//! client list hours are placed on, hours for a week of them and the person's fixes,
+//! turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
@@ -40,7 +41,6 @@ use serde_json::json;
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
-use crate::daemon;
 use crate::import::{self, Ledger, VaultId};
 use crate::misses;
 use crate::offer;
@@ -52,6 +52,7 @@ use crate::share;
 use crate::slips;
 use crate::tutorial;
 use crate::usage;
+use crate::{daemon, feeds, requests};
 
 /// `brain mcp --hand-over`, the Claude Desktop extension's door: the extension's bundled copy hands
 /// the connection to the installed brain, so every door runs the one brain updates replace. The
@@ -91,7 +92,12 @@ A tool whose reply is only how to set brain up has no result until brain is set 
 
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer.";
 const NO_RECORD: &str = "brain needs to update its record of your notes before it can answer, and its background updating is not running. Say so in plain words.";
-const NO_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and what is shared has not changed. Say so in plain words.";
+/// What a window request is told with no daemon to show the window, where nothing came of it.
+fn no_window(unchanged: &str) -> String {
+    format!(
+        "brain's background updating is not running, so it cannot ask them on their screen, and {unchanged}. Say so in plain words."
+    )
+}
 
 /// The index still holds another vault's notes, which only a writer rebuilds. A writer at work
 /// may also be failing every pass, so asking again is not all that is said.
@@ -804,6 +810,43 @@ struct ShareArgs {
 struct ShareOffArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct SourceAddArgs {
+    #[schemars(description = format!(
+        "The source's name: lowercase letters, digits and dashes, {} at most.",
+        feeds::NAME_CHARS
+    ))]
+    #[serde(serialize_with = "calls::counted")]
+    name: String,
+    /// The program to run and its arguments, each its own string. Leave it out to say yes again
+    /// to a source brain holds since a restore.
+    #[serde(default, serialize_with = "calls::arguments")]
+    command: Vec<String>,
+    /// Whether brain keeps only what the source measures, and no title, gist, link or id of what
+    /// it reads.
+    personal: bool,
+    #[schemars(description = format!(
+        "How often it runs, in minutes: {} unless given, at least {}.",
+        feeds::EVERY_MINS,
+        feeds::LEAST_MINS
+    ))]
+    every_minutes: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct SourcePersonalArgs {
+    /// The source's name.
+    #[serde(serialize_with = "calls::counted")]
+    name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct SourceRemoveArgs {
+    /// The source's name.
+    #[serde(serialize_with = "calls::counted")]
+    name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct TurnUpdatingOnArgs {
     /// Whether they said yes in chat.
     agreed: bool,
@@ -1255,9 +1298,9 @@ impl Server {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
             let said = share::last_failure(&s.dirs)?.map(|failed| cut(&failed, ERROR_BYTES) + "\n");
             share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), || {
-                left_stopped(&s.dirs, NO_WINDOW)
+                left_stopped(&s.dirs, &no_window("what is shared has not changed"))
             })?;
-            Ok(said.unwrap_or_default() + share::ASKED)
+            Ok(said.unwrap_or_default() + &requests::asked("shared"))
         })
         .await
     }
@@ -1299,6 +1342,54 @@ impl Server {
             Config::load(&s.dirs)?;
             share::off(&s.dirs)?;
             Ok(share::OFF.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Ask to add a source: a program on this computer that reports what a service says about their work, run every so often, what it reads kept private. Ask them in chat first; a window on their screen then asks them to say yes, and nothing is read until they do."
+    )]
+    async fn source_add(&self, Parameters(a): Parameters<SourceAddArgs>) -> Result<String, String> {
+        self.blocking("source_add", a, |s, a| {
+            let asked = feeds::ask_add(
+                &s.dirs,
+                &a.name,
+                a.command,
+                a.personal,
+                a.every_minutes,
+                s.clock.now(),
+                || left_stopped(&s.dirs, &no_window("no source was added")),
+            );
+            feeds::after_last(&s.dirs, asked.map(|()| requests::asked("read")))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Make a source personal at once: brain keeps only what it measures, and forgets the titles, gists, links and ids of what it read. Ask them in chat first."
+    )]
+    async fn source_personal(
+        &self,
+        Parameters(a): Parameters<SourcePersonalArgs>,
+    ) -> Result<String, String> {
+        self.blocking("source_personal", a, |s, a| {
+            feeds::after_last(&s.dirs, feeds::make_personal(&s.dirs, &a.name))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Ask to remove a source: a window on their screen asks them to say yes, and then brain stops running it and deletes what it read from it. Ask them in chat first."
+    )]
+    async fn source_remove(
+        &self,
+        Parameters(a): Parameters<SourceRemoveArgs>,
+    ) -> Result<String, String> {
+        self.blocking("source_remove", a, |s, a| {
+            let asked = feeds::ask_remove(&s.dirs, &a.name, s.clock.now(), || {
+                left_stopped(&s.dirs, &no_window("no source was removed"))
+            });
+            feeds::after_last(&s.dirs, asked.map(|()| requests::asked("removed")))
         })
         .await
     }
@@ -1518,6 +1609,23 @@ mod tests {
     use brain_index::Written;
 
     use super::*;
+
+    /// What the agent reads of a source's limits is the limits brain keeps.
+    #[test]
+    fn the_source_tool_says_the_limits_brain_keeps() {
+        let schema = serde_json::to_value(schemars::schema_for!(SourceAddArgs)).unwrap();
+        let said = |field: &str| schema["properties"][field]["description"].to_string();
+        assert!(
+            said("name").contains(&format!("{} at most", feeds::NAME_CHARS)),
+            "{schema}"
+        );
+        let every = format!(
+            "{} unless given, at least {}",
+            feeds::EVERY_MINS,
+            feeds::LEAST_MINS
+        );
+        assert!(said("every_minutes").contains(&every), "{schema}");
+    }
 
     /// Linux can only be made to say this by replacing a running binary, so the name is built here.
     #[test]

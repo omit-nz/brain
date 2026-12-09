@@ -10,18 +10,35 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, anyhow, bail, ensure};
 use brain::out::terminal;
-use brain_index::items::{self, End, FLOOD, Line, Outcome, Run, read_run};
+use brain_index::activity::Activity;
+use brain_index::items::{self, End, FLOOD, Line, Outcome, Run, read_run, trace_id};
+use brain_index::people::is_silent;
 use brain_index::store::{Feed, SOURCES, Store};
+use brain_note::holds_secret;
+use brain_platform::dialog::{self, Answer};
+use brain_platform::dirs::Dirs;
 use brain_platform::process::{self, EndRequest, Ended, Hold, Ran, Stderr, Stop};
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::cli::plural;
-use crate::daemon::test_ms;
+use crate::daemon::{self, test_ms};
+use crate::{requests, usage};
 
 /// No source runs more often than every this many minutes.
 pub const LEAST_MINS: u32 = 5;
+/// How often a source runs when the person names no interval, in minutes.
+pub const EVERY_MINS: u32 = 15;
+/// The longest a source's name is.
+pub const NAME_CHARS: usize = 40;
+/// The name no source is given: it is kept for brain's own rollouts.
+const RESERVED: &str = "rollouts";
+/// The one file a source request is left in.
+pub const REQUEST: &str = "source.json";
+/// The store's key for what the last source window came to, until a source tool says it.
+const RESULT: &str = "source.result";
 /// A run still going after this long is killed and counted as failed.
 pub const LIMIT: Duration = Duration::from_secs(300);
 /// A source that has failed this many runs in a row is said until a run is taken.
@@ -58,6 +75,281 @@ pub fn env(home: &Path, cursor: Option<&str>) -> Vec<(&'static str, OsString)> {
 /// How long a source's run may take, which a debug build lets `BRAIN_TEST_SOURCE_LIMIT_MS` set.
 fn limit() -> Duration {
     test_ms("BRAIN_TEST_SOURCE_LIMIT_MS").unwrap_or(LIMIT)
+}
+
+/// A source request: what the person is asked, and when.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SourceRequest {
+    pub at: Timestamp,
+    pub ask: SourceAsk,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SourceAsk {
+    Add {
+        name: String,
+        command: Vec<String>,
+        personal: bool,
+        every_mins: u32,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+/// A command as the key check reads it: its arguments joined with spaces.
+fn spelled(command: &[String]) -> String {
+    command.join(" ")
+}
+
+/// A command as the person reads it: an argument that is empty or holds any space, a quote or a
+/// backslash is quoted as a shell quotes it, so two commands that run apart never read alike.
+fn quoted(command: &[String]) -> String {
+    let quote = |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\');
+    let argument = |a: &String| match a.is_empty() || a.contains(quote) {
+        true => format!("'{}'", a.replace('\'', r"'\''")),
+        false => a.clone(),
+    };
+    command.iter().map(argument).collect::<Vec<_>>().join(" ")
+}
+
+/// What no argument of a command may hold, since the window shows it as it will run: a control,
+/// a break or space other than the plain one, or what shows as nothing, as names read it.
+fn unshowable(c: char) -> bool {
+    c.is_control() || c.is_whitespace() && c != ' ' || is_silent(c)
+}
+
+/// Refuses a name no source is given, whether added or removed.
+fn check_name(name: &str) -> anyhow::Result<()> {
+    let mut chars = name.chars();
+    ensure!(
+        chars
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            && name.len() <= NAME_CHARS
+            && name != RESERVED,
+        "a source's name is 1 to {NAME_CHARS} lowercase letters, digits and dashes, starting \
+         with a letter or digit, and not {RESERVED}"
+    );
+    Ok(())
+}
+
+/// The source `name`, which brain holds.
+fn named(store: &Store, name: &str) -> anyhow::Result<Feed> {
+    store
+        .feed(name)?
+        .context("brain has no source by that name")
+}
+
+/// Whether a yes to `command` for the source `held` is a new yes to one held since a restore: its
+/// name alone, or its own command.
+fn restoring(held: &Feed, command: &[String]) -> bool {
+    held.held_restored && (command.is_empty() || command == held.command)
+}
+
+/// Leaves a request for the daemon to ask the person, in a window, whether to add the source
+/// `name` running `command` every `every` minutes; a name alone for a source held since a restore
+/// asks for a new yes to it as it was. Refused before any window when the source could not be
+/// added; with no daemon to show the window it fails with `no_daemon`, worded for whoever asked.
+pub fn ask_add(
+    dirs: &Dirs,
+    name: &str,
+    command: Vec<String>,
+    personal: bool,
+    every: Option<u32>,
+    now: Timestamp,
+    no_daemon: impl FnOnce() -> String,
+) -> anyhow::Result<()> {
+    check_name(name)?;
+    let store = Store::open(&dirs.data)?;
+    // A purge still owed for a source removed under this name would take the new one's traces.
+    ensure!(
+        !store.owed_purges(true)?.contains(&trace_id(name, "")),
+        "brain is still clearing the last {name}; try again shortly"
+    );
+    let (command, personal, every_mins) = match store.feed(name)? {
+        Some(held) if restoring(&held, &command) => (held.command, held.personal, held.every_mins),
+        Some(held) if !command.is_empty() && command != held.command => {
+            bail!("a source named {name} runs another command; remove it first")
+        }
+        Some(_) => bail!("{name} is already added"),
+        None => (command, personal, every.unwrap_or(EVERY_MINS)),
+    };
+    ensure!(
+        every_mins >= LEAST_MINS,
+        "no source runs more often than every {LEAST_MINS} minutes: every_minutes is at least \
+         {LEAST_MINS} minutes"
+    );
+    ensure!(!command.is_empty(), "a source needs a command to run");
+    ensure!(
+        !command.iter().any(|a| a.contains(unshowable)),
+        "a command's arguments hold no control characters, no break or space but the plain one, and \
+         nothing that shows as nothing"
+    );
+    ensure!(
+        !command.iter().any(|a| holds_secret(a)) && !holds_secret(&spelled(&command)),
+        "the command holds a key; keep keys in the Keychain or a password manager, not in the \
+         command"
+    );
+    let ask = SourceAsk::Add {
+        name: name.into(),
+        command,
+        personal,
+        every_mins,
+    };
+    leave(dirs, ask, now, no_daemon)
+}
+
+/// Leaves a request for the daemon to ask the person, in a window, whether to remove the source
+/// `name` and delete what it read; refused before any window as `ask_add` refuses.
+pub fn ask_remove(
+    dirs: &Dirs,
+    name: &str,
+    now: Timestamp,
+    no_daemon: impl FnOnce() -> String,
+) -> anyhow::Result<()> {
+    check_name(name)?;
+    named(&Store::open(&dirs.data)?, name)?;
+    leave(
+        dirs,
+        SourceAsk::Remove { name: name.into() },
+        now,
+        no_daemon,
+    )
+}
+
+/// Leaves `ask` for the daemon, once there is a window to ask it in and none waits already.
+fn leave(
+    dirs: &Dirs,
+    ask: SourceAsk,
+    now: Timestamp,
+    no_daemon: impl FnOnce() -> String,
+) -> anyhow::Result<()> {
+    let doing = match ask {
+        SourceAsk::Add { .. } => "adding",
+        SourceAsk::Remove { .. } => "removing",
+    };
+    ensure!(
+        dialog::supported(),
+        "{doing} a source needs a window, which is macOS only at first"
+    );
+    if !daemon::running(dirs) {
+        bail!(no_daemon());
+    }
+    ensure!(
+        !requests::waiting(dirs, REQUEST),
+        "a source window is already waiting"
+    );
+    requests::write(dirs, REQUEST, &SourceRequest { at: now, ask })
+}
+
+/// The title, text and button of the window that asks `ask`.
+pub fn window(
+    dirs: &Dirs,
+    ask: &SourceAsk,
+) -> anyhow::Result<(&'static str, String, &'static str)> {
+    Ok(match ask {
+        SourceAsk::Add {
+            name,
+            command,
+            every_mins,
+            ..
+        } => {
+            let text = format!(
+                "Let brain run the source {name:?} every {every_mins} minutes?\n\n{}\n\nWhat it \
+                 reads stays private to you. Keep its keys in the Keychain or a password manager, \
+                 never in the command.",
+                quoted(command)
+            );
+            ("Add this source?", text, "Add")
+        }
+        SourceAsk::Remove { name } => {
+            let store = Store::open(&dirs.data)?;
+            let items = store.source_ids(named(&store, name)?.id)?.len();
+            let text = format!(
+                "brain will stop running {name} and delete the {} it read from it.",
+                plural(items, "item")
+            );
+            ("Remove this source?", text, "Remove")
+        }
+    })
+}
+
+/// Acts on a window's answer: the one place a source is added or removed, or held since a
+/// restore lets go. What it came to.
+pub fn answered(
+    dirs: &Dirs,
+    ask: &SourceAsk,
+    answer: Answer,
+    now: Timestamp,
+) -> anyhow::Result<String> {
+    if answer == Answer::No {
+        return Ok("not now".into());
+    }
+    let store = Store::open(&dirs.data)?;
+    match ask {
+        SourceAsk::Add {
+            name,
+            command,
+            personal,
+            every_mins,
+        } => {
+            match store.feed(name)? {
+                Some(held) if restoring(&held, command) => store.lift_restore_hold(held.id)?,
+                // A name held otherwise is refused by the store.
+                _ => {
+                    store.add_feed(name, command, *every_mins, *personal, now)?;
+                }
+            }
+            Ok(format!("added {name}"))
+        }
+        // A run of it still going is not taken: its source is gone.
+        SourceAsk::Remove { name } => {
+            store.remove_feed(named(&store, name)?.id)?;
+            Ok(format!("removed {name}"))
+        }
+    }
+}
+
+/// Keeps what a source window came to for the next source tool to say.
+pub fn keep(dirs: &Dirs, outcome: &str) -> anyhow::Result<()> {
+    Store::open(&dirs.data)?.set_meta(RESULT, outcome)
+}
+
+/// `reply`, after what the last source window came to when that is still to be said: what a
+/// source tool answers, refused or not.
+pub fn after_last(dirs: &Dirs, reply: anyhow::Result<String>) -> anyhow::Result<String> {
+    let Some(last) = Store::open(&dirs.data)?.take_meta(RESULT)? else {
+        return reply;
+    };
+    let last = format!("the last source window: {last}");
+    reply
+        .map(|r| format!("{last}\n{r}"))
+        .map_err(|e| anyhow!("{last}\n{e:#}"))
+}
+
+/// Makes the source `name` personal at once: what traces and misses hold of its items' plain ids
+/// goes first, so a failure leaves everything as it was, then the store keeps no words or plain
+/// ids of it. What to tell the agent.
+pub fn make_personal(dirs: &Dirs, name: &str) -> anyhow::Result<String> {
+    let store = Store::open(&dirs.data)?;
+    let feed = named(&store, name)?;
+    let traced: Vec<String> = store
+        .source_ids(feed.id)?
+        .iter()
+        .map(|id| trace_id(name, id))
+        .collect();
+    brain_reflex::purge(&dirs.data, &traced)?;
+    Activity::open(&usage::store(dirs))?.purge_misses(&traced)?;
+    Ok(match store.make_personal(feed.id)? {
+        true => format!(
+            "{name} is personal now: brain keeps no title, gist, link or id of its items as they \
+             were sent"
+        ),
+        false => format!("{name} is already personal"),
+    })
 }
 
 /// What a run that ended printed, read with `key`; how it ended when that was not exit code 0.
@@ -184,7 +476,8 @@ fn notice(feeds: &[Feed], version: &str) -> anyhow::Result<Vec<String>> {
         }
         if feed.held_restored {
             lines.push(format!(
-                "brain was restored from a copy, so the source {name} waits for a new yes"
+                "brain was restored from a copy, so the source {name} waits for a new yes to run: {}",
+                quoted(&feed.command)
             ));
         }
         if feed.flooded {
@@ -252,6 +545,12 @@ impl<'a> Runner<'a> {
             self.held = None;
         }
         let mut feeds = store.feeds()?;
+        // A source removed while it runs is ended, not left to read on until its time limit.
+        for (id, stop) in &self.running {
+            if !feeds.iter().any(|feed| feed.id == *id) {
+                stop.now();
+            }
+        }
         for feed in &mut feeds {
             if !self.running.contains_key(&feed.id)
                 && due_in(feed, &self.version, now) == Some(Duration::ZERO)
@@ -446,6 +745,7 @@ mod tests {
         newer.held_newer = Some("1.2.3".into());
         let mut restored = feed(3);
         restored.held_restored = true;
+        restored.command = vec!["/bin/tool".into(), "--since".into(), "1 hour".into()];
         let mut flooded = feed(4);
         flooded.flooded = true;
         assert_eq!(
@@ -453,9 +753,32 @@ mod tests {
             [
                 "the source source1 keeps failing; how its last run ended: exit code 3",
                 "the source source2 printed what this brain does not know, so it needs a brain update",
-                "brain was restored from a copy, so the source source3 waits for a new yes",
+                "brain was restored from a copy, so the source source3 waits for a new yes to run: /bin/tool --since '1 hour'",
                 "the source source4 printed more than 10000 records in its last run",
             ]
+        );
+    }
+
+    #[test]
+    fn the_window_shows_each_argument_apart() {
+        let ask = SourceAsk::Add {
+            name: "errors".into(),
+            command: [
+                "tool", "a b", "it's", r#"x"y"#, r"c:\x", "", "a\u{a0}b", "--since",
+            ]
+            .map(String::from)
+            .to_vec(),
+            personal: false,
+            every_mins: 15,
+        };
+        let (title, text, yes) = window(&Dirs::from_home(Path::new("/nowhere")), &ask).unwrap();
+        assert_eq!((title, yes), ("Add this source?", "Add"));
+        assert!(
+            text.contains(&format!(
+                r#"tool 'a b' 'it'\''s' 'x"y' 'c:\x' '' 'a{}b' --since"#,
+                '\u{a0}'
+            )),
+            "{text}"
         );
     }
 

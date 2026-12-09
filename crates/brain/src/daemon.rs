@@ -289,6 +289,70 @@ fn answered(
     Ok(None)
 }
 
+/// Whether any window is open. One is open at a time: each takes its own window's answer, and
+/// opens a new one only while this is false.
+fn a_window_open(
+    share: &Option<Asking>,
+    trimmer: &Trimmer,
+    hours: &hours_cmd::Turn,
+    source: &Option<SourceAsking>,
+) -> bool {
+    share.is_some() || trimmer.is_asking() || hours.is_asking() || source.is_some()
+}
+
+/// The window open about a source request.
+struct SourceAsking {
+    ask: feeds::SourceAsk,
+    answer: Receiver<io::Result<Answer>>,
+}
+
+/// One look at the source requests, which never waits: the open window's answer, or else the next
+/// request's window. What came of either is kept for the agent to be told. A window open when the
+/// daemon stops goes with it, and the agent asks again.
+fn source_turn(dirs: &Dirs, now: jiff::Timestamp, open: &mut Option<SourceAsking>) {
+    let outcome = match open.take() {
+        Some(asking) => match asking.answer.try_recv() {
+            Err(TryRecvError::Empty) => {
+                *open = Some(asking);
+                return;
+            }
+            got => got
+                .context("the window's thread stopped")
+                .and_then(|answer| feeds::answered(dirs, &asking.ask, answer?, now)),
+        },
+        None => match source_window(dirs, now) {
+            Ok(window) => {
+                *open = window;
+                return;
+            }
+            Err(e) => Err(e),
+        },
+    };
+    let outcome = outcome.unwrap_or_else(|e| format!("failed: {e:#}"));
+    eprintln!("{}", terminal(&format!("source window: {outcome}")));
+    if let Err(e) = feeds::keep(dirs, &outcome) {
+        eprintln!("{}", terminal(&format!("source window: {e:#}")));
+    }
+}
+
+/// The window for the waiting source request, on a thread of its own.
+fn source_window(dirs: &Dirs, now: jiff::Timestamp) -> anyhow::Result<Option<SourceAsking>> {
+    let Some(request) = requests::take::<feeds::SourceRequest>(dirs, feeds::REQUEST, now)? else {
+        return Ok(None);
+    };
+    requests::done(dirs, feeds::REQUEST)?;
+    let (title, text, yes) = feeds::window(dirs, &request.ask)?;
+    let (tx, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (text, yes) = (&text, yes);
+        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
+    });
+    Ok(Some(SourceAsking {
+        ask: request.ask,
+        answer,
+    }))
+}
+
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
 /// and none stops anything else.
 fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> Duration {
@@ -417,6 +481,31 @@ pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
             false
         }
     }
+}
+
+/// Purges the removed sources' items and empties the store's log of the words a source made
+/// personal let go, each when it is still owed. A step waiting on a log a reader keeps never holds
+/// back another's: both run, and the first error is returned.
+fn purge_items(dirs: &Dirs) -> anyhow::Result<()> {
+    let store = Store::open(&dirs.data)?;
+    let removed = purge_removed(dirs, &store);
+    removed.and(store.forget_owed())
+}
+
+/// Purges what traces hold of each item of a removed source, then the misses that quote any of
+/// its items. Each purge stays owed until it is done, its log emptied included. A removal's
+/// prefix row is let go last, so with none owed nothing is: no other store is opened, and a store
+/// no pass can open is never said to owe one.
+fn purge_removed(dirs: &Dirs, store: &Store) -> anyhow::Result<()> {
+    let named = store.owed_purges(true)?;
+    if named.is_empty() {
+        return Ok(());
+    }
+    let traced = store.owed_purges(false)?;
+    brain_reflex::purge(&dirs.data, &traced)?;
+    store.purges_done(&traced)?;
+    Activity::open(&usage::store(dirs))?.purge_misses(&named)?;
+    store.purges_done(&named)
 }
 
 /// Installs a newer signed release over the install this daemon runs from, through the same
@@ -560,6 +649,8 @@ fn serve(
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
+    let mut source_asking = None;
+    let mut purge_said = None;
     say_unanswered(dirs, clock.now());
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
@@ -600,7 +691,9 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && requests::waiting(dirs, share::REQUEST);
+        let request = polled
+            && !a_window_open(&asking, &trimmer, &hours, &source_asking)
+            && requests::waiting(dirs, share::REQUEST);
         due |= request;
         routine &= !request;
         if due {
@@ -626,6 +719,12 @@ fn serve(
                         forget(dirs, &r, clock.now());
                         embedding = provider.is_some();
                     }
+                    let said = purge_items(dirs).err().map(|e| {
+                        format!(
+                            "what removed and personal sources held is cleared next pass: {e:#}"
+                        )
+                    });
+                    say_changed(&mut purge_said, said);
                     if found || !routine {
                         passes += 1;
                         let unheard = if routine {
@@ -715,8 +814,9 @@ fn serve(
             };
             // A folder that stays away is said once, not every minute.
             say_changed(&mut follow_said, said);
+            let open = a_window_open(&asking, &trimmer, &hours, &source_asking);
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(dirs, clock.now(), open)
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             say_changed(&mut trim_said, said);
             if bridging.as_ref().is_some_and(JoinHandle::is_finished)
@@ -736,8 +836,9 @@ fn serve(
             // Not while a pass runs: it holds the store an answer is written to, and an answer
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
+                let open = a_window_open(&asking, &trimmer, &hours, &source_asking);
                 let said = hours
-                    .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                    .turn(dirs, clock.now(), open)
                     .err()
                     .map(|e| format!("{e:#}"));
                 say_changed(&mut hours_said, said);
@@ -749,9 +850,15 @@ fn serve(
         let sources_due = sources.ok().flatten().map(|due| Instant::now() + due);
         if polled {
             last_request = Some(Instant::now());
-            // A request left since the look above waits for the next poll, and its pass.
-            if request || asking.is_some() {
+            // A request left since the look above waits for the next poll, and its pass. A window
+            // the trimmer or hours opened since that look holds it back too.
+            let open = a_window_open(&asking, &trimmer, &hours, &source_asking);
+            if asking.is_some() || request && !open {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
+            }
+            let open = a_window_open(&asking, &trimmer, &hours, &source_asking);
+            if source_asking.is_some() || !open && requests::waiting(dirs, feeds::REQUEST) {
+                source_turn(dirs, clock.now(), &mut source_asking);
             }
         }
         if Instant::now() >= next_sessions {

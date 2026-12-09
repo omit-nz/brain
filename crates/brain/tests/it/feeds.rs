@@ -6,13 +6,18 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use brain_index::activity::{Activity, Reported};
+use brain_index::items::{self, Outcome, read_run, trace_id};
 use brain_index::store::{self, Store};
 use brain_platform::clock::{Clock, SystemClock};
 use rusqlite::{Connection, OptionalExtension};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Home;
 use super::daemon::{Daemon, until};
+use super::mcp::{Mcp, every_value};
+#[cfg(target_os = "macos")]
+use super::share::{shown, window};
 
 /// A brain with a folder for its sources' scripts and the logs they keep.
 struct Sources {
@@ -123,6 +128,51 @@ impl Sources {
 
     fn daemon(&self, env: &[(&str, &str)]) -> Daemon {
         Daemon::start_with(&self.h, env)
+    }
+
+    /// A daemon that answers each window as `then` does, and looks for requests often.
+    #[cfg(target_os = "macos")]
+    fn asking(&self, then: &str) -> Daemon {
+        let window = window(&self.h, then);
+        let d = self.daemon(&[
+            ("BRAIN_TEST_DIALOG", &window),
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+            ("BRAIN_TEST_MINUTE_MS", "20"),
+        ]);
+        d.wait_for_passes(1);
+        d
+    }
+
+    /// Takes `records` into the source `feed` as a run of it does, with a cursor past the held one.
+    fn take(&self, feed: i64, records: &[Value]) {
+        let store = Store::open(&self.data()).unwrap();
+        let held: Option<String> = self.feed_by_id(feed, "cursor");
+        let cursor = format!("{}+", held.clone().unwrap_or_default());
+        let mut out: String = records.iter().map(|r| format!("{r}\n")).collect();
+        out += &format!("{}\n", json!({ "cursor": cursor }));
+        let run = read_run(&out, &store.item_key().unwrap());
+        let now = SystemClock.now();
+        let taken = items::take(&store, feed, held.as_deref(), Ok(run), "9.9.9", now).unwrap();
+        assert!(matches!(taken, Some(Outcome::Taken(_))), "{taken:?}");
+    }
+
+    fn feed_by_id<T: rusqlite::types::FromSql>(&self, feed: i64, column: &str) -> T {
+        self.store()
+            .query_row(
+                &format!("SELECT {column} FROM feeds WHERE id = ?1"),
+                [feed],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// How many items the source `feed` holds.
+    fn items_of(&self, feed: i64) -> i64 {
+        self.store()
+            .query_row("SELECT count(*) FROM items WHERE feed = ?1", [feed], |r| {
+                r.get(0)
+            })
+            .unwrap()
     }
 }
 
@@ -967,4 +1017,889 @@ fn source_check_interrupted_ends_its_source() {
     assert!(!left, "the source outlived the check");
     // Ended by the interrupt itself, as a shell expects of an interrupted program.
     assert_eq!(ended.signal(), Some(2));
+}
+
+/// Leaves a request to add a source, as `source_add` leaves one.
+pub(crate) fn leave_source_request(h: &Home) {
+    leave_source_request_at(h, SystemClock.now());
+}
+
+fn leave_source_request_at(h: &Home, at: jiff::Timestamp) {
+    let add = json!({"kind": "add", "name": "errors", "command": ["/bin/true"],
+                     "personal": false, "every_mins": 15});
+    leave_ask(h, at, add);
+}
+
+/// Leaves a source request of `ask`, as the source tools leave one.
+fn leave_ask(h: &Home, at: jiff::Timestamp, ask: Value) {
+    let requests = h.home.path().join("data/requests");
+    fs::create_dir_all(&requests).unwrap();
+    let ask = json!({"at": at, "ask": ask});
+    let written = requests.join("source.new");
+    fs::write(&written, ask.to_string()).unwrap();
+    fs::rename(written, requests.join("source.json")).unwrap();
+}
+
+/// A source that runs every 100 ms of a daemon started with `BRAIN_TEST_MINUTE_MS=20`, so each
+/// of its runs said is a turn of the daemon's loop.
+pub(crate) fn ticking(h: &Home) {
+    Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .add_feed("tick", &["/bin/true".into()], 5, false, SystemClock.now())
+        .unwrap();
+}
+
+/// Waits for the ticking source to run `n` more times.
+pub(crate) fn turns(d: &Daemon, n: usize) {
+    let ran = || d.stderr().matches("source tick: ").count();
+    let from = ran();
+    until("more turns", || ran() >= from + n, || d.stderr());
+}
+
+#[test]
+fn a_share_window_waits_for_a_source_window() {
+    use super::clients::window::{held, shown};
+    let s = Sources::new();
+    ticking(&s.h);
+    leave_source_request(&s.h);
+    let (stub, release) = held(&s.h, 1);
+    let d = s.daemon(&[
+        ("BRAIN_TEST_DIALOG", &stub),
+        ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+        ("BRAIN_TEST_MINUTE_MS", "20"),
+    ]);
+    until(
+        "the source window",
+        || shown(&s.h).len() == 1,
+        || d.stderr(),
+    );
+    let passes = d.passes();
+    super::share::leave_whole(&s.h);
+    turns(&d, 5);
+    assert_eq!(shown(&s.h).len(), 1, "the share window opened beside it");
+    // A request waiting for another window gets its pass once it can be asked about, not before.
+    assert_eq!(d.passes(), passes, "{}", d.stderr());
+    fs::write(&release, "").unwrap();
+    until("the share window", || shown(&s.h).len() == 2, || d.stderr());
+    fs::write(&release, "").unwrap();
+    assert!(
+        !s.h.home.path().join("overlap").exists(),
+        "two windows were open at once"
+    );
+}
+
+#[test]
+fn a_failed_purge_makes_nothing_personal() {
+    let s = Sources::new();
+    let feed = s.add_command("errors", &["/bin/true"], 15);
+    let record = json!({"id": "rec-1", "rev": 1, "at": "2026-12-07T09:00:00Z",
+                        "title": "Title of rec-1"});
+    s.take(feed, &[record]);
+    miss(&s, &trace_id("errors", "rec-1"));
+    Connection::open(s.data().join("activity.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE DELETE ON misses
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .unwrap();
+    let (said, error) = Mcp::start(&s.h).text("source_personal", json!({"name": "errors"}));
+    assert!(error, "{said}");
+    assert!(said.contains("refused by the test"), "{said}");
+    assert!(!s.feed_by_id::<bool>(feed, "personal"));
+    let held: (String, String) = s
+        .store()
+        .query_row("SELECT source_id, title FROM items", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(held, ("rec-1".into(), "Title of rec-1".into()));
+}
+
+#[test]
+fn a_source_window_waits_for_a_share_window() {
+    use super::clients::window::{shown, stub};
+    let s = Sources::new();
+    super::share::leave_whole(&s.h);
+    leave_source_request(&s.h);
+    let d = s.daemon(&[
+        ("BRAIN_TEST_DIALOG", &stub(&s.h, 1, 2)),
+        ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+    ]);
+    until(
+        "both windows shown",
+        || shown(&s.h).len() == 2,
+        || d.stderr(),
+    );
+    assert!(
+        !s.h.home.path().join("overlap").exists(),
+        "two windows were open at once"
+    );
+}
+
+#[test]
+fn each_source_request_gets_its_window() {
+    use super::clients::window::{shown, stub};
+    let s = Sources::new();
+    leave_source_request(&s.h);
+    let d = s.daemon(&[
+        ("BRAIN_TEST_DIALOG", &stub(&s.h, 1, 0)),
+        ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+    ]);
+    let not_now = || d.stderr().matches("source window: not now").count();
+    until(
+        "the first window answered",
+        || not_now() == 1,
+        || d.stderr(),
+    );
+    leave_source_request(&s.h);
+    until(
+        "the second window answered",
+        || not_now() == 2,
+        || d.stderr(),
+    );
+    assert_eq!(shown(&s.h).len(), 2);
+    assert!(
+        !d.stderr().contains("source window: failed"),
+        "{}",
+        d.stderr()
+    );
+}
+
+#[test]
+fn a_stale_source_request_opens_no_window_and_is_said() {
+    use super::clients::window::{shown, stub};
+    let s = Sources::new();
+    leave_source_request_at(
+        &s.h,
+        SystemClock.now() - jiff::SignedDuration::from_mins(20),
+    );
+    let d = s.daemon(&[
+        ("BRAIN_TEST_DIALOG", &stub(&s.h, 0, 0)),
+        ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+    ]);
+    let said = "source window: failed: a source request from ";
+    until(said, || d.stderr().contains(said), || d.stderr());
+    assert!(shown(&s.h).is_empty());
+    let (reply, _) = Mcp::start(&s.h).text("source_personal", json!({"name": "errors"}));
+    assert!(
+        reply.starts_with("the last source window: failed: a source request from "),
+        "{reply}"
+    );
+    assert!(reply.contains("was too old to ask about"), "{reply}");
+}
+
+#[test]
+fn what_a_source_window_came_to_is_said_when_it_cannot_be_kept() {
+    use super::clients::window::stub;
+    let s = Sources::new();
+    s.store()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON meta WHEN NEW.key = 'source.result'
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .unwrap();
+    leave_source_request(&s.h);
+    let d = s.daemon(&[
+        ("BRAIN_TEST_DIALOG", &stub(&s.h, 1, 0)),
+        ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+    ]);
+    let said = "refused by the test";
+    until(said, || d.stderr().contains(said), || d.stderr());
+    let line = d
+        .stderr()
+        .lines()
+        .find(|l| l.contains(said))
+        .unwrap()
+        .to_string();
+    assert!(line.starts_with("source window: "), "{line}");
+}
+
+/// Waits for the daemon to say what a source window came to.
+#[cfg(target_os = "macos")]
+fn window_came_to(d: &Daemon, outcome: &str) {
+    let line = format!("source window: {outcome}");
+    until(&line, || d.stderr().contains(&line), || d.stderr());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn source_add_opens_a_window_and_adds_nothing_on_no() {
+    let s = Sources::new();
+    let script = s.script("errors", &format!("echo ran >> LOG\n{}", cursor("c1")));
+    let d = s.asking("exit 1");
+    let mut m = Mcp::start(&s.h);
+    let command = json!([script, "--since", "1 hour"]);
+    let args = json!({"name": "errors", "command": command, "personal": false});
+    let (said, error) = m.text("source_add", args);
+    assert!(!error, "{said}");
+    assert_eq!(
+        said,
+        "brain is asking you in a window on your screen; nothing is read until you say yes"
+    );
+    window_came_to(&d, "not now");
+    let shown = shown(&s.h).join("\n");
+    let words = [
+        format!("{} --since '1 hour'", script.display()),
+        "every 15 minutes".into(),
+        "stays private to you".into(),
+        "Keychain or a password manager".into(),
+    ];
+    for words in words {
+        assert!(shown.contains(&words), "{words}: {shown}");
+    }
+    assert!(shown.starts_with("run|Add this source?|"), "{shown}");
+    assert!(shown.ends_with("|Add"), "{shown}");
+    assert_eq!(
+        s.store()
+            .query_row("SELECT count(*) FROM feeds", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(s.logged("errors"), "");
+    // What the window came to is said once, at the start of the next source reply.
+    let (said, _) = m.text("source_personal", json!({"name": "errors"}));
+    assert!(
+        said.starts_with("the last source window: not now\n"),
+        "{said}"
+    );
+    let (said, _) = m.text("source_personal", json!({"name": "errors"}));
+    assert!(!said.contains("the last source window"), "{said}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn source_add_on_yes_runs_the_source() {
+    let s = Sources::new();
+    let script = s.script("errors", &format!("echo ran >> LOG\n{}", cursor("c1")));
+    let d = s.asking("exit 0");
+    let mut m = Mcp::start(&s.h);
+    let args = json!({"name": "errors", "command": [script], "personal": true});
+    let (reply, error) = m.text("source_add", args);
+    assert!(!error, "{reply}");
+    window_came_to(&d, "added errors");
+    said(&d, "errors", "0 taken, 0 unchanged, 0 refused");
+    assert_eq!(s.logged("errors").lines().next(), Some("ran"));
+    assert!(s.feed::<bool>("errors", "personal"));
+    assert_eq!(s.feed::<u32>("errors", "every_mins"), 15);
+    let (reply, error) = m.text("source_personal", json!({"name": "errors"}));
+    assert!(!error, "{reply}");
+    assert_eq!(
+        reply,
+        "the last source window: added errors\nerrors is already personal"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_new_yes_lifts_a_restore_hold() {
+    let s = Sources::new();
+    let script = s.script("kept", &format!("echo ran >> LOG\n{}", cursor("c")));
+    let feed = s.add_command("kept", &[script.to_str().unwrap()], 5);
+    s.store()
+        .execute("UPDATE feeds SET held_restored = 1", [])
+        .unwrap();
+    let d = s.asking("exit 0");
+    let (reply, error) =
+        Mcp::start(&s.h).text("source_add", json!({"name": "kept", "personal": false}));
+    assert!(!error, "{reply}");
+    window_came_to(&d, "added kept");
+    said(&d, "kept", "0 taken, 0 unchanged, 0 refused");
+    assert!(!s.feed_by_id::<bool>(feed, "held_restored"));
+    let shown = shown(&s.h).join("\n");
+    let held = format!("{}", script.display());
+    assert!(
+        shown.contains(&held) && shown.contains("every 5 minutes"),
+        "{shown}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_second_request_waits_for_the_first() {
+    let s = Sources::new();
+    // Held as a running daemon holds it, with no loop to take the request.
+    let _daemon =
+        brain_platform::fs::Lock::acquire(&s.data().join(brain_index::files::DAEMON_LOCK)).unwrap();
+    let mut m = Mcp::start(&s.h);
+    let first = json!({"name": "errors", "command": ["/bin/true"], "personal": false});
+    let (said, error) = m.text("source_add", first);
+    assert!(!error, "{said}");
+    let file = s.data().join("requests/source.json");
+    let request = fs::read(&file).unwrap();
+    let asked: Value = serde_json::from_slice(&request).unwrap();
+    assert_eq!(
+        asked["ask"],
+        json!({"kind": "add", "name": "errors", "command": ["/bin/true"], "personal": false,
+               "every_mins": 15})
+    );
+    let second = json!({"name": "other", "command": ["/bin/false"], "personal": true});
+    let (said, error) = m.text("source_add", second);
+    assert!(error, "{said}");
+    assert!(
+        said.contains("a source window is already waiting"),
+        "{said}"
+    );
+    assert_eq!(fs::read(&file).unwrap(), request);
+}
+
+/// Leaves a trace of a call whose reply named `source`, as a `measures` call names an item.
+fn trace(s: &Sources, source: &str) {
+    use brain_reflex::trace::{Call, Kind, Reply, Run};
+    let traces = brain_reflex::trace::Store::open(&s.data().join(brain_reflex::TRACES)).unwrap();
+    let mut run = Run::record(&traces, "mcp");
+    let request = json!({});
+    let sources = [source];
+    let mut call = Call::new(Kind::Tool, "measures", &request);
+    call.sources = &sources;
+    run.call(call, || Ok(Reply::new(json!({})))).unwrap();
+    run.finish().unwrap();
+}
+
+fn activity(s: &Sources) -> Activity {
+    Activity::open(&s.data().join("activity.db")).unwrap()
+}
+
+/// Leaves a miss whose source is `source`, as an agent copies an item's id from its fence.
+fn miss(s: &Sources, source: &str) {
+    let miss = Reported {
+        kind: "missing",
+        query: "what failed",
+        expected: "the error",
+        truth: "it timed out",
+        source,
+        shown: None,
+    };
+    activity(s)
+        .report_miss(SystemClock.now(), brain_report::Door::ClaudeCode, &miss)
+        .unwrap();
+}
+
+/// The source of each miss brain keeps.
+fn missed(s: &Sources) -> Vec<String> {
+    let misses = activity(s).misses().unwrap();
+    misses.into_iter().map(|m| m.source).collect()
+}
+
+fn traced(s: &Sources, source: &str) -> i64 {
+    Connection::open(s.data().join(brain_reflex::TRACES))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM span_sources WHERE source = ?1",
+            [source],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn source_personal_clears_what_is_held() {
+    let s = Sources::new();
+    let feed = s.add_command("errors", &["/bin/true"], 15);
+    let record = |id: &str, rev: i64| {
+        json!({"id": id, "rev": rev, "at": "2026-12-07T09:00:00Z", "title": format!("Title of {id}"),
+               "gist": format!("gist of {id}"), "link": format!("https://errors.example.com/{id}")})
+    };
+    s.take(feed, &[record("rec-1", 1), record("rec-2", 1)]);
+    let traced_id = trace_id("errors", "rec-1");
+    trace(&s, &traced_id);
+    miss(&s, &traced_id);
+    let mut m = Mcp::start(&s.h);
+    let (said, error) = m.text("source_personal", json!({"name": "errors"}));
+    assert!(!error, "{said}");
+    assert!(said.starts_with("errors is personal now"), "{said}");
+    let held = every_value(&s.h.store_db());
+    for plain in [
+        "rec-1",
+        "rec-2",
+        "Title of",
+        "gist of",
+        "errors.example.com",
+    ] {
+        assert!(!held.contains(plain), "{plain}");
+    }
+    assert_eq!(traced(&s, &traced_id), 0);
+    assert_eq!(missed(&s), [""; 0]);
+    s.take(feed, &[record("rec-1", 2)]);
+    assert_eq!(s.items_of(feed), 2);
+    let (said, _) = m.text("source_personal", json!({"name": "errors"}));
+    assert_eq!(said, "errors is already personal");
+    s.take(feed, &[record("rec-1", 3)]);
+    assert_eq!(s.items_of(feed), 2);
+    let personal = Store::open(&s.data())
+        .unwrap()
+        .add_feed("orders", &["/bin/true".into()], 15, true, SystemClock.now())
+        .unwrap();
+    s.take(personal, &[record("order-1", 1)]);
+    let (said, _) = m.text("source_personal", json!({"name": "orders"}));
+    assert_eq!(said, "orders is already personal");
+    s.take(personal, &[record("order-1", 2)]);
+    assert_eq!(s.items_of(personal), 1);
+}
+
+/// The purges removed sources still owe.
+fn owed(s: &Sources) -> Vec<String> {
+    let store = s.store();
+    let mut st = store
+        .prepare("SELECT source FROM item_purges ORDER BY source")
+        .unwrap();
+    let owed = st.query_map([], |r| r.get(0)).unwrap();
+    owed.map(Result::unwrap).collect()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn source_remove_after_yes_leaves_no_row() {
+    let s = Sources::new();
+    let record = |id: &str| {
+        json!({"id": id, "rev": 1, "at": "2026-12-07T09:00:00Z", "title": format!("Title of {id}"),
+               "about": [{"company": "example.com"}],
+               "measures": [{"name": "errors", "value": 3, "unit": "count", "window": "PT1H",
+                             "dims": {}}]})
+    };
+    let feed = s.add_command("errors", &["/bin/true"], 60);
+    s.take(feed, &[record("a"), record("b")]);
+    let other = s.add_command("other", &["/bin/true"], 60);
+    s.take(other, &[record("a")]);
+    let (gone, kept) = (trace_id("errors", "a"), trace_id("other", "a"));
+    for source in [&gone, &kept] {
+        trace(&s, source);
+        miss(&s, source);
+    }
+    let d = s.asking("exit 0");
+    let mut m = Mcp::start(&s.h);
+    let (said, error) = m.text("source_remove", json!({"name": "errors"}));
+    assert!(!error, "{said}");
+    assert_eq!(
+        said,
+        "brain is asking you in a window on your screen; nothing is removed until you say yes"
+    );
+    window_came_to(&d, "removed errors");
+    assert_eq!(
+        shown(&s.h),
+        [
+            "run|Remove this source?|brain will stop running errors and delete the 2 items it read \
+          from it.|Remove"
+        ]
+    );
+    for table in ["feeds", "items", "item_keys", "item_measures"] {
+        let left: i64 = s
+            .store()
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1, "{table}");
+    }
+    assert_eq!(s.feed::<i64>("other", "id"), other);
+    until(
+        "the purges",
+        || traced(&s, &gone) == 0 && missed(&s) == [kept.clone()] && owed(&s).is_empty(),
+        || d.stderr(),
+    );
+    assert_eq!(traced(&s, &kept), 1);
+    let (said, error) = m.text("source_remove", json!({"name": "errors"}));
+    assert!(error, "{said}");
+    assert_eq!(
+        said,
+        "the last source window: removed errors\nbrain has no source by that name"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_for_a_removed_source_takes_nothing() {
+    let s = Sources::new();
+    let go = s.dir.path().join("go");
+    s.add(
+        "moving",
+        &format!(
+            "echo start >> LOG\n{}\n{}\n{}",
+            wait_for(&go),
+            record("a", "2026-12-01T09:00:00Z"),
+            cursor("c")
+        ),
+        15,
+    );
+    let d = s.asking("exit 0");
+    until(
+        "the run",
+        || s.logged("moving").contains("start"),
+        || d.stderr(),
+    );
+    let (reply, error) = Mcp::start(&s.h).text("source_remove", json!({"name": "moving"}));
+    assert!(!error, "{reply}");
+    window_came_to(&d, "removed moving");
+    fs::write(&go, "").unwrap();
+    said(&d, "moving", "not taken, the source changed while it ran");
+    assert_eq!(s.items(), 0);
+}
+
+#[test]
+fn removing_rollouts_is_refused() {
+    let s = Sources::new();
+    // As slice 2's migration makes it, with no command.
+    s.add_command("rollouts", &[], 15);
+    let (said, error) = Mcp::start(&s.h).text("source_remove", json!({"name": "rollouts"}));
+    assert!(error, "{said}");
+    assert!(said.contains("and not rollouts"), "{said}");
+    assert!(!s.data().join("requests/source.json").exists());
+    assert_eq!(s.feed::<String>("rollouts", "command"), "[]");
+}
+
+#[test]
+fn removing_a_source_brain_does_not_hold_is_refused() {
+    let s = Sources::new();
+    let (said, error) = Mcp::start(&s.h).text("source_remove", json!({"name": "errors"}));
+    assert!(error, "{said}");
+    assert_eq!(said, "brain has no source by that name");
+    assert!(!s.data().join("requests/source.json").exists());
+}
+
+#[test]
+fn a_purge_that_fails_is_owed_until_it_is_done() {
+    let s = Sources::new();
+    let feed = s.add_command("errors", &["/bin/true"], 15);
+    s.take(feed, &[json!({"id": "a", "rev": 1, "at": null})]);
+    let gone = trace_id("errors", "a");
+    trace(&s, &gone);
+    miss(&s, &gone);
+    Store::open(&s.data()).unwrap().remove_feed(feed).unwrap();
+    let refuse = |db: &str, table: &str| {
+        let refused = format!("{table} refused by the test");
+        Connection::open(s.data().join(db))
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse BEFORE DELETE ON {table}
+                 BEGIN SELECT RAISE(ABORT, '{refused}'); END;"
+            ))
+            .unwrap();
+        refused
+    };
+    let allow = |db: &str| {
+        Connection::open(s.data().join(db))
+            .unwrap()
+            .execute_batch("DROP TRIGGER refuse")
+            .unwrap();
+    };
+    let traces_refused = refuse(brain_reflex::TRACES, "runs");
+    let misses_refused = refuse("activity.db", "misses");
+    let d = s.daemon(&[]);
+    let refused = |said: &str| until(said, || d.stderr().contains(said), || d.stderr());
+    refused(&traces_refused);
+    assert_eq!(owed(&s), [trace_id("errors", ""), gone.clone()]);
+    assert_eq!((traced(&s, &gone), missed(&s)), (1, vec![gone.clone()]));
+    allow(brain_reflex::TRACES);
+    refused(&misses_refused);
+    assert_eq!(owed(&s), [trace_id("errors", "")]);
+    assert_eq!((traced(&s, &gone), missed(&s)), (0, vec![gone.clone()]));
+    allow("activity.db");
+    until(
+        "the purges",
+        || owed(&s).is_empty() && missed(&s).is_empty(),
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn a_request_to_remove_a_source_brain_no_longer_holds_opens_no_window() {
+    use super::clients::window::{shown, stub};
+    let s = Sources::new();
+    leave_ask(
+        &s.h,
+        SystemClock.now(),
+        json!({"kind": "remove", "name": "errors"}),
+    );
+    let d = s.daemon(&[
+        ("BRAIN_TEST_DIALOG", &stub(&s.h, 0, 0)),
+        ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+    ]);
+    let said = "source window: failed: brain has no source by that name";
+    until(said, || d.stderr().contains(said), || d.stderr());
+    assert!(shown(&s.h).is_empty());
+}
+
+#[test]
+fn a_pass_with_nothing_owed_opens_no_activity() {
+    let s = Sources::new();
+    // An activity store no one can open: had a pass opened it, the pass would say so.
+    fs::create_dir_all(s.data().join("activity.db")).unwrap();
+    let d = s.daemon(&[]);
+    d.wait_for_passes(1);
+    assert!(
+        !d.stderr()
+            .contains("what removed and personal sources held"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// Reports a miss quoting an id of `errors` brain never held, so only the source's prefix names
+/// it.
+fn quote_unheld(activity: &Activity) {
+    let quoted = Reported {
+        kind: "missing",
+        query: "what failed",
+        expected: "the error",
+        truth: "see item:errors:zzz",
+        source: "x",
+        shown: None,
+    };
+    activity
+        .report_miss(SystemClock.now(), brain_report::Door::ClaudeCode, &quoted)
+        .unwrap();
+}
+
+#[test]
+fn a_miss_quoting_any_id_of_a_removed_source_is_purged() {
+    let s = Sources::new();
+    let feed = s.add_command("errors", &["/bin/true"], 15);
+    s.take(feed, &[json!({"id": "a", "rev": 1, "at": null})]);
+    quote_unheld(&activity(&s));
+    Store::open(&s.data()).unwrap().remove_feed(feed).unwrap();
+    let d = s.daemon(&[]);
+    until(
+        "the purges",
+        || owed(&s).is_empty() && missed(&s).is_empty(),
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn adding_a_name_still_owed_a_purge_waits() {
+    let s = Sources::new();
+    let feed = s.add_command("errors", &["/bin/true"], 15);
+    Store::open(&s.data()).unwrap().remove_feed(feed).unwrap();
+    let args = json!({"name": "errors", "command": ["/bin/true"], "personal": false});
+    let (said, error) = Mcp::start(&s.h).text("source_add", args);
+    assert!(error, "{said}");
+    assert_eq!(
+        said,
+        "brain is still clearing the last errors; try again shortly"
+    );
+    assert!(!s.data().join("requests/source.json").exists());
+}
+
+/// A source's run is ended once the person says yes to removing it, long before its time limit:
+/// the source sleeps past every wait here.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_removed_source_is_stopped_at_once() {
+    let s = Sources::new();
+    let pid = s.dir.path().join("pid");
+    s.add("slow", &sleeps_with_pid(&pid), 15);
+    let d = s.asking("exit 0");
+    until("the run", || pid.exists(), || d.stderr());
+    let pid = fs::read_to_string(&pid).unwrap();
+    let (reply, error) = Mcp::start(&s.h).text("source_remove", json!({"name": "slow"}));
+    assert!(!error, "{reply}");
+    window_came_to(&d, "removed slow");
+    until("the run stopped", || !alive(&pid), || d.stderr());
+    said(&d, "slow", "not taken, the source changed while it ran");
+}
+
+#[test]
+fn a_purge_behind_a_reader_stays_owed() {
+    let s = Sources::new();
+    let feed = s.add_command("errors", &["/bin/true"], 15);
+    s.take(feed, &[json!({"id": "a", "rev": 1, "at": null})]);
+    let held = activity(&s);
+    quote_unheld(&held);
+    let reader = Connection::open(s.data().join("activity.db")).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM misses")
+        .unwrap();
+    Store::open(&s.data()).unwrap().remove_feed(feed).unwrap();
+    let d = s.daemon(&[]);
+    let kept = "a reader kept the log";
+    until(kept, || d.stderr().contains(kept), || d.stderr());
+    assert_eq!(owed(&s), [trace_id("errors", "")]);
+    reader.execute_batch("COMMIT").unwrap();
+    until("the purges", || owed(&s).is_empty(), || d.stderr());
+    assert!(!on_disk(&s, "activity.db").contains("item:errors:zzz"));
+}
+
+/// What the database `file` keeps on disk, its log included.
+fn on_disk(s: &Sources, file: &str) -> String {
+    let mut on_disk = Vec::new();
+    for entry in fs::read_dir(s.data()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().contains(file) {
+            on_disk.extend(fs::read(path).unwrap());
+        }
+    }
+    String::from_utf8_lossy(&on_disk).into_owned()
+}
+
+#[test]
+fn a_removed_sources_misses_leave_no_copy_in_the_wal() {
+    let s = Sources::new();
+    let feed = s.add_command("errors", &["/bin/true"], 15);
+    s.take(feed, &[json!({"id": "a", "rev": 1, "at": null})]);
+    // Held open as a server holds it, so no other connection closing empties the log.
+    let held = activity(&s);
+    quote_unheld(&held);
+    Store::open(&s.data()).unwrap().remove_feed(feed).unwrap();
+    let d = s.daemon(&[]);
+    until(
+        "the purges",
+        || owed(&s).is_empty() && missed(&s).is_empty(),
+        || d.stderr(),
+    );
+    assert!(!on_disk(&s, "activity.db").contains("item:errors:zzz"));
+}
+
+/// A reader holding the store when the person says yes leaves the removal done, and what it
+/// deleted leaves the store's log at the first pass after the reader lets go.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_removal_behind_a_reader_says_removed_and_owes_the_forget() {
+    let s = Sources::new();
+    let feed = s.add_command("errors", &["/bin/true"], 60);
+    s.take(
+        feed,
+        &[json!({"id": "a", "rev": 1, "at": null, "title": "Title of a"})],
+    );
+    let d = s.asking("exit 0");
+    let reader = s.store();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM items")
+        .unwrap();
+    let (said, error) = Mcp::start(&s.h).text("source_remove", json!({"name": "errors"}));
+    assert!(!error, "{said}");
+    let line = "source window: ";
+    until(line, || d.stderr().contains(line), || d.stderr());
+    assert!(
+        d.stderr().contains("source window: removed errors"),
+        "{}",
+        d.stderr()
+    );
+    let kept = "a reader kept the log";
+    until(kept, || d.stderr().contains(kept), || d.stderr());
+    assert_eq!(owed(&s), [trace_id("errors", "")]);
+    reader.execute_batch("COMMIT").unwrap();
+    until("the purges", || owed(&s).is_empty(), || d.stderr());
+    assert!(!on_disk(&s, brain_index::files::STORE).contains("Title of a"));
+}
+
+/// Whether making a source personal still owes a forget of the store's log.
+fn forget_owed(s: &Sources) -> bool {
+    s.store()
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key = 'log.forget_owed'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        == 1
+}
+
+/// A reader holding the store leaves a source made personal, and its old words leave the store's
+/// log at the first pass after the reader lets go.
+#[test]
+fn a_source_made_personal_behind_a_reader_owes_the_forget() {
+    let s = Sources::new();
+    let feed = s.add_command("orders", &["/bin/true"], 60);
+    // Open from before the words are written, so no other connection closing empties the log.
+    let reader = s.store();
+    s.take(
+        feed,
+        &[json!({"id": "order-7", "rev": 1, "at": null, "title": "Order 7"})],
+    );
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM items")
+        .unwrap();
+    let (said, error) = Mcp::start(&s.h).text("source_personal", json!({"name": "orders"}));
+    assert!(!error, "{said}");
+    assert!(said.starts_with("orders is personal now"), "{said}");
+    assert!(forget_owed(&s));
+    let d = s.daemon(&[]);
+    let kept = "a reader kept the log";
+    until(kept, || d.stderr().contains(kept), || d.stderr());
+    assert!(forget_owed(&s));
+    reader.execute_batch("COMMIT").unwrap();
+    until("the forget", || !forget_owed(&s), || d.stderr());
+    assert!(!on_disk(&s, brain_index::files::STORE).contains("Order 7"));
+}
+
+/// A pass that owes no forget leaves the store's log alone, so a reader holding it is no failure.
+#[test]
+fn a_pass_owing_no_forget_waits_on_no_reader() {
+    let s = Sources::new();
+    let reader = s.store();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM feeds")
+        .unwrap();
+    // Written after the reader's snapshot, so the log cannot be emptied while it is held.
+    s.add_command("errors", &["/bin/true"], 60);
+    let d = s.daemon(&[]);
+    d.wait_for_passes(1);
+    assert!(
+        !d.stderr().contains("a reader kept the log"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// A reader keeping the store's log delays its own forgets and no other store's purge: the trace
+/// of a removed source's item goes in the pass that says the log was kept.
+#[test]
+fn a_busy_store_log_does_not_hold_back_the_trace_purge() {
+    let s = Sources::new();
+    let record =
+        |id: &str| json!({"id": id, "rev": 1, "at": null, "title": format!("Title of {id}")});
+    let errors = s.add_command("errors", &["/bin/true"], 60);
+    let orders = s.add_command("orders", &["/bin/true"], 60);
+    // Open from before the words are written, so no other connection closing empties the log.
+    let reader = s.store();
+    s.take(errors, &[record("a")]);
+    s.take(orders, &[record("order-7")]);
+    let gone = trace_id("errors", "a");
+    trace(&s, &gone);
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM items")
+        .unwrap();
+    // Personal behind the reader, so its forget is owed, and a removal whose purges are owed.
+    let store = Store::open(&s.data()).unwrap();
+    assert!(store.make_personal(orders).unwrap());
+    store.remove_feed(errors).unwrap();
+    assert!(forget_owed(&s));
+    assert_eq!(traced(&s, &gone), 1);
+    let d = s.daemon(&[]);
+    let kept = "a reader kept the log";
+    until(kept, || d.stderr().contains(kept), || d.stderr());
+    assert_eq!(traced(&s, &gone), 0);
+    reader.execute_batch("COMMIT").unwrap();
+    until(
+        "the purges and the forget",
+        || owed(&s).is_empty() && !forget_owed(&s),
+        || d.stderr(),
+    );
+}
+
+/// A purge that fails does not hold back the forget a personal source is owed.
+#[test]
+fn a_failing_purge_does_not_hold_back_the_forget() {
+    let s = Sources::new();
+    let feed = s.add_command("errors", &["/bin/true"], 15);
+    s.take(feed, &[json!({"id": "a", "rev": 1, "at": null})]);
+    let gone = trace_id("errors", "a");
+    trace(&s, &gone);
+    Store::open(&s.data()).unwrap().remove_feed(feed).unwrap();
+    s.store()
+        .execute(
+            "INSERT INTO meta(key, value) VALUES ('log.forget_owed', '')",
+            [],
+        )
+        .unwrap();
+    let refused = "runs refused by the test";
+    Connection::open(s.data().join(brain_reflex::TRACES))
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse BEFORE DELETE ON runs
+             BEGIN SELECT RAISE(ABORT, '{refused}'); END;"
+        ))
+        .unwrap();
+    let d = s.daemon(&[]);
+    until(refused, || d.stderr().contains(refused), || d.stderr());
+    until("the forget", || !forget_owed(&s), || d.stderr());
+    assert_eq!(traced(&s, &gone), 1);
 }

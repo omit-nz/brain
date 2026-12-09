@@ -363,7 +363,7 @@ impl Trimmer {
         &mut self,
         dirs: &Dirs,
         now: Timestamp,
-        another_window: bool,
+        a_window_open: bool,
     ) -> anyhow::Result<Option<String>> {
         let Some(followed) = Config::load(dirs)?.memory.projects else {
             return Ok(None);
@@ -402,7 +402,7 @@ impl Trimmer {
             && dialog::can_ask()
             && self.asking.is_none()
             && !self.no_window
-            && !another_window
+            && !a_window_open
             && due
             && any_to_move(&followed)?
         {

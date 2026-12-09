@@ -17,6 +17,12 @@ pub const FOLDER: &str = "requests";
 /// How old a request can be and still open a window.
 const STALE: SignedDuration = SignedDuration::from_mins(10);
 
+/// What whoever asked is told once a request waits for its window: nothing is `done` until the
+/// person says yes.
+pub fn asked(done: &str) -> String {
+    format!("brain is asking you in a window on your screen; nothing is {done} until you say yes")
+}
+
 /// When a request was asked, which every kind says.
 #[derive(serde::Deserialize)]
 struct Asked {

@@ -24,9 +24,6 @@ pub const RESULT: &str = "share.result";
 pub const OPEN: &str = "share.open";
 /// What `RESULT` starts with when the last window did not work.
 const FAILED: &str = "failed: ";
-/// What a person is told once their request is left.
-pub const ASKED: &str =
-    "brain is asking you in a window on your screen; nothing is shared until you say yes";
 /// What they are told once sharing is off.
 pub const OFF: &str = "nothing is shared";
 

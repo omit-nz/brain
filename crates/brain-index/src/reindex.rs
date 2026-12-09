@@ -465,10 +465,11 @@ impl Index {
             tx.execute("DELETE FROM main.notes WHERE note = ?1", [id.to_string()])?;
         }
         tx.commit()?;
-        // A note's words and path leave the WAL too, not only its table.
+        // A note's words and path leave the WAL too, not only its table: each log, whichever a
+        // reader keeps.
         if !missed.is_empty() || !unsearched.is_empty() {
-            crate::db::forget_wal(&self.conn, "main")?;
-            crate::db::forget_wal(&self.conn, "store")?;
+            let main = crate::db::forget_wal(&self.conn, "main");
+            main.and(crate::db::forget_wal(&self.conn, "store"))?;
         }
 
         let model: Option<String> = self

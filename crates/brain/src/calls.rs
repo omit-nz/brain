@@ -51,6 +51,11 @@ pub fn counted_if_given<S: Serializer>(text: &Option<String>, s: S) -> Result<S:
     }
 }
 
+/// What is kept of a command: how many arguments it has, so a key in one is never written.
+pub fn arguments<S: Serializer>(command: &[String], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&crate::cli::plural(command.len(), "argument"))
+}
+
 /// Writes the records of calls on one thread, one at a time in the order sent, so calls are listed
 /// in that order however long the store is busy.
 pub struct Records {

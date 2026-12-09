@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain::fence::{TITLE_CHARS, escape};
+use brain_index::db::LogKept;
 pub use brain_index::sessions::{DAYS, Switch as Recorded};
 use brain_index::sessions::{
     Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
@@ -585,8 +586,17 @@ fn delete(
             format!("session:{}", escape(&id))
         })
         .collect();
-    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
-        .context("deleted, but the calls that named it could not be purged from the traces")?;
+    // Every call went when a reader kept only their log, which is said as the store's own is.
+    let calls_log_kept =
+        match brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>()) {
+            Err(e) if e.is::<LogKept>() => true,
+            purged => {
+                purged.context(
+                    "deleted, but the calls that named it could not be purged from the traces",
+                )?;
+                false
+            }
+        };
     // The list a preview left names what is now gone.
     if dirs.data.join(PREVIEW).exists() {
         write_atomic(&dirs.data, Path::new(PREVIEW), b"", Privacy::Private)?;
@@ -596,7 +606,10 @@ fn delete(
         STAYS.into(),
     ];
     lines.extend(notes);
-    Ok(with_log_kept(lines.join("\n"), all.log_kept))
+    Ok(with_log_kept(
+        lines.join("\n"),
+        all.log_kept || calls_log_kept,
+    ))
 }
 
 /// What a delete reaches beyond what was named, and what it cannot reach.

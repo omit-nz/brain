@@ -38,6 +38,7 @@ use crate::offer;
 use crate::open;
 use crate::out::terminal;
 use crate::plugin;
+use crate::requests;
 use crate::room;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
@@ -1732,7 +1733,7 @@ fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Resu
     share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
         "brain is not running; start it with `brain start`, then ask again".into()
     })?;
-    println!("{}", share::ASKED);
+    println!("{}", requests::asked("shared"));
     Ok(())
 }
 

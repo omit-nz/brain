@@ -151,7 +151,8 @@ pub fn prune(data: &Path, now: Timestamp) -> anyhow::Result<()> {
 }
 
 /// Removes every trace and verdict that holds one of `sources`' text. One that fails does not
-/// stop the rest; the first failure is returned.
+/// stop the rest; the first failure is returned, and a verdict log a reader kept only when every
+/// row went.
 pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
     if sources.is_empty() {
         return Ok(());
@@ -163,12 +164,16 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
         }
     };
     let verdicts = data.join(VERDICTS);
+    let mut forgot = Ok(());
     if verdicts.exists() {
         note(Verdicts::open(&verdicts).and_then(|verdicts| {
             verdicts.wait_longer()?;
             let each = sources.iter().map(|s| verdicts.purge(s).map(drop));
             // Collected first, so one failure does not stop the others being tried.
-            each.collect::<Vec<_>>().into_iter().collect()
+            let purged: anyhow::Result<()> = each.collect::<Vec<_>>().into_iter().collect();
+            // What the others deleted leaves the log too.
+            forgot = verdicts.forget_wal();
+            purged
         }));
     }
     let traces = data.join(TRACES);
@@ -182,6 +187,7 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
             Err(e) => note(Err(e.into())),
         }
     }
+    note(forgot);
     failed.map_or(Ok(()), Err)
 }
 

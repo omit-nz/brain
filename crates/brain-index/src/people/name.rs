@@ -78,7 +78,7 @@ fn is_name_char(c: char) -> bool {
 /// What folding drops that never parts a word: a modifier letter (an okina is an apostrophe to
 /// the person typing it), a Hangul filler, or a format character (a zero-width space, a soft
 /// hyphen, a joiner). Each shows as nothing or as part of a letter.
-pub(super) fn is_silent(c: char) -> bool {
+pub fn is_silent(c: char) -> bool {
     use GeneralCategory::*;
     matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
         || matches!(get_general_category(c), ModifierLetter | Format)

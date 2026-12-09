@@ -263,16 +263,36 @@ fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
 pub(crate) const BUSY_MS: u64 = 5000;
 
 /// Writes `schema`'s WAL into its database and empties it, so rows deleted with secure_delete
-/// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
-/// the next call empties it.
+/// leave no copy in it. A reader still holding an older snapshot keeps the WAL past the busy
+/// timeout, which SQLite reports in the first column rather than as an error: it is an error
+/// here, [`LogKept`], so the caller tries again or says what the log still holds.
 pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
-    conn.query_row(
+    let busy: i64 = conn.query_row(
         &format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)"),
         [],
-        |_| Ok(()),
+        |r| r.get(0),
     )?;
+    if busy != 0 {
+        bail!(LogKept(schema.to_owned()));
+    }
     Ok(())
 }
+
+/// A log a reader kept: what was deleted is gone from the schema's tables and still in its log.
+#[derive(Debug)]
+pub struct LogKept(String);
+
+impl std::fmt::Display for LogKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a reader kept the log of {}, so what was deleted is still in it",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for LogKept {}
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
 /// the same moment with SQLITE_BUSY at once rather than waiting. WAL is kept in the file, so that

@@ -538,6 +538,94 @@ fn a_purge_takes_the_verdicts_and_traces_that_hold_a_source() {
     );
 }
 
+/// Held open by another connection, as the daemon and a hook hold it, the verdict store's log
+/// keeps no copy of what a purge took.
+#[test]
+fn a_purged_verdict_leaves_no_copy_in_the_log() {
+    let home = Home::temp();
+    let env = home.env();
+    std::fs::create_dir_all(&env.data).unwrap();
+    let _held = home.verdicts();
+    let payload = home.payload("s-1", "alpha\n");
+    let file = format!("file:{}", payload["file"].as_str().unwrap());
+    fire(Point::Prompt, payload, &[], &[SHADOW], &env).unwrap();
+    brain_reflex::purge(&env.data, std::slice::from_ref(&file)).unwrap();
+    let mut on_disk = Vec::new();
+    for entry in std::fs::read_dir(&env.data).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().contains(VERDICTS) {
+            on_disk.extend(std::fs::read(path).unwrap());
+        }
+    }
+    assert!(!String::from_utf8_lossy(&on_disk).contains(&file));
+}
+
+/// A reader holding an older snapshot keeps the log a purge would empty, which is said.
+#[test]
+fn a_verdict_purge_behind_a_reader_is_an_error() {
+    let home = Home::temp();
+    let env = home.env();
+    std::fs::create_dir_all(&env.data).unwrap();
+    let _held = home.verdicts();
+    let payload = home.payload("s-1", "alpha\n");
+    let file = format!("file:{}", payload["file"].as_str().unwrap());
+    fire(Point::Prompt, payload, &[], &[SHADOW], &env).unwrap();
+    let reader = rusqlite::Connection::open(env.data.join(VERDICTS)).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM verdicts")
+        .unwrap();
+    let e = brain_reflex::purge(&env.data, &[file]).unwrap_err();
+    assert!(e.to_string().contains("a reader kept the log"), "{e}");
+}
+
+/// When the purge and the clearing of the log both fail, the purge's failure is the one said.
+#[test]
+fn a_verdict_purge_failure_is_the_error_returned() {
+    let home = Home::temp();
+    let env = home.env();
+    std::fs::create_dir_all(&env.data).unwrap();
+    let _held = home.verdicts();
+    let payload = home.payload("s-1", "alpha\n");
+    let file = format!("file:{}", payload["file"].as_str().unwrap());
+    fire(Point::Prompt, payload, &[], &[SHADOW], &env).unwrap();
+    let reader = rusqlite::Connection::open(env.data.join(VERDICTS)).unwrap();
+    reader
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE DELETE ON verdicts
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;
+             BEGIN; SELECT count(*) FROM verdicts",
+        )
+        .unwrap();
+    let e = brain_reflex::purge(&env.data, &[file]).unwrap_err();
+    assert!(e.to_string().contains("refused by the test"), "{e}");
+}
+
+/// A kept verdict log is the failure returned only when every purge went, so a caller told of it
+/// can say the rows went: a trace purge that failed is the one said.
+#[test]
+fn a_trace_purge_failure_is_returned_over_a_kept_verdict_log() {
+    let home = Home::temp();
+    let env = home.env();
+    std::fs::create_dir_all(&env.data).unwrap();
+    let _held = home.verdicts();
+    let payload = home.payload("s-1", "alpha\n");
+    let file = format!("file:{}", payload["file"].as_str().unwrap());
+    fire(Point::Prompt, payload, &[], &[SHADOW], &env).unwrap();
+    rusqlite::Connection::open(env.data.join(TRACES))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE DELETE ON runs
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+        )
+        .unwrap();
+    let reader = rusqlite::Connection::open(env.data.join(VERDICTS)).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM verdicts")
+        .unwrap();
+    let e = brain_reflex::purge(&env.data, &[file, "session:s-1".into()]).unwrap_err();
+    assert!(e.to_string().contains("refused by the test"), "{e}");
+}
+
 /// A reader in the way delays clearing the log, which the trace crate reports as an error.
 #[test]
 fn a_busy_trace_store_still_purges_every_source() {

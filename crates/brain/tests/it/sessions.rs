@@ -737,6 +737,74 @@ fn a_delete_purges_the_calls_that_named_it() {
     assert_eq!(named(), 0);
 }
 
+/// A reader holding the verdicts leaves a delete done: the calls that named the session went, and
+/// what their log keeps goes once that reader closes.
+#[test]
+fn a_delete_while_the_verdicts_are_read_is_done() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    let path = h.home.path().join("data").join(brain_reflex::VERDICTS);
+    // Open throughout, so no other connection closing empties the log.
+    let _held = brain_reflex::Verdicts::open(&path).unwrap();
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader
+        .execute_batch(
+            "INSERT INTO verdicts(reflex, version, backend, point, at, input_text, fired,
+                                  confidence, reason, acted, latency_ms)
+             VALUES ('r', 1, 'rule', 'prompt', 0, '', 0, 0, '', 0, 0);
+             INSERT INTO verdict_sources(verdict_id, source) VALUES (last_insert_rowid(), 'session:s1');
+             BEGIN; SELECT count(*) FROM verdicts",
+        )
+        .unwrap();
+    let said = h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    assert!(said.contains("deleted 1 exchange from 1 session"), "{said}");
+    assert!(
+        said.ends_with(
+            "another program has the store open, so deleted words may stay in its log until \
+             that one closes.\n"
+        ),
+        "{said}"
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    let left: i64 = reader
+        .query_row("SELECT count(*) FROM verdicts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// A purge that fails for any other reason is still the delete's failure to say.
+#[test]
+fn a_delete_whose_calls_cannot_be_purged_says_so() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    let path = h.home.path().join("data").join(brain_reflex::VERDICTS);
+    brain_reflex::Verdicts::open(&path).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO verdicts(reflex, version, backend, point, at, input_text, fired,
+                                  confidence, reason, acted, latency_ms)
+             VALUES ('r', 1, 'rule', 'prompt', 0, '', 0, 0, '', 0, 0);
+             INSERT INTO verdict_sources(verdict_id, source) VALUES (last_insert_rowid(), 'session:s1');
+             CREATE TRIGGER refuse BEFORE DELETE ON verdicts
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+        )
+        .unwrap();
+    let out = h
+        .brain()
+        .args(["transcripts", "delete", "--session", "s1", "--apply"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("could not be purged from the traces: refused by the test"),
+        "{said}"
+    );
+}
+
 /// A session asking brain is not shown what it said itself, and is shown another session's work.
 #[test]
 fn a_session_searching_is_shown_others_and_never_itself() {

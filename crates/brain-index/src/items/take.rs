@@ -175,13 +175,7 @@ fn revise(
 ) -> anyhow::Result<Revised> {
     let conn = &store.conn;
     let source_id = if personal {
-        Sha256::new()
-            .chain_update(key)
-            .chain_update(&r.id)
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        personal_id(key, &r.id)
     } else {
         r.id.clone()
     };
@@ -305,6 +299,17 @@ fn revise(
         }
     }
     Ok(Revised::Taken { points_refused })
+}
+
+/// The id a personal source's item is kept by: its own, hashed with the store's key.
+pub(crate) fn personal_id(key: &[u8; 32], id: &str) -> String {
+    Sha256::new()
+        .chain_update(key)
+        .chain_update(id)
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A `rev` as the store holds it: a whole number, or a time.

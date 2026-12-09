@@ -2358,3 +2358,58 @@ fn the_sources_tables_refuse_what_the_spec_rules_out() {
     assert_eq!(owe(), 1);
     assert_eq!(owe(), 0, "a purge owed twice is one row");
 }
+
+#[test]
+fn a_taken_meta_value_is_read_once() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::make(dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    store.set_meta("source.result", "added errors").unwrap();
+    assert_eq!(
+        store.take_meta("source.result").unwrap().as_deref(),
+        Some("added errors")
+    );
+    assert_eq!(store.take_meta("source.result").unwrap(), None);
+    assert_eq!(store.meta("source.result").unwrap(), None);
+}
+
+/// A reader keeping the index's log past the busy timeout fails the pass, and the store's log is
+/// still emptied of what the pass changed.
+#[test]
+fn a_busy_main_log_still_forgets_the_store_log() {
+    let f = Fixture::new();
+    f.put("gone.md", "a note that goes\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join("gone.md")).unwrap();
+    let reader = f.sql();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    let e = idx.reindex(&f.vault(), crate::now()).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("a reader kept the log of main"),
+        "{e:#}"
+    );
+    let log = fs::read(format!("{}-wal", f.store_db().display())).unwrap_or_default();
+    assert!(!String::from_utf8_lossy(&log).contains("gone.md"));
+}
+
+/// The store's own log kept by a reader fails the pass too.
+#[test]
+fn a_busy_store_log_fails_the_pass() {
+    let f = Fixture::new();
+    f.put("gone.md", "a note that goes\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join("gone.md")).unwrap();
+    let reader = f.store();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    let e = idx.reindex(&f.vault(), crate::now()).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("a reader kept the log of store"),
+        "{e:#}"
+    );
+}
