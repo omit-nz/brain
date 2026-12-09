@@ -6,9 +6,10 @@
 It prints counts and links, no people: one record per issue seen since the cursor (its id, its
 last-seen time, a link, the app and the release as the tracker names it, and a gist of counts;
 never the issue's title, which can carry a customer's name or address), and one record per closed
-hour, with an `errors` measure for every release the tracker reports, zero included. A closed
-hour never changes, so a later run that repeats it repeats it unchanged. The last line is the
-cursor, the end of the last closed hour.
+hour and release the tracker reports, each with an `errors` measure, zero included (a record each,
+so a release name brain refuses costs only its own hours). A closed hour never changes, so a later
+run that repeats it repeats it unchanged. The last line is the cursor, the end of the last closed
+hour.
 
 The token is read from the Keychain only, since a source's environment holds nothing else:
 
@@ -153,14 +154,12 @@ def hour_records(saved):
     t = start
     while t < end:
         at = stamp(t + HOUR)
-        measures = [{"name": "errors", "value": counts.get(int(t.timestamp()), 0),
-                     "unit": "count", "window": "PT1H",
-                     "dims": {"app": app, "release": release}}
-                    for release, counts in sorted(series.items())]
-        if measures:
-            yield {"id": f"errors:{app}:{at}", "rev": 1, "at": at,
-                   "about": [{"app": app}] + [{"release": r} for r in sorted(series)],
-                   "measures": measures}
+        for release, counts in sorted(series.items()):
+            yield {"id": f"errors:{app}:{release}:{at}", "rev": 1, "at": at,
+                   "about": [{"app": app}, {"release": release}],
+                   "measures": [{"name": "errors", "value": counts.get(int(t.timestamp()), 0),
+                                 "unit": "count", "window": "PT1H",
+                                 "dims": {"app": app, "release": release}}]}
         t += HOUR
 
 
