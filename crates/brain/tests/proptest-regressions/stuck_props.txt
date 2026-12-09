@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ee510ef4f13f3631a1fafaae0e038c984e69147a6f0d5140f5f1b461f6691d3d # shrinks to stream = [(2206, Put { key: 0, open: true, next: 0, owner: None, by: Some(0), progress: None, names: [], replaces: None }), (11306, Put { key: 0, open: true, next: 0, owner: None, by: Some(2207), progress: None, names: [], replaces: None })], split = Index(0)
+cc 099dfae878226e7f542080db075853f9883810ba13407ffdec9da0556cb1c5b7 # shrinks to stream = [(0, Post { author: 1, name: 0 }), (6455, Put { key: 0, open: true, next: 0, owner: Some(0), by: None, progress: None, names: [], replaces: None }), (0, Put { key: 0, open: true, next: 0, owner: Some(0), by: None, progress: None, names: [0], replaces: None }), (0, Post { author: 0, name: 1 })], split = Index(7378697629483820647)
+cc 97ecb7fec38c88125e4a6511b0d3ffa23dee3399696c5bbcc340a51eed52c9ed # shrinks to stream = [(0, Put { key: 0, open: true, next: 0, owner: None, by: None, progress: None, names: [], replaces: None }), (0, Put { key: 0, open: true, next: 0, owner: None, by: None, progress: None, names: [], replaces: None }), (60, Put { key: 0, open: true, next: 1, owner: Some(1), by: None, progress: None, names: [], replaces: None }), (0, Put { key: 1, open: false, next: 0, owner: None, by: None, progress: None, names: [], replaces: None }), (180, Post { author: 0, name: 0 }), (601, Put { key: 0, open: true, next: 0, owner: None, by: None, progress: None, names: [], replaces: None })], split = Index(10171728312938037144)

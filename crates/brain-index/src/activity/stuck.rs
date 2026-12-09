@@ -231,14 +231,28 @@ impl Activity {
         Ok(at.map(Timestamp::from_millisecond).transpose()?)
     }
 
-    /// Records posts taken up to `at`; an older time moves nothing back.
+    /// Records posts taken up to `at`; an older time moves nothing back. Post ids from before
+    /// the mark's second go, as the start scan never reads them again.
     pub fn take_posts_until(&self, at: Timestamp) -> anyhow::Result<()> {
         self.conn.execute(
             "INSERT INTO posts_taken (id, at) VALUES (1, ?1)
              ON CONFLICT (id) DO UPDATE SET at = max(at, excluded.at)",
             params![ms(at)],
         )?;
+        self.conn.execute(
+            "DELETE FROM post_ids WHERE at < (SELECT at - at % 1000 FROM posts_taken)",
+            [],
+        )?;
         Ok(())
+    }
+
+    /// Records post `id`, written at `at`, as taken: false when it was taken before.
+    pub fn take_post(&self, id: &str, at: Timestamp) -> anyhow::Result<bool> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO post_ids (id, at) VALUES (?1, ?2)",
+            params![id, ms(at)],
+        )?;
+        Ok(n == 1)
     }
 
     /// Closes an item by the event `by`, and takes it out of every tick.

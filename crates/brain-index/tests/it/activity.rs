@@ -690,6 +690,21 @@ mod stuck {
         assert_eq!(a.posts_taken_at().unwrap(), Some(t(8)));
     }
 
+    /// The mark keeps every id from its own second, which the start scan reads again.
+    #[test]
+    fn a_post_is_taken_once_until_the_mark_passes_its_second() {
+        let (_d, a) = store();
+        let ms = |n: i64| SignedDuration::from_millis(n);
+        assert!(a.take_post("p1", t(3)).unwrap());
+        assert!(a.take_post("p2", t(3) + ms(400)).unwrap());
+        assert!(!a.take_post("p1", t(3)).unwrap());
+        a.take_posts_until(t(3) + ms(900)).unwrap();
+        assert!(!a.take_post("p1", t(3)).unwrap());
+        assert!(!a.take_post("p2", t(3) + ms(400)).unwrap());
+        a.take_posts_until(t(3) + ms(1000)).unwrap();
+        assert!(a.take_post("p1", t(3)).unwrap());
+    }
+
     #[test]
     fn owned_by_lists_only_open_items_of_that_owner() {
         let (_d, a) = store();

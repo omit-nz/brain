@@ -104,6 +104,13 @@ CREATE TABLE posts_taken (
     at INTEGER NOT NULL
 );
 
+-- Each room post stuck work has taken, by id, so the start scan taking a post again changes
+-- nothing; ids older than the mark's second are never read again and are dropped.
+CREATE TABLE post_ids (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+);
+
 CREATE TABLE cases (
     id INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,

@@ -48,6 +48,7 @@ uuid.workspace = true
 assert_cmd.workspace = true
 flate2.workspace = true
 omit-agent-trace.workspace = true
+proptest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true

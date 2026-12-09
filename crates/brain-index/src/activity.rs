@@ -121,7 +121,7 @@ impl Activity {
 
     /// A store in memory with every migration run, for tests that replay many streams.
     pub fn open_memory() -> anyhow::Result<Activity> {
-        let mut conn = Connection::open_in_memory()?;
+        let mut conn = db::open_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         db::migrate(&mut conn, MIGRATIONS, None)?;
         Ok(Activity { conn })

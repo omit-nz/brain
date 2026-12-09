@@ -309,7 +309,8 @@ pub fn put_item(
 
 /// Takes a room post by `author`: a session (`session:<name>`) owns what it names unless a live
 /// owner has it, and its post is a read on everything it owns. The person and brain own nothing
-/// by posting. Words in a post close nothing.
+/// by posting. Words in a post close nothing. A post is taken once by its id: taken again, as
+/// the start scan does, it changes nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn on_post(
     act: &Activity,
@@ -326,6 +327,9 @@ pub fn on_post(
         return Ok(());
     }
     act.transaction(|act| {
+        if !act.take_post(event, at)? {
+            return Ok(());
+        }
         let mut touched = Vec::new();
         for key in ties::named_in(text, &act.open_names()?) {
             let Some(mut it) = stored(act, &key)? else {
@@ -831,6 +835,17 @@ mod tests {
         assert_eq!(row(&act, "pr:1").owner.as_deref(), Some("session:a"));
         post(&act, "session:b", "nothing named", 2);
         assert_eq!(act.work("session:b").unwrap(), None);
+    }
+
+    /// Property seed (spec:204): the start scan takes the newest post again; a post is taken
+    /// once by its id, so one taken before the item it names came ties nothing when taken again.
+    #[test]
+    fn a_post_taken_again_after_its_item_came_ties_nothing() {
+        let (_d, act) = store();
+        post(&act, "session:b", "taking #1", 1);
+        put(&act, &line(r##","owner":"session:a","names":["#1"]"##), 1);
+        post(&act, "session:b", "taking #1", 1);
+        assert_eq!(row(&act, "pr:1").owner.as_deref(), Some("session:a"));
     }
 
     #[test]

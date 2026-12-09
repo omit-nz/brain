@@ -93,7 +93,7 @@ Cold plan review 1 (`.omit/reviews/cold-plan-1b-1.md`) found the majors in the m
 2. A stall cleared between its raise and the next turn. Expected: nothing said. Pinned in T7: test: `a_stall_cleared_before_the_turn_is_not_said`.
 3. A store behind this brain, or from a newer one, on a turn. Expected: nothing said, no error. Pinned in T7: test: `a_turn_on_a_store_behind_says_nothing` and test: `a_turn_on_a_newer_store_says_nothing`.
 4. A cases file with a malformed line or an unknown reason. Expected: the script names the line and exits 1 with no case counted as passed. Pinned in T5: test: `a_malformed_case_line_is_named_and_fails`.
-5. Random streams with times going backwards. Expected: the invariants hold. Pinned in T3: the generator draws event times in any order.
+5. Random streams with times going backwards. Expected: the invariants hold. Pinned in T3: the generator draws event times in any order. Narrowed (chief of staff, 9 Dec 14:25): the D10 restart replay draws its stream in time order, so this focus covers the other five invariants; a clock gone back across a restart stays pinned by plan 1a's clock-back tests.
 
 ## Second executor
 

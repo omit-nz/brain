@@ -36,6 +36,7 @@ mod share;
 mod slips;
 mod stuck;
 mod stuck_matrix;
+mod stuck_props;
 mod tls;
 mod tutorial;
 mod update;
