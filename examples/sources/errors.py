@@ -6,10 +6,9 @@
 It prints counts and links, no people: one record per issue seen since the cursor (its id, its
 last-seen time, a link, the app and the release as the tracker names it, and a gist of counts;
 never the issue's title, which can carry a customer's name or address), and one record per closed
-hour, with an
-`errors` measure for every release the tracker reports, zero included. A closed hour never
-changes, so a later run that repeats it repeats it unchanged. The last line is the cursor, the
-end of the last closed hour.
+hour, with an `errors` measure for every release the tracker reports, zero included. A closed
+hour never changes, so a later run that repeats it repeats it unchanged. The last line is the
+cursor, the end of the last closed hour.
 
 The token is read from the Keychain only, since a source's environment holds nothing else:
 
