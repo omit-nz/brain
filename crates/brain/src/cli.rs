@@ -1249,6 +1249,7 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
                     "changed": h.changed.map(|d| d.to_string()),
                     "first_seen": h.first_seen.to_string(),
                     "overtaken_by": h.overtaken_by,
+                    "older_than": h.older_than,
                     "source_newer": newer.is_some(),
                 })
             })
@@ -1292,10 +1293,15 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
             .as_ref()
             .map(|by| format!("\n    overtaken by {by}"))
             .unwrap_or_default();
+        let older = h
+            .older_than
+            .as_ref()
+            .map(|newer| format!("\n    newer on this subject: {newer}"))
+            .unwrap_or_default();
         println!(
             "{}",
             terminal(&format!(
-                "{}  ({}{said}{changed})\n    {}{overtaken}{stale}",
+                "{}  ({}{said}{changed})\n    {}{overtaken}{older}{stale}",
                 h.title, h.path, h.snippet
             ))
         );
