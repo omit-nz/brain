@@ -277,7 +277,7 @@ pub fn put_item(
         let tied: BTreeMap<String, Timestamp> = act
             .ties_of(&new.key)?
             .into_iter()
-            .filter(|t| t.key == new.key && t.kind == "replaces")
+            .filter(|t| t.kind == "replaces")
             .map(|t| (t.other, t.at))
             .collect();
         act.untie(&new.key, "replaces")?;

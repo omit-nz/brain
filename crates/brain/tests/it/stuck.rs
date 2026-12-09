@@ -379,7 +379,6 @@ fn a_need_file_removed_closes_its_item_through_saw() {
     assert!(!work(&h, "need:x").unwrap().open);
 }
 
-/// `brain stuck tick`'s posts: to the live owner's room, else the slips room, else nowhere.
 /// A store from a newer brain is an error the reader shows, never "no stalls".
 #[test]
 fn a_store_from_a_newer_brain_is_an_error_not_no_stalls() {
@@ -396,6 +395,7 @@ fn a_store_from_a_newer_brain_is_an_error_not_no_stalls() {
     assert!(brain::stuck::line::open_stalls(&path).is_err());
 }
 
+/// `brain stuck tick`'s posts: to the live owner's room, else the slips room, else nowhere.
 mod posting {
     use std::fs;
 
@@ -1382,7 +1382,7 @@ mod raising {
             .map(|(_, at)| at)
     }
 
-    /// A reader's stamp moves the Read forward only: an older stamp, or the same one, leaves it.
+    /// A reader's stamp moves the Read forward only: an older stamp leaves it.
     #[test]
     fn a_read_stamp_only_moves_the_read_forward() {
         let (_d, act) = store();

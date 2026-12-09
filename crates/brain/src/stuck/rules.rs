@@ -189,6 +189,8 @@ pub struct Item {
     pub next: Next,
     pub by: Option<Timestamp>,
     pub progress: Option<Timestamp>,
+    /// The keys this item replaces, as a put names them; an item read from the store has none,
+    /// its ties say what it replaces.
     pub replaces: Vec<String>,
     pub names: Vec<String>,
     pub why: Option<String>,
