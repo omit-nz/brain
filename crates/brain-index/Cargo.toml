@@ -16,6 +16,7 @@ brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform" }
 ll-core.workspace = true
 ort.workspace = true
+regex.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

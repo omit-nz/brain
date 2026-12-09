@@ -18,6 +18,7 @@ mod sharing;
 pub mod store;
 mod told;
 pub mod upgrade;
+mod values;
 pub mod vaults;
 
 use std::collections::BTreeMap;

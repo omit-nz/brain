@@ -291,6 +291,7 @@ dependencies = [
  "libloading",
  "ll-core",
  "ort",
+ "regex",
  "rusqlite",
  "serde_json",
  "sha2 0.11.1",
