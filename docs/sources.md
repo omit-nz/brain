@@ -114,6 +114,8 @@ Planned for the next release, these agent tools are how you add and remove a sou
 - `source_remove` opens a window naming the source and how many records it read, and on yes brain stops running it and deletes what it read: its records, keys, measures and index rows (the daily copies of the store, up to seven, keep what it read until they age out). The words of a removed source leave brain's traces and the misses that quote them on the next routine pass.
 - `measures` reads back what sources reported: the points of one measure, each with its source and window, newest first, matched and split by dims. Two sources that report one name are kept apart and never added together.
 
+A store restored from one of its daily copies brings back every source it held then, one you have removed since too, and runs none of them. It serves none of their items either, not in `measures`, not tied to a note, not in a search, until you answer a new yes to adding that source, by its name or with its own command. Nothing it read is lost meanwhile: the items are served again on that yes.
+
 ## Examples
 
 `examples/sources` holds two, in Python 3 with the standard library only, run as `python3 -I`:
