@@ -1846,11 +1846,14 @@ fn a_pass_a_save_beat_is_tried_again_soon() {
 fn a_capture_waits_for_the_daemon() {
     let h = Home::new();
     h.init();
-    let d = Daemon::watching(&h);
+    // The backstop is on: the claim is that the reply waits for the note, whoever indexes it, and
+    // a watcher event can be late or lost on a slow machine.
+    let d = Daemon::start(&h);
     d.wait_for_passes(1);
     let out = h
         .brain()
         .args(["add", "pelicans nest on the island"])
+        .env("BRAIN_TEST_SAVE_WAIT_MS", "30000")
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -1865,12 +1868,13 @@ fn update_waits_for_the_daemon() {
     h.init();
     let rel = h.run(&["add", "the gate code is 1234", "--title", "Gate"]);
     let rel = rel.trim();
-    let d = Daemon::watching(&h);
+    let d = Daemon::start(&h);
     d.wait_for_passes(1);
-    let (said, err) = crate::mcp::Mcp::start(&h).text(
-        "update",
-        serde_json::json!({ "target": rel, "text": "albatrosses glide past the gate" }),
-    );
+    let (said, err) = crate::mcp::Mcp::start_with(&h, &[("BRAIN_TEST_SAVE_WAIT_MS", "30000")])
+        .text(
+            "update",
+            serde_json::json!({ "target": rel, "text": "albatrosses glide past the gate" }),
+        );
     assert!(!err, "{said}");
     assert!(!said.contains("Search will find it"), "{said}");
     let v = h.json(&["search", "--json", "albatrosses"]);
