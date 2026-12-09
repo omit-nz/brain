@@ -81,6 +81,12 @@ ANALYTICS = {
 CASES = [("errors.py", "errors.json", ERRORS), ("analytics.py", "analytics.json", ANALYTICS)]
 
 
+def served(pages, query):
+    """The saved page the query asks for: the second when it carries the first's next cursor."""
+    one = pages[1] if "cursor=0%3A1%3A0" in query else pages[0]
+    return one["body"], one["link"]
+
+
 class Fake(http.server.BaseHTTPRequestHandler):
     """Answers each path from a fixture, and keeps what it was asked and by whom."""
 
@@ -89,9 +95,14 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.asked.append((self.path, self.headers.get("Authorization")))
-        path = self.path.split("?")[0]
-        body = json.dumps(self.answers[path]).encode()
+        path, _, query = self.path.partition("?")
+        answer = self.answers[path]
+        # A path answers with a body, or with a function of the query that gives it and a Link.
+        body, link = answer(query) if callable(answer) else (answer, None)
+        body = json.dumps(body).encode()
         self.send_response(200)
+        if link:
+            self.send_header("Link", link)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -167,7 +178,7 @@ with tempfile.TemporaryDirectory() as tmp:
               and not marker.exists(), done.stdout + done.stderr)
 
     plain = json.loads((HERE / "fixtures/errors.json").read_text())
-    plain["issues"][0]["permalink"] = "http://errors.example.com/issues/4812/"
+    plain["issues"][0]["body"][0]["permalink"] = "http://errors.example.com/issues/4812/"
     insecure = root / "insecure.json"
     insecure.write_text(json.dumps(plain))
     code, lines, said = run("errors.py", ["--replay", str(insecure)], env)
@@ -186,6 +197,11 @@ with tempfile.TemporaryDirectory() as tmp:
     empty = {**plain, "stats": {}}
     quiet = root / "quiet.json"
     quiet.write_text(json.dumps(empty))
+    cut = root / "cut.json"
+    cut.write_text(json.dumps({**plain, "issues": plain["issues"][:1]}))
+    code, lines, said = run("errors.py", ["--replay", str(cut)], env)
+    check("errors: saved issues that end before their last page end the run with no cursor",
+          code != 0 and lines == [] and "end before the page" in said, said)
     code, lines, said = run("errors.py", ["--replay", str(quiet)], env)
     check("errors: a window in which the tracker names no release has no hour records",
           code == 0 and [l.get("id") for l in lines if "measures" in l] == []
@@ -212,7 +228,7 @@ with tempfile.TemporaryDirectory() as tmp:
     live = {**env, "BRAIN_SOURCE_CURSOR": cursor}
 
     errors = json.loads((HERE / "fixtures/errors.json").read_text())
-    Fake.answers = {"/api/0/projects/acme/shop/issues/": errors["issues"],
+    Fake.answers = {"/api/0/projects/acme/shop/issues/": lambda q: served(errors["issues"], q),
                     "/api/0/organizations/acme/events-stats/": errors["stats"]}
     code, lines, said = run("errors.py", ["--base-url", base, "--org", "acme", "--project", "shop"], live)
     hours = [l for l in lines if l.get("id", "").startswith("errors:")]
@@ -221,6 +237,24 @@ with tempfile.TemporaryDirectory() as tmp:
           code == 0 and "start=" + cursor.removesuffix("Z") in sent["/api/0/organizations/acme/events-stats/"]
           .replace("%3A", ":") and {a for _, a in Fake.asked} == {"Bearer token-from-keychain"}
           and "find-generic-password -s brain-errors -w" in marker.read_text(), said + str(Fake.asked))
+    issue_asks = [p for p, _ in Fake.asked if "/issues/" in p]
+    check("errors: a live run follows the Link header to the next page of issues",
+          [l["id"] for l in lines if "measures" not in l and "cursor" not in l] == ["4812", "4830"]
+          and len(issue_asks) == 2 and "cursor" not in issue_asks[0]
+          and "cursor=0%3A1%3A0" in issue_asks[1], f"{issue_asks}\n{said}")
+    endless = {"link": '<https://e.example.com/>; rel="next"; results="true"; cursor="0:1:0"',
+               "body": []}
+    Fake.answers["/api/0/projects/acme/shop/issues/"] = lambda q: (endless["body"], endless["link"])
+    try:
+        done = subprocess.run([sys.executable, "-I", str(HERE / "errors.py"), "--base-url", base,
+                               "--org", "acme", "--project", "shop"], env=live,
+                              capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        done = subprocess.CompletedProcess([], 0, "", "never stopped paging")
+    check("errors: a window of more pages than the cap ends the run with no cursor",
+          done.returncode != 0 and done.stdout == "" and "20 pages" in done.stderr,
+          done.stdout + done.stderr)
+    Fake.answers["/api/0/projects/acme/shop/issues/"] = lambda q: served(errors["issues"], q)
     check("errors: a live run reports each hour from the cursor on",
           len(hours) >= 3 and hours[0]["at"] == stamp(now - 2 * HOUR), json.dumps(hours[:1]))
 

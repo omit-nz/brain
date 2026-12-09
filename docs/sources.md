@@ -14,7 +14,7 @@ A source prints one JSON object a line on standard output, and ends with one lin
  "link": "https://errors.example.com/issues/4812",
  "about": [{"app": "shop"}, {"release": "shop@1.4.2"}],
  "measures": [{"name": "errors", "value": 212, "unit": "count", "window": "PT1H",
-               "dims": {"app": "shop", "release": "1.4.2"}}],
+               "dims": {"app": "shop", "release": "shop@1.4.2"}}],
  "no_ai": false}
 ```
 
@@ -40,7 +40,7 @@ A record is dated by `at`, never by when brain read it. A record that repeats th
 - `company`: a domain, tied to the client whose domain it is.
 - `note`: a note's id, the one brain shows as `<note id="...">`, tied to that note.
 - `app`: a label, kept as said; records with the same label are tied.
-- `release`: `<app>@<version>`, kept as said.
+- `release`: a release name, kept as said: the one the service gives, which an app that names releases `<app>@<version>` shows in that form, as the examples' fixtures do.
 - `flag`: a flag key, kept as said.
 
 Each key is at most 120 characters. A source cannot name a person. A key kind brain does not know means the source is newer than brain (see how a run ends).
@@ -114,7 +114,7 @@ Planned for the next release, these agent tools are how you add and remove a sou
 
 `examples/sources` holds two, in Python 3 with the standard library only, run as `python3 -I`:
 
-- `errors.py` reads an error tracker with a Sentry-compatible API (GlitchTip serves it too): one record for each issue, with its time, link, app and release and a gist of counts but no title, and one record for each closed hour with an `errors` count for every release, zeros included.
+- `errors.py` reads an error tracker with a Sentry-compatible API (GlitchTip serves it too): one record for each issue (it follows the tracker's pages, and ends the run rather than cut a window short), with its time, link, app and release and a gist of counts but no title, and one record for each closed hour with an `errors` count for every release, zeros included.
 - `analytics.py` reads Umami: one record for each closed hour with `sessions` and `pageviews` for each site, zeros included.
 
 Both take `--base-url`, read the cursor from `BRAIN_SOURCE_CURSOR`, and read their token from the Keychain only. With `--replay <file>` they read a saved response and never call `security`; `test_examples.py` there runs both over hand-written fixtures through `brain source check`. They are examples to copy, not connectors brain maintains.

@@ -4,8 +4,9 @@
     python3 -I errors.py --base-url https://errors.example.com --org acme --project shop
 
 It prints counts and links, no people: one record per issue seen since the cursor (its id, its
-last-seen time, a link, the app and release it names, and a gist of counts; never the issue's
-title, which can carry a customer's name or address), and one record per closed hour, with an
+last-seen time, a link, the app and the release as the tracker names it, and a gist of counts;
+never the issue's title, which can carry a customer's name or address), and one record per closed
+hour, with an
 `errors` measure for every release the tracker reports, zero included. A closed hour never
 changes, so a later run that repeats it repeats it unchanged. The last line is the cursor, the
 end of the last closed hour.
@@ -16,13 +17,15 @@ The token is read from the Keychain only, since a source's environment holds not
 
 --replay <file> reads a saved response instead of the network and never calls `security`. The
 file holds the time it was saved ("now"), where its window began ("start"), the project's slug
-("project"), the issues response ("issues") and the events-stats response ("stats"). A saved window is fixed, so a replay
+("project"), the issues responses ("issues", a list of pages, each its "link" header and its
+"body") and the events-stats response ("stats"). A saved window is fixed, so a replay
 ignores BRAIN_SOURCE_CURSOR.
 """
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -31,6 +34,10 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 HOUR = timedelta(hours=1)
+# Sentry's Link header, as GlitchTip sends it too: `<url>; rel="next"; results="true"; cursor="0:100:0"`.
+NEXT = re.compile(r'rel="next";\s*results="(true|false)";\s*cursor="([^"]*)"')
+# A window that needs more pages than this is refused rather than cut short.
+MAX_PAGES = 20
 
 
 def die(why):
@@ -69,9 +76,37 @@ def get(args, token, path, params):
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
-            return json.load(response)
+            return json.load(response), response.headers.get("Link")
     except (OSError, ValueError) as e:
         die(f"{path}: {e}")
+
+
+def issue_pages(page):
+    """Every page of issues, following the Link header until it says no more results."""
+    pages, cursor = [], None
+    while True:
+        if len(pages) == MAX_PAGES:
+            die(f"more than {MAX_PAGES} pages of issues in one window")
+        body, link = page(cursor)
+        pages.append(body)
+        found = NEXT.search(link or "")
+        if not found or found.group(1) != "true":
+            return pages
+        cursor = found.group(2)
+
+
+def saved_page(saved):
+    """The saved pages, one after another: each is {"link": <Link header>, "body": [issues]}."""
+    pages = iter(saved)
+
+    def page(cursor):
+        try:
+            one = next(pages)
+        except StopIteration:
+            die("the saved issues end before the page their Link header promises")
+        return one["body"], one.get("link")
+
+    return page
 
 
 def fetch(args):
@@ -84,9 +119,11 @@ def fetch(args):
         die(f"the cursor {cursor!r} is not a time")
     token = keychain_token(args.keychain_service)
     since = start.strftime("%Y-%m-%dT%H:%M:%S")
-    issues = get(args, token, f"/api/0/projects/{args.org}/{args.project}/issues/",
-                 {"query": f"lastSeen:>={since}", "sort": "date", "limit": 100})
-    stats = get(args, token, f"/api/0/organizations/{args.org}/events-stats/",
+    path = f"/api/0/projects/{args.org}/{args.project}/issues/"
+    params = {"query": f"lastSeen:>={since}", "sort": "date", "limit": 100}
+    issues = issue_pages(lambda cursor: get(args, token, path,
+                                            {**params, **({"cursor": cursor} if cursor else {})}))
+    stats, _ = get(args, token, f"/api/0/organizations/{args.org}/events-stats/",
                 {"query": f"project:{args.project}", "field": ["release", "count()"],
                  "yAxis": "count()", "interval": "1h", "topEvents": 10, "start": since,
                  "end": floor_hour(now).strftime("%Y-%m-%dT%H:%M:%S")})
@@ -139,12 +176,14 @@ def main():
     if args.replay:
         with open(args.replay) as f:
             saved = json.load(f)
+        saved["issues"] = issue_pages(saved_page(saved["issues"]))
     elif args.base_url and args.org and args.project:
         saved = fetch(args)
     else:
         ap.error("--base-url, --org and --project are required without --replay")
-    for issue in saved["issues"]:
-        print(json.dumps(issue_record(issue)))
+    for page in saved["issues"]:
+        for issue in page:
+            print(json.dumps(issue_record(issue)))
     for record in hour_records(saved):
         print(json.dumps(record))
     print(json.dumps({"cursor": stamp(max(parse(saved["start"]), floor_hour(parse(saved["now"]))))}))
