@@ -747,10 +747,14 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
     .iter()
     .map(|page| root().join(page))
     .collect();
-    for (dir, ending) in [("pkg/scripts", ""), ("scripts", "sh")] {
+    for (dir, endings) in [("pkg/scripts", &[][..]), ("scripts", &["sh", "py"][..])] {
         for entry in fs::read_dir(root().join(dir)).unwrap() {
             let path = entry.unwrap().path();
-            if ending.is_empty() || path.extension().is_some_and(|e| e == ending) {
+            if endings.is_empty()
+                || path
+                    .extension()
+                    .is_some_and(|e| endings.iter().any(|n| e == *n))
+            {
                 pages.push(path);
             }
         }

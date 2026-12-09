@@ -49,6 +49,8 @@ jobs:
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
+      - if: matrix.os != 'windows-2025'
+        run: python3 -I scripts/stuck-replay.test.py target/debug/brain
       # Dev dependencies can turn a feature on for the tests alone, so ask what the shipped build has.
       - name: The shipped TLS prefers the post-quantum hybrid
         run: |
