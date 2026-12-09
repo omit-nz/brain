@@ -1449,27 +1449,275 @@ fn visibility_doc_names_the_shared_folder() {
     assert!(!doc.contains("shared by default"));
 }
 
+const REACHES_OUT: [&str; 15] = [
+    "std::net",
+    "std::os::unix::net",
+    "UnixStream",
+    "UnixListener",
+    "TcpStream",
+    "TcpListener",
+    "UdpSocket",
+    "reqwest",
+    "ureq",
+    "hyper",
+    "self_update",
+    "Command::",
+    "embed",
+    "rerank",
+    "ll_core",
+];
+
 /// What answers whether brain may record is a local read: no file of it names a way to the
 /// network, to a model or to another program.
 fn reaches_out(code: &str) -> Option<&'static str> {
-    [
-        "std::net",
-        "std::os::unix::net",
-        "UnixStream",
-        "UnixListener",
-        "TcpStream",
-        "TcpListener",
-        "UdpSocket",
-        "reqwest",
-        "ureq",
-        "hyper",
-        "self_update",
-        "Command::",
-        "embed",
-        "rerank",
-    ]
-    .into_iter()
-    .find(|word| code.contains(word))
+    REACHES_OUT.into_iter().find(|word| code.contains(word))
+}
+
+/// Joins by meaning are held until a join check passes the opposites gate in brain-index's
+/// `profiles_measure` tests. So no other source file reaches the profile module, `pub mod
+/// profiles;` aside, and the module (`profiles.rs` and its children) holds no float literal, no
+/// constant but the spec's two floors and text, and no call of `cluster`. The change that brings a check lifts this rule.
+fn holds_a_join(path: &Path, code: &str) -> Option<String> {
+    let module = in_profiles(path);
+    let declares_a_constant = |line: &str| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let declared = words
+            .windows(2)
+            .find(|w| ["const", "static"].contains(&w[0]))
+            .map(|w| w[1].trim_end_matches(':'));
+        let typed = line.split('=').next().unwrap_or(line);
+        let ty = typed
+            .split_once(':')
+            .map_or("", |t| t.1)
+            .replace("static", "");
+        let text: String = ty
+            .chars()
+            .filter(|c| !"&'[](),; ".contains(*c) && !c.is_ascii_digit())
+            .collect();
+        !words.contains(&"fn")
+            && (text.is_empty() || !text.replace("str", "").is_empty())
+            && declared.is_some_and(|name| !["MIN_WORDS", "MIN_CHARS_UNSPACED"].contains(&name))
+    };
+    let calls_cluster = |line: &str| names(line, "cluster").any(|i| !line[..i].ends_with("fn "));
+    code.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .find(|line| {
+            if module {
+                calls_cluster(line) || float_literal(line) || declares_a_constant(line)
+            } else {
+                names(line, "profiles").next().is_some() && *line != "pub mod profiles;"
+            }
+        })
+        .map(String::from)
+}
+
+/// The profile module: `profiles.rs` and any child module under `profiles/`.
+fn in_profiles(path: &Path) -> bool {
+    let src = Path::new("crates/brain-index/src");
+    path.ends_with(src.join("profiles.rs"))
+        || path.ancestors().any(|a| a.ends_with(src.join("profiles")))
+}
+
+/// Where `word` stands in `line` as a whole identifier.
+fn names<'a>(line: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    line.match_indices(word).map(|(i, _)| i).filter(move |&i| {
+        !ident(line[..i].chars().next_back()) && !ident(line[i + word.len()..].chars().next())
+    })
+}
+
+/// A number written as a float: `0.74`, `3.`, `74e-2`, `7f32`. A tuple index (`pair.1.0`), a range
+/// (`0..n`), a hex number and an integer suffix (`4usize`) are not.
+fn float_literal(line: &str) -> bool {
+    let b = line.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    (0..b.len()).any(|i| {
+        let tuple_index = i > 0 && b[i - 1] == b'.' && !(i > 1 && b[i - 2] == b'.');
+        if !b[i].is_ascii_digit() || (i > 0 && word(b[i - 1])) || tuple_index {
+            return false;
+        }
+        let end = (i..b.len()).find(|&j| !word(b[j])).unwrap_or(b.len());
+        let digits = (i..end)
+            .find(|&j| !(b[j].is_ascii_digit() || b[j] == b'_'))
+            .unwrap_or(end);
+        let suffix = &line[digits..end];
+        let after = b.get(end).copied();
+        let point = after == Some(b'.')
+            && !b
+                .get(end + 1)
+                .is_some_and(|&c| c == b'.' || c == b'_' || c.is_ascii_alphabetic());
+        let exponent = suffix.starts_with(['e', 'E'])
+            && (suffix.len() > 1 || matches!(after, Some(b'-' | b'+')));
+        point || exponent || ["f32", "f64"].contains(&suffix)
+    })
+}
+
+#[test]
+fn profiles_hold_no_join() {
+    let mut files = Vec::new();
+    for krate in fs::read_dir(root().join("crates")).unwrap() {
+        let src = krate.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    let module = root().join("crates/brain-index/src/profiles.rs");
+    assert!(files.iter().any(|(p, _)| *p == module));
+    for (path, code) in &files {
+        assert_eq!(holds_a_join(path, code), None, "{}", path.display());
+    }
+    for planted in [
+        "pub const JOIN_BOUND: f32 = 0.74;",
+        "const SHARE: f64 = 0.4;",
+        "static B: f32 = 0.7;",
+        "let b = 74f32 / 100f32;",
+        "pub const JOIN_BOUND_PERMILLE: u16 = 740;",
+        "static mut SHARE_PERCENT: u8 = 40;",
+        "const B: &str = \"0.74\";",
+        "const BOUNDS: &[(&str, u16)] = &[(\"text-voice\", 740)];",
+        "if (..0.74).contains(&c) {",
+        "match c { ..0.74 => false, _ => true }",
+        "const B: (f32, f64) = (BOUND, SHARE);",
+        "fn bound() -> f32 { 0.74 }",
+        "let b = 74e-2;",
+        "let b = PERMILLE as f32 / 1e3;",
+        "pub fn patterns(l: &[(Line, Vec<f32>)]) -> Vec<Cluster> { cluster(l, b, s) }",
+        "pub fn bound() -> f32 { 37. / 50. }",
+        "let j = cluster;",
+        "let mut cluster = found.pop();",
+        "for cluster in &mut found {",
+        "std::mem::take(&mut cluster(l, b, s))",
+    ] {
+        assert!(holds_a_join(&module, planted).is_some(), "{planted}");
+    }
+    let child = root().join("crates/brain-index/src/profiles/pass.rs");
+    for planted in [
+        "pub const JOIN_BOUND: f32 = 0.74;",
+        "let found = super::cluster(&lines, JOIN_BOUND, s);",
+    ] {
+        assert!(holds_a_join(&child, planted).is_some(), "{planted}");
+    }
+    assert!(!in_profiles(
+        &root().join("crates/brain-index/src/people/mod.rs")
+    ));
+    let other = root().join("crates/brain/src/daemon.rs");
+    for planted in [
+        "let c = profiles::cluster(&l, b, s);",
+        "use brain_index::profiles::{cluster, Line};",
+        "pub use profiles::cluster as patterns_of;",
+        "use crate::profiles::{\n    Line,\n    cluster,\n};",
+        "pub use profiles::*;",
+        "pub use profiles as patterns;",
+        "pub use self::profiles::{self as p};",
+    ] {
+        assert!(holds_a_join(&other, planted).is_some(), "{planted}");
+    }
+    for fine in [
+        "bail!(\"a cluster of notes is gone\");",
+        "let cluster = pick();",
+        "pub mod profiles;",
+    ] {
+        assert_eq!(holds_a_join(&other, fine), None, "{fine}");
+    }
+    for fine in [
+        "pub const MIN_WORDS: usize = 4;",
+        "pub fn cluster(lines: &[(Line, Vec<f32>)], bound: f32) {",
+        "/// joins the cluster holding its nearest line, 0.5 apart",
+        "pub struct Cluster {",
+        "let clusters = found.len();",
+        "0x0E00..=0x0EFF",
+        "let order: Vec<usize> = (0..lines.len()).collect();",
+        "let n = 4usize + 1_000;",
+        "let x = pair.1.0;",
+        "fn lines() -> &'static [f32] {",
+        "const fn f(x: f32) -> f32 {",
+        "pub const MIN_CHARS_UNSPACED: usize = 12;",
+        "const VOICE: &str = \"[voice, \";",
+        "const KINDS: [&str; 3] = [\"a\", \"b\", \"c\"];",
+        "pub const UNREAD: (&str, &str) = (\"unread\", \"[could not read]\");",
+        "pub(crate) const EVIDENCE: &'static str = \"SELECT chat, sender FROM lines\";",
+        "pub const unsafe fn f(x: f32) -> f32 {",
+        "let n = 1.max(2);",
+    ] {
+        assert_eq!(holds_a_join(&module, fine), None, "{fine}");
+    }
+}
+
+/// The profile pass embeds through the provider it is given, as the daemon's notes do: its module
+/// names no way out of the computer, no model but that provider, and nothing that loads one.
+fn profiles_reach_out(code: &str) -> Option<&'static str> {
+    let code = code.replace("pub(crate)", "").replace("pub(super)", "");
+    let named = ["crate", "super", "brain_index", "ort", "Command"]
+        .into_iter()
+        .find(|word| code.lines().any(|line| names(line, word).next().is_some()));
+    named.or_else(|| {
+        REACHES_OUT
+            .into_iter()
+            .filter(|word| !["embed", "ll_core", "Command::"].contains(word))
+            .chain([
+                "embed::load",
+                "ensure_model",
+                "BgeSmallProvider",
+                "models::",
+                "bge_small",
+                "dylib",
+            ])
+            .find(|word| code.contains(word))
+    })
+}
+
+#[test]
+fn profiles_reach_no_network_or_other_model() {
+    let path = root().join("crates/brain-index/src/profiles.rs");
+    let mut files = vec![(path.clone(), fs::read_to_string(&path).unwrap())];
+    let children = root().join("crates/brain-index/src/profiles");
+    if children.is_dir() {
+        rust_files(&children, &mut files);
+    }
+    for (path, code) in &files {
+        assert!(in_profiles(path), "{}", path.display());
+        assert_eq!(profiles_reach_out(code), None, "{}", path.display());
+    }
+    for planted in [
+        "use crate::rerank;",
+        "let c = std::process::Command::new(\"x\");",
+        "use std::net::TcpStream;",
+        "let a = ureq::get(u);",
+        "let p = embed::load()?;",
+        "use crate::embed::{load};",
+        "let (m, t) = ensure_model()?;",
+        "let p = BgeSmallProvider::from_files(m, t)?;",
+        "use ll_core::models::bge_small;",
+        "use ll_core::{embed::EmbeddingProvider, models::bge_small};",
+        "let p = bge_small::load()?;",
+        "crate::answers(&a.text, \"\", &b.text)",
+        "use crate::search::answers;",
+        "let r = super::sessions::search(q);",
+        "use crate as c;",
+        "use ort as o;",
+        "use std::process::Command as Run;",
+        "use super::embed;",
+        "use crate::{Index, embed};",
+        "use crate::{embed as e};",
+        "ort::init();",
+    ] {
+        assert!(profiles_reach_out(planted).is_some(), "{planted}");
+    }
+    assert_eq!(
+        profiles_reach_out("let v = provider.embed_batch(&texts)?;"),
+        None
+    );
+    for fine in [
+        "use ll_core::embed::EmbeddingProvider;",
+        "/// Lines are embedded with the bundled model.",
+        "let v = provider.embed(text)?;",
+        "pub(crate) fn evidence() {}",
+        "pub(super) fn f() {}",
+        "let sorted = lines.sort();",
+    ] {
+        assert_eq!(profiles_reach_out(fine), None, "{fine}");
+    }
 }
 
 #[test]
@@ -1494,6 +1742,7 @@ fn people_reach_no_model_or_network() {
         "let v = embedder.embed(text);",
         "let r = reranker.rerank(q);",
         "reqwest::blocking::get(u);",
+        "use ll_core::{models::bge_small};",
     ] {
         assert!(reaches_out(planted).is_some(), "{planted}");
     }

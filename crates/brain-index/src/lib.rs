@@ -10,6 +10,7 @@ pub mod files;
 pub mod identity;
 mod links;
 pub mod people;
+pub mod profiles;
 mod recent;
 mod reindex;
 mod search;
