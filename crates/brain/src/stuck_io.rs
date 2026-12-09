@@ -121,8 +121,6 @@ pub fn saw(
             continue;
         };
         let text = format!("{}\n{}", m.title, m.body);
-        // A post taken late, as the start scan takes them, counts from when it was written.
-        let at = at.min(now);
         if let Err(e) = on_post(
             &act,
             &RULES,
@@ -136,7 +134,7 @@ pub fn saw(
         ) {
             eprintln!("stuck: {rel} not taken: {e:#}");
             // The scan from the mark takes its own second, so this post is read again.
-            newest = newest.map(|n| n.min(at));
+            newest = newest.map(|n| n.min(at.min(now)));
         }
     }
     // Marked once every post is taken, so a run that stops short reads them again.

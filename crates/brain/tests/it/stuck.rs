@@ -524,6 +524,22 @@ mod posting {
         assert_eq!(cleared, 0);
     }
 
+    /// A post written after the daemon's clock keeps its id until the mark passes the written
+    /// second, so a start scan that reads it again takes nothing twice.
+    #[test]
+    fn a_post_dated_ahead_keeps_its_id_while_the_scan_still_reads_it() {
+        let h = home();
+        put(&h, NOW, PR_BO);
+        let ahead = post_file(&h, "r", "20261201T050000Z-a.md", "ana", "", "taking #1");
+        saw(&h, &at(1), &[&ahead]);
+        let next = post_file(&h, "r", "20261201T020000Z-b.md", "ana", "", "hello");
+        saw(&h, &at(2), &[&next]);
+        let ids: i64 = db(&h)
+            .query_row("SELECT count(*) FROM post_ids", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ids, 2);
+    }
+
     #[test]
     fn a_post_that_fails_to_be_taken_is_taken_by_the_next_start_scan() {
         let h = home();
@@ -954,6 +970,7 @@ mod raising {
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].anchor, "need:x");
         assert_eq!(s[0].reason, "SetToMove");
+        assert_eq!(s[0].limit, SignedDuration::from_hours(6));
         assert_eq!(holds(&s[0]), vec![hold("SetToMove", "pr:2")]);
         // No hold a read moves is left, so nothing is looked at again.
         assert_eq!((s[0].recheck_at, s[0].rechecks), (None, 0));
@@ -1441,6 +1458,99 @@ mod raising {
         let s = &open(&act)[0];
         assert_eq!(holds(s), vec![hold("OwnerStopped", "pr:1")]);
         assert_eq!(s.reason, "OwnerStopped");
+    }
+
+    /// Puts `key` from `source`, whose OwnerStopped waits have taught a limit of `usually` hours.
+    fn put_learned(act: &Activity, key: &str, source: &str, usually: i64, fields: &str, at: i64) {
+        for n in 0..20 {
+            act.add_wait(
+                "OwnerStopped",
+                source,
+                key,
+                &format!("learn{n}"),
+                SignedDuration::from_hours(usually),
+                t(0),
+            )
+            .unwrap();
+        }
+        let item = parse_item(&format!(
+            r#"{{"key":"{key}","source":"{source}","open":true{fields}}}"#
+        ))
+        .unwrap();
+        put_item(act, &RULES, &item, &format!("{key}@{at}"), t(at)).unwrap();
+    }
+
+    /// A row of the stall's own reason joining it leaves the stall's limit as it was.
+    #[test]
+    fn a_row_of_the_stalls_reason_joining_keeps_its_limit() {
+        let (_d, act) = store();
+        put_learned(&act, "pr:1", "gh", 5, OWNED, 0);
+        put_learned(
+            &act,
+            "pr:2",
+            "jira",
+            9,
+            &format!(r#"{OWNED},"replaces":["pr:1"]"#),
+            1,
+        );
+        assert_eq!(run(&act, t(5)).len(), 1);
+        assert_eq!(open(&act)[0].limit, SignedDuration::from_hours(5));
+        run(&act, t(10));
+        let s = &open(&act)[0];
+        assert_eq!(
+            holds(s),
+            vec![hold("OwnerStopped", "pr:1"), hold("OwnerStopped", "pr:2")]
+        );
+        assert_eq!(s.limit, SignedDuration::from_hours(5));
+    }
+
+    /// Two stalls of one reason that come to share a piece keep the limit of the one at the
+    /// piece's anchor.
+    #[test]
+    fn two_stalls_of_one_reason_joining_keep_the_anchors_limit() {
+        let (_d, act) = store();
+        put_learned(&act, "pr:1", "gh", 5, OWNED, 0);
+        put_learned(&act, "pr:2", "jira", 9, OWNED, 1);
+        assert_eq!(run(&act, t(10)).len(), 2);
+        put(&act, "pr:2", &format!(r#"{OWNED},"replaces":["pr:1"]"#), 11);
+        let s = open(&act);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].anchor, "pr:1");
+        assert_eq!(s[0].limit, SignedDuration::from_hours(5));
+    }
+
+    /// The higher of two joining stalls is the top: when its holds drop in the put that joins
+    /// them, the stall clears, and the lower reason is raised again.
+    #[test]
+    fn a_higher_stall_whose_holds_drop_as_it_joins_clears_the_stall() {
+        let (_d, act) = store();
+        put(&act, "pr:2", r#","next":"person""#, 0);
+        put(&act, "pr:1", OWNED, 1);
+        assert_eq!(run(&act, t(4)).len(), 2);
+        let progress = format!(r#"{OWNED},"replaces":["pr:2"],"progress":"{}""#, t(5));
+        put(&act, "pr:1", &progress, 5);
+        assert!(open(&act).is_empty());
+        assert_eq!(run(&act, t(6)).len(), 1);
+        let s = &open(&act)[0];
+        assert_eq!(s.reason, "WaitsOnPerson");
+        assert_eq!(holds(s), vec![hold("WaitsOnPerson", "pr:2")]);
+    }
+
+    /// A row not yet due waits for its own due, not for the recheck of a stall on its piece.
+    #[test]
+    fn a_row_not_held_is_not_looked_at_when_its_pieces_stall_is() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        assert_eq!(run(&act, t(2)).len(), 1);
+        assert_eq!(open(&act)[0].recheck_at, Some(t(4)));
+        put(
+            &act,
+            "pr:2",
+            r#","next":"owner","owner":"session:b","replaces":["pr:1"]"#,
+            3,
+        );
+        assert_eq!(stuck_at(&act, "pr:1"), Some(t(4)));
+        assert_eq!(stuck_at(&act, "pr:2"), Some(t(5)));
     }
 
     fn need_naming_at(act: &Activity, key: &str) -> Option<Timestamp> {

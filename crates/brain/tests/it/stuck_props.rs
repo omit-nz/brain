@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use brain::stuck::eval::{facts, item_of};
 use brain::stuck::item::{NeedFile, on_need, on_post, parse_item, put_item};
 use brain::stuck::limits::{self, CEILING, SEEN};
-use brain::stuck::rules::{Limit, Move, RULES, held};
+use brain::stuck::rules::{Limit, Move, RULES, Reason, Start, held};
 use brain::stuck::tick::tick;
 use brain_index::activity::Activity;
 use jiff::tz::TimeZone;
@@ -118,9 +118,17 @@ fn stream() -> impl Strategy<Value = Stream> {
     (1..=6usize).prop_flat_map(|items| proptest::collection::vec((0..MINUTES, op(items)), 1..=30))
 }
 
+/// What a put said of an item, to find the next put's moves from the stream alone.
+type Said = (bool, usize, Option<u32>, Option<u32>);
+
 struct Store {
     act: Activity,
     reads: RefCell<BTreeMap<String, Timestamp>>,
+    /// The last put of each key.
+    said: RefCell<BTreeMap<usize, Said>>,
+    /// The newest time the stream itself moved a key by a kind: a put changing `open`, `next`,
+    /// `by` or `progress` from the key's last put. Not `owner`, which a post moves too.
+    moved: RefCell<BTreeMap<(usize, String), Timestamp>>,
 }
 
 impl Store {
@@ -128,6 +136,8 @@ impl Store {
         Store {
             act: Activity::open_memory().unwrap(),
             reads: RefCell::new(BTreeMap::new()),
+            said: RefCell::new(BTreeMap::new()),
+            moved: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -159,6 +169,25 @@ impl Store {
                     "replaces": replaces.iter().map(|r| KEYS[*r]).collect::<Vec<_>>(),
                 });
                 let item = parse_item(&line.to_string()).unwrap();
+                let mut said = self.said.borrow_mut();
+                let was = said.get(key).copied();
+                let now_said = (*open, *next, *by, *progress);
+                if let Some(w) = was {
+                    for (changed, kind) in [
+                        (w.0 != now_said.0, Move::Close),
+                        (w.1 != now_said.1, Move::Next),
+                        (w.2 != now_said.2, Move::By),
+                        (w.3 != now_said.3, Move::Progress),
+                    ] {
+                        if changed {
+                            let m = &mut *self.moved.borrow_mut();
+                            let t = m.entry((*key, kind.name())).or_insert(now);
+                            *t = (*t).max(now);
+                        }
+                    }
+                }
+                said.insert(*key, now_said);
+                drop(said);
                 put_item(&self.act, &RULES, &item, &id, now).unwrap();
             }
             Op::Post { author, name } => {
@@ -212,16 +241,24 @@ impl Store {
     fn replay(stream: &[(u32, Op)]) -> Result<Store, String> {
         let s = Store::new();
         let mut seen = BTreeSet::new();
+        let mut stalls = BTreeSet::new();
         for (n, e) in stream.iter().enumerate() {
             s.apply(n, e);
             for o in s.act.open_stuck().unwrap() {
+                // A stall raised by one row has waited out the limit it stores.
+                let raised = stalls.insert(o.id) && o.holds.len() == 1;
                 for hold in o.holds {
                     let (reason, key, start) = &hold;
                     let rule = RULES
                         .iter()
                         .find(|r| r.reason.name() == *reason)
                         .ok_or("no row")?;
-                    if !seen.contains(&hold) && *start + floor(rule.limit) > at(e.0) {
+                    let limit = if raised && *reason == o.reason {
+                        o.limit
+                    } else {
+                        floor(rule.limit)
+                    };
+                    if !seen.contains(&hold) && *start + limit > at(e.0) {
                         return Err(format!("{reason} on {key} held before its limit at e{n}"));
                     }
                     seen.insert(hold);
@@ -316,6 +353,29 @@ fn invariants(s: &Store) -> Result<(), String> {
                     "{reason} on {key} held from {from}, starts {start}: {o:?}"
                 ));
             }
+            // A row that waits from its latest move starts no earlier than the stream's own
+            // newest move of a kind it lists.
+            let rule = RULES
+                .iter()
+                .find(|r| r.reason.name() == *reason)
+                .ok_or("no row")?;
+            if matches!((rule.when)(&item, &f), Some(Start::Moves))
+                && let Some(i) = KEYS.iter().position(|k| k == key)
+            {
+                for kind in rule.moved_by {
+                    let said = s.moved.borrow().get(&(i, kind.name())).copied();
+                    if said.is_some_and(|m| *from < m) {
+                        return Err(format!(
+                            "{reason} on {key} held from {from}, moved by {kind:?} at {said:?}: {o:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        // The stall's reason is the highest of its holds, so it changes only as its holds do.
+        let top = o.holds.iter().filter_map(|(r, ..)| Reason::parse(r)).min();
+        if top.map(Reason::name).as_deref() != Some(o.reason.as_str()) {
+            return Err(format!("reason is not the top of its holds: {o:?}"));
         }
         // Every stored limit lies between its row's floor and the ceiling.
         let rule = RULES
@@ -328,6 +388,16 @@ fn invariants(s: &Store) -> Result<(), String> {
                 "limit {} outside {floor}..{CEILING}: {o:?}",
                 o.limit
             ));
+        }
+        // A row that waits a fixed time, or none, has exactly that limit, from whichever row the
+        // stall last took its reason from.
+        let exact = match rule.limit {
+            Limit::At => Some(SignedDuration::ZERO),
+            Limit::Fixed(d) => Some(d),
+            Limit::Learned(_) => None,
+        };
+        if exact.is_some_and(|d| d != o.limit) {
+            return Err(format!("limit {} is not {exact:?}: {o:?}", o.limit));
         }
     }
     Ok(())

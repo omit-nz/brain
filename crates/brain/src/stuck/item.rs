@@ -330,6 +330,9 @@ pub fn on_post(
         if !act.take_post(event, at)? {
             return Ok(());
         }
+        // A post taken late, as the start scan takes them, counts from when it was written, never
+        // from a time after now; its id keeps the written time, so it outlives the mark.
+        let at = at.min(now);
         let mut touched = Vec::new();
         for key in ties::named_in(text, &act.open_names()?) {
             let Some(mut it) = stored(act, &key)? else {
