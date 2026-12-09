@@ -1718,10 +1718,10 @@ fn a_purge_behind_a_reader_stays_owed() {
     Store::open(&s.data()).unwrap().remove_feed(feed).unwrap();
     let d = s.daemon(&[SHORT_BUSY]);
     let kept = "a reader kept the log";
-    until(kept, || d.stderr().contains(kept), || d.stderr());
+    until(kept, || d.stderr().contains(kept), || d.timeline());
     assert_eq!(owed(&s), [trace_id("errors", "")]);
     reader.execute_batch("COMMIT").unwrap();
-    until("the purges", || owed(&s).is_empty(), || d.stderr());
+    until("the purges", || owed(&s).is_empty(), || d.timeline());
     assert!(!on_disk(&s, "activity.db").contains("item:errors:zzz"));
 }
 
@@ -1774,17 +1774,17 @@ fn a_removal_behind_a_reader_says_removed_and_owes_the_forget() {
     let (said, error) = Mcp::start(&s.h).text("source_remove", json!({"name": "errors"}));
     assert!(!error, "{said}");
     let line = "source window: ";
-    until(line, || d.stderr().contains(line), || d.stderr());
+    until(line, || d.stderr().contains(line), || d.timeline());
     assert!(
         d.stderr().contains("source window: removed errors"),
         "{}",
         d.stderr()
     );
     let kept = "a reader kept the log";
-    until(kept, || d.stderr().contains(kept), || d.stderr());
+    until(kept, || d.stderr().contains(kept), || d.timeline());
     assert_eq!(owed(&s), [trace_id("errors", "")]);
     reader.execute_batch("COMMIT").unwrap();
-    until("the purges", || owed(&s).is_empty(), || d.stderr());
+    until("the purges", || owed(&s).is_empty(), || d.timeline());
     assert!(!on_disk(&s, brain_index::files::STORE).contains("Title of a"));
 }
 
@@ -1821,10 +1821,10 @@ fn a_source_made_personal_behind_a_reader_owes_the_forget() {
     assert!(forget_owed(&s));
     let d = s.daemon(&[SHORT_BUSY]);
     let kept = "a reader kept the log";
-    until(kept, || d.stderr().contains(kept), || d.stderr());
+    until(kept, || d.stderr().contains(kept), || d.timeline());
     assert!(forget_owed(&s));
     reader.execute_batch("COMMIT").unwrap();
-    until("the forget", || !forget_owed(&s), || d.stderr());
+    until("the forget", || !forget_owed(&s), || d.timeline());
     assert!(!on_disk(&s, brain_index::files::STORE).contains("Order 7"));
 }
 
@@ -1874,13 +1874,13 @@ fn a_busy_store_log_does_not_hold_back_the_trace_purge() {
     let d = s.daemon(&[SHORT_BUSY]);
     // The line `purge_items` says once it has purged and the reader kept the log.
     let kept = "what removed and personal sources held is cleared next pass";
-    until(kept, || d.stderr().contains(kept), || d.stderr());
+    until(kept, || d.stderr().contains(kept), || d.timeline());
     assert_eq!(traced(&s, &gone), 0);
     reader.execute_batch("COMMIT").unwrap();
     until(
         "the purges and the forget",
         || owed(&s).is_empty() && !forget_owed(&s),
-        || d.stderr(),
+        || d.timeline(),
     );
 }
 
