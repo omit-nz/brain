@@ -2005,14 +2005,16 @@ fn brain_index_interrupted_between_feeds_starts_nothing() {
     let s = Sources::new();
     let started = s.dir.path().join("started");
     let locked = s.dir.path().join("locked");
+    let done = s.dir.path().join("done");
     s.add(
         "a-first",
         &format!(
-            "touch '{}'\n{}\n{}\n{}",
+            "touch '{}'\n{}\n{}\n{}\ntouch '{}'",
             started.display(),
             wait_for(&locked),
             record("a", "2026-12-01T09:00:00Z"),
-            cursor("c1")
+            cursor("c1"),
+            done.display()
         ),
         5,
     );
@@ -2028,8 +2030,10 @@ fn brain_index_interrupted_between_feeds_starts_nothing() {
     let lock = s.store();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     fs::write(&locked, "").unwrap();
-    // Several times what the run takes to end, so the interrupt comes while its take waits.
-    std::thread::sleep(Duration::from_secs(1));
+    until("the first run's end", || done.exists(), String::new);
+    // Only its exit and the read of its output are left before the take waits on the lock, which
+    // is thousands of times shorter than this and under the 5 s the store waits for a lock.
+    std::thread::sleep(Duration::from_secs(2));
     interrupt(&brain);
     lock.execute_batch("COMMIT").unwrap();
     let ended = ended_within_20s(&mut brain).expect("brain did not end after the interrupt");
