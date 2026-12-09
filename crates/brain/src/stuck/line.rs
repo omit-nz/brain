@@ -615,6 +615,8 @@ mod tests {
         assert_eq!(keys(&rows(4), 27), "pr:1, pr:2, and 2 more");
         assert_eq!(keys(&rows(4), 22), "pr:1, pr:2, and 2 more");
         assert_eq!(keys(&rows(4), 21), "pr:1, and 3 more");
+        // The first key is shown whatever the room.
+        assert_eq!(keys(&rows(3), 0), "pr:1, and 2 more");
     }
 
     #[test]
