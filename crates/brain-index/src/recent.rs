@@ -41,6 +41,39 @@ pub(crate) fn latest(text: &str) -> Option<Option<String>> {
     Some(Some(words[from..].join(" ")).filter(|t| !t.is_empty()))
 }
 
+const WEEKDAYS: [&str; 7] = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
+/// Whether `text` asks about a time gone: it names a date, a month it was in, a weekday, or says
+/// "yesterday", "ago", "last week", "used to" and the like. Anything else asks about now.
+pub(crate) fn about_past(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|w| {
+            let w = w.to_lowercase();
+            let w = w.trim_end_matches("'s").trim_end_matches("\u{2019}s");
+            w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned()
+        })
+        .collect();
+    let at = |i: usize| words.get(i).map_or("", String::as_str);
+    let then = |w: &str| WEEKDAYS.contains(&w) || brain_note::is_month(w);
+    brain_note::first_date(text).is_some()
+        || (0..words.len()).any(|i| match (at(i), at(i + 1)) {
+            ("yesterday" | "ago" | "previously" | "originally", _) => true,
+            ("in" | "of" | "since", next) => brain_note::is_month(next),
+            ("last", next) => matches!(next, "week" | "month" | "year" | "time") || then(next),
+            ("used", "to") | ("was", "it") | ("were", "they") => true,
+            (w, _) => WEEKDAYS.contains(&w),
+        })
+}
+
 /// The first of a note's candidate dates that has come.
 pub(crate) fn said(candidates: Option<&str>, today: Date) -> Option<Date> {
     candidates?
@@ -249,7 +282,7 @@ pub(crate) fn overtakers<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::latest;
+    use super::{about_past, latest};
 
     #[test]
     fn only_the_trigger_phrases_trigger() {
@@ -300,5 +333,42 @@ mod tests {
             topic("latest decision orchard watering planting direction").as_deref(),
             Some("orchard watering planting direction")
         );
+    }
+
+    #[test]
+    fn a_question_naming_a_past_time_is_about_the_past() {
+        for q in [
+            "what were the contract rates in October",
+            "price on 2026-11-20",
+            "price on 27 Nov 2026",
+            "what did we say on Tuesday",
+            "the plan yesterday",
+            "last week's rota",
+            "the rota last month",
+            "what we used to charge",
+            "was it a flat fee",
+            "the price two weeks ago",
+            "what we charged previously",
+        ] {
+            assert!(about_past(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn a_question_about_now_is_not_about_the_past() {
+        for q in [
+            "what is the price now",
+            "the plan today",
+            "this week's rota",
+            "price offer minimum floor",
+            "may we book the hall",
+            "what did we decide on hall rental",
+            "what were the terms",
+            "the last step of the setup",
+            "meet consent screen before joining a call",
+            "the latest decision on rental",
+        ] {
+            assert!(!about_past(q), "{q}");
+        }
     }
 }

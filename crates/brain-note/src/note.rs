@@ -1,5 +1,6 @@
 use std::path::{Component, Path};
 
+use jiff::tz::TimeZone;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -9,7 +10,7 @@ use crate::frontmatter::{Split, Value, text_of};
 use crate::links::wikilinks;
 use crate::prose::prose;
 use crate::sharing::named_private;
-use crate::vault::Layout;
+use crate::vault::{Layout, POSTED, is_post};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -163,8 +164,13 @@ impl Note {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        let written = get("date")
-            .map(|d| (d, "date"))
+        // A post's moment is read as the day it was where the person is.
+        let posted = get(POSTED)
+            .filter(|_| is_post(rel))
+            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+            .map(|t| (t.to_zoned(TimeZone::system()).date().to_string(), "posted"));
+        let written = posted
+            .or_else(|| get("date").map(|d| (d, "date")))
             .or_else(|| get("created").map(|d| (d, "created")));
         let (dates, said_from) = candidates(
             written.as_ref().map(|(d, key)| (d.as_str(), *key)),
