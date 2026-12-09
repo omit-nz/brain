@@ -112,11 +112,16 @@ impl ChatRef {
 
     /// A number as the company's records write it, `+` and its country code first.
     pub fn number(number: &str) -> anyhow::Result<ChatRef> {
-        let digits: Option<String> = number.trim().strip_prefix('+').map(|rest| {
-            rest.chars()
-                .filter(|c| !matches!(c, ' ' | '-' | '.' | '(' | ')'))
-                .collect()
-        });
+        // A trunk zero in brackets is dialled at home and left out abroad: it is no digit of the number.
+        let digits: Option<String> = number
+            .trim()
+            .strip_prefix('+')
+            .filter(|rest| !rest.contains("(0)"))
+            .map(|rest| {
+                rest.chars()
+                    .filter(|c| !matches!(c, ' ' | '-' | '.' | '(' | ')'))
+                    .collect()
+            });
         match digits {
             Some(digits)
                 if (7..=15).contains(&digits.len())
@@ -310,7 +315,15 @@ fn find(wa: &WaTx, names: &Key, chat: &ChatRef) -> anyhow::Result<Found> {
             return Ok(Found::These(vec![chat_hash(names, &address).to_vec()]));
         }
         ChatRef::Id(id) => {
-            let at = wa.chats()?.into_iter().find(|(c, _)| c.id == *id);
+            let chats = wa.chats()?;
+            // A chat called `#3` is as much meant as the third place: ask which.
+            let called = format!("#{id}");
+            let alike = |c: &WaChat| c.id == *id || c.name.trim().to_lowercase() == called;
+            if chats.iter().filter(|(c, _)| alike(c)).count() > 1 {
+                let chats = chats.into_iter().map(|(c, _)| c).filter(alike).collect();
+                return Ok(Found::Candidates(chats));
+            }
+            let at = chats.into_iter().find(|(c, _)| c.id == *id);
             return Ok(at.map_or(Found::Nothing, |(_, hash)| Found::These(vec![hash])));
         }
         ChatRef::Name(name) => name.to_lowercase(),

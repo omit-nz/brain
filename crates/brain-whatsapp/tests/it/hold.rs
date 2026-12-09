@@ -1739,3 +1739,31 @@ fn an_unlink_that_ends_asks_to_delete_only_what_there_is() {
         Some(WaRequest::Link)
     );
 }
+
+#[test]
+fn a_number_with_a_trunk_zero_in_brackets_is_refused_not_held_as_another_number() {
+    for spelled in [
+        "+44 (0)20 7946 0000",
+        "+64 (0)21 555 0100",
+        "+61(0)412 345 678",
+    ] {
+        assert!(ChatRef::parse(spelled).is_err(), "{spelled}");
+        assert!(ChatRef::number(spelled).is_err(), "{spelled}");
+    }
+}
+
+#[test]
+fn a_chat_named_like_a_place_is_asked_about_not_held_by_the_other_chat_at_that_place() {
+    let h = home();
+    h.chat(1, PN, "Ada", "one");
+    h.chat(2, OTHER, "#1", "two");
+    match h.set("#1", HeldBy::Person, Delete::Now) {
+        HoldOutcome::Candidates(chats) => {
+            let mut ids: Vec<i64> = chats.into_iter().map(|c| c.id).collect();
+            ids.sort();
+            assert_eq!(ids, [1, 2]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!((h.count("wa_holds"), h.count("wa_lines")), (0, 2));
+}
