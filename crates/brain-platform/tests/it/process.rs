@@ -331,15 +331,17 @@ fn a_run_stopped_before_it_starts_never_runs() {
     assert!(!ran_file.exists());
 }
 
-/// Run by `end_in_a_child`: listens for an end request, sends itself SIGTERM held or after a
-/// hold as `BRAIN_TEST_END` says, and prints what it saw if it is still there.
+/// Run by `end_in_a_child`: listens for an end request, sends itself the signal
+/// `BRAIN_TEST_SIGNAL` numbers held or after a hold as `BRAIN_TEST_END` says, and prints what it
+/// saw if it is still there.
 #[test]
 #[ignore]
 fn end_request_child() {
     use brain_platform::process::EndRequest;
+    let signal: i32 = std::env::var("BRAIN_TEST_SIGNAL").unwrap().parse().unwrap();
     let term = || {
-        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
-            .unwrap()
+        let signal = rustix::process::Signal::from_named_raw(signal).unwrap();
+        rustix::process::kill_process(rustix::process::getpid(), signal).unwrap()
     };
     let end = EndRequest::listen().unwrap();
     if std::env::var("BRAIN_TEST_END").unwrap() == "held" {
@@ -360,10 +362,15 @@ fn end_request_child() {
     }
 }
 
-/// `end_request_child` in `mode`: what it printed, and the signal that ended it.
-fn end_in_a_child(mode: &str) -> (String, Option<i32>) {
+/// `end_request_child` in `mode`, sent `signal`: what it printed, and the signal that ended it.
+fn end_in_a_child(mode: &str, signal: i32) -> (String, Option<i32>) {
+    end_in(Command::new(std::env::current_exe().unwrap()), mode, signal)
+}
+
+/// `end_in_a_child` started by `command`, which runs this test binary with what follows it.
+fn end_in(mut command: Command, mode: &str, signal: i32) -> (String, Option<i32>) {
     use std::os::unix::process::ExitStatusExt;
-    let out = Command::new(std::env::current_exe().unwrap())
+    let out = command
         .args([
             "process::end_request_child",
             "--exact",
@@ -371,6 +378,7 @@ fn end_in_a_child(mode: &str) -> (String, Option<i32>) {
             "--nocapture",
         ])
         .env("BRAIN_TEST_END", mode)
+        .env("BRAIN_TEST_SIGNAL", signal.to_string())
         .output()
         .unwrap();
     (String::from_utf8(out.stdout).unwrap(), out.status.signal())
@@ -378,14 +386,32 @@ fn end_in_a_child(mode: &str) -> (String, Option<i32>) {
 
 #[test]
 fn an_end_request_waits_for_a_hold_and_ends_the_process_after_it() {
-    let (printed, signal) = end_in_a_child("held");
+    let (printed, signal) = end_in_a_child("held", 15);
     assert!(printed.contains("asked: true"), "{printed}");
     assert_eq!(signal, Some(15), "{printed}");
 }
 
 #[test]
+fn an_interrupt_or_a_hang_up_is_an_end_request_and_ends_the_process_as_itself() {
+    for sent in [2, 1] {
+        let (printed, signal) = end_in_a_child("held", sent);
+        assert!(printed.contains("asked: true"), "{sent}: {printed}");
+        assert_eq!(signal, Some(sent), "{printed}");
+    }
+}
+
+#[test]
+fn an_ignored_hang_up_stays_ignored() {
+    let mut nohup = Command::new("nohup");
+    nohup.arg(std::env::current_exe().unwrap());
+    let (printed, signal) = end_in(nohup, "held", 1);
+    assert!(printed.contains("asked: false"), "{printed}");
+    assert_eq!(signal, None, "{printed}");
+}
+
+#[test]
 fn an_end_request_with_no_hold_ends_the_process_at_once() {
-    let (printed, signal) = end_in_a_child("after");
+    let (printed, signal) = end_in_a_child("after", 15);
     assert!(!printed.contains("still here"), "{printed}");
     assert_eq!(signal, Some(15), "{printed}");
 }

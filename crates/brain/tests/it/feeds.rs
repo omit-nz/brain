@@ -144,6 +144,24 @@ fn wait_for(go: &Path) -> String {
     )
 }
 
+/// A source that writes its pid to `pid` in one step, then sleeps as that pid outlasting every
+/// wait a test makes.
+fn sleeps_with_pid(pid: &Path) -> String {
+    format!(
+        "echo $$ > '{}.new'\nmv '{0}.new' '{0}'\nexec sleep 300",
+        pid.display()
+    )
+}
+
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
 /// Waits for the daemon to say a line starting `source <name>: <said>`.
 fn said(d: &Daemon, name: &str, said: &str) {
     let line = format!("source {name}: {said}");
@@ -638,26 +656,11 @@ fn a_run_that_panics_is_counted_and_runs_again() {
 fn a_source_running_when_the_daemon_starts_over_is_killed() {
     let s = Sources::new();
     let pid = s.dir.path().join("pid");
-    s.add(
-        "sleeper",
-        &format!(
-            "echo $$ > '{}.new'\nmv '{0}.new' '{0}'\nexec sleep 300",
-            pid.display()
-        ),
-        15,
-    );
+    s.add("sleeper", &sleeps_with_pid(&pid), 15);
     let d = s.daemon(&[]);
     until("the run", || pid.exists(), || d.stderr());
     let pid = fs::read_to_string(&pid).unwrap();
-    let alive = || {
-        std::process::Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    };
-    assert!(alive());
+    assert!(alive(&pid));
     let next = tempfile::tempdir().unwrap();
     s.h.run(&[
         "init",
@@ -671,32 +674,17 @@ fn a_source_running_when_the_daemon_starts_over_is_killed() {
         || d.stderr().contains("starting over"),
         || d.stderr(),
     );
-    until("the source killed", || !alive(), || d.stderr());
+    until("the source killed", || !alive(&pid), || d.stderr());
 }
 
 #[test]
 fn a_stop_ends_every_running_source() {
     let s = Sources::new();
     let pid = s.dir.path().join("pid");
-    s.add(
-        "sleeper",
-        &format!(
-            "echo $$ > '{}.new'\nmv '{0}.new' '{0}'\nexec sleep 300",
-            pid.display()
-        ),
-        15,
-    );
+    s.add("sleeper", &sleeps_with_pid(&pid), 15);
     let mut d = s.daemon(&[]);
     until("the run", || pid.exists(), || d.stderr());
     let pid = fs::read_to_string(&pid).unwrap();
-    let alive = |pid: &str| {
-        std::process::Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    };
     assert!(alive(&pid));
     let daemon = d.pid().to_string();
     assert!(
@@ -727,4 +715,218 @@ fn a_stop_ends_every_running_source() {
     );
     assert!(d.stderr().contains("asked to stop"), "{}", d.stderr());
     assert!(!alive(&pid), "{}", d.stderr());
+}
+
+/// `brain source check` of the script `body`, in a brain that was never set up.
+fn check(body: &str, env: &[(&str, &str)]) -> (Sources, std::process::Output) {
+    let s = Sources {
+        h: Home::new(),
+        dir: tempfile::tempdir().unwrap(),
+    };
+    let script = s.script("source", body);
+    let out =
+        s.h.brain()
+            .args(["source", "check", script.to_str().unwrap()])
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+    (s, out)
+}
+
+#[test]
+fn source_check_prints_standard_error_and_writes_nothing() {
+    let (s, out) = check(
+        &[
+            record("a", "2026-12-01T09:00:00Z"),
+            format!(
+                "echo '{}'",
+                json!({"id": "b", "rev": 1, "at": null, "link": "http://example.com/b"})
+            ),
+            cursor("9"),
+            "echo oops >&2".to_string(),
+        ]
+        .join("\n"),
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("line 2:"), "{stdout}");
+    assert!(stdout.contains("cursor 9"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("oops"), "{stderr}");
+    // The home `Home::brain` gives brain as BRAIN_HOME.
+    assert!(!s.data().exists());
+}
+
+/// The report of a check that ran, its exit asserted: 0 only for a run brain would take.
+fn reported(out: &std::process::Output, taken: bool) -> String {
+    assert_eq!(out.status.success(), taken, "{out:?}");
+    if !taken {
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "brain: this run would not be taken\n"
+        );
+    }
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+#[test]
+fn source_check_reports_each_line_the_cursor_and_how_the_run_ended() {
+    let lines = [
+        json!({"id": "err-1", "rev": 1, "at": "2026-12-01T09:00:00Z",
+               "about": [{"app": "shop"}, {"release": "1.4.2"}],
+               "measures": [{"name": "errors", "value": 3, "unit": "count", "window": "PT1H",
+                             "dims": {}}]}),
+        json!({"id": "err-2", "rev": 1, "at": null, "about": [{"app": "shop"}]}),
+        json!({"id": "err-3", "rev": 1, "at": null, "link": "http://example.com/3"}),
+        json!({"id": "err-4", "rev": 1, "at": null, "colour": "red"}),
+    ];
+    let body: Vec<String> = lines
+        .iter()
+        .map(|l| format!("echo '{l}'"))
+        .chain([cursor("c1")])
+        .collect();
+    let (_, out) = check(&body.join("\n"), &[]);
+    // Held for a brain update by its newer line.
+    assert_eq!(
+        reported(&out, false),
+        "record err-1: at 2026-12-01T09:00:00Z, 2 keys, 1 measure\n\
+         record err-2: at null, 1 key, 0 measures\n\
+         line 3: link is not an https address\n\
+         line 4: what this brain does not know, field colour\n\
+         cursor c1\n\
+         ended: exit code 0\n\
+         nothing was written\n"
+    );
+}
+
+#[test]
+fn source_check_says_how_a_run_that_cannot_be_taken_ended() {
+    let a = record("a", "2026-12-01T09:00:00Z");
+    let (_, out) = check(&a, &[]);
+    assert_eq!(
+        reported(&out, false),
+        "record a: at 2026-12-01T09:00:00Z, 0 keys, 0 measures\n\
+         ended: no cursor line\n\
+         nothing was written\n"
+    );
+    let (_, out) = check(&format!("{a}\n{}\nexit 3", cursor("c1")), &[]);
+    assert_eq!(
+        reported(&out, false),
+        "ended: exit code 3\nnothing was written\n"
+    );
+}
+
+#[test]
+fn source_check_runs_for_the_daemons_time_limit() {
+    // A run that ends well 25 times the limit later, so only the limit can end it.
+    let body = format!("sleep 5\n{}", cursor("c"));
+    let (_, out) = check(&body, &[("BRAIN_TEST_SOURCE_LIMIT_MS", "200")]);
+    assert_eq!(
+        reported(&out, false),
+        "ended: timed out\nnothing was written\n"
+    );
+}
+
+#[test]
+fn source_check_gives_the_source_its_arguments_and_what_the_daemon_gives_it() {
+    let s = Sources {
+        h: Home::new(),
+        dir: tempfile::tempdir().unwrap(),
+    };
+    let script = s.script(
+        "env",
+        &format!("env > LOG\necho \"$@\" >> LOG\n{}", cursor("c")),
+    );
+    let out =
+        s.h.brain()
+            .args([
+                "source",
+                "check",
+                script.to_str().unwrap(),
+                "--replay",
+                "-x",
+            ])
+            .output()
+            .unwrap();
+    reported(&out, true);
+    let logged = s.logged("env");
+    let mut lines: Vec<&str> = logged
+        .lines()
+        .filter(|l| !["PWD=", "SHLVL=", "_="].iter().any(|n| l.starts_with(n)))
+        .filter(|l| !l.starts_with("PATH="))
+        .collect();
+    lines.sort();
+    let home = format!("HOME={}", s.h.user.path().display());
+    assert_eq!(
+        lines,
+        ["--replay -x", "BRAIN_SOURCE_CURSOR=", home.as_str()]
+    );
+}
+
+#[test]
+fn source_check_of_a_program_that_cannot_start_fails() {
+    let h = Home::new();
+    let missing = h.user.path().join("no-such-program");
+    let out = h
+        .brain()
+        .args(["source", "check", missing.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "brain: could not start: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn source_check_interrupted_ends_its_source() {
+    use std::os::unix::process::ExitStatusExt;
+    let s = Sources {
+        h: Home::new(),
+        dir: tempfile::tempdir().unwrap(),
+    };
+    let pid = s.dir.path().join("pid");
+    let script = s.script("sleeper", &sleeps_with_pid(&pid));
+    let mut brain =
+        s.h.command()
+            .args(["source", "check", script.to_str().unwrap()])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+    until("the run", || pid.exists(), String::new);
+    let pid = fs::read_to_string(&pid).unwrap();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-INT", &brain.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let interrupted = Instant::now();
+    let ended = loop {
+        if let Some(ended) = brain.try_wait().unwrap() {
+            break Some(ended);
+        }
+        if interrupted.elapsed() >= Duration::from_secs(20) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let left = alive(&pid);
+    // However it failed, nothing the test started runs on.
+    if ended.is_none() {
+        let _ = brain.kill();
+        let _ = brain.wait();
+    }
+    if left {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", pid.trim()])
+            .status();
+    }
+    let ended = ended.expect("brain did not end after the interrupt");
+    assert!(!left, "the source outlived the check");
+    // Ended by the interrupt itself, as a shell expects of an interrupted program.
+    assert_eq!(ended.signal(), Some(2));
 }

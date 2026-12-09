@@ -5,17 +5,19 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
 use anyhow::Context;
 use brain::out::terminal;
-use brain_index::items::{self, End, FLOOD, Outcome, Run, read_run};
+use brain_index::items::{self, End, FLOOD, Line, Outcome, Run, read_run};
 use brain_index::store::{Feed, SOURCES, Store};
 use brain_platform::process::{self, Ended, Ran, Stderr, Stop};
 use jiff::Timestamp;
 
+use crate::cli::plural;
 use crate::daemon::test_ms;
 
 /// No source runs more often than every this many minutes.
@@ -48,6 +50,81 @@ pub fn env(home: &Path, cursor: Option<&str>) -> Vec<(&'static str, OsString)> {
     let mut env = process::system_env(home);
     env.push(("BRAIN_SOURCE_CURSOR", cursor.unwrap_or_default().into()));
     env
+}
+
+/// How long a source's run may take, which a debug build lets `BRAIN_TEST_SOURCE_LIMIT_MS` set.
+fn limit() -> Duration {
+    test_ms("BRAIN_TEST_SOURCE_LIMIT_MS").unwrap_or(LIMIT)
+}
+
+/// What a run that ended printed, read with `key`; how it ended when that was not exit code 0.
+fn read(ran: Ran, key: &[u8; 32]) -> Result<Run, End> {
+    match ran.ended {
+        Ended::Exit(0) => String::from_utf8(ran.stdout)
+            .map(|out| read_run(&out, key))
+            .map_err(|_| End::Unreadable),
+        Ended::Exit(code) => Err(End::Exit(code)),
+        Ended::Signal => Err(End::Signal),
+        Ended::TimedOut => Err(End::TimedOut),
+        Ended::TooMuchOutput => Err(End::TooMuchOutput),
+    }
+}
+
+/// Runs `command` once as the daemon runs a source, with its standard error shown, and says what
+/// brain would take of it, and whether it would take the run. It opens no store and writes
+/// nothing. Interrupted, it ends the source and then itself, as the interrupt would.
+pub fn check(command: &[String], home: &Path) -> anyhow::Result<(String, bool)> {
+    let end = process::EndRequest::listen().context("listening for an interrupt")?;
+    let _held = end.hold();
+    let stop = Stop::default();
+    let over = AtomicBool::new(false);
+    let ran = thread::scope(|scope| {
+        // A stop once the run is over does nothing, so one path serves the run ending either way.
+        scope.spawn(|| {
+            while !over.load(Ordering::SeqCst) && !end.asked() {
+                thread::sleep(Duration::from_millis(50));
+            }
+            stop.now();
+        });
+        let ran = process::run_child(command, &env(home, None), limit(), Stderr::Inherit, &stop);
+        over.store(true, Ordering::SeqCst);
+        ran
+    })
+    .with_context(|| End::NotStarted.to_string())?;
+    // Nothing read here is kept, so its content hashes need no store's key.
+    let mut report = Vec::new();
+    let (ended, taken) = match read(ran, &[0; 32]) {
+        Ok(run) => {
+            let held = items::held(&run.lines).is_some();
+            for line in run.lines {
+                report.push(match line {
+                    Line::Record(r) => format!(
+                        "record {}: at {}, {}, {}",
+                        r.id,
+                        r.at.map_or("null".into(), |at| at.to_string()),
+                        plural(r.about.len(), "key"),
+                        plural(r.measures.len(), "measure"),
+                    ),
+                    Line::Bad { line, why } => format!("line {line}: {why}"),
+                    Line::Newer { line, what } => {
+                        format!("line {line}: what this brain does not know, {what}")
+                    }
+                });
+            }
+            match run.cursor {
+                Some(cursor) => {
+                    report.push(format!("cursor {cursor}"));
+                    // A run is read only when it exited with 0.
+                    (End::Exit(0), !held)
+                }
+                None => (End::NoCursor, false),
+            }
+        }
+        Err(end) => (end, false),
+    };
+    report.push(format!("ended: {ended}"));
+    report.push("nothing was written".into());
+    Ok((report.join("\n"), taken))
 }
 
 /// The length of one of `every_mins`' minutes.
@@ -192,23 +269,12 @@ impl Runner {
         self.running.insert(feed.id, stop.clone());
         let env = env(&self.home, feed.cursor.as_deref());
         let sent = self.sent.clone();
-        let limit = test_ms("BRAIN_TEST_SOURCE_LIMIT_MS").unwrap_or(LIMIT);
+        let limit = limit();
         thread::spawn(move || {
             let ran = || {
                 let ran = match process::run_child(&feed.command, &env, limit, Stderr::Drop, &stop)
                 {
-                    Ok(Ran {
-                        ended: Ended::Exit(0),
-                        stdout,
-                    }) => String::from_utf8(stdout)
-                        .map(|out| read_run(&out, &key))
-                        .map_err(|_| End::Unreadable),
-                    Ok(Ran { ended, .. }) => Err(match ended {
-                        Ended::Exit(code) => End::Exit(code),
-                        Ended::Signal => End::Signal,
-                        Ended::TimedOut => End::TimedOut,
-                        Ended::TooMuchOutput => End::TooMuchOutput,
-                    }),
+                    Ok(ran) => read(ran, &key),
                     Err(e) => {
                         say(&feed.name, &format!("{}: {e}", End::NotStarted));
                         Err(End::NotStarted)

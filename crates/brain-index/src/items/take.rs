@@ -67,6 +67,15 @@ impl fmt::Display for End {
     }
 }
 
+/// What a run printed that this brain does not know, which holds the whole run for a brain
+/// update: its first newer line's.
+pub fn held(lines: &[Line]) -> Option<&str> {
+    lines.iter().find_map(|line| match line {
+        Line::Newer { what, .. } => Some(what.as_str()),
+        _ => None,
+    })
+}
+
 /// Takes the run of `feed` that started from the cursor `started_from`: `None`, and nothing
 /// written, when the feed is gone or its cursor has moved since. `version` is this brain's, kept
 /// when the run is held as newer than it.
@@ -79,14 +88,15 @@ pub fn take(
     now: Timestamp,
 ) -> anyhow::Result<Option<Outcome>> {
     let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
-    let held: Option<(Option<String>, bool)> = tx
+    let feed_row: Option<(Option<String>, bool)> = tx
         .query_row(
             "SELECT cursor, personal FROM feeds WHERE id = ?1",
             [feed],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some((_, personal)) = held.filter(|(cursor, _)| cursor.as_deref() == started_from) else {
+    let Some((_, personal)) = feed_row.filter(|(cursor, _)| cursor.as_deref() == started_from)
+    else {
         return Ok(None);
     };
     let ran = ran.and_then(|run| run.cursor.map(|c| (run.lines, c)).ok_or(End::NoCursor));
@@ -98,16 +108,13 @@ pub fn take(
             )?;
             Outcome::Failed(end)
         }
-        Ok((lines, cursor)) => match lines.iter().find_map(|line| match line {
-            Line::Newer { what, .. } => Some(what),
-            _ => None,
-        }) {
+        Ok((lines, cursor)) => match held(&lines) {
             Some(what) => {
                 tx.execute(
                     "UPDATE feeds SET held_newer = ?2 WHERE id = ?1",
                     params![feed, version],
                 )?;
-                Outcome::HeldNewer(what.clone())
+                Outcome::HeldNewer(what.to_owned())
             }
             None => {
                 let key = store.item_key()?;

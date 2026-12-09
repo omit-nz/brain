@@ -325,6 +325,7 @@ dependencies = [
  "anyhow",
  "directories",
  "jiff",
+ "libc",
  "rustix",
  "signal-hook",
  "tempfile",

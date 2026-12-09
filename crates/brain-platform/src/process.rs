@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -39,13 +39,27 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
     }
 }
 
-/// A request that this process end: SIGTERM on Unix, which `brain stop` sends through launchd.
-/// While a `Hold` lasts, a request only marks itself `asked`, so the holder can stop what it
-/// started; at any other time, and once a hold ends after one came, the process ends as the
-/// request would end it.
+/// A request that this process end: on Unix SIGTERM, which `brain stop` sends through launchd,
+/// SIGINT from Ctrl-C, or SIGHUP from a closed terminal. While a `Hold` lasts, a request only
+/// marks itself `asked`, so the holder can stop what it started; at any other time, and once a
+/// hold ends after one came, the process ends as the request would end it. A signal this process
+/// was started ignoring, as `nohup` ignores SIGHUP, stays ignored.
 pub struct EndRequest {
-    asked: Arc<AtomicBool>,
+    /// The signal that asked, 0 until one did.
+    asked: Arc<AtomicUsize>,
     at_once: Arc<AtomicBool>,
+}
+
+/// Whether `signal` is ignored, as this process was started or has set it.
+#[cfg(unix)]
+fn ignored(signal: std::ffi::c_int) -> io::Result<bool> {
+    let mut held = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+    // SAFETY: with no new action given, `sigaction` only writes the current one into `held`.
+    if unsafe { libc::sigaction(signal, std::ptr::null(), held.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `sigaction` succeeded, so it wrote the whole struct.
+    Ok(unsafe { held.assume_init() }.sa_sigaction == libc::SIG_IGN)
 }
 
 /// Defers an `EndRequest` while it lives.
@@ -55,20 +69,26 @@ impl EndRequest {
     /// Windows sends no SIGTERM: a stopped program there is ended outright.
     pub fn listen() -> io::Result<EndRequest> {
         let request = EndRequest {
-            asked: Arc::new(AtomicBool::new(false)),
+            asked: Arc::new(AtomicUsize::new(0)),
             at_once: Arc::new(AtomicBool::new(true)),
         };
         #[cfg(unix)]
-        {
-            use signal_hook::consts::SIGTERM;
-            signal_hook::flag::register_conditional_default(SIGTERM, request.at_once.clone())?;
-            signal_hook::flag::register(SIGTERM, request.asked.clone())?;
+        for signal in [
+            signal_hook::consts::SIGTERM,
+            signal_hook::consts::SIGINT,
+            signal_hook::consts::SIGHUP,
+        ] {
+            if ignored(signal)? {
+                continue;
+            }
+            signal_hook::flag::register_conditional_default(signal, request.at_once.clone())?;
+            signal_hook::flag::register_usize(signal, request.asked.clone(), signal as usize)?;
         }
         Ok(request)
     }
 
     pub fn asked(&self) -> bool {
-        self.asked.load(Ordering::SeqCst)
+        self.asked.load(Ordering::SeqCst) != 0
     }
 
     pub fn hold(&self) -> Hold<'_> {
@@ -83,8 +103,9 @@ impl Drop for Hold<'_> {
         // A request the holder did not get to is not lost.
         #[cfg(unix)]
         if self.0.asked() {
-            signal_hook::low_level::emulate_default_handler(signal_hook::consts::SIGTERM)
-                .expect("SIGTERM has a default action");
+            let signal = self.0.asked.load(Ordering::SeqCst) as std::ffi::c_int;
+            signal_hook::low_level::emulate_default_handler(signal)
+                .expect("every signal an end request listens for has a default action");
         }
     }
 }

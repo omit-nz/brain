@@ -7,7 +7,7 @@ use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
-use brain_platform::dirs::Dirs;
+use brain_platform::dirs::{Dirs, home_folder};
 use brain_platform::fs::Lock;
 use brain_platform::process::spawn_alone;
 use brain_platform::service::{self, Launchctl};
@@ -24,6 +24,7 @@ use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
+use crate::feeds;
 use crate::gaps;
 use crate::hours_bridge;
 use crate::hours_cmd;
@@ -231,6 +232,11 @@ enum Command {
     Share {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
+    },
+    /// Sources: programs that print what a service says, for brain to take.
+    Source {
+        #[command(subcommand)]
+        action: SourceAction,
     },
     /// What the index holds.
     Status {
@@ -516,6 +522,16 @@ enum MeetingsAction {
 }
 
 #[derive(Subcommand)]
+enum SourceAction {
+    /// Run a source's command once and show what brain would take of it, and its standard
+    /// error; nothing is written.
+    Check {
+        #[arg(required = true, trailing_var_arg = true)]
+        command: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum SetupAction {
     /// Turn brain's reminder to run setup off or on.
     Reminders { state: Switch },
@@ -730,6 +746,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
+        Command::Source {
+            action: SourceAction::Check { command },
+        } => {
+            let (report, taken) = feeds::check(&command, &home_folder()?)?;
+            println!("{}", terminal(&report));
+            anyhow::ensure!(taken, "this run would not be taken");
+            Ok(())
+        }
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -1582,7 +1606,7 @@ fn launchctl() -> anyhow::Result<Launchctl> {
     Ok(Launchctl {
         program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
-        home: std::env::home_dir().context("no home folder for the launch agent")?,
+        home: home_folder()?,
         brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
     })
 }

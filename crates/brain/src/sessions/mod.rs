@@ -15,7 +15,7 @@ pub use brain_index::sessions::{DAYS, Switch as Recorded};
 use brain_index::sessions::{
     Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
 };
-use brain_platform::dirs::Dirs;
+use brain_platform::dirs::{Dirs, home_folder};
 use brain_platform::fs::{Privacy, archive_name, is_link, rename_within, write_atomic};
 use clap::{Args, Subcommand};
 use jiff::civil::Date;
@@ -108,7 +108,7 @@ pub struct DeleteArgs {
 
 /// Where Claude Code keeps its sessions.
 pub fn projects() -> anyhow::Result<PathBuf> {
-    let home = std::env::home_dir().context("this computer names no home folder")?;
+    let home = home_folder()?;
     Ok(home.join(".claude").join("projects"))
 }
 

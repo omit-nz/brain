@@ -20,7 +20,7 @@ use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
-use brain_platform::dirs::Dirs;
+use brain_platform::dirs::{Dirs, home_folder};
 use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::process;
 use brain_report::Event;
@@ -525,7 +525,7 @@ fn serve(
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
-    let home = std::env::home_dir().context("this computer names no home folder")?;
+    let home = home_folder()?;
     // Taken before the runner, so it ends after the runner has stopped every source it started.
     let _stop_held = end.hold();
     let mut runner = feeds::Runner::start(home, env!("CARGO_PKG_VERSION"));
