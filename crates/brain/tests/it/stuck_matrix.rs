@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use brain::stuck::item::{NeedFile, on_need, on_post, parse_item, put_item};
 use brain::stuck::line::{holds_of, stall_line};
-use brain::stuck::rules::{Limit, Move, RULES, Reason, Rule};
+use brain::stuck::rules::{Limit, Move, RULES, Reason, Rule, To};
 use brain::stuck::tick::tick;
 use brain_index::activity::{Activity, Stuck};
 use jiff::tz::TimeZone;
@@ -947,6 +947,24 @@ fn mutants() -> Vec<(String, Vec<Rule>)> {
             Limit::At => Limit::Fixed(SignedDuration::from_hours(1)),
         };
         out.push((format!("{name} limit"), table(i, Rule { limit, ..*r })));
+        let raised_to = match r.raised_to {
+            To::Owner => To::Person,
+            To::Person | To::Next => To::Owner,
+        };
+        out.push((
+            format!("{name} raised_to"),
+            table(i, Rule { raised_to, ..*r }),
+        ));
+        out.push((
+            format!("{name} action"),
+            table(
+                i,
+                Rule {
+                    action: "do nothing",
+                    ..*r
+                },
+            ),
+        ));
     }
     out
 }
@@ -960,7 +978,7 @@ fn every_row_mutant_is_killed_by_the_matrix() {
         .iter()
         .find(|r| r.reason == Reason::SourceSilent)
         .unwrap();
-    let mut named: BTreeSet<String> = ["when", "limit"]
+    let mut named: BTreeSet<String> = ["when", "limit", "raised_to", "action"]
         .iter()
         .map(|m| format!("SourceSilent {m}"))
         .chain(
