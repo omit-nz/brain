@@ -522,3 +522,143 @@ fn a_note_nobody_owns_is_open() {
         .collect();
     assert_eq!(left, ["nobody.md"], "the notes a heading leaves open");
 }
+
+/// Two notes a pass has recorded, by their store ids, and the history rows cleared so a test
+/// writes its own.
+fn two_held() -> (Fixture, Uuid, Uuid) {
+    let f = Fixture::new();
+    f.put("a.md", "widget plan price NZ$900\n");
+    f.put("b.md", "widget plan price NZ$1,200\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let id = |path: &str| -> Uuid {
+        f.store()
+            .query_row("SELECT id FROM notes WHERE path = ?1", [path], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let (a, b) = (id("a.md"), id("b.md"));
+    f.store().execute("DELETE FROM history", []).unwrap();
+    (f, a, b)
+}
+
+fn history(f: &Fixture, id: i64, note: &Uuid, what: &str) {
+    let who = if what == "told" { "command" } else { "pass" };
+    f.store()
+        .execute(
+            "INSERT INTO history(id, note, at, what, who) VALUES (?1, ?2, '2026-12-09T00:00:00Z', ?3, ?4)",
+            rusqlite::params![id, note.to_string(), what, who],
+        )
+        .unwrap();
+}
+
+fn row(f: &Fixture, from: &Uuid, to: &Uuid) -> Option<(String, String)> {
+    use rusqlite::OptionalExtension;
+    f.store()
+        .query_row(
+            "SELECT \"by\", state FROM supersessions WHERE from_note = ?1 AND to_note = ?2",
+            [from.to_string(), to.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .unwrap()
+}
+
+#[test]
+fn touched_since_reads_each_note_once_past_the_mark() {
+    let (f, a, b) = two_held();
+    history(&f, 1, &a, "new");
+    history(&f, 2, &b, "new");
+    history(&f, 3, &a, "changed");
+    history(&f, 4, &b, "told");
+    let s = open(&f);
+    assert_eq!(s.touched_since(0, 1).unwrap(), vec![(2, b)]);
+    assert_eq!(s.touched_since(2, 5).unwrap(), vec![(3, a)]);
+    assert_eq!(s.touched_since(3, 5).unwrap(), vec![]);
+    let mut seen = Vec::new();
+    let mut mark = 0;
+    while let Some(&(id, note)) = s.touched_since(mark, 1).unwrap().first() {
+        seen.push(note);
+        mark = id;
+    }
+    assert_eq!(seen, vec![b, a]);
+}
+
+#[test]
+fn write_proposals_is_one_transaction() {
+    let (f, a, b) = two_held();
+    let mut s = open(&f);
+    s.link(&a, Link::Supersedes, &b, now()).unwrap();
+    s.refuse(&b, &a, now()).unwrap();
+    s.write_proposals(&[(a, b)], &[(a, b), (b, a)], 7, now())
+        .unwrap();
+    assert_eq!(row(&f, &a, &b), Some(("command".into(), "accepted".into())));
+    assert_eq!(row(&f, &b, &a), Some(("command".into(), "refused".into())));
+    assert_eq!(
+        s.meta(brain_index::store::PROPOSALS_READ)
+            .unwrap()
+            .as_deref(),
+        Some("7")
+    );
+
+    let (f, a, b) = two_held();
+    let mut s = open(&f);
+    s.write_proposals(&[(b, a)], &[], 3, now()).unwrap();
+    assert_eq!(
+        row(&f, &b, &a),
+        Some(("proposal".into(), "proposed".into()))
+    );
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM history"),
+        0,
+        "a proposal is no command"
+    );
+    s.write_proposals(&[(b, a)], &[], 3, now()).unwrap();
+    assert_eq!(count(&f, "SELECT count(*) FROM supersessions"), 1);
+    s.write_proposals(&[], &[(b, a)], 4, now()).unwrap();
+    assert_eq!(row(&f, &b, &a), None);
+}
+
+#[test]
+fn refuse_turns_a_proposal_refused_and_writes_one_told_row() {
+    let (f, a, b) = two_held();
+    let mut s = open(&f);
+    s.write_proposals(&[(b, a)], &[], 0, now()).unwrap();
+    s.refuse(&b, &a, now()).unwrap();
+    s.refuse(&b, &a, now()).unwrap();
+    assert_eq!(row(&f, &b, &a), Some(("command".into(), "refused".into())));
+    assert_eq!(
+        count(
+            &f,
+            "SELECT count(*) FROM history WHERE what = 'told' AND who = 'command'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn refuse_needs_both_notes_held() {
+    let (f, a, _) = two_held();
+    let mut s = open(&f);
+    let err = s.refuse(&a, &Uuid::now_v7(), now()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("brain has no record"),
+        "{err:#}"
+    );
+    assert!(s.refuse(&a, &a, now()).is_err());
+}
+
+#[test]
+fn proposals_owed_follows_the_watermark() {
+    let (f, a, b) = two_held();
+    let mut s = open(&f);
+    assert!(!s.proposals_owed().unwrap(), "no history, nothing owed");
+    history(&f, 1, &a, "new");
+    history(&f, 2, &b, "new");
+    assert!(s.proposals_owed().unwrap());
+    s.write_proposals(&[], &[], 2, now()).unwrap();
+    assert!(!s.proposals_owed().unwrap());
+}

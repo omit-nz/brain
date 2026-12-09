@@ -26,6 +26,8 @@ use crate::vaults::{self, Recognised};
 const SHARE_OFFS: &str = "share.offs";
 /// The days a restored store never saw, as `<the copy's day> <the restore's day>`.
 pub(crate) const RESTORED_GAP: &str = "restored.gap";
+/// The last history row the proposal pass has read.
+pub const PROPOSALS_READ: &str = "proposals.read";
 /// The notice the upgrade leaves of the notes a release before the shared folder shared only
 /// because they said nothing.
 pub const SILENT_SHARED: &str = "silent_shared";
