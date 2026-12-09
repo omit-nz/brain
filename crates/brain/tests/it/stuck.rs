@@ -278,6 +278,24 @@ fn one_unreadable_need_stops_nothing() {
 }
 
 #[test]
+fn each_by_change_of_a_need_records_its_wait() {
+    let h = home();
+    let dir = h.vault.path().join("needs");
+    fs::create_dir_all(&dir).unwrap();
+    let need = |by: &str| {
+        let text = format!("---\ntitle: x\nreview: 2026-12-20\nby: {by}\nstatus: open\n---\n");
+        fs::write(dir.join("x.md"), text).unwrap();
+    };
+    need("2026-12-02");
+    saw(&h, NOW, &["needs/x.md"]);
+    need("2026-12-04");
+    saw(&h, "2026-12-03T00:00:00Z", &["needs/x.md"]);
+    need("2026-12-06");
+    saw(&h, "2026-12-05T00:00:00Z", &["needs/x.md"]);
+    assert_eq!(waits(&h, "PastDate", "brain").len(), 2);
+}
+
+#[test]
 fn two_need_files_differing_by_md_are_two_items() {
     let h = home();
     let dir = h.vault.path().join("needs");
@@ -631,6 +649,19 @@ mod raising {
 
     fn open(act: &Activity) -> Vec<Stuck> {
         act.open_stuck().unwrap()
+    }
+
+    /// Chosen (chief of staff, 9 Dec): a tick with the clock gone back finds nothing due on a
+    /// lone stall's piece, so the stall stays and nothing is raised twice.
+    #[test]
+    fn a_tick_with_the_clock_back_keeps_a_lone_stall() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"anyone""#, 0);
+        run(&act, t(7));
+        let first = open(&act);
+        assert_eq!(first.len(), 1);
+        assert!(run(&act, t(3)).is_empty());
+        assert_eq!(open(&act), first);
     }
 
     fn holds(s: &Stuck) -> Vec<(String, String)> {

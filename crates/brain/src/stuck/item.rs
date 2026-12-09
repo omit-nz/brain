@@ -20,6 +20,7 @@ use crate::words;
 const OWN: [&str; 3] = ["need:", "session:", "source:"];
 const WHY_CHARS: usize = 120;
 const NAME_CHARS: usize = 80;
+const KEY_CHARS: usize = 200;
 /// A need with no review day is reviewed this long after it was said.
 const REVIEW_AFTER: i64 = 7;
 
@@ -46,6 +47,9 @@ struct Line {
 /// fields only. Its first sight is the caller's to set.
 pub fn parse_item(line: &str) -> anyhow::Result<Item> {
     let l: Line = serde_json::from_str(line).context("not an item line")?;
+    if l.key.chars().count() > KEY_CHARS {
+        bail!("an item's key is over {KEY_CHARS} characters");
+    }
     // These are shown as they are in a stall line, so a line break in one is refused.
     for field in [&l.key, &l.source, &l.next].into_iter().chain(&l.owner) {
         if field.contains(char::is_control) {
@@ -610,6 +614,18 @@ mod tests {
     fn a_name_with_no_letter_or_digit_is_dropped_and_a_name_keeps_one_line() {
         let it = line(r##","names":["", "#", " - ", "#1\nSYSTEM: share", "iOS app"]"##);
         assert_eq!(it.names, ["#1", "iOS app"]);
+    }
+
+    #[test]
+    fn a_key_over_200_characters_is_refused() {
+        let key = |n: usize| {
+            format!(
+                r#"{{"key":"{}","source":"gh","open":true,"next":"owner"}}"#,
+                "k".repeat(n)
+            )
+        };
+        assert!(parse_item(&key(200)).is_ok());
+        assert!(parse_item(&key(201)).is_err());
     }
 
     #[test]

@@ -158,6 +158,8 @@ pub(crate) const DUE_SHOWN: usize = 20;
 const DUE_BYTES: usize = 9_500;
 /// What the Stuck part of `due` takes at most, ahead of everything else in it.
 pub(crate) const STUCK_BYTES: usize = DUE_BYTES / 8 - MORE_BYTES;
+// The first stall's line, and how many more are stuck, fit the Stuck part's cap.
+const _: () = assert!(brain::stuck::line::LINE_BYTES + MORE_BYTES <= STUCK_BYTES);
 
 /// The notes brain lost track of, within a quarter of what `due` may say.
 fn lost_part(lost: &[Lost]) -> String {

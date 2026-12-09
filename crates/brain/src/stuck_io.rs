@@ -155,10 +155,11 @@ pub fn saw(
         };
         let event = match &file {
             Some(f) => format!(
-                "{key} {} {} {}",
+                "{key} {} {} {} {}",
                 f.status,
                 f.review.as_deref().unwrap_or_default(),
-                f.closed_at.as_deref().unwrap_or_default()
+                f.closed_at.as_deref().unwrap_or_default(),
+                f.by.as_deref().unwrap_or_default()
             ),
             None => format!("{key} removed"),
         };

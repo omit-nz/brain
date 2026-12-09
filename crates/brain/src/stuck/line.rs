@@ -70,10 +70,20 @@ fn words(h: &Hold, me: &str) -> String {
     fill(r.words, h, me)
 }
 
+/// An item's owner as a raise names it. A private item names only a session owner, never a
+/// party, as its key and names are kept back.
+fn owner(h: &Hold, me: &str) -> String {
+    match h.row.owner.as_deref() {
+        None => me.to_string(),
+        Some(o) if o.starts_with("session:") || !h.row.no_ai => session_name(o).to_string(),
+        Some(_) => "its owner".to_string(),
+    }
+}
+
 fn fill(text: &str, h: &Hold, me: &str) -> String {
-    let owner = h.row.owner.as_deref().map(session_name).unwrap_or(me);
+    let owner = owner(h, me);
     let day = |t: Timestamp| t.strftime("%Y-%m-%d").to_string();
-    text.replace("{owner}", owner)
+    text.replace("{owner}", &owner)
         .replace("{me}", me)
         .replace("{by}", &h.row.by.map(day).unwrap_or_default())
         .replace(
@@ -93,20 +103,16 @@ fn fill(text: &str, h: &Hold, me: &str) -> String {
 
 /// Who must act on `h`, as its row's `raised_to` says.
 fn who(h: &Hold, me: &str) -> String {
-    let owner = || {
-        h.row
-            .owner
-            .as_deref()
-            .map(session_name)
-            .unwrap_or(me)
-            .to_string()
-    };
     match h.reason.rule().raised_to {
         To::Person => me.to_string(),
-        To::Owner => owner(),
+        To::Owner => owner(h, me),
         To::Next => match h.row.next.as_str() {
             "person" => me.to_string(),
-            n => n.strip_prefix("party:").map_or_else(owner, str::to_string),
+            n => match n.strip_prefix("party:") {
+                None => owner(h, me),
+                Some(_) if h.row.no_ai => "the party it waits on".to_string(),
+                Some(party) => party.to_string(),
+            },
         },
     }
 }
@@ -116,14 +122,34 @@ pub fn persons(holds: &[Hold], me: &str) -> bool {
     holds.first().is_some_and(|h| who(h, me) == me)
 }
 
-fn keys(holds: &[Hold]) -> String {
+/// The keys of `holds` as shown, as many as fit in `room` bytes after the first, then how many
+/// more.
+fn keys(holds: &[Hold], room: usize) -> String {
     let mut seen: Vec<&WorkRow> = Vec::new();
     for h in holds {
         if !seen.iter().any(|r| r.key == h.row.key) {
             seen.push(&h.row);
         }
     }
-    seen.into_iter().map(shown).collect::<Vec<_>>().join(", ")
+    let mut out = String::new();
+    for (i, row) in seen.iter().enumerate() {
+        let key = shown(row);
+        let after = seen.len() - i - 1;
+        let tail = if after > 0 {
+            format!(", and {after} more").len()
+        } else {
+            0
+        };
+        if i > 0 && out.len() + 2 + key.len() + tail > room {
+            out.push_str(&format!(", and {} more", seen.len() - i));
+            return out;
+        }
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&key);
+    }
+    out
 }
 
 /// The holds with the stall's own reason first.
@@ -133,7 +159,11 @@ fn ordered(s: &Stuck, holds: &[Hold]) -> Vec<Hold> {
     out
 }
 
-/// The full line for one stall.
+/// What a stall's line is held to by cutting its key list, inside the Stuck part's cap of `due`
+/// with room for how many more are stuck.
+pub const LINE_BYTES: usize = 1_000;
+
+/// The full line for one stall, its key list cut to fit `LINE_BYTES`.
 pub fn stall_line(
     s: &Stuck,
     holds: &[Hold],
@@ -150,9 +180,8 @@ pub fn stall_line(
         Some(u) => format!("usually moves within {}", span(u)),
         None => "no usual wait known yet".to_string(),
     };
-    let mut line = format!(
-        "Stuck: {}. {}, still for {}; {usual}. {} to act: {}.",
-        keys(&holds),
+    let mut rest = format!(
+        "{}, still for {}; {usual}. {} to act: {}.",
         capital(&words(top, me)),
         span(waited),
         who(top, me),
@@ -160,16 +189,18 @@ pub fn stall_line(
     );
     let also: Vec<String> = holds[1..].iter().map(|h| words(h, me)).collect();
     if !also.is_empty() {
-        line.push_str(&format!(" Also: {}.", also.join("; ")));
+        rest.push_str(&format!(" Also: {}.", also.join("; ")));
     }
     if let Some(why) = holds
         .iter()
         .filter(|h| !h.row.no_ai)
         .find_map(|h| h.row.why.clone())
     {
-        line.push_str(&format!(" Why: {why}."));
+        rest.push_str(&format!(" Why: {why}."));
     }
-    line
+    // Only the key list is cut, so the rest of the line is always said in full.
+    let room = LINE_BYTES.saturating_sub("Stuck: . ".len() + rest.len());
+    format!("Stuck: {}. {rest}", keys(&holds, room))
 }
 
 fn capital(s: &str) -> String {
@@ -226,7 +257,7 @@ pub fn stall_json(s: &Stuck, holds: &[Hold], me: &str) -> serde_json::Value {
     let holds = ordered(s, holds);
     let top = holds.first();
     serde_json::json!({
-        "keys": keys(&holds),
+        "keys": keys(&holds, usize::MAX),
         "reason": s.reason,
         "since": (s.at - s.waited).to_string(),
         "raised_to": top.map(|h| who(h, me)),
@@ -246,7 +277,7 @@ pub fn stuck_part(stalls: &[Shown], me: &str, cap: usize, now: Timestamp) -> Str
             let holds = ordered(s, holds);
             format!(
                 "{}: {}.",
-                keys(&holds),
+                keys(&holds, usize::MAX),
                 holds.first().map(|h| words(h, me)).unwrap_or_default()
             )
         };
@@ -398,6 +429,31 @@ mod tests {
     }
 
     #[test]
+    fn a_no_ai_item_names_no_owner_or_party_but_its_session() {
+        let mut owned = row("crm:42", Some("Jane Doe"), &[]);
+        owned.no_ai = true;
+        owned.next = "anyone".into();
+        let mut waits = row("crm:43", None, &[]);
+        waits.no_ai = true;
+        waits.next = "party:acme".into();
+        for (reason, r) in [("SetToMove", owned), ("PastDate", waits)] {
+            let holds = vec![hold(reason, r)];
+            let s = stall(1, reason, t(10), &holds);
+            let shown = format!(
+                "{} {}",
+                stall_line(&s, &holds, None, "robin", t(12)),
+                stall_json(&s, &holds, "robin")
+            );
+            assert!(
+                !shown.contains("Jane") && !shown.contains("acme"),
+                "{shown}"
+            );
+        }
+        let (s, holds) = private();
+        assert!(stall_line(&s, &holds, None, "robin", t(12)).contains("gym to act"));
+    }
+
+    #[test]
     fn a_replaced_line_names_the_replacer() {
         let mut held = hold("Replaced", row("pr:1", Some("session:gym"), &[]));
         held.replacer = Some(row("pr:2", None, &["#2"]));
@@ -497,6 +553,25 @@ mod tests {
                 "pr:a: its owner gym stopped reading."
             ]
         );
+    }
+
+    #[test]
+    fn a_stall_of_many_long_keys_cuts_its_key_list_to_fit() {
+        let name = "n".repeat(80);
+        let holds: Vec<Hold> = (0..15)
+            .map(|n| {
+                hold(
+                    "SetToMove",
+                    row(&format!("{}{n}", "k".repeat(198)), None, &[&name]),
+                )
+            })
+            .collect();
+        let s = stall(1, "SetToMove", t(10), &holds);
+        let line = stall_line(&s, &holds, None, "robin", t(12));
+        assert!(line.len() <= LINE_BYTES, "{}", line.len());
+        assert!(line.contains(" more. Set to move"), "{line}");
+        let part = stuck_part(&[(s, holds, None)], "robin", LINE_BYTES, t(12));
+        assert!(part.len() <= LINE_BYTES + 1, "{}", part.len());
     }
 
     #[test]
