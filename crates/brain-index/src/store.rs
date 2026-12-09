@@ -264,16 +264,23 @@ impl Store {
         self.notify(kind, text)
     }
 
-    /// Takes the notice `kind` back, said or not: what it told no longer holds.
+    /// Takes the notice `kind` back, said or not: what it told no longer holds. Nothing is
+    /// written when nothing is held, so a loop that withdraws every turn takes no write lock.
     pub fn withdraw(&self, kind: &str) -> anyhow::Result<()> {
-        self.conn.execute(
-            "DELETE FROM meta WHERE key IN (?1, ?2, ?3)",
-            [
-                notice_key(kind),
-                said_key(kind, Door::Status),
-                said_key(kind, Door::Session),
-            ],
+        let keys = [
+            notice_key(kind),
+            said_key(kind, Door::Status),
+            said_key(kind, Door::Session),
+        ];
+        let held: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key IN (?1, ?2, ?3))",
+            keys.clone(),
+            |r| r.get(0),
         )?;
+        if held {
+            self.conn
+                .execute("DELETE FROM meta WHERE key IN (?1, ?2, ?3)", keys)?;
+        }
         Ok(())
     }
 
