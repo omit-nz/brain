@@ -1864,7 +1864,8 @@ fn a_busy_store_log_does_not_hold_back_the_trace_purge() {
     assert!(forget_owed(&s));
     assert_eq!(traced(&s, &gone), 1);
     let d = s.daemon(&[]);
-    let kept = "a reader kept the log";
+    // The line `purge_items` says once it has purged and the reader kept the log.
+    let kept = "what removed and personal sources held is cleared next pass";
     until(kept, || d.stderr().contains(kept), || d.stderr());
     assert_eq!(traced(&s, &gone), 0);
     reader.execute_batch("COMMIT").unwrap();
