@@ -443,3 +443,28 @@ fn a_copy_under_a_differently_cased_memory_folder_is_withheld() {
     assert_eq!(idx.note_count().unwrap(), 0);
     assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
 }
+
+/// An index built before posts were dated reads each post again, though its file is unchanged.
+#[test]
+fn an_old_index_rereads_an_unchanged_post() {
+    let f = Fixture::new();
+    let post = "rooms/r/20261120T100000Z-bond.md";
+    f.put(
+        post,
+        "---\nroom: r\nauthor: a\nposted: 2026-11-20T10:00:00Z\ntitle: bond\n---\nbond fee\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.store()
+        .execute("UPDATE notes SET said = NULL", [])
+        .unwrap();
+    f.sql()
+        .execute("UPDATE meta SET value = '13' WHERE key = 'rules'", [])
+        .unwrap();
+    f.pass(&mut idx);
+    let said: Option<String> = f
+        .store()
+        .query_row("SELECT said FROM notes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(said.as_deref().map(|s| &s[..10]), Some("2026-11-20"));
+}

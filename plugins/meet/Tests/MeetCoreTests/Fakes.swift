@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 
 @testable import MeetCore
 
@@ -15,6 +16,7 @@ final class FakeTerminal: Terminal, @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [String]
     private var lines: [String] = []
+    private var statuses = 0
     private var continuation: AsyncStream<Key>.Continuation?
     let interactive: Bool
     /// Pressed as soon as brain meet listens.
@@ -39,8 +41,18 @@ final class FakeTerminal: Terminal, @unchecked Sendable {
         }
     }
 
+    /// A step that never comes ends the run as a failure, not a hang.
     func status(_ line: String) {
         say(line)
+        let count = lock.withLock {
+            statuses += 1
+            return statuses
+        }
+        guard count <= 1000 else {
+            Issue.record("brain meet ticked 1000 times and the test never stopped it")
+            press(.stop)
+            return
+        }
         onStatus?(line, self)
     }
 
@@ -61,6 +73,7 @@ final class FakeCapture: Capture, @unchecked Sendable {
     private let lock = NSLock()
     var events: [CaptureEvent] = []
     var fails = false
+    private var send: (@Sendable (CaptureEvent) -> Void)?
     private(set) var starts = 0
     private(set) var stops = 0
     /// What `session.json` held when capture began and when it stopped.
@@ -83,7 +96,13 @@ final class FakeCapture: Capture, @unchecked Sendable {
         if fails { throw NoDevice() }
         try Data("synthetic".utf8).write(to: you)
         try Data("synthetic".utf8).write(to: them)
+        lock.withLock { self.send = send }
         for event in events { send(event) }
+    }
+
+    /// An event arriving after capture has begun.
+    func emit(_ event: CaptureEvent) {
+        lock.withLock { send }?(event)
     }
 
     func stop() async {

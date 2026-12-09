@@ -12,6 +12,7 @@ mod item_index;
 pub mod items;
 mod links;
 pub mod people;
+pub mod profiles;
 mod recent;
 mod reindex;
 mod search;

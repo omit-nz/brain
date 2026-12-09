@@ -13,7 +13,7 @@ use crate::connect;
 const FOLDER: &str = "claude-plugin";
 
 /// Each file's template and where it goes in the folder.
-const FILES: [(&str, &str); 9] = [
+const FILES: [(&str, &str); 10] = [
     (
         ".claude-plugin/marketplace.json",
         include_str!("../../../plugin/marketplace.json"),
@@ -25,6 +25,10 @@ const FILES: [(&str, &str); 9] = [
     (
         "brain/hooks/hooks.json",
         include_str!("../../../plugin/hooks.json"),
+    ),
+    (
+        "brain/monitors/monitors.json",
+        include_str!("../../../plugin/monitors.json"),
     ),
     (
         "brain/skills/brain/SKILL.md",

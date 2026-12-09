@@ -271,6 +271,10 @@ enum Command {
     /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
     #[command(hide = true)]
     PluginRefresh,
+    /// What brain's Claude Code plugin starts in each session: one line a post in each room the
+    /// session joined, which wakes it.
+    #[command(hide = true)]
+    Listen,
 }
 
 #[derive(Args)]
@@ -687,6 +691,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
             let hours = brain_hours::Hours::open(&dirs.data)?;
@@ -1279,6 +1284,7 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
                     "changed": h.changed.map(|d| d.to_string()),
                     "first_seen": h.first_seen.to_string(),
                     "overtaken_by": h.overtaken_by,
+                    "older_than": h.older_than,
                     "source_newer": newer.is_some(),
                 })
             })
@@ -1322,10 +1328,15 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
             .as_ref()
             .map(|by| format!("\n    overtaken by {by}"))
             .unwrap_or_default();
+        let older = h
+            .older_than
+            .as_ref()
+            .map(|newer| format!("\n    newer on this subject: {newer}"))
+            .unwrap_or_default();
         println!(
             "{}",
             terminal(&format!(
-                "{}  ({}{said}{changed})\n    {}{overtaken}{stale}",
+                "{}  ({}{said}{changed})\n    {}{overtaken}{older}{stale}",
                 h.title, h.path, h.snippet
             ))
         );

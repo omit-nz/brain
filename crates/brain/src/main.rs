@@ -28,6 +28,7 @@ mod people;
 mod plugin;
 mod post_write;
 mod requests;
+mod push;
 mod room;
 mod room_watch;
 mod runtime;
