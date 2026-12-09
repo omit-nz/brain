@@ -14,8 +14,9 @@ from `brain stuck rules`, never from the fixture.
 With --cases it replays a JSON-lines file, a case a line:
 {"id", "keys", "events": [Event], "expected": {"reason", "at"}}, an Event being the fixture's
 (`{"at", "put" | "post" | "need" | "read"}`), its `at` hours from 2026-12-01T00:00:00Z or a
-timestamp. It exits 1 on a case not raised under its reason at its time, and on a malformed line,
-naming the line.
+timestamp. It exits 1 on a case not open under its reason once ticked at its time (so a stall raised
+earlier passes: the case proves the reason, the fixtures prove the time), and on a malformed
+line or event, or an event the binary refuses, naming the line.
 
 Every run has its own HOME and BRAIN_HOME and no launchd, so nothing of whoever runs it is read
 or changed, and it refuses a --cases file inside the real data folder. Without --binary it builds
@@ -259,15 +260,21 @@ def run_cases(binary, root, rules, path):
             expected_at = when(case["expected"]["at"])
             for event in case["events"]:
                 when(event["at"])
+                if not any(k in event for k in ("put", "post", "need", "read")):
+                    raise ValueError(f"an event is one of put, post, need or read: {event}")
         except (ValueError, KeyError, TypeError) as e:
             print(f"FAIL line {n}: {e}")
             return 1
-        cases.append((case, expected_at))
-    for n, (case, expected_at) in enumerate(cases):
+        cases.append((n, case, expected_at))
+    for i, (n, case, expected_at) in enumerate(cases):
         want = case["expected"]["reason"]
-        b = Brain(binary, root / f"case-{n}")
-        b.play(case["events"])
-        b.tick(expected_at)
+        b = Brain(binary, root / f"case-{i}")
+        try:
+            b.play(case["events"])
+            b.tick(expected_at)
+        except (RuntimeError, KeyError, ValueError) as e:
+            print(f"FAIL line {n}: {e}")
+            return 1
         under = [s[2] for s in b.open_stalls() if any(k in case["keys"] for k in
                                                        (h[1] for h in s[5]))]
         check(case["id"], want in under, f"raised under {under or 'nothing'}, want {want}")

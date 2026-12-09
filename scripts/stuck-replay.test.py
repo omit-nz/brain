@@ -92,6 +92,18 @@ with tempfile.TemporaryDirectory() as tmp:
     code, said = replay(user, "--cases", str(cases))
     check("an unknown reason is named and fails", code == 1 and "line 1" in said, said)
 
+    bad = {**CASE, "events": [{"at": 0, "bogus": {}}]}
+    cases.write_text(json.dumps(CASE) + "\n" + json.dumps(bad) + "\n")
+    code, said = replay(user, "--cases", str(cases))
+    check("a case with an unknown event kind is named by line and fails, with no traceback",
+          code == 1 and "line 2" in said and "Traceback" not in said and "ok   " not in said, said)
+
+    refused = {**CASE, "events": [{"at": 0, "put": {"key": "pr:12", "bogus": 1}}]}
+    cases.write_text(json.dumps(refused) + "\n")
+    code, said = replay(user, "--cases", str(cases))
+    check("an event the binary refuses is named by line and fails, with no traceback",
+          code == 1 and "line 1" in said and "Traceback" not in said, said)
+
     real = root / "real"
     (real / "data").mkdir(parents=True)
     inside = real / "data/cases.jsonl"
