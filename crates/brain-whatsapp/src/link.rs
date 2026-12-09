@@ -42,7 +42,7 @@ const CODE_FILE: &str = "whatsapp-code.svg";
 
 const QUESTION: &str = "brain will read your direct and group chats, what you send and what \
 others send you, as your email does, and see that calls came in. It never sends, replies or marks \
-anything read. The chats are kept on this computer, where your AI can search them, and the people \
+anything read, though people who message you may see it delivered while your phone is off. The chats are kept on this computer, where your AI can search them, and the people \
 you chat with are not asked. Disappearing messages are kept. You get recent history, not \
 everything.\n\n\
 Every chat is read unless you keep it out: after the scan you tick the ones to keep out, and you \

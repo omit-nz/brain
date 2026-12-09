@@ -714,6 +714,7 @@ async fn window_text_names_the_ban_risk_and_what_is_read() {
         "what you send and what others send you",
         "calls",
         "never sends, replies or marks anything read",
+        "people who message you may see it delivered while your phone is off",
         "Disappearing messages are kept",
         "recent history, not everything",
         // Who may read it, and who is not asked.
