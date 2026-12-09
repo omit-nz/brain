@@ -1,9 +1,6 @@
 #[cfg(not(target_os = "macos"))]
 use brain_platform::dialog::ask;
-use brain_platform::dialog::{
-    Ask, can_ask, osascript_args, osascript_file_args, reading_words_from_file, supported,
-    words_to_file,
-};
+use brain_platform::dialog::{Ask, can_ask, osascript_args, osascript_file_args, supported};
 
 #[test]
 fn the_script_does_not_depend_on_the_text() {
@@ -105,6 +102,7 @@ fn no_word_of_a_window_is_an_argument_of_osascript() {
 #[cfg(unix)]
 #[test]
 fn the_words_wait_in_a_file_only_their_owner_reads() {
+    use brain_platform::dialog::words_to_file;
     use std::os::unix::fs::PermissionsExt;
     let items = ["Dana Fox".to_string()];
     let asked = osascript_args(&Ask::Pick {
@@ -156,6 +154,7 @@ fn the_words_read_from_the_file_arrive_as_they_were_written() {
 #[cfg(target_os = "macos")]
 #[test]
 fn every_window_script_compiles() {
+    use brain_platform::dialog::reading_words_from_file;
     let items = ["one".to_string()];
     let path = std::path::Path::new("/nonexistent.svg");
     let all = [
