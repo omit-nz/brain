@@ -1590,17 +1590,31 @@ fn due(
 fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let index = reader(dirs, &config)?;
-    let path = match uuid::Uuid::parse_str(target) {
-        Ok(id) => index
-            .path_of(&id)?
-            .with_context(|| format!("no indexed note has id {id}; run `brain index`"))?,
-        Err(_) => target.to_string(),
+    let (path, index) = match uuid::Uuid::parse_str(target) {
+        Ok(id) => {
+            let index = reader(dirs, &config)?;
+            let path = index
+                .path_of(&id)?
+                .with_context(|| format!("no indexed note has id {id}; run `brain index`"))?;
+            (path, Some(index))
+        }
+        // A path is read from the vault, which needs no index; only its tied items do.
+        Err(_) => match reader(dirs, &config) {
+            Ok(index) => (target.to_string(), Some(index)),
+            Err(why) => {
+                eprintln!("brain: no tied items are shown: {why:#}");
+                (target.to_string(), None)
+            }
+        },
     };
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
-    let tied = match index.lookup(target)? {
+    let tied = match index
+        .map(|index| index.lookup(target))
+        .transpose()?
+        .flatten()
+    {
         Some(noted) => items::tied(&store::Store::open(&dirs.data)?, &noted.note)?,
         None => Vec::new(),
     };

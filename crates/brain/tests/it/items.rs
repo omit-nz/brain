@@ -599,6 +599,58 @@ fn a_reply_naming_items_is_traced_by_item() {
     assert_eq!(sources, ["item:errors:e1"]);
 }
 
+/// An id the store holds as `trace_id` makes it, whatever the fence made of it on the way out.
+#[test]
+fn an_item_id_with_markup_is_traced_as_the_store_holds_it() {
+    let h = with_note();
+    take(&h, "errors", false, &[errors("plain", 60, 5.0)]);
+    // The record reader refuses such an id, so the store is made to hold one.
+    let odd = "a&b<c>\"d";
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute("UPDATE items SET source_id = ?1", [odd])
+        .unwrap();
+    let mut m = Mcp::start(&h);
+    let (said, _) = m.text("measures", json!({"name": "errors"}));
+    assert_eq!(
+        ids(&said),
+        ["item:errors:a&amp;b&lt;c&gt;&quot;d"],
+        "{said}"
+    );
+    drop(m);
+    let traces = rusqlite::Connection::open(data(&h).join(brain_reflex::TRACES)).unwrap();
+    let sources: Vec<String> = traces
+        .prepare("SELECT source FROM span_sources")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(sources, [brain_index::items::trace_id("errors", odd)]);
+}
+
+#[test]
+fn a_path_is_shown_before_any_index_exists() {
+    let h = Home::new();
+    h.init();
+    h.put("early.md", "written before any index\n");
+    // `init` makes an empty index; the daemon has not yet made a current one.
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = h.index_db().into_os_string();
+        file.push(suffix);
+        let _ = std::fs::remove_file(file);
+    }
+    assert!(!h.index_db().exists());
+    let out = h.brain().args(["show", "early.md"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "written before any index\n"
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("no tied items are shown"), "{said}");
+}
+
 #[test]
 fn an_unknown_date_is_never_the_latest() {
     let h = with_note();

@@ -11,6 +11,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use brain::fence::unescape;
 use brain_index::Index;
 use brain_platform::dirs::Dirs;
 use brain_reflex::TRACES;
@@ -166,11 +167,12 @@ fn named(reply: &str) -> Vec<String> {
         .filter_map(|rest| rest.get(..36)?.parse().ok())
         .collect();
     let sessions: BTreeSet<String> = sessions.collect();
-    // An item's id is a trace source as it stands, and one reply names an item once per point.
+    // An item's id is traced as `trace_id` makes it, which the fence escaped, and one reply names an
+    // item once per point.
     let items: BTreeSet<String> = reply
         .split("<item id=\"")
         .skip(1)
-        .filter_map(|rest| Some(rest.split_once('"')?.0.to_owned()))
+        .filter_map(|rest| Some(unescape(rest.split_once('"')?.0)))
         .collect();
     let notes = ids.iter().map(|id| format!("note:{id}"));
     notes.chain(sessions).chain(items).collect()
@@ -243,6 +245,13 @@ mod tests {
     fn an_item_named_by_many_points_is_one_source() {
         let reply = "<item id=\"item:a:x\" source=\"a\">m</item>\n<item id=\"item:b:y\">m</item>\n<item id=\"item:a:x\">m</item>\n&lt;item id=&quot;item:c:z&quot;";
         assert_eq!(named(reply), ["item:a:x", "item:b:y"]);
+    }
+
+    /// The fence escapes an id, and a trace names it as `trace_id` does.
+    #[test]
+    fn an_item_id_with_markup_is_traced_unescaped() {
+        let reply = "<item id=\"item:a:x&amp;y&lt;z&gt;&quot;\" source=\"a\">m</item>";
+        assert_eq!(named(reply), ["item:a:x&y<z>\""]);
     }
 
     #[test]

@@ -21,6 +21,14 @@ pub fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// What `escape` made of text that held no control or hidden character: the text itself.
+pub fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+}
+
 pub fn attrs(id: uuid::Uuid, path: &str, title: &str, kind: Option<Kind>) -> String {
     let mut a = format!(
         " id=\"{id}\" path=\"{}\" title=\"{}\"",
@@ -56,4 +64,15 @@ pub fn cut(body: &str, room: usize) -> String {
     out.truncate(at);
     out.push_str("...");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{escape, unescape};
+
+    #[test]
+    fn unescape_undoes_escape_and_reads_an_entity_once() {
+        let text = "a&b<c>d\"e &amp; &lt;";
+        assert_eq!(unescape(&escape(text)), text);
+    }
 }
