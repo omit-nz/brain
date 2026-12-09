@@ -35,6 +35,7 @@ mod setup;
 mod share;
 mod slips;
 mod stuck;
+mod stuck_matrix;
 mod tls;
 mod tutorial;
 mod update;

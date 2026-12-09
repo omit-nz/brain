@@ -1,0 +1,619 @@
+[
+ {
+  "row": "OwnerStopped",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "owner": "session:ana"
+    }
+   }
+  ],
+  "due_from": 0,
+  "moving": [
+   {
+    "at": 1,
+    "read": "ana",
+    "move": "Read"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "owner": "session:ben"
+    },
+    "move": "Owner"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "progress": "2026-12-01T01:00:00Z"
+    },
+    "move": "Progress"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": false,
+     "next": "owner",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 1,
+   "put": {
+    "key": "booking:job-7",
+    "source": "calendar",
+    "open": true,
+    "next": "owner",
+    "names": [
+     "job-7"
+    ],
+    "why": "moved to the morning slot"
+   }
+  },
+  "second": [
+   {
+    "at": 1,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "by": "2026-12-01T09:00:00Z"
+    }
+   }
+  ],
+  "claimed": "job-7"
+ },
+ {
+  "row": "WaitsOnPerson",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "person",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    }
+   }
+  ],
+  "due_from": 0,
+  "moving": [
+   {
+    "at": 0.5,
+    "need": {
+     "stem": "job-7-ask",
+     "status": "open",
+     "said": "2026-12-01",
+     "text": "book the sparky for job-7"
+    },
+    "move": "NeedNaming"
+   },
+   {
+    "at": 0.5,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "person",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "progress": "2026-12-01T00:30:00Z"
+    },
+    "move": "Progress"
+   },
+   {
+    "at": 0.5,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": false,
+     "next": "person",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 0.5,
+   "put": {
+    "key": "booking:job-7",
+    "source": "calendar",
+    "open": true,
+    "next": "person",
+    "names": [
+     "job-7"
+    ],
+    "why": "moved to the morning slot"
+   }
+  },
+  "second": [
+   {
+    "at": 0.5,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "person",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "by": "2026-12-01T09:00:00Z"
+    }
+   }
+  ],
+  "claimed": "job-7"
+ },
+ {
+  "row": "AskWent",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "person",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    }
+   },
+   {
+    "at": 1,
+    "need": {
+     "stem": "job-7-ask",
+     "status": "open",
+     "said": "2026-12-01",
+     "text": "book the sparky for job-7"
+    }
+   },
+   {
+    "at": 30,
+    "need": {
+     "stem": "job-7-ask",
+     "status": "done",
+     "closed_by": "answer",
+     "closed_at": "2026-12-02",
+     "said": "2026-12-01",
+     "text": "book the sparky for job-7"
+    }
+   }
+  ],
+  "due_from": 24,
+  "moving": [
+   {
+    "at": 31,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": false,
+     "next": "person",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    },
+    "move": "Close"
+   },
+   {
+    "at": 31,
+    "need": {
+     "stem": "job-7-ask-again",
+     "status": "open",
+     "said": "2026-12-02",
+     "text": "book the sparky for job-7"
+    },
+    "move": "NeedNaming"
+   }
+  ],
+  "still": {
+   "at": 31,
+   "put": {
+    "key": "booking:job-7",
+    "source": "calendar",
+    "open": true,
+    "next": "person",
+    "names": [
+     "job-7"
+    ],
+    "why": "moved to the morning slot"
+   }
+  },
+  "second": [
+   {
+    "at": 31,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "person",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "by": "2026-12-02T09:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "SetToMove",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    }
+   }
+  ],
+  "due_from": 0,
+  "moving": [
+   {
+    "at": 1,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "progress": "2026-12-01T01:00:00Z"
+    },
+    "move": "Progress"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    },
+    "move": "Next"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": false,
+     "next": "anyone",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 1,
+   "put": {
+    "key": "booking:job-7",
+    "source": "calendar",
+    "open": true,
+    "next": "anyone",
+    "names": [
+     "job-7"
+    ],
+    "why": "moved to the morning slot"
+   }
+  },
+  "second": [
+   {
+    "at": 1,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "by": "2026-12-01T03:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "PastDate",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "sparky",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "by": "2026-12-01T05:00:00Z"
+    }
+   }
+  ],
+  "due_from": 0,
+  "due_at": 5,
+  "moving": [
+   {
+    "at": 4,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": false,
+     "next": "sparky",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "by": "2026-12-01T05:00:00Z"
+    },
+    "move": "Close"
+   },
+   {
+    "at": 4,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "sparky",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "by": "2026-12-02T05:00:00Z"
+    },
+    "move": "By"
+   }
+  ],
+  "still": {
+   "at": 4,
+   "put": {
+    "key": "booking:job-7",
+    "source": "calendar",
+    "open": true,
+    "next": "sparky",
+    "names": [
+     "job-7"
+    ],
+    "why": "moved to the morning slot",
+    "by": "2026-12-01T05:00:00Z"
+   }
+  },
+  "second": [
+   {
+    "at": 4,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "by": "2026-12-01T05:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "Replaced",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    }
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "booking:job-9",
+     "source": "calendar",
+     "open": true,
+     "next": "owner",
+     "replaces": [
+      "booking:job-7"
+     ],
+     "why": "moved to the morning slot"
+    }
+   }
+  ],
+  "due_from": 1,
+  "moving": [
+   {
+    "at": 2,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": false,
+     "next": "owner",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 2,
+   "put": {
+    "key": "booking:job-7",
+    "source": "calendar",
+    "open": true,
+    "next": "owner",
+    "names": [
+     "job-7"
+    ],
+    "why": "moved to the morning slot"
+   }
+  },
+  "second": [
+   {
+    "at": 2,
+    "put": {
+     "key": "booking:job-7",
+     "source": "calendar",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "job-7"
+     ],
+     "why": "electrician for the switchboard swap",
+     "by": "2026-12-01T09:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "AskedLongAgo",
+  "setup": [
+   {
+    "at": 0,
+    "need": {
+     "stem": "job-7-ask-again",
+     "status": "open",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "text": "is job-7 still on"
+    }
+   }
+  ],
+  "due_from": 0,
+  "due_at": 72,
+  "moving": [
+   {
+    "at": 60,
+    "need": {
+     "stem": "job-7-ask-again",
+     "status": "done",
+     "closed_by": "answer",
+     "closed_at": "2026-12-03",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "text": "is job-7 still on"
+    },
+    "move": "Answer"
+   },
+   {
+    "at": 60,
+    "need": {
+     "stem": "job-7-ask-again",
+     "status": "done",
+     "closed_by": "expired",
+     "closed_at": "2026-12-03",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "text": "is job-7 still on"
+    },
+    "move": "Close"
+   },
+   {
+    "at": 60,
+    "need": {
+     "stem": "job-7-ask-again",
+     "status": "open",
+     "said": "2026-12-01",
+     "review": "2026-12-05",
+     "text": "is job-7 still on"
+    },
+    "move": "By"
+   }
+  ],
+  "still": {
+   "at": 60,
+   "need": {
+    "stem": "job-7-ask-again",
+    "status": "open",
+    "said": "2026-12-01",
+    "review": "2026-12-04",
+    "text": "is job-7 still on (asked in the room)"
+   }
+  },
+  "second": [
+   {
+    "at": 60,
+    "need": {
+     "stem": "job-7-ask-again",
+     "status": "open",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "by": "2026-12-02",
+     "text": "is job-7 still on"
+    }
+   }
+  ]
+ }
+]

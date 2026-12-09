@@ -1,0 +1,619 @@
+[
+ {
+  "row": "OwnerStopped",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "owner": "session:ana"
+    }
+   }
+  ],
+  "due_from": 0,
+  "moving": [
+   {
+    "at": 1,
+    "read": "ana",
+    "move": "Read"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "owner": "session:ben"
+    },
+    "move": "Owner"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "progress": "2026-12-01T01:00:00Z"
+    },
+    "move": "Progress"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": false,
+     "next": "owner",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 1,
+   "put": {
+    "key": "order:po-118",
+    "source": "supplier",
+    "open": true,
+    "next": "owner",
+    "names": [
+     "po-118"
+    ],
+    "why": "supplier confirmed stock"
+   }
+  },
+  "second": [
+   {
+    "at": 1,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "by": "2026-12-01T09:00:00Z"
+    }
+   }
+  ],
+  "claimed": "po-118"
+ },
+ {
+  "row": "WaitsOnPerson",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "person",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    }
+   }
+  ],
+  "due_from": 0,
+  "moving": [
+   {
+    "at": 0.5,
+    "need": {
+     "stem": "po-118-ask",
+     "status": "open",
+     "said": "2026-12-01",
+     "text": "confirm delivery of po-118"
+    },
+    "move": "NeedNaming"
+   },
+   {
+    "at": 0.5,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "person",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "progress": "2026-12-01T00:30:00Z"
+    },
+    "move": "Progress"
+   },
+   {
+    "at": 0.5,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": false,
+     "next": "person",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 0.5,
+   "put": {
+    "key": "order:po-118",
+    "source": "supplier",
+    "open": true,
+    "next": "person",
+    "names": [
+     "po-118"
+    ],
+    "why": "supplier confirmed stock"
+   }
+  },
+  "second": [
+   {
+    "at": 0.5,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "person",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "by": "2026-12-01T09:00:00Z"
+    }
+   }
+  ],
+  "claimed": "po-118"
+ },
+ {
+  "row": "AskWent",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "person",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    }
+   },
+   {
+    "at": 1,
+    "need": {
+     "stem": "po-118-ask",
+     "status": "open",
+     "said": "2026-12-01",
+     "text": "confirm delivery of po-118"
+    }
+   },
+   {
+    "at": 30,
+    "need": {
+     "stem": "po-118-ask",
+     "status": "done",
+     "closed_by": "answer",
+     "closed_at": "2026-12-02",
+     "said": "2026-12-01",
+     "text": "confirm delivery of po-118"
+    }
+   }
+  ],
+  "due_from": 24,
+  "moving": [
+   {
+    "at": 31,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": false,
+     "next": "person",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    },
+    "move": "Close"
+   },
+   {
+    "at": 31,
+    "need": {
+     "stem": "po-118-ask-again",
+     "status": "open",
+     "said": "2026-12-02",
+     "text": "confirm delivery of po-118"
+    },
+    "move": "NeedNaming"
+   }
+  ],
+  "still": {
+   "at": 31,
+   "put": {
+    "key": "order:po-118",
+    "source": "supplier",
+    "open": true,
+    "next": "person",
+    "names": [
+     "po-118"
+    ],
+    "why": "supplier confirmed stock"
+   }
+  },
+  "second": [
+   {
+    "at": 31,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "person",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "by": "2026-12-02T09:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "SetToMove",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    }
+   }
+  ],
+  "due_from": 0,
+  "moving": [
+   {
+    "at": 1,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "progress": "2026-12-01T01:00:00Z"
+    },
+    "move": "Progress"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    },
+    "move": "Next"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": false,
+     "next": "anyone",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 1,
+   "put": {
+    "key": "order:po-118",
+    "source": "supplier",
+    "open": true,
+    "next": "anyone",
+    "names": [
+     "po-118"
+    ],
+    "why": "supplier confirmed stock"
+   }
+  },
+  "second": [
+   {
+    "at": 1,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "by": "2026-12-01T03:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "PastDate",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "timber-yard",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "by": "2026-12-01T05:00:00Z"
+    }
+   }
+  ],
+  "due_from": 0,
+  "due_at": 5,
+  "moving": [
+   {
+    "at": 4,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": false,
+     "next": "timber-yard",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "by": "2026-12-01T05:00:00Z"
+    },
+    "move": "Close"
+   },
+   {
+    "at": 4,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "timber-yard",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "by": "2026-12-02T05:00:00Z"
+    },
+    "move": "By"
+   }
+  ],
+  "still": {
+   "at": 4,
+   "put": {
+    "key": "order:po-118",
+    "source": "supplier",
+    "open": true,
+    "next": "timber-yard",
+    "names": [
+     "po-118"
+    ],
+    "why": "supplier confirmed stock",
+    "by": "2026-12-01T05:00:00Z"
+   }
+  },
+  "second": [
+   {
+    "at": 4,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "by": "2026-12-01T05:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "Replaced",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    }
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "order:po-121",
+     "source": "supplier",
+     "open": true,
+     "next": "owner",
+     "replaces": [
+      "order:po-118"
+     ],
+     "why": "supplier confirmed stock"
+    }
+   }
+  ],
+  "due_from": 1,
+  "moving": [
+   {
+    "at": 2,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": false,
+     "next": "owner",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 2,
+   "put": {
+    "key": "order:po-118",
+    "source": "supplier",
+    "open": true,
+    "next": "owner",
+    "names": [
+     "po-118"
+    ],
+    "why": "supplier confirmed stock"
+   }
+  },
+  "second": [
+   {
+    "at": 2,
+    "put": {
+     "key": "order:po-118",
+     "source": "supplier",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "po-118"
+     ],
+     "why": "framing timber for the deck",
+     "by": "2026-12-01T09:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "AskedLongAgo",
+  "setup": [
+   {
+    "at": 0,
+    "need": {
+     "stem": "po-118-ask-again",
+     "status": "open",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "text": "is po-118 still coming"
+    }
+   }
+  ],
+  "due_from": 0,
+  "due_at": 72,
+  "moving": [
+   {
+    "at": 60,
+    "need": {
+     "stem": "po-118-ask-again",
+     "status": "done",
+     "closed_by": "answer",
+     "closed_at": "2026-12-03",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "text": "is po-118 still coming"
+    },
+    "move": "Answer"
+   },
+   {
+    "at": 60,
+    "need": {
+     "stem": "po-118-ask-again",
+     "status": "done",
+     "closed_by": "expired",
+     "closed_at": "2026-12-03",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "text": "is po-118 still coming"
+    },
+    "move": "Close"
+   },
+   {
+    "at": 60,
+    "need": {
+     "stem": "po-118-ask-again",
+     "status": "open",
+     "said": "2026-12-01",
+     "review": "2026-12-05",
+     "text": "is po-118 still coming"
+    },
+    "move": "By"
+   }
+  ],
+  "still": {
+   "at": 60,
+   "need": {
+    "stem": "po-118-ask-again",
+    "status": "open",
+    "said": "2026-12-01",
+    "review": "2026-12-04",
+    "text": "is po-118 still coming (asked in the room)"
+   }
+  },
+  "second": [
+   {
+    "at": 60,
+    "need": {
+     "stem": "po-118-ask-again",
+     "status": "open",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "by": "2026-12-02",
+     "text": "is po-118 still coming"
+    }
+   }
+  ]
+ }
+]

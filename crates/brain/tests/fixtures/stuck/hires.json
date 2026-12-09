@@ -1,0 +1,619 @@
+[
+ {
+  "row": "OwnerStopped",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "owner": "session:ana"
+    }
+   }
+  ],
+  "due_from": 0,
+  "moving": [
+   {
+    "at": 1,
+    "read": "ana",
+    "move": "Read"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "owner": "session:ben"
+    },
+    "move": "Owner"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "progress": "2026-12-01T01:00:00Z"
+    },
+    "move": "Progress"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": false,
+     "next": "owner",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 1,
+   "put": {
+    "key": "hire:role-3",
+    "source": "ats",
+    "open": true,
+    "next": "owner",
+    "names": [
+     "role-3"
+    ],
+    "why": "offer letter tidied"
+   }
+  },
+  "second": [
+   {
+    "at": 1,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "by": "2026-12-01T09:00:00Z"
+    }
+   }
+  ],
+  "claimed": "role-3"
+ },
+ {
+  "row": "WaitsOnPerson",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "person",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    }
+   }
+  ],
+  "due_from": 0,
+  "moving": [
+   {
+    "at": 0.5,
+    "need": {
+     "stem": "role-3-ask",
+     "status": "open",
+     "said": "2026-12-01",
+     "text": "decide on the role-3 offer"
+    },
+    "move": "NeedNaming"
+   },
+   {
+    "at": 0.5,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "person",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "progress": "2026-12-01T00:30:00Z"
+    },
+    "move": "Progress"
+   },
+   {
+    "at": 0.5,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": false,
+     "next": "person",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 0.5,
+   "put": {
+    "key": "hire:role-3",
+    "source": "ats",
+    "open": true,
+    "next": "person",
+    "names": [
+     "role-3"
+    ],
+    "why": "offer letter tidied"
+   }
+  },
+  "second": [
+   {
+    "at": 0.5,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "person",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "by": "2026-12-01T09:00:00Z"
+    }
+   }
+  ],
+  "claimed": "role-3"
+ },
+ {
+  "row": "AskWent",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "person",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    }
+   },
+   {
+    "at": 1,
+    "need": {
+     "stem": "role-3-ask",
+     "status": "open",
+     "said": "2026-12-01",
+     "text": "decide on the role-3 offer"
+    }
+   },
+   {
+    "at": 30,
+    "need": {
+     "stem": "role-3-ask",
+     "status": "done",
+     "closed_by": "answer",
+     "closed_at": "2026-12-02",
+     "said": "2026-12-01",
+     "text": "decide on the role-3 offer"
+    }
+   }
+  ],
+  "due_from": 24,
+  "moving": [
+   {
+    "at": 31,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": false,
+     "next": "person",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    },
+    "move": "Close"
+   },
+   {
+    "at": 31,
+    "need": {
+     "stem": "role-3-ask-again",
+     "status": "open",
+     "said": "2026-12-02",
+     "text": "decide on the role-3 offer"
+    },
+    "move": "NeedNaming"
+   }
+  ],
+  "still": {
+   "at": 31,
+   "put": {
+    "key": "hire:role-3",
+    "source": "ats",
+    "open": true,
+    "next": "person",
+    "names": [
+     "role-3"
+    ],
+    "why": "offer letter tidied"
+   }
+  },
+  "second": [
+   {
+    "at": 31,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "person",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "by": "2026-12-02T09:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "SetToMove",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    }
+   }
+  ],
+  "due_from": 0,
+  "moving": [
+   {
+    "at": 1,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "progress": "2026-12-01T01:00:00Z"
+    },
+    "move": "Progress"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    },
+    "move": "Next"
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": false,
+     "next": "anyone",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 1,
+   "put": {
+    "key": "hire:role-3",
+    "source": "ats",
+    "open": true,
+    "next": "anyone",
+    "names": [
+     "role-3"
+    ],
+    "why": "offer letter tidied"
+   }
+  },
+  "second": [
+   {
+    "at": 1,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "by": "2026-12-01T03:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "PastDate",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "candidate",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "by": "2026-12-01T05:00:00Z"
+    }
+   }
+  ],
+  "due_from": 0,
+  "due_at": 5,
+  "moving": [
+   {
+    "at": 4,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": false,
+     "next": "candidate",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "by": "2026-12-01T05:00:00Z"
+    },
+    "move": "Close"
+   },
+   {
+    "at": 4,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "candidate",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "by": "2026-12-02T05:00:00Z"
+    },
+    "move": "By"
+   }
+  ],
+  "still": {
+   "at": 4,
+   "put": {
+    "key": "hire:role-3",
+    "source": "ats",
+    "open": true,
+    "next": "candidate",
+    "names": [
+     "role-3"
+    ],
+    "why": "offer letter tidied",
+    "by": "2026-12-01T05:00:00Z"
+   }
+  },
+  "second": [
+   {
+    "at": 4,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "anyone",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "by": "2026-12-01T05:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "Replaced",
+  "setup": [
+   {
+    "at": 0,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    }
+   },
+   {
+    "at": 1,
+    "put": {
+     "key": "hire:role-5",
+     "source": "ats",
+     "open": true,
+     "next": "owner",
+     "replaces": [
+      "hire:role-3"
+     ],
+     "why": "offer letter tidied"
+    }
+   }
+  ],
+  "due_from": 1,
+  "moving": [
+   {
+    "at": 2,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": false,
+     "next": "owner",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out"
+    },
+    "move": "Close"
+   }
+  ],
+  "still": {
+   "at": 2,
+   "put": {
+    "key": "hire:role-3",
+    "source": "ats",
+    "open": true,
+    "next": "owner",
+    "names": [
+     "role-3"
+    ],
+    "why": "offer letter tidied"
+   }
+  },
+  "second": [
+   {
+    "at": 2,
+    "put": {
+     "key": "hire:role-3",
+     "source": "ats",
+     "open": true,
+     "next": "owner",
+     "names": [
+      "role-3"
+     ],
+     "why": "site manager offer out",
+     "by": "2026-12-01T09:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "row": "AskedLongAgo",
+  "setup": [
+   {
+    "at": 0,
+    "need": {
+     "stem": "role-3-ask-again",
+     "status": "open",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "text": "is role-3 still open"
+    }
+   }
+  ],
+  "due_from": 0,
+  "due_at": 72,
+  "moving": [
+   {
+    "at": 60,
+    "need": {
+     "stem": "role-3-ask-again",
+     "status": "done",
+     "closed_by": "answer",
+     "closed_at": "2026-12-03",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "text": "is role-3 still open"
+    },
+    "move": "Answer"
+   },
+   {
+    "at": 60,
+    "need": {
+     "stem": "role-3-ask-again",
+     "status": "done",
+     "closed_by": "expired",
+     "closed_at": "2026-12-03",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "text": "is role-3 still open"
+    },
+    "move": "Close"
+   },
+   {
+    "at": 60,
+    "need": {
+     "stem": "role-3-ask-again",
+     "status": "open",
+     "said": "2026-12-01",
+     "review": "2026-12-05",
+     "text": "is role-3 still open"
+    },
+    "move": "By"
+   }
+  ],
+  "still": {
+   "at": 60,
+   "need": {
+    "stem": "role-3-ask-again",
+    "status": "open",
+    "said": "2026-12-01",
+    "review": "2026-12-04",
+    "text": "is role-3 still open (asked in the room)"
+   }
+  },
+  "second": [
+   {
+    "at": 60,
+    "need": {
+     "stem": "role-3-ask-again",
+     "status": "open",
+     "said": "2026-12-01",
+     "review": "2026-12-04",
+     "by": "2026-12-02",
+     "text": "is role-3 still open"
+    }
+   }
+  ]
+ }
+]
