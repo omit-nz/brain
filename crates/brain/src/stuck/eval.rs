@@ -15,7 +15,7 @@ pub fn facts(act: &Activity, item: &Item, owner_read: Option<Timestamp>) -> anyh
     for t in &ties {
         match t.kind.as_str() {
             "need" if t.other == item.key => asking.push(t.key.clone()),
-            "need" if t.key == item.key && t.other != item.key => {
+            "need" => {
                 ties_open |= act.work(&t.other)?.is_some_and(|w| w.open);
             }
             "replaces" if t.other == item.key => {
@@ -55,8 +55,8 @@ pub fn facts(act: &Activity, item: &Item, owner_read: Option<Timestamp>) -> anyh
     })
 }
 
-/// The item a row keeps, with the keys it replaces as its ties say.
-pub fn item_of(row: &WorkRow, replaces: Vec<String>) -> Item {
+/// The item a row keeps. What it replaces is in its ties, which `facts` reads.
+pub fn item_of(row: &WorkRow) -> Item {
     Item {
         key: row.key.clone(),
         source: row.source.clone(),
@@ -65,7 +65,7 @@ pub fn item_of(row: &WorkRow, replaces: Vec<String>) -> Item {
         next: Next::parse(&row.next).unwrap_or(Next::Owner),
         by: row.by,
         progress: row.progress,
-        replaces,
+        replaces: Vec::new(),
         names: row.names.clone(),
         why: row.why.clone(),
         no_ai: row.no_ai,
@@ -229,9 +229,8 @@ mod tests {
         x.no_ai = true;
         x.moves.insert(Move::Progress, t(2));
         x.moves.insert(Move::Read, t(4));
-        x.replaces = vec!["pr:0".into()];
         let row = row_of(&x, "pr:0", Some(t(9)));
         assert_eq!((row.anchor.as_str(), row.stuck_at), ("pr:0", Some(t(9))));
-        assert_eq!(item_of(&row, vec!["pr:0".into()]), x);
+        assert_eq!(item_of(&row), x);
     }
 }

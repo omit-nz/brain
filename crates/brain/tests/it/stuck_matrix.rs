@@ -903,3 +903,89 @@ fn groups(events: &[(String, Event)]) -> Vec<(String, Vec<(String, Event)>)> {
     }
     groups
 }
+
+/// Each D7 mutant of the rule table, named: a row's condition never holding, one of its moving
+/// events taken out alone, or its limit loosened.
+fn mutants() -> Vec<(String, Vec<Rule>)> {
+    let table = |at: usize, mutant: Rule| -> Vec<Rule> {
+        RULES
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if i == at {
+                    Rule { ..mutant }
+                } else {
+                    Rule { ..*r }
+                }
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (i, r) in RULES.iter().enumerate() {
+        let name = format!("{:?}", r.reason);
+        out.push((
+            format!("{name} when"),
+            table(
+                i,
+                Rule {
+                    when: |_, _| None,
+                    ..*r
+                },
+            ),
+        ));
+        for m in r.moved_by {
+            let left: Vec<Move> = r.moved_by.iter().copied().filter(|k| k != m).collect();
+            let moved_by: &'static [Move] = Box::leak(left.into_boxed_slice());
+            out.push((
+                format!("{name} without {m:?}"),
+                table(i, Rule { moved_by, ..*r }),
+            ));
+        }
+        let limit = match r.limit {
+            Limit::Learned(d) => Limit::Learned(d * 2),
+            Limit::Fixed(d) => Limit::Fixed(d + SignedDuration::from_hours(1)),
+            Limit::At => Limit::Fixed(SignedDuration::from_hours(1)),
+        };
+        out.push((format!("{name} limit"), table(i, Rule { limit, ..*r })));
+    }
+    out
+}
+
+/// D7: every mutant of a reachable row turns some software variant red. The survivors are named,
+/// each with why; any other survivor is a missing test, and a named one killed is a stale name.
+#[test]
+fn every_row_mutant_is_killed_by_the_matrix() {
+    // SourceSilent has no case before slice 2 (D6), so nothing can kill its mutants.
+    let silent = RULES
+        .iter()
+        .find(|r| r.reason == Reason::SourceSilent)
+        .unwrap();
+    let mut named: BTreeSet<String> = ["when", "limit"]
+        .iter()
+        .map(|m| format!("SourceSilent {m}"))
+        .chain(
+            silent
+                .moved_by
+                .iter()
+                .map(|m| format!("SourceSilent without {m:?}")),
+        )
+        .collect();
+    // An answer always comes with its Close (item.rs on_need), so Close moves the row alone.
+    named.insert("AskedLongAgo without Answer".into());
+    let software: Vec<Case> = cases()
+        .into_iter()
+        .filter(|c| c.domain == "software")
+        .collect();
+    let survivors: BTreeSet<String> = mutants()
+        .into_iter()
+        .filter(|(_, rules)| {
+            software.iter().all(|case| {
+                variants_of(case.row)
+                    .iter()
+                    .all(|kind| run_variant(rules, case, *kind).is_ok())
+            })
+        })
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(survivors, named);
+}

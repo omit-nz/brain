@@ -1,0 +1,6 @@
+# Stuck work's mutants (plan 1b T4): its library and store, checked by its own tests only. The
+# 10,000-stream property is left out: it alone takes minutes a mutant.
+examine_globs = ["crates/brain/src/stuck/*.rs", "crates/brain-index/src/activity/stuck.rs"]
+test_tool = "nextest"
+test_package = ["brain", "brain-index"]
+additional_cargo_test_args = ["-E", "(test(stuck) | test(need) | test(activity)) - test(stuck_props)"]

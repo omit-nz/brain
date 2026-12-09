@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::eval::{facts, item_of};
 use super::limits;
-use super::rules::{Item, Limit, Move, Reason, Rule, evaluate, held};
+use super::rules::{Limit, Move, Reason, Rule, evaluate, held};
 use super::ties;
 
 /// The keys tied to `key`, it included, that the store keeps an item for.
@@ -29,20 +29,6 @@ pub fn piece_of(act: &Activity, key: &str) -> anyhow::Result<Vec<WorkRow>> {
     }
     rows.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(rows)
-}
-
-/// The keys `key` says it replaces.
-pub fn replaces_of(act: &Activity, key: &str) -> anyhow::Result<Vec<String>> {
-    Ok(act
-        .ties_of(key)?
-        .into_iter()
-        .filter(|t| t.kind == "replaces" && t.key == key)
-        .map(|t| t.other)
-        .collect())
-}
-
-pub fn item(act: &Activity, row: &WorkRow) -> anyhow::Result<Item> {
-    Ok(item_of(row, replaces_of(act, &row.key)?))
 }
 
 /// A row's current limit for `source`, learned from the newest waits kept.
@@ -71,7 +57,7 @@ pub struct Due {
 pub fn dues(act: &Activity, rules: &[Rule], rows: Vec<WorkRow>) -> anyhow::Result<Vec<Due>> {
     let mut out = Vec::new();
     for row in rows {
-        let it = item(act, &row)?;
+        let it = item_of(&row);
         let f = facts(act, &it, None)?;
         let learned = limits_for(act, rules, &row.source)?;
         let starts = held(rules, &it, &f);

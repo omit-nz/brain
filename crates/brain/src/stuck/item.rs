@@ -10,8 +10,8 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
-use super::eval::{facts, row_of};
-use super::piece::{self, recompute};
+use super::eval::{facts, item_of, row_of};
+use super::piece::recompute;
 use super::rules::{Item, Move, Next, Rule, held};
 use super::ties;
 use crate::words;
@@ -145,7 +145,7 @@ fn write(act: &Activity, item: &Item, event: &str, now: Timestamp) -> anyhow::Re
 }
 
 fn stored(act: &Activity, key: &str) -> anyhow::Result<Option<Item>> {
-    act.work(key)?.map(|w| piece::item(act, &w)).transpose()
+    Ok(act.work(key)?.map(|w| item_of(&w)))
 }
 
 /// Every key tied to `key`.
@@ -353,7 +353,7 @@ pub fn on_post(
             }
         }
         for row in act.owned_by(author)? {
-            let mut it = piece::item(act, &row)?;
+            let mut it = item_of(&row);
             moved(act, rules, &mut it, &[Move::Read], event, at)?;
             write(act, &it, event, at)?;
             touched.push(row.key);
@@ -1121,7 +1121,7 @@ mod tests {
         done.closed_at = Some("2026-12-02".into());
         take(&act, "need:x", Some(done), 24);
         put(&act, &line(r##","names":["#1"]"##), 0);
-        let item = piece::item(&act, &row(&act, "pr:1")).unwrap();
+        let item = item_of(&row(&act, "pr:1"));
         assert_eq!(facts(&act, &item, None).unwrap().ask_went, Some(t(24)));
     }
 

@@ -380,6 +380,22 @@ fn a_need_file_removed_closes_its_item_through_saw() {
 }
 
 /// `brain stuck tick`'s posts: to the live owner's room, else the slips room, else nowhere.
+/// A store from a newer brain is an error the reader shows, never "no stalls".
+#[test]
+fn a_store_from_a_newer_brain_is_an_error_not_no_stalls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.db");
+    drop(Activity::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE meta SET value = '999' WHERE key = 'schema_version'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(brain::stuck::line::open_stalls(&path).is_err());
+}
+
 mod posting {
     use std::fs;
 
@@ -1283,6 +1299,187 @@ mod raising {
         assert_eq!(cleared_by(&d), vec![("pr:1".into(), "pr:1@5".into())]);
         assert_eq!(run(&act, t(5)).len(), 1);
         assert_eq!(open(&act)[0].at, t(5));
+    }
+
+    fn replaced_by_open(act: &Activity) -> Option<(Timestamp, String)> {
+        let row = act.work("pr:0").unwrap().unwrap();
+        brain::stuck::eval::facts(act, &brain::stuck::eval::item_of(&row), None)
+            .unwrap()
+            .replaced
+    }
+
+    /// Of two open replacers, the one that replaced it first.
+    #[test]
+    fn the_earliest_replacer_is_the_one_an_item_waits_on() {
+        let (_d, act) = store();
+        put(&act, "pr:0", ",\"next\":\"owner\"", 0);
+        put(&act, "pr:b", r#","next":"owner","replaces":["pr:0"]"#, 2);
+        put(&act, "pr:a", r#","next":"owner","replaces":["pr:0"]"#, 5);
+        assert_eq!(replaced_by_open(&act), Some((t(2), "pr:b".into())));
+    }
+
+    /// Replacers tied at the same time: the first by key.
+    #[test]
+    fn replacers_tied_at_once_give_the_first_by_key() {
+        let (_d, act) = store();
+        put(&act, "pr:0", ",\"next\":\"owner\"", 0);
+        put(&act, "pr:b", r#","next":"owner","replaces":["pr:0"]"#, 2);
+        put(&act, "pr:a", r#","next":"owner","replaces":["pr:0"]"#, 2);
+        assert_eq!(replaced_by_open(&act), Some((t(2), "pr:a".into())));
+    }
+
+    fn named_by(act: &Activity, need: &str) -> Vec<(String, String)> {
+        act.ties_of(need)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.kind == "need" && t.key == need)
+            .map(|t| (t.other, t.name))
+            .collect()
+    }
+
+    /// Each tie records the name that tied its own item, not another item's.
+    #[test]
+    fn a_need_tie_keeps_the_name_that_tied_its_item() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"owner","names":["alpha"]"#, 0);
+        put(&act, "pr:2", r#","next":"owner","names":["beta"]"#, 0);
+        take(
+            &act,
+            "need:x",
+            need("open", "2026-12-04", "call alpha and beta"),
+            1,
+        );
+        assert_eq!(
+            named_by(&act, "need:x"),
+            vec![
+                ("pr:1".to_string(), "alpha".to_string()),
+                ("pr:2".to_string(), "beta".to_string())
+            ]
+        );
+    }
+
+    /// An open item given a name its need's text holds is tied then, not only when it opens.
+    #[test]
+    fn a_name_added_to_an_open_item_ties_the_need() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"owner""#, 0);
+        take(&act, "need:x", need("open", "2026-12-04", "call acme"), 1);
+        assert!(named_by(&act, "need:x").is_empty());
+        put(&act, "pr:1", r#","next":"owner","names":["acme"]"#, 2);
+        assert_eq!(
+            named_by(&act, "need:x"),
+            vec![("pr:1".to_string(), "acme".to_string())]
+        );
+    }
+
+    fn read_at(act: &Activity, key: &str) -> Option<Timestamp> {
+        act.work(key)
+            .unwrap()
+            .unwrap()
+            .moves
+            .into_iter()
+            .find(|(k, _)| k == "Read")
+            .map(|(_, at)| at)
+    }
+
+    /// A reader's stamp moves the Read forward only: an older stamp, or the same one, leaves it.
+    #[test]
+    fn a_read_stamp_only_moves_the_read_forward() {
+        let (_d, act) = store();
+        put(&act, "pr:1", OWNED, 0);
+        run_reading(&act, t(3), &|_| Some(t(2)));
+        assert_eq!(read_at(&act, "pr:1"), Some(t(2)));
+        run_reading(&act, t(4), &|_| Some(t(3)));
+        assert_eq!(read_at(&act, "pr:1"), Some(t(3)));
+        run_reading(&act, t(5), &|_| Some(t(1)));
+        assert_eq!(read_at(&act, "pr:1"), Some(t(3)));
+    }
+
+    /// A second row of a reason a stall already holds on another key joins it.
+    #[test]
+    fn a_second_item_of_the_same_reason_joins_the_open_stall() {
+        let (_d, act) = store();
+        put(
+            &act,
+            "pr:1",
+            r#","next":"owner","owner":"session:a","names":["alpha"]"#,
+            0,
+        );
+        put(
+            &act,
+            "pr:2",
+            r#","next":"owner","owner":"session:a","names":["beta"]"#,
+            1,
+        );
+        take(
+            &act,
+            "need:x",
+            need("open", "2026-12-04", "call alpha and beta"),
+            1,
+        );
+        run(&act, t(2));
+        assert_eq!(holds(&open(&act)[0]), vec![hold("OwnerStopped", "pr:1")]);
+        run(&act, t(3));
+        assert_eq!(
+            holds(&open(&act)[0]),
+            vec![hold("OwnerStopped", "pr:1"), hold("OwnerStopped", "pr:2")]
+        );
+    }
+
+    /// A hold that drops while the top reason stays is dropped from the stored stall too.
+    #[test]
+    fn a_dropped_lower_hold_is_dropped_from_the_stored_stall() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"person","owner":"session:a""#, 0);
+        run(&act, t(1));
+        run(&act, t(2));
+        assert_eq!(
+            holds(&open(&act)[0]),
+            vec![hold("OwnerStopped", "pr:1"), hold("WaitsOnPerson", "pr:1")]
+        );
+        put(&act, "pr:1", r#","next":"owner","owner":"session:a""#, 3);
+        let s = &open(&act)[0];
+        assert_eq!(holds(s), vec![hold("OwnerStopped", "pr:1")]);
+        assert_eq!(s.reason, "OwnerStopped");
+    }
+
+    fn need_naming_at(act: &Activity, key: &str) -> Option<Timestamp> {
+        act.work(key)
+            .unwrap()
+            .unwrap()
+            .moves
+            .into_iter()
+            .find(|(k, _)| k == "NeedNaming")
+            .map(|(_, at)| at)
+    }
+
+    /// Only a first open or a reopen names a need's items again; a re-assert does not.
+    #[test]
+    fn a_need_asserted_again_does_not_name_its_items_again() {
+        let (_d, act) = store();
+        put(&act, "pr:1", r#","next":"owner","names":["acme"]"#, 0);
+        take(&act, "need:x", need("open", "2026-12-04", "call acme"), 1);
+        assert_eq!(need_naming_at(&act, "pr:1"), Some(t(1)));
+        take(&act, "need:x", need("open", "2026-12-06", "call acme"), 5);
+        assert_eq!(need_naming_at(&act, "pr:1"), Some(t(1)));
+    }
+
+    /// A need whose text alone changes moves nothing: its stall stays.
+    #[test]
+    fn a_need_with_only_its_text_changed_keeps_its_stall() {
+        let (_d, act) = store();
+        take(&act, "need:x", need("open", "2026-12-04", "call acme"), 0);
+        run(&act, t(72));
+        assert_eq!(open(&act).len(), 1);
+        take(
+            &act,
+            "need:x",
+            need("open", "2026-12-04", "call acme today"),
+            73,
+        );
+        assert_eq!(open(&act).len(), 1);
+        let moves = act.work("need:x").unwrap().unwrap().moves;
+        assert!(moves.iter().all(|(k, _)| k != "By"), "{moves:?}");
     }
 
     /// The same for a need's review day (spec:202-203).

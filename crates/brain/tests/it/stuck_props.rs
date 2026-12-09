@@ -4,10 +4,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use brain::stuck::eval::facts;
+use brain::stuck::eval::{facts, item_of};
 use brain::stuck::item::{NeedFile, on_need, on_post, parse_item, put_item};
 use brain::stuck::limits::{self, CEILING, SEEN};
-use brain::stuck::piece;
 use brain::stuck::rules::{Limit, Move, RULES, held};
 use brain::stuck::tick::tick;
 use brain_index::activity::Activity;
@@ -267,7 +266,7 @@ fn invariants(s: &Store) -> Result<(), String> {
     }
     let mut earliest: Option<Timestamp> = None;
     for row in s.rows().into_iter().filter(|r| r.open) {
-        let item = piece::item(&s.act, &row).unwrap();
+        let item = item_of(&row);
         let f = facts(&s.act, &item, None).unwrap();
         let stall = open.iter().find(|o| o.anchor == row.anchor);
         let holds_row = |reason: &str| {
@@ -302,7 +301,7 @@ fn invariants(s: &Store) -> Result<(), String> {
     for o in &open {
         for (reason, key, from) in &o.holds {
             let row = s.act.work(key).unwrap().ok_or("a hold on no item")?;
-            let item = piece::item(&s.act, &row).unwrap();
+            let item = item_of(&row);
             let f = facts(&s.act, &item, None).unwrap();
             // A moving event for a held row clears it: every hold still holds.
             let Some((_, start)) = held(&RULES, &item, &f)

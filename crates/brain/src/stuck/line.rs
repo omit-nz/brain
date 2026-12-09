@@ -6,9 +6,8 @@ use brain_index::activity::{Activity, NeedRow, Stuck, WorkRow};
 use brain_index::store::Updating;
 use jiff::{SignedDuration, Timestamp};
 
-use super::eval::facts;
+use super::eval::{facts, item_of};
 use super::limits;
-use super::piece;
 use super::rules::{Reason, To};
 
 /// One `(reason, key)` a stall holds, with what its words need.
@@ -26,7 +25,7 @@ pub fn holds_of(act: &Activity, s: &Stuck) -> anyhow::Result<Vec<Hold>> {
         let (Some(reason), Some(row)) = (Reason::parse(reason), act.work(key)?) else {
             continue;
         };
-        let replacer = match facts(act, &piece::item(act, &row)?, None)?.replaced {
+        let replacer = match facts(act, &item_of(&row), None)?.replaced {
             Some((_, by)) => act.work(&by)?,
             None => None,
         };
@@ -583,5 +582,84 @@ mod tests {
         assert!(part.len() <= first + 5 + "and 2 more stuck.\n".len());
         let two = stuck_part(&three(), "robin", first + 1 + 38 + 18, t(12));
         assert!(two.ends_with("and 1 more stuck.\n"), "{two}");
+    }
+
+    #[test]
+    fn a_wait_is_said_in_its_largest_whole_unit() {
+        let m = SignedDuration::from_mins;
+        for (d, said) in [
+            (m(-5), "0 min"),
+            (m(59), "59 min"),
+            (m(60), "1 h"),
+            (m(48 * 60 - 1), "47 h"),
+            (m(48 * 60), "2 d"),
+            (m(50 * 60), "2 d"),
+        ] {
+            assert_eq!(span(d), said, "{d}");
+        }
+    }
+
+    fn rows(n: usize) -> Vec<Hold> {
+        (1..=n)
+            .map(|i| hold("SetToMove", row(&format!("pr:{i}"), None, &[])))
+            .collect()
+    }
+
+    /// Each key after the first is shown only while it, a ", " and the "and N more" its cut
+    /// would need still fit in the room.
+    #[test]
+    fn keys_fit_the_room_exactly() {
+        assert_eq!(keys(&rows(3), 22), "pr:1, pr:2, pr:3");
+        assert_eq!(keys(&rows(3), 21), "pr:1, and 2 more");
+        assert_eq!(keys(&rows(4), 28), "pr:1, pr:2, pr:3, pr:4");
+        assert_eq!(keys(&rows(4), 27), "pr:1, pr:2, and 2 more");
+        assert_eq!(keys(&rows(4), 22), "pr:1, pr:2, and 2 more");
+        assert_eq!(keys(&rows(4), 21), "pr:1, and 3 more");
+    }
+
+    #[test]
+    fn stuck_part_cuts_at_its_cap_to_the_byte() {
+        let full = stuck_part(&three(), "robin", usize::MAX, t(12));
+        let lines: Vec<&str> = full.lines().collect();
+        let tail = "and 1 more stuck.\n".len();
+        let need = lines[0].len() + 1 + lines[1].len() + 1 + tail;
+        assert!(full.len() > need, "the third line must outgrow the tail");
+        assert_eq!(
+            stuck_part(&three(), "robin", need, t(12)),
+            format!("{}\n{}\nand 1 more stuck.\n", lines[0], lines[1])
+        );
+        assert_eq!(
+            stuck_part(&three(), "robin", need - 1, t(12)),
+            format!("{}\nand 2 more stuck.\n", lines[0])
+        );
+        assert_eq!(stuck_part(&three(), "robin", full.len(), t(12)), full);
+        assert_eq!(
+            stuck_part(&three(), "robin", full.len() - 1, t(12)),
+            format!("{}\n{}\nand 1 more stuck.\n", lines[0], lines[1])
+        );
+    }
+
+    #[test]
+    fn a_party_is_named_unless_it_is_private() {
+        let mut r = row("quote:1", None, &[]);
+        r.next = "party:acme".into();
+        assert_eq!(who(&hold("PastDate", r.clone()), "robin"), "acme");
+        r.no_ai = true;
+        assert_eq!(who(&hold("PastDate", r), "robin"), "the party it waits on");
+    }
+
+    #[test]
+    fn usual_reads_the_waits_of_the_top_holds_source() {
+        let act = Activity::open_memory().unwrap();
+        for n in 0..limits::LEARN_FROM {
+            act.add_wait("SetToMove", "gh", &format!("pr:{n}"), "e", h(3), t(1))
+                .unwrap();
+        }
+        let holds = vec![hold("SetToMove", row("pr:1", None, &[]))];
+        let s = stall(1, "SetToMove", t(10), &holds);
+        assert_eq!(usual(&act, &s, &holds).unwrap(), Some(h(3)));
+        let mut other = holds.clone();
+        other[0].row.source = "crm".into();
+        assert_eq!(usual(&act, &s, &other).unwrap(), None);
     }
 }
