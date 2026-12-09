@@ -174,6 +174,8 @@ pub(crate) fn hear(
         Ok(())
     };
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
+    let deaf_follows =
+        cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_FOLLOWS").is_some();
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
     let denied = |e: &anyhow::Error| {
         e.chain().any(|c| {
@@ -386,7 +388,8 @@ pub(crate) fn hear(
                     // A followed room, a post in it not starting with `.`, the rooms folder
                     // itself, or the follows: a post in another room, or a note in the vault,
                     // wakes nothing.
-                    let follows_changed = event.paths.iter().any(|p| Some(p.as_path()) == also);
+                    let follows_changed =
+                        !deaf_follows && event.paths.iter().any(|p| Some(p.as_path()) == also);
                     let touches = |p: &PathBuf| {
                         p == &rooms
                             || roots.iter().any(|root| {
@@ -403,10 +406,13 @@ pub(crate) fn hear(
                     {
                         continue;
                     }
-                    if follows_changed {
-                        reload = true;
-                    } else if event.need_rescan()
-                        || event.paths.iter().any(|p| p == &rooms || roots.contains(p))
+                    // The follows are read on every wake: the event for a join or a leave can
+                    // come after the room's own, and a post is read against the follows as they
+                    // are now.
+                    reload = also.is_some();
+                    if !follows_changed
+                        && (event.need_rescan()
+                            || event.paths.iter().any(|p| p == &rooms || roots.contains(p)))
                     {
                         arm(&mut watcher, &roots)?;
                     }

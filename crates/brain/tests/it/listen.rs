@@ -443,6 +443,22 @@ fn two_joins_sent_together_both_land() {
     assert_eq!(rooms, ["alpha", "beta"]);
 }
 
+/// The event for a leave can come after the room's own: a post is read against the follows as
+/// they are now, so a room the session left is not heard.
+#[test]
+fn a_post_is_read_against_the_follows_as_they_are_now() {
+    let h = home();
+    follow(&h, "s1", "squads", "lane");
+    hold(&h, "squads", "lane", "s1");
+    post_in(&h, "squads", "chief", "before the leave");
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_DEAF_FOLLOWS", "1")]);
+    assert!(l.next(BOUND).unwrap().contains("before the leave"));
+    follows(&h, "s1", json!([]));
+    std::thread::sleep(Duration::from_millis(500));
+    post_in(&h, "squads", "chief", "after leaving");
+    assert_eq!(l.next(QUIET), None);
+}
+
 #[test]
 fn room_leave_stops_the_push() {
     let h = home();
