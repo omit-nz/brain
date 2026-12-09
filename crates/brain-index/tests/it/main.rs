@@ -7,6 +7,7 @@ mod newer;
 mod people_consent;
 mod people_store;
 mod pool;
+mod propose;
 mod search;
 mod sessions;
 mod sharing;

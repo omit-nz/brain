@@ -274,7 +274,7 @@ const SHARED: FtsConfig = FtsConfig::new(
 );
 
 /// The tables a scope searches; a shared-only search reads its view alone.
-fn config(scope: Scope) -> &'static FtsConfig {
+pub(crate) fn config(scope: Scope) -> &'static FtsConfig {
     match scope {
         Scope::Mine => &MINE,
         Scope::SharedOnly => &SHARED,
@@ -529,6 +529,16 @@ impl Index {
     /// is not enough: a newer note sharing a client's name may be about another of their matters.
     /// A word is a run of letters and digits, as the index splits it, so "Acme's" counts as "acme".
     fn subject(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
+        self.subject_of(&self.held_words(text, config)?, config)
+    }
+
+    /// For each word of `text` some note in the scope's view holds, the paths holding it, the
+    /// rarest first.
+    pub(crate) fn held_words(
+        &self,
+        text: &str,
+        config: &FtsConfig,
+    ) -> anyhow::Result<Vec<HashSet<String>>> {
         let mut held: Vec<HashSet<String>> = Vec::new();
         let runs = text
             .split(|c: char| !c.is_alphanumeric())
@@ -540,7 +550,16 @@ impl Index {
             }
         }
         held.sort_by_key(HashSet::len);
-        let rarest = match held.as_slice() {
+        Ok(held)
+    }
+
+    /// `subject` of the words `held_words` found.
+    pub(crate) fn subject_of(
+        &self,
+        held: &[HashSet<String>],
+        config: &FtsConfig,
+    ) -> anyhow::Result<HashSet<String>> {
+        let rarest = match held {
             [] => None,
             [one] => Some(one.clone()),
             [first, second, ..] => Some(first.intersection(second).cloned().collect()),

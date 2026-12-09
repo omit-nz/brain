@@ -154,31 +154,9 @@ pub(crate) fn corrected(notes: &[Named], line: &str) -> Option<uuid::Uuid> {
     only(exact(notes).get(&line.to_lowercase())?).map(|i| notes[i].record)
 }
 
-/// Which note each overtaken note is overtaken by, by path: the newest of those that declare it,
-/// in a file's line or in a row the person told brain (`rows`, `(from, kind, to)`). Names are
-/// resolved over every note, so they mean the same in each view, and a mark or a row stands only
-/// when the view holds both its notes. A note with a `corrects` row means what the row says, so
-/// its `corrects:` line is not resolved again. A copy takes the mark of what it copies, never one
-/// by a note on its own copy chain or by one it says it overtakes.
-pub(crate) fn overtakers<'a>(
-    notes: &'a [Named],
-    rows: &[(uuid::Uuid, Link, uuid::Uuid)],
-) -> HashMap<&'a str, &'a str> {
-    let at: HashMap<uuid::Uuid, usize> = notes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.record, i))
-        .collect();
-    // A row to a note the index no longer holds still says what its note's line means.
-    let told_corrects: HashSet<usize> = rows
-        .iter()
-        .filter(|(_, kind, _)| *kind == Link::Corrects)
-        .filter_map(|(from, _, _)| at.get(from).copied())
-        .collect();
-    let rows: Vec<(usize, Link, usize)> = rows
-        .iter()
-        .filter_map(|(from, kind, to)| Some((*at.get(from)?, *kind, *at.get(to)?)))
-        .collect();
+/// Each `(note, kind, named)` a note's `corrects:` or `supersedes:` line declares, by the names
+/// search resolves them with, whatever the two notes' dates.
+pub(crate) fn declared_lines(notes: &[Named]) -> Vec<(usize, Link, usize)> {
     let exact = exact(notes);
     let mut files: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
@@ -205,13 +183,10 @@ pub(crate) fn overtakers<'a>(
             named(link.split(['|', '#']).next()?.trim())
         })
     };
-    let mut lines: HashSet<(usize, usize)> = HashSet::new();
+    let mut lines = Vec::new();
     for (over, n) in notes.iter().enumerate() {
-        // A correction is by construction the later note, whatever the two dates say.
-        if !told_corrects.contains(&over)
-            && let Some(target) = n.corrects.as_deref().and_then(id_or_path)
-        {
-            lines.insert((over, target));
+        if let Some(target) = n.corrects.as_deref().and_then(id_or_path) {
+            lines.push((over, Link::Corrects, target));
         }
         for target in n
             .supersedes
@@ -219,10 +194,46 @@ pub(crate) fn overtakers<'a>(
             .flat_map(|s| s.lines())
             .filter_map(superseded)
         {
-            let earlier = matches!((n.said, notes[target].said), (Some(a), Some(b)) if a < b);
-            if !earlier {
-                lines.insert((over, target));
-            }
+            lines.push((over, Link::Supersedes, target));
+        }
+    }
+    lines
+}
+
+/// Which note each overtaken note is overtaken by, by path: the newest of those that declare it,
+/// in a file's line or in a row the person told brain (`rows`, `(from, kind, to)`). Names are
+/// resolved over every note, so they mean the same in each view, and a mark or a row stands only
+/// when the view holds both its notes. A note with a `corrects` row means what the row says, so
+/// its `corrects:` line is not resolved again. A copy takes the mark of what it copies, never one
+/// by a note on its own copy chain or by one it says it overtakes.
+pub(crate) fn overtakers<'a>(
+    notes: &'a [Named],
+    rows: &[(uuid::Uuid, Link, uuid::Uuid)],
+) -> HashMap<&'a str, &'a str> {
+    let at: HashMap<uuid::Uuid, usize> = notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.record, i))
+        .collect();
+    // A row to a note the index no longer holds still says what its note's line means.
+    let told_corrects: HashSet<usize> = rows
+        .iter()
+        .filter(|(_, kind, _)| *kind == Link::Corrects)
+        .filter_map(|(from, _, _)| at.get(from).copied())
+        .collect();
+    let rows: Vec<(usize, Link, usize)> = rows
+        .iter()
+        .filter_map(|(from, kind, to)| Some((*at.get(from)?, *kind, *at.get(to)?)))
+        .collect();
+    let mut lines: HashSet<(usize, usize)> = HashSet::new();
+    for (over, kind, target) in declared_lines(notes) {
+        let stands = match kind {
+            // A correction is by construction the later note, whatever the two dates say.
+            Link::Corrects => !told_corrects.contains(&over),
+            _ => !matches!((notes[over].said, notes[target].said), (Some(a), Some(b)) if a < b),
+        };
+        if stands {
+            lines.insert((over, target));
         }
     }
     // What the person told brain needs no date: they said which is current, so a line saying
