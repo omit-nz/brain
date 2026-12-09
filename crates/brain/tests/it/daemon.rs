@@ -90,11 +90,13 @@ impl Daemon {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn pid(&self) -> u32 {
         self.child.id()
     }
 
     /// How the daemon ended, once it has.
+    #[cfg(unix)]
     pub(crate) fn ended(&mut self) -> Option<std::process::ExitStatus> {
         self.child.try_wait().unwrap()
     }
