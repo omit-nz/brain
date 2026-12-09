@@ -234,6 +234,80 @@ fn a_decline_that_cannot_be_read_withholds_the_item() {
     assert!(!show(&h).contains("item:errors:named"));
 }
 
+/// Where an item says a text that reaches an AI, each as one function that puts it there in a
+/// record of `errors` tied to the note. The first five are in what `brain show` gives too.
+type Place = (&'static str, fn(&mut Value, &str));
+const PLACES: [Place; 8] = [
+    ("id", |r, v| r["id"] = json!(v)),
+    ("key", |r, v| {
+        r["about"] = json!([{"note": NOTE}, {"app": v}])
+    }),
+    ("title", |r, v| r["title"] = json!(v)),
+    ("gist", |r, v| r["gist"] = json!(v)),
+    ("measure name", |r, v| r["measures"][0]["name"] = json!(v)),
+    ("measure unit", |r, v| r["measures"][0]["unit"] = json!(v)),
+    ("dimension name", |r, v| {
+        r["measures"][0]["dims"] = json!({ v: "x" })
+    }),
+    ("dimension value", |r, v| {
+        r["measures"][0]["dims"] = json!({ "d": v })
+    }),
+];
+
+/// An ai decline reads every text the fence says, not only the item's words: an item whose id,
+/// key or source names the person is withheld whole, and a point whose measure name, unit or
+/// dimension does is withheld alone, since no other text of the item says it.
+#[test]
+fn an_ai_decline_withholds_what_names_the_person_in_any_text_the_fence_says() {
+    let h = with_note();
+    decline(&h, "Ana Ruiz", Scope::Ai);
+    take(&h, "errors", false, &[errors("plain", 5, 1.0)]);
+    // An hour apart, so no point overlaps another of its series.
+    for (i, (place, put)) in (1..).zip(PLACES) {
+        let mut record = errors(&format!("p-{place}"), 60 * (i + 1), 2.0);
+        put(&mut record, "Ana Ruiz");
+        take(&h, "errors", false, &[record]);
+    }
+    // The same record, whose source is named for her.
+    take(&h, "ana-ruiz", false, &[errors("p-source", 10, 3.0)]);
+    let (said, _) = measures(&h, json!({"name": "errors"}));
+    assert_eq!(ids(&said), ["item:errors:plain"], "{said}");
+    let (said, _) = measures(&h, json!({"name": "Ana Ruiz"}));
+    assert!(said.starts_with("No points"), "{said}");
+    let mut tied = ids(&show(&h));
+    tied.sort();
+    let measure_texts = [
+        "measure name",
+        "measure unit",
+        "dimension name",
+        "dimension value",
+    ];
+    let mut want: Vec<String> = measure_texts
+        .iter()
+        .map(|place| format!("item:errors:p-{place}"))
+        .collect();
+    want.push("item:errors:plain".to_owned());
+    want.sort();
+    assert_eq!(tied, want);
+}
+
+/// The measure of an item that has two, one of them naming her, still gives the other.
+#[test]
+fn a_point_naming_the_person_is_withheld_alone() {
+    let h = with_note();
+    decline(&h, "Ana Ruiz", Scope::Ai);
+    let mut record = errors("two", 10, 2.0);
+    record["measures"] = json!([
+        {"name": "errors", "value": 2, "unit": "count", "window": "PT1H", "dims": {"user": "Ana Ruiz"}},
+        {"name": "errors", "value": 9, "unit": "count", "window": "PT1H", "dims": {"user": "someone"}}
+    ]);
+    take(&h, "errors", false, &[record]);
+    let (said, _) = measures(&h, json!({"name": "errors"}));
+    assert_eq!(shown(&said).len(), 1, "{said}");
+    assert!(said.contains("errors 9 count"), "{said}");
+    assert!(!said.contains("Ana"), "{said}");
+}
+
 /// A record decline (the people brain may not record) leaves the item readable: only `ai` withholds.
 #[test]
 fn a_record_decline_is_not_an_ai_decline() {

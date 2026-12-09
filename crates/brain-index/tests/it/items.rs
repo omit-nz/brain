@@ -529,6 +529,68 @@ fn a_run_of_digits_is_no_phone_number_beside_a_hex_letter_only() {
     }
 }
 
+/// Where a record says a text of its own, each as one function that puts `v` there.
+type Place = (&'static str, fn(&mut Value, &str));
+const PLACES: [Place; 8] = [
+    ("id", |r, v| r["id"] = json!(v)),
+    ("key", |r, v| r["about"] = json!([{"app": v}])),
+    ("title", |r, v| r["title"] = json!(v)),
+    ("gist", |r, v| r["gist"] = json!(v)),
+    ("measure name", |r, v| r["measures"][0]["name"] = json!(v)),
+    ("measure unit", |r, v| r["measures"][0]["unit"] = json!(v)),
+    ("dimension name", |r, v| {
+        r["measures"][0]["dims"] = json!({ v: "x" })
+    }),
+    ("dimension value", |r, v| {
+        r["measures"][0]["dims"] = json!({ "d": v })
+    }),
+];
+
+/// A record of the id `id` with one measure, whose text in `put`'s place is `v`.
+fn saying(id: &str, put: fn(&mut Value, &str), v: &str) -> Value {
+    let mut r = json!({"id": id, "rev": 1, "at": "2026-12-07T09:00:00Z",
+        "measures": [{"name": "e", "value": 1, "unit": "count", "window": "PT1H", "dims": {}}]});
+    put(&mut r, v);
+    r
+}
+
+#[test]
+fn an_email_or_a_phone_number_is_refused_in_every_text_of_a_record() {
+    for (place, put) in PLACES {
+        for v in [
+            "ana@customer.example",
+            "Ana <ana@customer.example>",
+            "+64 21 555 0199",
+            "021 555 0199",
+            "0215550199",
+            "\u{FF10}\u{FF12}\u{FF11} \u{FF15}\u{FF15}\u{FF15} \u{FF11}\u{FF12}\u{FF13}\u{FF14}",
+        ] {
+            let line = saying(place, put, v).to_string();
+            assert!(matches!(one(&line), Line::Bad { .. }), "{place}: {v}");
+        }
+    }
+}
+
+#[test]
+fn ordinary_texts_are_kept_as_sent_in_every_place() {
+    for (place, put) in PLACES {
+        for v in [
+            "shop",
+            "1.4.2",
+            "shop@1.4.2",
+            "Checkout v2",
+            "3 events, 2 users, level error.",
+            "20261207",
+            "2026-12-07",
+            "3f786850123fdab836ed7e6dc881de23001bc4a2",
+            "Ana Ruiz",
+        ] {
+            let line = saying(place, put, v).to_string();
+            assert!(matches!(one(&line), Line::Record(_)), "{place}: {v}");
+        }
+    }
+}
+
 #[test]
 fn a_no_ai_that_is_not_a_boolean_is_bad() {
     for v in [r#""yes""#, "1", "null"] {
@@ -1120,6 +1182,75 @@ fn a_record_decline_drops_the_words_on_arrival() {
     );
     assert_eq!(f.count("SELECT count(*) FROM item_keys"), 4);
     assert_eq!(f.count("SELECT count(*) FROM item_measures"), 1);
+}
+
+/// A record that names, in a text that is no words, someone who said no to being recorded is
+/// refused whole: brain cannot keep its id, keys or measures without keeping the name. Its title
+/// and gist are dropped, and the rest of the record stays.
+#[test]
+fn a_record_decline_refuses_a_record_naming_the_person_anywhere_but_in_words() {
+    let f = Feeds::new();
+    let feed = f.add("calls", false);
+    let personal = f.add("mine", true);
+    note_decline(
+        &f.store,
+        &[Name::new("Ana Ruiz").unwrap()],
+        Scope::Record,
+        PersonSource::Told,
+        "test",
+        time(NOW),
+    )
+    .unwrap();
+    for (place, put) in PLACES {
+        let words = matches!(place, "title" | "gist");
+        // A name found through what folding drops, as a decline is.
+        for (n, who) in ["Ana Ruiz", "ana-ruiz", "A\u{200b}na Ruiz"]
+            .into_iter()
+            .enumerate()
+        {
+            if place == "id" && who.contains('\u{200b}') {
+                continue;
+            }
+            for feed in [feed, personal] {
+                let counts = f.take(feed, &[saying(&format!("{place}-{n}"), put, who)]);
+                let want = if words { (1, 0) } else { (0, 1) };
+                assert_eq!((counts.taken, counts.refused), want, "{place}: {who}");
+            }
+        }
+        let counts = f.take(feed, &[saying(&format!("{place}-ok"), put, "Ana Lopez")]);
+        assert_eq!((counts.taken, counts.refused), (1, 0), "{place}");
+    }
+    // What a record that names her may not keep is nowhere in what the store holds of items.
+    assert_eq!(
+        f.count(
+            "SELECT (SELECT count(*) FROM items WHERE source_id LIKE '%uiz%'
+                        OR title LIKE '%uiz%' OR gist LIKE '%uiz%')
+                  + (SELECT count(*) FROM item_keys WHERE value LIKE '%uiz%')
+                  + (SELECT count(*) FROM item_measures
+                     WHERE name LIKE '%uiz%' OR unit LIKE '%uiz%' OR dims LIKE '%uiz%')"
+        ),
+        0
+    );
+}
+
+#[test]
+fn a_decline_record_that_cannot_be_read_keeps_nothing_of_a_run_naming_it_in_a_label() {
+    let f = Feeds::new();
+    let feed = f.add("calls", false);
+    note_decline(
+        &f.store,
+        &[Name::new("Ana Ruiz").unwrap()],
+        Scope::Ai,
+        PersonSource::Told,
+        "test",
+        time(NOW),
+    )
+    .unwrap();
+    f.sql().execute("DROP TABLE person_facts", []).unwrap();
+    let record = saying("dimension value", PLACES[7].1, "Ana Ruiz");
+    let ran = Ok(f.run(&[record], Some("1")));
+    assert!(take(&f.store, feed, None, ran, VERSION, time(NOW)).is_err());
+    assert_eq!(f.feed_row(feed), (None, 0, 0, None, None, false));
 }
 
 #[test]

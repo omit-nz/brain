@@ -130,6 +130,40 @@ pub struct Record {
     pub content: [u8; 32],
 }
 
+impl Record {
+    /// What names the item and its points, and so cannot be kept with a person's name in it: the
+    /// id, the keys' values, and each measure's name, unit and dimensions.
+    pub fn labels(&self) -> impl Iterator<Item = &str> {
+        let keys = self.about.iter().map(Key::value);
+        let measures = self
+            .measures
+            .iter()
+            .flat_map(|m| measure_texts(&m.name, &m.unit, &m.dims));
+        std::iter::once(self.id.as_str())
+            .chain(keys)
+            .chain(measures)
+    }
+
+    /// What the item says of itself in words, which can be dropped and leave the rest.
+    pub fn words(&self) -> impl Iterator<Item = &str> {
+        [&self.title, &self.gist]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+}
+
+/// The texts of a measure: its name, its unit, and the names and values of its dimensions.
+pub(super) fn measure_texts<'a>(
+    name: &'a str,
+    unit: &'a str,
+    dims: &'a BTreeMap<String, String>,
+) -> impl Iterator<Item = &'a str> {
+    [name, unit]
+        .into_iter()
+        .chain(dims.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()]))
+}
+
 /// `line` counts every line of the output from 1, blank ones included.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
@@ -296,7 +330,7 @@ fn record(mut fields: Map<String, Value>, key: &[u8; 32]) -> Result<Record, Refu
         .finalize()
         .into();
 
-    Ok(Record {
+    let record = Record {
         id,
         rev,
         at,
@@ -308,7 +342,13 @@ fn record(mut fields: Map<String, Value>, key: &[u8; 32]) -> Result<Record, Refu
         no_ai,
         gone,
         content,
-    })
+    };
+    if record.labels().chain(record.words()).any(identifier) {
+        return Err(Bad(
+            "an id, key, measure, dimension, title or gist looks like an email or a phone number",
+        ));
+    }
+    Ok(record)
 }
 
 const AT: &str = "at is missing, or neither null nor an RFC 3339 time";
@@ -419,14 +459,14 @@ fn dim(name: &str, v: &Value) -> Result<(String, String), Refused> {
     let label = short(Some(v), LABEL_CHARS).ok_or(Bad(
         "a dimension's value is not text of at most 120 characters",
     ))?;
-    // Read as a person sees it: a full-width digit is a digit and a no-break space a space.
-    let seen: String = label.nfkc().collect();
-    if email(&seen) || phone(&seen) {
-        return Err(Bad(
-            "a dimension's value looks like an email or a phone number",
-        ));
-    }
     Ok((name.to_owned(), label))
+}
+
+/// Whether `text` looks like an email or a phone number, read as a person sees it: a full-width
+/// digit is a digit and a no-break space a space.
+fn identifier(text: &str) -> bool {
+    let seen: String = text.nfkc().collect();
+    email(&seen) || phone(&seen)
 }
 
 /// `ana@shop.example` anywhere in the label, as in `Ana <ana@shop.example>.`, and not

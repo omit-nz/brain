@@ -9,6 +9,7 @@ use rusqlite::params;
 use uuid::Uuid;
 
 use super::Key;
+use super::record::measure_texts;
 use crate::store::Store;
 
 /// An item as the store holds it. A personal source's item, and a gone one, has no title or gist.
@@ -25,6 +26,18 @@ pub struct Held {
     pub gist: Option<String>,
 }
 
+impl Held {
+    /// The texts of the item as a whole: its source, its id, its keys' values, its title and its
+    /// gist.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let words = [&self.title, &self.gist].into_iter().flatten();
+        [self.feed.as_str(), self.source_id.as_str()]
+            .into_iter()
+            .chain(self.keys.iter().map(Key::value))
+            .chain(words.map(String::as_str))
+    }
+}
+
 /// One point of a series: `value` over the `window` that ended at `end`, from the item `item`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Point {
@@ -36,6 +49,13 @@ pub struct Point {
     pub end: Timestamp,
     pub value: f64,
     pub unit: String,
+}
+
+impl Point {
+    /// Every text of the point: its name, its unit, and its dimensions' names and values.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        measure_texts(&self.name, &self.unit, &self.dims)
+    }
 }
 
 /// Whether the feed `f` is one whose items a read serves. A source held since a restore waits for

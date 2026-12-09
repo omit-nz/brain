@@ -11,7 +11,7 @@ use anyhow::{Context, anyhow};
 use brain::fence::escape;
 use brain_hours::{DirectoryClient, FILE, Hours};
 use brain_index::items::{Held, Key, Point, trace_id};
-use brain_index::people::{Scope, Verdict, held_names, may_record, names_in};
+use brain_index::people::{HeldNames, Scope, Verdict, held_names, may_record, names_in};
 use brain_index::store::Store;
 use brain_platform::screen::domain_rule_matches;
 use jiff::tz::TimeZone;
@@ -42,22 +42,20 @@ pub struct MeasuresArgs {
     days: Option<u32>,
 }
 
-/// The items of `held` no rule withholds: not `no_ai`, and with no one named in its title or gist
-/// who said no to their words reaching an AI. A decline that cannot be read withholds too.
-pub fn readable(store: &Store, held: &[Held]) -> anyhow::Result<HashSet<i64>> {
-    let names = held_names(store)?;
-    Ok(held
-        .iter()
-        .filter(|h| {
-            let named: Vec<_> = [&h.title, &h.gist]
-                .into_iter()
-                .flatten()
-                .flat_map(|text| names_in(&names, text))
-                .collect();
-            !h.no_ai && may_record(store, &named, Scope::Ai) == Verdict::Allow
-        })
+/// Whether no one named in `texts` said no to their words reaching an AI. A decline that cannot
+/// be read says no.
+fn allowed<'a>(store: &Store, names: &HeldNames, texts: impl Iterator<Item = &'a str>) -> bool {
+    let named: Vec<_> = texts.flat_map(|text| names_in(names, text)).collect();
+    may_record(store, &named, Scope::Ai) == Verdict::Allow
+}
+
+/// The items of `held` no rule withholds: not `no_ai`, and with no one named in a text of theirs
+/// (source, id, keys, title or gist) who said no to their words reaching an AI.
+pub fn readable(store: &Store, names: &HeldNames, held: &[Held]) -> HashSet<i64> {
+    held.iter()
+        .filter(|h| !h.no_ai && allowed(store, names, h.texts()))
         .map(|h| h.item)
-        .collect())
+        .collect()
 }
 
 /// The item `h` as an AI reads it, with `body`, which a caller never makes of the item's words.
@@ -163,7 +161,8 @@ pub fn measures(
 
     let items: Vec<i64> = points.iter().map(|p| p.item).collect();
     let held = store.held(&items)?;
-    let readable = readable(store, &held)?;
+    let names = held_names(store)?;
+    let readable = readable(store, &names, &held);
     let of_clients: HashSet<i64> = held
         .iter()
         .filter(|h| {
@@ -175,7 +174,12 @@ pub fn measures(
         })
         .map(|h| h.item)
         .collect();
-    points.retain(|p| readable.contains(&p.item) && of_clients.contains(&p.item));
+    // A point whose own measure text names someone is left out alone: no other point says it.
+    points.retain(|p| {
+        readable.contains(&p.item)
+            && of_clients.contains(&p.item)
+            && allowed(store, &names, p.texts())
+    });
     let held: HashMap<i64, &Held> = held.iter().map(|h| (h.item, h)).collect();
 
     let split = |p: &Point| {
@@ -233,7 +237,7 @@ fn capped(mut lines: Vec<String>) -> String {
 /// those with no date last.
 pub fn tied(store: &Store, note: &Uuid) -> anyhow::Result<Vec<String>> {
     let mut held = store.items_tied_to_note(note)?;
-    let readable = readable(store, &held)?;
+    let readable = readable(store, &held_names(store)?, &held);
     held.retain(|h| readable.contains(&h.item));
     held.sort_by_key(|h| (Reverse(h.at), h.feed.clone(), h.source_id.clone()));
     Ok(held.iter().map(|h| fence(h, "")).collect())

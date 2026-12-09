@@ -196,19 +196,12 @@ fn revise(
         }
     }
 
+    // What names the item cannot be dropped and the item kept, so it is refused; its words can.
+    if declined(store, names, r.labels())? {
+        return Ok(Revised::Refused);
+    }
     let speaks = !personal && !r.gone;
-    let words = speaks && {
-        let mut named = Vec::new();
-        for text in [&r.title, &r.gist].into_iter().flatten() {
-            named.extend(names_in(names, text));
-        }
-        match may_record(store, &named, Scope::Record) {
-            Verdict::Allow => true,
-            Verdict::Declined => false,
-            // Kept without its words, the item would read as unchanged on every later run.
-            Verdict::Unreadable => bail!("who said no to being recorded could not be read"),
-        }
-    };
+    let words = speaks && !declined(store, names, r.words())?;
     let rev = match r.rev {
         Rev::Time(t) => t.to_string(),
         Rev::Number(n) => n.to_string(),
@@ -299,6 +292,21 @@ fn revise(
         }
     }
     Ok(Revised::Taken { points_refused })
+}
+
+/// Whether anyone `texts` name said no to being recorded.
+fn declined<'a>(
+    store: &Store,
+    names: &HeldNames,
+    texts: impl Iterator<Item = &'a str>,
+) -> anyhow::Result<bool> {
+    let named: Vec<_> = texts.flat_map(|text| names_in(names, text)).collect();
+    match may_record(store, &named, Scope::Record) {
+        Verdict::Allow => Ok(false),
+        Verdict::Declined => Ok(true),
+        // Kept without its words, the item would read as unchanged on every later run.
+        Verdict::Unreadable => bail!("who said no to being recorded could not be read"),
+    }
 }
 
 /// The id a personal source's item is kept by: its own, hashed with the store's key.
