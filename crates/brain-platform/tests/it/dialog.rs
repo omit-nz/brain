@@ -1,6 +1,8 @@
 #[cfg(not(target_os = "macos"))]
 use brain_platform::dialog::ask;
-use brain_platform::dialog::{Ask, can_ask, osascript_args, supported};
+use brain_platform::dialog::{
+    Ask, can_ask, osascript_args, osascript_file_args, reading_words_from_file, supported,
+};
 
 #[test]
 fn the_script_does_not_depend_on_the_text() {
@@ -77,6 +79,48 @@ fn every_windows_words_arrive_as_arguments_and_a_lists_things_are_numbered() {
         assert!(args[1].starts_with("use ") || args[1].starts_with("on run argv"));
         assert!(!args[1].contains("a notice") && !args[1].contains("Dana"));
     }
+}
+
+/// What another account's `ps` shows of a window is the script and a path: no word of the window.
+#[test]
+fn no_word_of_a_window_is_an_argument_of_osascript() {
+    let items = ["Dana Fox".to_string(), "Chat \u{202e}Eve".to_string()];
+    let asked = osascript_args(&Ask::Pick {
+        title: "Which chats",
+        text: "Keep these out",
+        yes: "Keep out",
+        items: &items,
+    });
+    let args = osascript_file_args(&asked[1], std::path::Path::new("/tmp/words"));
+    assert_eq!(args[0], "-e");
+    assert_eq!(args[2], "/tmp/words");
+    assert_eq!(args.len(), 3);
+    for word in ["Dana", "Eve", "Which chats", "Keep these out"] {
+        assert!(!args.iter().any(|a| a.contains(word)), "{word}");
+    }
+}
+
+/// The wrapped script hands the words back as they were written, a text of two lines included.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_words_read_from_the_file_arrive_as_they_were_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words");
+    std::fs::write(&file, "title\u{1f}two\nlines \"quoted\"\u{1f}\u{1f}last").unwrap();
+    let script = "on run argv\n    return (count of argv as text) & \"|\" & (item 2 of argv) & \"|\" & (item 4 of argv)\nend run";
+    let out = std::process::Command::new("/usr/bin/osascript")
+        .args(osascript_file_args(script, &file))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'),
+        "4|two\nlines \"quoted\"|last"
+    );
 }
 
 /// A script that does not compile never opens, so each is compiled here, which runs nothing.

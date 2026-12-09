@@ -1783,6 +1783,19 @@ async fn just_linked() -> (Home, Serving) {
     (h, serving)
 }
 
+/// A contact chooses their own name: one that reverses the text after it is shown as it is
+/// spelled, in quotes, so it cannot stand in for another chat's row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_named_with_reversing_marks_is_listed_spelled_out_in_quotes() {
+    let (h, mut serving) = just_linked().await;
+    h.chat(1, &[1], "\u{202e}Eve");
+    a_look().await;
+    serving.clock.advance(Duration::from_secs(30));
+    let chats = serving.screen.window(2, "pick").await;
+    assert_eq!(chats.items, ["\"\\u{202e}Eve\""]);
+    serving.end();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_chats_are_shown_once_no_new_one_has_come_for_a_while() {
     let (h, mut serving) = just_linked().await;
@@ -1800,7 +1813,7 @@ async fn the_chats_are_shown_once_no_new_one_has_come_for_a_while() {
     assert_eq!(serving.screen.count(), 2);
     serving.clock.advance(Duration::from_secs(1));
     let chats = serving.screen.window(2, "pick").await;
-    assert_eq!(chats.items, ["Book club (group)", "Dana"]);
+    assert_eq!(chats.items, ["\"Book club\" (group)", "\"Dana\""]);
     assert!(
         chats.text.contains("every chat except those you tick"),
         "{}",
@@ -1877,7 +1890,7 @@ async fn hold_screen_ticks_delete_lines_before_any_note_exists() {
     h.chat(1, &[1], "Dana");
     h.chat(2, &[2], "Book club");
     let chats = shown_chats(&serving, 2, "pick").await;
-    assert_eq!(chats.items, ["Book club", "Dana"]);
+    assert_eq!(chats.items, ["\"Book club\"", "\"Dana\""]);
     assert!(!h.reviewed());
     serving.screen.answer(2, Ok(Some(vec![1])));
     until("the review", || h.reviewed()).await;
@@ -2681,7 +2694,7 @@ async fn ticks_that_cannot_be_saved_are_said_and_asked_again() {
     h.sql("DROP TRIGGER no_review");
     h.ask(WaRequest::Link, &serving.clock);
     let chats = serving.screen.window(3, "pick").await;
-    assert_eq!(chats.items, ["Dana"]);
+    assert_eq!(chats.items, ["\"Dana\""]);
     serving.screen.answer(3, Ok(Some(vec![0])));
     until("the review", || h.reviewed()).await;
     assert_eq!(h.count("wa_lines"), 0);

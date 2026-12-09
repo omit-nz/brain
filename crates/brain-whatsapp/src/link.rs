@@ -25,8 +25,7 @@ use whatsapp_rust::wacore::store::error::StoreError;
 use crate::client::scanned;
 use crate::voice::{self, Meet};
 use crate::{
-    Deps, Ended, Event, NeedsLink, SessionStore, Stop, Why, backoff_delay, hold, listed, quoted,
-    run,
+    Deps, Ended, Event, NeedsLink, SessionStore, Stop, Why, backoff_delay, hold, quoted, run,
 };
 
 const TICK: Duration = Duration::from_millis(100);
@@ -843,7 +842,7 @@ impl Link {
         let ids = chats.iter().map(|c| c.id).collect();
         let items: Vec<String> = chats
             .into_iter()
-            .map(|c| listed(&c.name, c.group))
+            .map(|c| quoted(&c.name, c.group))
             .collect();
         let ask = if items.is_empty() {
             Ask::Confirm {

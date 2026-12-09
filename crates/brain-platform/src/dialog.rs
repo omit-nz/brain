@@ -2,11 +2,24 @@
 //! tick prints what was ticked, as numbers brain wrote itself.
 
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
+
+/// Separates the words of a window in the file `osascript` reads them from.
+const SEPARATOR: char = '\u{1f}';
+
+/// What runs first: the window's words are read from the file named by the one argument, so none
+/// of them is an argument another account's `ps` shows.
+const WORDS_FROM_FILE: &str = "on run args
+    set AppleScript's text item delimiters to (ASCII character 31)
+    set argv to text items of (read (POSIX file (item 1 of args)) as «class utf8»)
+    set AppleScript's text item delimiters to \"\"
+    return my main(argv)
+end run
+on main(argv)";
 
 /// Fixed: the title, text and button label arrive as `argv`, never in the script.
 const CONFIRM: &str = "on run argv
@@ -122,8 +135,8 @@ pub struct SystemWindows;
 
 impl Windows for SystemWindows {
     fn open(&self, ask: &Ask<'_>) -> io::Result<Box<dyn Window>> {
-        let (program, args, stub) = command(ask)?;
-        spawn(&program, &args, stub, ask)
+        let (program, args, stub, words) = command(ask)?;
+        spawn_keeping(&program, &args, stub, ask, words)
     }
 }
 
@@ -147,10 +160,12 @@ pub fn can_ask() -> bool {
 
 /// The program that opens `ask`, what it is given, and whether it is a test's stub: the program in
 /// a window's place is given the window's words only.
-fn command(ask: &Ask<'_>) -> io::Result<(PathBuf, Vec<String>, bool)> {
+fn command(
+    ask: &Ask<'_>,
+) -> io::Result<(PathBuf, Vec<String>, bool, Option<tempfile::NamedTempFile>)> {
     let mut args = osascript_args(ask);
     if let Some(stub) = stand_in() {
-        return Ok((stub, args.split_off(2), true));
+        return Ok((stub, args.split_off(2), true, None));
     }
     if !supported() {
         return Err(io::Error::new(
@@ -158,12 +173,43 @@ fn command(ask: &Ask<'_>) -> io::Result<(PathBuf, Vec<String>, bool)> {
             "windows are macOS only at first",
         ));
     }
-    Ok((PathBuf::from(OSASCRIPT), args, false))
+    let mut words = tempfile::NamedTempFile::new()?;
+    let joined: Vec<String> = args
+        .split_off(2)
+        .iter()
+        .map(|word| word.replace(SEPARATOR, " "))
+        .collect();
+    words.write_all(joined.join(&SEPARATOR.to_string()).as_bytes())?;
+    words.flush()?;
+    let args = osascript_file_args(&args[1], words.path());
+    Ok((PathBuf::from(OSASCRIPT), args, false, Some(words)))
+}
+
+/// What `osascript` is given when the words are in a file: the script and the file's path, and no
+/// word of the window.
+pub fn osascript_file_args(script: &str, words: &Path) -> Vec<String> {
+    vec![
+        "-e".to_string(),
+        reading_words_from_file(script),
+        words.to_string_lossy().into_owned(),
+    ]
+}
+
+/// `script`, whose `on run argv` becomes `on main(argv)`, behind the handler that reads `argv`
+/// from the file.
+pub fn reading_words_from_file(script: &str) -> String {
+    let (head, body) = script
+        .split_once("on run argv")
+        .expect("a window script runs with argv");
+    let body = body
+        .strip_suffix("end run")
+        .expect("a window script ends its run");
+    format!("{head}{WORDS_FROM_FILE}{body}end main")
 }
 
 /// Opens the window and waits for the answer.
 pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
-    let (program, args, stub) = command(ask)?;
+    let (program, args, stub, _words) = command(ask)?;
     run(&program, &args, stub)
 }
 
@@ -222,6 +268,8 @@ struct Running {
     /// What the program printed, in files so that none of it can keep the program waiting.
     out: File,
     said: File,
+    /// The file the words are read from, removed when the window is.
+    _words: Option<tempfile::NamedTempFile>,
 }
 
 impl Window for Running {
@@ -282,6 +330,17 @@ pub fn spawn(
     stub: bool,
     ask: &Ask<'_>,
 ) -> io::Result<Box<dyn Window>> {
+    spawn_keeping(program, args, stub, ask, None)
+}
+
+/// Starts a window and keeps the file its words are read from until the window is gone.
+fn spawn_keeping(
+    program: &Path,
+    args: &[String],
+    stub: bool,
+    ask: &Ask<'_>,
+    words: Option<tempfile::NamedTempFile>,
+) -> io::Result<Box<dyn Window>> {
     let (out, said) = (tempfile::tempfile()?, tempfile::tempfile()?);
     let child = Command::new(program)
         .args(args)
@@ -300,6 +359,7 @@ pub fn spawn(
         items,
         out,
         said,
+        _words: words,
     }))
 }
 
