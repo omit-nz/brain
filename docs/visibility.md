@@ -62,7 +62,7 @@ Planned for the next release. What a source reports ([sources.md](sources.md)) i
 
 - A record its source marks `no_ai` reaches no model and is left out of every door an agent uses.
 - A personal source keeps no title, gist or link of its records, and no words of them are kept, so only their keys and measures are found.
-- No words of any item reach an agent until brain can also leave out what names a client marked no-ai. Until then an agent is given an item's source, date, keys and measures, and no title, gist or link.
+- No words of any item reach an agent until brain can also leave out a person's name that sits in text (the hours name filter). Until then an agent is given an item's source, date, keys and measures, and no title, gist or link.
 
 ## The `no-ai` tag
 
