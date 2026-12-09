@@ -75,7 +75,7 @@ A source that has failed three runs in a row is named in the next session's brie
 
 A record with `no_ai` set to `true` reaches no model, and is not embedded.
 
-A source that carries a client's personal information (their customers' names, emails, orders, messages) is declared personal when it is added or after. For a personal source brain keeps no title, gist or link, and keeps each record's id only as a hash made with a key held in brain's store. It keeps `rev`, `at`, the keys and the measures. What brain does not hold, no AI can be shown. Declaring a source personal clears what it already holds, at once; undoing that means removing the source and adding it again.
+A source that carries a client's personal information (their customers' names, emails, orders, messages) is declared personal when it is added or after. For a personal source brain keeps no title, gist or link, and keeps each record's id only as a hash made with a key held in brain's store. It keeps `rev`, `at`, the keys and the measures. What brain does not hold, no AI can be shown. Declaring a source personal clears what it already holds, at once (the daily copies of the store, up to seven, hold what it read until they age out); undoing that means removing the source and adding it again.
 
 The program is the first line of defence: the contract asks a source for counts and links, not people.
 
@@ -107,7 +107,7 @@ Planned for the next release, these agent tools are how you add and remove a sou
 
 - `source_add` takes a name, the command, whether the source carries a client's personal information, and optionally how often it runs. A window then shows the name, how often it runs, that what it reads stays private, and each argument of the command quoted as it will run, and asks yes or no. A command with a control character in it is refused. The AI can ask and cannot say yes for you. The window is macOS only at first.
 - `source_personal` declares an existing source personal, at once, with no window, since it only narrows what brain keeps.
-- `source_remove` opens a window naming the source and how many records it read, and on yes brain stops running it and deletes what it read: its records, keys, measures and index rows. The words of a removed source leave brain's traces and the misses that quote them on the next routine pass.
+- `source_remove` opens a window naming the source and how many records it read, and on yes brain stops running it and deletes what it read: its records, keys, measures and index rows (the daily copies of the store, up to seven, keep what it read until they age out). The words of a removed source leave brain's traces and the misses that quote them on the next routine pass.
 - `measures` reads back what sources reported: the points of one measure, each with its source and window, newest first, matched and split by dims. Two sources that report one name are kept apart and never added together.
 
 ## Examples
