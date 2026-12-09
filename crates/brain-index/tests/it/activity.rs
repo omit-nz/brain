@@ -381,6 +381,39 @@ mod stuck {
         "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_hours(hours)
     }
 
+    /// A store in memory takes and gives back what one on disk does, in every stuck table.
+    #[test]
+    fn an_in_memory_store_has_every_table() {
+        let a = Activity::open_memory().unwrap();
+        a.put_work(&work("pr:1", Some(t(3)))).unwrap();
+        assert_eq!(a.work("pr:1").unwrap(), Some(work("pr:1", Some(t(3)))));
+        a.tie(&Tie {
+            key: "need:x".into(),
+            other: "pr:1".into(),
+            kind: "need".into(),
+            name: "#1".into(),
+            at: t(1),
+        })
+        .unwrap();
+        assert_eq!(a.ties_of("pr:1").unwrap().len(), 1);
+        a.add_wait("SetToMove", "gh", "pr:1", "e1", SignedDuration::from_hours(2), t(2))
+            .unwrap();
+        assert_eq!(a.waits("SetToMove", "gh", 5).unwrap(), [SignedDuration::from_hours(2)]);
+        let n = NeedRow {
+            key: "need:x".into(),
+            status: "open".into(),
+            closed_by: None,
+            closed_at: None,
+            said: Some(t(0)),
+            review_start: t(24),
+            text: "#1".into(),
+        };
+        a.put_need(&n).unwrap();
+        assert_eq!(a.need("need:x").unwrap(), Some(n));
+        assert!(a.open_stuck().unwrap().is_empty());
+        assert_eq!(a.earliest_stuck_at().unwrap(), Some(t(3)));
+    }
+
     fn work(key: &str, stuck_at: Option<Timestamp>) -> WorkRow {
         WorkRow {
             key: key.into(),

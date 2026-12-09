@@ -119,6 +119,14 @@ impl Activity {
         })
     }
 
+    /// A store in memory with every migration run, for tests that replay many streams.
+    pub fn open_memory() -> anyhow::Result<Activity> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        db::migrate(&mut conn, MIGRATIONS, None)?;
+        Ok(Activity { conn })
+    }
+
     /// Opens the store as it is, for a reader: never made or migrated, so a store behind this
     /// brain is `Updating` and one from a newer brain is `Newer`.
     pub fn open_current(path: &Path, busy: std::time::Duration) -> anyhow::Result<Activity> {
