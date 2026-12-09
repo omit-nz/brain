@@ -124,7 +124,12 @@ impl Mcp {
 
     /// Calls `tool` with each of `args`, `apart` from each other and without waiting for a reply,
     /// and returns when all have answered.
-    fn call_together(&mut self, tool: &str, args: [Value; 2], apart: std::time::Duration) {
+    pub(crate) fn call_together(
+        &mut self,
+        tool: &str,
+        args: [Value; 2],
+        apart: std::time::Duration,
+    ) {
         let first = self.next;
         let ids = args.map(|a| {
             let id = self.next;
@@ -201,7 +206,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_tools() {
+fn the_server_lists_the_twenty_one_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -220,6 +225,7 @@ fn the_server_lists_the_twenty_tools() {
             "report_miss",
             "report_slip",
             "room_join",
+            "room_leave",
             "room_list",
             "room_new",
             "room_post",
@@ -1780,6 +1786,8 @@ fn no_tool_can_flood_a_session() {
         ("room_new", json!({"as": huge})),
         ("room_join", json!({})),
         ("room_join", json!({"as": huge})),
+        ("room_leave", json!({"room": huge})),
+        ("room_leave", json!({"as": huge})),
         ("share", json!({"folder": huge})),
         ("share_off", json!({})),
         ("turn_updating_on", json!({"agreed": false})),
