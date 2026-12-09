@@ -41,7 +41,7 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     let mut up = None::<Upgraded>;
     // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it; and a run cut
     // between the store's rename and its marker.
-    if fs::metadata(at(files::STORE)).is_ok_and(|m| m.len() == 0) {
+    if fs::metadata(at(files::STORE)).is_ok_and(|m| m.is_file() && m.len() == 0) {
         db::clear(&at(files::STORE))?;
     }
     if at(files::STORE).is_file() && !at(files::MADE).exists() {
@@ -182,7 +182,18 @@ fn build_store(
         kept += usize::from(own.is_some());
         let id = own.unwrap_or_else(Uuid::now_v7);
         let file = (r.size, r.mtime_ns, r.file);
-        insert(&tx, source, id, &r.path, &r.note, file, today, &at)?;
+        let made = insert(
+            &tx,
+            ("store", "pass"),
+            source,
+            id,
+            &r.path,
+            &r.note,
+            file,
+            today,
+            &at,
+        )?;
+        anyhow::ensure!(made, "two records for {}", r.path);
         abort_at(&format!("store-records:{}", i + 1));
     }
     let silent = notes.iter().filter(|r| r.note.silent).count();

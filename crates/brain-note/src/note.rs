@@ -110,6 +110,30 @@ pub fn owner(split: &Split<'_>) -> Option<String> {
     }
 }
 
+/// Whether a note is something still open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Open,
+    Done,
+}
+
+impl Status {
+    pub fn parse(s: &str) -> Option<Status> {
+        match s {
+            "open" => Some(Status::Open),
+            "done" => Some(Status::Done),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Open => "open",
+            Status::Done => "done",
+        }
+    }
+}
+
 /// A vault path as stored and printed everywhere: components joined with `/` on every platform.
 pub fn rel_key(rel: &Path) -> String {
     rel.components()
@@ -186,10 +210,7 @@ impl Note {
             owner: owner(&split),
             review: lines.review.as_deref().and_then(|s| s.parse().ok()),
             confirmed: lines.confirmed.as_deref().and_then(|s| s.parse().ok()),
-            status: lines
-                .status
-                .clone()
-                .filter(|s| matches!(s.as_str(), "open" | "done")),
+            status: lines.status.clone().filter(|s| Status::parse(s).is_some()),
             lines: split.fm.is_ok().then_some(lines),
             disclosure: disclosure(&split, said),
             silent: silent(&split, place),

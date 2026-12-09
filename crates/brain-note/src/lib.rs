@@ -22,7 +22,7 @@ pub use disclosure::{
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
 pub use no_ai::kept_from_ai;
-pub use note::{Kind, Lines, Note, owner, rel_key};
+pub use note::{Kind, Lines, Note, Status, owner, rel_key};
 pub use prose::{prose, prose_lines};
 pub use vault::{
     COPY_OF, Entry, Layout, MAX_NOTE_BYTES, POSTED, Skip, Vault, Walk, is_post, is_room_copy, under,

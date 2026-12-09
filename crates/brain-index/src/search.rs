@@ -62,6 +62,17 @@ pub struct Hit {
     /// The path of a newer hit on the question's subject that was placed above this one: it may
     /// say something else, and only the person's correction says it replaces this.
     pub older_than: Option<String>,
+    /// The day the person last said it is still true.
+    pub confirmed: Option<Date>,
+    /// Its title or body changed since that day.
+    pub changed_since_confirmed: bool,
+    /// Open or done, as the record holds it, and the day that was set.
+    pub status: Option<brain_note::Status>,
+    pub status_at: Option<Date>,
+    /// The hash of its title and body as the record holds them, read with `body`. A pass
+    /// records a batch's words before it indexes their bodies, so between the two this can be of
+    /// newer words than `body`.
+    pub words_hash: [u8; 32],
     /// Listed only because it overtakes a hit: the search did not judge it, so it never counts as
     /// an answer.
     pub added: bool,
@@ -609,7 +620,9 @@ impl Index {
     ) -> anyhow::Result<Option<Hit>> {
         let mut st = self.conn.prepare_cached(&format!(
             "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
-                    k.changed, k.told_said
+                    k.changed, k.told_said, k.confirmed,
+                    k.confirmed IS NOT NULL AND k.confirmed_hash IS NOT k.told_words,
+                    k.status, k.status_at, k.told_words
              FROM {items} n JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
              {}
              WHERE n.path = ?1",
@@ -628,11 +641,19 @@ impl Index {
                     r.get::<_, String>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
+                    Columns {
+                        confirmed: r.get(9)?,
+                        changed_since: r.get(10)?,
+                        status: r.get(11)?,
+                        status_at: r.get(12)?,
+                        words_hash: r.get(13)?,
+                    },
                 ))
             })
             .optional()?;
         // A path the view does not hold is not a hit; any other failure is an error.
-        let Some((note, title, kind, disclosure, body, place, first_seen, changed, dates)) = row
+        let Some((note, title, kind, disclosure, body, place, first_seen, changed, dates, told)) =
+            row
         else {
             return Ok(None);
         };
@@ -655,6 +676,11 @@ impl Index {
             said: recent::said(dates.as_deref(), q.today),
             overtaken_by: None,
             older_than: None,
+            confirmed: told.confirmed.as_deref().map(str::parse).transpose()?,
+            changed_since_confirmed: told.changed_since,
+            status: told.status.as_deref().and_then(brain_note::Status::parse),
+            status_at: told.status_at.as_deref().map(str::parse).transpose()?,
+            words_hash: told.words_hash,
             added: false,
         }))
     }
@@ -663,11 +689,13 @@ impl Index {
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
+                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns),
+                    n.note
              FROM known n LEFT JOIN {view} v ON v.id = n.id"
         ))?;
         let notes = st.query_map([], |r| {
             Ok(Named {
+                record: crate::record_id(r, 7)?,
                 path: r.get(0)?,
                 id: r.get(1)?,
                 said: recent::said(r.get::<_, Option<String>>(2)?.as_deref(), today),
@@ -691,11 +719,12 @@ impl Index {
             [],
             |r| r.get(0),
         )?;
-        if !declares {
+        let rows = self.links_told()?;
+        if !declares && rows.is_empty() {
             return Ok(());
         }
         let notes = self.named(items, q.today)?;
-        let marks = recent::overtakers(&notes);
+        let marks = recent::overtakers(&notes, &rows);
         let mut raised = HashSet::new();
         let mut i = 0;
         while i < hits.len().min(q.limit) {
@@ -758,6 +787,15 @@ impl Index {
         }
         Ok(links)
     }
+}
+
+/// What the record was told of a hit, as its columns hold it.
+struct Columns {
+    confirmed: Option<String>,
+    changed_since: bool,
+    status: Option<String>,
+    status_at: Option<String>,
+    words_hash: [u8; 32],
 }
 
 #[cfg(test)]

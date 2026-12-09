@@ -421,3 +421,387 @@ fn status_names_ten_lost_notes_and_counts_the_rest() {
     );
     assert!(h.run(&["due"]).contains("lost track of key-10.md"));
 }
+
+fn today() -> String {
+    days_ago(0)
+}
+
+/// A search for the words of `target`'s name shows it, then the person says it is still true.
+fn confirm(h: &Home, target: &str) {
+    let mut m = Mcp::start(h);
+    let (found, err) = m.text(
+        "search_my_brain",
+        json!({ "query": target.trim_end_matches(".md") }),
+    );
+    assert!(!err && found.contains(target), "{found}");
+    let (said, err) = m.text("confirm", json!({ "target": target }));
+    assert!(!err, "{said}");
+}
+
+const GATE: &str = "---\nowner: robin\n---\nthe gate code\nis behind the mailbox\n";
+
+/// `gate.md` and `still.md` confirmed, then `gate.md`'s body changed and indexed.
+fn changed_gate() -> Home {
+    let h = built(&[
+        ("gate.md", GATE.into()),
+        (
+            "still.md",
+            "---\nowner: robin\n---\nthe still words\n".into(),
+        ),
+    ]);
+    confirm(&h, "gate.md");
+    confirm(&h, "still.md");
+    h.put(
+        "gate.md",
+        "---\nowner: robin\n---\nthe gate code\nis under the brick by the shed\n",
+    );
+    h.run(&["index"]);
+    h
+}
+
+#[test]
+fn due_lists_a_note_changed_since_it_was_confirmed() {
+    let h = changed_gate();
+    let text = due(&h);
+    let at = text.find("\nChanged since confirmed: 1:\n").expect(&text);
+    let line = text[at..].lines().nth(2).unwrap();
+    assert!(
+        line.starts_with("<note ") && line.contains("gate.md"),
+        "{text}"
+    );
+    assert!(!text.contains("still.md"), "{text}");
+    let out = h.json(&["due", "--json"]);
+    assert_eq!(out["changed_since"][0]["path"], "gate.md", "{out}");
+    assert_eq!(out["changed_since"].as_array().unwrap().len(), 1, "{out}");
+    let said = h.run(&["due"]);
+    assert!(
+        said.contains("Changed since confirmed:\ngate.md  "),
+        "{said}"
+    );
+}
+
+#[test]
+fn search_says_confirmed_changed_since() {
+    let h = changed_gate();
+    let out = h.json(&["search", "gate", "--json"]);
+    let hit = &out["hits"][0];
+    assert_eq!(hit["path"], "gate.md", "{out}");
+    assert_eq!(hit["confirmed"], today().as_str(), "{out}");
+    assert_eq!(hit["changed_since_confirmed"], true, "{out}");
+    let still = &h.json(&["search", "still", "--json"])["hits"][0];
+    assert_eq!(still["confirmed"], today().as_str(), "{still}");
+    assert_eq!(still["changed_since_confirmed"], false, "{still}");
+    let (text, err) = Mcp::start(&h).text("search_my_brain", json!({ "query": "gate" }));
+    assert!(!err, "{text}");
+    assert!(
+        text.contains(&format!(
+            " confirmed=\"{}\" changed_since_confirmed=\"true\"",
+            today()
+        )),
+        "{text}"
+    );
+    let said = h.run(&["search", "gate"]);
+    assert!(
+        said.contains(&format!(", confirmed {}, changed since)", today())),
+        "{said}"
+    );
+    let said = h.run(&["search", "still"]);
+    assert!(
+        said.contains(&format!(", confirmed {})", today())),
+        "{said}"
+    );
+}
+
+#[test]
+fn search_shows_status_and_day() {
+    let h = built(&[
+        (
+            "fence.md",
+            "---\nstatus: done\n---\nthe fence quote\n".into(),
+        ),
+        (
+            "gutter.md",
+            "---\nstatus: open\n---\nthe gutter quote\n".into(),
+        ),
+        ("plain.md", "the shed quote\n".into()),
+    ]);
+    let day = today();
+    let said = h.run(&["search", "fence"]);
+    assert!(said.contains(&format!(", done {day})")), "{said}");
+    let said = h.run(&["search", "gutter"]);
+    assert!(said.contains(&format!(", open since {day})")), "{said}");
+    let said = h.run(&["search", "shed"]);
+    assert!(!said.contains("open") && !said.contains("done"), "{said}");
+    let hit = &h.json(&["search", "gutter", "--json"])["hits"][0];
+    assert_eq!(hit["status"], "open", "{hit}");
+    assert_eq!(hit["status_at"], day.as_str(), "{hit}");
+    let (text, _) = Mcp::start(&h).text("search_my_brain", json!({ "query": "fence" }));
+    assert!(
+        text.contains(&format!(" status=\"done\" status_at=\"{day}\"")),
+        "{text}"
+    );
+    let (text, _) = Mcp::start(&h).text("search_my_brain", json!({ "query": "shed" }));
+    assert!(!text.contains("status="), "{text}");
+}
+
+#[test]
+fn show_prints_what_changed_since_the_confirmation() {
+    let h = changed_gate();
+    let said = h.run(&["show", "gate.md"]);
+    let day = today();
+    assert!(
+        said.starts_with(&format!("brain: confirmed {day}, changed since:\n")),
+        "{said}"
+    );
+    assert!(said.contains("--- as confirmed\n+++ now\n"), "{said}");
+    assert!(said.contains("\n-is behind the mailbox\n"), "{said}");
+    assert!(
+        said.contains("\n+is under the brick by the shed\n"),
+        "{said}"
+    );
+    assert!(said.ends_with("is under the brick by the shed\n"), "{said}");
+    let said = h.run(&["show", "still.md"]);
+    assert_eq!(
+        said,
+        format!("brain: confirmed {day}\n---\nowner: robin\n---\nthe still words\n")
+    );
+    h.put("open.md", "---\nstatus: open\n---\nx\n");
+    h.run(&["index"]);
+    let said = h.run(&["show", "open.md"]);
+    assert_eq!(
+        said,
+        format!("brain: open, set {day}\n---\nstatus: open\n---\nx\n")
+    );
+}
+
+#[test]
+fn show_says_when_no_words_were_kept() {
+    let h = changed_gate();
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute("DELETE FROM confirmed_words", [])
+        .unwrap();
+    let said = h.run(&["show", "gate.md"]);
+    assert!(
+        said.starts_with(&format!(
+            "brain: confirmed {}; brain kept no copy of the words, confirm it again\n",
+            today()
+        )),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_closed_note_is_not_left_open() {
+    let closed = note(1, OPEN).replace("owner: robin\n", "owner: robin\nstatus: done\n");
+    let marked = note(1, OPEN).replace("owner: robin\n", "owner: robin\nstatus: open\n");
+    let h = built(&[("closed.md", closed), ("marked.md", marked)]);
+    let text = due(&h);
+    assert!(!text.contains(HEADING), "{text}");
+    assert!(!text.contains("closed.md"), "{text}");
+    assert!(text.contains("\nOpen: 1:\n"), "{text}");
+}
+
+#[test]
+fn an_open_capture_is_listed_open() {
+    let h = built(&[]);
+    let (said, err) = Mcp::start(&h).text(
+        "capture",
+        json!({ "text": "ring the roofer about the gutter", "title": "Roofer", "status": "open" }),
+    );
+    assert!(!err, "{said}");
+    let text = due(&h);
+    let at = text.find("\nOpen: 1:\n").expect(&text);
+    let line = text[at..].lines().nth(2).unwrap();
+    assert!(
+        line.starts_with(&format!("set {}  <note ", today())),
+        "{text}"
+    );
+    assert!(line.contains("Roofer"), "{text}");
+    let out = h.json(&["due", "--json"]);
+    assert_eq!(out["open_items"][0]["title"], "Roofer", "{out}");
+    assert_eq!(out["open_items"][0]["status_at"], today().as_str(), "{out}");
+}
+
+#[test]
+fn due_with_a_thousand_open_notes_fits() {
+    let long = "&".repeat(300);
+    let notes: Vec<(String, String)> = (0..1000)
+        .map(|n| {
+            let text = format!("---\ntitle: Open {long}\nowner: robin\nstatus: open\n---\nx\n");
+            (format!("o{n:04}.md"), text)
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = notes
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let text = due(&indexed(&refs));
+    assert!(text.len() <= 9_500, "{}", text.len());
+    assert!(text.contains("\nOpen: 1000:\n"), "{text}");
+    assert!(text.contains(" more not listed"), "{text}");
+}
+
+#[test]
+fn show_says_when_only_the_title_changed() {
+    let h = built(&[("gate.md", "---\ntitle: Gate\n---\nthe gate code\n".into())]);
+    confirm(&h, "gate.md");
+    h.put("gate.md", "---\ntitle: The gate\n---\nthe gate code\n");
+    h.run(&["index"]);
+    let said = h.run(&["show", "gate.md"]);
+    assert!(
+        said.starts_with(&format!(
+            "brain: confirmed {}, changed since:\nbrain: the title changed\n---\n",
+            today()
+        )),
+        "{said}"
+    );
+}
+
+/// `due` names a changed note by its title alone, so a confirm waits for a search to show its
+/// words.
+#[test]
+fn a_note_due_lists_as_changed_is_confirmed_once_a_search_shows_it() {
+    let h = changed_gate();
+    let mut m = Mcp::start(&h);
+    let (text, _) = m.text("due", json!({}));
+    assert!(text.contains("\nChanged since confirmed: 1:"), "{text}");
+    let (said, err) = m.text("confirm", json!({ "target": "gate.md" }));
+    assert!(
+        err && said.contains("search for it first so they see its words"),
+        "{said}"
+    );
+    let (found, _) = m.text("search_my_brain", json!({ "query": "gate" }));
+    assert!(found.contains("under the brick"), "{found}");
+    let (said, err) = m.text("confirm", json!({ "target": "gate.md" }));
+    assert!(!err, "{said}");
+    let out = h.json(&["due", "--json"]);
+    assert_eq!(out["changed_since"].as_array().unwrap().len(), 0, "{out}");
+}
+
+/// A due note whose words changed is listed once, marked on its due line.
+#[test]
+fn a_due_note_changed_since_confirmed_is_listed_once() {
+    let h = changed_gate();
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "UPDATE notes SET review = '2020-01-01' WHERE path = 'gate.md'",
+            [],
+        )
+        .unwrap();
+    let text = due(&h);
+    assert_eq!(text.matches("gate.md").count(), 1, "{text}");
+    let line = text.lines().find(|l| l.contains("gate.md")).unwrap();
+    assert!(
+        line.starts_with("2020-01-01  <note ") && line.ends_with(" (changed since confirmed)"),
+        "{text}"
+    );
+    assert!(!text.contains("Changed since confirmed"), "{text}");
+}
+
+/// `brain due` lists a due note whose words changed once too, in its text and its JSON.
+#[test]
+fn brain_due_lists_a_due_changed_note_once() {
+    let h = changed_gate();
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "UPDATE notes SET review = '2020-01-01' WHERE path = 'gate.md'",
+            [],
+        )
+        .unwrap();
+    let text = h.run(&["due"]);
+    assert_eq!(text.matches("gate.md").count(), 1, "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("2020-01-01  gate.md")
+                && l.ends_with(" (changed since confirmed)")),
+        "{text}"
+    );
+    assert!(!text.contains("Changed since confirmed"), "{text}");
+    let out = h.json(&["due", "--json"]);
+    assert_eq!(out["changed_since"].as_array().unwrap().len(), 0, "{out}");
+    assert_eq!(out["due"][0]["changed_since"], true, "{out}");
+}
+
+/// A changed note due after the twenty listed is not on a due line, so it is listed as changed.
+#[test]
+fn a_changed_note_past_the_due_lines_is_listed_as_changed() {
+    let h = changed_gate();
+    for n in 1..=20 {
+        h.put(
+            &format!("n{n:02}.md"),
+            "---\nowner: robin\n---\nother words\n",
+        );
+    }
+    h.run(&["index"]);
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store
+        .execute(
+            "UPDATE notes SET review = '2020-01-01' WHERE path != 'gate.md'",
+            [],
+        )
+        .unwrap();
+    store
+        .execute(
+            "UPDATE notes SET review = '2020-01-02' WHERE path = 'gate.md'",
+            [],
+        )
+        .unwrap();
+    let text = due(&h);
+    assert!(text.contains("\n2 more not listed"), "{text}");
+    let at = text.find("\nChanged since confirmed: 1:\n").expect(&text);
+    assert!(
+        text[at..].lines().nth(2).unwrap().contains("gate.md"),
+        "{text}"
+    );
+    let said = h.run(&["due"]);
+    assert!(said.contains("2 more not listed"), "{said}");
+    assert!(
+        said.contains("Changed since confirmed:\ngate.md  "),
+        "{said}"
+    );
+    let out = h.json(&["due", "--json"]);
+    assert_eq!(out["due"][21]["changed_since"], true, "{out}");
+    assert_eq!(out["changed_since"].as_array().unwrap().len(), 0, "{out}");
+}
+
+/// The person put a skipped note away, so its going is nothing they need telling.
+#[test]
+fn a_skipped_note_is_not_named_as_lost() {
+    let h = Home::new();
+    h.init();
+    let rel = h.run(&["add", "the old gate code", "--title", "Old gate"]);
+    let archived = h.run(&["inbox", "skip", rel.trim()]);
+    let archived = archived.trim().strip_prefix("archived: ").unwrap();
+    std::fs::remove_file(h.vault.path().join(archived)).unwrap();
+    h.run(&["index"]);
+    h.run(&["index"]);
+    assert_eq!(h.json(&["due", "--json"])["lost"], json!([]));
+    assert!(!h.run(&["status"]).contains("lost track"));
+}
+
+/// A skipped note the person moves back out of the archive is theirs again, so its going is
+/// named, whether or not a pass ran while it was archived.
+#[test]
+fn a_skipped_note_moved_back_is_named_as_lost() {
+    for passes in [0, 2] {
+        let h = Home::new();
+        h.init();
+        let rel = h.run(&["add", "the old gate code", "--title", "Old gate"]);
+        let rel = rel.trim();
+        let archived = h.run(&["inbox", "skip", rel]);
+        let archived = archived.trim().strip_prefix("archived: ").unwrap();
+        for _ in 0..passes {
+            h.run(&["index"]);
+        }
+        std::fs::rename(h.vault.path().join(archived), h.vault.path().join(rel)).unwrap();
+        h.run(&["index"]);
+        std::fs::remove_file(h.vault.path().join(rel)).unwrap();
+        h.run(&["index"]);
+        h.run(&["index"]);
+        let lost = h.json(&["due", "--json"])["lost"].clone();
+        assert_eq!(lost[0]["path"], rel, "{passes}: {lost}");
+    }
+}

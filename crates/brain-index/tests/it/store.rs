@@ -2253,3 +2253,26 @@ fn a_fence_left_open_for_a_pass_tells_the_record_nothing() {
     pass(&f);
     assert_eq!(told(&f, &a), before, "once it closes");
 }
+
+#[test]
+fn a_skipped_notes_path_is_hashed_after_seven_days() {
+    let f = Fixture::new();
+    f.put(
+        "skipped.md",
+        "---\nowner: robin\nreview: 2027-01-01\n---\nthe old gate code\n",
+    );
+    pass(&f);
+    f.store()
+        .execute("UPDATE notes SET kept = 'skipped'", [])
+        .unwrap();
+    let id = gone(&f, "skipped.md");
+    let at = |days: i64| gone_at(&f, id) + jiff::SignedDuration::from_hours(24 * days);
+    assert!(f.index().lost_told(at(0)).unwrap().is_empty());
+    let store = Store::open(f.data.path()).unwrap();
+    assert_eq!(store.due_for_hashing(at(8)).unwrap(), [id]);
+    assert_eq!(store.hash_gone_paths(&[id], at(8)).unwrap(), 1);
+    assert_eq!(
+        path_of(&f, id),
+        brain_index::identity::hashed_path("skipped.md")
+    );
+}
