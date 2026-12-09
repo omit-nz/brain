@@ -1866,6 +1866,58 @@ fn a_gone_note_with_nothing_told_has_its_path_hashed_when_purged() {
     assert!(f.index().lost_told(crate::now()).unwrap().is_empty());
 }
 
+/// What the write-ahead log of the database at `db` holds.
+fn wal(db: &Path) -> String {
+    let log = fs::read(format!("{}-wal", db.display())).unwrap_or_default();
+    String::from_utf8_lossy(&log).into_owned()
+}
+
+/// A reader keeping the log leaves the paths hashed: the old ones leave the log when it is next
+/// emptied.
+#[test]
+fn a_hashed_path_a_reader_kept_in_the_log_leaves_it_on_a_later_forget() {
+    let f = Fixture::new();
+    f.put("quince-note.md", &long("quince"));
+    pass(&f);
+    // Held from here, so the log keeps what the passes after it write.
+    let store = Store::open(f.data.path()).unwrap();
+    let id = gone(&f, "quince-note.md");
+    let reader = f.store();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    assert_eq!(
+        store.hash_gone_paths(&[], crate::now()).unwrap(),
+        0,
+        "none due"
+    );
+    assert_eq!(forget_owed_in_store(&f), 0, "so nothing is owed");
+    assert_eq!(
+        store.hash_gone_paths(&[id], crate::now()).unwrap(),
+        1,
+        "the paths are hashed, so it is done"
+    );
+    assert_eq!(forget_owed_in_store(&f), 1);
+    assert!(path_of(&f, id).starts_with("sha256:"));
+    assert!(
+        wal(&f.store_db()).contains("quince-note.md"),
+        "the reader kept the log"
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    store.forget_owed().unwrap();
+    assert!(!wal(&f.store_db()).contains("quince-note.md"));
+    assert_eq!(forget_owed_in_store(&f), 0);
+}
+
+/// How many forgets the store owes.
+fn forget_owed_in_store(f: &Fixture) -> i64 {
+    one(
+        &f.store(),
+        "SELECT count(*) FROM meta WHERE key = 'log.forget_owed'",
+        [],
+    )
+}
+
 #[test]
 fn a_record_hashed_when_purged_returns_under_another_name() {
     let f = Fixture::new();
@@ -2373,8 +2425,38 @@ fn a_taken_meta_value_is_read_once() {
     assert_eq!(store.meta("source.result").unwrap(), None);
 }
 
-/// A reader keeping the index's log past the busy timeout fails the pass, and the store's log is
-/// still emptied of what the pass changed.
+/// A reader keeping the index's log past the busy timeout leaves the pass done, the notes after
+/// the forgets written, and the log emptied once the reader is gone.
+#[test]
+fn a_pass_survives_a_log_a_reader_keeps_and_forgets_later() {
+    let f = Fixture::new();
+    f.put("gone.md", "a note about xylograph\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join("gone.md")).unwrap();
+    f.put("kept.md", "a note about quokkas\n");
+    let reader = f.sql();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    f.pass(&mut idx);
+    assert_eq!(
+        f.fts("quokkas"),
+        ["kept.md"],
+        "the batches after the forgets ran"
+    );
+    assert!(
+        wal(&f.db()).contains("xylograph"),
+        "the reader kept the index's log"
+    );
+    assert_eq!(forget_owed(&f), 1);
+    reader.execute_batch("COMMIT").unwrap();
+    f.pass(&mut idx);
+    assert!(!wal(&f.db()).contains("xylograph"));
+    assert_eq!(forget_owed(&f), 0);
+}
+
+/// The store's log is emptied of what the pass changed whichever log a reader keeps.
 #[test]
 fn a_busy_main_log_still_forgets_the_store_log() {
     let f = Fixture::new();
@@ -2386,18 +2468,13 @@ fn a_busy_main_log_still_forgets_the_store_log() {
     reader
         .execute_batch("BEGIN; SELECT count(*) FROM notes")
         .unwrap();
-    let e = idx.reindex(&f.vault(), crate::now()).unwrap_err();
-    assert!(
-        format!("{e:#}").contains("a reader kept the log of main"),
-        "{e:#}"
-    );
-    let log = fs::read(format!("{}-wal", f.store_db().display())).unwrap_or_default();
-    assert!(!String::from_utf8_lossy(&log).contains("gone.md"));
+    f.pass(&mut idx);
+    assert!(!wal(&f.store_db()).contains("gone.md"));
 }
 
-/// The store's own log kept by a reader fails the pass too.
+/// The store's own log kept by a reader leaves the pass done too, and forgotten on a later one.
 #[test]
-fn a_busy_store_log_fails_the_pass() {
+fn a_pass_survives_a_store_log_a_reader_keeps_and_forgets_later() {
     let f = Fixture::new();
     f.put("gone.md", "a note that goes\n");
     let mut idx = f.index();
@@ -2407,9 +2484,40 @@ fn a_busy_store_log_fails_the_pass() {
     reader
         .execute_batch("BEGIN; SELECT count(*) FROM notes")
         .unwrap();
-    let e = idx.reindex(&f.vault(), crate::now()).unwrap_err();
+    f.pass(&mut idx);
     assert!(
-        format!("{e:#}").contains("a reader kept the log of store"),
-        "{e:#}"
+        wal(&f.store_db()).contains("gone.md"),
+        "the reader kept the store's log"
     );
+    assert_eq!(forget_owed(&f), 1);
+    reader.execute_batch("COMMIT").unwrap();
+    f.pass(&mut idx);
+    assert!(!wal(&f.store_db()).contains("gone.md"));
+    assert_eq!(forget_owed(&f), 0);
+}
+
+/// A pass that deletes no words owes no forget, so a reader keeping the log costs it nothing.
+#[test]
+fn a_pass_that_deletes_nothing_owes_no_forget() {
+    let f = Fixture::new();
+    f.put("a.md", "a note about quokkas\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let reader = f.sql();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    f.put("b.md", "another note about numbats\n");
+    f.pass(&mut idx);
+    assert_eq!(f.fts("numbats"), ["b.md"]);
+    assert_eq!(forget_owed(&f), 0);
+}
+
+/// How many forgets the index owes.
+fn forget_owed(f: &Fixture) -> i64 {
+    one(
+        &f.sql(),
+        "SELECT count(*) FROM meta WHERE key = 'log.forget_owed'",
+        [],
+    )
 }

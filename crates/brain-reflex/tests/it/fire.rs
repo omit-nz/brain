@@ -645,6 +645,54 @@ fn a_busy_trace_store_still_purges_every_source() {
     assert_eq!(home.runs().len(), 0);
 }
 
+/// A reader keeping the trace log leaves every run purged, and it is said as a kept log is: the
+/// same error a kept verdict log is, so a caller can tell the rows went.
+#[test]
+fn a_trace_purge_behind_a_reader_returns_the_kept_log() {
+    let home = Home::temp();
+    let env = home.env();
+    let payload = home.payload("s-1", "alpha\n");
+    fire(Point::Prompt, payload, &[], &[SHADOW], &env).unwrap();
+    let reader = rusqlite::Connection::open(env.data.join(TRACES)).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM runs")
+        .unwrap();
+    let e = brain_reflex::purge(&env.data, &["session:s-1".to_string()]).unwrap_err();
+    assert!(e.is::<brain_index::db::LogKept>(), "{e:#}");
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(home.runs().len(), 0, "the runs went all the same");
+}
+
+/// A kept trace log is the failure returned only when every purge went, as a kept verdict log is.
+#[test]
+fn a_trace_purge_failure_is_returned_over_a_kept_trace_log() {
+    let home = Home::temp();
+    let env = home.env();
+    for session in ["s-1", "s-2"] {
+        fire(
+            Point::Prompt,
+            home.payload(session, "alpha\n"),
+            &[],
+            &[SHADOW],
+            &env,
+        )
+        .unwrap();
+    }
+    let reader = rusqlite::Connection::open(env.data.join(TRACES)).unwrap();
+    // The second purge finds one run left and is refused; the first only found the log kept.
+    reader
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE DELETE ON runs
+             WHEN (SELECT count(*) FROM runs) = 1
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;
+             BEGIN; SELECT count(*) FROM runs",
+        )
+        .unwrap();
+    let sources = ["session:s-1".to_string(), "session:s-2".to_string()];
+    let e = brain_reflex::purge(&env.data, &sources).unwrap_err();
+    assert!(e.to_string().contains("refused by the test"), "{e:#}");
+}
+
 #[test]
 fn a_verdict_store_that_cannot_be_purged_still_purges_the_traces() {
     let home = Home::temp();

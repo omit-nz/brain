@@ -279,9 +279,43 @@ pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Set in a database's `meta` while a commit's deletes may still be in the logs of `schemas`,
+/// until `forget_owed` has emptied them.
+const FORGET_OWED: &str = "log.forget_owed";
+
+/// Owes the logs a forget, in the commit of `conn`'s `main` that deletes the words: whatever
+/// follows the commit, a stop or a reader keeping a log, leaves the forget for `forget_owed`.
+pub fn owe_forget(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO main.meta(key, value) VALUES (?1, '')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [FORGET_OWED],
+    )?;
+    Ok(())
+}
+
+/// Empties the logs of `schemas` when a commit still owes them, and then owes nothing. Each is
+/// tried whichever a reader keeps, and the first error is returned with the forget still owed.
+pub fn forget_owed(conn: &Connection, schemas: &[&str]) -> anyhow::Result<()> {
+    let owed: Option<String> = conn
+        .query_row(
+            "SELECT value FROM main.meta WHERE key = ?1",
+            [FORGET_OWED],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if owed.is_none() {
+        return Ok(());
+    }
+    let forgot: Vec<_> = schemas.iter().map(|s| forget_wal(conn, s)).collect();
+    forgot.into_iter().collect::<anyhow::Result<()>>()?;
+    conn.execute("DELETE FROM main.meta WHERE key = ?1", [FORGET_OWED])?;
+    Ok(())
+}
+
 /// A log a reader kept: what was deleted is gone from the schema's tables and still in its log.
 #[derive(Debug)]
-pub struct LogKept(String);
+pub struct LogKept(pub String);
 
 impl std::fmt::Display for LogKept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

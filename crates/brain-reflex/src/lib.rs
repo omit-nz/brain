@@ -13,6 +13,7 @@ pub use store::{PickRow, Row, Verdicts};
 
 use std::path::Path;
 
+use brain_index::db::LogKept;
 use jiff::Timestamp;
 use omit_agent_trace::Store;
 use serde::{Deserialize, Serialize};
@@ -151,8 +152,8 @@ pub fn prune(data: &Path, now: Timestamp) -> anyhow::Result<()> {
 }
 
 /// Removes every trace and verdict that holds one of `sources`' text. One that fails does not
-/// stop the rest; the first failure is returned, and a verdict log a reader kept only when every
-/// row went.
+/// stop the rest; the first failure is returned, and a log a reader kept, [`LogKept`], only when
+/// every row went.
 pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
     if sources.is_empty() {
         return Ok(());
@@ -177,17 +178,25 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
         }));
     }
     let traces = data.join(TRACES);
+    let mut traces_kept = Ok(());
     if traces.exists() {
         match Store::open(&traces) {
             Ok(traces) => {
                 for source in sources {
-                    note(traces.purge(source).map(drop).map_err(Into::into));
+                    match traces.purge(source) {
+                        // Every row went; the log is the one a reader kept.
+                        Err(trace::Error::Busy) => {
+                            traces_kept = Err(LogKept(TRACES.to_owned()).into());
+                        }
+                        purged => note(purged.map(drop).map_err(Into::into)),
+                    }
                 }
             }
             Err(e) => note(Err(e.into())),
         }
     }
     note(forgot);
+    note(traces_kept);
     failed.map_or(Ok(()), Err)
 }
 

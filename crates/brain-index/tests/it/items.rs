@@ -1460,6 +1460,56 @@ fn removing_a_source_deletes_its_rows_and_owes_the_purges_of_its_items() {
     assert!(f.store.remove_feed(feed).is_err());
 }
 
+/// The rows go when a purge is let go, whether or not a reader lets the log be emptied then; what
+/// the log still holds is owed to the next forget, which the daemon makes every pass.
+#[test]
+fn a_log_a_reader_keeps_is_forgotten_after_a_purge_is_let_go() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[rec("e-1", 1, "Title of e-1")]);
+    // A reader's snapshot from before the removal keeps the log the delete is in.
+    let reader = f.sql();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM items")
+        .unwrap();
+    f.store.remove_feed(feed).unwrap();
+    // Both purges, as the daemon lets them go: each is let go though the log is kept, and the
+    // forget owed by the first is owed again by the second.
+    for prefix in [false, true] {
+        let owed = f.store.owed_purges(prefix).unwrap();
+        let e = f.store.purges_done(&owed).unwrap_err();
+        assert!(e.is::<brain_index::db::LogKept>(), "{e:#}");
+        assert_eq!(f.store.owed_purges(prefix).unwrap(), [""; 0], "let go");
+    }
+    assert!(
+        f.on_disk().contains("Title of e-1"),
+        "the reader kept the log"
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    f.store.forget_owed().unwrap();
+    assert!(
+        !f.on_disk().contains("Title of e-1"),
+        "forgotten once the reader is gone"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM meta WHERE key = 'log.forget_owed'"),
+        0,
+        "nothing is owed once the log is forgotten"
+    );
+}
+
+/// A log a reader keeps is not asked after when no commit owes it.
+#[test]
+fn a_log_nothing_owes_is_not_forgotten() {
+    let f = Feeds::new();
+    let reader = f.sql();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM items")
+        .unwrap();
+    f.add("errors", false);
+    f.store.forget_owed().unwrap();
+}
+
 #[test]
 fn a_purge_is_owed_until_it_is_done_and_once_for_a_name_removed_again() {
     let f = Feeds::new();
@@ -1990,7 +2040,7 @@ fn a_log_a_reader_keeps_is_forgotten_on_the_next_sync() {
     reader.execute_batch("COMMIT").unwrap();
     assert_eq!(idx.sync_items().unwrap(), 0);
     assert_eq!(
-        f.count("SELECT count(*) FROM meta WHERE key LIKE 'item_words.%'"),
+        f.count("SELECT count(*) FROM meta WHERE key = 'log.forget_owed'"),
         0,
         "nothing is owed once the log is forgotten"
     );

@@ -33,9 +33,6 @@ const ITEMS: FtsConfig = FtsConfig::new(
     "1.0",
 );
 
-/// Set while a delete of words may still be in the log, until a sync has emptied it.
-const FORGET_OWED: &str = "item_words.forget_owed";
-
 /// What a vector of an item's words is kept by. Its own hash, so a note never shares a vector
 /// with an item and an item leaving takes only its own.
 fn text_hash(words: &str) -> [u8; 32] {
@@ -108,42 +105,23 @@ impl Index {
             )?;
         }
         if !lost.is_empty() {
-            tx.execute(
-                "INSERT INTO main.meta(key, value) VALUES (?1, '')
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [FORGET_OWED],
-            )?;
+            db::owe_forget(&tx)?;
         }
         drop((st, put));
         tx.commit()?;
-        // The rows are already deleted, so a forget that fails leaves the mark set for the next
-        // sync and is said as a follow-on; a kept log is the busy case and says nothing.
-        if let Err(e) = self.forget_owed()
-            && !e.is::<LogKept>()
-        {
-            eprintln!("brain could not empty the log of the words of items it deleted: {e:#}");
-        }
+        self.forget_owed();
         Ok(written)
     }
 
-    /// Empties the log of the words and vectors a sync deleted, when one still owes it. A reader
-    /// keeping the log leaves the forget owed to the next sync: what was deleted is deleted.
-    fn forget_owed(&self) -> anyhow::Result<()> {
-        let owed: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM main.meta WHERE key = ?1",
-                [FORGET_OWED],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if owed.is_none() {
-            return Ok(());
+    /// Empties the logs of what a commit deleted, when one still owes it. What was deleted is
+    /// deleted, so a failure to empty a log leaves the forget owed to the next pass and is said
+    /// as a follow-on; a log a reader keeps is the busy case and says nothing.
+    pub(crate) fn forget_owed(&self) {
+        if let Err(e) = db::forget_owed(&self.conn, &["main", "store"])
+            && !e.is::<LogKept>()
+        {
+            eprintln!("brain could not empty the log of what it deleted: {e:#}");
         }
-        db::forget_wal(&self.conn, "main")?;
-        self.conn
-            .execute("DELETE FROM main.meta WHERE key = ?1", [FORGET_OWED])?;
-        Ok(())
     }
 
     /// The items that answer `q`, up to `ITEMS_SHOWN`, best first: ranked as notes are, judged by

@@ -773,6 +773,42 @@ fn a_delete_while_the_verdicts_are_read_is_done() {
     assert_eq!(left, 0);
 }
 
+/// A reader holding the traces leaves a delete done as well: the runs that named the session went,
+/// and what their log keeps goes once that reader closes.
+#[test]
+fn a_delete_while_the_traces_are_read_is_done() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    let path = h.home.path().join("data").join(brain_reflex::TRACES);
+    // Open throughout, so no other connection closing empties the log.
+    let _held = brain_reflex::trace::Store::open(&path).unwrap();
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader
+        .execute_batch(
+            "INSERT INTO runs(id, name, started_ns) VALUES ('r1', 'call', 0);
+             INSERT INTO spans(id, run, seq, kind, name, started_ns)
+             VALUES ('p1', 'r1', 0, 'read', 'read', 0);
+             INSERT INTO span_sources(span, source) VALUES ('p1', 'session:s1');
+             BEGIN; SELECT count(*) FROM runs",
+        )
+        .unwrap();
+    let said = h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
+    assert!(said.contains("deleted 1 exchange from 1 session"), "{said}");
+    assert!(
+        said.ends_with(
+            "another program has the store open, so deleted words may stay in its log until \
+             that one closes.\n"
+        ),
+        "{said}"
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    let left: i64 = reader
+        .query_row("SELECT count(*) FROM runs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
 /// A purge that fails for any other reason is still the delete's failure to say.
 #[test]
 fn a_delete_whose_calls_cannot_be_purged_says_so() {

@@ -29,8 +29,6 @@ const SHARE_OFFS: &str = "share.offs";
 const ITEMS_KEY: &str = "items.key";
 /// What a source brain has no row of is told.
 const NO_FEED: &str = "brain has no record of this source";
-/// Set while words a commit cleared may still be in the log, until a forget of it succeeds.
-const FORGET_OWED: &str = "log.forget_owed";
 /// The days a restored store never saw, as `<the copy's day> <the restore's day>`.
 pub(crate) const RESTORED_GAP: &str = "restored.gap";
 /// The notice the upgrade leaves of the notes a release before the shared folder shared only
@@ -535,7 +533,7 @@ impl Store {
             )?;
         }
         tx.execute("UPDATE feeds SET personal = 1 WHERE id = ?1", [feed])?;
-        self.set_meta(FORGET_OWED, "")?;
+        db::owe_forget(&self.conn)?;
         tx.commit()?;
         // A reader keeping the log now leaves the forget owed, to the daemon's next pass.
         let _ = self.forget_owed();
@@ -544,12 +542,7 @@ impl Store {
 
     /// Empties the log when a commit still owes it, and then owes nothing.
     pub fn forget_owed(&self) -> anyhow::Result<()> {
-        if self.meta(FORGET_OWED)?.is_some() {
-            db::forget_wal(&self.conn, "main")?;
-            self.conn
-                .execute("DELETE FROM meta WHERE key = ?1", [FORGET_OWED])?;
-        }
-        Ok(())
+        db::forget_owed(&self.conn, &["main"])
     }
 
     /// Deletes the source `feed` with its items and their keys and points, and owes a purge of
@@ -594,14 +587,17 @@ impl Store {
         Ok(owed.collect::<Result<_, _>>()?)
     }
 
-    /// Lets go of the purges of `sources`, once they are done.
+    /// Lets go of the purges of `sources`, once they are done. The words they left in the log go
+    /// when it is free, and `forget_owed` empties it later if a reader keeps it, which is the error
+    /// returned: the purges are let go all the same.
     pub fn purges_done(&self, sources: &[String]) -> anyhow::Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         for source in sources {
             tx.execute("DELETE FROM item_purges WHERE source = ?1", [source])?;
         }
+        db::owe_forget(&self.conn)?;
         tx.commit()?;
-        db::forget_wal(&self.conn, "main")
+        self.forget_owed()
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
@@ -672,10 +668,13 @@ impl Store {
                 )?;
             }
         }
-        tx.commit()?;
         if !due.is_empty() {
-            db::forget_wal(&self.conn, "main")?;
+            db::owe_forget(&tx)?;
         }
+        tx.commit()?;
+        // The paths are hashed whether or not the log is emptied now: a reader keeping it leaves
+        // the forget owed, to the daemon's next pass.
+        let _ = self.forget_owed();
         Ok(due.len())
     }
 }
