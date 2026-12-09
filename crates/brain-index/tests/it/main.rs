@@ -4,6 +4,7 @@ mod embed;
 mod held;
 mod identity;
 mod latest;
+mod newer;
 mod people_consent;
 mod people_store;
 mod pool;

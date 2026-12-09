@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, Split, Vault, rel_key, text_of};
+use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
 };
@@ -199,7 +199,7 @@ pub(crate) fn write(
     for (key, value) in [
         ("room", room.to_string()),
         ("author", author.to_string()),
-        ("posted", now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        (POSTED, now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
         ("title", title.clone()),
         // Until rooms have permissions, a post never reaches colleague search or a sync.
         ("visibility", "private".to_string()),
@@ -358,7 +358,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         id: get("id"),
         room: room.to_string(),
         author: get("author"),
-        posted: match get("posted") {
+        posted: match get(POSTED) {
             t if t.is_empty() => time_of(file).unwrap_or_default(),
             t => t,
         },
@@ -449,10 +449,7 @@ pub fn read_new<T>(
     let shown = &page.posts[..shown];
     let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
     save_seen(data, room, reader, &names, &seen, &files)?;
-    slips::keep_asked(
-        data,
-        shown.iter().filter_map(|p| slips::asked_of(p, reader)),
-    );
+    slips::read_by(data, reader, shown);
     Ok(out)
 }
 

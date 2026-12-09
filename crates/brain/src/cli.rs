@@ -279,6 +279,10 @@ enum Command {
     /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
     #[command(hide = true)]
     PluginRefresh,
+    /// What brain's Claude Code plugin starts in each session: one line a post in each room the
+    /// session joined, which wakes it.
+    #[command(hide = true)]
+    Listen,
 }
 
 #[derive(Args)]
@@ -378,6 +382,9 @@ enum RoomAction {
         /// How many posts, 1 to 50.
         #[arg(long, default_value_t = room::READ_DEFAULT)]
         last: usize,
+        /// Who is reading: an ask for this name among the posts printed then counts as shown.
+        #[arg(long = "as")]
+        reader: Option<String>,
     },
     /// The rooms, with how many posts each holds and when the newest came.
     List,
@@ -400,23 +407,13 @@ enum RoomAction {
 
 #[derive(Subcommand)]
 enum ClientsAction {
-    /// Add a client, or rename one; a no-ai mark it has stays.
-    Add {
-        id: String,
-        name: String,
-        /// Keep this client's screens and name from any AI model.
-        #[arg(long)]
-        no_ai: bool,
-    },
+    /// Add a client, or rename one.
+    Add { id: String, name: String },
     /// A site of the client's, such as their own domain.
     Domain { client: String, domain: String },
     /// A name or address of the client's people, kept only to keep it out of a model.
     Contact { client: String, contact: String },
-    /// Keep a client's screens and name from any AI model.
-    Mark { client: String },
-    /// Let a model read a client's screens again; a window asks you first.
-    Unmark { client: String },
-    /// Take a client off the list; a window asks you first when it is marked no-ai.
+    /// Take a client off the list.
     Remove { client: String },
     /// A project of a client's.
     Project {
@@ -692,11 +689,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
             let hours = brain_hours::Hours::open(&dirs.data)?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
-            let said = clients_cmd::apply(&hours, action, clock.now().as_millisecond())?;
+            let said = clients_cmd::apply(&hours, action)?;
             println!("{}", terminal(&said));
             Ok(())
         }
@@ -1285,6 +1283,7 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
                     "changed": h.changed.map(|d| d.to_string()),
                     "first_seen": h.first_seen.to_string(),
                     "overtaken_by": h.overtaken_by,
+                    "older_than": h.older_than,
                     "source_newer": newer.is_some(),
                 })
             })
@@ -1328,10 +1327,15 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
             .as_ref()
             .map(|by| format!("\n    overtaken by {by}"))
             .unwrap_or_default();
+        let older = h
+            .older_than
+            .as_ref()
+            .map(|newer| format!("\n    newer on this subject: {newer}"))
+            .unwrap_or_default();
         println!(
             "{}",
             terminal(&format!(
-                "{}  ({}{said}{changed})\n    {}{overtaken}{stale}",
+                "{}  ({}{said}{changed})\n    {}{overtaken}{older}{stale}",
                 h.title, h.path, h.snippet
             ))
         );
@@ -1351,17 +1355,17 @@ fn post_lines(page: &room::Page) -> Vec<String> {
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
         }
     }
-    lines
+    // Each line alone: an escape string one post leaves open must not eat the ones after it,
+    // which count as shown.
+    lines.iter().map(|l| terminal(l)).collect()
 }
 
 fn clients_action(action: ClientsAction) -> clients_cmd::Action {
     use clients_cmd::Action;
     match action {
-        ClientsAction::Add { id, name, no_ai } => Action::Add { id, name, no_ai },
+        ClientsAction::Add { id, name } => Action::Add { id, name },
         ClientsAction::Domain { client, domain } => Action::Domain { client, domain },
         ClientsAction::Contact { client, contact } => Action::Contact { client, contact },
-        ClientsAction::Mark { client } => Action::Mark { client },
-        ClientsAction::Unmark { client } => Action::Unmark { client },
         ClientsAction::Remove { client } => Action::Remove { client },
         ClientsAction::Project { id, client, name } => Action::Project { id, client, name },
         ClientsAction::Sign {
@@ -1432,7 +1436,12 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             )?;
             println!("{}", terminal(&text));
         }
-        RoomAction::Read { room: name, last } => {
+        RoomAction::Read {
+            room: name,
+            last,
+            reader,
+        } => {
+            reader.as_deref().map(room::check_name).transpose()?;
             let page = room::read_last(&vault, &name, last)?;
             let mut lines = post_lines(&page);
             if page.posts.is_empty() {
@@ -1442,6 +1451,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 lines.push(format!("{} older not shown", page.more));
             }
             println!("{}", terminal(&lines.join("\n")));
+            if let Some(reader) = reader {
+                slips::read_by(&dirs.data, &reader, &page.posts);
+            }
         }
         RoomAction::List => {
             let rooms = room::list(&vault)?;

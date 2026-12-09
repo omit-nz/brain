@@ -173,6 +173,11 @@ pub(crate) fn asked_of(p: &room::Post, reader: &str) -> Option<((String, String)
     Some(((ask.clone(), owes), room::posted_at(&p.file)?))
 }
 
+/// Keeps the asks for `reader` among posts just shown to it.
+pub(crate) fn read_by(data: &Path, reader: &str, posts: &[room::Post]) {
+    keep_asked(data, posts.iter().filter_map(|p| asked_of(p, reader)));
+}
+
 /// Keeps what a reader was just shown, at the read, so what happens to a copy before the next
 /// tick says nothing. One that cannot be kept is said, and left to the tick's look at the seen
 /// set.

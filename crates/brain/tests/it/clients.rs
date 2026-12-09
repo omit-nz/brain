@@ -1,5 +1,5 @@
-//! `brain clients`, the `clients` tool and hours' windows: an agent and the person add and tighten
-//! alike, and only the person's yes in a window loosens a no-ai mark or turns hours on.
+//! `brain clients`, the `clients` tool and hours' windows: an agent and the person keep the client
+//! list alike, and only the person's yes in a window turns hours on.
 
 use std::fs;
 
@@ -37,43 +37,86 @@ fn the_list_round_trips_through_the_command() {
 }
 
 #[test]
-fn an_agent_adds_and_tightens_but_never_loosens_by_adding() {
+fn an_agent_adds_a_client_through_the_tool() {
     let h = Home::new();
     h.init();
     let mut m = Mcp::start(&h);
     let (said, err) = m.text(
         "clients",
-        json!({"action": "add", "client": "c1", "name": "Acme", "no_ai": true}),
+        json!({"action": "add", "client": "c1", "name": "Acme"}),
     );
     assert!(!err, "{said}");
-    let (said, err) = m.text(
-        "clients",
-        json!({"action": "add", "client": "c1", "name": "Acme Ltd", "no_ai": false}),
-    );
-    assert!(!err, "{said}");
-    assert_eq!(
-        said,
-        "clients: Acme (c1) is on the list; it is marked no-ai, so it keeps its name"
-    );
-    let list = h.run(&["clients", "list"]);
-    assert!(list.contains("c1  Acme  no-ai"), "{list}");
-    // A name is one line: a second line would read as another client's, and text turned
-    // around would read as other words.
+    assert_eq!(said, "clients: Acme (c1) is on the list");
+    assert_eq!(h.run(&["clients"]).trim(), "c1  Acme");
+}
+
+/// A name is one line: a second line would read as another client's, and text turned around
+/// would read as other words.
+#[test]
+fn a_name_is_one_line() {
+    let h = Home::new();
+    h.init();
+    let mut m = Mcp::start(&h);
     let separators = ['\n', '\u{2028}', '\u{2029}'];
     let marks = ['\u{061C}', '\u{200E}', '\u{200F}'];
     let runs = ('\u{202A}'..='\u{202E}').chain('\u{2066}'..='\u{2069}');
     for broken in separators.into_iter().chain(marks).chain(runs) {
         let (said, err) = m.text(
             "clients",
-            json!({"action": "add", "client": "c7", "name": format!("Gamma{broken}c1  Acme  no-ai")}),
+            json!({"action": "add", "client": "c7", "name": format!("Gamma{broken}c1  Acme")}),
         );
         assert!(err, "{broken:?}: {said}");
     }
     assert!(!h.run(&["clients", "list"]).contains("Gamma"));
-    h.run(&["clients", "add", "c1", "Acme"]);
-    assert!(h.run(&["clients"]).contains("no-ai"));
     let (said, err) = m.text("clients", json!({"action": "sign", "project": "p1"}));
     assert!(err, "{said}");
+}
+
+#[test]
+fn nothing_marks_a_client() {
+    let h = Home::new();
+    h.init();
+    h.run(&["clients", "add", "c1", "Acme"]);
+    for (args, why) in [
+        (&["mark", "c1"][..], "unrecognized subcommand 'mark'"),
+        (&["unmark", "c1"], "unrecognized subcommand 'unmark'"),
+        (
+            &["add", "c2", "Bolt", "--no-ai"],
+            "unexpected argument '--no-ai'",
+        ),
+    ] {
+        let out = h.brain().arg("clients").args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(why), "{err}");
+    }
+
+    let mut m = Mcp::start(&h);
+    for action in ["mark", "unmark"] {
+        let (said, err) = m.text("clients", json!({"action": action, "client": "c1"}));
+        assert!(err, "{said}");
+        assert_eq!(
+            said,
+            format!(
+                "{action} is not an action: add, domain, contact, remove, project, sign or list"
+            )
+        );
+    }
+    // An agent still asking for a mark is told, not left to believe it was kept.
+    let (said, err) = m.text(
+        "clients",
+        json!({"action": "add", "client": "c2", "name": "Bolt", "no_ai": true}),
+    );
+    assert!(err && said.contains("unknown field `no_ai`"), "{said}");
+    assert_eq!(h.run(&["clients"]).trim(), "c1  Acme");
+
+    let r = m.request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "clients").unwrap();
+    let said = tool.to_string();
+    for word in ["mark", "no-ai", "no_ai", "window"] {
+        assert!(!said.contains(word), "{word}: {said}");
+    }
 }
 
 #[cfg(unix)]
@@ -86,7 +129,8 @@ pub(crate) mod window {
     use crate::daemon::{Daemon, until};
 
     /// A stand-in for the window that notes each text it shows, takes `secs` to answer, and
-    /// answers `code`; while it is open a file says so, and a second one open at once is noted.
+    /// answers `code`; while it is open a folder says so, made in one step so that two opened
+    /// together cannot both miss it, and a second one open at once is noted.
     pub(crate) fn stub(h: &Home, code: u8, secs: u32) -> String {
         window(h, code, &format!("sleep {secs}"))
     }
@@ -107,8 +151,8 @@ pub(crate) mod window {
         let path = h.home.path().join(format!("window-{code}"));
         let home = h.home.path().display();
         let script = format!(
-            "#!/bin/sh\n[ -e '{home}/open' ] && echo twice >> '{home}/overlap'\ntouch '{home}/open'\n\
-             printf '%s\\n---\\n' \"$2\" >> '{home}/shown'\n{wait}\nrm -f '{home}/open'\nexit {code}\n"
+            "#!/bin/sh\nmkdir '{home}/open' 2>/dev/null || echo twice >> '{home}/overlap'\n\
+             printf '%s\\n---\\n' \"$2\" >> '{home}/shown'\n{wait}\nrmdir '{home}/open' 2>/dev/null\nexit {code}\n"
         );
         fs::write(&path, script).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -134,86 +178,42 @@ pub(crate) mod window {
         )
     }
 
-    /// `brain clients <args>` where a window can open.
-    fn clients(h: &Home, stub: &str, args: &[&str]) -> String {
-        let out = h
-            .brain()
-            .arg("clients")
-            .args(args)
-            .env("BRAIN_TEST_DIALOG", stub)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
+    /// Names an empty file as the old capture's, which gives hours something to ask about.
+    fn name_a_capture(h: &Home) {
+        let old = h.home.path().join("old-screen.db");
+        fs::write(&old, "").unwrap();
+        let config = h.home.path().join("config/config.toml");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("\n[hours]\nold_capture = \"{}\"\n", old.display()));
+        fs::write(&config, text).unwrap();
     }
 
-    #[test]
-    fn loosening_needs_the_window() {
-        let h = Home::new();
-        h.init();
-        let no = stub(&h, 1, 0);
-        let yes = stub(&h, 0, 0);
-        h.run(&["clients", "add", "c1", "Acme", "--no-ai"]);
-        let said = clients(&h, &no, &["unmark", "c1"]);
-        assert!(said.contains("a window asks"), "{said}");
-        assert!(h.run(&["clients"]).contains("no-ai"));
-
-        assert!(h.run(&["clients"]).contains("unmark waits for your yes"));
-        let d = daemon(&h, &no);
-        until(
-            "the window answered no",
-            || !h.run(&["clients"]).contains("waits"),
-            || d.stderr(),
-        );
-        assert_eq!(
-            shown(&h)[0],
-            "Let an AI model read screens about Acme when it sorts your hours?"
-        );
-        drop(d);
-        assert!(h.run(&["clients"]).contains("no-ai"), "a no keeps the mark");
-
-        // The same request through the tool, answered yes.
-        let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_DIALOG", &yes)]);
-        let (said, err) = m.text("clients", json!({"action": "unmark", "client": "c1"}));
-        assert!(!err && said.contains("a window asks"), "{said}");
-        let d = daemon(&h, &yes);
-        until(
-            "the window answered yes",
-            || !h.run(&["clients"]).contains("no-ai"),
-            || d.stderr(),
-        );
-        drop(d);
-
-        h.run(&["clients", "mark", "c1"]);
-        clients(&h, &yes, &["remove", "c1"]);
-        assert!(h.run(&["clients"]).contains("c1"), "removing waits too");
-        let d = daemon(&h, &yes);
-        until(
-            "the removal answered yes",
-            || h.run(&["clients"]).contains("none yet"),
-            || d.stderr(),
-        );
-    }
-
+    /// A reviewed week asked to be opened again waits beside the switch's own question.
     #[test]
     fn one_window_at_a_time() {
         let h = Home::new();
         h.init();
+        name_a_capture(&h);
         let slow = stub(&h, 1, 2);
-        for id in ["c1", "c2"] {
-            h.run(&["clients", "add", id, id, "--no-ai"]);
-            clients(&h, &slow, &["unmark", id]);
-        }
+        h.run(&["clients"]);
+        rusqlite::Connection::open(h.home.path().join("data/hours.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO weeks(monday, locked_at_ms) VALUES ('2026-11-02', 1)",
+                [],
+            )
+            .unwrap();
+        let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_DIALOG", &slow)]);
+        let (said, err) = m.text("hours", json!({"action": "reopen", "week": "2026-11-02"}));
+        assert!(!err && said.contains("a window asks"), "{said}");
         let d = daemon(&h, &slow);
         until("both windows shown", || shown(&h).len() == 2, || d.stderr());
         assert!(
             !h.home.path().join("overlap").exists(),
             "two windows were open at once"
         );
+        let second = &shown(&h)[1];
+        assert!(second.starts_with("Let brain keep track"), "{second}");
     }
 
     #[test]
@@ -226,12 +226,7 @@ pub(crate) mod window {
         assert!(shown(&h).is_empty(), "no source, no question");
         drop(d);
 
-        let old = h.home.path().join("old-screen.db");
-        fs::write(&old, "").unwrap();
-        let config = h.home.path().join("config/config.toml");
-        let mut text = fs::read_to_string(&config).unwrap();
-        text.push_str(&format!("\n[hours]\nold_capture = \"{}\"\n", old.display()));
-        fs::write(&config, text).unwrap();
+        name_a_capture(&h);
 
         let d = daemon(&h, &no);
         until("the switch asked", || shown(&h).len() == 1, || d.stderr());
@@ -240,7 +235,7 @@ pub(crate) mod window {
         assert_eq!(
             shown(&h),
             vec![
-                "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves? You check them once a week.\n\nReading your Claude Code sessions is off, so terminal work is placed only from your decisions in rooms."
+                "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves?\n\nReading your Claude Code sessions is off, so terminal work is placed only from your decisions in rooms."
             ],
             "asked once, and a no is not asked again"
         );
@@ -282,9 +277,9 @@ fn old_list(h: &Home, key: &str, index: &serde_json::Value) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Acme, Hush, which is kept from AI under the list's key `marks`, and Capped, which is by its
-/// own cap alone.
-fn old_index(marks: &str) -> serde_json::Value {
+/// Acme; Hush, whose site and people are listed only among the clients the old app kept from AI,
+/// under the list's key `kept`; and Capped, which it kept from AI by its own cap.
+fn old_index(kept: &str) -> serde_json::Value {
     let overlong = format!("{}.example.test", "d".repeat(200));
     json!({
         "emails": [
@@ -307,7 +302,7 @@ fn old_index(marks: &str) -> serde_json::Value {
             {"id": "c4", "name": "Capped", "aiContextCap": "none"},
         ],
         "contacts": [{"id": "p1", "companyId": "c1", "phone": "+64 20 555 0100"}],
-        marks: [
+        kept: [
             {"companyId": "c2", "name": "Hush", "domains": ["hush.example.test"],
              "contactNames": ["Quinn Example"], "contactEmails": ["quinn@hush.example.test"]},
         ],
@@ -319,19 +314,19 @@ fn old_index(marks: &str) -> serde_json::Value {
 #[test]
 fn import_old_clients_round_trip() {
     // The list's key for clients kept from AI, and the name one release gave it.
-    for marks in ["noAi", "nda"] {
+    for kept in ["noAi", "nda"] {
         let h = Home::new();
         h.init();
-        let file = old_list(&h, "match-index:5", &old_index(marks));
+        let file = old_list(&h, "match-index:5", &old_index(kept));
         let said = h.run(&["clients", "import-old", &file]);
         assert_eq!(
             said.trim(),
-            "clients: 3 added from the old list, 2 of them marked no-ai; 1 left out for its name"
+            "clients: 3 added from the old list; 1 left out for its name"
         );
         let list = h.run(&["clients"]);
         let want = "c1  Acme  acme.example.test  3 contacts\n\
-                    c2  Hush  no-ai  hush.example.test  2 contacts\n\
-                    c4  Capped  no-ai";
+                    c2  Hush  hush.example.test  2 contacts\n\
+                    c4  Capped";
         assert_eq!(list.trim(), want);
         // Again, nothing is added twice.
         let said = h.run(&["clients", "import-old", &file]);
@@ -344,24 +339,29 @@ fn import_old_clients_round_trip() {
 }
 
 #[test]
-fn import_old_never_loosens() {
+fn import_old_keeps_the_persons_own_list() {
     let h = Home::new();
     h.init();
-    // The person's own list: Acme renamed and marked, a client the old list does not know.
-    h.run(&["clients", "add", "c1", "Acme Ltd", "--no-ai"]);
+    // The person's own list: Acme renamed, and a client the old list does not know.
+    h.run(&["clients", "add", "c1", "Acme Ltd"]);
     h.run(&["clients", "add", "mine", "Mine"]);
     let file = old_list(&h, "match-index:5", &old_index("noAi"));
     h.run(&["clients", "import-old", &file]);
     let list = h.run(&["clients"]);
     assert!(
-        list.contains("c1  Acme Ltd  no-ai  acme.example.test  3 contacts"),
+        list.contains("c1  Acme Ltd  acme.example.test  3 contacts"),
         "{list}"
     );
     assert!(list.lines().any(|l| l == "mine  Mine"), "{list}");
-    // A list that no longer marks Hush leaves its mark, and marks what it newly names.
+    // A client already here gains what is listed only among those kept from AI; one listed there
+    // and among no companies is not a client to add.
     let mut index = old_index("noAi");
-    index["noAi"] = json!([{"companyId": "mine", "name": "Mine", "domains": [],
-        "contactNames": [], "contactEmails": []}]);
+    index["noAi"] = json!([
+        {"companyId": "mine", "name": "Mine", "domains": ["mine.example.test"],
+         "contactNames": ["Robin Example"], "contactEmails": []},
+        {"companyId": "c8", "name": "Elsewhere", "domains": ["elsewhere.example.test"],
+         "contactNames": [], "contactEmails": []},
+    ]);
     index["companies"]
         .as_array_mut()
         .unwrap()
@@ -370,15 +370,41 @@ fn import_old_never_loosens() {
     let said = h.run(&["clients", "import-old", &file]);
     assert_eq!(
         said.trim(),
-        "clients: nothing new in the old list; 1 more marked no-ai; 2 left out for its name"
+        "clients: nothing new in the old list; 2 left out for its name"
     );
     let list = h.run(&["clients"]);
-    assert!(list.contains("c2  Hush  no-ai"), "{list}");
-    assert!(list.contains("mine  Mine  no-ai"), "{list}");
+    assert!(
+        list.lines()
+            .any(|l| l == "mine  Mine  mine.example.test  1 contacts"),
+        "{list}"
+    );
+    assert!(
+        !list.contains("Elsewhere") && !list.contains("lines"),
+        "{list}"
+    );
 }
 
 #[test]
-fn import_old_without_no_ai_list_imports_nothing() {
+fn import_old_needs_no_list_of_clients_kept_from_ai() {
+    // The old app writes the key with nothing in it when its server sent no such list.
+    let h = Home::new();
+    h.init();
+    let mut index = old_index("noAi");
+    index["noAi"] = json!(null);
+    let file = old_list(&h, "match-index:5", &index);
+    let said = h.run(&["clients", "import-old", &file]);
+    assert_eq!(
+        said.trim(),
+        "clients: 3 added from the old list; 1 left out for its name"
+    );
+    assert_eq!(
+        h.run(&["clients"]).trim(),
+        "c1  Acme  acme.example.test  3 contacts\nc2  Hush\nc4  Capped"
+    );
+}
+
+#[test]
+fn import_old_refuses_what_it_cannot_read() {
     let h = Home::new();
     h.init();
     let refused = |file: &str| {
@@ -391,26 +417,68 @@ fn import_old_without_no_ai_list_imports_nothing() {
         assert_eq!(h.run(&["clients"]).trim(), "clients: none yet");
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
+    let unreadable = |key: &str, index: &serde_json::Value| {
+        let why = refused(&old_list(&h, key, index));
+        assert!(
+            why.contains("holds no client list this brain can read"),
+            "{why}"
+        );
+    };
+    // A list of another version, text that is not a list, a list laid out with no companies or
+    // with no key for the clients kept from AI (its sites and people would be lost), and no file
+    // at all.
+    unreadable("match-index:4", &old_index("noAi"));
+    unreadable("match-index:5", &json!("words"));
+    let mut index = old_index("noAi");
+    index.as_object_mut().unwrap().remove("companies");
+    unreadable("match-index:5", &index);
     let mut index = old_index("noAi");
     index.as_object_mut().unwrap().remove("noAi");
-    let why = refused(&old_list(&h, "match-index:5", &index));
-    assert!(
-        why.contains("does not say which clients are kept from AI"),
-        "{why}"
-    );
-    // A list of another shape, text that is not a list, and no file at all.
-    let why = refused(&old_list(&h, "match-index:4", &old_index("noAi")));
-    assert!(
-        why.contains("holds no client list this brain can read"),
-        "{why}"
-    );
-    let why = refused(&old_list(&h, "match-index:5", &json!("words")));
-    assert!(
-        why.contains("holds no client list this brain can read"),
-        "{why}"
-    );
+    unreadable("match-index:5", &index);
     let missing = h.user.path().join("nowhere.sqlite");
     let why = refused(&missing.to_string_lossy());
     assert!(why.contains("there is no file at"), "{why}");
     assert!(!missing.exists());
+}
+
+#[test]
+fn a_client_kept_from_ai_before_is_renamed_like_any_other() {
+    let h = Home::new();
+    h.init();
+    let file = old_list(&h, "match-index:5", &old_index("noAi"));
+    h.run(&["clients", "import-old", &file]);
+    assert_eq!(
+        h.run(&["clients", "add", "c2", "Hush Ltd"]).trim(),
+        "clients: Hush Ltd (c2) is on the list"
+    );
+    assert!(
+        h.run(&["clients"])
+            .contains("c2  Hush Ltd  hush.example.test")
+    );
+}
+
+#[test]
+fn a_client_is_removed_at_once() {
+    let h = Home::new();
+    h.init();
+    // Hush and Capped are the two the old app kept from AI.
+    let file = old_list(&h, "match-index:5", &old_index("noAi"));
+    h.run(&["clients", "import-old", &file]);
+    assert_eq!(
+        h.run(&["clients", "remove", "c2"]).trim(),
+        "clients: Hush is off the list"
+    );
+    let mut m = Mcp::start(&h);
+    let remove = json!({"action": "remove", "client": "c4"});
+    let (said, err) = m.text("clients", remove.clone());
+    assert_eq!(
+        (said.as_str(), err),
+        ("clients: Capped is off the list", false)
+    );
+    assert_eq!(
+        h.run(&["clients"]).trim(),
+        "c1  Acme  acme.example.test  3 contacts"
+    );
+    let (said, err) = m.text("clients", remove);
+    assert_eq!((said.as_str(), err), ("no client c4", true));
 }

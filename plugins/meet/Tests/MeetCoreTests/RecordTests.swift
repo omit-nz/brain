@@ -131,6 +131,154 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     #expect(terminal.everything.contains("you silent: Yeti"))
 }
 
+/// A terminal without Microphone permission records digital silence; the in-place status row is
+/// easy to miss, so the warning goes into the log, and again every minute until the side is heard.
+@Test func aSilentSideIsWarnedInTheLogAndAgainEveryMinute() async throws {
+    final class Steps: @unchecked Sendable { var n = 0 }
+    let steps = Steps()
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    capture.events = [.device(.you, "MacBook Pro Microphone"), .device(.them, "ASUS speakers")]
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    terminal.onStatus = { _, terminal in
+        steps.n += 1
+        switch steps.n {
+        case 1: clock.advance(16)
+        case 2: clock.advance(30)
+        case 3: clock.advance(31)
+        default: terminal.press(.stop)
+        }
+    }
+    _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
+    let warnings = terminal.said.filter { $0.hasPrefix("you: nothing heard") }
+    #expect(warnings.count == 2)
+    #expect(warnings.first?.contains("nothing heard yet") == true)
+    #expect(warnings.first?.contains("MacBook Pro Microphone") == true)
+    #expect(warnings.first?.contains("Privacy & Security, Microphone") == true)
+    #expect(terminal.said.filter { $0.hasPrefix("them: nothing heard") }.count == 2)
+}
+
+@Test func aSideThatIsHeardIsNeverWarnedAbout() async throws {
+    final class Steps: @unchecked Sendable { var n = 0 }
+    let steps = Steps()
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    // Each step waits until the row shows both levels, so the clock never moves ahead of them.
+    terminal.onStatus = { line, terminal in
+        let heard = line.contains("you [#") && line.contains("them [#")
+        let speak = {
+            steps.n += 1
+            clock.advance(10)
+            capture.emit(.level(.you, 0.5))
+            capture.emit(.level(.them, 0.5))
+        }
+        switch steps.n {
+        case 0: speak()
+        case 1 where heard: speak()
+        case 2 where heard:
+            terminal.press(.stop)
+        default: break
+        }
+    }
+    _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
+    #expect(steps.n == 2)
+    #expect(!terminal.everything.contains("nothing heard"))
+}
+
+/// A side once heard has its permission, so a pause after that (the other side listening while you
+/// present) shows on the status row only.
+@Test func aSideHeardOnceIsNotWarnedInTheLogWhenItPauses() async throws {
+    final class Steps: @unchecked Sendable { var n = 0 }
+    let steps = Steps()
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    // Each step waits on what the status row shows, so a tick that slips in early changes nothing.
+    terminal.onStatus = { line, terminal in
+        let silent = line.contains("you silent")
+        switch steps.n {
+        case 0:
+            steps.n = 1
+            clock.advance(16)
+        case 1 where silent:
+            steps.n = 2
+            clock.advance(1)
+            capture.emit(.level(.you, 0.5))
+            capture.emit(.level(.them, 0.5))
+        case 2 where !silent:
+            steps.n = 3
+            // Past the minute a reminder waits, so only being heard keeps the log quiet.
+            clock.advance(61)
+        case 3 where silent:
+            terminal.press(.stop)
+        default: break
+        }
+    }
+    _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
+    #expect(terminal.said.filter { $0.hasPrefix("you: nothing heard") }.count == 1)
+    #expect(terminal.said.filter { $0.hasPrefix("them: nothing heard") }.count == 1)
+}
+
+/// `you` starts on Yeti with `events`, is left 20 seconds, then moves to AirPods and stays silent.
+/// Returns the warnings about `you` said one second after the move, and all of them at the end.
+private func switchToAirPods(after events: [CaptureEvent]) async throws -> (early: Int, all: [String]) {
+    final class Steps: @unchecked Sendable { var n = 0, early = -1 }
+    let steps = Steps()
+    let folders = try Folders()
+    let clock = Clock()
+    let capture = FakeCapture()
+    capture.events = [.device(.you, "Yeti")] + events
+    let terminal = FakeTerminal(["y", ""], key: nil)
+    let warnings: @Sendable () -> [String] = { terminal.said.filter { $0.hasPrefix("you: nothing heard") } }
+    // Each step waits on what the log or the row shows, so the clock never moves ahead of an event.
+    terminal.onStatus = { line, terminal in
+        switch steps.n {
+        case 0:
+            steps.n = 1
+            clock.advance(20)
+        case 1:
+            steps.n = 2
+            capture.emit(.device(.you, "AirPods"))
+        case 2 where terminal.said.contains("you: now listening to AirPods"):
+            steps.n = 3
+            clock.advance(1)
+        case 3:
+            steps.n = 4
+            steps.early = warnings().count
+            clock.advance(15)
+        case 4 where line.contains("you silent"):
+            terminal.press(.stop)
+        default: break
+        }
+    }
+    _ = await run(folders, terminal, capture, FakeFinisher(), clock: clock)
+    return (steps.early, warnings())
+}
+
+/// A new device can be off or muted, so it is warned about until it is heard, as a device and not
+/// a permission. It gets the same 15 seconds any side does, however long the old one had been quiet.
+@Test func aNewDeviceThatStaysSilentIsWarnedAboutAfterFifteenSeconds() async throws {
+    let (early, all) = try await switchToAirPods(after: [.level(.you, 0.5)])
+    #expect(early == 0)
+    #expect(all.count == 1)
+    #expect(all.first?.contains("AirPods") == true)
+    #expect(all.first?.contains("not muted") == true)
+    #expect(all.first?.contains("permission") == false)
+}
+
+/// A side already warned about is warned again on its new device, not a minute after the old warning.
+@Test func aSideWarnedAboutIsWarnedAgainOnItsNewDevice() async throws {
+    let (_, all) = try await switchToAirPods(after: [])
+    #expect(all.count == 2)
+    #expect(all.first?.contains("Yeti") == true)
+    #expect(all.last?.contains("AirPods") == true)
+    #expect(all.last?.contains("Privacy & Security, Microphone") == true)
+}
+
 @Test func aNewDeviceIsNamedAndRecordingCarriesOn() async throws {
     let folders = try Folders()
     let capture = FakeCapture()

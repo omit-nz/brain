@@ -2,6 +2,10 @@
 
 Status: design, 7 Dec 2026. Part 1 (one machine) can be built now. Part 2 (between machines and people) waits for sync, and this spec says what sync's relay must carry for it.
 
+2026-12-08: `room_join`'s normal path in Claude Code is now docs/omit/specs/2026-12-08-push-design.md; the watch command is its fallback.
+
+2026-12-08: brain's client no-ai mark was removed before release. The two lines below about a client marked no-ai have nothing to read until a design brings a mark back, with a guard that holds.
+
 ## Why
 
 Robin, 7 Dec 09:23: "the watching mechanism is a bit laggy, i want near to / actual realtime multiplayer agent sessions support within the brain because that's what our ideal customer will want to be able to coordinate."
