@@ -470,9 +470,10 @@ pub fn on_need(
 ) -> anyhow::Result<()> {
     act.transaction(|act| {
         let held = act.need(key)?;
-        let item = stored(act, key)?;
+        // A need file removed and written again is a new need, not the old item reopened.
+        let item = stored(act, key)?.filter(|_| held.is_some());
         let Some(file) = need else {
-            let Some(mut it) = item.filter(|_| held.is_some()) else {
+            let Some(mut it) = item else {
                 return Ok(());
             };
             let touched = partners(act, key)?;
@@ -1004,14 +1005,14 @@ mod tests {
     }
 
     #[test]
-    fn a_need_removed_and_made_again_reopens_with_its_first_seen() {
+    fn a_need_removed_and_made_again_is_a_new_need_first_seen_when_made() {
         let (_d, act) = store();
         take(&act, "need:x", Some(need("open", "x")), 0);
         take(&act, "need:x", None, 1);
         take(&act, "need:x", Some(need("open", "x")), 2);
         let r = row(&act, "need:x");
         assert!(r.open);
-        assert_eq!(r.first_seen, t(0));
+        assert_eq!(r.first_seen, t(2));
     }
 
     #[test]

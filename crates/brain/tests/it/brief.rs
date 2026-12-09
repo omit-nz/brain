@@ -701,6 +701,32 @@ mod stuck {
         assert_eq!(prompted(&h, &[]), None);
     }
 
+    /// A turn with nothing new to say writes nothing, so a busy store cannot hold the brief past
+    /// its budget.
+    #[test]
+    fn a_said_stall_takes_no_write_lock_on_a_session_start_or_a_turn() {
+        let claude = Claude::new();
+        let global = claude.memory("-global", "- [prices](prices.md): the day rate\n");
+        let h = brain(&[&global]);
+        stalled(&h, PERSON);
+        activity(&h)
+            .execute("UPDATE stuck SET shown = 1", [])
+            .unwrap();
+        let writer = activity(&h);
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // A write would wait out the store's busy timeout (5 s) for the lock.
+        let begun = std::time::Instant::now();
+        let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
+        assert_eq!(prompted(&h, &[]), None);
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert!(said.contains("prices"), "{said}");
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(4),
+            "{:?}",
+            begun.elapsed()
+        );
+    }
+
     #[test]
     fn a_stall_cleared_before_the_turn_is_not_said() {
         let h = brain(&[]);

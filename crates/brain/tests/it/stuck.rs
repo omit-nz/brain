@@ -379,6 +379,37 @@ fn a_need_file_removed_closes_its_item_through_saw() {
     assert!(!work(&h, "need:x").unwrap().open);
 }
 
+#[test]
+fn a_need_file_written_again_after_its_removal_is_a_new_need() {
+    let h = home();
+    let dir = h.vault.path().join("needs");
+    fs::create_dir_all(&dir).unwrap();
+    let body = "---\ntitle: x\nreview: 2026-11-04\nstatus: open\n---\n";
+    fs::write(dir.join("x.md"), body).unwrap();
+    saw(&h, "2026-11-01T09:00:00Z", &["needs/x.md"]);
+    fs::remove_file(dir.join("x.md")).unwrap();
+    saw(&h, "2026-11-02T09:00:00Z", &["needs/x.md"]);
+    fs::write(dir.join("x.md"), body.replace("2026-11-04", "2026-12-20")).unwrap();
+    saw(&h, "2026-12-01T09:00:00Z", &["needs/x.md"]);
+    let again = work(&h, "need:x").unwrap();
+    assert!(again.open);
+    assert_eq!(again.first_seen.to_string(), "2026-12-01T09:00:00Z");
+}
+
+#[test]
+fn a_need_file_named_with_a_line_break_is_not_taken() {
+    let h = home();
+    let dir = h.vault.path().join("needs");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("a\nb.md"),
+        "---\ntitle: x\nreview: 2026-12-04\nstatus: open\n---\n",
+    )
+    .unwrap();
+    saw(&h, NOW, &["needs/a\nb.md"]);
+    assert_eq!(work(&h, "need:a\nb"), None);
+}
+
 /// A store from a newer brain is an error the reader shows, never "no stalls".
 #[test]
 fn a_store_from_a_newer_brain_is_an_error_not_no_stalls() {

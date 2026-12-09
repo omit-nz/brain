@@ -92,7 +92,12 @@ pub fn saw(
                     posts.push((at, rel.clone(), room_name.to_string(), file.to_string()));
                 }
             }
-            [n, file] if *n == NEEDS && file.ends_with(".md") && !file.starts_with('.') => {
+            [n, file]
+                if *n == NEEDS
+                    && file.ends_with(".md")
+                    && !file.starts_with('.')
+                    && !file.contains(char::is_control) =>
+            {
                 needs.push((
                     rel.clone(),
                     file.strip_suffix(".md").unwrap_or(file).to_string(),

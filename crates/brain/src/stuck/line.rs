@@ -261,7 +261,11 @@ pub fn mark_leading(store: &Path, me: &str, now: Timestamp) -> anyhow::Result<bo
         return Ok(false);
     };
     let stalls = stalls_of(&act)?;
-    let lead = in_order(&stalls, me).first().map(|(s, ..)| s.id);
+    // Only a stall not yet said is written: a turn with nothing new takes no write lock.
+    let lead = in_order(&stalls, me)
+        .first()
+        .filter(|(s, ..)| s.shown.is_none())
+        .map(|(s, ..)| s.id);
     Ok(match lead {
         Some(id) => !act.mark_stuck_shown(&[id], now)?.is_empty(),
         None => false,
@@ -278,10 +282,10 @@ pub fn live_line(store: &Path, me: &str, now: Timestamp) -> anyhow::Result<Strin
     let stalls = stalls_of(&act)?;
     let mine: Vec<&Shown> = in_order(&stalls, me)
         .into_iter()
-        .filter(|(s, holds, _)| persons(&ordered(s, holds), me))
+        .filter(|(s, holds, _)| s.shown.is_none() && persons(&ordered(s, holds), me))
         .collect();
     let ids: Vec<i64> = mine.iter().map(|(s, ..)| s.id).collect();
-    // A stall a turn has said already is not marked again, so only the ones this call marked are said.
+    // Two turns racing for one stall: only the one whose update changed the row says it.
     let told = act.mark_stuck_shown(&ids, now)?;
     let mut said = mine.into_iter().filter(|(s, ..)| told.contains(&s.id));
     let Some((s, holds, usual)) = said.next() else {
