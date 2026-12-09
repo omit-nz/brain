@@ -2,6 +2,7 @@
 //! by weighted reciprocal rank; the cross-encoder reranks the top when asked. A shared-only search
 //! reads every lane through `shared_notes`, so a private note never takes a place in the results.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -384,8 +385,11 @@ impl Index {
             recent::newest_first(&mut found.hits);
         }
         // "Latest" is already ordered by date, and a question about the past wants its own time.
-        if found.reranked && recent::latest(&text).is_none() && !recent::about_past(&text) {
-            self.newer_first(&mut found.hits, &text, config(q.scope))?;
+        if recent::latest(&text).is_none() && !recent::about_past(&text) {
+            if found.reranked {
+                self.newer_first(&mut found.hits, &text, config(q.scope))?;
+            }
+            self.place_proposed(&mut found.hits, q)?;
         }
         let shown = if found.hits.is_empty() {
             &mut found.near
@@ -554,15 +558,21 @@ impl Index {
     }
 
     /// `subject` of the words `held_words` found.
-    pub(crate) fn subject_of(
+    pub(crate) fn subject_of<H: Borrow<HashSet<String>>>(
         &self,
-        held: &[HashSet<String>],
+        held: &[H],
         config: &FtsConfig,
     ) -> anyhow::Result<HashSet<String>> {
         let rarest = match held {
             [] => None,
-            [one] => Some(one.clone()),
-            [first, second, ..] => Some(first.intersection(second).cloned().collect()),
+            [one] => Some(one.borrow().clone()),
+            [first, second, ..] => Some(
+                first
+                    .borrow()
+                    .intersection(second.borrow())
+                    .cloned()
+                    .collect(),
+            ),
         };
         let Some(subject) = rarest else {
             return Ok(HashSet::new());
@@ -578,10 +588,15 @@ impl Index {
     }
 
     /// Within the hits on the question's subject, the newest is placed above the older ones that
-    /// stood above it, each of which is marked. Posts and notes are kept apart: a post never moves
-    /// a note, and the hits keep their judged order otherwise.
+    /// stood above it, each of which is marked unless the person refused that pair. Posts and
+    /// notes are kept apart: a post never moves a note, and the hits keep their judged order
+    /// otherwise.
     fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()> {
         let subject = self.subject(text, config)?;
+        let refused: HashSet<_> = self
+            .supersedes_rows("refused", config.items_table)?
+            .into_iter()
+            .collect();
         for posts in [false, true] {
             let places: Vec<usize> = (0..hits.len())
                 .filter(|&i| {
@@ -596,13 +611,22 @@ impl Index {
             else {
                 continue;
             };
-            let earlier = |i: usize| said[i].is_some() && said[i] < said[newest];
-            let Some(from) = (0..newest).find(|&i| earlier(i)) else {
+            // A pair the person said is not a replacement is never marked.
+            let by = hits[places[newest]].path.clone();
+            let earlier: Vec<bool> = (0..places.len())
+                .map(|i| {
+                    let at = hits[places[i]].path.clone();
+                    said[i].is_some()
+                        && said[i] < said[newest]
+                        && !refused.contains(&(by.clone(), at.clone()))
+                        && !refused.contains(&(at, by.clone()))
+                })
+                .collect();
+            let Some(from) = (0..newest).find(|&i| earlier[i]) else {
                 continue;
             };
-            let by = hits[places[newest]].path.clone();
             for i in from..newest {
-                if earlier(i) {
+                if earlier[i] {
                     hits[places[i]].older_than = Some(by.clone());
                 }
             }
@@ -617,7 +641,7 @@ impl Index {
 
     /// The paths in the scope's view of the notes holding every word of `text` that names
     /// something: none when it holds only words such as "what" and "the".
-    fn holding_all(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
+    pub(crate) fn holding_all(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
         let Some(every) = every_word(text) else {
             return Ok(HashSet::new());
         };
@@ -727,9 +751,42 @@ impl Index {
         Ok(notes.collect::<Result<_, _>>()?)
     }
 
+    /// The `(newer, older)` paths of the supersedes rows in `state` whose notes `items` both
+    /// holds, oldest row first.
+    fn supersedes_rows(&self, state: &str, items: &str) -> anyhow::Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT a.path, b.path FROM store.supersessions s
+             JOIN {items} a ON a.note = s.from_note JOIN {items} b ON b.note = s.to_note
+             WHERE s.kind = 'supersedes' AND s.state = ?1 ORDER BY s.id"
+        ))?;
+        let rows = st.query_map([state], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Lists the newer note of each open proposal directly above the older hit, and marks the
+    /// older `older_than`: brain guessed the newer replaces it, and only the person can say so.
+    fn place_proposed(&self, hits: &mut Vec<Hit>, q: &Query<'_>) -> anyhow::Result<()> {
+        let items = config(q.scope).items_table;
+        let refused: HashSet<_> = self
+            .supersedes_rows("refused", items)?
+            .into_iter()
+            .collect();
+        // The latest proposal over each older note, unless the person refused it the other way.
+        let proposed: HashMap<String, String> = self
+            .supersedes_rows("proposed", items)?
+            .into_iter()
+            .filter(|(newer, older)| !refused.contains(&(older.clone(), newer.clone())))
+            .map(|(newer, older)| (older, newer))
+            .collect();
+        let marks = proposed
+            .iter()
+            .map(|(older, newer)| (older.as_str(), newer.as_str()))
+            .collect();
+        self.raise(hits, q, &marks, |hit, by| hit.older_than = Some(by))
+    }
+
     /// Marks each hit within the limit that another note corrects or supersedes, and lists that
-    /// note directly above it: from further down the search's own hits when it is one of them, or
-    /// added when the hit it overtakes was itself judged.
+    /// note directly above it.
     fn mark_overtaken(&self, hits: &mut Vec<Hit>, q: &Query<'_>) -> anyhow::Result<()> {
         let items = config(q.scope).items_table;
         let declares: bool = self.conn.query_row(
@@ -744,6 +801,23 @@ impl Index {
         }
         let notes = self.named(items, q.today)?;
         let marks = recent::overtakers(&notes, &rows);
+        self.raise(hits, q, &marks, |hit, by| {
+            hit.overtaken_by = Some(by);
+            hit.older_than = None;
+        })
+    }
+
+    /// For each hit within the limit that `marks` names a note over, marks it with `mark` and
+    /// lists that note directly above it: from further down the search's own hits when it is one
+    /// of them, or added when the hit it is placed over was itself judged.
+    fn raise(
+        &self,
+        hits: &mut Vec<Hit>,
+        q: &Query<'_>,
+        marks: &HashMap<&str, &str>,
+        mark: impl Fn(&mut Hit, String),
+    ) -> anyhow::Result<()> {
+        let items = config(q.scope).items_table;
         let mut raised = HashSet::new();
         let mut i = 0;
         while i < hits.len().min(q.limit) {
@@ -751,8 +825,7 @@ impl Index {
                 i += 1;
                 continue;
             };
-            hits[i].overtaken_by = Some(by.to_string());
-            hits[i].older_than = None;
+            mark(&mut hits[i], by.to_string());
             let listed = hits.iter().position(|h| h.path == by);
             // Nothing to do when it is already above, or when it would be added over a hit the
             // search never judged. Each is raised once, so a ring of declarations ends.

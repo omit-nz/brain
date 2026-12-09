@@ -2076,3 +2076,74 @@ fn a_tick_held_up_costs_the_daemon_no_cpu() {
     let used = cpu_seconds(d.child.id()) - before;
     assert!(used < 1.0, "{used} CPU seconds in 3: {}", d.stderr());
 }
+
+/// The last history row the proposal pass read, and the last there is.
+fn proposals_read(h: &Home) -> (i64, i64) {
+    let c = rusqlite::Connection::open(h.store_db()).unwrap();
+    let read: Option<String> = c
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [brain_index::store::PROPOSALS_READ],
+            |r| r.get(0),
+        )
+        .ok();
+    let last = c
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM history", [], |r| r.get(0))
+        .unwrap();
+    (read.map_or(0, |v| v.parse().unwrap()), last)
+}
+
+#[test]
+fn the_daemon_proposes_after_a_change() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    h.put(
+        "widget-price.md",
+        "---\ntitle: Widget plan price\ndate: 2026-11-01\n---\nThe widget plan price is NZ$900.\n",
+    );
+    h.put(
+        "widget-price-change.md",
+        "---\ntitle: Widget plan price\ndate: 2026-11-08\n---\nThe widget plan price is NZ$1,200.\n",
+    );
+    until(
+        "a proposal",
+        || d.stderr().contains("proposals: 1 written"),
+        || d.stderr(),
+    );
+}
+
+/// A first run after an update reads every note's history, batch after batch, without waiting for
+/// the loop's next turn between them.
+#[test]
+fn the_daemon_backfills_without_waiting_a_turn() {
+    let h = Home::new();
+    h.init();
+    for n in 0..450 {
+        h.put(
+            &format!("n{n}.md"),
+            &format!(
+                "---\ndate: 2026-11-{:02}\n---\nnote {n} costs NZ${n}\n",
+                n % 28 + 1
+            ),
+        );
+    }
+    h.run(&["index"]);
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "DELETE FROM meta WHERE key = ?1",
+            [brain_index::store::PROPOSALS_READ],
+        )
+        .unwrap();
+    let d = Daemon::start(&h);
+    until(
+        "the backfill",
+        || {
+            let (read, last) = proposals_read(&h);
+            read >= last
+        },
+        || d.stderr(),
+    );
+}

@@ -16,7 +16,7 @@ use brain::update;
 use brain_index::activity::Activity;
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
-use brain_index::{Index, Reindexed, Scores, embed};
+use brain_index::{Index, Reindexed, Scores, embed, propose};
 use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
@@ -529,6 +529,7 @@ fn serve(
     let mut changed = false;
     let mut last_recheck: Option<Instant> = None;
     let mut rechecking: Option<JoinHandle<()>> = None;
+    let mut proposing: Option<JoinHandle<()>> = None;
     let recheck_every = test_ms("BRAIN_TEST_RECHECK_EVERY_MS").unwrap_or(RECHECK_EVERY);
     let mut last_slips: Option<Instant> = None;
     let mut slipping: Option<JoinHandle<()>> = None;
@@ -791,6 +792,13 @@ fn serve(
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
             rechecking = Some(recheck(&dirs.data, &store, provider, clock, scores));
         }
+        if proposing.as_ref().is_none_or(JoinHandle::is_finished)
+            && Store::open(&dirs.data)
+                .and_then(|s| s.proposals_owed())
+                .unwrap_or(false)
+        {
+            proposing = Some(propose(&dirs.data, clock.clone()));
+        }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
         {
@@ -914,6 +922,34 @@ fn recheck(
         match filled {
             Ok(n) => eprintln!("recheck: {n} gaps filled, {scored} pairs scored"),
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
+        }
+    })
+}
+
+/// Proposes replacements for the notes touched since the last batch beside the daemon's loop,
+/// batch after batch until the history is read: each batch holds the store only while it writes,
+/// so a save waits on one batch at most.
+fn propose(data: &Path, clock: Arc<dyn Clock>) -> JoinHandle<()> {
+    let data = data.to_path_buf();
+    std::thread::spawn(move || {
+        let (mut written, mut dropped) = (0, 0);
+        let done = loop {
+            match propose::batch(&data, propose::BATCH, clock.today(), clock.now()) {
+                Ok(b) => {
+                    written += b.written;
+                    dropped += b.dropped;
+                    if !b.more {
+                        break Ok(());
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        };
+        if written + dropped > 0 {
+            eprintln!("proposals: {written} written, {dropped} dropped");
+        }
+        if let Err(e) = done {
+            eprintln!("{}", terminal(&format!("proposals failed: {e:#}")));
         }
     })
 }

@@ -228,7 +228,7 @@ fn the_link_tool_asks_first() {
         .expect("a link tool");
     assert_eq!(
         link["description"],
-        "Record that one note repeats, corrects or replaces another. Ask the person one plain question first, naming both notes as you found them; call it only when they say yes."
+        "Record that one note repeats, corrects or replaces another. Ask the person one plain question first, naming both notes as you found them; call it when they say yes, or with refuse when they say no to brain's proposal that one replaces the other."
     );
 }
 
@@ -270,4 +270,71 @@ fn a_note_cannot_be_linked_to_itself() {
         .query_row("SELECT COUNT(*) FROM supersessions", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 0);
+}
+
+fn refused_rows(h: &super::Home) -> Vec<(String, String, String)> {
+    let c = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = c
+        .prepare(
+            "SELECT a.path, b.path, s.state FROM supersessions s
+             JOIN notes a ON a.id = s.from_note JOIN notes b ON b.id = s.to_note ORDER BY 1, 2",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+#[test]
+fn link_with_refuse_writes_a_refused_row() {
+    let h = indexed(&[("a.md", "gate one\n"), ("b.md", "gate two\n")]);
+    let (said, err) = Mcp::start(&h).text(
+        "link",
+        json!({ "from": "b.md", "kind": "supersedes", "to": "a.md", "refuse": true }),
+    );
+    assert!(!err, "{said}");
+    assert!(said.starts_with("Refused: <note "), "{said}");
+    assert!(said.contains(" does not replace <note "), "{said}");
+    assert_eq!(
+        refused_rows(&h),
+        vec![("b.md".into(), "a.md".into(), "refused".into())]
+    );
+    let out = h.run(&["link", "a.md", "supersedes", "b.md", "--refuse"]);
+    assert!(out.contains("refused: a.md supersedes b.md"), "{out}");
+    assert_eq!(refused_rows(&h).len(), 2);
+}
+
+#[test]
+fn refuse_needs_supersedes() {
+    let h = indexed(&[("a.md", "gate one\n"), ("b.md", "gate two\n")]);
+    let (said, err) = Mcp::start(&h).text(
+        "link",
+        json!({ "from": "b.md", "kind": "corrects", "to": "a.md", "refuse": true }),
+    );
+    assert!(err, "{said}");
+    assert!(said.contains("supersedes"), "{said}");
+    assert_eq!(refused_rows(&h), vec![]);
+}
+
+#[test]
+fn link_supersedes_accepts_a_proposal() {
+    let h = indexed(&[("a.md", "gate one\n"), ("b.md", "gate two\n")]);
+    let c = rusqlite::Connection::open(h.store_db()).unwrap();
+    c.execute(
+        "INSERT INTO supersessions(from_note, to_note, kind, \"by\", state, at)
+         SELECT b.id, a.id, 'supersedes', 'proposal', 'proposed', '2026-11-01T00:00:00Z'
+         FROM notes a, notes b WHERE a.path = 'a.md' AND b.path = 'b.md'",
+        [],
+    )
+    .unwrap();
+    let (said, err) = Mcp::start(&h).text(
+        "link",
+        json!({ "from": "b.md", "kind": "supersedes", "to": "a.md" }),
+    );
+    assert!(!err, "{said}");
+    assert_eq!(
+        refused_rows(&h),
+        vec![("b.md".into(), "a.md".into(), "accepted".into())]
+    );
 }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use brain_index::activity::{Activity, Reported};
 use brain_index::store::{self, Updating};
-use brain_index::{Index, Made, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
+use brain_index::{Index, Made, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap, propose};
 use brain_note::{Kind, Status, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
@@ -202,7 +202,7 @@ enum Command {
         action: MemoryAction,
     },
     /// Your kept notes whose review has come, oldest first and the oldest 20 of them (`--all` for
-    /// every one, coming ones last), then recent ones with something left open. `--json` prints `{due, open, open_more, open_unread}`, every due note in it.
+    /// every one, coming ones last), then the notes brain thinks a newer one replaces, then recent ones with something left open. `--json` prints `{due, proposals, open, open_more, open_unread}`, every due note in it.
     Due {
         /// Print every due note, not the oldest 20.
         #[arg(long)]
@@ -220,6 +220,9 @@ enum Command {
         from: String,
         kind: LinkArg,
         to: String,
+        /// Record the person's no: `from` does not supersede `to`.
+        #[arg(long)]
+        refuse: bool,
     },
     /// Mark a note done, by id or by its path; the file is not changed.
     Close {
@@ -801,15 +804,29 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             indexes,
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
-        Command::Link { from, kind, to } => {
+        Command::Link {
+            from,
+            kind,
+            to,
+            refuse,
+        } => {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
             let kind = kind.link();
-            let (from, to) =
-                save::link(dirs, &vault, &from, kind, &to, clock.today(), clock.now())?;
+            let (from, to) = save::link(
+                dirs,
+                &vault,
+                &from,
+                kind,
+                &to,
+                refuse,
+                clock.today(),
+                clock.now(),
+            )?;
             let kind = kind.as_str().replace('_', "-");
+            let done = if refuse { "refused" } else { "linked" };
             println!(
                 "{}",
-                terminal(&format!("linked: {} {kind} {}", from.path, to.path))
+                terminal(&format!("{done}: {} {kind} {}", from.path, to.path))
             );
             Ok(())
         }
@@ -1025,6 +1042,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     daemon::forget(dirs, &r, clock.now());
     import::rekey_if_free(dirs, &vault);
     println!("{}", daemon::summary(&r));
+    while propose::batch(&dirs.data, propose::BATCH, clock.today(), clock.now())?.more {}
     let provider = match embed::load() {
         Ok(provider) => {
             let e = idx.embed_pending(&*provider, 32, clock.today())?;
@@ -1618,6 +1636,7 @@ fn due(
     let items = index.open_items(&config.me)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
+    let proposals = index.open_proposals(today)?;
     let shown = open.notes.iter().take(open::SHOWN);
     let more = open.notes.len().saturating_sub(open::SHOWN);
     if as_json {
@@ -1664,8 +1683,23 @@ fn due(
                 })
             })
             .collect();
+        let side = |s: &brain_index::propose::Proposed| json!({ "id": s.note.to_string(), "path": s.path, "title": s.title });
+        let proposals: Vec<_> = proposals
+            .iter()
+            .map(|p| {
+                json!({
+                    "newer": side(&p.newer),
+                    "older": side(&p.older),
+                    "newer_said": p.newer.said.to_string(),
+                    "older_said": p.older.said.to_string(),
+                    "older_values": p.older.values,
+                    "newer_values": p.newer.values,
+                })
+            })
+            .collect();
         let all = json!({
             "due": rows,
+            "proposals": proposals,
             "changed_since": changed,
             "open_items": items,
             "lost": lost_rows(&lost),
@@ -1698,6 +1732,33 @@ fn due(
     let rest = due.len().saturating_sub(listed);
     if rest > 0 {
         println!("{rest} more not listed: `brain due --within {within} --all` prints them all.");
+    }
+    if !proposals.is_empty() {
+        println!("{}", mcp::PROPOSALS);
+    }
+    let asked = if all {
+        proposals.len()
+    } else {
+        mcp::PROPOSALS_SHOWN
+    };
+    for p in proposals.iter().take(asked) {
+        println!(
+            "{}",
+            terminal(&format!(
+                "{}  {}  {} replaces {}  {}  {}: {}",
+                p.newer.said,
+                p.newer.path,
+                p.newer.title,
+                p.older.said,
+                p.older.path,
+                p.older.title,
+                mcp::proposal_values(p)
+            ))
+        );
+    }
+    let rest = proposals.len().saturating_sub(asked);
+    if rest > 0 {
+        println!("{rest} more not listed: `brain due --all` prints them all.");
     }
     if !changed.is_empty() {
         println!("Changed since confirmed:");

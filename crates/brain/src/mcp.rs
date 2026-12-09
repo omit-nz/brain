@@ -21,6 +21,7 @@ use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
+use brain_index::propose::Proposal;
 use brain_index::store::{Lost, Updating};
 use brain_index::{Due, Hit, Index, Made, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
@@ -164,6 +165,49 @@ pub(crate) const DUE_SHOWN: usize = 20;
 const TOLD_SHOWN: usize = 10;
 /// In bytes: a tool result an AI's client takes whole, since a review queue can hold thousands.
 const DUE_BYTES: usize = 9_500;
+/// The open proposals `due` lists at most.
+pub(crate) const PROPOSALS_SHOWN: usize = 5;
+pub(crate) const PROPOSALS: &str = "brain thinks the newer replaces the older; ask them, then link supersedes, or link with refuse.";
+
+/// How a proposal's values read: the older's the newer lacks, then the newer's the older lacks.
+pub(crate) fn proposal_values(p: &Proposal) -> String {
+    let new = p.newer.values.join(", ");
+    // The newer can quote the old value beside its own.
+    if p.older.values.is_empty() {
+        format!("the newer adds {new}")
+    } else {
+        format!("{} then {new}", p.older.values.join(", "))
+    }
+}
+
+/// The open proposals under their line, at most `PROPOSALS_SHOWN` whole entries that fit in
+/// `room` with how many more: nothing when not one fits.
+fn proposals_part(proposals: &[Proposal], room: usize) -> String {
+    let mut out = format!("\n{PROPOSALS}");
+    let mut listed = 0;
+    for p in proposals.iter().take(PROPOSALS_SHOWN) {
+        let line = format!(
+            "\n{}  {} replaces {}  {}: {}",
+            p.newer.said,
+            fence_ref(p.newer.note, &p.newer.path, &p.newer.title, None),
+            p.older.said,
+            fence_ref(p.older.note, &p.older.path, &p.older.title, None),
+            proposal_values(p)
+        );
+        if out.len() + line.len() > room.saturating_sub(MORE_BYTES) {
+            break;
+        }
+        out.push_str(&line);
+        listed += 1;
+    }
+    if listed == 0 {
+        return String::new();
+    }
+    if listed < proposals.len() {
+        out.push_str(&format!("\n{} more not listed.", proposals.len() - listed));
+    }
+    out
+}
 
 /// The notes brain lost track of, within a quarter of what `due` may say.
 fn lost_part(lost: &[Lost]) -> String {
@@ -266,10 +310,14 @@ fn due_reply(
     today: Date,
     within: i64,
     told: &str,
+    proposals: &[Proposal],
     open: &Open,
     lost: &[Lost],
 ) -> String {
     let left = format!("{told}{}{}", open_part(open), lost_part(lost));
+    // What is left once the rest is said, and never more than a quarter.
+    let room = (DUE_BYTES / 4).min(DUE_BYTES.saturating_sub(left.len() + 2 * MORE_BYTES));
+    let left = format!("{}{left}", proposals_part(proposals, room));
     if due.is_empty() {
         return format!("Nothing of theirs is due.{left}");
     }
@@ -779,6 +827,8 @@ struct LinkArgs {
     /// The note it repeats, corrects or replaces: its id or its path in the vault.
     #[serde(serialize_with = "calls::counted")]
     to: String,
+    /// The person said no: `from` does not supersede `to`.
+    refuse: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1211,7 +1261,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record that one note repeats, corrects or replaces another. Ask the person one plain question first, naming both notes as you found them; call it only when they say yes."
+        description = "Record that one note repeats, corrects or replaces another. Ask the person one plain question first, naming both notes as you found them; call it when they say yes, or with refuse when they say no to brain's proposal that one replaces the other."
     )]
     async fn link(&self, Parameters(a): Parameters<LinkArgs>) -> Result<String, String> {
         self.blocking("link", a, |s, a| {
@@ -1219,15 +1269,24 @@ impl Server {
                 format!("kind is copy_of, corrects or supersedes, not {}", a.kind)
             })?;
             let (vault, _) = s.current()?;
+            let refuse = a.refuse.unwrap_or(false);
             let (from, to) = save::link(
                 &s.dirs,
                 &vault,
                 &a.from,
                 kind,
                 &a.to,
+                refuse,
                 s.clock.today(),
                 s.clock.now(),
             )?;
+            if refuse {
+                return Ok(format!(
+                    "Refused: {} does not replace {}.",
+                    fence_ref(from.note, &from.path, &from.title, None),
+                    fence_ref(to.note, &to.path, &to.title, None)
+                ));
+            }
             Ok(format!(
                 "Linked: {} {} {}. The files are unchanged.",
                 fence_ref(from.note, &from.path, &from.title, None),
@@ -1310,7 +1369,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Count this person's notes whose review has come or is coming, list the oldest, and list recent notes with something left open."
+        description = "Count this person's notes whose review has come or is coming, list the oldest, list the notes brain thinks a newer one replaces, and list recent notes with something left open."
     )]
     async fn due(&self, Parameters(a): Parameters<DueArgs>) -> Result<String, String> {
         self.blocking("due", a, |s, a| {
@@ -1324,7 +1383,10 @@ impl Server {
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
             let told = told_part(&changed, &items);
-            Ok(due_reply(&due, today, within, &told, &open, &lost))
+            let proposals = index.open_proposals(today)?;
+            Ok(due_reply(
+                &due, today, within, &told, &proposals, &open, &lost,
+            ))
         })
         .await
     }
@@ -1884,6 +1946,7 @@ mod tests {
             today,
             14,
             "",
+            &[],
             &left(Vec::new(), 0),
             &[],
         );
@@ -1903,7 +1966,7 @@ mod tests {
                 gone_at: jiff::Timestamp::UNIX_EPOCH,
             })
             .collect();
-        let reply = due_reply(&[], today, 14, "", &left(Vec::new(), 0), &lost);
+        let reply = due_reply(&[], today, 14, "", &[], &left(Vec::new(), 0), &lost);
         assert!(reply.len() <= DUE_BYTES, "{}", reply.len());
         assert!(reply.contains("0.md\""), "{reply}");
         assert!(
@@ -1934,6 +1997,73 @@ mod tests {
         assert!(open.ends_with("\n1 more not listed."), "{open}");
     }
 
+    fn proposal(path: String) -> Proposal {
+        let side = |path: String| brain_index::propose::Proposed {
+            note: uuid::Uuid::nil(),
+            path,
+            title: "t".into(),
+            said: "2026-01-01".parse().expect("a date"),
+            values: vec!["NZ$1,100".into()],
+        };
+        Proposal {
+            newer: side(format!("new-{path}")),
+            older: side(path),
+        }
+    }
+
+    #[test]
+    fn due_lists_at_most_five_proposals_within_its_room() {
+        let today: Date = "2026-01-02".parse().expect("a date");
+        let short: Vec<Proposal> = (0..PROPOSALS_SHOWN)
+            .map(|n| proposal(format!("{n}.md")))
+            .collect();
+        let reply = due_reply(&[], today, 14, "", &short, &left(Vec::new(), 0), &[]);
+        assert_eq!(
+            reply.matches(" then NZ$").count(),
+            PROPOSALS_SHOWN,
+            "{reply}"
+        );
+        // Long paths leave room for fewer whole entries, and never one cut in two.
+        let long: Vec<Proposal> = (0..PROPOSALS_SHOWN)
+            .map(|n| proposal(format!("{}{n}.md", "a".repeat(400))))
+            .collect();
+        let part = proposals_part(&long, DUE_BYTES / 4);
+        assert!(part.len() <= DUE_BYTES / 4, "{}", part.len());
+        assert!(
+            part.matches(" then NZ$").count() < PROPOSALS_SHOWN,
+            "{part}"
+        );
+        let (entries, more) = part.rsplit_once('\n').expect("a more line");
+        assert!(entries.ends_with("then NZ$1,100"), "{part}");
+        assert!(more.ends_with("more not listed."), "{part}");
+    }
+
+    #[test]
+    fn a_room_with_no_whole_proposal_says_nothing_of_them() {
+        let one = [proposal("a.md".into())];
+        let fits = proposals_part(&one, DUE_BYTES / 4);
+        assert!(fits.contains(PROPOSALS), "{fits}");
+        assert_eq!(proposals_part(&one, fits.len() + MORE_BYTES), fits);
+        assert_eq!(proposals_part(&one, fits.len() + MORE_BYTES - 1), "");
+        assert_eq!(proposals_part(&one, 0), "");
+    }
+
+    #[test]
+    fn proposals_past_the_shown_say_how_many_more() {
+        let seven: Vec<Proposal> = (0..7).map(|n| proposal(format!("{n}.md"))).collect();
+        let part = proposals_part(&seven, DUE_BYTES / 4);
+        assert_eq!(part.matches(" then NZ$").count(), PROPOSALS_SHOWN, "{part}");
+        assert!(part.ends_with("\n2 more not listed."), "{part}");
+    }
+
+    #[test]
+    fn a_newer_note_quoting_the_old_value_reads_as_adding_its_own() {
+        let mut p = proposal("a.md".into());
+        p.older.values.clear();
+        p.newer.values = vec!["NZ$1,200".into()];
+        assert_eq!(proposal_values(&p), "the newer adds NZ$1,200");
+    }
+
     /// Every path length is tried, so some case lands just under each limit.
     #[test]
     fn the_closing_lines_are_inside_each_budget() {
@@ -1961,8 +2091,25 @@ mod tests {
             let told = told_part(&due, &items);
             assert!(told.len() <= DUE_BYTES / 4, "{len}: {}", told.len());
             let open = left((0..30).map(|n| written(path(n))).collect(), 3);
-            let reply = due_reply(&due, today, 14, &told, &open, &[]);
-            assert!(reply.len() <= DUE_BYTES, "{len}: {}", reply.len());
+            let proposals: Vec<Proposal> =
+                (0..PROPOSALS_SHOWN).map(|n| proposal(path(n))).collect();
+            let lost: Vec<Lost> = (0..30)
+                .map(|n| Lost {
+                    id: uuid::Uuid::nil(),
+                    path: path(n),
+                    what: vec!["owned"],
+                    gone_at: jiff::Timestamp::UNIX_EPOCH,
+                })
+                .collect();
+            for lost in [&lost[..], &[]] {
+                let reply = due_reply(&due, today, 14, &told, &proposals, &open, lost);
+                assert!(reply.len() <= DUE_BYTES, "{len}: {}", reply.len());
+                // A heading is never left with nothing under it.
+                assert!(
+                    !reply.contains(PROPOSALS) || reply.contains(" then NZ$"),
+                    "{len}"
+                );
+            }
             let part = open_part(&left((0..30).map(|n| written(path(n))).collect(), 3));
             assert!(part.len() <= DUE_BYTES / 2, "{len}: {}", part.len());
         }

@@ -613,3 +613,112 @@ fn a_note_the_index_skips_does_not_stop_the_batches() {
     );
     assert_eq!(rows(&f), vec![proposed(NEW, OLD)]);
 }
+
+/// The newer note's subject matches words by their stems, so the late older note finds it by
+/// them too.
+#[test]
+fn a_late_older_note_finds_a_newer_title_by_its_stems() {
+    let older = note(
+        "Studio rates list",
+        Some("2026-11-01"),
+        "The kiln load price is NZ$40.",
+    );
+    let newer = note(
+        "Kilns loads prices",
+        Some("2026-11-08"),
+        "Each one now costs NZ$55.",
+    );
+    for older_last in [false, true] {
+        let f = Fixture::new();
+        let (first, second) = if older_last {
+            (("kiln-new.md", &newer), ("studio-rates.md", &older))
+        } else {
+            (("studio-rates.md", &older), ("kiln-new.md", &newer))
+        };
+        f.put(first.0, first.1);
+        settle(&f);
+        f.put(second.0, second.1);
+        settle(&f);
+        assert_eq!(
+            rows(&f),
+            vec![proposed("kiln-new.md", "studio-rates.md")],
+            "older last: {older_last}"
+        );
+    }
+}
+
+/// A row the index skipped for another reason, such as a failed embedding, does not hide a
+/// note the index holds.
+#[test]
+fn a_held_note_whose_embedding_failed_is_still_checked() {
+    let f = Fixture::new();
+    disagreeing(&f);
+    let newer = f.read(NEW);
+    std::fs::remove_file(f.vault.path().join(NEW)).unwrap();
+    settle(&f);
+    f.put(NEW, &newer);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.sql()
+        .execute(
+            "INSERT INTO skipped(path, why) VALUES (?1, 'embedding failed: x')",
+            [NEW],
+        )
+        .unwrap();
+    while run(&f, propose::BATCH).more {}
+    assert_eq!(rows(&f), vec![proposed(NEW, OLD)]);
+}
+
+#[test]
+fn a_batch_reads_past_rows_that_touch_no_note() {
+    let f = Fixture::new();
+    disagreeing(&f);
+    settle(&f);
+    let mut s = Store::open(f.data.path()).unwrap();
+    s.link(&id(&f, OLD), Link::Corrects, &id(&f, "bread.md"), now())
+        .unwrap();
+    assert!(s.proposals_owed().unwrap());
+    run(&f, propose::BATCH);
+    assert!(!s.proposals_owed().unwrap());
+}
+
+#[test]
+fn an_edit_while_the_other_note_is_gone_keeps_the_row() {
+    let f = Fixture::new();
+    disagreeing(&f);
+    settle(&f);
+    let old = f.read(OLD);
+    std::fs::remove_file(f.vault.path().join(OLD)).unwrap();
+    settle(&f);
+    f.put(
+        NEW,
+        &note(
+            "Widget plan price",
+            Some("2026-11-08"),
+            "The widget plan price is NZ$1,200 a month. Tell the team.",
+        ),
+    );
+    settle(&f);
+    f.put(OLD, &old);
+    settle(&f);
+    assert_eq!(rows(&f), vec![proposed(NEW, OLD)]);
+}
+
+#[test]
+fn a_title_repeating_one_word_makes_no_pair() {
+    let f = Fixture::new();
+    f.put(
+        OLD,
+        &note("Widget widget", Some("2026-11-01"), "Widgets cost NZ$900."),
+    );
+    f.put(
+        NEW,
+        &note(
+            "Widget widget",
+            Some("2026-11-08"),
+            "Widgets cost NZ$1,200.",
+        ),
+    );
+    settle(&f);
+    assert_eq!(rows(&f), vec![]);
+}

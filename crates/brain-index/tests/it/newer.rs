@@ -1,10 +1,12 @@
 //! A newer note on the question's subject is shown above an older one for a question about now,
 //! and the older stays, marked. Ranking needs the cross-encoder, so ONNX Runtime.
 
-use brain_index::{Found, Hit, Query, Scope};
+use brain_index::store::Store;
+use brain_index::{Found, Hit, Link, Query, Scope};
 use jiff::civil::{Date, date};
+use uuid::Uuid;
 
-use super::Fixture;
+use super::{Fixture, now};
 
 const TODAY: Date = date(2026, 11, 28);
 const NOW: &str = "what is the kiln firing price";
@@ -330,4 +332,201 @@ fn a_newer_note_sharing_only_the_rarest_word_is_left_in_place() {
     at(&found, "price-list.md");
     assert_eq!(hit(&found, OLD).older_than.as_deref(), Some(NEW));
     assert_eq!(hit(&found, "price-list.md").older_than, None);
+}
+
+fn unjudged(f: &Fixture, text: &str) -> Found {
+    unjudged_in(f, text, Scope::Mine)
+}
+
+fn unjudged_in(f: &Fixture, text: &str, scope: Scope) -> Found {
+    search(
+        f,
+        &Query {
+            rerank: false,
+            scope,
+            ..query(text)
+        },
+    )
+}
+
+fn record(f: &Fixture, path: &str) -> Uuid {
+    f.record_of(path).unwrap().parse().unwrap()
+}
+
+/// Indexes the vault and has brain propose `newer` replaces `older`.
+fn proposed(f: &Fixture, newer: &str, older: &str) -> Store {
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let mut s = Store::open(f.data.path()).unwrap();
+    s.write_proposals(&[(record(f, newer), record(f, older))], &[], 0, now())
+        .unwrap();
+    s
+}
+
+#[test]
+fn a_proposed_pair_marks_older_than_never_overtaken_by() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    assert!(at(&unjudged(&f, NOW), OLD) < at(&unjudged(&f, NOW), NEW));
+    proposed(&f, NEW, OLD);
+    let found = unjudged(&f, NOW);
+    assert_eq!(at(&found, NEW) + 1, at(&found, OLD), "{:?}", paths(&found));
+    let older = hit(&found, OLD);
+    assert_eq!(older.older_than.as_deref(), Some(NEW));
+    assert_eq!(older.overtaken_by, None);
+    assert_eq!(hit(&found, NEW).older_than, None);
+}
+
+#[test]
+fn a_proposed_newer_note_not_found_is_added_above() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    f.put(
+        NEW,
+        "---\ntitle: Power costs\ndate: 2026-11-27\n---\nPower went up: each load is NZ$55 now.\n",
+    );
+    assert!(!paths(&unjudged(&f, NOW)).contains(&NEW));
+    proposed(&f, NEW, OLD);
+    let found = unjudged(&f, NOW);
+    assert_eq!(at(&found, NEW) + 1, at(&found, OLD), "{:?}", paths(&found));
+    assert!(hit(&found, NEW).added);
+    assert_eq!(hit(&found, OLD).older_than.as_deref(), Some(NEW));
+}
+
+#[test]
+fn a_proposal_waits_on_a_question_about_the_past() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    proposed(&f, NEW, OLD);
+    for text in [
+        "what was the kiln firing price in November",
+        "latest change to the kiln firing price",
+    ] {
+        let found = unjudged(&f, text);
+        assert_eq!(hit(&found, OLD).older_than, None, "{text}");
+    }
+    let found = unjudged(&f, "what was the kiln firing price in November");
+    assert!(at(&found, OLD) < at(&found, NEW), "{:?}", paths(&found));
+}
+
+#[test]
+fn a_proposal_accepted_shows_overtaken_by_only() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    let mut s = proposed(&f, NEW, OLD);
+    s.link(&record(&f, NEW), Link::Supersedes, &record(&f, OLD), now())
+        .unwrap();
+    let found = unjudged(&f, NOW);
+    let older = hit(&found, OLD);
+    assert_eq!(older.overtaken_by.as_deref(), Some(NEW));
+    assert_eq!(older.older_than, None);
+    assert!(at(&found, NEW) < at(&found, OLD), "{:?}", paths(&found));
+}
+
+/// #120's subject rule marks the pair until the person says one does not replace the other,
+/// either way round.
+#[test]
+fn a_refused_pair_is_not_marked_by_the_subject_rule() {
+    for (newer, older) in [(NEW, OLD), (OLD, NEW)] {
+        let f = Fixture::new();
+        pair(&f, "", Some("2026-11-27"));
+        assert_eq!(hit(&ask(&f, NOW), OLD).older_than.as_deref(), Some(NEW));
+        let mut s = Store::open(f.data.path()).unwrap();
+        s.refuse(&record(&f, newer), &record(&f, older), now())
+            .unwrap();
+        let found = ask(&f, NOW);
+        assert!(at(&found, OLD) < at(&found, NEW), "{:?}", paths(&found));
+        assert_eq!(marks(&found), [], "refused {newer} over {older}");
+    }
+}
+
+#[test]
+fn a_proposal_to_a_private_note_is_not_shown_shared() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    f.put(
+        &format!("shared/{OLD}"),
+        "---\ntitle: Kiln firing price\ndate: 2026-11-20\n---\nThe kiln firing price is NZ$40 a load.\n",
+    );
+    let old = format!("shared/{OLD}");
+    proposed(&f, NEW, &old);
+    f.share(Some("shared"));
+    let found = unjudged_in(&f, NOW, Scope::SharedOnly);
+    assert_eq!(hit(&found, &old).older_than, None);
+    assert!(!paths(&found).contains(&NEW), "{:?}", paths(&found));
+}
+
+/// Each proposal is placed in turn, the one just placed looked at next, so a chain of them
+/// reads newest first whatever order the rows come in.
+#[test]
+fn a_chain_of_proposals_orders_newest_first() {
+    let f = Fixture::new();
+    let note = |path: &str, date: &str, body: &str| {
+        f.put(path, &format!("---\ntitle: Kiln\ndate: {date}\n---\n{body}\n"));
+    };
+    note(
+        "c.md",
+        "2026-11-20",
+        "The kiln firing price is NZ$40 a load, the kiln firing price for every firing.",
+    );
+    note("a.md", "2026-11-27", "The kiln firing price is NZ$60 a load.");
+    note("b.md", "2026-11-24", "Kiln loads are NZ$50 each.");
+    let mut s = proposed(&f, "a.md", "b.md");
+    s.write_proposals(&[(record(&f, "b.md"), record(&f, "c.md"))], &[], 0, now())
+        .unwrap();
+    for _ in 0..8 {
+        let found = unjudged(&f, NOW);
+        let order: Vec<&str> = paths(&found)
+            .into_iter()
+            .filter(|p| ["a.md", "b.md", "c.md"].contains(p))
+            .collect();
+        assert_eq!(order, ["a.md", "b.md", "c.md"]);
+        assert_eq!(marks(&found), [("b.md", "a.md"), ("c.md", "b.md")]);
+    }
+}
+
+#[test]
+fn a_proposed_newer_already_above_stays_above() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    // The judged order has OLD above NEW, so a proposal of OLD over NEW finds its newer above.
+    proposed(&f, OLD, NEW);
+    let found = unjudged(&f, NOW);
+    assert!(at(&found, OLD) < at(&found, NEW), "{:?}", paths(&found));
+    assert_eq!(hit(&found, NEW).older_than.as_deref(), Some(OLD));
+}
+
+#[test]
+fn a_proposal_below_the_limit_adds_nothing() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    f.put(
+        NEW,
+        "---\ntitle: Power costs\ndate: 2026-11-27\n---\nPower went up: each load is NZ$55 now.\n",
+    );
+    f.put(
+        "first.md",
+        "The kiln firing price, the kiln firing price, the kiln firing price: what it is.\n",
+    );
+    proposed(&f, NEW, OLD);
+    let found = search(
+        &f,
+        &Query {
+            rerank: false,
+            limit: 1,
+            ..query(NOW)
+        },
+    );
+    assert!(!paths(&found).contains(&NEW), "{:?}", paths(&found));
+}
+
+#[test]
+fn a_refused_pair_drops_its_proposal_either_way() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    let mut s = proposed(&f, NEW, OLD);
+    s.refuse(&record(&f, OLD), &record(&f, NEW), now()).unwrap();
+    let found = unjudged(&f, NOW);
+    assert_eq!(hit(&found, OLD).older_than, None);
+    assert!(at(&found, OLD) < at(&found, NEW), "{:?}", paths(&found));
 }

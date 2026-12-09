@@ -58,6 +58,8 @@ pub fn open(
     conn.pragma_update(None, "foreign_keys", "ON")?;
     // Deleted rows are zeroed, not left in free pages; a database attached later takes this too.
     conn.pragma_update(None, "secure_delete", "ON")?;
+    // Temp tables hold note words too; they never reach a file. Set before any temp view.
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     let copy = (durability == Durability::Full).then_some(path);
     migrate(&mut conn, migrations, copy)
         .with_context(|| format!("migrating {}", path.display()))?;
@@ -97,6 +99,7 @@ pub fn open_current(
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     if version(&conn, migrations)? < migrations.len() {
         return Err(crate::store::Updating.into());
     }
@@ -373,4 +376,25 @@ fn migrate(conn: &mut Connection, migrations: &[&str], copy: Option<&Path>) -> a
     )?;
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_tables_never_reach_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let made = open(&path, &[], Durability::Normal).unwrap();
+        let opened = open_existing(&path, &[], Durability::Normal)
+            .unwrap()
+            .unwrap();
+        for conn in [made, opened] {
+            let store: i64 = conn
+                .query_row("PRAGMA temp_store", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(store, 2, "2 is MEMORY");
+        }
+    }
 }

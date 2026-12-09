@@ -805,3 +805,217 @@ fn a_skipped_note_moved_back_is_named_as_lost() {
         assert_eq!(lost[0]["path"], rel, "{passes}: {lost}");
     }
 }
+
+/// Two notes on one subject that disagree on its price, the newer `newer_ago` days old.
+fn priced(h: &Home, newer_ago: i64) {
+    h.put(
+        "widget-price.md",
+        &format!(
+            "---\ntitle: Widget plan price list\ndate: {}\n---\nThe widget plan price is NZ$900 a month.\n",
+            days_ago(newer_ago + 7)
+        ),
+    );
+    h.put(
+        "widget-price-change.md",
+        &format!(
+            "---\ntitle: Widget plan price\ndate: {}\n---\nThe widget plan price is NZ$1,200 a month.\n",
+            days_ago(newer_ago)
+        ),
+    );
+}
+
+/// The supersessions rows brain proposed, as (from path, to path).
+fn proposals(h: &Home) -> Vec<(String, String)> {
+    let c = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = c
+        .prepare(
+            "SELECT a.path, b.path FROM supersessions s
+             JOIN notes a ON a.id = s.from_note JOIN notes b ON b.id = s.to_note
+             WHERE s.\"by\" = 'proposal' AND s.state = 'proposed' ORDER BY 1, 2",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+#[test]
+fn brain_index_runs_the_proposal_pass() {
+    let h = Home::new();
+    h.init();
+    priced(&h, 1);
+    h.run(&["index"]);
+    assert_eq!(
+        proposals(&h),
+        vec![(
+            "widget-price-change.md".to_string(),
+            "widget-price.md".to_string()
+        )]
+    );
+}
+
+const PROPOSALS: &str = "brain thinks the newer replaces the older; ask them, then link supersedes, or link with refuse.";
+
+#[test]
+fn due_lists_open_proposals() {
+    let h = Home::new();
+    h.init();
+    priced(&h, 1);
+    h.run(&["index"]);
+    let (newer, older) = (days_ago(1), days_ago(8));
+    let text = h.run(&["due"]);
+    let line = format!(
+        "{newer}  widget-price-change.md  Widget plan price replaces {older}  widget-price.md  Widget plan price list: NZ$900 then NZ$1,200"
+    );
+    assert!(text.contains(PROPOSALS), "{text}");
+    assert!(text.contains(&line), "{text}");
+    let mcp = due(&h);
+    assert!(mcp.contains(PROPOSALS), "{mcp}");
+    assert!(mcp.contains("NZ$900 then NZ$1,200"), "{mcp}");
+    assert!(mcp.contains(&newer) && mcp.contains(&older), "{mcp}");
+    assert!(mcp.contains("Widget plan price\""), "{mcp}");
+    assert!(mcp.contains("Widget plan price list"), "{mcp}");
+    let json = h.json(&["due", "--json"]);
+    let p = &json["proposals"][0];
+    assert_eq!(p["newer"]["path"], "widget-price-change.md");
+    assert_eq!(p["older"]["path"], "widget-price.md");
+    assert_eq!(p["newer_said"], newer.as_str());
+    assert_eq!(p["older_said"], older.as_str());
+    assert_eq!(p["older_values"], json!(["NZ$900"]));
+    assert_eq!(p["newer_values"], json!(["NZ$1,200"]));
+}
+
+#[test]
+fn due_lists_at_most_five_proposals() {
+    let h = Home::new();
+    h.init();
+    for n in 0..8 {
+        for (ago, price) in [(9, 900 + n), (2, 1200 + n)] {
+            h.put(
+                &format!("gizmo{n}-{ago}.md"),
+                &format!(
+                    "---\ntitle: Gizmo{n} plan price\ndate: {}\n---\nIt is NZ${price}.\n",
+                    days_ago(ago)
+                ),
+            );
+        }
+    }
+    h.run(&["index"]);
+    assert_eq!(proposals(&h).len(), 8);
+    let entries = |text: &str| text.matches(" then NZ$").count();
+    let mcp = due(&h);
+    assert_eq!(entries(&mcp), 5);
+    assert!(mcp.contains("\n3 more not listed."), "{mcp}");
+    let text = h.run(&["due"]);
+    assert_eq!(entries(&text), 5);
+    assert!(text.contains("3 more not listed: `brain due --all`"), "{text}");
+    assert_eq!(entries(&h.run(&["due", "--all"])), 8);
+    assert_eq!(
+        h.json(&["due", "--json"])["proposals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+}
+
+#[test]
+fn a_proposal_with_a_gone_note_is_not_listed() {
+    let h = Home::new();
+    h.init();
+    priced(&h, 1);
+    h.run(&["index"]);
+    let older = std::fs::read_to_string(h.vault.path().join("widget-price.md")).unwrap();
+    std::fs::remove_file(h.vault.path().join("widget-price.md")).unwrap();
+    h.run(&["index"]);
+    assert_eq!(h.json(&["due", "--json"])["proposals"], json!([]));
+    h.put("widget-price.md", &older);
+    h.run(&["index"]);
+    assert_eq!(
+        h.json(&["due", "--json"])["proposals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn due_lists_the_newest_proposals_first() {
+    let h = Home::new();
+    h.init();
+    let pair = |name: &str, newer_ago: i64| {
+        for (ago, price) in [(newer_ago + 7, 900), (newer_ago, 1200)] {
+            h.put(
+                &format!("{name}-{ago}.md"),
+                &format!(
+                    "---\ntitle: {name} plan price\ndate: {}\n---\nIt is NZ${price}.\n",
+                    days_ago(ago)
+                ),
+            );
+        }
+        h.run(&["index"]);
+    };
+    // The older proposal is written last, so its row comes first by row alone.
+    pair("Sprocket", 2);
+    pair("Flange", 5);
+    let json = h.json(&["due", "--json"]);
+    assert_eq!(json["proposals"][0]["newer_said"], days_ago(2).as_str());
+    assert_eq!(json["proposals"][1]["newer_said"], days_ago(5).as_str());
+}
+
+#[test]
+fn refusing_a_proposal_takes_it_out_of_due() {
+    let h = Home::new();
+    h.init();
+    priced(&h, 1);
+    h.run(&["index"]);
+    h.run(&[
+        "link",
+        "widget-price-change.md",
+        "supersedes",
+        "widget-price.md",
+        "--refuse",
+    ]);
+    assert_eq!(proposals(&h), vec![]);
+    assert_eq!(h.json(&["due", "--json"])["proposals"], json!([]));
+}
+
+#[test]
+fn accepting_a_proposal_takes_it_out_of_due() {
+    let h = Home::new();
+    h.init();
+    priced(&h, 1);
+    h.run(&["index"]);
+    h.run(&["link", "widget-price-change.md", "supersedes", "widget-price.md"]);
+    assert_eq!(proposals(&h), vec![]);
+    assert_eq!(h.json(&["due", "--json"])["proposals"], json!([]));
+}
+
+/// A row left from before an edit that made the two notes agree asks nothing.
+#[test]
+fn a_proposal_whose_notes_now_agree_is_not_listed() {
+    let h = Home::new();
+    h.init();
+    for (name, ago) in [("old", 8), ("new", 1)] {
+        h.put(
+            &format!("{name}.md"),
+            &format!(
+                "---\ntitle: Widget plan price\ndate: {}\n---\nThe widget plan price is NZ$900 a month.\n",
+                days_ago(ago)
+            ),
+        );
+    }
+    h.run(&["index"]);
+    let c = rusqlite::Connection::open(h.store_db()).unwrap();
+    c.execute(
+        "INSERT INTO supersessions(from_note, to_note, kind, \"by\", state, at)
+         SELECT a.id, b.id, 'supersedes', 'proposal', 'proposed', '2026-01-01T00:00:00Z'
+         FROM notes a, notes b WHERE a.path = 'new.md' AND b.path = 'old.md'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(proposals(&h).len(), 1);
+    assert_eq!(h.json(&["due", "--json"])["proposals"], json!([]));
+}
