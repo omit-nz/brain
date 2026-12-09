@@ -112,7 +112,11 @@ pub fn recompute(
         let stall = settle(act, rules, &anchor, &dues, event, now)?;
         let holds = stall.as_ref().map(|s| s.holds.clone()).unwrap_or_default();
         for d in dues {
-            let held = |r: &Reason| holds.contains(&(r.name(), d.row.key.clone()));
+            let held = |r: &Reason| {
+                holds
+                    .iter()
+                    .any(|(h, k, _)| *h == r.name() && *k == d.row.key)
+            };
             let recheck = stall.as_ref().and_then(|s| s.recheck_at).filter(|_| {
                 d.rows
                     .iter()
@@ -150,7 +154,8 @@ pub fn top(rules: &[Rule], reason: Reason, limit: SignedDuration) -> Top {
 
 /// The piece's one open stall after `event`: stalls of keys now in one piece join the one at its
 /// anchor, taking the higher reason; a hold stays while its row is still due on a key of the
-/// piece, so a move its row lists, or its condition ending, drops it. The stall clears when no
+/// piece from the start it was held at, so a move its row lists, its condition ending, or its
+/// start moving (a `by` or review day moved, even to another passed day) drops it. The stall clears when no
 /// hold of its top reason is left on the piece after one drops; when the top reason's holds have
 /// only left the piece, it takes its highest remaining hold. A stall left with no hold a read
 /// moves is not looked at again.
@@ -187,29 +192,31 @@ fn settle(
         act.rekey_stuck(&keep.anchor, anchor)?;
         keep.anchor = anchor.to_string();
     }
-    let due = |reason: &str, key: &str| {
+    // A hold's row still due from the start it was held at; a moved start is a new wait.
+    let due = |reason: &str, key: &str, held: Timestamp| {
         dues.iter()
             .filter(|d| d.row.key == key)
             .flat_map(|d| &d.rows)
-            .find(|(r, _, due)| r.name() == reason && *due <= now)
+            .find(|(r, start, due)| r.name() == reason && *start == held && *due <= now)
             .map(|(_, start, due)| due.duration_since(*start))
     };
-    let mut kept: Vec<(String, String)> = Vec::new();
+    let mut kept: Vec<(String, String, Timestamp)> = Vec::new();
     let mut dropped = false;
-    for (reason, key) in holds {
-        if kept.contains(&(reason.clone(), key.clone())) || !members.contains(key.as_str()) {
+    for (reason, key, start) in holds {
+        let again = kept.iter().any(|(r, k, _)| *r == reason && *k == key);
+        if again || !members.contains(key.as_str()) {
             continue;
         }
-        if due(&reason, &key).is_some() {
-            kept.push((reason, key));
+        if due(&reason, &key, start).is_some() {
+            kept.push((reason, key, start));
         } else if reason == was {
             dropped = true;
         }
     }
-    let top_left = kept.iter().any(|(r, _)| *r == was);
+    let top_left = kept.iter().any(|(r, ..)| *r == was);
     let Some(reason) = kept
         .iter()
-        .filter_map(|(r, _)| Reason::parse(r))
+        .filter_map(|(r, ..)| Reason::parse(r))
         .min()
         .filter(|_| top_left || !dropped)
     else {
@@ -219,8 +226,8 @@ fn settle(
     if reason.name() != was {
         limit = kept
             .iter()
-            .filter(|(r, _)| *r == reason.name())
-            .find_map(|(r, k)| due(r, k))
+            .filter(|(r, ..)| *r == reason.name())
+            .find_map(|(r, k, start)| due(r, k, *start))
             .unwrap_or(limit);
     }
     if kept != keep.holds || reason.name() != keep.reason || limit != keep.limit {
@@ -230,7 +237,7 @@ fn settle(
         (keep.reason, keep.raised_to, keep.action, keep.limit) =
             (top.reason, top.raised_to, top.action, top.limit);
     }
-    let read = |(r, _): &(String, String)| {
+    let read = |(r, ..): &(String, String, Timestamp)| {
         Reason::parse(r).is_some_and(|r| r.rule_in(rules).moved_by.contains(&Move::Read))
     };
     if keep.recheck_at.is_some() && !keep.holds.iter().any(read) {

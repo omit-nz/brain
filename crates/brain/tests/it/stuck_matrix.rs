@@ -197,7 +197,11 @@ fn event(v: Value) -> Result<Event, String> {
         .ok_or("an event has no at")?;
     let (kind, body) = match o.into_iter().collect::<Vec<_>>().as_slice() {
         [(k, b)] => (k.clone(), b.clone()),
-        other => return Err(format!("an event is one of put, post, need or read: {other:?}")),
+        other => {
+            return Err(format!(
+                "an event is one of put, post, need or read: {other:?}"
+            ));
+        }
     };
     let err = |e: serde_json::Error| format!("{kind}: {e}");
     Ok(match kind.as_str() {
@@ -488,8 +492,16 @@ impl World {
             }
             Event::Need { stem, file, .. } => {
                 let key = format!("need:{stem}");
-                on_need(&self.act, rules, &key, Some(file.clone()), id, now, &TimeZone::UTC)
-                    .map_err(err)?;
+                on_need(
+                    &self.act,
+                    rules,
+                    &key,
+                    Some(file.clone()),
+                    id,
+                    now,
+                    &TimeZone::UTC,
+                )
+                .map_err(err)?;
             }
             Event::Read { reader, .. } => {
                 self.reads.borrow_mut().insert(reader.clone(), now);
@@ -582,12 +594,16 @@ fn with(case: &Case, more: Vec<(String, Event)>) -> Vec<(String, Event)> {
     all
 }
 
+fn holding(s: &Stuck, (reason, key): &(String, String)) -> bool {
+    s.holds.iter().any(|(r, k, _)| r == reason && k == key)
+}
+
 /// The one open stall, holding the case's row on its item.
 fn one_stall(w: &World, case: &Case) -> Result<Stuck, String> {
     let open = w.open();
     let hold = (case.row.name(), key(case));
     match open.as_slice() {
-        [s] if s.holds.contains(&hold) => Ok(s.clone()),
+        [s] if holding(s, &hold) => Ok(s.clone()),
         _ => Err(format!("want one stall holding {hold:?}, have {open:?}")),
     }
 }
@@ -604,7 +620,7 @@ fn stall_at(w: &World, case: &Case, due: Timestamp) -> Result<Stuck, String> {
 fn none_holding(w: &World, case: &Case) -> Result<(), String> {
     let hold = (case.row.name(), key(case));
     let open = w.open();
-    if open.iter().any(|s| s.holds.contains(&hold)) {
+    if open.iter().any(|s| holding(s, &hold)) {
         return Err(format!("want no stall holding {hold:?}, have {open:?}"));
     }
     Ok(())
@@ -752,7 +768,7 @@ pub fn run_variant(rules: &[Rule], case: &Case, kind: Kind) -> Result<(), String
             // Late enough for any second row to be due: past the longest floor.
             w.tick(rules, due + SignedDuration::from_hours(24 * 8))?;
             let s = one_stall(&w, case)?;
-            if !s.holds.iter().any(|(r, _)| *r != case.row.name()) {
+            if !s.holds.iter().any(|(r, ..)| *r != case.row.name()) {
                 return Err(format!("one reason only: {:?}", s.holds));
             }
         }

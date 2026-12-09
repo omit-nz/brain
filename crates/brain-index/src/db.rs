@@ -344,7 +344,11 @@ impl std::error::Error for Newer {}
 
 /// Brings `conn`'s schema up to date. With `copy`, a database at version 1 or more is first
 /// copied beside it.
-pub(crate) fn migrate(conn: &mut Connection, migrations: &[&str], copy: Option<&Path>) -> anyhow::Result<()> {
+pub(crate) fn migrate(
+    conn: &mut Connection,
+    migrations: &[&str],
+    copy: Option<&Path>,
+) -> anyhow::Result<()> {
     // A database already up to date is only read, so opening it never waits on a writer.
     if version(conn, migrations)? == migrations.len() {
         return Ok(());

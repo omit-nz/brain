@@ -22,7 +22,7 @@ pub struct Hold {
 
 pub fn holds_of(act: &Activity, s: &Stuck) -> anyhow::Result<Vec<Hold>> {
     let mut out = Vec::new();
-    for (reason, key) in &s.holds {
+    for (reason, key, _) in &s.holds {
         let (Some(reason), Some(row)) = (Reason::parse(reason), act.work(key)?) else {
             continue;
         };
@@ -339,7 +339,7 @@ mod tests {
             reason: reason.into(),
             holds: holds
                 .iter()
-                .map(|h| (h.reason.name(), h.row.key.clone()))
+                .map(|h| (h.reason.name(), h.row.key.clone(), at))
                 .collect(),
             raised_to: "owner".into(),
             action: String::new(),

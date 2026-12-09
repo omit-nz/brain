@@ -396,9 +396,19 @@ mod stuck {
         })
         .unwrap();
         assert_eq!(a.ties_of("pr:1").unwrap().len(), 1);
-        a.add_wait("SetToMove", "gh", "pr:1", "e1", SignedDuration::from_hours(2), t(2))
-            .unwrap();
-        assert_eq!(a.waits("SetToMove", "gh", 5).unwrap(), [SignedDuration::from_hours(2)]);
+        a.add_wait(
+            "SetToMove",
+            "gh",
+            "pr:1",
+            "e1",
+            SignedDuration::from_hours(2),
+            t(2),
+        )
+        .unwrap();
+        assert_eq!(
+            a.waits("SetToMove", "gh", 5).unwrap(),
+            [SignedDuration::from_hours(2)]
+        );
         let n = NeedRow {
             key: "need:x".into(),
             status: "open".into(),
@@ -440,7 +450,7 @@ mod stuck {
             at: t(5),
             anchor: anchor.into(),
             reason: "OwnerStopped".into(),
-            holds: vec![("OwnerStopped".into(), anchor.into())],
+            holds: vec![("OwnerStopped".into(), anchor.into(), t(3))],
             raised_to: "owner".into(),
             action: "restart it".into(),
             limit: SignedDuration::from_hours(2),
@@ -477,7 +487,7 @@ mod stuck {
         assert_eq!(open.len(), 2);
         assert_eq!(
             open[0].holds,
-            vec![("OwnerStopped".to_string(), "x".to_string())]
+            vec![("OwnerStopped".to_string(), "x".to_string(), t(3))]
         );
         assert_eq!(open[0].limit, SignedDuration::from_hours(2));
     }
@@ -719,8 +729,8 @@ mod stuck {
         let (_d, a) = store();
         let id = a.raise(&stall("x")).unwrap().unwrap();
         let holds = vec![
-            ("AskWent".to_string(), "y".to_string()),
-            ("OwnerStopped".into(), "x".into()),
+            ("AskWent".to_string(), "y".to_string(), t(4)),
+            ("OwnerStopped".into(), "x".into(), t(3)),
         ];
         let top = Top {
             reason: "AskWent".into(),

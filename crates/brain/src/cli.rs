@@ -1119,7 +1119,10 @@ fn stuck_cmd(dirs: &Dirs, clock: &dyn Clock, action: StuckAction) -> anyhow::Res
             println!("{} posted", plural(n, "stall"));
         }
         StuckAction::Rules => {
-            println!("{}", brain::stuck::rules::table_json(&brain::stuck::rules::RULES));
+            println!(
+                "{}",
+                brain::stuck::rules::table_json(&brain::stuck::rules::RULES)
+            );
         }
     }
     Ok(())

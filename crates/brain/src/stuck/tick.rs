@@ -107,7 +107,9 @@ fn raise_or_join(
     let mut new: Vec<(Reason, WorkRow, Timestamp, Timestamp)> = Vec::new();
     for d in dues(act, rules, piece_of(act, anchor)?)? {
         for (reason, start, due) in &d.rows {
-            if *due <= now && !held.contains(&(reason.name(), d.row.key.clone())) {
+            let this =
+                |(r, k, _): &(String, String, Timestamp)| *r == reason.name() && *k == d.row.key;
+            if *due <= now && !held.iter().any(this) {
                 new.push((*reason, d.row.clone(), *start, *due));
             }
         }
@@ -117,7 +119,10 @@ fn raise_or_join(
         return Ok(None);
     };
     let mut holds = held;
-    holds.extend(new.iter().map(|(r, w, _, _)| (r.name(), w.key.clone())));
+    holds.extend(
+        new.iter()
+            .map(|(r, w, start, _)| (r.name(), w.key.clone(), *start)),
+    );
     let reads = |r: &Reason| r.rule_in(rules).moved_by.contains(&Move::Read);
     if let Some(s) = open {
         let was = Reason::parse(&s.reason).filter(|r| *r <= top);

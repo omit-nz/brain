@@ -745,7 +745,11 @@ mod raising {
     }
 
     fn holds(s: &Stuck) -> Vec<(String, String)> {
-        let mut h = s.holds.clone();
+        let mut h: Vec<(String, String)> = s
+            .holds
+            .iter()
+            .map(|(r, k, _)| (r.clone(), k.clone()))
+            .collect();
         h.sort();
         h
     }
@@ -1254,6 +1258,45 @@ mod raising {
         assert!(open(&act).is_empty());
         assert_eq!(targets(run(&act, t(24))), vec![(To::Next, None)]);
         assert_eq!(open(&act)[0].reason, "PastDate");
+    }
+
+    /// Property seed (spec:202-203): `by` moving is a moving event for PastDate even when the
+    /// new date has passed too, so the stall clears and the next tick raises it from the new date.
+    #[test]
+    fn a_date_moved_to_another_passed_date_clears_and_raises_again() {
+        let (d, act) = store();
+        put(
+            &act,
+            "pr:1",
+            &format!(r#","next":"owner","by":"{}""#, t(1)),
+            0,
+        );
+        run(&act, t(2));
+        assert_eq!(open(&act)[0].at, t(2));
+        put(
+            &act,
+            "pr:1",
+            &format!(r#","next":"owner","by":"{}""#, t(3)),
+            5,
+        );
+        assert!(open(&act).is_empty());
+        assert_eq!(cleared_by(&d), vec![("pr:1".into(), "pr:1@5".into())]);
+        assert_eq!(run(&act, t(5)).len(), 1);
+        assert_eq!(open(&act)[0].at, t(5));
+    }
+
+    /// The same for a need's review day (spec:202-203).
+    #[test]
+    fn a_review_day_moved_to_another_passed_day_clears_and_raises_again() {
+        let (d, act) = store();
+        take(&act, "need:x", need("open", "2026-12-02", "call acme"), 0);
+        run(&act, t(30));
+        assert_eq!(open(&act)[0].at, t(30));
+        take(&act, "need:x", need("open", "2026-12-03", "call acme"), 60);
+        assert!(open(&act).is_empty());
+        assert_eq!(cleared_by(&d), vec![("need:x".into(), "need:x@60".into())]);
+        assert_eq!(run(&act, t(60)).len(), 1);
+        assert_eq!(open(&act)[0].at, t(60));
     }
 
     #[test]

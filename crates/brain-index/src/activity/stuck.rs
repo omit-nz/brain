@@ -57,7 +57,7 @@ pub struct NewStuck {
     pub at: Timestamp,
     pub anchor: String,
     pub reason: String,
-    pub holds: Vec<(String, String)>,
+    pub holds: Vec<(String, String, Timestamp)>,
     pub raised_to: String,
     pub action: String,
     pub limit: SignedDuration,
@@ -79,8 +79,9 @@ pub struct Stuck {
     pub at: Timestamp,
     pub anchor: String,
     pub reason: String,
-    /// Every `(reason, key)` the stall holds.
-    pub holds: Vec<(String, String)>,
+    /// Every `(reason, key, start)` the stall holds, `start` being the row's start when it was
+    /// raised or joined: a row whose start has moved since is a new wait, not this one.
+    pub holds: Vec<(String, String, Timestamp)>,
     pub raised_to: String,
     pub action: String,
     pub limit: SignedDuration,
@@ -283,10 +284,8 @@ impl Activity {
     pub fn needs_naming(&self, name: &str) -> anyhow::Result<Vec<NeedRow>> {
         // SQLite's lower() folds ASCII only; a name is matched in any case, Unicode included.
         let name = name.to_lowercase();
-        let mut needs = self.needs_where(
-            "status = 'open' OR closed_at IS NOT NULL ORDER BY key",
-            [],
-        )?;
+        let mut needs =
+            self.needs_where("status = 'open' OR closed_at IS NOT NULL ORDER BY key", [])?;
         needs.retain(|n| n.text.to_lowercase().contains(&name));
         Ok(needs)
     }
@@ -379,7 +378,12 @@ impl Activity {
 
     /// A stall's holds and its top reason, written with that reason's target, action and
     /// limit, so none of them is left from a reason the stall no longer has.
-    pub fn set_holds(&self, id: i64, top: &Top, holds: &[(String, String)]) -> anyhow::Result<()> {
+    pub fn set_holds(
+        &self,
+        id: i64,
+        top: &Top,
+        holds: &[(String, String, Timestamp)],
+    ) -> anyhow::Result<()> {
         self.conn.execute(
             "UPDATE stuck SET reason = ?2, raised_to = ?3, action = ?4, \"limit\" = ?5, holds = ?6
              WHERE id = ?1",
