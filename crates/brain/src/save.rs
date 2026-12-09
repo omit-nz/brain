@@ -166,6 +166,15 @@ pub fn link(
     );
     let mut store = Store::open(&dirs.data)?;
     if refuse {
+        let index = Index::open(&dirs.data)?;
+        for (over, target) in [(&from.noted, &to), (&to, &from.noted)] {
+            anyhow::ensure!(
+                !index.overtakes(&over.note, &target.note, today)?,
+                "{} already overtakes {} by a line in a file, a correction or a copy, which a refusal cannot undo; change that instead",
+                over.path,
+                target.path
+            );
+        }
         store.refuse(&from.noted.note, &to.note, now)?;
         return Ok((from.noted, to));
     }

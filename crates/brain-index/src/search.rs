@@ -149,6 +149,21 @@ pub fn is_gap(found: &Found) -> bool {
     }
 }
 
+/// Of one subject's hits in judged order, said on `said`, the first of the newest and the place
+/// above it it moves to: that of the first hit said on an earlier day below the last hit it was
+/// refused over, so it never passes one. `apart(i, newest)` says the person refused that the newest
+/// replaces hit `i`.
+fn lift(said: &[Option<Date>], apart: impl Fn(usize, usize) -> bool) -> Option<(usize, usize)> {
+    let newest = (0..said.len())
+        .filter(|&i| said[i].is_some())
+        .reduce(|a, b| if said[b] > said[a] { b } else { a })?;
+    let floor = (0..newest)
+        .rfind(|&i| apart(i, newest))
+        .map_or(0, |i| i + 1);
+    let from = (floor..newest).find(|&i| said[i].is_some() && said[i] < said[newest])?;
+    Some((from, newest))
+}
+
 /// What the cross-encoder is given of a note.
 fn passage(title: &str, body: &str) -> String {
     format!("{title}\n{body}")
@@ -559,17 +574,12 @@ impl Index {
     }
 
     /// Within the hits on the question's subject, the newest is placed above the older ones that
-    /// stood above it, each of which is marked unless the person said the newest does not replace
-    /// it. Posts and notes are kept apart: a post never moves a note, and the hits keep their
+    /// stood above it, each of which is marked, but never above one the person said it does not
+    /// replace. Posts and notes are kept apart: a post never moves a note, and the hits keep their
     /// judged order otherwise.
     fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()> {
         let subject = self.subject(text, config)?;
         let refused = self.refused(config.items_table)?;
-        let apart = |a: &str, b: &str| {
-            refused
-                .iter()
-                .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
-        };
         for posts in [false, true] {
             let places: Vec<usize> = (0..hits.len())
                 .filter(|&i| {
@@ -577,26 +587,17 @@ impl Index {
                 })
                 .collect();
             let said: Vec<Option<Date>> = places.iter().map(|&i| hits[i].said).collect();
-            // The first of the newest, and the first hit above it said on an earlier day.
-            let Some(newest) = (0..said.len())
-                .filter(|&i| said[i].is_some())
-                .reduce(|a, b| if said[b] > said[a] { b } else { a })
-            else {
+            let Some((from, newest)) = lift(&said, |i, n| {
+                let (a, b) = (&hits[places[i]].path, &hits[places[n]].path);
+                refused
+                    .iter()
+                    .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+            }) else {
                 continue;
             };
             let by = hits[places[newest]].path.clone();
-            let earlier: Vec<bool> = (0..places.len())
-                .map(|i| {
-                    said[i].is_some()
-                        && said[i] < said[newest]
-                        && !apart(&by, &hits[places[i]].path)
-                })
-                .collect();
-            let Some(from) = (0..newest).find(|&i| earlier[i]) else {
-                continue;
-            };
             for i in from..newest {
-                if earlier[i] {
+                if said[i].is_some() && said[i] < said[newest] {
                     hits[places[i]].older_than = Some(by.clone());
                 }
             }
@@ -831,5 +832,19 @@ mod tests {
         let fused: HashMap<String, f64> = (0..40).map(|i| (format!("n{i:02}.md"), 0.5)).collect();
         let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
         assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
+    }
+
+    #[test]
+    fn the_newest_never_passes_a_hit_it_was_refused_over() {
+        let day = |d| Some(jiff::civil::date(2026, 11, d));
+        let never = |_, _| false;
+        // Judged 25th, 20th, 27th: the 27th moves to the top.
+        let said = [day(25), day(20), day(27)];
+        assert_eq!(lift(&said, never), Some((0, 2)));
+        // The 27th was refused over the 20th, which sits between it and the 25th: it stays put.
+        assert_eq!(lift(&said, |i, n| (i, n) == (1, 2)), None);
+        // Judged 20th, 25th, 27th, the 27th refused over the 20th: it moves above the 25th only.
+        let said = [day(20), day(25), day(27)];
+        assert_eq!(lift(&said, |i, n| (i, n) == (0, 2)), Some((1, 2)));
     }
 }

@@ -314,6 +314,32 @@ impl Index {
         Ok(recent::corrected(&self.named("notes", today)?, line))
     }
 
+    /// Whether search marks `target` overtaken by `over` on something other than a supersedes row
+    /// between the two: a line in a file, a correction or a copy.
+    pub fn overtakes(
+        &self,
+        over: &uuid::Uuid,
+        target: &uuid::Uuid,
+        today: jiff::civil::Date,
+    ) -> anyhow::Result<bool> {
+        let named = self.named("notes", today)?;
+        let pair =
+            |a: &uuid::Uuid, b: &uuid::Uuid| (a, b) == (over, target) || (a, b) == (target, over);
+        let rows: Vec<_> = self
+            .links_told()?
+            .into_iter()
+            .filter(|(from, kind, to)| *kind != Link::Supersedes || !pair(from, to))
+            .collect();
+        let marks = recent::overtakers(&named, &rows);
+        let path = |id: &uuid::Uuid| {
+            named
+                .iter()
+                .find(|n| n.record == *id)
+                .map(|n| n.path.as_str())
+        };
+        Ok(matches!((path(over), path(target)), (Some(o), Some(t)) if marks.get(t) == Some(&o)))
+    }
+
     /// Whether the index holds the note as the file `hash` names.
     pub fn holds(&self, id: &uuid::Uuid, hash: &[u8; 32]) -> anyhow::Result<bool> {
         Ok(self.conn.query_row(

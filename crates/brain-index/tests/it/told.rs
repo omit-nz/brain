@@ -589,3 +589,25 @@ fn refuse_needs_both_notes_held() {
     );
     assert!(s.refuse(&a, &a, now()).is_err());
 }
+
+/// A refusal is of the pair: named the other way round from the link, it still turns the link.
+#[test]
+fn a_refusal_named_the_other_way_round_refuses_the_link() {
+    let (f, a, b) = two_held();
+    let mut s = open(&f);
+    s.link(&b, Link::Supersedes, &a, now()).unwrap();
+    s.refuse(&a, &b, now()).unwrap();
+    assert_eq!(row(&f, &b, &a), Some(("command".into(), "refused".into())));
+    assert_eq!(row(&f, &a, &b), None);
+}
+
+/// A link is the person's latest word on the pair, whichever way round the refusal named it.
+#[test]
+fn a_link_after_a_refusal_named_the_other_way_round_accepts_the_pair() {
+    let (f, a, b) = two_held();
+    let mut s = open(&f);
+    s.refuse(&a, &b, now()).unwrap();
+    s.link(&b, Link::Supersedes, &a, now()).unwrap();
+    assert_eq!(row(&f, &b, &a), Some(("command".into(), "accepted".into())));
+    assert_eq!(row(&f, &a, &b), None);
+}

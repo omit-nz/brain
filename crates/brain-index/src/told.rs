@@ -287,23 +287,31 @@ impl Store {
         })
     }
 
-    /// Records the person's no to `newer` replacing `older`. Their latest word stands: a link
-    /// after it accepts the pair again.
+    /// Records the person's no to `newer` replacing `older`. It is of the pair, so it turns a
+    /// supersedes row either way round. Their latest word stands: a link after it accepts the
+    /// pair again.
     pub fn refuse(&mut self, newer: &Uuid, older: &Uuid, now: Timestamp) -> anyhow::Result<()> {
         anyhow::ensure!(newer != older, "a note cannot be linked to itself");
         let (newer, older, at) = (newer.to_string(), older.to_string(), now.to_string());
         self.write(|tx| {
             must_hold(tx, &newer)?;
             must_hold(tx, &older)?;
-            let changed = tx.execute(
-                "INSERT INTO supersessions(from_note, to_note, kind, \"by\", state, at)
-                 VALUES (?1, ?2, 'supersedes', 'command', 'refused', ?3)
-                 ON CONFLICT(from_note, to_note, kind)
-                 DO UPDATE SET \"by\" = 'command', state = 'refused', at = ?3
-                 WHERE state <> 'refused' OR \"by\" <> 'command'",
+            let turned = tx.execute(
+                &format!(
+                    "UPDATE supersessions SET \"by\" = 'command', state = 'refused', at = ?3
+                     WHERE {PAIR} AND (state <> 'refused' OR \"by\" <> 'command')"
+                ),
                 params![newer, older, at],
             )?;
-            told(tx, &newer, &at, changed)
+            let made = tx.execute(
+                &format!(
+                    "INSERT INTO supersessions(from_note, to_note, kind, \"by\", state, at)
+                     SELECT ?1, ?2, 'supersedes', 'command', 'refused', ?3
+                     WHERE NOT EXISTS (SELECT 1 FROM supersessions WHERE {PAIR})"
+                ),
+                params![newer, older, at],
+            )?;
+            told(tx, &newer, &at, turned + made)
         })
     }
 }
@@ -346,13 +354,24 @@ fn set_status(
     told(tx, id, at, changed)
 }
 
+/// The supersedes rows of the pair `?1` and `?2`, either way round.
+const PAIR: &str = "kind = 'supersedes'
+    AND ((from_note = ?1 AND to_note = ?2) OR (from_note = ?2 AND to_note = ?1))";
+
 fn link(tx: &Transaction<'_>, from: &str, kind: Link, to: &str, at: &str) -> anyhow::Result<()> {
-    let changed = tx.execute(
-        "INSERT INTO supersessions(from_note, to_note, kind, \"by\", state, at)
+    // A refusal is of the pair, so one named the other way round gives way to this link too.
+    let lifted = tx.execute(
+        "DELETE FROM supersessions
+         WHERE from_note = ?2 AND to_note = ?1 AND kind = ?3 AND state = 'refused'",
+        params![from, to, kind.as_str()],
+    )?;
+    let changed = lifted
+        + tx.execute(
+            "INSERT INTO supersessions(from_note, to_note, kind, \"by\", state, at)
          VALUES (?1, ?2, ?3, 'command', 'accepted', ?4)
          ON CONFLICT(from_note, to_note, kind) DO UPDATE SET state = 'accepted', at = ?4
          WHERE state <> 'accepted'",
-        params![from, to, kind.as_str(), at],
-    )?;
+            params![from, to, kind.as_str(), at],
+        )?;
     told(tx, from, at, changed)
 }

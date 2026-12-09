@@ -822,12 +822,13 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 clock.today(),
                 clock.now(),
             )?;
-            let kind = kind.as_str().replace('_', "-");
-            let done = if refuse { "refused" } else { "linked" };
-            println!(
-                "{}",
-                terminal(&format!("{done}: {} {kind} {}", from.path, to.path))
-            );
+            let said = if refuse {
+                format!("refused: {} does not replace {}", from.path, to.path)
+            } else {
+                let kind = kind.as_str().replace('_', "-");
+                format!("linked: {} {kind} {}", from.path, to.path)
+            };
+            println!("{}", terminal(&said));
             Ok(())
         }
         Command::Close { target, open } => {

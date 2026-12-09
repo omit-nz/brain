@@ -301,8 +301,11 @@ fn link_with_refuse_writes_a_refused_row() {
         vec![("b.md".into(), "a.md".into(), "refused".into())]
     );
     let out = h.run(&["link", "a.md", "supersedes", "b.md", "--refuse"]);
-    assert!(out.contains("refused: a.md supersedes b.md"), "{out}");
-    assert_eq!(refused_rows(&h).len(), 2);
+    assert!(out.contains("refused: a.md does not replace b.md"), "{out}");
+    assert_eq!(
+        refused_rows(&h),
+        vec![("b.md".into(), "a.md".into(), "refused".into())]
+    );
 }
 
 #[test]
@@ -327,4 +330,54 @@ fn a_link_after_a_refusal_accepts_the_pair() {
         refused_rows(&h),
         vec![("b.md".into(), "a.md".into(), "accepted".into())]
     );
+}
+
+#[test]
+fn refuse_needs_supersedes_at_the_command_line_too() {
+    let h = indexed(&[("a.md", "gate one\n"), ("b.md", "gate two\n")]);
+    let out = h
+        .brain()
+        .args(["link", "b.md", "copy-of", "a.md", "--refuse"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("its kind is supersedes"), "{err}");
+    assert_eq!(refused_rows(&h), vec![]);
+}
+
+/// A line in the person's own file outranks a refusal brain would keep beside it, so brain says
+/// so rather than record a no that changes nothing.
+#[test]
+fn a_refusal_of_what_the_file_itself_says_is_refused() {
+    let h = indexed(&[
+        ("a.md", "gate one\n"),
+        ("b.md", "---\nsupersedes: \"[[a]]\"\n---\ngate two\n"),
+    ]);
+    for (from, to) in [("b.md", "a.md"), ("a.md", "b.md")] {
+        let (said, err) = Mcp::start(&h).text(
+            "link",
+            json!({ "from": from, "kind": "supersedes", "to": to, "refuse": true }),
+        );
+        assert!(err, "{said}");
+        assert!(said.contains("b.md already overtakes a.md"), "{said}");
+        assert_eq!(refused_rows(&h), vec![]);
+    }
+}
+
+/// A correction marks the pair whatever a supersedes row says, so a refusal of it is turned down
+/// too.
+#[test]
+fn a_refusal_of_a_corrected_pair_is_refused() {
+    let h = indexed(&[
+        ("a.md", "gate one\n"),
+        ("b.md", "---\ncorrects: a.md\n---\ngate two\n"),
+    ]);
+    let (said, err) = Mcp::start(&h).text(
+        "link",
+        json!({ "from": "b.md", "kind": "supersedes", "to": "a.md", "refuse": true }),
+    );
+    assert!(err, "{said}");
+    assert!(said.contains("b.md already overtakes a.md"), "{said}");
+    assert_eq!(refused_rows(&h), vec![]);
 }
