@@ -65,7 +65,7 @@ fn fits(texts: &[&str]) -> anyhow::Result<()> {
 
 /// A control character, a line or paragraph separator, or a mark that sets the direction text
 /// runs in.
-fn breaks_line(c: char) -> bool {
+pub(crate) fn breaks_line(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

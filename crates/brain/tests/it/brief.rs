@@ -543,7 +543,7 @@ mod stuck {
 
     use super::super::Home;
     use super::{Claude, Env, Point, Run, Store, TRACES, decide};
-    use super::{brain, note, started};
+    use super::{brain, hook, note, started};
     use std::sync::Arc;
 
     #[test]
@@ -727,7 +727,7 @@ mod stuck {
     }
 
     /// A turn with nothing new to say writes nothing, so a busy store cannot hold the brief past
-    /// its budget.
+    /// its budget: a write under the lock would fail and say so on stderr.
     #[test]
     fn a_said_stall_takes_no_write_lock_on_a_session_start_or_a_turn() {
         let claude = Claude::new();
@@ -739,17 +739,23 @@ mod stuck {
             .unwrap();
         let writer = activity(&h);
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-        // A write would wait out the store's busy timeout (5 s) for the lock.
-        let begun = std::time::Instant::now();
-        let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
-        assert_eq!(prompted(&h, &[]), None);
+        let start = hook(&h, "session-start", &claude, Path::new("/nowhere"));
+        let turn = h
+            .brain()
+            .args(["hook", "prompt"])
+            .write_stdin(r#"{"session_id":"s-1","prompt":"hello"}"#)
+            .output()
+            .unwrap();
         writer.execute_batch("ROLLBACK").unwrap();
-        assert!(said.contains("prices"), "{said}");
-        assert!(
-            begun.elapsed() < std::time::Duration::from_secs(4),
-            "{:?}",
-            begun.elapsed()
-        );
+        assert!(String::from_utf8_lossy(&start.stdout).contains("prices"));
+        assert!(turn.stdout.is_empty(), "{turn:?}");
+        for out in [&start, &turn] {
+            assert!(
+                out.stderr.is_empty(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     /// A new stall under a busy store is said again next turn: the mark waits only a moment.

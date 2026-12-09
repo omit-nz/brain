@@ -411,6 +411,21 @@ fn a_need_file_named_with_a_line_break_is_not_taken() {
     assert_eq!(work(&h, "need:a\nb"), None);
 }
 
+#[test]
+fn a_need_file_named_with_a_line_separator_is_not_taken() {
+    let h = home();
+    let dir = h.vault.path().join("needs");
+    fs::create_dir_all(&dir).unwrap();
+    let name = "a\u{2028}b.md";
+    fs::write(
+        dir.join(name),
+        "---\ntitle: x\nreview: 2026-12-04\nstatus: open\n---\n",
+    )
+    .unwrap();
+    saw(&h, NOW, &[&format!("needs/{name}")]);
+    assert_eq!(work(&h, "need:a\u{2028}b"), None);
+}
+
 /// A store from a newer brain is an error the reader shows, never "no stalls".
 #[test]
 fn a_store_from_a_newer_brain_is_an_error_not_no_stalls() {

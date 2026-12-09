@@ -493,17 +493,23 @@ impl Activity {
     /// Marks each open stall in `ids` that was not yet said as said at `at`, and returns the ones
     /// it marked: of two sessions marking the same stall, one gets it back.
     pub fn mark_stuck_shown(&self, ids: &[i64], at: Timestamp) -> anyhow::Result<Vec<i64>> {
-        let mut marked = Vec::new();
-        for id in ids {
-            let n = self.conn.execute(
-                "UPDATE stuck SET shown = ?2 WHERE id = ?1 AND shown IS NULL AND cleared IS NULL",
-                params![id, ms(at)],
-            )?;
-            if n == 1 {
-                marked.push(*id);
-            }
+        if ids.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(marked)
+        // One transaction: all of them marked or none, so a stall is never marked and unsaid.
+        self.transaction(|act| {
+            let mut marked = Vec::new();
+            for id in ids {
+                let n = act.conn.execute(
+                    "UPDATE stuck SET shown = ?2 WHERE id = ?1 AND shown IS NULL AND cleared IS NULL",
+                    params![id, ms(at)],
+                )?;
+                if n == 1 {
+                    marked.push(*id);
+                }
+            }
+            Ok(marked)
+        })
     }
 
     pub fn add_case(&self, c: &NewCase) -> anyhow::Result<i64> {
