@@ -526,9 +526,7 @@ fn serve(
         started => started?,
     };
     let home = home_folder()?;
-    // Taken before the runner, so it ends after the runner has stopped every source it started.
-    let _stop_held = end.hold();
-    let mut runner = feeds::Runner::start(home, env!("CARGO_PKG_VERSION"));
+    let mut runner = feeds::Runner::start(home, env!("CARGO_PKG_VERSION"), end);
     let mut sources_said = None;
     let store = usage::store(dirs);
     let mut passes = 0u64;
@@ -574,7 +572,7 @@ fn serve(
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
-        // The hold's end ends the process, once the runner has stopped its sources.
+        // Asked while a source runs: the runner's hold ends the process once it has stopped them.
         if end.asked() {
             eprintln!("asked to stop; stopping the sources first");
             return Ok(None);

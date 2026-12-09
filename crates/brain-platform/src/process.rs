@@ -134,7 +134,8 @@ pub struct Ran {
 }
 
 /// Ends a run of `run_child` from another thread, as its time limit does: a run going on is
-/// killed, and one not started yet is refused. Once the run is over it does nothing.
+/// killed and its folder removed, and one not started yet is refused. Once the run is over it
+/// does nothing.
 #[derive(Clone, Default)]
 pub struct Stop(Arc<Mutex<Running>>);
 
@@ -142,17 +143,14 @@ pub struct Stop(Arc<Mutex<Running>>);
 enum Running {
     #[default]
     NotYet,
-    Child(Child),
+    Child(Child, tempfile::TempDir),
     Over,
 }
 
 impl Stop {
     pub fn now(&self) {
-        let mut running = self.lock();
-        match &mut *running {
-            Running::NotYet => *running = Running::Over,
-            Running::Child(child) => kill(child),
-            Running::Over => {}
+        if let Running::Child(child, folder) = std::mem::replace(&mut *self.lock(), Running::Over) {
+            kill(child, folder);
         }
     }
 
@@ -215,10 +213,10 @@ pub fn run_child_capped(
     let mut child = spawn_alone(&mut run)?;
     let deadline = Instant::now() + limit;
     let out = child.stdout.take().expect("standard output is piped");
-    *running = Running::Child(child);
+    *running = Running::Child(child, folder);
     drop(running);
     let (sent, read) = mpsc::channel();
-    thread::spawn(move || {
+    let reader = thread::Builder::new().spawn(move || {
         let mut bytes = Vec::new();
         let _ = sent.send(
             out.take(cap as u64 + 1)
@@ -226,15 +224,19 @@ pub fn run_child_capped(
                 .map(|_| bytes),
         );
     });
-    let ran = match read.recv_timeout(limit) {
+    let ran = reader.and_then(|_| match read.recv_timeout(limit) {
         Ok(read) => read.and_then(|stdout| {
             if stdout.len() > cap {
                 return Ok((Ended::TooMuchOutput, Vec::new()));
             }
             loop {
                 let status = match &mut *stop.lock() {
-                    Running::Child(child) => child.try_wait()?,
-                    _ => unreachable!("only the run itself lets go of its child"),
+                    Running::Child(child, _) => child.try_wait()?,
+                    // A stop took the child and killed it.
+                    Running::Over => return Ok((Ended::Signal, Vec::new())),
+                    Running::NotYet => {
+                        unreachable!("only a stop takes the child, and it ends the run")
+                    }
                 };
                 if let Some(status) = status {
                     return Ok((status.code().map_or(Ended::Signal, Ended::Exit), stdout));
@@ -250,11 +252,9 @@ pub fn run_child_capped(
         Err(RecvTimeoutError::Disconnected) => {
             Err(io::Error::other("the output reader ended without a word"))
         }
-    };
+    });
     // Every run ends with its group killed, so nothing it started outlives it.
-    if let Running::Child(mut child) = std::mem::replace(&mut *stop.lock(), Running::Over) {
-        kill(&mut child);
-    }
+    stop.now();
     let (ended, stdout) = ran?;
     Ok(Ran { ended, stdout })
 }
@@ -269,16 +269,18 @@ pub fn spawn_alone(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
-/// Kills `child`, with its process group on Unix, and reaps it.
-fn kill(child: &mut Child) {
+/// Kills `child`, with its process group on Unix, reaps it, and only then removes its working
+/// `folder`, so no process of the group is still writing there.
+fn kill(mut child: Child, folder: tempfile::TempDir) {
     #[cfg(unix)]
-    if let Err(e) = kill_group(child) {
+    if let Err(e) = kill_group(&mut child) {
         // Only a process of another user refuses it, and no test can start one.
         eprintln!("brain could not kill what a run started: {e}");
     }
     #[cfg(not(unix))]
     let _ = child.kill();
     let _ = child.wait();
+    drop(folder);
 }
 
 /// Kills the process group `child` leads. A group already gone has nothing left to kill.

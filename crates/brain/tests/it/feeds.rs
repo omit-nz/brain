@@ -144,11 +144,11 @@ fn wait_for(go: &Path) -> String {
     )
 }
 
-/// A source that writes its pid to `pid` in one step, then sleeps as that pid outlasting every
-/// wait a test makes.
+/// A source that writes its working folder to `<pid>.cwd` and then its pid to `pid` in one step,
+/// then sleeps as that pid outlasting every wait a test makes.
 fn sleeps_with_pid(pid: &Path) -> String {
     format!(
-        "echo $$ > '{}.new'\nmv '{0}.new' '{0}'\nexec sleep 300",
+        "pwd > '{}.cwd'\necho $$ > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 300",
         pid.display()
     )
 }
@@ -677,15 +677,9 @@ fn a_source_running_when_the_daemon_starts_over_is_killed() {
     until("the source killed", || !alive(&pid), || d.stderr());
 }
 
-#[test]
-fn a_stop_ends_every_running_source() {
-    let s = Sources::new();
-    let pid = s.dir.path().join("pid");
-    s.add("sleeper", &sleeps_with_pid(&pid), 15);
-    let mut d = s.daemon(&[]);
-    until("the run", || pid.exists(), || d.stderr());
-    let pid = fs::read_to_string(&pid).unwrap();
-    assert!(alive(&pid));
+/// Sends the daemon SIGTERM, as `brain stop` does through launchd, and waits for it to end by
+/// that signal, as launchd expects of a stopped program.
+fn stop(d: &mut Daemon) {
     let daemon = d.pid().to_string();
     assert!(
         std::process::Command::new("kill")
@@ -706,15 +700,59 @@ fn a_stop_ends_every_running_source() {
         );
         std::thread::sleep(Duration::from_millis(50));
     };
-    // Ended by the stop itself, as launchd expects of a stopped program.
     assert_eq!(
         std::os::unix::process::ExitStatusExt::signal(&ended),
         Some(15),
         "{}",
         d.stderr()
     );
+}
+
+#[test]
+fn a_stop_ends_every_running_source() {
+    let s = Sources::new();
+    let pid = s.dir.path().join("pid");
+    s.add("sleeper", &sleeps_with_pid(&pid), 15);
+    let mut d = s.daemon(&[]);
+    until("the run", || pid.exists(), || d.stderr());
+    let folder = PathBuf::from(
+        fs::read_to_string(pid.with_extension("cwd"))
+            .unwrap()
+            .trim_end(),
+    );
+    assert!(folder.is_dir(), "{}", folder.display());
+    let pid = fs::read_to_string(&pid).unwrap();
+    assert!(alive(&pid));
+    // Two saves, each a pass of its own, so a whole turn of the loop goes by with the source
+    // running before the stop.
+    for note in ["first.md", "second.md"] {
+        let passes = d.passes();
+        s.h.put(note, "pelicans nest by the lake\n");
+        until("the pass", || d.passes() > passes, || d.stderr());
+    }
+    stop(&mut d);
     assert!(d.stderr().contains("asked to stop"), "{}", d.stderr());
     assert!(!alive(&pid), "{}", d.stderr());
+    assert!(!folder.exists(), "{} is left behind", folder.display());
+}
+
+#[test]
+fn a_stop_with_no_source_running_ends_at_once() {
+    let s = Sources::new();
+    s.add("once", &cursor("1"), 15);
+    let gate = s.dir.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let mut d = s.daemon(&[("BRAIN_TEST_SHARE_GATE", gate.to_str().unwrap())]);
+    said(&d, "once", "0 taken, 0 unchanged, 0 refused");
+    // A share request holds the loop at the gate, shut for the rest of the test, as a long pass
+    // would hold it.
+    let requests = s.data().join("requests");
+    fs::create_dir_all(&requests).unwrap();
+    fs::write(requests.join("share.json"), "{}").unwrap();
+    until("the held loop", || waiting.exists(), || d.stderr());
+    stop(&mut d);
+    assert!(waiting.exists());
 }
 
 /// `brain source check` of the script `body`, in a brain that was never set up.

@@ -14,7 +14,7 @@ use anyhow::Context;
 use brain::out::terminal;
 use brain_index::items::{self, End, FLOOD, Line, Outcome, Run, read_run};
 use brain_index::store::{Feed, SOURCES, Store};
-use brain_platform::process::{self, Ended, Ran, Stderr, Stop};
+use brain_platform::process::{self, EndRequest, Ended, Hold, Ran, Stderr, Stop};
 use jiff::Timestamp;
 
 use crate::cli::plural;
@@ -35,11 +35,14 @@ struct Finished {
     ran: Result<Run, End>,
 }
 
-pub struct Runner {
+pub struct Runner<'a> {
     home: PathBuf,
     version: String,
     /// The sources running, each with what ends its run.
     running: HashMap<i64, Stop>,
+    end: &'a EndRequest,
+    /// Defers a stop while a source runs, so the runner can end the run first.
+    held: Option<Hold<'a>>,
     sent: Sender<Finished>,
     finished: Receiver<Finished>,
 }
@@ -74,7 +77,7 @@ fn read(ran: Ran, key: &[u8; 32]) -> Result<Run, End> {
 /// brain would take of it, and whether it would take the run. It opens no store and writes
 /// nothing. Interrupted, it ends the source and then itself, as the interrupt would.
 pub fn check(command: &[String], home: &Path) -> anyhow::Result<(String, bool)> {
-    let end = process::EndRequest::listen().context("listening for an interrupt")?;
+    let end = EndRequest::listen().context("listening for an interrupt")?;
     let _held = end.hold();
     let stop = Stop::default();
     let over = AtomicBool::new(false);
@@ -86,9 +89,9 @@ pub fn check(command: &[String], home: &Path) -> anyhow::Result<(String, bool)> 
             }
             stop.now();
         });
-        let ran = process::run_child(command, &env(home, None), limit(), Stderr::Inherit, &stop);
-        over.store(true, Ordering::SeqCst);
-        ran
+        // Set however the run ends, a panic included, or the scope would wait for an interrupt.
+        let _over = Over(&over);
+        process::run_child(command, &env(home, None), limit(), Stderr::Inherit, &stop)
     })
     .with_context(|| End::NotStarted.to_string())?;
     // Nothing read here is kept, so its content hashes need no store's key.
@@ -125,6 +128,15 @@ pub fn check(command: &[String], home: &Path) -> anyhow::Result<(String, bool)> 
     report.push(format!("ended: {ended}"));
     report.push("nothing was written".into());
     Ok((report.join("\n"), taken))
+}
+
+/// Sets its flag when dropped.
+struct Over<'a>(&'a AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The length of one of `every_mins`' minutes.
@@ -189,10 +201,10 @@ fn say(name: &str, said: &str) {
     eprintln!("{}", terminal(&format!("source {name}: {said}")));
 }
 
-impl Runner {
+impl<'a> Runner<'a> {
     /// `home` is the person's home folder; `version` is this brain's, which a debug build lets
-    /// `BRAIN_TEST_VERSION` replace.
-    pub fn start(home: PathBuf, version: &'static str) -> Runner {
+    /// `BRAIN_TEST_VERSION` replace; `end` is the process's, held while a source runs.
+    pub fn start(home: PathBuf, version: &'static str, end: &'a EndRequest) -> Runner<'a> {
         let version = cfg!(debug_assertions)
             .then(|| std::env::var("BRAIN_TEST_VERSION").ok())
             .flatten()
@@ -202,6 +214,8 @@ impl Runner {
             home,
             version,
             running: HashMap::new(),
+            end,
+            held: None,
             sent,
             finished,
         }
@@ -232,6 +246,10 @@ impl Runner {
                 }
             };
             say(&run.name, &said);
+        }
+        // With no source running, a stop ends the process at once, as one with no sources would.
+        if self.running.is_empty() {
+            self.held = None;
         }
         let mut feeds = store.feeds()?;
         for feed in &mut feeds {
@@ -266,6 +284,7 @@ impl Runner {
     /// Runs `feed` once on a thread of its own, read there with `key`, its end sent to the loop.
     fn run(&mut self, feed: Feed, key: [u8; 32]) {
         let stop = Stop::default();
+        self.held.get_or_insert_with(|| self.end.hold());
         self.running.insert(feed.id, stop.clone());
         let env = env(&self.home, feed.cursor.as_deref());
         let sent = self.sent.clone();
@@ -299,8 +318,9 @@ impl Runner {
     }
 }
 
-/// Whatever ends the daemon's work, no source it started runs on without its time limit.
-impl Drop for Runner {
+/// Whatever ends the daemon's work, no source it started runs on without its time limit. The hold
+/// ends after the stops, so a stop asked meanwhile ends the process once no source runs.
+impl Drop for Runner<'_> {
     fn drop(&mut self) {
         for stop in self.running.values() {
             stop.now();
@@ -337,10 +357,6 @@ mod tests {
             flooded: false,
             last_tried: None,
         }
-    }
-
-    fn runner() -> Runner {
-        Runner::start(PathBuf::from("/home/someone"), "1.2.3")
     }
 
     #[test]
@@ -387,7 +403,8 @@ mod tests {
 
     #[test]
     fn the_soonest_is_the_next_due_or_running_source_still_to_fall_due() {
-        let mut r = runner();
+        let end = EndRequest::listen().unwrap();
+        let mut r = Runner::start(PathBuf::from("/home/someone"), "1.2.3", &end);
         let mut later = feed(1);
         later.last_tried = minutes_ago(5);
         let mut sooner = feed(2);
