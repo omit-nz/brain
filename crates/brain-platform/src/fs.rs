@@ -141,16 +141,25 @@ pub fn remove_unchanged(
     if let Ok(true) = judged {
         return fs::remove_file(&aside);
     }
-    // Put back where it was, unless a new file is there: that one is the person's latest. A copy
-    // that cannot go back is kept, never dropped while it is the only one.
-    if fs::symlink_metadata(&path).is_err() {
-        if let Err(e) = fs::rename(&aside, &path) {
-            let kept = aside.keep().map_err(|e| e.error)?;
-            return Err(io::Error::other(format!(
-                "{} changed since it was read and could not be put back: {e}; its copy is {}",
-                rel.display(),
-                kept.display()
-            )));
+    // Put back where it was, unless a new file is there: that one is the person's latest, and a
+    // link never overwrites it. Where files cannot be linked, a move does the same unless a save
+    // lands in between. A copy that cannot go back is kept, never dropped while it is the only one.
+    match fs::hard_link(&aside, &path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(link) => {
+            let moved = match fs::symlink_metadata(&path) {
+                Ok(_) => Ok(()),
+                Err(_) => fs::rename(&aside, &path),
+            };
+            if let Err(e) = moved {
+                let kept = aside.keep().map_err(|e| e.error)?;
+                return Err(io::Error::other(format!(
+                    "{} changed since it was read and could not be put back: {link}, {e}; its copy is {}",
+                    rel.display(),
+                    kept.display()
+                )));
+            }
         }
     }
     judged.and(Err(changed()))

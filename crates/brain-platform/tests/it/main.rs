@@ -395,6 +395,30 @@ fn remove_unchanged_leaves_a_save_made_while_it_judges() {
     remove_unchanged(root.path(), rel, |on_disk| on_disk.is_none()).unwrap();
 }
 
+/// A copy that cannot go back is kept, with its path said, not dropped.
+#[cfg(unix)]
+#[test]
+fn remove_unchanged_keeps_a_copy_that_cannot_go_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("chat/day.md");
+    write_atomic(root.path(), rel, b"their note", Privacy::Normal).unwrap();
+    let folder = root.path().join("chat");
+    let err = remove_unchanged(root.path(), rel, |_| {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        false
+    })
+    .unwrap_err();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(err.to_string().contains("could not be put back"), "{err}");
+    let kept: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(&kept[0]).unwrap(), b"their note");
+}
+
 /// A folder where the file was is not taken with what is in it.
 #[test]
 fn remove_unchanged_takes_no_folder() {

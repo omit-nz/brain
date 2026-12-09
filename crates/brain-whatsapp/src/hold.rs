@@ -129,7 +129,9 @@ impl ChatRef {
             {
                 Ok(ChatRef::Number(digits))
             }
-            _ => bail!("a number is a + and its country code, as in +44 20 7946 0000"),
+            _ => bail!(
+                "a number is a + and its country code, as in +44 20 7946 0000, with no trunk zero in brackets"
+            ),
         }
     }
 }
