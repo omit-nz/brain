@@ -449,16 +449,23 @@ fn email(label: &str) -> bool {
 /// of a phone number about them: a `tel:` or `+` before them, a separator among them, or 9 or
 /// more digits. Every stretch of space-parted groups is judged, so a number beside a date or
 /// another number is still found. A stretch starting with a date is not one, and since `.` is
-/// not a separator, neither is a version.
+/// not a separator, neither is a version. Nor is the digits of a token that holds a letter from
+/// a to f, as a commit hash does: it names a release, whatever run of digits falls between its
+/// letters.
 fn phone(label: &str) -> bool {
     use GeneralCategory::*;
     let separator = |c: char| {
         c.is_whitespace() || matches!(c, '(' | ')') || get_general_category(c) == DashPunctuation
     };
-    label
-        .to_lowercase()
-        .replace("tel:", "+")
-        .split(|c: char| !(c == '+' || separator(c) || get_general_category(c) == DecimalNumber))
+    let lower: Vec<char> = label.to_lowercase().replace("tel:", "+").chars().collect();
+    let seen: String = lower
+        .chunk_by(|a, b| a.is_alphanumeric() == b.is_alphanumeric())
+        .flat_map(|token| {
+            let hash = token.iter().any(|c| matches!(c, 'a'..='f'));
+            token.iter().map(move |&c| if hash { 'x' } else { c })
+        })
+        .collect();
+    seen.split(|c: char| !(c == '+' || separator(c) || get_general_category(c) == DecimalNumber))
         .flat_map(|run| run.split('+').enumerate())
         .any(|(pluses, run)| {
             let groups: Vec<&str> = run.split_whitespace().collect();

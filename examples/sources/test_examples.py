@@ -207,21 +207,23 @@ with tempfile.TemporaryDirectory() as tmp:
           code == 0 and [l.get("id") for l in lines if "measures" in l] == []
           and lines[-1] == {"cursor": "2026-12-07T12:00:00Z"}, json.dumps(lines))
 
-    # A commit SHA with a run of 9 to 15 digits reads as a phone number and is refused: it must
-    # cost its own hours and no other release's.
+    # A commit hash is a release name whatever digits it holds, and a release named by digits alone
+    # reads as a phone number and is refused: it costs its own hours and no other release's.
     sha = "3f786850123fdab836ed7e6dc881de23001bc4a2"
     named = json.loads((HERE / "fixtures/errors.json").read_text())
-    named["stats"][sha] = named["stats"].pop("shop@1.4.3")
-    by_sha = root / "by-sha.json"
-    by_sha.write_text(json.dumps(named))
+    named["stats"][sha] = named["stats"]["shop@1.4.3"]
+    named["stats"]["021555123456"] = named["stats"].pop("shop@1.4.3")
+    by_name = root / "by-name.json"
+    by_name.write_text(json.dumps(named))
     done = subprocess.run([BRAIN, "source", "check", "python3", "-I", str(HERE / "errors.py"),
-                           "--replay", str(by_sha)], env=env, capture_output=True, text=True,
+                           "--replay", str(by_name)], env=env, capture_output=True, text=True,
                           timeout=120)
-    taken = re.findall(r"^record errors:shop:\S+: at \S+, 2 keys, 1 measure$", done.stdout, re.M)
+    taken = re.findall(r"^record errors:shop:(\S+):2026-\S+: at \S+, 2 keys, 1 measure$", done.stdout,
+                       re.M)
     refused = re.findall(r"^line \d+: a dimension's value looks like", done.stdout, re.M)
-    check("errors: a release a phone number refuses loses its own hours and no other release's",
-          done.returncode == 0 and len(taken) == 4 and len(refused) == 4,
-          done.stdout + done.stderr)
+    check("errors: a commit hash is taken as a release and a number is refused with its own hours only",
+          done.returncode == 0 and sorted(taken) == sorted([sha] * 4 + ["shop@1.4.2"] * 4)
+          and len(refused) == 4, done.stdout + done.stderr)
 
     done = subprocess.run([sys.executable, "-I", str(HERE / "analytics.py"), "--base-url",
                            "https://127.0.0.1:1", "--site", "no-id"], env=env,

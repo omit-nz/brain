@@ -447,6 +447,62 @@ fn labels_at_the_edges_of_the_rules() {
     }
 }
 
+/// The first `len` characters of the hex of the SHA-256 of `i`: a stand-in for a commit hash, 40
+/// characters as git gives it and 12 as a release is often named.
+fn commit_hash(i: u32, len: usize) -> String {
+    let hex: String = Sha256::digest(i.to_string())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    hex[..len].to_owned()
+}
+
+/// A hash holds runs of digits between its letters, a run of 9 to 15 in 17% of full ones, and a
+/// release named by one is no customer's number. Only a hash with no letter at all is digits and
+/// no more, which is what a phone number is: 9 of these 2,000 12-character hashes.
+#[test]
+fn a_commit_hash_is_no_phone_number() {
+    let mut digits_only = 0;
+    for i in 0..2_000 {
+        for len in [40, 12] {
+            let hash = commit_hash(i, len);
+            let no_letter = hash.bytes().all(|b| b.is_ascii_digit());
+            digits_only += usize::from(no_letter);
+            assert_eq!(matches!(dim(&hash), Line::Bad { .. }), no_letter, "{hash}");
+        }
+    }
+    assert_eq!(digits_only, 9);
+}
+
+/// A run of digits is no phone number when a letter a to f touches it, in either case, and is one
+/// when only a space, a sign or a letter past f does.
+#[test]
+fn a_run_of_digits_is_no_phone_number_beside_a_hex_letter_only() {
+    for v in [
+        "786850123f",
+        "f786850123",
+        "786850123F",
+        "shop@3f786850123fdab836ed7e6dc881de23001bc4a2",
+        "v1.4.2-3f786850123fdab",
+        "release-786850123f",
+    ] {
+        assert!(matches!(dim(v), Line::Record(_)), "{v}");
+    }
+    for v in [
+        "+64 21 555 1234",
+        "021 555 0199",
+        "123456789",
+        "123456789012345",
+        "786850123g",
+        "ab 786850123",
+        "786850123 ab",
+        "fax 021 555 1234",
+        "Dec: 0215551234",
+    ] {
+        assert!(matches!(dim(v), Line::Bad { .. }), "{v}");
+    }
+}
+
 #[test]
 fn a_no_ai_that_is_not_a_boolean_is_bad() {
     for v in [r#""yes""#, "1", "null"] {

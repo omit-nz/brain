@@ -114,7 +114,7 @@ Planned for the next release, these agent tools are how you add and remove a sou
 
 `examples/sources` holds two, in Python 3 with the standard library only, run as `python3 -I`:
 
-- `errors.py` reads an error tracker with a Sentry-compatible API (GlitchTip serves it too): one record for each issue (it follows the tracker's pages, and ends the run rather than cut a window short), with its time, link, app and release and a gist of counts but no title, and one record for each closed hour and release the tracker returns in that run, with an `errors` count, zeros included (a record each, so a release name brain refuses, such as a commit SHA holding a long run of digits, costs only its own hours).
+- `errors.py` reads an error tracker with a Sentry-compatible API (GlitchTip serves it too): one record for each issue (it follows the tracker's pages, and ends the run rather than cut a window short), with its time, link, app and release and a gist of counts but no title, and one record for each closed hour and release the tracker returns in that run, with an `errors` count, zeros included (a record each, so a release name brain refuses, such as one of only digits, costs only its own hours).
 - `analytics.py` reads Umami: one record for each closed hour with `sessions` and `pageviews` for each site, zeros included.
 
 Both take `--base-url`, read the cursor from `BRAIN_SOURCE_CURSOR`, and read their token from the Keychain only. With `--replay <file>` they read a saved response and never call `security`; `test_examples.py` there runs both over hand-written fixtures through `brain source check`. They are examples to copy, not connectors brain maintains.
