@@ -160,12 +160,16 @@ pub(crate) fn hear(
     let arm = |w: &mut notify::RecommendedWatcher, roots: &[PathBuf]| -> notify::Result<()> {
         let _ = w.unwatch(&vault.root);
         let _ = w.unwatch(&rooms);
+        // The folder that holds the others goes first: inotify tells of a folder made after it
+        // is watched and of nothing made before, so a room made between the two steps would be
+        // watched by neither.
+        if !watch_if_there(w, &rooms) {
+            w.watch(&vault.root, RecursiveMode::NonRecursive)?;
+            watch_if_there(w, &rooms);
+        }
         for root in roots {
             let _ = w.unwatch(root);
             watch_if_there(w, root);
-        }
-        if !watch_if_there(w, &rooms) {
-            w.watch(&vault.root, RecursiveMode::NonRecursive)?;
         }
         if let Some(at) = also_in {
             let _ = w.unwatch(at);
