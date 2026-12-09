@@ -12,10 +12,11 @@ const OSASCRIPT: &str = "/usr/bin/osascript";
 const SEPARATOR: char = '\u{1f}';
 
 /// What runs first: the window's words are read from the file named by the one argument, so none
-/// of them is an argument another account's `ps` shows.
+/// of them is an argument another account's `ps` shows. The file is read as an alias because a
+/// bare `POSIX file` fails in a script that loads AppKit.
 const WORDS_FROM_FILE: &str = "on run args
     set AppleScript's text item delimiters to (ASCII character 31)
-    set argv to text items of (read (POSIX file (item 1 of args)) as «class utf8»)
+    set argv to text items of (read ((POSIX file (item 1 of args)) as alias) as «class utf8»)
     set AppleScript's text item delimiters to \"\"
     return my main(argv)
 end run

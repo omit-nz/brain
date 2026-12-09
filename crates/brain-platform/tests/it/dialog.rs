@@ -150,6 +150,30 @@ fn the_words_read_from_the_file_arrive_as_they_were_written() {
     );
 }
 
+/// The picture window's script loads AppKit, under which `read` of a `POSIX file` fails, so the
+/// words are read the way that works in both.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_words_are_read_from_the_file_in_a_script_that_loads_appkit() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words");
+    std::fs::write(&file, "title\u{1f}two\nlines\u{1f}last").unwrap();
+    let script = "use framework \"AppKit\"\nuse scripting additions\n\non run argv\n    return (item 2 of argv) & \"|\" & (item 3 of argv)\nend run";
+    let out = std::process::Command::new("/usr/bin/osascript")
+        .args(osascript_file_args(script, &file))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'),
+        "two\nlines|last"
+    );
+}
+
 /// A script that does not compile never opens, so each is compiled here, which runs nothing.
 #[cfg(target_os = "macos")]
 #[test]
