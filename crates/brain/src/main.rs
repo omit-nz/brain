@@ -25,6 +25,7 @@ mod open;
 mod people;
 mod plugin;
 mod post_write;
+mod push;
 mod room;
 mod room_watch;
 mod runtime;

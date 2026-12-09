@@ -268,6 +268,10 @@ enum Command {
     /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
     #[command(hide = true)]
     PluginRefresh,
+    /// What brain's Claude Code plugin starts in each session: one line a post in each room the
+    /// session joined, which wakes it.
+    #[command(hide = true)]
+    Listen,
 }
 
 #[derive(Args)]
@@ -684,6 +688,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Stuck { action } => stuck_cmd(dirs, &*clock, action),
         Command::Clients { action } => {

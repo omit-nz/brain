@@ -1,6 +1,6 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty tools: search my brain, search
-//! the company, capture, correct, due, confirm, report_miss, report_slip, share and share_off,
-//! room_post, room_new, room_join, room_read and room_list for the person's sessions to talk
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-one tools: search my brain,
+//! search the company, capture, correct, due, confirm, report_miss, report_slip, share and
+//! share_off, room_post, room_new, room_join, room_leave, room_read and room_list for the person's sessions to talk
 //! through a room, clients for the client list hours are placed on, hours for a week of them and
 //! the person's fixes, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
@@ -24,6 +24,7 @@ use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
+use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
 use jiff::ToSpan;
@@ -745,6 +746,15 @@ struct RoomNewArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct RoomLeaveArgs {
+    /// The room: squads unless given.
+    room: Option<String>,
+    /// Who was following, when this session reads under a name of its own.
+    #[serde(rename = "as")]
+    reader: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct RoomJoinArgs {
     /// The room: squads unless given.
     room: Option<String>,
@@ -1166,7 +1176,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Join a room and hear its posts as they land: gives what is new, then the command that wakes this session on each new post. Use it when this session should follow a room."
+        description = "Join a room and hear its posts as they land: gives what is new; each new post then wakes this session, or the reply gives the command that does. Use it when this session should follow a room."
     )]
     async fn room_join(&self, Parameters(a): Parameters<RoomJoinArgs>) -> Result<String, String> {
         self.blocking("room_join", a, |s, a| {
@@ -1178,9 +1188,55 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             let named = a.named == Some(true);
             let keep = |p: &Post| !named || crate::room_watch::keep(p, reader, true);
+            // With a listener for this session the join is all it takes: the follow and the
+            // holder are written before the read, so a post landing meanwhile is in the reply or
+            // pushed, never neither.
+            let listening = crate::push::session().filter(|id| crate::push::alive(&s.data, id));
+            let follow = crate::push::Follow::Room {
+                room: name.to_string(),
+                reader: reader.to_string(),
+                named,
+            };
+            let mut took = None;
+            if let Some(id) = &listening {
+                room::check_room(name)?;
+                room::check_name(reader)?;
+                crate::room_watch::refuse_links(&vault, name)?;
+                crate::push::sweep(&s.data, s.clock.now().into());
+                crate::push::add(&s.data, id, follow.clone())?;
+                let marked = s.data.join(room::reader_file(name, reader, "watch"));
+                took = std::fs::read_to_string(&marked).ok();
+                create_dir_private(&s.data)?;
+                write_atomic(
+                    &s.data,
+                    &room::reader_file(name, reader, "watch"),
+                    crate::push::mark(id).as_bytes(),
+                    Privacy::Private,
+                )?;
+            }
             let new = room::read_new(&vault, &s.data, name, reader, s.clock.now(), keep, |page| {
                 new_reply(name, page, REPLY_BYTES - JOIN_BYTES)
             })?;
+            if let Some(id) = &listening {
+                // Only a live session still following the room is said to have lost it: a dead
+                // one's mark, a left one's, or a watch's, cannot say whether anyone is still there.
+                let other = took
+                    .as_deref()
+                    .and_then(|t| t.strip_prefix("session:"))
+                    .filter(|other| {
+                        other != id
+                            && crate::push::alive(&s.data, other)
+                            && crate::push::read(&s.data, other)
+                                .iter()
+                                .any(|f| f.same_room(&follow))
+                    });
+                let lost = other.map_or(String::new(), |_| {
+                    format!("\nAnother session following {name} as {reader} no longer hears it.")
+                });
+                return Ok(format!(
+                    "{new}\n\nJoined {name} as {reader}. Each new post now wakes this session on its own; run no watcher.{lost}"
+                ));
+            }
             let exe = undeleted(std::env::current_exe()?);
             let home = std::env::var_os("BRAIN_HOME")
                 .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
@@ -1195,6 +1251,30 @@ impl Server {
             Ok(format!(
                 "{new}\n\nHear it live: run this with your Monitor tool, and run it again when the Monitor's time runs out, but not when it says a newer watch took over:\n{command}\nWith no Monitor tool, run it in the background with --once added and run it again after each post; with neither, call room_new at the start of each turn."
             ))
+        })
+        .await
+    }
+
+    #[tool(description = "Stop this session hearing a room it joined.")]
+    async fn room_leave(&self, Parameters(a): Parameters<RoomLeaveArgs>) -> Result<String, String> {
+        self.blocking("room_leave", a, |s, a| {
+            let (_, me) = s.current()?;
+            let name = a.room.as_deref().unwrap_or(room::DEFAULT_ROOM);
+            let reader = a
+                .reader
+                .as_deref()
+                .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
+            room::check_room(name)?;
+            room::check_name(reader)?;
+            let left = match crate::push::session() {
+                Some(id) => crate::push::remove(&s.data, &id, name, reader)?,
+                None => false,
+            };
+            Ok(if left {
+                format!("Left {name}.")
+            } else {
+                format!("This session was not following {name}.")
+            })
         })
         .await
     }
