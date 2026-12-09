@@ -1287,3 +1287,27 @@ mod raising {
         }
     }
 }
+
+/// A need naming an item moves it under every row that held before the need was tied: the wait
+/// ends at the ask, so it is recorded (plan 1a D20).
+#[test]
+fn a_need_naming_an_item_records_its_wait_under_waits_on_person() {
+    let h = home();
+    put(
+        &h,
+        NOW,
+        r#"{"key":"quote:acme-42","source":"crm","open":true,"next":"person","names":["acme-42"]}"#,
+    );
+    let dir = h.vault.path().join("needs");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("sign.md"),
+        "---\ntitle: chase the acme-42 signature\nsaid: 2026-12-01\nstatus: open\n---\n",
+    )
+    .unwrap();
+    saw(&h, "2026-12-01T02:00:00Z", &["needs/sign.md"]);
+    assert_eq!(
+        waits(&h, "WaitsOnPerson", "crm"),
+        [jiff::SignedDuration::from_hours(2)]
+    );
+}

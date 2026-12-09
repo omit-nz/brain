@@ -157,17 +157,28 @@ fn partners(act: &Activity, key: &str) -> anyhow::Result<Vec<String>> {
         .collect())
 }
 
-/// Ties `need` to each open item its text names, dropping the ties it had. A need ties only
-/// while open; a closed one keeps the ties it had when it closed.
+/// Ties `need` to each open item its text names, dropping the ties it had. A closed need keeps
+/// the ties it had and ties only an item first seen by its close: it asked about that item,
+/// however late the item came in, and never about one seen after.
 fn tie_need(act: &Activity, need: &NeedRow, now: Timestamp) -> anyhow::Result<Vec<String>> {
     let mut touched = partners(act, &need.key)?;
-    if need.status != "open" {
-        return Ok(touched);
-    }
-    act.untie(&need.key, "need")?;
+    let closed = if need.status == "open" {
+        act.untie(&need.key, "need")?;
+        None
+    } else {
+        let Some(at) = need.closed_at else {
+            return Ok(touched);
+        };
+        Some(at)
+    };
     let open = act.open_names()?;
     for key in ties::named_in(&need.text, &open) {
         if key == need.key {
+            continue;
+        }
+        if let Some(at) = closed
+            && act.work(&key)?.is_none_or(|w| w.first_seen > at)
+        {
             continue;
         }
         let name = open
@@ -187,7 +198,7 @@ fn tie_need(act: &Activity, need: &NeedRow, now: Timestamp) -> anyhow::Result<Ve
     Ok(touched)
 }
 
-/// Ties again every open need whose text holds one of `names`.
+/// Ties again every need whose text holds one of `names`.
 fn retie(act: &Activity, names: &[String], now: Timestamp) -> anyhow::Result<Vec<String>> {
     let mut touched = Vec::new();
     for name in names {
@@ -247,6 +258,13 @@ pub fn put_item(
             }
         }
         write(act, &new, event, now)?;
+        // A tie that stays keeps its time: Replaced waits from when the item was replaced.
+        let tied: BTreeMap<String, Timestamp> = act
+            .ties_of(&new.key)?
+            .into_iter()
+            .filter(|t| t.key == new.key && t.kind == "replaces")
+            .map(|t| (t.other, t.at))
+            .collect();
         act.untie(&new.key, "replaces")?;
         for other in &new.replaces {
             if *other != new.key {
@@ -255,7 +273,7 @@ pub fn put_item(
                     other: other.clone(),
                     kind: "replaces".into(),
                     name: String::new(),
-                    at: now,
+                    at: tied.get(other).copied().unwrap_or(now),
                 })?;
                 touched.push(other.clone());
             }
@@ -490,21 +508,21 @@ pub fn on_need(
         it.open = open;
         it.by = by;
         write(act, &it, event, now)?;
-        act.put_need(&row)?;
-        let mut touched = vec![key.to_string()];
-        touched.extend(tie_need(act, &row, now)?);
         if naming {
-            for other in act
-                .ties_of(key)?
-                .into_iter()
-                .filter(|t| t.key == key && t.kind == "need")
-            {
-                if let Some(mut o) = stored(act, &other.other)? {
+            // Before the need is stored and tied: the rows its ask ends held without it.
+            for other in ties::named_in(&row.text, &act.open_names()?) {
+                if other == key {
+                    continue;
+                }
+                if let Some(mut o) = stored(act, &other)? {
                     moved(act, rules, &mut o, &[Move::NeedNaming], event, now)?;
                     write(act, &o, event, now)?;
                 }
             }
         }
+        act.put_need(&row)?;
+        let mut touched = vec![key.to_string()];
+        touched.extend(tie_need(act, &row, now)?);
         recompute(act, rules, &touched, event, now)
     })
 }
@@ -1036,5 +1054,68 @@ mod tests {
         take(&act, "need:x", Some(less), 3);
         assert_eq!(row(&act, "pr:2").anchor, "pr:2");
         assert_eq!(row(&act, "pr:1").anchor, "pr:1");
+    }
+
+    /// A source sends its items again unchanged: the replaced item's wait still runs from the
+    /// tie, so it is raised once its limit passes.
+    #[test]
+    fn a_replacing_item_put_again_keeps_its_tie_time() {
+        let (_d, act) = store();
+        put(&act, &line(""), 0);
+        let new = parse_item(
+            r#"{"key":"pr:2","source":"gh","open":true,"next":"owner","replaces":["pr:1"]}"#,
+        )
+        .unwrap();
+        put(&act, &new, 1);
+        put(&act, &new, 5);
+        let at: Vec<Timestamp> = act
+            .ties_of("pr:1")
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.kind == "replaces")
+            .map(|t| t.at)
+            .collect();
+        assert_eq!(at, [t(1)]);
+        assert_eq!(row(&act, "pr:1").stuck_at, Some(t(25)));
+    }
+
+    /// The ask and its close came in before the item they name (a late source): the closed need
+    /// still asked about it, so the item's ask went.
+    #[test]
+    fn a_closed_need_ties_an_item_seen_before_its_close() {
+        let (_d, act) = store();
+        take(&act, "need:x", Some(need("open", "about #1")), 1);
+        let mut done = need("done", "about #1");
+        done.closed_by = Some("answer".into());
+        done.closed_at = Some("2026-12-02".into());
+        take(&act, "need:x", Some(done), 24);
+        put(&act, &line(r##","names":["#1"]"##), 0);
+        let item = piece::item(&act, &row(&act, "pr:1")).unwrap();
+        assert_eq!(facts(&act, &item, None).unwrap().ask_went, Some(t(24)));
+    }
+
+    /// An item first seen after an ask closed was never asked about, whatever it is called.
+    #[test]
+    fn a_closed_need_does_not_tie_an_item_first_seen_after_its_close() {
+        let (_d, act) = store();
+        take(&act, "need:x", Some(need("open", "about #1")), 1);
+        let mut done = need("done", "about #1");
+        done.closed_by = Some("answer".into());
+        done.closed_at = Some("2026-12-02".into());
+        take(&act, "need:x", Some(done), 24);
+        put(&act, &line(r##","names":["#1"]"##), 30);
+        assert!(act.ties_of("pr:1").unwrap().is_empty());
+    }
+
+    /// A need closed with no close day says nothing of when it asked: it keeps its ties and
+    /// takes no new one.
+    #[test]
+    fn a_closed_need_with_no_close_day_ties_nothing_new() {
+        let (_d, act) = store();
+        let mut done = need("done", "about #1");
+        done.closed_by = Some("answer".into());
+        take(&act, "need:x", Some(done), 24);
+        put(&act, &line(r##","names":["#1"]"##), 0);
+        assert!(act.ties_of("pr:1").unwrap().is_empty());
     }
 }

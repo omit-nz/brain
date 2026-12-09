@@ -1,10 +1,16 @@
 //! The stuck work matrix: one case per reachable row in each domain's fixture file, with what a
 //! case may say checked against the rule table.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
-use brain::stuck::item::NeedFile;
-use brain::stuck::rules::{Limit, Move, RULES, Reason};
+use brain::stuck::item::{NeedFile, on_need, on_post, parse_item, put_item};
+use brain::stuck::line::{holds_of, stall_line};
+use brain::stuck::rules::{Limit, Move, RULES, Reason, Rule};
+use brain::stuck::tick::tick;
+use brain_index::activity::{Activity, Stuck};
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::Value;
@@ -37,10 +43,10 @@ pub enum Event {
         at: f64,
         item: Value,
     },
+    /// A room post; its room is for the replay script, which posts through the binary.
     Post {
         at: f64,
         author: String,
-        room: String,
         text: String,
     },
     Need {
@@ -72,7 +78,8 @@ struct RawCase {
 #[serde(deny_unknown_fields)]
 struct RawPost {
     author: String,
-    room: String,
+    #[serde(rename = "room")]
+    _room: String,
     text: String,
 }
 
@@ -200,7 +207,6 @@ fn event(v: Value) -> Result<Event, String> {
             Event::Post {
                 at,
                 author: p.author,
-                room: p.room,
                 text: p.text,
             }
         }
@@ -312,4 +318,535 @@ fn due_at_is_given_for_a_row_raised_at_its_start_and_only_there() {
     let with = at.replace(r#""due_from": 0,"#, r#""due_from": 0, "due_at": 5,"#);
     let case = &load("x", &with).unwrap()[0];
     assert_eq!(due(case), at_hours(5.0));
+}
+
+#[test]
+fn every_variant_runs_for_some_row() {
+    for kind in KINDS {
+        assert!(
+            VARIANTS.iter().any(|(_, ks)| ks.contains(&kind)),
+            "{kind:?} runs for no row"
+        );
+    }
+    let rows: Vec<Reason> = VARIANTS.iter().map(|(r, _)| *r).collect();
+    let reachable: Vec<Reason> = RULES
+        .iter()
+        .map(|r| r.reason)
+        .filter(|r| *r != Reason::SourceSilent)
+        .collect();
+    assert_eq!(rows, reachable);
+}
+
+#[test]
+fn every_row_passes_its_variants_in_every_domain() {
+    let mut failed = Vec::new();
+    for case in cases() {
+        for kind in variants_of(case.row) {
+            if let Err(e) = run_variant(&RULES, &case, *kind) {
+                failed.push(format!("{} {:?} {kind:?}: {e}", case.domain, case.row));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A variant of a case, numbered as the spec numbers them (spec:183-196). Variant 8, the crash
+/// between a raise and its post, runs through the binary in `scripts/stuck-replay.py`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    OnTime,
+    SecondBefore,
+    MovedBefore,
+    StillEvent,
+    Twice,
+    OutOfOrder,
+    Restart,
+    MovedAfter,
+    SecondReason,
+    Private,
+    ClaimedTwice,
+}
+
+use Kind::*;
+
+pub const KINDS: [Kind; 11] = [
+    OnTime,
+    SecondBefore,
+    MovedBefore,
+    StillEvent,
+    Twice,
+    OutOfOrder,
+    Restart,
+    MovedAfter,
+    SecondReason,
+    Private,
+    ClaimedTwice,
+];
+
+const ALL_BUT_12: &[Kind] = &[
+    OnTime,
+    SecondBefore,
+    MovedBefore,
+    StillEvent,
+    Twice,
+    OutOfOrder,
+    Restart,
+    MovedAfter,
+    SecondReason,
+    Private,
+];
+
+/// The plan's per-row table (D5): which variants run for each reachable row.
+pub const VARIANTS: &[(Reason, &[Kind])] = &[
+    (Reason::OwnerStopped, &KINDS),
+    (Reason::WaitsOnPerson, &KINDS),
+    (
+        Reason::AskWent,
+        &[
+            OnTime,
+            SecondBefore,
+            MovedBefore,
+            StillEvent,
+            Twice,
+            OutOfOrder,
+            Restart,
+            MovedAfter,
+            SecondReason,
+            ClaimedTwice,
+        ],
+    ),
+    (Reason::SetToMove, ALL_BUT_12),
+    (Reason::PastDate, ALL_BUT_12),
+    (Reason::Replaced, ALL_BUT_12),
+    (
+        Reason::AskedLongAgo,
+        &[
+            OnTime,
+            SecondBefore,
+            MovedBefore,
+            StillEvent,
+            Twice,
+            OutOfOrder,
+            Restart,
+            MovedAfter,
+            SecondReason,
+        ],
+    ),
+];
+
+pub fn variants_of(row: Reason) -> &'static [Kind] {
+    VARIANTS
+        .iter()
+        .find(|(r, _)| *r == row)
+        .map_or(&[], |(_, ks)| ks)
+}
+
+/// How long a session's last read keeps it the owner, as the daemon passes it.
+const LIVE: SignedDuration = SignedDuration::from_hours(2);
+const SECOND: SignedDuration = SignedDuration::from_secs(1);
+
+/// A store on disk, with the sessions' read stamps the ticks see.
+struct World {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    act: Activity,
+    reads: RefCell<BTreeMap<String, Timestamp>>,
+}
+
+fn err(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(brain_index::files::ACTIVITY);
+        let act = Activity::open(&path).unwrap();
+        World {
+            _dir: dir,
+            path,
+            act,
+            reads: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    fn reopen(&mut self) {
+        self.act = Activity::open(&self.path).unwrap();
+    }
+
+    /// Applies `ev` at `now` as event `id`, then ticks at `now`.
+    fn apply(&self, rules: &[Rule], ev: &Event, id: &str, now: Timestamp) -> Result<(), String> {
+        let read = |name: &str| self.reads.borrow().get(name).copied();
+        match ev {
+            Event::Put { item, .. } => {
+                let it = parse_item(&item.to_string()).map_err(err)?;
+                put_item(&self.act, rules, &it, id, now).map_err(err)?;
+            }
+            Event::Post { author, text, .. } => {
+                on_post(&self.act, rules, author, text, id, now, now, &read, LIVE).map_err(err)?;
+            }
+            Event::Need { stem, file, .. } => {
+                let key = format!("need:{stem}");
+                on_need(&self.act, rules, &key, Some(file.clone()), id, now, &TimeZone::UTC)
+                    .map_err(err)?;
+            }
+            Event::Read { reader, .. } => {
+                self.reads.borrow_mut().insert(reader.clone(), now);
+            }
+        }
+        self.tick(rules, now)
+    }
+
+    /// Each event at its own time, in the order given.
+    fn run(&self, rules: &[Rule], events: &[(String, Event)]) -> Result<(), String> {
+        events
+            .iter()
+            .try_for_each(|(id, ev)| self.apply(rules, ev, id, at_hours(ev.at())))
+    }
+
+    fn tick(&self, rules: &[Rule], now: Timestamp) -> Result<(), String> {
+        let read = |name: &str| self.reads.borrow().get(name).copied();
+        tick(&self.act, rules, now, &read).map(|_| ()).map_err(err)
+    }
+
+    fn open(&self) -> Vec<Stuck> {
+        self.act.open_stuck().unwrap()
+    }
+
+    fn waits(&self, case: &Case) -> usize {
+        self.act
+            .waits(&case.row.name(), &source(case), 1_000)
+            .unwrap()
+            .len()
+    }
+
+    /// The stall `id` as stored, open or cleared: its `cleared_by`.
+    fn cleared_by(&self, id: i64) -> Option<String> {
+        rusqlite::Connection::open(&self.path)
+            .unwrap()
+            .query_row("SELECT cleared_by FROM stuck WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+}
+
+/// The key of the item the case's row holds: its first setup event's.
+fn key(case: &Case) -> String {
+    match &case.setup[0] {
+        Event::Put { item, .. } => item["key"].as_str().unwrap().to_string(),
+        Event::Need { stem, .. } => format!("need:{stem}"),
+        other => panic!("a case starts with a put or a need: {other:?}"),
+    }
+}
+
+fn source(case: &Case) -> String {
+    match &case.setup[0] {
+        Event::Put { item, .. } => item["source"].as_str().unwrap().to_string(),
+        _ => "brain".to_string(),
+    }
+}
+
+fn hours(t: Timestamp) -> f64 {
+    t.duration_since(at_hours(0.0)).as_secs_f64() / 3600.0
+}
+
+/// `ev` moved to `now`.
+fn retimed(ev: &Event, now: Timestamp) -> Event {
+    let mut ev = ev.clone();
+    let h = hours(now);
+    match &mut ev {
+        Event::Put { at, .. }
+        | Event::Post { at, .. }
+        | Event::Need { at, .. }
+        | Event::Read { at, .. } => *at = h,
+    }
+    ev
+}
+
+fn labelled(label: &str, events: &[Event]) -> Vec<(String, Event)> {
+    events
+        .iter()
+        .enumerate()
+        .map(|(n, e)| (format!("{label}-{n}"), e.clone()))
+        .collect()
+}
+
+/// The setup, with `more` in time order among it; an event at the same time as a setup event
+/// comes after it.
+fn with(case: &Case, more: Vec<(String, Event)>) -> Vec<(String, Event)> {
+    let mut all = labelled("setup", &case.setup);
+    all.extend(more);
+    all.sort_by(|a, b| a.1.at().total_cmp(&b.1.at()));
+    all
+}
+
+/// The one open stall, holding the case's row on its item.
+fn one_stall(w: &World, case: &Case) -> Result<Stuck, String> {
+    let open = w.open();
+    let hold = (case.row.name(), key(case));
+    match open.as_slice() {
+        [s] if s.holds.contains(&hold) => Ok(s.clone()),
+        _ => Err(format!("want one stall holding {hold:?}, have {open:?}")),
+    }
+}
+
+fn none_holding(w: &World, case: &Case) -> Result<(), String> {
+    let hold = (case.row.name(), key(case));
+    let open = w.open();
+    if open.iter().any(|s| s.holds.contains(&hold)) {
+        return Err(format!("want no stall holding {hold:?}, have {open:?}"));
+    }
+    Ok(())
+}
+
+/// The waits one moving event records: none for a read, which a tick takes as a stamp.
+fn waits_for(kind: Move) -> usize {
+    usize::from(kind != Move::Read)
+}
+
+/// The waits a moving event records before the row is due: none where the row is due at its
+/// start, since a move before its start ends no wait (`item.rs` `moved`, `now >= start`).
+fn waits_before(rule: &Rule, kind: Move) -> usize {
+    match rule.limit {
+        Limit::At => 0,
+        Limit::Fixed(d) if d.is_zero() => 0,
+        _ => waits_for(kind),
+    }
+}
+
+/// Runs one variant of `case` over `rules`; what it expects comes from `RULES` (D3).
+pub fn run_variant(rules: &[Rule], case: &Case, kind: Kind) -> Result<(), String> {
+    let due = due(case);
+    let rule = case.row.rule();
+    match kind {
+        OnTime => {
+            let w = World::new();
+            w.run(rules, &labelled("setup", &case.setup))?;
+            w.tick(rules, due)?;
+            let s = one_stall(&w, case)?;
+            let got = (s.at, s.reason, s.raised_to, s.action);
+            let want = (
+                due,
+                case.row.name(),
+                rule.raised_to.name().to_string(),
+                rule.action.to_string(),
+            );
+            if got != want {
+                return Err(format!("raised as {got:?}, want {want:?}"));
+            }
+        }
+        SecondBefore => {
+            let w = World::new();
+            let before: Vec<Event> = case
+                .setup
+                .iter()
+                .filter(|e| at_hours(e.at()) < due)
+                .cloned()
+                .collect();
+            w.run(rules, &labelled("setup", &before))?;
+            w.tick(rules, due - SECOND)?;
+            none_holding(&w, case)?;
+        }
+        MovedBefore => {
+            for (n, (m, ev)) in case.moving.iter().enumerate() {
+                let w = World::new();
+                let moved = (format!("moving-{n}"), retimed(ev, due - SECOND));
+                w.run(rules, &with(case, Vec::new()))?;
+                let was = w.waits(case);
+                w.apply(rules, &moved.1, &moved.0, due - SECOND)?;
+                w.tick(rules, due)?;
+                none_holding(&w, case).map_err(|e| format!("{m:?}: {e}"))?;
+                let more = w.waits(case) - was;
+                if more != waits_before(rule, *m) {
+                    return Err(format!("{m:?}: {more} waits recorded"));
+                }
+            }
+        }
+        StillEvent => {
+            let w = World::new();
+            let still = ("still".to_string(), retimed(&case.still, due - SECOND));
+            w.run(rules, &with(case, vec![still]))?;
+            w.tick(rules, due)?;
+            one_stall(&w, case)?;
+        }
+        Twice => {
+            let w = World::new();
+            let setup = labelled("setup", &case.setup);
+            w.run(rules, &setup)?;
+            w.tick(rules, due)?;
+            let first = one_stall(&w, case)?;
+            let start = case.setup.iter().map(Event::at).fold(f64::MAX, f64::min);
+            let shift = hours(due) + 1.0 - start;
+            // A file or an item line is a state: sent again, it is its last state again. An
+            // earlier state sent again is a change back, a new event (`a_reopen_is_a_new_event`).
+            let again: Vec<(String, Event)> = last_states(&setup)
+                .iter()
+                .map(|(id, e)| (id.clone(), retimed(e, at_hours(e.at() + shift))))
+                .collect();
+            w.run(rules, &again)?;
+            let last = again.last().map_or(due, |(_, e)| at_hours(e.at()));
+            w.tick(rules, last)?;
+            let s = one_stall(&w, case)?;
+            if s.id != first.id {
+                return Err(format!("raised again: {} then {}", first.id, s.id));
+            }
+        }
+        OutOfOrder => {
+            let w = World::new();
+            w.run(rules, &out_of_order(&labelled("setup", &case.setup)))?;
+            w.tick(rules, due)?;
+            one_stall(&w, case)?;
+        }
+        Restart => {
+            let mut w = World::new();
+            w.run(rules, &labelled("setup", &case.setup))?;
+            w.reopen();
+            w.tick(rules, due)?;
+            one_stall(&w, case)?;
+        }
+        MovedAfter => {
+            for (n, (m, ev)) in case.moving.iter().enumerate() {
+                let w = World::new();
+                w.run(rules, &labelled("setup", &case.setup))?;
+                w.tick(rules, due)?;
+                let s = one_stall(&w, case)?;
+                let was = w.waits(case);
+                let id = format!("moving-{n}");
+                w.apply(rules, &retimed(ev, due + SECOND), &id, due + SECOND)?;
+                // A read is a stamp, taken at the stall's recheck (tick.rs:46-56).
+                let by = if *m == Move::Read {
+                    let recheck = s.recheck_at.ok_or("a read with no recheck")?;
+                    w.tick(rules, recheck)?;
+                    "tick".to_string()
+                } else {
+                    id
+                };
+                let cleared = w.cleared_by(s.id);
+                if cleared.as_deref() != Some(&by) {
+                    return Err(format!("{m:?}: cleared by {cleared:?}, want {by}"));
+                }
+                let more = w.waits(case) - was;
+                if more != waits_for(*m) {
+                    return Err(format!("{m:?}: {more} waits recorded"));
+                }
+            }
+        }
+        SecondReason => {
+            let w = World::new();
+            w.run(rules, &with(case, labelled("second", &case.second)))?;
+            w.tick(rules, due)?;
+            // Late enough for any second row to be due: past the longest floor.
+            w.tick(rules, due + SignedDuration::from_hours(24 * 8))?;
+            let s = one_stall(&w, case)?;
+            if !s.holds.iter().any(|(r, _)| *r != case.row.name()) {
+                return Err(format!("one reason only: {:?}", s.holds));
+            }
+        }
+        Private => {
+            let w = World::new();
+            let private: Vec<Event> = case
+                .setup
+                .iter()
+                .map(|e| match e {
+                    Event::Put { at, item } => {
+                        let mut item = item.clone();
+                        item["no_ai"] = Value::Bool(true);
+                        Event::Put { at: *at, item }
+                    }
+                    other => other.clone(),
+                })
+                .collect();
+            w.run(rules, &labelled("setup", &private))?;
+            w.tick(rules, due)?;
+            let s = one_stall(&w, case)?;
+            let holds = holds_of(&w.act, &s).map_err(err)?;
+            let line = stall_line(&s, &holds, None, "robin", due);
+            let private = format!("a private item from {}", source(case));
+            if !line.contains(&private) || line.contains(&key(case)) {
+                return Err(format!("not private: {line}"));
+            }
+        }
+        ClaimedTwice => {
+            let claimed = case.claimed.as_deref().ok_or("no claimed name")?;
+            let w = World::new();
+            // Before due where the setup leaves room, so a tie would stop the raise; else just
+            // after it, so a tie would clear the stall.
+            let last = case.setup.iter().map(Event::at).fold(f64::MIN, f64::max);
+            let (from, check) = if at_hours(last) < due - SECOND * 2 {
+                (due - SECOND * 2, due)
+            } else {
+                (due + SECOND, due + SECOND * 2)
+            };
+            let twin = Event::Put {
+                at: hours(from),
+                item: serde_json::json!({
+                    "key": format!("{}-twin", key(case)), "source": source(case), "open": true,
+                    "next": "owner", "names": [claimed],
+                }),
+            };
+            let post = Event::Post {
+                at: hours(from + SECOND),
+                author: "session:ben".into(),
+                text: format!("taking {claimed}"),
+            };
+            let need = Event::Need {
+                at: hours(from + SECOND),
+                stem: format!("{claimed}-twin"),
+                file: NeedFile {
+                    status: "open".into(),
+                    said: Some("2026-12-01".into()),
+                    text: format!("what about {claimed}"),
+                    ..NeedFile::default()
+                },
+            };
+            let more = vec![
+                ("twin".to_string(), twin),
+                ("post".to_string(), post),
+                ("need".to_string(), need),
+            ];
+            w.run(rules, &with(case, more))?;
+            w.tick(rules, check)?;
+            one_stall(&w, case)?;
+        }
+    }
+    Ok(())
+}
+
+/// Each item's or file's last event, in the order those come.
+fn last_states(events: &[(String, Event)]) -> Vec<(String, Event)> {
+    let mut last: Vec<(String, Event)> = groups(events)
+        .into_iter()
+        .filter_map(|(_, g)| g.last().cloned())
+        .collect();
+    last.sort_by(|a, b| a.1.at().total_cmp(&b.1.at()));
+    last
+}
+
+/// The setup with its items taken in the reverse order, each item's own events kept in theirs.
+fn out_of_order(events: &[(String, Event)]) -> Vec<(String, Event)> {
+    groups(events)
+        .into_iter()
+        .rev()
+        .flat_map(|(_, g)| g)
+        .collect()
+}
+
+/// The events grouped by the item or file they are about, in the order each first comes.
+fn groups(events: &[(String, Event)]) -> Vec<(String, Vec<(String, Event)>)> {
+    let of = |e: &Event| match e {
+        Event::Put { item, .. } => item["key"].as_str().unwrap_or_default().to_string(),
+        Event::Need { stem, .. } => format!("need:{stem}"),
+        Event::Post { author, .. } => author.clone(),
+        Event::Read { reader, .. } => reader.clone(),
+    };
+    let mut groups: Vec<(String, Vec<(String, Event)>)> = Vec::new();
+    for e in events {
+        let k = of(&e.1);
+        match groups.iter_mut().find(|(g, _)| *g == k) {
+            Some((_, g)) => g.push(e.clone()),
+            None => groups.push((k, vec![e.clone()])),
+        }
+    }
+    groups
 }
