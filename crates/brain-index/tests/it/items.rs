@@ -474,28 +474,68 @@ fn a_commit_hash_is_no_phone_number() {
     assert_eq!(digits_only, 9);
 }
 
+/// A UUID of the version `version`, from the hash of `i`: hex groups of 8, 4, 4, 4 and 12, the
+/// third opening with the version and the fourth with a variant from 8 to b.
+fn uuid(i: u32, version: char) -> String {
+    let hex = commit_hash(i, 32);
+    let variant = ['8', '9', 'a', 'b'][usize::from(hex.as_bytes()[15] % 4)];
+    format!(
+        "{}-{}-{version}{}-{variant}{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..15],
+        &hex[16..19],
+        &hex[19..31]
+    )
+}
+
 /// A UUID is hex in groups a hyphen joins, and two of its all-digit groups side by side
 /// ("-7123-8123-") hold digits and a separator as a number does: 7% of UUIDs.
 #[test]
 fn a_uuid_is_no_phone_number() {
-    for i in 0..2_000 {
-        let hex = commit_hash(i, 32);
-        let uuid = format!(
-            "{}-{}-4{}-9{}-{}",
-            &hex[..8],
-            &hex[8..12],
-            &hex[12..15],
-            &hex[15..18],
-            &hex[18..30]
-        );
-        assert!(matches!(dim(&uuid), Line::Record(_)), "{uuid}");
-        assert!(
-            matches!(dim(&uuid.to_uppercase()), Line::Record(_)),
-            "{uuid}"
-        );
+    for i in 0..10_000 {
+        for version in ['4', '7'] {
+            let uuid = uuid(i, version);
+            assert!(matches!(dim(&uuid), Line::Record(_)), "{uuid}");
+        }
     }
-    // A word that is not hex, joined to a number by a hyphen, leaves the number a number.
-    for v in ["phone-021-555-1234", "mobile-0215551234", "tel-0215551234"] {
+    for i in 0..2_000 {
+        let uuid = uuid(i, '4').to_uppercase();
+        assert!(matches!(dim(&uuid), Line::Record(_)), "{uuid}");
+    }
+}
+
+/// A hash is one token of hex digits, and a UUID is hex groups of 8, 4, 4, 4 and 12: any other
+/// word, hex-spelled or not, joined to a number by a hyphen, a space, a sign or a bracket, or
+/// written into it, leaves the number a number.
+#[test]
+fn a_hex_word_joined_to_a_number_is_a_number() {
+    for v in [
+        "dad-021-555-1234",
+        "DAD-021-555-1234",
+        "bad-0215551234",
+        "ace-0215551234",
+        "021-555-1234-fe",
+        "+64-21-555-1234-ab",
+        "021 555 1234-be",
+        "tel:021-555-1234-dd",
+        "(021) 555 1234 fed",
+        "dad 0215551234",
+        "0215551234fax",
+        "0215551234ext",
+        "tel0215551234",
+        "phone0215551234",
+        "phone-021-555-1234",
+        "mobile-0215551234",
+        "tel-0215551234",
+        // Hex groups of other lengths than 8, 4, 4, 4 and 12, or with a word before them, are not a
+        // UUID: their digit groups side by side are digits and a separator.
+        "0195f2e0-7123-8123-123456789012ab",
+        "195f2e0-7123-8123-9abc-123456789abc",
+        "dad-0195f2e0-7123-8123-9abc-123456789abc",
+        // The shape of a UUID with a character that is not hex in it is no UUID.
+        "0195f2e0-7123-8123-9abc-12345678901g",
+    ] {
         assert!(matches!(dim(v), Line::Bad { .. }), "{v}");
     }
 }
@@ -511,6 +551,8 @@ fn a_run_of_digits_is_no_phone_number_beside_a_hex_letter_only() {
         "shop@3f786850123fdab836ed7e6dc881de23001bc4a2",
         "v1.4.2-3f786850123fdab",
         "release-786850123f",
+        // A token of hex digits is a hash whatever digits it holds: this is one of 11 characters.
+        "0215551234f",
     ] {
         assert!(matches!(dim(v), Line::Record(_)), "{v}");
     }

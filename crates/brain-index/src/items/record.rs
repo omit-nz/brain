@@ -495,24 +495,28 @@ fn email(label: &str) -> bool {
 /// of a phone number about them: a `tel:` or `+` before them, a separator among them, or 9 or
 /// more digits. Every stretch of space-parted groups is judged, so a number beside a date or
 /// another number is still found. A stretch starting with a date is not one, and since `.` is
-/// not a separator, neither is a version. Nor is the digits of a token that holds a letter from
-/// a to f, as a commit hash does, or of hex groups a hyphen joins, as a UUID's: they name a
-/// release or a record, whatever run of digits falls between their letters.
+/// not a separator, neither is a version. Nor is a hash: one token of hex digits with a letter
+/// among them, or hex groups of 8, 4, 4, 4 and 12 a hyphen joins, as a UUID's. Anything else
+/// joined to a run of digits leaves it to be judged.
 fn phone(label: &str) -> bool {
     use GeneralCategory::*;
     let dash = |c: char| get_general_category(c) == DashPunctuation;
     let separator = |c: char| c.is_whitespace() || matches!(c, '(' | ')') || dash(c);
-    let hexed = |text: &[char]| text.iter().any(|c| matches!(c, 'a'..='f'));
     let lower: Vec<char> = label.to_lowercase().replace("tel:", "+").chars().collect();
     let seen: String = lower
         .chunk_by(|a, b| (a.is_alphanumeric() || dash(*a)) == (b.is_alphanumeric() || dash(*b)))
         .flat_map(|joined| {
-            let groups = hexed(joined) && joined.iter().all(|&c| c.is_ascii_hexdigit() || dash(c));
+            let groups: Vec<&[char]> = joined.split(|&c| c == '-').collect();
+            let uuid = groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
+                && groups.iter().all(|g| g.iter().all(char::is_ascii_hexdigit));
             joined
                 .chunk_by(|a, b| a.is_alphanumeric() == b.is_alphanumeric())
                 .flat_map(move |token| {
-                    let hash = groups || hexed(token);
-                    token.iter().map(move |&c| if hash { 'x' } else { c })
+                    let hex = token.iter().all(char::is_ascii_hexdigit)
+                        && token.iter().any(|c| matches!(c, 'a'..='f'));
+                    token
+                        .iter()
+                        .map(move |&c| if uuid || hex { 'x' } else { c })
                 })
         })
         .collect();
