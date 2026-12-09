@@ -1,6 +1,6 @@
 # brain by omit: onboarding a client, with their calls and video messages coming in
 
-Status: designed, not built. 9 December 2026, one cold review folded. Written against brain `origin/main` `d298a509`, the call transcripts spec (omit's private repository, walked 9 Dec, at `26c83a934`) and the sources spec (branch `worktree-brain-sources-spec`, approved 7 Dec, not built). This repository is public: client names, addresses, the call app's code references, contract wording and prices are in a private note. "Client one" is the first client onboarded; "a coach" is what client one does for a living.
+Status: designed, not built. 9 December 2026, one cold review folded; the whole onboarding added the same day (learning-loop move, other tools). Written against brain `origin/main` `d298a509`, the call transcripts spec (omit's private repository, walked 9 Dec, at `26c83a934`) and the sources spec (branch `worktree-brain-sources-spec`, approved 7 Dec, not built). This repository is public: client names, addresses, the call app's code references, contract wording and prices are in a private note. "Client one" is the first client onboarded; "a coach" is what client one does for a living.
 
 ## Questions for the chief
 
@@ -8,16 +8,20 @@ Each has a recommended answer, and the design below assumes it.
 
 1. **May the coach's AI read their calls?** The walked transcripts spec writes every call note, from every source, to the held folder that no model and no search reads ("Held stays held"). For a coach whose guests agreed to a write up "with AI" and who wants to ask their AI about their calls, that defeats the point. Recommended: when a source is added, its declaration says whether its calls may be read; brain writes that source's call notes to `<vault>/meetings` when yes and to the held folder when no, and to the held folder whenever any person on the call has an `ai` decline. Default no. omit's own call source stays no, so nothing of omit's own client calls moves. The other way keeps every call held and the coach's calls reach their AI only when they open a note by hand.
 2. **How long the call app keeps a client's call text.** Recommended: until the client's brain has taken it, then deleted from the live table; D1's point in time restore still holds it for 30 days after that, and omit never restores a client's calls. A call not taken in 90 days is deleted and the client's brain is told a call on that date was not delivered. omit's own calls keep the 9 Dec ruling (kept until deleted). So the terms can say: omit keeps a client's call text only until it reaches the client's computer, and its database backups age out within 30 days. The other way, keeping a client's calls as omit keeps its own, means omit holds a coach's client calls, which are health information.
-3. **Loom has no event to wait for.** Recommended: the video source runs on brain's ordinary source clock (every 15 minutes, a program, no model and no tokens), asking Loom only for videos newer than its cursor. The other way: read a video only when its link is seen going out in a source brain already reads (mail or messages). That is a true event, but no such source is built yet, and it misses a video sent any other way.
+3. **Which of the coach's other tools come in, and in what order.** The onboarding owns connecting the coach's other tools. Client one's known tools, from their own account of where their time goes: a check-in form on their website with photos filed by hand into a cloud drive, a nutrition tracker's CSV exports, the video tool, mail and calendar, a training program store, an email marketing tool, and omit's coaching app built for them (the private note names each). Recommended order, by the coach's own ranking of their time: the check-in form's answers first, then the nutrition tracker's exports, then mail and calendar. Each is a source under the sources contract, so none comes in before sources slice 1 ships; photos and other images stay out, since brain keeps words. The other way is the order omit finds easiest, which puts mail first.
+
+**My call, to check: Loom runs on brain's ordinary source clock.** Loom has no event to wait for. The video source runs every 15 minutes, as a program with no model and no tokens, and asks Loom only for videos newer than its cursor. That is the sources contract as approved; the rule against watchers that burn tokens while nothing happens is kept, since this one burns none. The other way is to read a video only when its link is seen going out in a source brain already reads (mail or messages). That is a true event, but no such source is built yet, and it misses a video sent any other way.
 
 ## Facts needed from client one
 
-Asked on the next contact, before a plan is written, because each changes the build:
+Client one is on a Mac (the request, 9 Dec). Asked in the next mail, held until they answer the current one, because each changes the build:
 
-- **Which computer:** an Apple silicon Mac, an Intel Mac, or Windows. brain installs, starts at login and connects to an AI tool on Apple silicon Macs only. Inferred: a Mac, from an Apple only app client one works in (the private note says which). On Windows, everything here waits for brain's Windows phase, its own spec.
 - **Which AI tool:** Claude Code, Claude Desktop, or both. Both work on a Mac today.
 - **Which Loom plan, and is its workspace linked to an Atlassian site?** The only official way for a program to read a Loom transcript is Atlassian's Loom tools, which need that link.
-- **Where the feedback videos go:** an email, a message, a reply in an app, a shared folder. Question 3's other way depends on it.
+- **Where the feedback videos go:** an email, a message, a reply in an app, a shared folder.
+- **Which tools they use day to day** that question 3 does not already list, and which mail and calendar.
+
+Whether the Mac has Apple silicon is checked on session 1, not asked: brain installs, starts at login and connects to an AI tool on Apple silicon only. An Intel Mac would wait for its own release target.
 
 ## Vision
 
@@ -29,7 +33,7 @@ The numbers are the principles of `VISION.md`.
 
 - **Joins what they already use (1).** The coach keeps their video tool and their clients. brain reads what that tool already wrote. The call page is the one new thing, and it carries their name.
 - **Never in the way (2).** No step before or after a call or a video, for the coach or their clients, beyond one consent screen for a guest.
-- **No commands for the person (3).** The coach types no command. Bent once: on the set-up call omit runs two set-up programs on the coach's computer with them watching (one stores the call page's token, one opens Loom's sign-in), because the sources contract leaves credentials to the source program and brain has no window that stores one. A window for this is the gap to close.
+- **No commands for the person (3).** The coach types no command. Bent twice, both by omit with the coach watching: on session 1 omit runs the learning-loop import, which is still a command; on session 2 omit runs two set-up programs on the coach's computer with them watching (one stores the call page's token, one opens Loom's sign-in), because the sources contract leaves credentials to the source program and brain has no window that stores one. A window for this is the gap to close.
 - **Local first (5).** Notes land on the coach's computer. omit holds call text only until the coach's brain has it (question 2). Nothing reaches a model except the coach's own AI, under the coach's own account, and only for sources the coach said yes to (question 1).
 - **Consent first (6).** A call is written up only after every guest says yes, and one no keeps nothing. One rule everywhere, the strictest, so it holds where every party must agree and nothing branches by country.
 - **Recall (7).** Calls and videos the coach's AI may read become notes in search; the search test set gains a case for each.
@@ -40,6 +44,7 @@ The numbers are the principles of `VISION.md`.
 
 - **brain on a computer.** `brain.pkg` installs for one user on an Apple silicon Mac with no admin password; `brain setup` or `/brain:setup` in Claude Code makes a notes folder and starts the daemon at login (`pkg/distribution.xml:2-7`, `crates/brain/src/setup.rs:68`, `crates/brain-platform/src/service.rs:41-86`). Linux has an install script and no login start. Windows has a release archive and no installer, login start or AI connection (`scripts/install.sh:10,17-21`, `docs/features.md:24`). Claude Desktop's bundle is macOS only (`mcpb/manifest.json:24-26`).
 - **A notes folder.** brain makes `~/brain` when the person has none, and refuses a folder of notes it did not make (`setup.rs:419-441,490-530`).
+- **Coming from learning-loop.** `brain import learning-loop` copies a learning-loop vault and the AI tool's auto-memory into brain's folder. It only reads the source, keeps notes private unless declared otherwise or shared under learning-loop's own visibility rules, and keeps a ledger so a second import updates only what changed and never overwrites an edited copy (`crates/brain/src/import/mod.rs:1-5`, `docs/commands.md:22`). Its normal path is that command; no window or agent tool offers it.
 - **Calls.** `brain meet` records a call on the Mac and holds its note back from the readable `<vault>/meetings` on `--no-ai`, on `[meetings] ai` off, or on a yes to "is anyone on this call a client" (`crates/brain/src/meetings.rs:30,41-58`). It runs on macOS 26, Apple silicon, from a checkout only (`scripts/install-meet.sh:3`).
 - **Sources.** Designed and approved, not built. A program brain runs on a clock prints one JSON line per record and ends with a cursor; the program holds its own credentials; the window that adds it shows its command; brain opens no port and makes no call of its own (sources spec, lines 23, 50, 90-108). The transcripts spec adds a `call` field (`on`, `title`, `minutes`, `with`, `consent`, `caveat`, `lines`) that brain writes, once per record and never over an edit, as a note in the held folder.
 - **Consent in brain.** Declines are kept per person and scope, `record` and `ai` (`crates/brain-index/src/people/consent.rs:47-144`). The transcripts spec applies `record` declines to call notes; nothing applies `ai` declines yet.
@@ -51,7 +56,7 @@ The numbers are the principles of `VISION.md`.
 
 ## Done means
 
-1. A coach on an Apple silicon Mac goes from nothing to their AI answering from their own notes in one set-up call on today's release, typing no command.
+1. A coach on an Apple silicon Mac who used learning-loop goes, in one set-up call on today's release and typing no command, to their AI answering from all their old notes through brain, with learning-loop off and its vault untouched.
 2. The coach's clients join calls at the coach's own web address and see the coach's name, colours, mark and consent words; omit appears only where the legal register says a processor must be named.
 3. A call there ends, and within the call app's 15 minute copy and one source run after its transcript is ready, a call note is on the coach's computer, with no step from anyone; where the coach said their AI may read calls, their AI finds it.
 4. A guest's no, or the coach pressing "Don't keep this call", keeps nothing of that call anywhere omit runs.
@@ -63,8 +68,9 @@ The numbers are the principles of `VISION.md`.
 ## Non-goals
 
 - The coaching AI client one asked about. It is the knowledge service (`2026-12-06-knowledge-service-design.md`): the coach publishes a folder and their app answers from it. Once videos and calls are notes, they can be part of that folder. Its own walk.
-- Windows and Intel Macs. If client one is on either, this waits for brain's Windows phase.
-- Pointing brain at notes the coach already keeps elsewhere; brain refuses that today.
+- Windows and Intel Macs. Client one is on a Mac; an Intel one would wait for that release target.
+- Pointing brain at notes the coach keeps elsewhere in place. learning-loop notes are copied in by the import; any other notes folder waits for brain's later release that reads notes where they are.
+- Delivering the omit process plugin and its licence. That is the plugin distribution work; session 1 only runs its install.
 - Recording or keeping video or audio, or a Loom replacement. Only words are kept.
 - Summaries, action items or notes written by a model on omit's side.
 - Anything the coach's own clients install or sign in to.
@@ -96,11 +102,16 @@ omit has the facts above, the coach's signed terms on the version that covers br
 
 ### Session 1: brain (day 0), about 45 minutes on a shared screen
 
-1. The coach installs `brain.pkg` and says yes to brain's set-up in their AI tool. brain makes their notes folder and starts at login.
-2. omit's practice notes and the omit process plugin are added, as the offer says.
-3. omit shows one thing to try: ask their AI about something in their notes. Then brain's tutorial on their own notes.
+1. **Check the Mac.** About This Mac says Apple silicon (M1 or later) and macOS version. On an Intel Mac the session stops here and omit says when that target ships.
+2. **Install brain.** The coach installs `brain.pkg` and says yes to brain's set-up in their AI tool. brain makes a fresh notes folder and starts at login.
+3. **Bring the learning-loop notes across.** omit runs brain's learning-loop import with the coach watching: it copies the learning-loop vault and the AI tool's auto-memory into the new folder, keeps every note private unless learning-loop's own visibility rules say otherwise, and only reads the old vault. A second run copies only what changed and never overwrites a copy the coach edited, so it can be run again later if the old vault keeps changing.
+4. **Check before switching.** The coach asks their AI two things they know are in their old notes; both answers name a copied note. Only then is learning-loop's plugin turned off in their AI tool and its background watcher stopped, so two systems never inject context into the same session. The old vault folder is left exactly where it was, untouched, as the way back.
+5. **The omit process plugin and omit's practice notes** are added, as the offer says. How the plugin reaches a client's machine, and the licence it comes under, belong to the plugin distribution work; this session only runs its install step.
+6. **One thing to try:** ask their AI about something in their notes, then brain's tutorial on their own notes.
 
-**Day 1:** their AI answers from their notes and names the note it used. Nothing is waiting on them.
+Steps 3 and 4 bend principle 3 the same way session 2 does: omit runs the import, because its normal path is still a command.
+
+**Day 1:** their AI answers from their own notes, old and new, and names the note it used. learning-loop is off and nothing is waiting on them.
 
 ### Before the second session
 
@@ -226,7 +237,7 @@ Nothing in code names a client. A rule in the call app's tests fails if any clie
 ## Order of work
 
 1. The facts from client one, and the legal register's check of client one's terms for brain, AI and health information.
-2. Session 1 on today's release, if client one is on an Apple silicon Mac. It needs nothing below.
+2. Session 1 on today's release: brain, the learning-loop import, the omit plugin. It needs nothing below, so it can happen as soon as the coach has a time.
 3. The call app: brands, hosts with invites, per brand rooms, omit's page as the first row with no visible change. Then the brand script.
 4. The transcripts spec as walked, with `brand` on calls and taken means deleted.
 5. brain: sources slice 1 (its own plan, waiting on its walk and the hours client directory), then the `call` slice with this spec's amendments: the readable flag with `ai` declines, and `call.link`.
@@ -237,6 +248,7 @@ Steps 3, 4 and 6 can run beside 5. Session 2 is the first time client one sees a
 
 ## Tests that prove it
 
+- Session 1, rehearsed before the real one on a scratch Mac account with its own home and a synthetic learning-loop vault and auto-memory: the import copies every note, a planted private note stays private, the old vault's bytes are unchanged afterwards, two known questions are answered from copied notes, and with learning-loop's plugin off no session gets its context injected.
 - Two brands side by side: each address shows its own name, colours, mark, consent words and privacy link; a room made on one is 404 on the other; a host of one cannot list, admit or drop the other's guests; one brand's token gets 401 on the other's address and never prints its calls.
 - An address with no brand row answers 404 and makes no room or meeting.
 - omit's own page serves the same copy and colours before and after brands land.
