@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use brain_hours::{Client, Hours};
 use brain_index::items::{self, Outcome, read_run};
 use brain_index::people::{Name, Scope, Source, note_decline};
 use brain_index::store::Store;
@@ -748,4 +749,121 @@ fn search_company_never_returns_an_item() {
             assert!(!said.contains(item), "{item} in {said}");
         }
     }
+}
+
+/// A record of `errors` ending `minutes` ago, keyed to the company `domain`.
+fn of_company(id: &str, minutes: i64, domain: &str) -> Value {
+    json!({
+        "id": id, "rev": 1, "at": at(minutes), "about": [{"company": domain}],
+        "measures": [{"name": "errors", "value": 1, "unit": "count", "window": "PT1H",
+                      "dims": {}}]
+    })
+}
+
+/// Three items keyed to hosts under, at and beside `example.com`.
+fn with_companies() -> Home {
+    let h = indexed(&[]);
+    take(
+        &h,
+        "errors",
+        false,
+        &[
+            of_company("shop", 60, "shop.example.com"),
+            of_company("apex", 120, "example.com"),
+            of_company("beside", 180, "notexample.com"),
+        ],
+    );
+    h
+}
+
+fn client(h: &Home, id: &str, active: bool, domains: &[&str]) {
+    let hours = Hours::open(&data(h)).unwrap();
+    let name = id.to_owned();
+    hours
+        .client_add(&Client {
+            id: id.to_owned(),
+            name,
+            active,
+        })
+        .unwrap();
+    for domain in domains {
+        hours.domain_add(id, domain).unwrap();
+    }
+}
+
+/// The source ids of the points `about` the company `domain` returns, in the reply's order.
+fn tied_to(h: &Home, domain: &str) -> Vec<String> {
+    let about = [format!("company:{domain}")];
+    let (said, error) = measures(h, json!({"name": "errors", "about": about}));
+    assert!(!error, "{said}");
+    ids(&said)
+        .into_iter()
+        .map(|id| id.rsplit(':').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_company_key_ties_only_by_domain() {
+    let h = with_companies();
+    client(&h, "example", true, &["example.com"]);
+    assert_eq!(tied_to(&h, "example.com"), ["shop", "apex"]);
+    // A name alike, or a client named for it with no domain, ties nothing: the key is its own value.
+    let other = with_companies();
+    client(&other, "example.com", true, &[]);
+    assert_eq!(tied_to(&other, "example.com"), ["apex"]);
+}
+
+#[test]
+fn a_domain_added_later_ties() {
+    let h = with_companies();
+    client(&h, "example", true, &[]);
+    assert_eq!(tied_to(&h, "example.com"), ["apex"]);
+    Hours::open(&data(&h))
+        .unwrap()
+        .domain_add("example", "example.com")
+        .unwrap();
+    assert_eq!(tied_to(&h, "example.com"), ["shop", "apex"]);
+}
+
+#[test]
+fn the_longest_domain_decides_the_client() {
+    let h = with_companies();
+    take(
+        &h,
+        "errors",
+        false,
+        &[of_company("deep", 240, "www.shop.example.com")],
+    );
+    client(&h, "example", true, &["example.com"]);
+    client(&h, "shop", true, &["shop.example.com"]);
+    assert_eq!(tied_to(&h, "example.com"), ["apex"]);
+    assert_eq!(tied_to(&h, "shop.example.com"), ["shop", "deep"]);
+}
+
+#[test]
+fn an_inactive_client_still_ties() {
+    let h = with_companies();
+    client(&h, "example", false, &["example.com"]);
+    assert_eq!(tied_to(&h, "example.com"), ["shop", "apex"]);
+}
+
+#[test]
+fn no_hours_ties_by_exact_value() {
+    let h = with_companies();
+    let file = data(&h).join(brain_hours::FILE);
+    assert_eq!(tied_to(&h, "example.com"), ["apex"]);
+    assert!(!file.exists(), "a read made hours.db");
+    std::fs::write(&file, "not a database").unwrap();
+    assert_eq!(tied_to(&h, "example.com"), ["apex"]);
+    assert_eq!(std::fs::read(&file).unwrap(), b"not a database");
+}
+
+#[test]
+fn a_directory_that_cannot_be_read_ties_by_exact_value() {
+    let h = with_companies();
+    client(&h, "example", true, &["example.com"]);
+    let conn = rusqlite::Connection::open(data(&h).join(brain_hours::FILE)).unwrap();
+    conn.execute_batch("DROP TABLE client_domains").unwrap();
+    drop(conn);
+    assert_eq!(tied_to(&h, "example.com"), ["apex"]);
 }

@@ -5,12 +5,15 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use anyhow::{Context, anyhow};
 use brain::fence::escape;
+use brain_hours::{DirectoryClient, FILE, Hours};
 use brain_index::items::{Held, Key, Point, trace_id};
 use brain_index::people::{Scope, Verdict, held_names, may_record, names_in};
 use brain_index::store::Store;
+use brain_platform::screen::domain_rule_matches;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
@@ -90,6 +93,28 @@ fn about_key(text: &str) -> anyhow::Result<Key> {
         .map_err(|why| anyhow!("an about is kind:value, as app:shop; one given is not ({why})"))
 }
 
+/// The clients hours holds, or none when it holds no file or cannot read it: a company key then
+/// ties by its exact value. Nothing is made.
+fn directory(data: &Path) -> Vec<DirectoryClient> {
+    if !data.join(FILE).is_file() {
+        return Vec::new();
+    }
+    Hours::open(data)
+        .and_then(|hours| hours.directory())
+        .map(|directory| directory.clients)
+        .unwrap_or_default()
+}
+
+/// The client holding the longest domain that is `host` or above it, active or not.
+fn client_of<'a>(clients: &'a [DirectoryClient], host: &str) -> Option<&'a str> {
+    clients
+        .iter()
+        .flat_map(|c| c.domains.iter().map(move |domain| (domain, c)))
+        .filter(|(domain, _)| domain_rule_matches(domain, host))
+        .max_by_key(|(domain, _)| domain.len())
+        .map(|(_, c)| c.id.as_str())
+}
+
 fn said(p: &Point) -> String {
     let dims: String = p.dims.iter().map(|(k, v)| format!(" {k}={v}")).collect();
     format!("{} {} {} over {}{dims}", p.name, p.value, p.unit, p.window)
@@ -97,13 +122,38 @@ fn said(p: &Point) -> String {
 
 /// The points of one measure of the last `days`, each its own `<item>`, grouped by source and then
 /// by the `split_by` dimension, newest first. Two sources of one name are never summed.
-pub fn measures(store: &Store, a: &MeasuresArgs, now: Timestamp) -> anyhow::Result<String> {
-    let about: Vec<Key> = a
+///
+/// A `company` in `about` is the client holding its domain in hours' directory, read once per call
+/// and only for such a key; with no such client it is the key's exact value.
+pub fn measures(
+    store: &Store,
+    data: &Path,
+    a: &MeasuresArgs,
+    now: Timestamp,
+) -> anyhow::Result<String> {
+    let given: Vec<Key> = a
         .about
         .iter()
         .flatten()
         .map(|k| about_key(k))
         .collect::<Result<_, _>>()?;
+    let mut clients = None;
+    let mut about = Vec::new();
+    let mut wanted = Vec::new();
+    for key in given {
+        let client = match &key {
+            Key::Company(host) => {
+                let clients = clients.get_or_insert_with(|| directory(data));
+                client_of(clients, host).map(str::to_owned)
+            }
+            _ => None,
+        };
+        match client {
+            Some(id) => wanted.push(id),
+            None => about.push(key),
+        }
+    }
+    let clients = clients.unwrap_or_default();
     let days = a.days.unwrap_or(DAYS).min(MOST_DAYS);
     let since = now.checked_sub(SignedDuration::from_hours(i64::from(days) * 24))?;
     let dims = a.dims.clone().unwrap_or_default();
@@ -112,7 +162,18 @@ pub fn measures(store: &Store, a: &MeasuresArgs, now: Timestamp) -> anyhow::Resu
     let items: Vec<i64> = points.iter().map(|p| p.item).collect();
     let held = store.held(&items)?;
     let readable = readable(store, &held)?;
-    points.retain(|p| readable.contains(&p.item));
+    let of_clients: HashSet<i64> = held
+        .iter()
+        .filter(|h| {
+            wanted.iter().map(String::as_str).all(|id| {
+                h.keys.iter().any(
+                    |k| matches!(k, Key::Company(host) if client_of(&clients, host) == Some(id)),
+                )
+            })
+        })
+        .map(|h| h.item)
+        .collect();
+    points.retain(|p| readable.contains(&p.item) && of_clients.contains(&p.item));
     let held: HashMap<i64, &Held> = held.iter().map(|h| (h.item, h)).collect();
 
     let split = |p: &Point| {

@@ -1401,7 +1401,7 @@ impl Server {
     )]
     async fn measures(&self, Parameters(a): Parameters<MeasuresArgs>) -> Result<String, String> {
         self.blocking("measures", a, |s, a| {
-            items::measures(&Store::open(&s.dirs.data)?, &a, s.clock.now())
+            items::measures(&Store::open(&s.dirs.data)?, &s.dirs.data, &a, s.clock.now())
         })
         .await
     }
