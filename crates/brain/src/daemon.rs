@@ -36,8 +36,8 @@ use crate::memory_trim::Trimmer;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
-use crate::share;
 use crate::{feeds, gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use crate::{requests, share};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -170,7 +170,7 @@ fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
 /// and nothing reads what it answers now.
 fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
     // A request kept taken is said lost when it is taken, and that is the one thing to say.
-    if share::taken(dirs) {
+    if requests::taken(dirs, share::REQUEST) {
         return;
     }
     match Store::open(&dirs.data).and_then(|s| s.meta(share::OPEN)) {
@@ -191,13 +191,13 @@ fn open_window(
     idx: &Index,
     now: jiff::Timestamp,
 ) -> anyhow::Result<Option<Asking>> {
-    let Some(request) = share::take(dirs, now)? else {
+    let Some(request) = requests::take::<share::Request>(dirs, share::REQUEST, now)? else {
         return Ok(None);
     };
     let opened = on_record(dirs, vault, idx, request);
     // The request stays taken until the window is on record, so a stop between is said next serve.
     wait_at_gate("BRAIN_TEST_SHARE_OPEN_GATE");
-    let cleared = share::done(dirs);
+    let cleared = requests::done(dirs, share::REQUEST);
     let opened = match opened {
         Ok(opened) => opened,
         Err(e) => {
@@ -600,7 +600,7 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        let request = polled && asking.is_none() && requests::waiting(dirs, share::REQUEST);
         due |= request;
         routine &= !request;
         if due {
@@ -1224,8 +1224,8 @@ mod tests {
     fn a_request_taken_is_kept_taken_until_done() {
         let dir = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(dir.path());
-        let requests = dirs.data.join(share::REQUESTS);
-        create_dir_private(&requests).unwrap();
+        let folder = dirs.data.join(requests::FOLDER);
+        create_dir_private(&folder).unwrap();
         let now = SystemClock.now();
         let asked = share::Request {
             vault: dir.path().to_path_buf(),
@@ -1235,26 +1235,21 @@ mod tests {
         };
         let write = || {
             let bytes = serde_json::to_vec(&asked).unwrap();
-            write_atomic(
-                &requests,
-                Path::new(share::REQUEST),
-                &bytes,
-                Privacy::Private,
-            )
-            .unwrap();
+            write_atomic(&folder, Path::new(share::REQUEST), &bytes, Privacy::Private).unwrap();
         };
         write();
-        assert!(share::take(&dirs, now).unwrap().is_some());
+        let take = || requests::take::<share::Request>(&dirs, share::REQUEST, now);
+        assert!(take().unwrap().is_some());
         // A stop here: the next serve says the request was lost, as it does a half read one.
-        let lost = share::take(&dirs, now).unwrap_err();
+        let lost = take().unwrap_err();
         assert!(
             lost.to_string().contains("lost when brain stopped"),
             "{lost}"
         );
         write();
-        assert!(share::take(&dirs, now).unwrap().is_some());
-        share::done(&dirs).unwrap();
-        assert!(share::take(&dirs, now).unwrap().is_none());
+        assert!(take().unwrap().is_some());
+        requests::done(&dirs, share::REQUEST).unwrap();
+        assert!(take().unwrap().is_none());
     }
 
     #[test]
