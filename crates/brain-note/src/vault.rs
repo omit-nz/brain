@@ -27,9 +27,17 @@ pub enum Skip {
 /// The frontmatter key naming the post a room copy was made of.
 pub const COPY_OF: &str = "copy_of";
 
+/// The frontmatter key holding the moment a post was posted.
+pub const POSTED: &str = "posted";
+
+/// Whether the file at `rel` is a room post.
+pub fn is_post(rel: &Path) -> bool {
+    rel.starts_with("rooms")
+}
+
 /// Whether the file at `rel` is a room post brain copied from another room.
 pub fn is_room_copy(rel: &Path, raw: &str) -> bool {
-    rel.starts_with("rooms")
+    is_post(rel)
         && matches!(&crate::Split::parse(raw).fm, Ok(Some(fm)) if fm.get(COPY_OF).is_some())
 }
 

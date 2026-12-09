@@ -14,6 +14,7 @@ mod prose;
 pub mod sharing;
 mod vault;
 
+pub use dates::{first_date, is_month};
 pub use disclosure::{
     Disclosure, Place, RULES, WITHHELD, disclosure, holds_secret, holds_secret_as_written,
     is_withheld,
@@ -23,4 +24,6 @@ pub use links::wikilinks;
 pub use no_ai::kept_from_ai;
 pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};
-pub use vault::{COPY_OF, Entry, Layout, MAX_NOTE_BYTES, Skip, Vault, Walk, is_room_copy, under};
+pub use vault::{
+    COPY_OF, Entry, Layout, MAX_NOTE_BYTES, POSTED, Skip, Vault, Walk, is_post, is_room_copy, under,
+};

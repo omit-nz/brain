@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Context;
-use brain_note::{Disclosure, Kind, Place};
+use brain_note::{Disclosure, Kind, Place, is_post};
 use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
 use ll_core::rerank::rerank;
@@ -59,6 +59,9 @@ pub struct Hit {
     pub said: Option<Date>,
     /// The path of the note that corrects or supersedes this one.
     pub overtaken_by: Option<String>,
+    /// The path of a newer hit on the question's subject that was placed above this one: it may
+    /// say something else, and only the person's correction says it replaces this.
+    pub older_than: Option<String>,
     /// Listed only because it overtakes a hit: the search did not judge it, so it never counts as
     /// an answer.
     pub added: bool,
@@ -77,6 +80,11 @@ pub struct Found {
     /// and, when the person typed `TOPIC_WORDS` or fewer, those holding every word judged.
     pub reranked: bool,
 }
+
+/// A word held by more than this many notes, and more than `GROUP_SHARE` of the view, is too
+/// common to say two notes are on one subject. Two bounds, so a small vault still groups.
+const GROUP_NOTES: usize = 5;
+const GROUP_SHARE: f64 = 0.02;
 
 /// The cross-encoder score below which a hit does not answer a question (a search of more than
 /// `TOPIC_WORDS` words; see there for shorter ones). Fitted on Robin's
@@ -364,6 +372,10 @@ impl Index {
             }
             recent::newest_first(&mut found.hits);
         }
+        // "Latest" is already ordered by date, and a question about the past wants its own time.
+        if found.reranked && recent::latest(&text).is_none() && !recent::about_past(&text) {
+            self.newer_first(&mut found.hits, &text, config(q.scope))?;
+        }
         let shown = if found.hits.is_empty() {
             &mut found.near
         } else {
@@ -500,6 +512,79 @@ impl Index {
         Ok((found, judged))
     }
 
+    /// The paths in the scope's view holding the two rarest words of `text` that name something,
+    /// or the one when it names one: none when even those are held by more than `GROUP_NOTES`
+    /// notes and `GROUP_SHARE` of the view, so common words never make a subject. One word alone
+    /// is not enough: a newer note sharing a client's name may be about another of their matters.
+    /// A word is a run of letters and digits, as the index splits it, so "Acme's" counts as "acme".
+    fn subject(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
+        let mut held: Vec<HashSet<String>> = Vec::new();
+        let runs = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() > 1);
+        for word in runs {
+            let holding = self.holding_all(word, config)?;
+            if !holding.is_empty() {
+                held.push(holding);
+            }
+        }
+        held.sort_by_key(HashSet::len);
+        let rarest = match held.as_slice() {
+            [] => None,
+            [one] => Some(one.clone()),
+            [first, second, ..] => Some(first.intersection(second).cloned().collect()),
+        };
+        let Some(subject) = rarest else {
+            return Ok(HashSet::new());
+        };
+        let view: i64 = self.conn.query_row(
+            &format!("SELECT count(*) FROM {}", config.items_table),
+            [],
+            |r| r.get(0),
+        )?;
+        let common =
+            subject.len() > GROUP_NOTES && subject.len() as f64 > GROUP_SHARE * view as f64;
+        Ok(if common { HashSet::new() } else { subject })
+    }
+
+    /// Within the hits on the question's subject, the newest is placed above the older ones that
+    /// stood above it, each of which is marked. Posts and notes are kept apart: a post never moves
+    /// a note, and the hits keep their judged order otherwise.
+    fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()> {
+        let subject = self.subject(text, config)?;
+        for posts in [false, true] {
+            let places: Vec<usize> = (0..hits.len())
+                .filter(|&i| {
+                    subject.contains(&hits[i].path) && is_post(Path::new(&hits[i].path)) == posts
+                })
+                .collect();
+            let said: Vec<Option<Date>> = places.iter().map(|&i| hits[i].said).collect();
+            // The first of the newest, and the first hit above it said on an earlier day.
+            let Some(newest) = (0..said.len())
+                .filter(|&i| said[i].is_some())
+                .reduce(|a, b| if said[b] > said[a] { b } else { a })
+            else {
+                continue;
+            };
+            let earlier = |i: usize| said[i].is_some() && said[i] < said[newest];
+            let Some(from) = (0..newest).find(|&i| earlier(i)) else {
+                continue;
+            };
+            let by = hits[places[newest]].path.clone();
+            for i in from..newest {
+                if earlier(i) {
+                    hits[places[i]].older_than = Some(by.clone());
+                }
+            }
+            let moved = hits[places[newest]].clone();
+            for i in (from..newest).rev() {
+                hits[places[i + 1]] = hits[places[i]].clone();
+            }
+            hits[places[from]] = moved;
+        }
+        Ok(())
+    }
+
     /// The paths in the scope's view of the notes holding every word of `text` that names
     /// something: none when it holds only words such as "what" and "the".
     fn holding_all(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
@@ -569,6 +654,7 @@ impl Index {
             first_seen: first_seen.parse()?,
             said: recent::said(dates.as_deref(), q.today),
             overtaken_by: None,
+            older_than: None,
             added: false,
         }))
     }
@@ -618,6 +704,7 @@ impl Index {
                 continue;
             };
             hits[i].overtaken_by = Some(by.to_string());
+            hits[i].older_than = None;
             let listed = hits.iter().position(|h| h.path == by);
             // Nothing to do when it is already above, or when it would be added over a hit the
             // search never judged. Each is raised once, so a ring of declarations ends.

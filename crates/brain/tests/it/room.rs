@@ -865,3 +865,19 @@ fn a_copy_never_shows_beside_its_original_in_search() {
     assert_eq!(paths.len(), 1, "{paths:?}");
     assert!(paths[0].starts_with("rooms/lane-bo/"), "{paths:?}");
 }
+
+/// A post's time is a moment; the day it was said is the person's own.
+#[test]
+fn a_post_is_said_on_the_local_day() {
+    for (tz, day) in [("Pacific/Auckland", "2026-11-20"), ("UTC", "2026-11-19")] {
+        let h = home();
+        h.put(
+            "rooms/r/20261119T200000Z-bond.md",
+            "---\nroom: r\nauthor: a\nposted: 2026-11-19T20:00:00Z\ntitle: bond\n---\nhall rental bond fee\n",
+        );
+        let indexed = h.command().env("TZ", tz).arg("index").output().unwrap();
+        assert!(indexed.status.success(), "{indexed:?}");
+        let found = h.json(&["search", "--json", "hall rental bond"]);
+        assert_eq!(found["hits"][0]["said"], day, "{tz}");
+    }
+}
