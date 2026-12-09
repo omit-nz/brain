@@ -2180,7 +2180,9 @@ mod stuck {
         held.execute_batch("BEGIN IMMEDIATE").unwrap();
         assert!(SystemClock.now() < by, "the daemon took past by to start");
         let failed = || d.stderr().matches("stuck failed").count();
-        // Saves wake the loop while the run waits; none of them starts a second run beside it.
+        // From by the run waits on the lock (5 s); saves wake the loop meanwhile, and none of
+        // them starts a second run beside it.
+        std::thread::sleep(by.duration_since(SystemClock.now()).unsigned_abs());
         for n in 0..3 {
             fs::write(h.vault.path().join(format!("n{n}.md")), "a note\n").unwrap();
             std::thread::sleep(std::time::Duration::from_secs(1));

@@ -96,7 +96,9 @@ pub fn saw(
                 if *n == NEEDS
                     && file.ends_with(".md")
                     && !file.starts_with('.')
-                    && !file.contains(char::is_control) =>
+                    && !file.contains(|c: char| {
+                        c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+                    }) =>
             {
                 needs.push((
                     rel.clone(),

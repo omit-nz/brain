@@ -229,14 +229,17 @@ pub fn usual(act: &Activity, s: &Stuck, holds: &[Hold]) -> anyhow::Result<Option
 /// The open stalls in the store at `store`, read as it is: none on a store this brain has not
 /// made or migrated, so a reader never migrates (D22).
 pub fn open_stalls(store: &Path) -> anyhow::Result<Vec<Shown>> {
-    match current(store)? {
+    match current(store, READ_BUSY)? {
         Some(act) => stalls_of(&act),
         None => Ok(Vec::new()),
     }
 }
 
-fn current(store: &Path) -> anyhow::Result<Option<Activity>> {
-    let busy = std::time::Duration::from_millis(brain_index::db::BUSY_MS);
+/// How long a reader waits for the store, and the marks of a hook, which has 250 ms in all: a
+/// stall not marked this turn is said on the next.
+const READ_BUSY: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn current(store: &Path, busy: std::time::Duration) -> anyhow::Result<Option<Activity>> {
     match Activity::open_current(store, busy) {
         Err(e) if e.is::<Updating>() => Ok(None),
         act => Ok(Some(act?)),
@@ -257,7 +260,7 @@ fn stalls_of(act: &Activity) -> anyhow::Result<Vec<Shown>> {
 /// Marks the stall the brief leads with as said, and returns whether this call marked it: the
 /// first of the open stalls in order, which the brief says first.
 pub fn mark_leading(store: &Path, me: &str, now: Timestamp) -> anyhow::Result<bool> {
-    let Some(act) = current(store)? else {
+    let Some(act) = current(store, READ_BUSY)? else {
         return Ok(false);
     };
     let stalls = stalls_of(&act)?;
@@ -276,7 +279,7 @@ pub fn mark_leading(store: &Path, me: &str, now: Timestamp) -> anyhow::Result<bo
 /// has been told of, marked as told and said as one line, the first in full and a count of the
 /// rest. Empty when there are none, or the store is behind.
 pub fn live_line(store: &Path, me: &str, now: Timestamp) -> anyhow::Result<String> {
-    let Some(act) = current(store)? else {
+    let Some(act) = current(store, READ_BUSY)? else {
         return Ok(String::new());
     };
     let stalls = stalls_of(&act)?;

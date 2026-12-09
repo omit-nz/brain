@@ -41,6 +41,7 @@ enum Op {
     Post {
         author: usize,
         name: usize,
+        lag: u32,
     },
     Need {
         stem: usize,
@@ -98,7 +99,8 @@ fn op(items: usize) -> impl Strategy<Value = Op> {
                 names,
                 replaces,
             }),
-        2 => (0..SESSIONS.len(), 0..NAMES.len()).prop_map(|(author, name)| Op::Post { author, name }),
+        2 => (0..SESSIONS.len(), 0..NAMES.len(), 0..120u32)
+            .prop_map(|(author, name, lag)| Op::Post { author, name, lag }),
         2 => (
             0..STEMS.len(),
             any::<bool>(),
@@ -197,11 +199,19 @@ impl Store {
                 drop(said);
                 put_item(&self.act, &RULES, &item, &id, now).unwrap();
             }
-            Op::Post { author, name } => {
+            Op::Post { author, name, lag } => {
                 let author = format!("session:{}", SESSIONS[*author]);
                 let text = format!("taking {}", NAMES[*name]);
                 on_post(
-                    &self.act, &RULES, &author, &text, &id, now, now, &read, LIVE,
+                    &self.act,
+                    &RULES,
+                    &author,
+                    &text,
+                    &id,
+                    now - SignedDuration::from_mins(i64::from(*lag)),
+                    now,
+                    &read,
+                    LIVE,
                 )
                 .unwrap();
             }

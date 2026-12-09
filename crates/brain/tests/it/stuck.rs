@@ -396,6 +396,7 @@ fn a_need_file_written_again_after_its_removal_is_a_new_need() {
     assert_eq!(again.first_seen.to_string(), "2026-12-01T09:00:00Z");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_need_file_named_with_a_line_break_is_not_taken() {
     let h = home();

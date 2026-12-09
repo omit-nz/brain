@@ -752,6 +752,27 @@ mod stuck {
         );
     }
 
+    /// A new stall under a busy store is said again next turn: the mark waits only a moment.
+    #[test]
+    fn a_new_stall_under_a_busy_store_does_not_hold_the_brief() {
+        let claude = Claude::new();
+        let global = claude.memory("-global", "- [prices](prices.md): the day rate\n");
+        let h = brain(&[&global]);
+        stalled(&h, PERSON);
+        let writer = activity(&h);
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let begun = std::time::Instant::now();
+        let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
+        let took = begun.elapsed();
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert!(
+            said.contains("prices") && said.contains("Stuck: pr:2."),
+            "{said}"
+        );
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        assert_eq!(shown_count(&h), 0);
+    }
+
     #[test]
     fn a_stall_cleared_before_the_turn_is_not_said() {
         let h = brain(&[]);
