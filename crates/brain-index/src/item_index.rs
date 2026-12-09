@@ -7,7 +7,7 @@ use ll_core::embed::EmbeddingProvider;
 use ll_core::scoring::FtsConfig;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::db;
+use crate::db::{self, LogKept};
 use crate::reindex::sha256;
 use crate::search::{POOL, RERANK_TOP, Scores, best, rerank_runtime, stands, typed_words};
 use crate::{Index, Query, Scope};
@@ -116,9 +116,13 @@ impl Index {
         }
         drop((st, put));
         tx.commit()?;
-        // A kept log, or a forget that failed, leaves the mark set for the next sync: the rows
-        // are already deleted.
-        let _ = self.forget_owed();
+        // The rows are already deleted, so a forget that fails leaves the mark set for the next
+        // sync and is said as a follow-on; a kept log is the busy case and says nothing.
+        if let Err(e) = self.forget_owed()
+            && !e.is::<LogKept>()
+        {
+            eprintln!("brain could not empty the log of the words of items it deleted: {e:#}");
+        }
         Ok(written)
     }
 
