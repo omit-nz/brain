@@ -368,6 +368,191 @@ fn a_deleted_exchange_leaves_no_bytes_in_the_store_or_its_log() {
     drop(other);
 }
 
+/// What a chat's lines are looked for as: the words as they were typed, whatever the case or
+/// the spacing a session kept them in.
+fn quoting(words: &[&str]) -> Which {
+    Which::Quoting(words.iter().map(ToString::to_string).collect())
+}
+
+#[test]
+fn deleting_words_takes_the_exchanges_that_quote_them_and_no_other() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            ex(
+                "u1",
+                "s1",
+                20,
+                "what did Ana say? She said: THE invoice\nis wrong,  she will pay Friday",
+            ),
+            ex("u2", "s1", 20, "an unrelated talk of glaze"),
+            ex(
+                "u3",
+                "s2",
+                20,
+                "Ana thinks the bill is incorrect and pays on Friday",
+            ),
+            ex(
+                "u4",
+                "s3",
+                20,
+                "she wrote can't make it, sorry (again) to us",
+            ),
+            ex("u5", "s4", 20, "a note: ok thanks! and a glaze"),
+            ex("u6", "s5", 20, "is the invoice wrong, will she pay Friday"),
+        ],
+    );
+    assert_eq!(t.find("glaze").len(), 2);
+
+    let gone =
+        t.s.delete(
+            &quoting(&[
+                "The invoice is wrong, she will pay Friday",
+                "Can't make it, sorry (again)",
+                "ok thanks!",
+                "never said, anywhere",
+                "?! ?! ?! ?! ?! ?!",
+            ]),
+            &Default::default(),
+            at(28),
+        )
+        .unwrap();
+
+    assert_eq!(gone.exchanges, 2);
+    assert_eq!(gone.sessions, ["s1", "s3"]);
+    assert!(!gone.log_kept);
+    let mut left = t.texts("glaze");
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "a note: ok thanks! and a glaze",
+            "an unrelated talk of glaze"
+        ]
+    );
+    assert_eq!(t.texts("Ana").len(), 1, "a paraphrase is not found");
+    assert_eq!(
+        t.texts("invoice"),
+        ["is the invoice wrong, will she pay Friday"],
+        "the same words in another order are not the line"
+    );
+    assert!(!t.holds("THE invoice"));
+    assert!(!t.holds("sorry"));
+    assert!(t.holds("incorrect"));
+}
+
+/// A line is found as words, not as letters: inside a longer word it is no quote of the line, the
+/// index finding the word's stem or another word of the line elsewhere in the exchange.
+#[test]
+fn deleting_words_finds_a_line_only_as_whole_words() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            ex("u1", "s1", 20, "ok, see you at the meeting tomorrow"),
+            ex("u2", "s2", 20, "we will see you at the meetings later"),
+            ex("u3", "s3", 20, "bathe cat sat down with the dog"),
+            ex("u4", "s4", 20, "he said: The cat sat down."),
+            // The first place it stands is inside a word, and the second overlaps it.
+            ex("u5", "s5", 20, "xthe fox ran the fox ran the fox ran"),
+            // A line that ends in punctuation has its words whole whatever follows it.
+            ex("u6", "s6", 20, "she wrote wow, see you at nine (ok)thanks"),
+        ],
+    );
+
+    let gone =
+        t.s.delete(
+            &quoting(&[
+                "See you at the meeting",
+                "the cat sat down",
+                "the fox ran the fox ran",
+                "wow, see you at nine (ok)",
+            ]),
+            &Default::default(),
+            at(28),
+        )
+        .unwrap();
+
+    assert_eq!(gone.sessions, ["s1", "s4", "s5", "s6"]);
+    assert!(t.holds("meetings"));
+    assert!(t.holds("bathe"));
+}
+
+/// A limit: a day note escapes a backslash, a `[` and a `<` of a message, which the brain crate's
+/// test `nothing_in_anothers_words_is_live_markdown` pins, so a session that quotes the note has
+/// the escapes in it, and the words as typed are not found there.
+#[test]
+fn deleting_words_does_not_find_a_line_quoted_with_the_notes_escapes() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            ex("u1", "s1", 20, "she wrote: meet \\<here> at nine"),
+            ex("u2", "s2", 20, "she wrote: meet <here> at nine"),
+        ],
+    );
+
+    let gone =
+        t.s.delete(
+            &quoting(&["meet <here> at nine"]),
+            &Default::default(),
+            at(28),
+        )
+        .unwrap();
+
+    assert_eq!(gone.sessions, ["s2"]);
+}
+
+/// SQLite reads a NUL as the end of a string, so a line with one is looked for as two.
+#[test]
+fn a_nul_in_words_parts_them_as_a_space() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "pay the oddword invoice today ok")],
+    );
+
+    let gone =
+        t.s.delete(
+            &quoting(&["pay the oddword\0invoice today"]),
+            &Default::default(),
+            at(28),
+        )
+        .unwrap();
+
+    assert_eq!(gone.sessions, ["s1"]);
+}
+
+#[test]
+fn what_quoted_words_was_deleted_is_not_read_again() {
+    let mut t = Store::new();
+    let quoted = ex(
+        "u1",
+        "s1",
+        20,
+        "Ana said the invoice is wrong, she will pay Friday",
+    );
+    t.take("a.jsonl", vec![quoted.clone(), ex("u2", "s1", 20, "glaze")]);
+    t.s.delete(
+        &quoting(&["the invoice is wrong, she will pay Friday"]),
+        &Default::default(),
+        at(28),
+    )
+    .unwrap();
+
+    let again = t.take("a.jsonl", vec![quoted, ex("u2", "s1", 20, "glaze")]);
+
+    assert_eq!(
+        again,
+        Taken::Read {
+            stored: 1,
+            refused: 1
+        }
+    );
+    assert!(t.find("invoice").is_empty());
+}
+
 #[test]
 fn a_tombstoned_session_or_range_is_refused() {
     let mut t = Store::new();

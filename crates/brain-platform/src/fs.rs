@@ -100,19 +100,86 @@ pub fn replace_unchanged(
     privacy: Privacy,
 ) -> io::Result<()> {
     write_checked(root, rel, bytes, privacy, |path| {
-        let now = match fs::read(path) {
-            Ok(b) => Some(b),
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        if unchanged(now.as_deref()) {
-            return Ok(());
-        }
-        Err(io::Error::other(format!(
-            "{} changed since it was read; nothing written",
-            rel.display()
-        )))
+        still(path, rel, &unchanged)
     })
+}
+
+/// Removes the file at `rel`, but only when `unchanged` accepts it as it is (`None` when there is
+/// none). The file is first taken out of its place, and what is judged is that copy: a save made
+/// while it is judged is a new file at `rel` and stays, and a copy that is not accepted goes
+/// back unless something has taken its place since. A folder is never taken.
+pub fn remove_unchanged(
+    root: &Path,
+    rel: &Path,
+    unchanged: impl FnOnce(Option<&[u8]>) -> bool,
+) -> io::Result<()> {
+    let path = checked(root, rel)?;
+    let changed = || {
+        io::Error::other(format!(
+            "{} changed since it was read; nothing removed",
+            rel.display()
+        ))
+    };
+    let parent = path.parent().ok_or_else(changed)?;
+    let aside = match temp_in(parent, Privacy::Private) {
+        Ok(aside) => Some(aside.into_temp_path()),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let taken = match &aside {
+        Some(aside) => match fs::rename(&path, aside) {
+            Ok(()) => true,
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        },
+        None => false,
+    };
+    let Some(aside) = aside.filter(|_| taken) else {
+        return unchanged(None).then_some(()).ok_or_else(changed);
+    };
+    let judged = fs::read(&aside).map(|bytes| unchanged(Some(&bytes)));
+    if let Ok(true) = judged {
+        return fs::remove_file(&aside);
+    }
+    // Put back where it was, unless a new file is there: that one is the person's latest, and a
+    // link never overwrites it. Where files cannot be linked, a move does the same unless a save
+    // lands in between. A copy that cannot go back is kept, never dropped while it is the only one.
+    match fs::hard_link(&aside, &path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(link) => {
+            let moved = match fs::symlink_metadata(&path) {
+                Ok(_) => Ok(()),
+                Err(_) => fs::rename(&aside, &path),
+            };
+            if let Err(e) = moved {
+                let kept = aside.keep().map_err(|e| e.error)?;
+                return Err(io::Error::other(format!(
+                    "{} changed since it was read and could not be put back: {link}, {e}; its copy is {}",
+                    rel.display(),
+                    kept.display()
+                )));
+            }
+        }
+    }
+    judged.and(Err(changed()))
+}
+
+/// Whether `unchanged` accepts the file at `path` as it is (`None` when there is none); `rel` names
+/// it in the refusal.
+fn still(path: &Path, rel: &Path, unchanged: impl FnOnce(Option<&[u8]>) -> bool) -> io::Result<()> {
+    let now = match fs::read(path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if unchanged(now.as_deref()) {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "{} changed since it was read; nothing written",
+        rel.display()
+    )))
 }
 
 pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
@@ -282,6 +349,49 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         _ => remove(path),
+    }
+}
+
+/// `remove_any` of `rel` under `root`, refused where `rel` is `root` itself, leaves it, or passes
+/// through a link.
+pub fn remove_within(root: &Path, rel: &Path) -> io::Result<()> {
+    if rel.as_os_str().is_empty() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "no path to remove"));
+    }
+    remove_any(&checked(root, rel)?)
+}
+
+/// Removes the file `rel` under `root`, refused where `rel` is `root` itself, leaves it, or
+/// passes through a link. What is gone already, and a folder standing where a file was, are left
+/// as they are: a folder is never taken with what is in it.
+pub fn remove_plain_within(root: &Path, rel: &Path) -> io::Result<()> {
+    if rel.as_os_str().is_empty() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "no path to remove"));
+    }
+    let path = checked(root, rel)?;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        _ => remove(&path),
+    }
+}
+
+/// Removes the folder `rel` under `root` when nothing is in it, refused as `remove_plain_within`
+/// is. A folder with anything in it, a file where a folder was, and what is gone already are
+/// left as they are, with no error: there is nothing to try again.
+pub fn remove_empty_within(root: &Path, rel: &Path) -> io::Result<()> {
+    if rel.as_os_str().is_empty() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "no path to remove"));
+    }
+    let path = checked(root, rel)?;
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if !meta.is_dir() => return Ok(()),
+        found => found?,
+    };
+    match fs::remove_dir(&path) {
+        // Whichever error a file system gives for a folder with something in it.
+        Err(_) if fs::read_dir(&path)?.next().is_some() => Ok(()),
+        done => done,
     }
 }
 

@@ -180,6 +180,23 @@ fn post(f: &Fixture, room: &str, day: &str, text: &str) -> String {
 }
 
 #[test]
+fn a_newer_chat_note_never_buries_a_note() {
+    let f = Fixture::new();
+    f.put(
+        OLD,
+        "---\ntitle: Kiln firing price\ndate: 2026-11-20\n---\nThe kiln firing price is NZ$40 a load.\n",
+    );
+    let chat = "inbox/whatsapp/Pottery group/2026-11-27.md";
+    f.put(
+        chat,
+        "---\ndate: 2026-11-27\n---\nPower went up, so each kiln firing now costs NZ$55 a load: that is the price from here on.\n",
+    );
+    let found = ask(&f, NOW);
+    assert!(at(&found, OLD) < at(&found, chat), "{:?}", paths(&found));
+    assert_eq!(marks(&found), []);
+}
+
+#[test]
 fn a_newer_post_never_buries_a_note() {
     let f = Fixture::new();
     f.put(

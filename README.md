@@ -51,6 +51,7 @@ Your notes, the search and the index.
 - brain hands Claude what its tools and hooks return: notes a search or the due list finds, past sessions, room posts, the memory indexes you name, and your clients and hours. An AI that can read files can also open your notes folder itself.
 - omit looks at usage, never at notes. brain sends one report a day of counts of its own use, and never note text, titles, questions or paths. [docs/usage.md](docs/usage.md) lists every field and how to stop it. Sending is on by default.
 - brain downloads the model that runs its search from Hugging Face on first use, and checks GitHub for updates.
+- From the next release, a linked WhatsApp also connects to WhatsApp's own servers: [docs/whatsapp.md](docs/whatsapp.md) says for what.
 
 ## What works today
 
@@ -68,6 +69,7 @@ Your notes, the search and the index.
 - [Auto-memory](docs/memory.md): copies of Claude Code's memory that follow their sources.
 - [Past sessions](docs/sessions.md): what brain reads of your earlier Claude Code sessions.
 - [Rooms](docs/rooms.md): messages between your Claude sessions on one computer. A post for a session reaches the room it reads, and an ask it was never shown is raised and listed by `brain slips`.
+- [WhatsApp](docs/whatsapp.md), planned for the next release: your chats as notes your AI tool can search (macOS). WhatsApp's terms bar it, so read this before you link.
 - [Limits](docs/limits.md): what brain does not handle yet.
 - [What omit sees](docs/usage.md): every field of the daily count.
 - [What brain records about its own work](docs/traces.md), and when it is dropped.

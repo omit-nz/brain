@@ -4,5 +4,6 @@
 mod consent;
 mod name;
 
+pub(crate) use consent::may_record_on;
 pub use consent::{Scope, Source, Unknown, Verdict, may_record, note_decline};
 pub use name::{Name, fold_chars};

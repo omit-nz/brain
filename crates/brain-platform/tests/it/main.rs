@@ -7,7 +7,8 @@ use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
+    file_id, remove, remove_empty_within, remove_plain_within, remove_unchanged, remove_within,
+    rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
 };
 
 #[cfg(unix)]
@@ -321,6 +322,172 @@ fn rename_within_refuses_a_link_on_either_side() {
     assert_eq!(from.kind(), ErrorKind::InvalidInput);
     assert_eq!(fs::read(outside.path().join("x.md")).unwrap(), b"theirs");
     assert!(!root.path().join("x.md").exists());
+}
+
+#[test]
+fn remove_within_stays_inside_its_root_and_follows_no_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = dir.path().join("vault");
+    let outside = dir.path().join("outside");
+    for folder in [&inner, &outside] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(outside.join("x.md"), b"theirs").unwrap();
+    fs::write(inner.join("mine.md"), b"mine").unwrap();
+    link_dir(&outside, &inner.join("linked"));
+    let refused = [
+        Path::new(""),
+        Path::new("."),
+        Path::new("../outside"),
+        Path::new("linked"),
+        Path::new("linked/x.md"),
+        &outside,
+    ];
+    for rel in refused {
+        let e = remove_within(&inner, rel).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{}", rel.display());
+    }
+    assert_eq!(fs::read(outside.join("x.md")).unwrap(), b"theirs");
+    assert_eq!(fs::read(inner.join("mine.md")).unwrap(), b"mine");
+
+    write_atomic(&inner, Path::new("chat/a.md"), b"a", Privacy::Normal).unwrap();
+    // mklink reads a forward slash as a switch.
+    link_dir(&outside, &inner.join("chat").join("in"));
+    remove_within(&inner, Path::new("chat")).unwrap();
+    assert!(!inner.join("chat").exists());
+    assert!(
+        outside.join("x.md").exists(),
+        "a link inside is not followed"
+    );
+    remove_within(&inner, Path::new("never/there.md")).unwrap();
+}
+
+/// What is compared is what is deleted: a save that lands while the file is being judged is a new
+/// file at its place, and stays.
+#[test]
+fn remove_unchanged_leaves_a_save_made_while_it_judges() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("chat/day.md");
+    write_atomic(root.path(), rel, b"as brain wrote it", Privacy::Normal).unwrap();
+    let saved = root.path().join(rel);
+    remove_unchanged(root.path(), rel, |on_disk| {
+        assert_eq!(on_disk, Some(&b"as brain wrote it"[..]));
+        fs::write(&saved, b"their edit").unwrap();
+        true
+    })
+    .unwrap();
+    assert_eq!(fs::read(&saved).unwrap(), b"their edit");
+    let left: Vec<_> = fs::read_dir(root.path().join("chat")).unwrap().collect();
+    assert_eq!(left.len(), 1, "no copy is left beside it");
+
+    // A file that is not as it was read stays, and says so.
+    let err = remove_unchanged(root.path(), rel, |_| false).unwrap_err();
+    assert!(err.to_string().contains("changed"), "{err}");
+    assert_eq!(fs::read(&saved).unwrap(), b"their edit");
+    assert_eq!(fs::read_dir(root.path().join("chat")).unwrap().count(), 1);
+
+    // As it was read, it goes; one already gone is judged as none.
+    remove_unchanged(root.path(), rel, |on_disk| {
+        on_disk == Some(&b"their edit"[..])
+    })
+    .unwrap();
+    assert!(!saved.exists());
+    remove_unchanged(root.path(), rel, |on_disk| on_disk.is_none()).unwrap();
+}
+
+/// A copy that cannot go back is kept, with its path said, not dropped.
+#[cfg(unix)]
+#[test]
+fn remove_unchanged_keeps_a_copy_that_cannot_go_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("chat/day.md");
+    write_atomic(root.path(), rel, b"their note", Privacy::Normal).unwrap();
+    let folder = root.path().join("chat");
+    let err = remove_unchanged(root.path(), rel, |_| {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        false
+    })
+    .unwrap_err();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(err.to_string().contains("could not be put back"), "{err}");
+    let kept: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(&kept[0]).unwrap(), b"their note");
+}
+
+/// A folder where the file was is not taken with what is in it.
+#[test]
+fn remove_unchanged_takes_no_folder() {
+    let root = tempfile::tempdir().unwrap();
+    write_atomic(root.path(), Path::new("chat/a.md"), b"a", Privacy::Normal).unwrap();
+    assert!(remove_unchanged(root.path(), Path::new("chat"), |_| true).is_err());
+    assert_eq!(fs::read(root.path().join("chat/a.md")).unwrap(), b"a");
+}
+
+#[test]
+fn remove_plain_within_takes_a_file_and_nothing_a_folder_has_and_follows_no_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = dir.path().join("vault");
+    let outside = dir.path().join("outside");
+    for folder in [&inner, &outside] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(outside.join("x.md"), b"theirs").unwrap();
+    link_dir(&outside, &inner.join("linked"));
+    for rel in ["", ".", "../outside", "linked", "linked/x.md"] {
+        let e = remove_plain_within(&inner, Path::new(rel)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{rel:?}");
+    }
+    assert_eq!(fs::read(outside.join("x.md")).unwrap(), b"theirs");
+
+    write_atomic(&inner, Path::new("chat/a.md"), b"a", Privacy::Normal).unwrap();
+    write_atomic(&inner, Path::new("chat/b.md"), b"b", Privacy::Normal).unwrap();
+    remove_plain_within(&inner, Path::new("chat/a.md")).unwrap();
+    assert!(!inner.join("chat/a.md").exists());
+    assert_eq!(fs::read(inner.join("chat/b.md")).unwrap(), b"b");
+
+    // A folder where a file was is not what brain wrote, and goes with nothing in it.
+    fs::create_dir_all(inner.join("chat/c.md")).unwrap();
+    fs::write(inner.join("chat/c.md/d.md"), b"theirs").unwrap();
+    remove_plain_within(&inner, Path::new("chat/c.md")).unwrap();
+    assert_eq!(fs::read(inner.join("chat/c.md/d.md")).unwrap(), b"theirs");
+    remove_plain_within(&inner, Path::new("never/there.md")).unwrap();
+}
+
+#[test]
+fn remove_empty_within_takes_a_folder_only_when_nothing_is_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = dir.path().join("vault");
+    let outside = dir.path().join("outside");
+    for folder in [&inner, &outside] {
+        fs::create_dir(folder).unwrap();
+    }
+    link_dir(&outside, &inner.join("linked"));
+    for rel in ["", ".", "../outside", "linked"] {
+        let e = remove_empty_within(&inner, Path::new(rel)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{rel:?}");
+    }
+    assert!(outside.exists());
+
+    fs::create_dir_all(inner.join("empty")).unwrap();
+    remove_empty_within(&inner, Path::new("empty")).unwrap();
+    assert!(!inner.join("empty").exists());
+
+    // A file in it, or a folder with a file, keeps it, and is no error: it is not left to retry.
+    write_atomic(&inner, Path::new("full/deeper/a.md"), b"a", Privacy::Normal).unwrap();
+    remove_empty_within(&inner, Path::new("full/deeper")).unwrap();
+    remove_empty_within(&inner, Path::new("full")).unwrap();
+    assert_eq!(fs::read(inner.join("full/deeper/a.md")).unwrap(), b"a");
+
+    // A file where a folder was is left, and so is nothing at all.
+    fs::write(inner.join("file.md"), b"mine").unwrap();
+    remove_empty_within(&inner, Path::new("file.md")).unwrap();
+    assert_eq!(fs::read(inner.join("file.md")).unwrap(), b"mine");
+    remove_empty_within(&inner, Path::new("never/there")).unwrap();
 }
 
 #[test]
@@ -714,6 +881,11 @@ fn file_systems_without_stable_ids_fall_back_to_bytes() {
 }
 
 mod dialog;
+mod keychain;
+// Its children are `sh`, so on Windows CI the child runner's pipes, kill and deadline are only
+// compiled. `brain meet`, the one program it runs, is macOS only.
+#[cfg(unix)]
+mod process;
 
 #[test]
 fn dir_id_text_round_trips() {

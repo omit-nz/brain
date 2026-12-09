@@ -11,7 +11,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use ll_core::rerank::rerank;
-use ll_core::scoring::fts_escape_or;
+use ll_core::scoring::{fts_escape, fts_escape_or};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::db::Newer;
@@ -26,6 +26,10 @@ const MIGRATIONS: &[&str] = &[
 /// Days kept when the person has set none, and the least and most they can set.
 pub const DAYS: u16 = 90;
 const DAYS_ALLOWED: (u16, u16) = (7, 365);
+
+/// The fewest characters a line has, as `flat` makes it, to be looked for in what was said: a
+/// shorter one is found in talk that has nothing to do with it.
+const QUOTE_MIN: usize = 12;
 
 /// How many of the best word matches the cross-encoder judges.
 const JUDGED: usize = 30;
@@ -133,6 +137,8 @@ pub enum Which {
         to: Date,
         folders: Vec<PathBuf>,
     },
+    /// Every exchange holding any of these words as they were typed, in any case and spacing.
+    Quoting(Vec<String>),
 }
 
 /// What a delete took, or a preview says it would.
@@ -485,6 +491,7 @@ impl Sessions {
                     )?;
                 }
             }
+            Which::Quoting(_) => {}
         };
         remove(&tx, &ids)?;
         tx.commit()?;
@@ -851,6 +858,10 @@ fn matching(
     gone: &BTreeSet<String>,
 ) -> anyhow::Result<(Vec<i64>, Deleted)> {
     let copied = holding(conn, gone)?;
+    let quoted = match which {
+        Which::Quoting(words) => quoting(conn, words)?,
+        _ => BTreeSet::new(),
+    };
     let mut st = conn.prepare(
         "SELECT id, session, cwd, at, until,
                 EXISTS (SELECT 1 FROM seen WHERE seen.exchange = exchanges.id AND seen.session = ?1)
@@ -858,7 +869,7 @@ fn matching(
     )?;
     let named = match which {
         Which::Session(session) => session.as_str(),
-        Which::Days { .. } => "",
+        Which::Days { .. } | Which::Quoting(_) => "",
     };
     let rows = st.query_map([named], |r| {
         Ok((
@@ -877,6 +888,7 @@ fn matching(
         let (id, session, cwd, at, until, seen) = row?;
         let named = match which {
             Which::Session(_) => seen,
+            Which::Quoting(_) => quoted.contains(&id),
             Which::Days { from, to, folders } => {
                 let first = day_of(Timestamp::from_millisecond(at)?);
                 let last = day_of(Timestamp::from_millisecond(until)?);
@@ -904,6 +916,67 @@ fn matching(
     out.exchanges = ids.len();
     out.sessions = sessions.into_iter().collect();
     Ok((ids, out))
+}
+
+/// The exchanges holding any of `words`: those the index finds by all of a line's words, whose
+/// text then holds the line whole. A line too short to be told from other talk is not looked
+/// for.
+fn quoting(conn: &Connection, words: &[String]) -> anyhow::Result<BTreeSet<i64>> {
+    let mut found = BTreeSet::new();
+    let mut st = conn.prepare(
+        "SELECT e.id, e.text FROM exchanges_fts JOIN exchanges e ON e.id = exchanges_fts.rowid
+         WHERE exchanges_fts MATCH ?1",
+    )?;
+    for line in words.iter().map(|w| flat(w)) {
+        let tokens: Vec<&str> = line
+            .split(' ')
+            .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
+            .filter(|t| !t.is_empty())
+            .collect();
+        if line.chars().count() < QUOTE_MIN || tokens.is_empty() {
+            continue;
+        }
+        let mut rows = st.query([fts_escape(&tokens.join(" "))])?;
+        while let Some(row) = rows.next()? {
+            if holds_whole(&flat(&row.get::<_, String>(1)?), &line) {
+                found.insert(row.get(0)?);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether `text` holds `line` as words: where the line starts or ends with a letter or a digit,
+/// none stands next to it, so it is no quote when it is the end of one word or the start of
+/// another.
+fn holds_whole(text: &str, line: &str) -> bool {
+    let (first, last) = (line.chars().next(), line.chars().next_back());
+    let apart = |next: Option<char>, edge: Option<char>| {
+        !(next.is_some_and(char::is_alphanumeric) && edge.is_some_and(char::is_alphanumeric))
+    };
+    let step = first.map_or(1, char::len_utf8);
+    let mut from = 0;
+    // Every place it stands, those that overlap one another too.
+    while let Some(found) = text[from..].find(line) {
+        let at = from + found;
+        if apart(text[..at].chars().next_back(), first)
+            && apart(text[at + line.len()..].chars().next(), last)
+        {
+            return true;
+        }
+        from = at + step;
+    }
+    false
+}
+
+/// `text` as a quote of it is judged: lower case, one space between words. SQLite reads a NUL as
+/// the end of a string, so it parts words as a space does.
+fn flat(text: &str) -> String {
+    text.replace('\0', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn ids(conn: &Connection, sql: &str, args: [i64; 1]) -> anyhow::Result<Vec<i64>> {

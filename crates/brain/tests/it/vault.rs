@@ -47,6 +47,8 @@ fn after_init_over_a_new_vault_nothing_old_is_shown() {
     for args in [
         &["search", "heron"][..],
         &["due"],
+        // What the index keeps out of the inbox it keeps out by its own vault.
+        &["inbox"],
         &["show", id],
         &["correct", "old.md", "wrong"],
     ] {

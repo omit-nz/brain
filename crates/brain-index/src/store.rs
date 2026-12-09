@@ -1,6 +1,8 @@
 //! brain's own store: vaults, sources, a record per note, what the person told brain about it,
 //! and its history. It is never rebuilt, so it syncs every commit and is copied before a migration.
 
+use std::borrow::Borrow;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,10 +19,10 @@ use rusqlite::{
 use uuid::Uuid;
 
 use crate::db::{self, Durability};
-use crate::files;
 use crate::identity::hashed_path;
 use crate::reindex::new_vault;
 use crate::vaults::{self, Recognised};
+use crate::{files, whatsapp};
 
 /// How often sharing has been turned off.
 const SHARE_OFFS: &str = "share.offs";
@@ -62,6 +64,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/store/0001_store.sql"),
     include_str!("../migrations/store/0002_shown.sql"),
     include_str!("../migrations/store/0003_people.sql"),
+    include_str!("../migrations/store/0004_whatsapp.sql"),
 ];
 
 /// The store does not exist yet: brain is still making it.
@@ -153,6 +156,25 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
 
 pub struct Store {
     pub(crate) conn: Connection,
+    /// The data folder the store is in, where the file of holds is kept.
+    pub(crate) data: PathBuf,
+}
+
+/// A store held from one look to the next. A newer brain may migrate it under the connection, so
+/// it is reached only by asking its version again, and refused as `Store::open` refuses it. A
+/// struct holds a store as this and no other way (a repo rule).
+pub struct Kept<S = Store>(S);
+
+impl<S: Borrow<Store>> Kept<S> {
+    pub fn new(store: S) -> Kept<S> {
+        Kept(store)
+    }
+
+    /// The store, for one look.
+    pub fn look(&self) -> anyhow::Result<&S> {
+        db::version(&self.0.borrow().conn, MIGRATIONS)?;
+        Ok(&self.0)
+    }
 }
 
 impl Store {
@@ -161,14 +183,25 @@ impl Store {
     pub fn open(data: &Path) -> anyhow::Result<Store> {
         let conn = db::open_existing(&data.join(files::STORE), MIGRATIONS, Durability::Full)?
             .ok_or(Updating)?;
-        Ok(Store { conn })
+        let store = Store::with(conn, data)?;
+        store.mend_holds()?;
+        Ok(store)
+    }
+
+    /// The store `conn` is a connection to, in the data folder `data`.
+    fn with(conn: Connection, data: &Path) -> anyhow::Result<Store> {
+        whatsapp::watch(&conn)?;
+        Ok(Store {
+            conn,
+            data: data.to_owned(),
+        })
     }
 
     /// The store as it is, for a caller that must neither make nor migrate it and cannot wait
     /// long: a missing one or one behind is `Updating`, and a lock held past `busy` is an error.
     pub fn open_current(data: &Path, busy: Duration) -> anyhow::Result<Store> {
         let conn = db::open_current(&data.join(files::STORE), MIGRATIONS, busy)?;
-        Ok(Store { conn })
+        Store::with(conn, data)
     }
 
     /// The id of the vault row whose path is `root`, and whether brain made the folder.
@@ -412,21 +445,7 @@ impl Store {
             .map(|g| g.lost)
             .collect();
         for lost in &due {
-            let id = lost.id.to_string();
-            tx.execute(
-                "UPDATE notes SET path = ?1, path_hashed = 1 WHERE id = ?2",
-                params![hashed_path(&lost.path), id],
-            )?;
-            let paths: Vec<(i64, Option<String>, Option<String>)> = tx
-                .prepare("SELECT id, old_path, new_path FROM history WHERE note = ?1")?
-                .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<_, _>>()?;
-            for (row, old, new) in paths {
-                tx.execute(
-                    "UPDATE history SET old_path = ?1, new_path = ?2 WHERE id = ?3",
-                    params![old.as_deref().map(hashed), new.as_deref().map(hashed), row],
-                )?;
-            }
+            hash_paths(&tx, &lost.id.to_string(), |_| true)?;
         }
         tx.commit()?;
         if !due.is_empty() {
@@ -434,6 +453,78 @@ impl Store {
         }
         Ok(due.len())
     }
+
+    /// The records of the vault `vault` that are or were at or under one of `under`.
+    pub fn notes_under(&self, vault: &str, under: &[String]) -> anyhow::Result<Vec<Uuid>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT note, path FROM {PATHS} WHERE vault = ?1 AND path IS NOT NULL"
+        ))?;
+        let rows = st.query_map([vault], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut ids = BTreeSet::new();
+        for row in rows {
+            let (id, path) = row?;
+            if is_under(&path, under) {
+                ids.insert(Uuid::parse_str(&id)?);
+            }
+        }
+        Ok(ids.into_iter().collect())
+    }
+
+    /// Replaces every path at or under one of `under`, in the records of the vault `vault` and
+    /// their history, by its hash. For files a hold deleted, which brain names to nobody.
+    pub fn hash_paths_under(&self, vault: &str, under: &[String]) -> anyhow::Result<()> {
+        let ids = self.notes_under(vault, under)?;
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            hash_paths(&tx, &id.to_string(), |path| is_under(path, under))?;
+        }
+        tx.commit()?;
+        db::forget_wal(&self.conn, "main")
+    }
+}
+
+/// Every path each record is at or was moved from, with the vault the record is of.
+pub(crate) const PATHS: &str = "(SELECT p.note, p.path, s.vault \
+    FROM (SELECT id AS note, path FROM notes UNION ALL SELECT note, old_path FROM history) p \
+    JOIN notes n ON n.id = p.note JOIN sources s ON s.id = n.source)";
+
+/// SQL for: the record `of` is of a file the last pass found.
+pub(crate) fn found(of: &str) -> String {
+    format!("{of}.here = 1 AND {of}.missed = 0")
+}
+
+/// Whether `path` is one of `under` or inside one.
+fn is_under(path: &str, under: &[String]) -> bool {
+    under.iter().any(|under| {
+        path.strip_prefix(under.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+/// Hashes the paths `of` picks in the record `id` and its history.
+fn hash_paths(conn: &Connection, id: &str, of: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    let hash = |path: String| if of(&path) { hashed(&path) } else { path };
+    let path: String =
+        conn.query_row("SELECT path FROM notes WHERE id = ?1", [id], |r| r.get(0))?;
+    if of(&path) {
+        conn.execute(
+            "UPDATE notes SET path = ?1, path_hashed = 1 WHERE id = ?2",
+            params![hashed(&path), id],
+        )?;
+    }
+    let history: Vec<(i64, Option<String>, Option<String>)> = conn
+        .prepare("SELECT id, old_path, new_path FROM history WHERE note = ?1")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (row, old, new) in history {
+        conn.execute(
+            "UPDATE history SET old_path = ?1, new_path = ?2 WHERE id = ?3",
+            params![old.map(hash), new.map(hash), row],
+        )?;
+    }
+    Ok(())
 }
 
 /// `path` hashed, unless it is one already: the history of a record that came back and went
@@ -591,12 +682,16 @@ pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
         drop(conn);
         let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        whatsapp::restored(&conn)?;
         conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![RESTORED_GAP, format!("{} {today}", copy.day)],
         )?;
-        db::seal(conn, &built, &data.join(files::STORE))?;
+        // Held before the store is in place, so no reader finds a held chat's notes unheld.
+        let store = Store::with(conn, data)?;
+        store.mend_holds()?;
+        db::seal(store.conn, &built, &data.join(files::STORE))?;
         let migrated = format!("{}.v", files::building(files::STORE));
         for entry in fs::read_dir(data)? {
             let entry = entry?;

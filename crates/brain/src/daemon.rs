@@ -4,14 +4,13 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use brain::update;
 use brain_index::activity::Activity;
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
@@ -19,10 +18,10 @@ use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
-use brain_platform::dialog::{self, Answer, Ask};
+use brain_platform::dialog::{Ask, SystemWindows, Window, Windows};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{DirId, Lock, is_folder};
-use brain_platform::process;
+use brain_platform::{process, service};
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
@@ -37,7 +36,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage, whatsapp};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -66,6 +65,17 @@ pub fn writer_lock(dirs: &Dirs) -> PathBuf {
 /// Whether a daemon runs. Any writer holds `writer.lock`; only a daemon holds this one.
 pub fn running(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_LOCK))
+}
+
+/// Refuses what only a running daemon can do.
+pub fn must_be_running(dirs: &Dirs) -> anyhow::Result<()> {
+    if !running(dirs) {
+        if service::SUPPORTED {
+            bail!("brain is not running; start it with `brain start`, then ask again");
+        }
+        bail!("brain is not running");
+    }
+    Ok(())
 }
 
 /// The line a pass prints, and `brain index` too.
@@ -111,7 +121,7 @@ struct Asking {
     folder: String,
     /// How often sharing had been turned off when it was asked for.
     offs: u64,
-    answer: Receiver<io::Result<Answer>>,
+    window: Box<dyn Window>,
 }
 
 /// One look at the share requests, which never waits: the open window's answer, or else the next
@@ -124,14 +134,14 @@ fn share_turn(
     open: &mut Option<Asking>,
 ) {
     let outcome = match open.take() {
-        Some(asking) => match asking.answer.try_recv() {
-            Err(TryRecvError::Empty) => {
+        Some(mut asking) => match asking.window.answer() {
+            None => {
                 *open = Some(asking);
                 return;
             }
-            got => match got
-                .context("the window's thread stopped")
-                .and_then(|answer| answered(dirs, &asking, answer?, now))
+            Some(answer) => match answer
+                .map_err(anyhow::Error::from)
+                .and_then(|yes| answered(dirs, &asking, yes.is_some(), now))
                 .transpose()
             {
                 Some(outcome) => outcome,
@@ -184,7 +194,7 @@ fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
     }
 }
 
-/// The window for the waiting request, on a thread of its own, once it is on record as open.
+/// The window for the waiting request, once it is on record as open.
 fn open_window(
     dirs: &Dirs,
     vault: &Vault,
@@ -214,16 +224,16 @@ fn open_window(
         offs,
         window: (title, text, yes),
     } = opened;
-    let (tx, answer) = mpsc::channel();
-    std::thread::spawn(move || {
-        let (text, yes) = (&text, yes);
-        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
-    });
+    let window = SystemWindows.open(&Ask::Confirm {
+        title,
+        text: &text,
+        yes,
+    })?;
     Ok(Some(Asking {
         vault,
         folder,
         offs,
-        answer,
+        window,
     }))
 }
 
@@ -267,11 +277,11 @@ fn on_record(
 fn answered(
     dirs: &Dirs,
     asking: &Asking,
-    answer: Answer,
+    yes: bool,
     now: jiff::Timestamp,
 ) -> anyhow::Result<Option<&'static str>> {
     let result = share::result("yes", now);
-    if answer == Answer::No
+    if !yes
         || !Store::open(&dirs.data)?.grant_share(
             &asking.vault,
             &asking.folder,
@@ -549,12 +559,16 @@ fn serve(
     let mut bridging: Option<JoinHandle<Option<String>>> = None;
     let mut bridge_said = None;
     let mut mark_said = None;
+    let mut tend_said = None;
+    let mut tending = whatsapp::Tending::default();
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
+    // Declared after the writer lock, so it has stopped before the lock is let go.
+    let _whatsapp = whatsapp::start(dirs, &vault);
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
@@ -751,6 +765,13 @@ fn serve(
         }
         if polled {
             last_request = Some(Instant::now());
+            let said = whatsapp::tend(dirs, &vault, &mut idx, &mut tending, clock.now())
+                .err()
+                .map(|e| format!("whatsapp: {e:#}"));
+            if said.is_some() && said != tend_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            tend_said = said;
             // A request left since the look above waits for the next poll, and its pass.
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
@@ -1085,6 +1106,15 @@ mod tests {
     use brain_platform::clock::SystemClock;
     use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
 
+    /// A window nobody has answered.
+    struct Unanswered;
+
+    impl Window for Unanswered {
+        fn answer(&mut self) -> Option<std::io::Result<Option<Vec<usize>>>> {
+            None
+        }
+    }
+
     /// Writes a file in `root`, making its folders.
     fn put(root: &Path, rel: &str) {
         create_dir_private(root).unwrap();
@@ -1187,18 +1217,18 @@ mod tests {
             vault: id,
             folder: String::new(),
             offs: 0,
-            answer: mpsc::channel().1,
+            window: Box::new(Unanswered),
         };
         let shared = || -> Option<String> {
             conn.query_row("SELECT shared_folder FROM vaults", [], |r| r.get(0))
                 .unwrap()
         };
         let now = SystemClock.now();
-        assert!(answered(&dirs, &asking, Answer::Yes, now).is_err());
+        assert!(answered(&dirs, &asking, true, now).is_err());
         assert_eq!(shared(), None);
         assert_eq!(store.meta(share::OPEN).unwrap().as_deref(), Some("yes"));
         conn.execute_batch("DROP TRIGGER stop").unwrap();
-        assert_eq!(answered(&dirs, &asking, Answer::Yes, now).unwrap(), None);
+        assert_eq!(answered(&dirs, &asking, true, now).unwrap(), None);
         assert_eq!(shared().as_deref(), Some(""));
         assert_eq!(store.meta(share::OPEN).unwrap().as_deref(), Some(""));
         assert!(

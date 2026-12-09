@@ -289,6 +289,28 @@ fn a_reported_miss_is_kept_and_listed_newest_first() {
 }
 
 #[test]
+fn a_miss_naming_a_deleted_file_goes_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Activity::open(&dir.path().join("activity.db")).unwrap();
+    let at: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let day = "inbox/whatsapp/Ada/2026-12-01.md";
+    let as_source = Reported {
+        source: day,
+        ..reported("by source", None)
+    };
+    a.report_miss(at, Door::Cli, &as_source).unwrap();
+    a.report_miss(at, Door::Cli, &reported("by shown", Some(day)))
+        .unwrap();
+    a.report_miss(at, Door::Cli, &reported("kept", Some("old.md")))
+        .unwrap();
+
+    a.forget_paths(&[day.to_string()]).unwrap();
+
+    let left: Vec<String> = a.misses().unwrap().into_iter().map(|m| m.query).collect();
+    assert_eq!(left, ["kept"]);
+}
+
+#[test]
 fn an_activity_store_from_before_misses_gains_the_table() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("activity.db");

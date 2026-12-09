@@ -47,7 +47,7 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     conn.execute_batch(&format!(
         "CREATE TEMP VIEW shared_notes AS
-         SELECT n.* FROM main.notes n JOIN store.vaults v ON v.id = {THIS_VAULT}
+         SELECT n.* FROM readable n JOIN store.vaults v ON v.id = {THIS_VAULT}
          WHERE {EFFECTIVE} = 'shared'"
     ))
 }

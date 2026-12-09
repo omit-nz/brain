@@ -250,8 +250,14 @@ impl Scores {
 
 const WEIGHTS: &str = "10.0, 5.0, 1.0";
 
-const MINE: FtsConfig =
-    FtsConfig::new("notes_fts", "notes_content", "notes", "id", "path", WEIGHTS);
+const MINE: FtsConfig = FtsConfig::new(
+    "notes_fts",
+    "notes_content",
+    "readable",
+    "id",
+    "path",
+    WEIGHTS,
+);
 
 const SHARED: FtsConfig = FtsConfig::new(
     "notes_fts",
@@ -548,14 +554,14 @@ impl Index {
     }
 
     /// Within the hits on the question's subject, the newest is placed above the older ones that
-    /// stood above it, each of which is marked. Posts and notes are kept apart: a post never moves
-    /// a note, and the hits keep their judged order otherwise.
+    /// stood above it, each of which is marked. Notes, posts and chat notes are kept apart: a post
+    /// or a chat never moves a note, and the hits keep their judged order otherwise.
     fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()> {
         let subject = self.subject(text, config)?;
-        for posts in [false, true] {
+        for kept_apart in 0..3 {
             let places: Vec<usize> = (0..hits.len())
                 .filter(|&i| {
-                    subject.contains(&hits[i].path) && is_post(Path::new(&hits[i].path)) == posts
+                    subject.contains(&hits[i].path) && kept_apart_of(&hits[i].path) == kept_apart
                 })
                 .collect();
             let said: Vec<Option<Date>> = places.iter().map(|&i| hits[i].said).collect();
@@ -769,5 +775,17 @@ mod tests {
         let fused: HashMap<String, f64> = (0..40).map(|i| (format!("n{i:02}.md"), 0.5)).collect();
         let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
         assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
+    }
+}
+
+/// 0 for the person's own notes, 1 for room posts, 2 for what another person wrote in a chat.
+fn kept_apart_of(path: &str) -> u8 {
+    let path = Path::new(path);
+    if is_post(path) {
+        1
+    } else if path.components().any(|c| c.as_os_str() == "whatsapp") {
+        2
+    } else {
+        0
     }
 }

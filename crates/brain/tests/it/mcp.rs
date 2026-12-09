@@ -206,7 +206,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_one_tools() {
+fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -236,7 +236,8 @@ fn the_server_lists_the_twenty_one_tools() {
             "share",
             "share_off",
             "turn_updating_on",
-            "tutorial"
+            "tutorial",
+            "whatsapp"
         ]
     );
     for t in tools {
@@ -276,6 +277,22 @@ fn the_tool_list_has_share_and_share_off_and_no_other_way_to_grant() {
                 "{t}"
             );
         }
+    }
+}
+
+/// What an assistant reads says to ask in chat before a link, and that only the person's yes in
+/// the window links.
+#[test]
+fn the_tool_and_the_skill_say_a_window_decides_a_whatsapp_link() {
+    let h = indexed(&[]);
+    let r = Mcp::start(&h).request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "whatsapp").unwrap();
+    let skill = include_str!("../../../../plugin/SKILL.md");
+    for text in [tool["description"].as_str().unwrap(), skill] {
+        let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(said.contains("yes there"), "{said}");
+        assert!(!said.contains("not ready"), "{said}");
     }
 }
 
@@ -1811,6 +1828,8 @@ fn no_tool_can_flood_a_session() {
             "report_slip",
             json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
         ),
+        // It takes no text of anyone's.
+        ("whatsapp", json!({"action": "status"})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {

@@ -183,8 +183,8 @@ fn no_ai_holds_the_call_and_asks_nothing() {
 }
 
 #[test]
-fn check_retry_and_drop_ask_nothing_and_are_held() {
-    for action in ["check", "retry", "drop"] {
+fn what_records_no_call_asks_nothing_and_is_held() {
+    for action in ["check", "retry", "drop", "transcribe"] {
         let h = set_up();
         ai(&h, true);
         let out = meet(&h, &[action], "");

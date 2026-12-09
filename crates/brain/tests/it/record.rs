@@ -127,6 +127,27 @@ fn with_no_writer_running_brain_says_how_to_update() {
     );
 }
 
+/// Which inbox notes are kept out only the index knows, so with none the inbox is not read.
+#[test]
+fn inbox_before_an_index_says_it_is_updating() {
+    let h = Home::new();
+    h.init();
+    h.put("0-inbox/mine.md", "my own capture\n");
+    let index = h.home.path().join("data").join(files::INDEX);
+    let _ = fs::remove_file(&index);
+    for args in [&["inbox"][..], &["inbox", "skip", "0-inbox/mine.md"]] {
+        let out = h.run(args);
+
+        assert!(
+            out.contains("brain needs to update its record of your notes"),
+            "{args:?}: {out}"
+        );
+        assert!(!out.contains("the inbox is empty"), "{args:?}: {out}");
+        assert!(h.vault.path().join("0-inbox/mine.md").exists(), "{args:?}");
+    }
+    assert!(!index.exists(), "a reader made an index");
+}
+
 #[test]
 fn search_finds_a_note_after_it_is_renamed_with_no_daemon() {
     let h = Home::new();

@@ -4,7 +4,7 @@
 
 use anyhow::{Context, ensure};
 use brain_index::{Index, Shown};
-use brain_note::{Entry, Place, Vault, holds_secret, is_withheld};
+use brain_note::{Entry, Vault, holds_secret, is_withheld};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use jiff::Timestamp;
@@ -13,6 +13,7 @@ use jiff::civil::Date;
 use crate::config::Config;
 use crate::daemon::writer_lock;
 use crate::import;
+use crate::inbox;
 use crate::offer;
 use crate::sessions::{self, Recorded};
 use brain::fence::{attrs, cut, fence_ref};
@@ -150,18 +151,7 @@ fn stands(
         },
         Err(_) => "cannot be read",
     };
-    let inbox = vault
-        .walk()
-        .filter(|e| {
-            matches!(
-                e,
-                Entry::Note {
-                    place: Place::Inbox,
-                    ..
-                }
-            )
-        })
-        .count();
+    let inbox = inbox::paths(vault, index)?.count();
     let due = index
         .due(&config.me, today)
         .context("counting what is due")?

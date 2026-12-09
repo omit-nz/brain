@@ -96,7 +96,13 @@ const STANDING: &str = "SELECT 1 FROM person_facts d
 
 /// Whether brain may record people going by these names.
 pub fn may_record(store: &Store, names: &[Name], scope: Scope) -> Verdict {
-    match any_declined(&store.conn, names, scope) {
+    may_record_on(&store.conn, names, scope)
+}
+
+/// `may_record` over a connection to the store, for a caller that already has one open, in a
+/// transaction of its own.
+pub(crate) fn may_record_on(conn: &Connection, names: &[Name], scope: Scope) -> Verdict {
+    match any_declined(conn, names, scope) {
         Ok(false) => Verdict::Allow,
         Ok(true) => Verdict::Declined,
         Err(_) => Verdict::Unreadable,
