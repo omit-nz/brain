@@ -19,11 +19,16 @@ use uuid::Uuid;
 use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
+use crate::items::{personal_id, trace_id};
 use crate::reindex::new_vault;
 use crate::vaults::{self, Recognised};
 
 /// How often sharing has been turned off.
 const SHARE_OFFS: &str = "share.offs";
+/// The key item content hashes are taken with, as 64 hex characters.
+const ITEMS_KEY: &str = "items.key";
+/// What a source brain has no row of is told.
+const NO_FEED: &str = "brain has no record of this source";
 /// The days a restored store never saw, as `<the copy's day> <the restore's day>`.
 pub(crate) const RESTORED_GAP: &str = "restored.gap";
 /// The notice the upgrade leaves of the notes a release before the shared folder shared only
@@ -34,8 +39,10 @@ pub const MOVED: &str = "moved";
 /// The notice that a pass cannot tell which folder is the vault, so no note is read until a
 /// person says.
 pub const DOUBT: &str = "doubt";
+/// The notice of the sources that keep failing, are held or flooded.
+pub const SOURCES: &str = "sources";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 3] = [SILENT_SHARED, MOVED, DOUBT];
+pub const NOTICES: [&str; 4] = [SILENT_SHARED, MOVED, DOUBT, SOURCES];
 
 /// A place a notice is said, once at each.
 #[derive(Debug, Clone, Copy)]
@@ -62,6 +69,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/store/0001_store.sql"),
     include_str!("../migrations/store/0002_shown.sql"),
     include_str!("../migrations/store/0003_people.sql"),
+    include_str!("../migrations/store/0004_sources.sql"),
 ];
 
 /// The store does not exist yet: brain is still making it.
@@ -155,6 +163,25 @@ pub struct Store {
     pub(crate) conn: Connection,
 }
 
+/// A source the person added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Feed {
+    pub id: i64,
+    pub name: String,
+    pub personal: bool,
+    pub command: Vec<String>,
+    pub every_mins: u32,
+    pub cursor: Option<String>,
+    /// The brain version that held it as newer than itself.
+    pub held_newer: Option<String>,
+    pub held_restored: bool,
+    pub failed_runs: i64,
+    /// How the last failed run ended.
+    pub last_end: Option<String>,
+    pub flooded: bool,
+    pub last_tried: Option<Timestamp>,
+}
+
 impl Store {
     /// Opens the store in `data`. Only the upgrade and setup make one, so a missing store is
     /// `Updating`, and nothing is made.
@@ -237,16 +264,23 @@ impl Store {
         self.notify(kind, text)
     }
 
-    /// Takes the notice `kind` back, said or not: what it told no longer holds.
+    /// Takes the notice `kind` back, said or not: what it told no longer holds. Nothing is
+    /// written when nothing is held, so a loop that withdraws every turn takes no write lock.
     pub fn withdraw(&self, kind: &str) -> anyhow::Result<()> {
-        self.conn.execute(
-            "DELETE FROM meta WHERE key IN (?1, ?2, ?3)",
-            [
-                notice_key(kind),
-                said_key(kind, Door::Status),
-                said_key(kind, Door::Session),
-            ],
+        let keys = [
+            notice_key(kind),
+            said_key(kind, Door::Status),
+            said_key(kind, Door::Session),
+        ];
+        let held: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key IN (?1, ?2, ?3))",
+            keys.clone(),
+            |r| r.get(0),
         )?;
+        if held {
+            self.conn
+                .execute("DELETE FROM meta WHERE key IN (?1, ?2, ?3)", keys)?;
+        }
         Ok(())
     }
 
@@ -360,6 +394,219 @@ impl Store {
             .optional()?)
     }
 
+    /// The value of `key`, cleared as it is read.
+    pub fn take_meta(&self, key: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "DELETE FROM meta WHERE key = ?1 RETURNING value",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The key every item's content hash is taken with, made once by the store's migration so a
+    /// guessed record cannot be matched by its hash.
+    pub fn item_key(&self) -> anyhow::Result<[u8; 32]> {
+        let hex = self
+            .meta(ITEMS_KEY)?
+            .context("the store holds no items key")?;
+        anyhow::ensure!(
+            hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "the items key is not 64 hex characters"
+        );
+        let mut key = [0; 32];
+        for (byte, i) in key.iter_mut().zip((0..64).step_by(2)) {
+            *byte = u8::from_str_radix(&hex[i..i + 2], 16)?;
+        }
+        Ok(key)
+    }
+
+    pub fn feed(&self, name: &str) -> anyhow::Result<Option<Feed>> {
+        Ok(self.feeds_where("WHERE name = ?1", [name])?.pop())
+    }
+
+    /// Every source, by name.
+    pub fn feeds(&self) -> anyhow::Result<Vec<Feed>> {
+        self.feeds_where("", [])
+    }
+
+    fn feeds_where(&self, filter: &str, args: impl rusqlite::Params) -> anyhow::Result<Vec<Feed>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT id, name, personal, command, every_mins, cursor, held_newer, held_restored,
+                    failed_runs, last_end, flooded, last_tried
+             FROM feeds {filter} ORDER BY name"
+        ))?;
+        let rows = st.query_map(args, |r| {
+            let feed = Feed {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                personal: r.get(2)?,
+                command: Vec::new(),
+                every_mins: r.get(4)?,
+                cursor: r.get(5)?,
+                held_newer: r.get(6)?,
+                held_restored: r.get(7)?,
+                failed_runs: r.get(8)?,
+                last_end: r.get(9)?,
+                flooded: r.get(10)?,
+                last_tried: None,
+            };
+            Ok((
+                feed,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(11)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (mut feed, command, tried) = row?;
+            feed.command = serde_json::from_str(&command)?;
+            feed.last_tried = tried.map(|t| t.parse()).transpose()?;
+            Ok(feed)
+        })
+        .collect()
+    }
+
+    /// Records that a run of the source `feed` started at `now`.
+    pub fn tried(&self, feed: i64, now: Timestamp) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE feeds SET last_tried = ?2 WHERE id = ?1",
+            params![feed, now.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_feed(
+        &self,
+        name: &str,
+        command: &[String],
+        every_mins: u32,
+        personal: bool,
+        now: Timestamp,
+    ) -> anyhow::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO feeds(name, command, every_mins, personal, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                name,
+                serde_json::to_string(command)?,
+                every_mins,
+                personal,
+                now.to_string()
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Lets the source `feed`, held since a restore, run again, on the person's new yes.
+    pub fn lift_restore_hold(&self, feed: i64) -> anyhow::Result<()> {
+        let rows = self
+            .conn
+            .execute("UPDATE feeds SET held_restored = 0 WHERE id = ?1", [feed])?;
+        anyhow::ensure!(rows == 1, NO_FEED);
+        Ok(())
+    }
+
+    /// The ids of the items the source `feed` holds, as held: hashed when it is personal.
+    pub fn source_ids(&self, feed: i64) -> anyhow::Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT source_id FROM items WHERE feed = ?1 ORDER BY source_id")?;
+        let ids = st.query_map([feed], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
+
+    /// Makes the source `feed` personal, as if it had been from the start: no item keeps a title,
+    /// gist or link, and each id is kept hashed with the items key. Nothing, and `false`, when it
+    /// is personal already: its ids are hashed, and hashed again every item would part from its
+    /// next revision. The old words leave the log at once, or when `forget_owed` next runs if a
+    /// reader keeps it.
+    pub fn make_personal(&self, feed: i64) -> anyhow::Result<bool> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let personal: bool =
+            tx.query_row("SELECT personal FROM feeds WHERE id = ?1", [feed], |r| {
+                r.get(0)
+            })?;
+        if personal {
+            return Ok(false);
+        }
+        let key = self.item_key()?;
+        for id in self.source_ids(feed)? {
+            tx.execute(
+                "UPDATE items SET source_id = ?3, title = NULL, gist = NULL, link = NULL
+                 WHERE feed = ?1 AND source_id = ?2",
+                params![feed, id, personal_id(&key, &id)],
+            )?;
+        }
+        tx.execute("UPDATE feeds SET personal = 1 WHERE id = ?1", [feed])?;
+        db::owe_forget(&self.conn)?;
+        tx.commit()?;
+        // A reader keeping the log now leaves the forget owed, to the daemon's next pass.
+        let _ = self.forget_owed();
+        Ok(true)
+    }
+
+    /// Empties the log when a commit still owes it, and then owes nothing.
+    pub fn forget_owed(&self) -> anyhow::Result<()> {
+        db::forget_owed(&self.conn, &["main"])
+    }
+
+    /// Deletes the source `feed` with its items and their keys and points, and owes a purge of
+    /// what traces and misses hold of them: each item's name in a trace, and the start every one
+    /// of its names shares for the misses that quote any. `purges_done` empties the log of what it
+    /// deleted. How many items it held.
+    pub fn remove_feed(&self, feed: i64) -> anyhow::Result<usize> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let name: String = tx
+            .query_row("SELECT name FROM feeds WHERE id = ?1", [feed], |r| r.get(0))
+            .optional()?
+            .context(NO_FEED)?;
+        // A name removed again while its purge is owed owes it once.
+        let owe = |source: String, prefix: bool| {
+            tx.execute(
+                "INSERT OR IGNORE INTO item_purges(source, prefix) VALUES (?1, ?2)",
+                params![source, prefix],
+            )
+        };
+        for id in self.source_ids(feed)? {
+            owe(trace_id(&name, &id), false)?;
+        }
+        owe(trace_id(&name, ""), true)?;
+        tx.execute("DELETE FROM item_measures WHERE feed = ?1", [feed])?;
+        tx.execute(
+            "DELETE FROM item_keys WHERE item IN (SELECT id FROM items WHERE feed = ?1)",
+            [feed],
+        )?;
+        let items = tx.execute("DELETE FROM items WHERE feed = ?1", [feed])?;
+        tx.execute("DELETE FROM feeds WHERE id = ?1", [feed])?;
+        tx.commit()?;
+        Ok(items)
+    }
+
+    /// The purges removed sources owe: with `prefix`, the starts of every name of a source's items,
+    /// else each item's own name.
+    pub fn owed_purges(&self, prefix: bool) -> anyhow::Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT source FROM item_purges WHERE prefix = ?1 ORDER BY source")?;
+        let owed = st.query_map([prefix], |r| r.get(0))?;
+        Ok(owed.collect::<Result<_, _>>()?)
+    }
+
+    /// Lets go of the purges of `sources`, once they are done. The words they left in the log go
+    /// when it is free, and `forget_owed` empties it later if a reader keeps it, which is the error
+    /// returned: the purges are let go all the same.
+    pub fn purges_done(&self, sources: &[String]) -> anyhow::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        for source in sources {
+            tx.execute("DELETE FROM item_purges WHERE source = ?1", [source])?;
+        }
+        db::owe_forget(&self.conn)?;
+        tx.commit()?;
+        self.forget_owed()
+    }
+
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
@@ -428,10 +675,13 @@ impl Store {
                 )?;
             }
         }
-        tx.commit()?;
         if !due.is_empty() {
-            db::forget_wal(&self.conn, "main")?;
+            db::owe_forget(&tx)?;
         }
+        tx.commit()?;
+        // The paths are hashed whether or not the log is emptied now: a reader keeping it leaves
+        // the forget owed, to the daemon's next pass.
+        let _ = self.forget_owed();
         Ok(due.len())
     }
 }
@@ -578,8 +828,9 @@ pub fn set_aside(data: &Path) -> Vec<String> {
 }
 
 /// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's
-/// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
-/// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
+/// schema beside the store and never in `store-copies/`, with no shared folder (spec: "never
+/// restored from a copy") and every source held until a new yes, since the copy may hold a yes
+/// taken back since. The index is kept: a pass drops every row whose record the copy lacks.
 pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
     let built = data.join(files::building(files::STORE));
     for copy in copies(&data.join(files::COPIES))? {
@@ -591,6 +842,7 @@ pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
         drop(conn);
         let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+        conn.execute("UPDATE feeds SET held_restored = 1", [])?;
         conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

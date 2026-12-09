@@ -8,6 +8,8 @@ pub mod db;
 pub mod embed;
 pub mod files;
 pub mod identity;
+mod item_index;
+pub mod items;
 mod links;
 pub mod people;
 pub mod profiles;
@@ -29,6 +31,7 @@ use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
+pub use item_index::{ITEMS_SHOWN, ItemHit};
 pub use reindex::Reindexed;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;

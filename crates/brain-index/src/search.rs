@@ -144,7 +144,7 @@ fn passage(title: &str, body: &str) -> String {
 }
 
 /// Whether a judged note is a hit: it scored at the floor, or a topic's every word is in it.
-fn stands(score: f64, holds_topic: bool) -> bool {
+pub(crate) fn stands(score: f64, holds_topic: bool) -> bool {
     score >= RERANK_FLOOR || holds_topic
 }
 
@@ -223,7 +223,7 @@ impl Scores {
 
     /// The place and score of each of `docs` against `text`, best first. Only a pair not held goes
     /// to the model; one it fails on is left out and not held.
-    fn ranked(&mut self, text: &str, docs: &[(String, String)]) -> Vec<(usize, f64)> {
+    pub(crate) fn ranked(&mut self, text: &str, docs: &[(String, String)]) -> Vec<(usize, f64)> {
         let asked = sha256(text);
         let keys: Vec<Pair> = docs.iter().map(|(_, doc)| (asked, sha256(doc))).collect();
         let new: Vec<usize> = (0..docs.len())
@@ -271,15 +271,15 @@ fn config(scope: Scope) -> &'static FtsConfig {
 }
 
 /// How many fused candidates the kinds filter and the limit choose from.
-const POOL: usize = 200;
+pub(crate) const POOL: usize = 200;
 /// How many of the top the cross-encoder reorders.
-const RERANK_TOP: usize = 30;
+pub(crate) const RERANK_TOP: usize = 30;
 const SEEDS: usize = 5;
 const SNIPPET_CHARS: usize = 200;
 
 /// The `n` notes the rankings put first. Notes they score the same go by path, so a search
 /// lists the same ones every time.
-fn best(fused: HashMap<String, f64>, n: usize) -> Vec<(String, f64)> {
+pub(crate) fn best(fused: HashMap<String, f64>, n: usize) -> Vec<(String, f64)> {
     let mut best: Vec<(String, f64)> = fused.into_iter().collect();
     best.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     best.truncate(n);
@@ -316,6 +316,22 @@ fn stem(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Reranking needs ONNX Runtime; a search that asks for it says so rather than judge nothing.
+pub(crate) fn rerank_runtime() -> anyhow::Result<()> {
+    crate::embed::runtime().context("reranking needs ONNX Runtime")?;
+    Ok(())
+}
+
+/// What the person typed, as the index reads it: SQLite reads a NUL as the end of a string, so it
+/// parts words as a space does.
+pub(crate) fn typed_words(typed: &str) -> String {
+    let words = typed.split(|c: char| c.is_whitespace() || c == '\0');
+    words
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl Index {
     pub fn search(
         &self,
@@ -333,14 +349,9 @@ impl Index {
         scores: &mut Scores,
     ) -> anyhow::Result<Found> {
         if q.rerank {
-            crate::embed::runtime().context("reranking needs ONNX Runtime")?;
+            rerank_runtime()?;
         }
-        // SQLite reads a NUL as the end of a string, so it parts words as a space does.
-        let words = q.text.split(|c: char| c.is_whitespace() || c == '\0');
-        let text = words
-            .filter(|w| !w.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let text = typed_words(q.text);
         if text.is_empty() {
             return Ok(Found {
                 hits: Vec::new(),
@@ -409,51 +420,8 @@ impl Index {
         let config = config(q.scope);
         let items = config.items_table;
         let weights = FusionWeights::default();
-        let mut fused = HashMap::new();
-
-        let mut bm25 = try_fts_bm25_query(&self.conn, text, POOL + 1, config)?;
-        // A tie across the cut is cut in row order, so every match is read then, and only then:
-        // a loose search matches most of a vault.
-        if bm25.len() > POOL && bm25[POOL - 1].2 == bm25[POOL].2 {
-            bm25 = try_fts_bm25_query(&self.conn, text, i64::MAX as usize, config)?;
-        }
-        // Equal word scores arrive in row order; a rank lane goes by path as the fused one does.
-        bm25.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.1.cmp(&b.1)));
-        bm25.truncate(POOL);
-        found.words = !bm25.is_empty();
-        add_weighted_rrf(
-            &mut fused,
-            weights.bm25,
-            bm25.iter().map(|(_, p, _)| p.as_str()),
-        );
-
-        if let Some(provider) = provider {
-            let qv = provider.embed_query(text)?;
-            let mut st = self.conn.prepare(&format!(
-                "SELECT n.path, v.data FROM vectors v JOIN {items} n ON n.text_hash = v.text_hash
-                 WHERE v.model = ?1 AND v.recipe = ?2"
-            ))?;
-            let mut scored: Vec<(String, f32)> = st
-                .query_map(params![provider.config().model_id, RECIPE], |r| {
-                    let data: Vec<u8> = r.get(1)?;
-                    let v: Vec<f32> = data
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|b| f32::from_le_bytes(*b))
-                        .collect();
-                    Ok((r.get(0)?, dot_product(&qv, &v)))
-                })?
-                .collect::<Result<_, _>>()?;
-            // Copies of a text tie here too, and go by path like every other tie.
-            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            scored.truncate(POOL);
-            add_weighted_rrf(
-                &mut fused,
-                weights.vec,
-                scored.iter().map(|(p, _)| p.as_str()),
-            );
-        }
+        let (words, mut fused) = self.lanes(text, provider, config)?;
+        found.words = words;
 
         let seeds: Vec<String> = best(fused.clone(), SEEDS)
             .into_iter()
@@ -510,6 +478,64 @@ impl Index {
 
         found.hits = hits;
         Ok((found, judged))
+    }
+
+    /// The ranking the words of `text` and, with a provider, its vectors give the rows of
+    /// `config`'s table, each by `config`'s path column, fused; and whether any word matched.
+    pub(crate) fn lanes(
+        &self,
+        text: &str,
+        provider: Option<&dyn EmbeddingProvider>,
+        config: &FtsConfig,
+    ) -> anyhow::Result<(bool, HashMap<String, f64>)> {
+        let (items, path) = (config.items_table, config.path_column);
+        let weights = FusionWeights::default();
+        let mut fused = HashMap::new();
+
+        let mut bm25 = try_fts_bm25_query(&self.conn, text, POOL + 1, config)?;
+        // A tie across the cut is cut in row order, so every match is read then, and only then:
+        // a loose search matches most of a vault.
+        if bm25.len() > POOL && bm25[POOL - 1].2 == bm25[POOL].2 {
+            bm25 = try_fts_bm25_query(&self.conn, text, i64::MAX as usize, config)?;
+        }
+        // Equal word scores arrive in row order; a rank lane goes by path as the fused one does.
+        bm25.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.1.cmp(&b.1)));
+        bm25.truncate(POOL);
+        let words = !bm25.is_empty();
+        add_weighted_rrf(
+            &mut fused,
+            weights.bm25,
+            bm25.iter().map(|(_, p, _)| p.as_str()),
+        );
+
+        if let Some(provider) = provider {
+            let qv = provider.embed_query(text)?;
+            let mut st = self.conn.prepare(&format!(
+                "SELECT n.{path}, v.data FROM vectors v JOIN {items} n ON n.text_hash = v.text_hash
+                 WHERE v.model = ?1 AND v.recipe = ?2"
+            ))?;
+            let mut scored: Vec<(String, f32)> = st
+                .query_map(params![provider.config().model_id, RECIPE], |r| {
+                    let data: Vec<u8> = r.get(1)?;
+                    let v: Vec<f32> = data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
+                        .collect();
+                    Ok((r.get(0)?, dot_product(&qv, &v)))
+                })?
+                .collect::<Result<_, _>>()?;
+            // Copies of a text tie here too, and go by path like every other tie.
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            scored.truncate(POOL);
+            add_weighted_rrf(
+                &mut fused,
+                weights.vec,
+                scored.iter().map(|(p, _)| p.as_str()),
+            );
+        }
+        Ok((words, fused))
     }
 
     /// The paths in the scope's view holding the two rarest words of `text` that name something,

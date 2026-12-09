@@ -33,7 +33,8 @@ impl Name {
 }
 
 /// The folding names are matched by, with what is neither a letter nor a digit written as
-/// `other` gives it.
+/// `other` gives it. A change here must check the stored `person_names` or ship a migration: a
+/// held name that comes to fold to nothing fails every source's run.
 pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
     let bare: String = raw.nfkd().filter(|c| !is_combining_mark(*c)).collect();
     // Lower, upper, lower: each capital and small spelling of a letter ends at one.
@@ -58,11 +59,10 @@ pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
     folded
 }
 
-/// A letter that is not a modifier (an okina is an apostrophe to the person typing it), or a
-/// digit. The Hangul fillers are letters that show as nothing.
+/// A letter that is not a modifier or a filler, or a digit.
 fn is_name_char(c: char) -> bool {
     use GeneralCategory::*;
-    !matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+    !is_silent(c)
         && matches!(
             get_general_category(c),
             UppercaseLetter
@@ -73,4 +73,13 @@ fn is_name_char(c: char) -> bool {
                 | LetterNumber
                 | OtherNumber
         )
+}
+
+/// What folding drops that never parts a word: a modifier letter (an okina is an apostrophe to
+/// the person typing it), a Hangul filler, or a format character (a zero-width space, a soft
+/// hyphen, a joiner). Each shows as nothing or as part of a letter.
+pub fn is_silent(c: char) -> bool {
+    use GeneralCategory::*;
+    matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+        || matches!(get_general_category(c), ModifierLetter | Format)
 }

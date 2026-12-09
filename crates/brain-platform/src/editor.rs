@@ -4,6 +4,8 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+use crate::process::spawn_alone;
+
 const OPEN: &str = "/usr/bin/open";
 
 /// Opens `file` in TextEdit, named because the default app for markdown can be an editor with an
@@ -19,10 +21,7 @@ pub fn open_text(instead: Option<&Path>, file: &Path) -> io::Result<()> {
             ));
         }
     };
-    let status = Command::new(program)
-        .args(["-a", "TextEdit"])
-        .arg(file)
-        .status()?;
+    let status = spawn_alone(Command::new(program).args(["-a", "TextEdit"]).arg(file))?.wait()?;
     if status.success() {
         Ok(())
     } else {

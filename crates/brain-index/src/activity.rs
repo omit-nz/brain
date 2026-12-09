@@ -362,6 +362,23 @@ impl Activity {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Removes every miss that holds any of `prefixes` in what was reported, with no copy left in
+    /// the log. How many.
+    pub fn purge_misses(&self, prefixes: &[String]) -> anyhow::Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut purged = 0;
+        for prefix in prefixes {
+            purged += tx.execute(
+                "DELETE FROM misses WHERE instr(query, ?1) OR instr(expected, ?1)
+                   OR instr(truth, ?1) OR instr(source, ?1) OR instr(shown, ?1)",
+                [prefix],
+            )?;
+        }
+        tx.commit()?;
+        db::forget_wal(&self.conn, "main")?;
+        Ok(purged)
+    }
+
     /// Every reported miss, newest first.
     pub fn misses(&self) -> anyhow::Result<Vec<Miss>> {
         let mut st = self.conn.prepare(

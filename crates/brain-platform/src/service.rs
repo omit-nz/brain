@@ -3,9 +3,10 @@
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::fs::{Privacy, create_dir_private, write_atomic};
+use crate::process::spawn_alone;
 
 pub const LABEL: &str = "nz.omit.brain";
 
@@ -172,7 +173,14 @@ impl Launchctl {
     }
 
     fn run(&self, args: &[&str]) -> io::Result<()> {
-        let out = Command::new(&self.program).args(args).output()?;
+        let out = spawn_alone(
+            Command::new(&self.program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )?
+        .wait_with_output()?;
         if out.status.success() {
             Ok(())
         } else {

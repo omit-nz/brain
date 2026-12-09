@@ -14,6 +14,7 @@ use ll_core::rerank::rerank;
 use ll_core::scoring::fts_escape_or;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
+use crate::db::LogKept;
 pub use crate::db::Newer;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
@@ -947,6 +948,8 @@ fn remove(conn: &Connection, ids: &[i64]) -> anyhow::Result<usize> {
 
 /// Folds the log into the store and empties it; false when another connection kept it.
 fn clear_log(conn: &Connection) -> anyhow::Result<bool> {
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-    Ok(busy == 0)
+    match db::forget_wal(conn, "main") {
+        Err(e) if e.is::<LogKept>() => Ok(false),
+        cleared => cleared.map(|()| true),
+    }
 }

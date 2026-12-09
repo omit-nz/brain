@@ -41,6 +41,11 @@ impl Dirs {
     }
 }
 
+/// The person's home folder, which is not brain's: the one their own programs read.
+pub fn home_folder() -> anyhow::Result<PathBuf> {
+    std::env::home_dir().context("this computer names no home folder")
+}
+
 pub fn parse_brain_home(value: &str) -> anyhow::Result<PathBuf> {
     let path = PathBuf::from(value);
     if !path.is_absolute() {

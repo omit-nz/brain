@@ -15,6 +15,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 pub const INDEX_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/index2/0001_index.sql"),
     include_str!("../migrations/index2/0002_drop_unscoped_view.sql"),
+    include_str!("../migrations/index2/0003_items.sql"),
 ];
 
 /// How hard a database holds what it is told. `Full` is for what brain cannot read again from
@@ -48,7 +49,7 @@ pub fn open(
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
     let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-    conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
+    conn.pragma_update(None, "busy_timeout", busy_ms() as i64)?;
     use_wal(&conn)?;
     let sync = match durability {
         Durability::Normal => "NORMAL",
@@ -262,17 +263,81 @@ fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
 
 pub(crate) const BUSY_MS: u64 = 5000;
 
+/// The milliseconds a lock is waited for: `BUSY_MS`, or in a debug build what a test sets
+/// `BRAIN_TEST_BUSY_MS` to, so one that holds a reader on a log does not wait out five seconds at
+/// each forget.
+pub(crate) fn busy_ms() -> u64 {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("BRAIN_TEST_BUSY_MS").ok()?.parse().ok())
+        .flatten()
+        .unwrap_or(BUSY_MS)
+}
+
 /// Writes `schema`'s WAL into its database and empties it, so rows deleted with secure_delete
-/// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
-/// the next call empties it.
+/// leave no copy in it. A reader still holding an older snapshot keeps the WAL past the busy
+/// timeout, which SQLite reports in the first column rather than as an error: it is an error
+/// here, [`LogKept`], so the caller tries again or says what the log still holds.
 pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
-    conn.query_row(
+    let busy: i64 = conn.query_row(
         &format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)"),
         [],
-        |_| Ok(()),
+        |r| r.get(0),
+    )?;
+    if busy != 0 {
+        bail!(LogKept(schema.to_owned()));
+    }
+    Ok(())
+}
+
+/// Set in a database's `meta` while a commit's deletes may still be in the logs of `schemas`,
+/// until `forget_owed` has emptied them.
+const FORGET_OWED: &str = "log.forget_owed";
+
+/// Owes the logs a forget, in the commit of `conn`'s `main` that deletes the words: whatever
+/// follows the commit, a stop or a reader keeping a log, leaves the forget for `forget_owed`.
+pub fn owe_forget(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO main.meta(key, value) VALUES (?1, '')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [FORGET_OWED],
     )?;
     Ok(())
 }
+
+/// Empties the logs of `schemas` when a commit still owes them, and then owes nothing. Each is
+/// tried whichever a reader keeps, and the first error is returned with the forget still owed.
+pub fn forget_owed(conn: &Connection, schemas: &[&str]) -> anyhow::Result<()> {
+    let owed: Option<String> = conn
+        .query_row(
+            "SELECT value FROM main.meta WHERE key = ?1",
+            [FORGET_OWED],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if owed.is_none() {
+        return Ok(());
+    }
+    let forgot: Vec<_> = schemas.iter().map(|s| forget_wal(conn, s)).collect();
+    forgot.into_iter().collect::<anyhow::Result<()>>()?;
+    conn.execute("DELETE FROM main.meta WHERE key = ?1", [FORGET_OWED])?;
+    Ok(())
+}
+
+/// A log a reader kept: what was deleted is gone from the schema's tables and still in its log.
+#[derive(Debug)]
+pub struct LogKept(pub String);
+
+impl std::fmt::Display for LogKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a reader kept the log of {}, so what was deleted is still in it",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for LogKept {}
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
 /// the same moment with SQLITE_BUSY at once rather than waiting. WAL is kept in the file, so that

@@ -1,0 +1,138 @@
+{
+  "now": "2026-12-07T12:20:00Z",
+  "start": "2026-12-07T08:00:00Z",
+  "project": "shop",
+  "issues": [
+    {
+      "link": "<https://errors.example.com/api/0/projects/acme/shop/issues/?&cursor=0:0:1>; rel=\"previous\"; results=\"false\"; cursor=\"0:0:1\", <https://errors.example.com/api/0/projects/acme/shop/issues/?&cursor=0:1:0>; rel=\"next\"; results=\"true\"; cursor=\"0:1:0\"",
+      "body": [
+        {
+          "id": "4812",
+          "shortId": "SHOP-1F",
+          "title": "TypeError for ana@customer.example in checkout",
+          "culprit": "checkout.submit",
+          "permalink": "https://errors.example.com/organizations/acme/issues/4812/",
+          "level": "error",
+          "status": "unresolved",
+          "count": "215",
+          "userCount": 14,
+          "firstSeen": "2026-12-05T16:02:11.482113Z",
+          "lastSeen": "2026-12-07T10:41:07.120934Z",
+          "project": {
+            "id": "3",
+            "name": "Shop",
+            "slug": "shop"
+          },
+          "lastRelease": {
+            "version": "shop@1.4.2"
+          }
+        }
+      ]
+    },
+    {
+      "link": "<https://errors.example.com/api/0/projects/acme/shop/issues/?&cursor=0:0:1>; rel=\"previous\"; results=\"true\"; cursor=\"0:0:1\", <https://errors.example.com/api/0/projects/acme/shop/issues/?&cursor=0:2:0>; rel=\"next\"; results=\"false\"; cursor=\"0:2:0\"",
+      "body": [
+        {
+          "id": "4830",
+          "shortId": "SHOP-1G",
+          "title": "Timeout calling the payment service",
+          "culprit": "payments.charge",
+          "permalink": "https://errors.example.com/organizations/acme/issues/4830/",
+          "level": "warning",
+          "status": "unresolved",
+          "count": "7",
+          "userCount": 0,
+          "firstSeen": "2026-12-07T10:20:00.000000Z",
+          "lastSeen": "2026-12-07T11:55:30.250000Z",
+          "project": {
+            "id": "3",
+            "name": "Shop",
+            "slug": "shop"
+          }
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "shop@1.4.2": {
+      "data": [
+        [
+          1796630400,
+          [
+            {
+              "count": 3
+            }
+          ]
+        ],
+        [
+          1796634000,
+          [
+            {
+              "count": 0
+            }
+          ]
+        ],
+        [
+          1796637600,
+          [
+            {
+              "count": 212
+            }
+          ]
+        ],
+        [
+          1796641200,
+          [
+            {
+              "count": 0
+            }
+          ]
+        ],
+        [
+          1796644800,
+          [
+            {
+              "count": 4
+            }
+          ]
+        ]
+      ],
+      "order": 0,
+      "isMetricsData": false,
+      "start": 1796630400,
+      "end": 1796648400
+    },
+    "shop@1.4.3": {
+      "data": [
+        [
+          1796637600,
+          [
+            {
+              "count": 5
+            }
+          ]
+        ],
+        [
+          1796641200,
+          [
+            {
+              "count": 2
+            }
+          ]
+        ],
+        [
+          1796644800,
+          [
+            {
+              "count": 1
+            }
+          ]
+        ]
+      ],
+      "order": 1,
+      "isMetricsData": false,
+      "start": 1796630400,
+      "end": 1796648400
+    }
+  }
+}

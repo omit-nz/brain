@@ -64,6 +64,11 @@ impl Verdicts {
         Ok(self.conn.busy_timeout(PATIENT)?)
     }
 
+    /// Empties the log, so what a purge deleted leaves no copy in it.
+    pub(crate) fn forget_wal(&self) -> anyhow::Result<()> {
+        db::forget_wal(&self.conn, "main")
+    }
+
     pub fn insert(&mut self, row: &Row) -> anyhow::Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(

@@ -1,7 +1,8 @@
-//! Scans of the repo's own source: platform code, file writes and the clock each live in one place,
-//! and crates depend only downward. Each scan is a function over files read in, so a fixture can
-//! show it fails on a violation.
+//! Scans of the repo's own source: platform code, file writes, the clock and child starts each live
+//! in one place, and crates depend only downward. Each scan is a function over files read in, so a
+//! fixture can show it fails on a violation.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,7 @@ const VAULT_RS: &str = "crates/brain-note/src/vault.rs";
 const PLATFORM: &str = "brain-platform";
 const FS_RS: &str = "crates/brain-platform/src/fs.rs";
 const CLOCK_RS: &str = "crates/brain-platform/src/clock.rs";
+const PROCESS_RS: &str = "crates/brain-platform/src/process.rs";
 
 /// One production source file: its crate, its path from the repo root with `/`, and its text.
 struct Source {
@@ -564,6 +566,201 @@ fn clippy_disallows_every_clock_read() {
     }
 }
 
+/// The names a file binds to a `Command`: a `let` that holds `Command::new(` before its `;`,
+/// and `c: Command` or `c: &mut Command` with any path before the type, as a parameter or a
+/// field.
+fn command_names(text: &str) -> Vec<&str> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut names = Vec::new();
+    for (at, _) in text.match_indices("let ") {
+        let statement = text[at..].split(';').next().unwrap_or_default();
+        if !text[..at].ends_with(word) && statement.contains("Command::new(") {
+            let name = text[at + "let ".len()..].trim_start_matches("mut ");
+            names.push(&name[..name.len() - name.trim_start_matches(word).len()]);
+        }
+    }
+    for line in text.lines() {
+        for (at, _) in line.match_indices("Command") {
+            let mut before = &line[..at];
+            while let Some(path) = before.strip_suffix("::") {
+                before = path.trim_end_matches(word);
+            }
+            let before = before.trim_end_matches("mut ").trim_end_matches('&');
+            if let Some(head) = before.strip_suffix(": ") {
+                names.push(&head[head.trim_end_matches(word).len()..]);
+            }
+        }
+    }
+    names
+}
+
+/// Where each `.spawn(`, `.output(` or `.status(` stands on the chain of calls that starts at
+/// `at`, and any link the scan cannot read to its close, so no run hides past it. A comment
+/// between two links is passed over.
+fn runs_on(text: &str, mut at: usize, runs: &mut BTreeSet<usize>) {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    loop {
+        let mut rest = text[at..].trim_start();
+        while let Some(comment) = rest.strip_prefix("//") {
+            rest = comment
+                .split_once('\n')
+                .map_or("", |(_, next)| next)
+                .trim_start();
+        }
+        let Some(link) = rest.strip_prefix('.').or_else(|| rest.strip_prefix("::")) else {
+            return;
+        };
+        let args = link.trim_start_matches(word);
+        if !args.starts_with('(') {
+            return;
+        }
+        let end = text.len() - args.len() + argument(args).len() + 1;
+        if end > text.len()
+            || ["spawn", "output", "status"].contains(&&link[..link.len() - args.len()])
+        {
+            runs.insert(text.len() - rest.len());
+        }
+        at = end.min(text.len());
+    }
+}
+
+/// Children started outside `spawn_alone`, which starts each one alone so none holds another's
+/// pipes open: a `.spawn()`, `.output()` or `.status()` on a chain of calls that starts at
+/// `Command::new(..)` or at a name the file binds to a `Command`. Another type's `status()` is on
+/// no such chain, so it passes. It reads text, so these get past it: a `Command` one function
+/// returns and its caller runs; a name bound again (`let c = &mut command;` or
+/// `let c = command.arg(x);`, then `c.status()`); a run in path form
+/// (`Command::output(&mut c)`); and a raw string holding a `"` and a `)`, which can end an
+/// argument early.
+fn unguarded_spawns(sources: &[Source]) -> Vec<String> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for s in sources {
+        let text = &s.text;
+        let mut runs = BTreeSet::new();
+        for (at, _) in text.match_indices("Command::new(") {
+            runs_on(text, at + "Command".len(), &mut runs);
+        }
+        for name in command_names(text) {
+            for (at, _) in text.match_indices(name) {
+                if !text[..at].ends_with(word) {
+                    runs_on(text, at + name.len(), &mut runs);
+                }
+            }
+        }
+        let alone = text
+            .find("fn spawn_alone(")
+            .filter(|_| s.path == PROCESS_RS)
+            .and_then(|start| Some(start..start + text[start..].find("\n}")?));
+        for at in runs {
+            if !alone.as_ref().is_some_and(|body| body.contains(&at)) {
+                let line = text[..at].matches('\n').count() + 1;
+                out.push(format!(
+                    "{}:{line}: a child started outside spawn_alone in {PROCESS_RS}",
+                    s.path
+                ));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_child_starts_through_spawn_alone() {
+    assert_eq!(unguarded_spawns(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn the_spawn_scan_catches_every_run_and_no_other_status() {
+    let alone = "pub fn spawn_alone(command: &mut Command) -> io::Result<Child> {\n    \
+                 command.spawn()\n}\n";
+    let elsewhere = format!("{alone}fn other(c: &mut Command) {{ c.spawn() }}");
+    let runs = [
+        (
+            "crates/brain/src/a.rs",
+            "Command::new(\"x\").arg(y).output()",
+        ),
+        (
+            "crates/brain/src/a.rs",
+            "std::process::Command::new(p)\n    .args(a)\n    // why\n    .status()",
+        ),
+        (
+            "crates/brain/src/a.rs",
+            "let mut run = Command::new(p);\nrun.stdin(Stdio::null());\nrun.spawn()",
+        ),
+        (
+            "crates/brain/src/a.rs",
+            "let mut run =\n    Command::new(p);\nrun.spawn()",
+        ),
+        (
+            "crates/brain/src/a.rs",
+            "fn go() { let mut c = Command::new(p); c.spawn() }",
+        ),
+        (
+            "crates/brain/src/a.rs",
+            "fn claude(command: &mut Command) {\n    command.status();\n}",
+        ),
+        (
+            "crates/brain/src/a.rs",
+            "fn go(c: &mut std::process::Command) { c.output() }",
+        ),
+        (
+            "crates/brain/src/a.rs",
+            "struct S { cmd: Command }\nself.cmd.spawn()",
+        ),
+        // A raw string is not read, so the call holding it counts as a run.
+        (
+            "crates/brain/src/a.rs",
+            "Command::new(p).arg(r#\"say \"(\"#).output()",
+        ),
+        // spawn_alone's own start is let through only in process.rs, and only inside it.
+        ("crates/brain/src/a.rs", alone),
+        (PROCESS_RS, &elsewhere),
+    ];
+    for (path, code) in runs {
+        let fixture = [src("brain", path, code)];
+        assert_eq!(unguarded_spawns(&fixture).len(), 1, "{code}");
+    }
+    let fine = [
+        src("brain-platform", PROCESS_RS, alone),
+        src(
+            "brain",
+            "crates/brain/src/a.rs",
+            "let out = spawn_alone(Command::new(p).stdin(Stdio::null()))?.wait_with_output()?;\n\
+             if out.status.success() {}",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/b.rs",
+            "let mut run = Command::new(p);\n\
+             let run = spawn_alone(&mut run)?.wait_with_output()?;\nif run.status.success() {}",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/c.rs",
+            "fn start(command: &mut Command) -> io::Result<Child> { spawn_alone(command) }\n\
+             let response = agent.get(url).call()?;\nlet code = response.status();\n\
+             subcommand.status();\nRefused::TooLarge.status();",
+        ),
+        // `let ` ending a word binds nothing.
+        src(
+            "brain",
+            "crates/brain/src/e.rs",
+            "let wallet = Command::new(p);\nspawn_alone(&mut wallet)?;\n\
+             let code = reply(x).status();",
+        ),
+        // A parenthesis in a literal is text, not the end of an argument.
+        src(
+            "brain",
+            "crates/brain/src/d.rs",
+            "let mut say = Command::new(\"osascript\");\nsay.args([\"-e\", \"say (\\\"hi\"]);\n\
+             spawn_alone(&mut say)?;\nlet mut run = Command::new(p);\n\
+             run.args(line.split('('));\nspawn_alone(&mut run)?;",
+        ),
+    ];
+    assert_eq!(unguarded_spawns(&fine), Vec::<String>::new());
+}
+
 #[test]
 fn layers_point_down() {
     assert_eq!(layers(&repo_manifests()), Vec::<String>::new());
@@ -614,10 +811,12 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
 /// Windows disks ignore case, so `Working-Memory/` is the memory folder.
 const FOLDERS: &[&str] = &["inbox", "private", "archive", "memory"];
 
-/// What stands inside the parenthesis that opens at the start of `rest`.
+/// What stands inside the parenthesis that opens at the start of `rest`; a parenthesis in a string
+/// or a character literal is text.
 fn argument(rest: &str) -> &str {
     let mut depth = 0;
-    for (i, c) in rest.char_indices() {
+    let mut chars = rest.char_indices();
+    while let Some((i, c)) = chars.next() {
         match c {
             '(' => depth += 1,
             ')' => {
@@ -625,6 +824,20 @@ fn argument(rest: &str) -> &str {
                 if depth == 0 {
                     return &rest[..i];
                 }
+            }
+            '"' => {
+                while let Some((_, c)) = chars.next() {
+                    match c {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '\'' if rest[i + 1..].chars().nth(1) == Some('\'') => {
+                chars.nth(1);
             }
             _ => {}
         }

@@ -1,6 +1,9 @@
 //! Apple code signatures, which a Mac checks before it runs code.
 
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+use crate::process::spawn_alone;
 
 /// Whether this platform checks a release's code signatures before an update installs it: macOS
 /// does; no other platform yet.
@@ -18,11 +21,16 @@ pub fn developer_id(team: &str) -> String {
 /// Whether `file` is signed as `requirement` asks (`codesign --verify --strict -R`); the error is
 /// codesign's own reason.
 pub fn check(file: &Path, requirement: &str) -> Result<(), String> {
-    let out = std::process::Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict", &format!("-R={requirement}")])
-        .arg(file)
-        .output()
-        .map_err(|e| format!("codesign could not run: {e}"))?;
+    let out = spawn_alone(
+        Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", &format!("-R={requirement}")])
+            .arg(file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .and_then(Child::wait_with_output)
+    .map_err(|e| format!("codesign could not run: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {

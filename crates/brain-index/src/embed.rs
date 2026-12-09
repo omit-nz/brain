@@ -1,5 +1,5 @@
-//! Note embeddings. A batch that fails is retried a note at a time, so one note the model cannot
-//! take is marked failed on its own; when every note fails and the embedder also refuses a
+//! Note and item embeddings. A batch that fails is retried a text at a time, so one text the model
+//! cannot take is marked failed on its own; when every text fails and the embedder also refuses a
 //! known-good text, the embedder is blamed and nothing is marked, so the queue resumes once it
 //! works again.
 
@@ -206,6 +206,18 @@ pub fn tokens() -> anyhow::Result<TokenCount> {
     token_counter(&ensure_model()?.1)
 }
 
+/// A text that is owed a vector, and the row it is owed to.
+struct Pending {
+    hash: Vec<u8>,
+    text: String,
+    owner: Owner,
+}
+
+enum Owner {
+    Note { id: i64, path: String },
+    Item { key: String },
+}
+
 impl Index {
     /// After a pass, takes over the vectors of `model` that the index in the data folder `data`
     /// holds for text some note here holds, so what did not change is not embedded again. A
@@ -267,6 +279,47 @@ impl Index {
         self.embed_rounds(provider, batch, 1, today)
     }
 
+    /// The next `batch` texts owed a vector: the newest notes first (one with no mtime was saved
+    /// moments ago), and items only once no note is left.
+    fn pending(&self, batch: usize) -> anyhow::Result<Vec<Pending>> {
+        let mut st = self.conn.prepare(
+            "SELECT n.id, n.path, n.text_hash, c.title, c.tags, c.body
+             FROM notes n JOIN notes_content c USING (id)
+             WHERE n.embedded = 0
+             ORDER BY n.mtime_ns < 0 DESC, n.mtime_ns DESC, n.id LIMIT ?1",
+        )?;
+        let notes: Vec<Pending> = st
+            .query_map([batch as i64], |r| {
+                Ok(Pending {
+                    hash: r.get(2)?,
+                    text: input(
+                        &r.get::<_, String>(3)?,
+                        &r.get::<_, String>(4)?,
+                        &r.get::<_, String>(5)?,
+                    ),
+                    owner: Owner::Note {
+                        id: r.get(0)?,
+                        path: r.get(1)?,
+                    },
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        if !notes.is_empty() {
+            return Ok(notes);
+        }
+        let mut st = self.conn.prepare(
+            "SELECT key, text_hash, words FROM item_words WHERE embedded = 0 ORDER BY key LIMIT ?1",
+        )?;
+        let items = st.query_map([batch as i64], |r| {
+            Ok(Pending {
+                hash: r.get(1)?,
+                text: r.get(2)?,
+                owner: Owner::Item { key: r.get(0)? },
+            })
+        })?;
+        Ok(items.collect::<Result<_, _>>()?)
+    }
+
     fn embed_rounds(
         &mut self,
         provider: &dyn EmbeddingProvider,
@@ -276,14 +329,19 @@ impl Index {
     ) -> anyhow::Result<Embedded> {
         let model = provider.config().model_id.clone();
         let mut out = Embedded::default();
-        // Search reads only this model's vectors, so a note with none of its own is pending.
-        self.conn.execute(
-            "UPDATE notes SET embedded = 0
-             WHERE embedded = 1 AND NOT EXISTS (
-                 SELECT 1 FROM vectors v
-                 WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash)",
-            params![model, RECIPE],
-        )?;
+        // Search reads only this model's vectors, so a note or an item with none of its own is
+        // pending.
+        for table in ["notes", "item_words"] {
+            self.conn.execute(
+                &format!(
+                    "UPDATE {table} SET embedded = 0
+                     WHERE embedded = 1 AND NOT EXISTS (
+                         SELECT 1 FROM vectors v
+                         WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = {table}.text_hash)"
+                ),
+                params![model, RECIPE],
+            )?;
+        }
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES ('model', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -291,31 +349,11 @@ impl Index {
         )?;
         let today = today.to_string();
         for _ in 0..rounds {
-            let pending: Vec<(i64, String, Vec<u8>, String)> = {
-                let mut st = self.conn.prepare(
-                    "SELECT n.id, n.path, n.text_hash, c.title, c.tags, c.body
-                     FROM notes n JOIN notes_content c USING (id)
-                     WHERE n.embedded = 0
-                     ORDER BY n.mtime_ns < 0 DESC, n.mtime_ns DESC, n.id LIMIT ?1",
-                )?;
-                st.query_map([batch as i64], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        input(
-                            &r.get::<_, String>(3)?,
-                            &r.get::<_, String>(4)?,
-                            &r.get::<_, String>(5)?,
-                        ),
-                    ))
-                })?
-                .collect::<Result<_, _>>()?
-            };
+            let pending = self.pending(batch)?;
             if pending.is_empty() {
                 break;
             }
-            let texts: Vec<String> = pending.iter().map(|(_, _, _, t)| t.clone()).collect();
+            let texts: Vec<String> = pending.iter().map(|p| p.text.clone()).collect();
             let results: Vec<Result<Vec<f32>, String>> = match embed(provider, &texts) {
                 Ok(vecs) => vecs.into_iter().map(Ok).collect(),
                 Err(batch_err) => {
@@ -339,7 +377,7 @@ impl Index {
                 }
             };
             let tx = self.conn.transaction()?;
-            for ((id, path, text_hash, _), result) in pending.iter().zip(results) {
+            for (Pending { hash, owner, .. }, result) in pending.iter().zip(results) {
                 match result {
                     Ok(v) => {
                         let data: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -348,33 +386,55 @@ impl Index {
                              VALUES (?1, ?2, ?3, ?4, ?5)
                              ON CONFLICT(model, recipe, text_hash)
                              DO UPDATE SET data = excluded.data, used = excluded.used",
-                            params![model, RECIPE, text_hash, data, today],
+                            params![model, RECIPE, hash, data, today],
                         )?;
-                        tx.execute(
-                            "UPDATE notes SET embedded = 1 WHERE text_hash = ?1",
-                            [text_hash],
-                        )?;
-                        tx.execute("DELETE FROM skipped WHERE path = ?1", [path])?;
+                        match owner {
+                            Owner::Note { path, .. } => {
+                                tx.execute(
+                                    "UPDATE notes SET embedded = 1 WHERE text_hash = ?1",
+                                    [hash],
+                                )?;
+                                tx.execute("DELETE FROM skipped WHERE path = ?1", [path])?;
+                            }
+                            Owner::Item { .. } => {
+                                tx.execute(
+                                    "UPDATE item_words SET embedded = 1 WHERE text_hash = ?1",
+                                    [hash],
+                                )?;
+                            }
+                        }
                         out.done += 1;
                     }
                     Err(why) => {
-                        tx.execute("UPDATE notes SET embedded = -1 WHERE id = ?1", [id])?;
-                        tx.execute(
-                            "INSERT INTO skipped(path, why) VALUES (?1, ?2)
-                             ON CONFLICT(path) DO UPDATE SET why = excluded.why",
-                            params![path, format!("embedding failed: {why}")],
-                        )?;
+                        match owner {
+                            Owner::Note { id, path } => {
+                                tx.execute("UPDATE notes SET embedded = -1 WHERE id = ?1", [id])?;
+                                tx.execute(
+                                    "INSERT INTO skipped(path, why) VALUES (?1, ?2)
+                                     ON CONFLICT(path) DO UPDATE SET why = excluded.why",
+                                    params![path, format!("embedding failed: {why}")],
+                                )?;
+                            }
+                            // An item's key is not said: `skipped` is what status counts.
+                            Owner::Item { key } => {
+                                tx.execute(
+                                    "UPDATE item_words SET embedded = -1 WHERE key = ?1",
+                                    [key],
+                                )?;
+                            }
+                        }
                         out.failed += 1;
                     }
                 }
             }
             tx.commit()?;
         }
-        out.pending =
-            self.conn
-                .query_row("SELECT count(*) FROM notes WHERE embedded = 0", [], |r| {
-                    r.get::<_, i64>(0)
-                })? as usize;
+        out.pending = self.conn.query_row(
+            "SELECT (SELECT count(*) FROM notes WHERE embedded = 0)
+                  + (SELECT count(*) FROM item_words WHERE embedded = 0)",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
         Ok(out)
     }
 }

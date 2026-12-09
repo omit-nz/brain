@@ -262,6 +262,114 @@ mod window {
     }
 
     #[test]
+    fn a_source_window_and_the_trim_question_take_turns() {
+        use crate::clients::window::{shown, stub};
+        let claude = Claude::new(200);
+        let h = claude.followed();
+        crate::feeds::leave_source_request(&h);
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_DIALOG", &stub(&h, 1, 2)),
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+            ],
+        );
+        until("both windows shown", || shown(&h).len() == 2, || d.stderr());
+        assert!(
+            !h.home.path().join("overlap").exists(),
+            "two windows were open at once"
+        );
+    }
+
+    #[test]
+    fn the_trim_question_waits_for_a_source_window() {
+        use crate::clients::window::{held, shown};
+        let claude = Claude::new(200);
+        let h = claude.followed();
+        // Held, the trimmer asks nothing until the source window is open.
+        let trimming =
+            brain_platform::fs::Lock::acquire(&h.home.path().join("data/memory-trim.lock"))
+                .unwrap();
+        crate::feeds::ticking(&h);
+        crate::feeds::leave_source_request(&h);
+        let (stub, release) = held(&h, 1);
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_DIALOG", &stub),
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+                ("BRAIN_TEST_MINUTE_MS", "20"),
+            ],
+        );
+        until("the source window", || shown(&h).len() == 1, || d.stderr());
+        assert!(shown(&h)[0].starts_with("Let brain run the source"));
+        drop(trimming);
+        crate::feeds::turns(&d, 5);
+        assert_eq!(shown(&h).len(), 1, "the trim question opened beside it");
+        fs::write(&release, "").unwrap();
+        until("the trim question", || shown(&h).len() == 2, || d.stderr());
+        fs::write(&release, "").unwrap();
+        assert!(
+            !h.home.path().join("overlap").exists(),
+            "two windows were open at once"
+        );
+    }
+
+    /// Left before the daemon starts, the share request is passed over for the trim question its
+    /// first turn opens, after the look that found the request.
+    #[test]
+    fn a_share_request_found_before_the_trim_question_waits_for_it() {
+        use crate::clients::window::{shown, stub};
+        let claude = Claude::new(200);
+        let h = claude.followed();
+        crate::share::leave_whole(&h);
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_DIALOG", &stub(&h, 1, 2)),
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+            ],
+        );
+        until("both windows shown", || shown(&h).len() == 2, || d.stderr());
+        assert!(
+            !h.home.path().join("overlap").exists(),
+            "two windows were open at once"
+        );
+    }
+
+    #[test]
+    fn a_share_window_waits_for_the_trim_question() {
+        use crate::clients::window::{held, shown};
+        let claude = Claude::new(200);
+        let h = claude.followed();
+        crate::feeds::ticking(&h);
+        let (stub, release) = held(&h, 1);
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_DIALOG", &stub),
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+                ("BRAIN_TEST_MINUTE_MS", "20"),
+            ],
+        );
+        until("the trim question", || shown(&h).len() == 1, || d.stderr());
+        crate::share::leave_whole(&h);
+        crate::feeds::turns(&d, 5);
+        assert_eq!(shown(&h).len(), 1, "the share window opened beside it");
+        fs::write(&release, "").unwrap();
+        until("the share window", || shown(&h).len() == 2, || d.stderr());
+        fs::write(&release, "").unwrap();
+        assert!(
+            !h.home.path().join("overlap").exists(),
+            "two windows were open at once"
+        );
+    }
+
+    #[test]
     fn a_no_is_not_asked_again_by_the_next_daemon() {
         let claude = Claude::new(200);
         let h = claude.followed();

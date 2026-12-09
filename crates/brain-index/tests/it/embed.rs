@@ -23,15 +23,15 @@ impl Fixture {
 }
 
 /// Fails every batch that holds a text containing `poison`, and records every batch it is given.
-struct Picky {
+pub(crate) struct Picky {
     poison: &'static str,
     always: bool,
-    batches: Mutex<Vec<Vec<String>>>,
+    pub(crate) batches: Mutex<Vec<Vec<String>>>,
     inner: HashEmbedder,
 }
 
 impl Picky {
-    fn new(poison: &'static str, always: bool) -> Picky {
+    pub(crate) fn new(poison: &'static str, always: bool) -> Picky {
         Picky {
             poison,
             always,

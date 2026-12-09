@@ -6,7 +6,8 @@ For power users and scripts. Nobody needs one to use brain day to day.
 - `brain init`, `brain status`, `brain update`: set up over an empty folder or one of brain's own notes, see what the index holds, install the newest signed release.
 - `brain start`, `brain stop`, `brain daemon`: keep the index up to date at every login or in a terminal.
 - `brain share <folder>`, `brain share off`: ask to share one folder of your notes, which a system window asks you to confirm (macOS only at first), or share nothing again, at once.
-- `brain index`, `brain search`, `brain show`, `brain gaps`, `brain due`: index now, search, print a note, list unanswered questions, the oldest 20 notes due for review (`--all` for every one) and recent notes with something left open.
+- `brain index`, `brain search`, `brain show`, `brain gaps`, `brain due`: index now, search, print a note, list unanswered questions, the oldest 20 notes due for review (`--all` for every one) and recent notes with something left open. Planned for the next release: when the daemon is not running, `brain index` also runs each due source once ([sources.md](sources.md)).
+- Planned for the next release: `brain source check`: run a source once and show what brain would take; it writes nothing ([sources.md](sources.md)).
 - `brain misses`, `brain misses report`, `brain misses cases`: list what sessions reported a search missed or showed wrong, report one, and print them as search test cases (`--into <file>` adds those a file does not have yet).
 - `brain slips`, `brain slips report`, `brain slips cases`: list the asks brain raised because their addressee was never shown them (and, marked shadow, those shown and never answered), report one, and print them as cases (`--into <file>` adds those a file does not have yet).
 - `brain add`, `brain correct`, `brain inbox`, `brain inbox keep`, `brain inbox skip`: write a note into the inbox, correct one, and work through the inbox.

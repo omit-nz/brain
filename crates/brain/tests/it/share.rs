@@ -311,7 +311,7 @@ fn status_and_the_next_ask_say_a_window_that_did_not_work() {
 /// A stand-in for the system window: it adds the title, text and button of each run to `shown`,
 /// on one line, then runs `then`.
 #[cfg(unix)]
-fn window(h: &Home, then: &str) -> String {
+pub(crate) fn window(h: &Home, then: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     let stub = h.home.path().join("window");
     let shown = h.home.path().join("shown");
@@ -337,7 +337,7 @@ fn held_window(h: &Home) -> (std::path::PathBuf, String) {
 }
 
 #[cfg(unix)]
-fn shown(h: &Home) -> Vec<String> {
+pub(crate) fn shown(h: &Home) -> Vec<String> {
     fs::read_to_string(h.home.path().join("shown"))
         .unwrap_or_default()
         .lines()
@@ -362,6 +362,12 @@ fn leave_raw(h: &Home, raw: &str) {
     let tmp = requests(h).join("tmp");
     fs::write(&tmp, raw).unwrap();
     fs::rename(tmp, requests(h).join("share.json")).unwrap();
+}
+
+/// A request to share the whole notes folder, asked now.
+#[cfg(unix)]
+pub(crate) fn leave_whole(h: &Home) {
+    leave(h, "", SystemClock.now());
 }
 
 /// A request as `brain share` writes it for this home's notes folder, asked at `at`.
@@ -452,7 +458,7 @@ fn the_window_names_the_whole_notes_folder_and_one_note() {
     h.put("a.md", "quokka\n");
     h.run(&["index"]);
     let d = asking(&h, &window(&h, "exit 0"), &[]);
-    leave(&h, "", SystemClock.now());
+    leave_whole(&h);
     wait_result(&h, &d, "yes");
     let said = &shown(&h)[0];
     assert!(said.contains("1 note in your whole notes folder"), "{said}");

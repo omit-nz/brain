@@ -674,3 +674,17 @@ fn a_raised_notice_is_said_once_until_its_words_change_or_it_is_withdrawn() {
     store.withdraw(DOUBT).unwrap();
     assert!(said().is_empty());
 }
+
+/// The daemon withdraws the sources notice on every turn it has nothing to say, so a withdrawal
+/// of a notice nobody raised must not queue behind a writer.
+#[test]
+fn withdrawing_a_notice_nobody_raised_takes_no_write_lock() {
+    use brain_index::store::DOUBT;
+    let m = Moved::new(1);
+    let store = Store::open_current(m.f.data.path(), std::time::Duration::from_millis(50)).unwrap();
+    let writer = m.f.store();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let withdrawn = store.withdraw(DOUBT);
+    writer.execute_batch("ROLLBACK").unwrap();
+    withdrawn.unwrap();
+}

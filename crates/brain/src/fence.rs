@@ -1,7 +1,7 @@
 //! A note's own text on its way to an AI: escaped, so nothing in it can pass for an instruction
 //! or close the element that holds it.
 
-use brain_note::Kind;
+use brain_note::{Kind, hidden};
 
 use crate::out::terminal;
 
@@ -11,12 +11,6 @@ const BODY_CHARS: usize = 4_000;
 /// The most of a note's title a list of notes shows.
 pub const TITLE_CHARS: usize = 200;
 
-/// Bidi embeddings, overrides and isolates, which reorder what a reader sees, and the tag block,
-/// which spells hidden ASCII. Joiners stay: emoji and several scripts need them.
-fn hidden(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{E0000}'..='\u{E007F}')
-}
-
 /// `&`, `<`, `>` and `"` as entities, after control and hidden characters are stripped.
 pub fn escape(text: &str) -> String {
     terminal(text)
@@ -25,6 +19,14 @@ pub fn escape(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// What `escape` made of text that held no control or hidden character: the text itself.
+pub fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
 }
 
 pub fn attrs(id: uuid::Uuid, path: &str, title: &str, kind: Option<Kind>) -> String {
@@ -62,4 +64,15 @@ pub fn cut(body: &str, room: usize) -> String {
     out.truncate(at);
     out.push_str("...");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{escape, unescape};
+
+    #[test]
+    fn unescape_undoes_escape_and_reads_an_entity_once() {
+        let text = "a&b<c>d\"e &amp; &lt;";
+        assert_eq!(unescape(&escape(text)), text);
+    }
 }

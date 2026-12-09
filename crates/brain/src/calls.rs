@@ -11,6 +11,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use brain::fence::unescape;
 use brain_index::Index;
 use brain_platform::dirs::Dirs;
 use brain_reflex::TRACES;
@@ -49,6 +50,11 @@ pub fn counted_if_given<S: Serializer>(text: &Option<String>, s: S) -> Result<S:
         Some(text) => counted(text, s),
         None => s.serialize_none(),
     }
+}
+
+/// What is kept of a command: how many arguments it has, so a key in one is never written.
+pub fn arguments<S: Serializer>(command: &[String], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&crate::cli::plural(command.len(), "argument"))
 }
 
 /// Writes the records of calls on one thread, one at a time in the order sent, so calls are listed
@@ -147,7 +153,7 @@ impl Records {
     }
 }
 
-/// The notes, posts and past sessions a reply named, as a purge knows them. Their own text is
+/// The notes, posts, past sessions and items a reply named, as a purge knows them. Their own text is
 /// escaped, so only brain's own elements read like this.
 fn named(reply: &str) -> Vec<String> {
     let sessions = reply
@@ -161,8 +167,15 @@ fn named(reply: &str) -> Vec<String> {
         .filter_map(|rest| rest.get(..36)?.parse().ok())
         .collect();
     let sessions: BTreeSet<String> = sessions.collect();
+    // An item's id is traced as `trace_id` makes it, which the fence escaped, and one reply names an
+    // item once per point.
+    let items: BTreeSet<String> = reply
+        .split("<item id=\"")
+        .skip(1)
+        .filter_map(|rest| Some(unescape(rest.split_once('"')?.0)))
+        .collect();
     let notes = ids.iter().map(|id| format!("note:{id}"));
-    notes.chain(sessions).collect()
+    notes.chain(sessions).chain(items).collect()
 }
 
 /// The last `n` tool calls recorded, newest first, each saying which of its notes are archived.
@@ -225,7 +238,21 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::Records;
+    use super::{Records, named};
+
+    /// One reply names an item once for each point of it.
+    #[test]
+    fn an_item_named_by_many_points_is_one_source() {
+        let reply = "<item id=\"item:a:x\" source=\"a\">m</item>\n<item id=\"item:b:y\">m</item>\n<item id=\"item:a:x\">m</item>\n&lt;item id=&quot;item:c:z&quot;";
+        assert_eq!(named(reply), ["item:a:x", "item:b:y"]);
+    }
+
+    /// The fence escapes an id, and a trace names it as `trace_id` does.
+    #[test]
+    fn an_item_id_with_markup_is_traced_unescaped() {
+        let reply = "<item id=\"item:a:x&amp;y&lt;z&gt;&quot;\" source=\"a\">m</item>";
+        assert_eq!(named(reply), ["item:a:x&y<z>\""]);
+    }
 
     #[test]
     fn a_record_that_panics_leaves_the_writer_for_the_next() {

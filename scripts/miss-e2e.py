@@ -53,7 +53,7 @@ def main():
     runtime = gate.runtime(args.data)
     with tempfile.TemporaryDirectory(prefix="brain-miss-e2e-") as tmp:
         root = pathlib.Path(tmp).resolve()
-        env = gate.home(binary, root / "e2e", vault, args.data, runtime)
+        env = gate.home(binary, root / "e2e", vault, args.data, runtime, [])
         gate.run(binary, env, "misses", "report", "--query", args.query, "--kind", "missing",
                  "--expected", args.expected, "--truth", args.truth, "--source", str(source))
         cases = root / "cases.jsonl"

@@ -188,6 +188,67 @@ pub(crate) mod window {
         fs::write(&config, text).unwrap();
     }
 
+    #[test]
+    fn a_source_window_and_the_switch_take_turns() {
+        let h = Home::new();
+        h.init();
+        name_a_capture(&h);
+        crate::feeds::leave_source_request(&h);
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_DIALOG", &stub(&h, 1, 2)),
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+            ],
+        );
+        until("both windows shown", || shown(&h).len() == 2, || d.stderr());
+        assert!(
+            !h.home.path().join("overlap").exists(),
+            "two windows were open at once"
+        );
+    }
+
+    /// A source window and a share window each wait for the switch's question to be answered.
+    #[test]
+    fn a_window_asked_for_waits_for_the_switch() {
+        let leaves: [fn(&Home); 2] = [
+            crate::feeds::leave_source_request,
+            crate::share::leave_whole,
+        ];
+        for (kind, leave) in ["source", "share"].into_iter().zip(leaves) {
+            let h = Home::new();
+            h.init();
+            name_a_capture(&h);
+            crate::feeds::ticking(&h);
+            let (stub, release) = held(&h, 1);
+            let d = Daemon::start_with(
+                &h,
+                &[
+                    ("BRAIN_TEST_DIALOG", &stub),
+                    ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                    ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+                    ("BRAIN_TEST_MINUTE_MS", "20"),
+                ],
+            );
+            until("the switch asked", || shown(&h).len() == 1, || d.stderr());
+            leave(&h);
+            crate::feeds::turns(&d, 5);
+            assert_eq!(
+                shown(&h).len(),
+                1,
+                "the {kind} window opened beside the switch"
+            );
+            fs::write(&release, "").unwrap();
+            until(kind, || shown(&h).len() == 2, || d.stderr());
+            fs::write(&release, "").unwrap();
+            assert!(
+                !h.home.path().join("overlap").exists(),
+                "{kind}: two windows were open at once"
+            );
+        }
+    }
+
     /// A reviewed week asked to be opened again waits beside the switch's own question.
     #[test]
     fn one_window_at_a_time() {

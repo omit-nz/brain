@@ -298,13 +298,8 @@ impl Turn {
 
     /// Takes the open window's answer, or opens the next one: a reviewed week asked to be opened
     /// again first, then the switch when it was never answered and there is something to count
-    /// from. Opens nothing while `another_window` is open.
-    pub fn turn(
-        &mut self,
-        dirs: &Dirs,
-        now: Timestamp,
-        another_window: bool,
-    ) -> anyhow::Result<()> {
+    /// from. Opens nothing while `a_window_open`, its own included.
+    pub fn turn(&mut self, dirs: &Dirs, now: Timestamp, a_window_open: bool) -> anyhow::Result<()> {
         let source = Config::load(dirs)?
             .hours
             .old_capture
@@ -334,7 +329,7 @@ impl Turn {
             }
             return Ok(());
         }
-        if another_window || self.no_window || !dialog::can_ask() {
+        if a_window_open || self.no_window || !dialog::can_ask() {
             return Ok(());
         }
         let (asked, text, yes) = if let Some(week) = hours.reopen_waiting()? {

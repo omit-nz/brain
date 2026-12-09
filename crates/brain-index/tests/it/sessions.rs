@@ -369,6 +369,21 @@ fn a_deleted_exchange_leaves_no_bytes_in_the_store_or_its_log() {
 }
 
 #[test]
+fn a_delete_behind_a_reader_says_the_log_is_kept() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word is kept")]);
+    let reader = rusqlite::Connection::open(t.path()).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM exchanges")
+        .unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert!(gone.log_kept);
+    assert!(t.s.search("qzvx7word", 10, false, None).unwrap().is_empty());
+}
+
+#[test]
 fn a_tombstoned_session_or_range_is_refused() {
     let mut t = Store::new();
     t.take(

@@ -10,7 +10,7 @@ use brain_index::vaults::{Doubt, Recognised};
 use brain_note::{Entry, Layout, Note, Vault, mark};
 use brain_platform::account;
 use brain_platform::clock::Clock;
-use brain_platform::dirs::Dirs;
+use brain_platform::dirs::{Dirs, home_folder};
 use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
@@ -69,7 +69,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let guided = args.guided && !args.auto;
     // An unreadable config stops here, before anything is asked or written.
     let before = Config::find(dirs)?;
-    let home = std::env::home_dir().context("this computer names no home folder")?;
+    let home = home_folder()?;
     let projects = sessions::projects()?;
 
     let held = before.as_ref().map(|c| c.me.clone());

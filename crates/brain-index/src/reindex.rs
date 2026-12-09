@@ -449,6 +449,11 @@ impl Index {
                 show(&tx, id, None)?;
             }
         }
+        // A note's words and path leave the WAL too, not only its table: owed here, so a stop or
+        // a log a reader keeps after the commits leaves the forget to a later pass.
+        if !missed.is_empty() || !unsearched.is_empty() {
+            crate::db::owe_forget(&tx)?;
+        }
         tx.commit()?;
         abort_at("store-committed");
 
@@ -465,11 +470,8 @@ impl Index {
             tx.execute("DELETE FROM main.notes WHERE note = ?1", [id.to_string()])?;
         }
         tx.commit()?;
-        // A note's words and path leave the WAL too, not only its table.
-        if !missed.is_empty() || !unsearched.is_empty() {
-            crate::db::forget_wal(&self.conn, "main")?;
-            crate::db::forget_wal(&self.conn, "store")?;
-        }
+        // The pass goes on past a log a reader keeps: both commits stand, and a later pass forgets.
+        self.forget_owed();
 
         let model: Option<String> = self
             .conn

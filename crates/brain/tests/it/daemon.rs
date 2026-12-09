@@ -48,6 +48,9 @@ impl Drop for Reaped {
 pub(crate) struct Daemon {
     child: Reaped,
     stderr: Arc<Mutex<String>>,
+    /// The same lines, each with the seconds since the daemon started when it came.
+    timed: Arc<Mutex<String>>,
+    started: Instant,
 }
 
 impl Daemon {
@@ -74,24 +77,50 @@ impl Daemon {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let started = Instant::now();
         let stderr = Arc::new(Mutex::new(String::new()));
-        let sink = stderr.clone();
+        let timed = Arc::new(Mutex::new(String::new()));
+        let (sink, stamps) = (stderr.clone(), timed.clone());
         let pipe = child.stderr.take().unwrap();
         std::thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 let mut s = sink.lock().unwrap();
                 s.push_str(&line);
                 s.push('\n');
+                let at = started.elapsed().as_secs_f64();
+                stamps
+                    .lock()
+                    .unwrap()
+                    .push_str(&format!("{at:7.2}s {line}\n"));
             }
         });
         Daemon {
             child: Reaped(child),
             stderr,
+            timed,
+            started,
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// How the daemon ended, once it has.
+    #[cfg(unix)]
+    pub(crate) fn ended(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().unwrap()
     }
 
     pub(crate) fn stderr(&self) -> String {
         self.stderr.lock().unwrap().clone()
+    }
+
+    /// What the daemon printed, each line with when it came, and last when this was asked.
+    pub(crate) fn timeline(&self) -> String {
+        let now = self.started.elapsed().as_secs_f64();
+        format!("{}{now:7.2}s now\n", self.timed.lock().unwrap())
     }
 
     pub(crate) fn passes(&self) -> usize {
@@ -191,6 +220,27 @@ fn found(h: &Home, query: &str) -> Vec<String> {
         .collect();
     paths.sort();
     paths
+}
+
+/// A wait that gives up shows when the daemon said each line, so a pass stuck behind a lock reads
+/// as seconds with nothing said, not as a pass that never came.
+#[test]
+fn the_timeline_says_when_the_daemon_said_each_line() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let timeline = d.timeline();
+    let said = |line: &str| {
+        let (at, rest) = line.trim_start().split_once("s ")?;
+        at.parse::<f64>().ok().map(|at| (at, rest.to_owned()))
+    };
+    let lines: Vec<_> = timeline.lines().filter_map(said).collect();
+    let pass = lines.iter().find(|(_, said)| said.starts_with("pass 1:"));
+    assert!(pass.is_some(), "{timeline}");
+    let (now, rest) = lines.last().unwrap();
+    assert_eq!(rest, "now", "{timeline}");
+    assert!(now >= &pass.unwrap().0, "{timeline}");
 }
 
 #[test]

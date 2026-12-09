@@ -7,8 +7,9 @@ use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
-use brain_platform::dirs::Dirs;
+use brain_platform::dirs::{Dirs, home_folder};
 use brain_platform::fs::Lock;
+use brain_platform::process::spawn_alone;
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
@@ -23,11 +24,13 @@ use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
+use crate::feeds;
 use crate::gaps;
 use crate::hours_bridge;
 use crate::hours_cmd;
 use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
+use crate::items;
 use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
@@ -36,6 +39,7 @@ use crate::offer;
 use crate::open;
 use crate::out::terminal;
 use crate::plugin;
+use crate::requests;
 use crate::room;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
@@ -230,6 +234,11 @@ enum Command {
     Share {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
+    },
+    /// Sources: programs that print what a service says, for brain to take.
+    Source {
+        #[command(subcommand)]
+        action: SourceAction,
     },
     /// What the index holds.
     Status {
@@ -519,6 +528,16 @@ enum MeetingsAction {
 }
 
 #[derive(Subcommand)]
+enum SourceAction {
+    /// Run a source's command once and show what brain would take of it, and its standard
+    /// error; nothing is written.
+    Check {
+        #[arg(required = true, trailing_var_arg = true)]
+        command: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum SetupAction {
     /// Turn brain's reminder to run setup off or on.
     Reminders { state: Switch },
@@ -734,6 +753,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
+        Command::Source {
+            action: SourceAction::Check { command },
+        } => {
+            let (report, taken) = feeds::check(&command, &home_folder()?)?;
+            println!("{}", terminal(&report));
+            anyhow::ensure!(taken, "this run would not be taken");
+            Ok(())
+        }
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -962,6 +989,14 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
         if filled > 0 {
             println!("{}", plural(filled, "gap") + " filled");
         }
+    }
+    let ran = feeds::run_due_once(
+        &store::Store::open(&dirs.data)?,
+        &home_folder()?,
+        clock.now(),
+    )?;
+    if ran > 0 {
+        println!("{}", plural(ran, "source") + " run");
     }
     Ok(())
 }
@@ -1574,16 +1609,41 @@ fn due(
 fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let path = match uuid::Uuid::parse_str(target) {
-        Ok(id) => reader(dirs, &config)?
-            .path_of(&id)?
-            .with_context(|| format!("no indexed note has id {id}; run `brain index`"))?,
-        Err(_) => target.to_string(),
+    let (path, index) = match uuid::Uuid::parse_str(target) {
+        Ok(id) => {
+            let index = reader(dirs, &config)?;
+            let path = index
+                .path_of(&id)?
+                .with_context(|| format!("no indexed note has id {id}; run `brain index`"))?;
+            (path, Some(index))
+        }
+        // A path is read from the vault, which needs no index; only its tied items do.
+        Err(_) => match reader(dirs, &config) {
+            Ok(index) => (target.to_string(), Some(index)),
+            Err(why) => {
+                eprintln!("brain: no tied items are shown: {why:#}");
+                (target.to_string(), None)
+            }
+        },
     };
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
+    let tied = match index
+        .map(|index| index.lookup(target))
+        .transpose()?
+        .flatten()
+    {
+        Some(noted) => items::tied(&store::Store::open(&dirs.data)?, &noted.note)?,
+        None => Vec::new(),
+    };
     print!("{}", terminal(&text));
+    if !tied.is_empty() {
+        println!("\nTied items:");
+        for item in tied {
+            println!("{item}");
+        }
+    }
     Ok(())
 }
 
@@ -1592,7 +1652,7 @@ fn launchctl() -> anyhow::Result<Launchctl> {
     Ok(Launchctl {
         program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
-        home: std::env::home_dir().context("no home folder for the launch agent")?,
+        home: home_folder()?,
         brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
     })
 }
@@ -1634,9 +1694,8 @@ fn started(log: &Path) -> String {
 
 /// Only the new release holds the new plugin files, so it is the one that writes them.
 fn refresh_with(new: &Path) -> anyhow::Result<()> {
-    let status = std::process::Command::new(new)
-        .arg("plugin-refresh")
-        .status()
+    let status = spawn_alone(std::process::Command::new(new).arg("plugin-refresh"))
+        .and_then(|mut child| child.wait())
         .with_context(|| format!("running {}", new.display()))?;
     anyhow::ensure!(status.success(), "{} failed ({status})", new.display());
     Ok(())
@@ -1719,7 +1778,7 @@ fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Resu
     share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
         "brain is not running; start it with `brain start`, then ask again".into()
     })?;
-    println!("{}", share::ASKED);
+    println!("{}", requests::asked("shared"));
     Ok(())
 }
 
@@ -2232,6 +2291,7 @@ mod tests {
         include_str!("../../../docs/memory.md"),
         include_str!("../../../docs/rooms.md"),
         include_str!("../../../docs/sessions.md"),
+        include_str!("../../../docs/sources.md"),
     ];
     const COMMANDS: &str = include_str!("../../../docs/commands.md");
 

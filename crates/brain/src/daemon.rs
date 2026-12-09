@@ -20,7 +20,7 @@ use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
-use brain_platform::dirs::Dirs;
+use brain_platform::dirs::{Dirs, home_folder};
 use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::process;
 use brain_report::Event;
@@ -36,8 +36,8 @@ use crate::memory_trim::Trimmer;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
-use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use crate::{feeds, gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use crate::{requests, share};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -170,7 +170,7 @@ fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
 /// and nothing reads what it answers now.
 fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
     // A request kept taken is said lost when it is taken, and that is the one thing to say.
-    if share::taken(dirs) {
+    if requests::taken(dirs, share::REQUEST) {
         return;
     }
     match Store::open(&dirs.data).and_then(|s| s.meta(share::OPEN)) {
@@ -191,13 +191,13 @@ fn open_window(
     idx: &Index,
     now: jiff::Timestamp,
 ) -> anyhow::Result<Option<Asking>> {
-    let Some(request) = share::take(dirs, now)? else {
+    let Some(request) = requests::take::<share::Request>(dirs, share::REQUEST, now)? else {
         return Ok(None);
     };
     let opened = on_record(dirs, vault, idx, request);
     // The request stays taken until the window is on record, so a stop between is said next serve.
     wait_at_gate("BRAIN_TEST_SHARE_OPEN_GATE");
-    let cleared = share::done(dirs);
+    let cleared = requests::done(dirs, share::REQUEST);
     let opened = match opened {
         Ok(opened) => opened,
         Err(e) => {
@@ -287,6 +287,70 @@ fn answered(
     );
     eprintln!("{}", terminal(&said));
     Ok(None)
+}
+
+/// Whether any window is open. One is open at a time: each takes its own window's answer, and
+/// opens a new one only while this is false.
+fn a_window_open(
+    share: &Option<Asking>,
+    trimmer: &Trimmer,
+    hours: &hours_cmd::Turn,
+    source: &Option<SourceAsking>,
+) -> bool {
+    share.is_some() || trimmer.is_asking() || hours.is_asking() || source.is_some()
+}
+
+/// The window open about a source request.
+struct SourceAsking {
+    ask: feeds::SourceAsk,
+    answer: Receiver<io::Result<Answer>>,
+}
+
+/// One look at the source requests, which never waits: the open window's answer, or else the next
+/// request's window. What came of either is kept for the agent to be told. A window open when the
+/// daemon stops goes with it, and the agent asks again.
+fn source_turn(dirs: &Dirs, now: jiff::Timestamp, open: &mut Option<SourceAsking>) {
+    let outcome = match open.take() {
+        Some(asking) => match asking.answer.try_recv() {
+            Err(TryRecvError::Empty) => {
+                *open = Some(asking);
+                return;
+            }
+            got => got
+                .context("the window's thread stopped")
+                .and_then(|answer| feeds::answered(dirs, &asking.ask, answer?, now)),
+        },
+        None => match source_window(dirs, now) {
+            Ok(window) => {
+                *open = window;
+                return;
+            }
+            Err(e) => Err(e),
+        },
+    };
+    let outcome = outcome.unwrap_or_else(|e| format!("failed: {e:#}"));
+    eprintln!("{}", terminal(&format!("source window: {outcome}")));
+    if let Err(e) = feeds::keep(dirs, &outcome) {
+        eprintln!("{}", terminal(&format!("source window: {e:#}")));
+    }
+}
+
+/// The window for the waiting source request, on a thread of its own.
+fn source_window(dirs: &Dirs, now: jiff::Timestamp) -> anyhow::Result<Option<SourceAsking>> {
+    let Some(request) = requests::take::<feeds::SourceRequest>(dirs, feeds::REQUEST, now)? else {
+        return Ok(None);
+    };
+    requests::done(dirs, feeds::REQUEST)?;
+    let (title, text, yes) = feeds::window(dirs, &request.ask)?;
+    let (tx, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (text, yes) = (&text, yes);
+        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
+    });
+    Ok(Some(SourceAsking {
+        ask: request.ask,
+        answer,
+    }))
 }
 
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
@@ -419,6 +483,31 @@ pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
     }
 }
 
+/// Purges the removed sources' items and empties the store's log of the words a source made
+/// personal let go, each when it is still owed. A step waiting on a log a reader keeps never holds
+/// back another's: both run, and the first error is returned.
+fn purge_items(dirs: &Dirs) -> anyhow::Result<()> {
+    let store = Store::open(&dirs.data)?;
+    let removed = purge_removed(dirs, &store);
+    removed.and(store.forget_owed())
+}
+
+/// Purges what traces hold of each item of a removed source, then the misses that quote any of
+/// its items. Each purge stays owed until it is done, its log emptied included. A removal's
+/// prefix row is let go last, so with none owed nothing is: no other store is opened, and a store
+/// no pass can open is never said to owe one.
+fn purge_removed(dirs: &Dirs, store: &Store) -> anyhow::Result<()> {
+    let named = store.owed_purges(true)?;
+    if named.is_empty() {
+        return Ok(());
+    }
+    let traced = store.owed_purges(false)?;
+    brain_reflex::purge(&dirs.data, &traced)?;
+    store.purges_done(&traced)?;
+    Activity::open(&usage::store(dirs))?.purge_misses(&named)?;
+    store.purges_done(&named)
+}
+
 /// Installs a newer signed release over the install this daemon runs from, through the same
 /// checks `brain update` makes, and returns its version. A failure leaves this version running; a
 /// brain run from anywhere but its install (a dev build) never replaces anything.
@@ -465,9 +554,10 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
             terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
         );
     }
+    let end = process::EndRequest::listen().context("listening for a stop")?;
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
-        if let Some(v) = serve(dirs, &clock, from_dir)? {
+        if let Some(v) = serve(dirs, &clock, from_dir, &end)? {
             break v;
         }
     };
@@ -480,10 +570,12 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
 
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
 /// returns: with the version it installed, or with nothing when the config names another vault.
+/// Asked to stop, it stops its sources and the process ends as it returns.
 fn serve(
     dirs: &Dirs,
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
+    end: &process::EndRequest,
 ) -> anyhow::Result<Option<String>> {
     let wait_for = |path: &Path| -> anyhow::Result<Lock> {
         if let Some(lock) = Lock::try_acquire(path)? {
@@ -522,6 +614,9 @@ fn serve(
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
+    let home = home_folder()?;
+    let mut runner = feeds::Runner::start(home, env!("CARGO_PKG_VERSION"), end);
+    let mut sources_said = None;
     let store = usage::store(dirs);
     let mut passes = 0u64;
     let mut due = true;
@@ -554,6 +649,8 @@ fn serve(
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
+    let mut source_asking = None;
+    let mut purge_said = None;
     say_unanswered(dirs, clock.now());
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
@@ -566,6 +663,11 @@ fn serve(
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
+        // Asked while a source runs: the runner's hold ends the process once it has stopped them.
+        if end.asked() {
+            eprintln!("asked to stop; stopping the sources first");
+            return Ok(None);
+        }
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
             eprintln!("the vault has changed; starting over on it");
@@ -589,7 +691,9 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        let request = polled
+            && !a_window_open(&asking, &trimmer, &hours, &source_asking)
+            && requests::waiting(dirs, share::REQUEST);
         due |= request;
         routine &= !request;
         if due {
@@ -615,6 +719,12 @@ fn serve(
                         forget(dirs, &r, clock.now());
                         embedding = provider.is_some();
                     }
+                    let said = purge_items(dirs).err().map(|e| {
+                        format!(
+                            "what removed and personal sources held is cleared next pass: {e:#}"
+                        )
+                    });
+                    say_changed(&mut purge_said, said);
                     if found || !routine {
                         passes += 1;
                         let unheard = if routine {
@@ -625,12 +735,7 @@ fn serve(
                         let said = format!("pass {passes}: {}{unheard}", summary(&r));
                         eprintln!("{}", terminal(&said));
                     }
-                    if r.mark_problem != mark_said {
-                        if let Some(problem) = &r.mark_problem {
-                            eprintln!("{}", terminal(problem));
-                        }
-                        mark_said.clone_from(&r.mark_problem);
-                    }
+                    say_changed(&mut mark_said, r.mark_problem.clone());
                     // Once, after a pass has found the vault's record; again while another
                     // command holds the ledger.
                     if !rekeyed {
@@ -708,27 +813,19 @@ fn serve(
                 Err(e) => Some(format!("memory: {e:#}")),
             };
             // A folder that stays away is said once, not every minute.
-            if said.is_some() && said != follow_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-            }
-            follow_said = said;
+            say_changed(&mut follow_said, said);
+            let open = a_window_open(&asking, &trimmer, &hours, &source_asking);
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(dirs, clock.now(), open)
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
-            if said.is_some() && said != trim_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-            }
-            trim_said = said;
+            say_changed(&mut trim_said, said);
             if bridging.as_ref().is_some_and(JoinHandle::is_finished)
                 && let Some(pass) = bridging.take()
             {
                 let said = pass
                     .join()
                     .unwrap_or_else(|_| Some("hours: the pass stopped part-way".into()));
-                if said.is_some() && said != bridge_said {
-                    eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-                }
-                bridge_said = said;
+                say_changed(&mut bridge_said, said);
             }
             if bridging.is_none()
                 && last_bridge.is_none_or(|t: Instant| t.elapsed() >= bridge_every)
@@ -739,21 +836,29 @@ fn serve(
             // Not while a pass runs: it holds the store an answer is written to, and an answer
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
+                let open = a_window_open(&asking, &trimmer, &hours, &source_asking);
                 let said = hours
-                    .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                    .turn(dirs, clock.now(), open)
                     .err()
                     .map(|e| format!("{e:#}"));
-                if said.is_some() && said != hours_said {
-                    eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-                }
-                hours_said = said;
+                say_changed(&mut hours_said, said);
             }
         }
+        let sources = Store::open(&dirs.data).and_then(|store| runner.turn(&store, clock.now()));
+        let said = sources.as_ref().err().map(|e| format!("sources: {e:#}"));
+        say_changed(&mut sources_said, said);
+        let sources_due = sources.ok().flatten().map(|due| Instant::now() + due);
         if polled {
             last_request = Some(Instant::now());
-            // A request left since the look above waits for the next poll, and its pass.
-            if request || asking.is_some() {
+            // A request left since the look above waits for the next poll, and its pass. A window
+            // the trimmer or hours opened since that look holds it back too.
+            let open = a_window_open(&asking, &trimmer, &hours, &source_asking);
+            if asking.is_some() || request && !open {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
+            }
+            let open = a_window_open(&asking, &trimmer, &hours, &source_asking);
+            if source_asking.is_some() || !open && requests::waiting(dirs, feeds::REQUEST) {
+                source_turn(dirs, clock.now(), &mut source_asking);
             }
         }
         if Instant::now() >= next_sessions {
@@ -808,6 +913,9 @@ fn serve(
                 .min(asked.unwrap_or_default())
                 .min(next_sessions.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
+                .min(sources_due.map_or(Duration::MAX, |t| {
+                    t.saturating_duration_since(Instant::now())
+                }))
         };
         let mut events = Vec::new();
         match rx.recv_timeout(wait) {
@@ -1040,6 +1148,16 @@ fn settle(
     Ok(())
 }
 
+/// Says `said` when it differs from what was said last, so a state that stays is said once.
+fn say_changed(last: &mut Option<String>, said: Option<String>) {
+    if let Some(line) = &said
+        && said != *last
+    {
+        eprintln!("{}", terminal(line));
+    }
+    *last = said;
+}
+
 /// Says a failure to leave or take back a notice; it never stops a pass.
 fn report(done: anyhow::Result<()>) {
     if let Err(e) = done {
@@ -1213,8 +1331,8 @@ mod tests {
     fn a_request_taken_is_kept_taken_until_done() {
         let dir = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(dir.path());
-        let requests = dirs.data.join(share::REQUESTS);
-        create_dir_private(&requests).unwrap();
+        let folder = dirs.data.join(requests::FOLDER);
+        create_dir_private(&folder).unwrap();
         let now = SystemClock.now();
         let asked = share::Request {
             vault: dir.path().to_path_buf(),
@@ -1224,26 +1342,21 @@ mod tests {
         };
         let write = || {
             let bytes = serde_json::to_vec(&asked).unwrap();
-            write_atomic(
-                &requests,
-                Path::new(share::REQUEST),
-                &bytes,
-                Privacy::Private,
-            )
-            .unwrap();
+            write_atomic(&folder, Path::new(share::REQUEST), &bytes, Privacy::Private).unwrap();
         };
         write();
-        assert!(share::take(&dirs, now).unwrap().is_some());
+        let take = || requests::take::<share::Request>(&dirs, share::REQUEST, now);
+        assert!(take().unwrap().is_some());
         // A stop here: the next serve says the request was lost, as it does a half read one.
-        let lost = share::take(&dirs, now).unwrap_err();
+        let lost = take().unwrap_err();
         assert!(
             lost.to_string().contains("lost when brain stopped"),
             "{lost}"
         );
         write();
-        assert!(share::take(&dirs, now).unwrap().is_some());
-        share::done(&dirs).unwrap();
-        assert!(share::take(&dirs, now).unwrap().is_none());
+        assert!(take().unwrap().is_some());
+        requests::done(&dirs, share::REQUEST).unwrap();
+        assert!(take().unwrap().is_none());
     }
 
     #[test]

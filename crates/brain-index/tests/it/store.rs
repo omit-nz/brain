@@ -165,6 +165,10 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
             "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
              ORDER BY id",
         ),
+        (
+            "feeds",
+            "SELECT id, name, command, every_mins, personal, added_at FROM feeds ORDER BY id",
+        ),
     ];
     let mut out = Vec::new();
     for (table, q) in queries {
@@ -1862,6 +1866,84 @@ fn a_gone_note_with_nothing_told_has_its_path_hashed_when_purged() {
     assert!(f.index().lost_told(crate::now()).unwrap().is_empty());
 }
 
+/// What the write-ahead log of the database at `db` holds.
+fn wal(db: &Path) -> String {
+    let log = fs::read(format!("{}-wal", db.display())).unwrap_or_default();
+    String::from_utf8_lossy(&log).into_owned()
+}
+
+/// A reader keeping the log leaves the paths hashed: the old ones leave the log when it is next
+/// emptied.
+#[test]
+fn a_hashed_path_a_reader_kept_in_the_log_leaves_it_on_a_later_forget() {
+    let f = Fixture::new();
+    f.put("quince-note.md", &long("quince"));
+    pass(&f);
+    // Held from here, so the log keeps what the passes after it write.
+    let store = Store::open(f.data.path()).unwrap();
+    let id = gone(&f, "quince-note.md");
+    let reader = f.store();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    assert_eq!(
+        store.hash_gone_paths(&[], crate::now()).unwrap(),
+        0,
+        "none due"
+    );
+    assert_eq!(forget_owed_in_store(&f), 0, "so nothing is owed");
+    assert_eq!(
+        store.hash_gone_paths(&[id], crate::now()).unwrap(),
+        1,
+        "the paths are hashed, so it is done"
+    );
+    assert_eq!(forget_owed_in_store(&f), 1);
+    assert!(path_of(&f, id).starts_with("sha256:"));
+    assert!(
+        wal(&f.store_db()).contains("quince-note.md"),
+        "the reader kept the log"
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    store.forget_owed().unwrap();
+    assert!(!wal(&f.store_db()).contains("quince-note.md"));
+    assert_eq!(forget_owed_in_store(&f), 0);
+}
+
+/// A debug build told a busy time by `BRAIN_TEST_BUSY_MS` gives up on a log a reader keeps in
+/// that time and not in the five seconds a runner may stretch to ten, so a test that holds a
+/// reader does not wait out several of them.
+#[test]
+fn a_log_a_reader_keeps_is_waited_for_as_long_as_a_test_says() {
+    // This test runs in a process of its own, and sets it before any database opens.
+    unsafe { std::env::set_var("BRAIN_TEST_BUSY_MS", "200") };
+    let f = Fixture::new();
+    pass(&f);
+    let store = Store::open(f.data.path()).unwrap();
+    let reader = f.store();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    // Written after the reader's snapshot, so the log cannot be emptied while it is held.
+    store.set_meta("log.forget_owed", "").unwrap();
+    let started = std::time::Instant::now();
+    let kept = store.forget_owed().unwrap_err();
+    let waited = started.elapsed();
+    assert!(kept.is::<db::LogKept>(), "{kept:#}");
+    assert!(
+        waited < Duration::from_secs(2),
+        "waited {waited:?} for a reader the test said to wait 200 ms for"
+    );
+}
+
+/// How many forgets the store owes.
+fn forget_owed_in_store(f: &Fixture) -> i64 {
+    one(
+        &f.store(),
+        "SELECT count(*) FROM meta WHERE key = 'log.forget_owed'",
+        [],
+    )
+}
+
 #[test]
 fn a_record_hashed_when_purged_returns_under_another_name() {
     let f = Fixture::new();
@@ -2252,4 +2334,216 @@ fn a_fence_left_open_for_a_pass_tells_the_record_nothing() {
     );
     pass(&f);
     assert_eq!(told(&f, &a), before, "once it closes");
+}
+
+#[test]
+fn the_sources_migration_makes_its_tables_and_one_key() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::make(dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    let raw = Connection::open(dir.path().join(files::STORE)).unwrap();
+    for table in [
+        "feeds",
+        "items",
+        "item_keys",
+        "item_measures",
+        "item_purges",
+    ] {
+        let n: i64 = raw
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "{table}");
+    }
+    let key = store.item_key().unwrap();
+    assert_ne!(key, [0; 32]);
+    drop(store);
+    assert_eq!(Store::open(dir.path()).unwrap().item_key().unwrap(), key);
+}
+
+#[test]
+fn the_item_key_is_read_as_hex_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::make(dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    let hex: String = (0..32u8).map(|b| format!("{b:02X}")).collect();
+    store.set_meta("items.key", &hex).unwrap();
+    let counting: Vec<u8> = (0..32).collect();
+    assert_eq!(store.item_key().unwrap().to_vec(), counting);
+    for bad in ["", "AB", &"+F".repeat(32), &"G".repeat(64), &"A".repeat(66)] {
+        store.set_meta("items.key", bad).unwrap();
+        assert!(store.item_key().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_sources_tables_refuse_what_the_spec_rules_out() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::make(dir.path());
+    let c = Connection::open(dir.path().join(files::STORE)).unwrap();
+    let add = |name: &str| {
+        c.execute(
+            "INSERT INTO feeds(name, command, every_mins, added_at) VALUES (?1, '[]', 15, 'now')",
+            [name],
+        )
+    };
+    add("a").unwrap();
+    assert!(add("a").is_err(), "one source per name");
+    c.execute("DELETE FROM feeds WHERE name = 'a'", []).unwrap();
+    add("a").unwrap();
+    let id: i64 = one(&c, "SELECT id FROM feeds WHERE name = 'a'", []);
+    assert_eq!(id, 2, "a removed source's id is never given again");
+    let item = |source_id: &str| {
+        c.execute(
+            "INSERT INTO items(feed, source_id, rev, content, no_ai, first_read, last_revised)
+             VALUES (2, ?1, 'r', x'00', 0, 'now', 'now')",
+            [source_id],
+        )
+    };
+    item("x").unwrap();
+    assert!(item("x").is_err(), "one item per source id in a source");
+    let key = |kind: &str| {
+        c.execute(
+            "INSERT INTO item_keys(item, kind, value) VALUES (1, ?1, 'v')",
+            [kind],
+        )
+    };
+    for kind in ["company", "note", "app", "release", "flag", "person"] {
+        key(kind).unwrap();
+    }
+    assert!(key("email").is_err(), "a key kind the spec does not name");
+    let measure = |end: &str| {
+        c.execute(
+            "INSERT INTO item_measures(feed, item, name, dims, window, window_start, window_end,
+                                       value, unit, rev)
+             VALUES (2, 1, 'signups', '{}', 'day', 'a', ?1, 1, 'count', 'r')",
+            [end],
+        )
+    };
+    measure("b").unwrap();
+    measure("c").unwrap();
+    assert!(measure("b").is_err(), "one point per window");
+    let owe = || {
+        c.execute(
+            "INSERT OR IGNORE INTO item_purges(source, prefix) VALUES ('item:a:', 1)",
+            [],
+        )
+        .unwrap()
+    };
+    assert_eq!(owe(), 1);
+    assert_eq!(owe(), 0, "a purge owed twice is one row");
+}
+
+#[test]
+fn a_taken_meta_value_is_read_once() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::make(dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    store.set_meta("source.result", "added errors").unwrap();
+    assert_eq!(
+        store.take_meta("source.result").unwrap().as_deref(),
+        Some("added errors")
+    );
+    assert_eq!(store.take_meta("source.result").unwrap(), None);
+    assert_eq!(store.meta("source.result").unwrap(), None);
+}
+
+/// A reader keeping the index's log past the busy timeout leaves the pass done, the notes after
+/// the forgets written, and the log emptied once the reader is gone.
+#[test]
+fn a_pass_survives_a_log_a_reader_keeps_and_forgets_later() {
+    let f = Fixture::new();
+    f.put("gone.md", "a note about xylograph\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join("gone.md")).unwrap();
+    f.put("kept.md", "a note about quokkas\n");
+    let reader = f.sql();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    f.pass(&mut idx);
+    assert_eq!(
+        f.fts("quokkas"),
+        ["kept.md"],
+        "the batches after the forgets ran"
+    );
+    assert!(
+        wal(&f.db()).contains("xylograph"),
+        "the reader kept the index's log"
+    );
+    assert_eq!(forget_owed(&f), 1);
+    reader.execute_batch("COMMIT").unwrap();
+    f.pass(&mut idx);
+    assert!(!wal(&f.db()).contains("xylograph"));
+    assert_eq!(forget_owed(&f), 0);
+}
+
+/// The store's log is emptied of what the pass changed whichever log a reader keeps.
+#[test]
+fn a_busy_main_log_still_forgets_the_store_log() {
+    let f = Fixture::new();
+    f.put("gone.md", "a note that goes\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join("gone.md")).unwrap();
+    let reader = f.sql();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    f.pass(&mut idx);
+    assert!(!wal(&f.store_db()).contains("gone.md"));
+}
+
+/// The store's own log kept by a reader leaves the pass done too, and forgotten on a later one.
+#[test]
+fn a_pass_survives_a_store_log_a_reader_keeps_and_forgets_later() {
+    let f = Fixture::new();
+    f.put("gone.md", "a note that goes\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join("gone.md")).unwrap();
+    let reader = f.store();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    f.pass(&mut idx);
+    assert!(
+        wal(&f.store_db()).contains("gone.md"),
+        "the reader kept the store's log"
+    );
+    assert_eq!(forget_owed(&f), 1);
+    reader.execute_batch("COMMIT").unwrap();
+    f.pass(&mut idx);
+    assert!(!wal(&f.store_db()).contains("gone.md"));
+    assert_eq!(forget_owed(&f), 0);
+}
+
+/// A pass that deletes no words owes no forget, so a reader keeping the log costs it nothing.
+#[test]
+fn a_pass_that_deletes_nothing_owes_no_forget() {
+    let f = Fixture::new();
+    f.put("a.md", "a note about quokkas\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let reader = f.sql();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    f.put("b.md", "another note about numbats\n");
+    f.pass(&mut idx);
+    assert_eq!(f.fts("numbats"), ["b.md"]);
+    assert_eq!(forget_owed(&f), 0);
+}
+
+/// How many forgets the index owes.
+fn forget_owed(f: &Fixture) -> i64 {
+    one(
+        &f.sql(),
+        "SELECT count(*) FROM meta WHERE key = 'log.forget_owed'",
+        [],
+    )
 }

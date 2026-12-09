@@ -2,8 +2,8 @@
 //! them in a window, and only their yes does.
 
 use brain_platform::fs::is_folder;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::{fs, io};
 
 use anyhow::{Context, bail, ensure};
 use brain_index::store::Store;
@@ -11,30 +11,19 @@ use brain_note::sharing::named_private;
 use brain_note::{Vault, under};
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{
-    Privacy, file_id, is_link, remove, remove_any, rename_within, write_atomic,
-};
-use jiff::{SignedDuration, Timestamp};
+use brain_platform::fs::{file_id, is_link, remove};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::daemon;
-use crate::import::wait_at_gate;
+use crate::{daemon, requests};
 
-pub const REQUESTS: &str = "requests";
 pub const REQUEST: &str = "share.json";
-/// A request the daemon is reading.
-const TAKING: &str = "share.taking";
-/// How old a request can be and still open a window.
-const STALE: SignedDuration = SignedDuration::from_mins(10);
 /// The store's key for what the last window did.
 pub const RESULT: &str = "share.result";
 /// The store's key that is not empty while a window waits for its answer.
 pub const OPEN: &str = "share.open";
 /// What `RESULT` starts with when the last window did not work.
 const FAILED: &str = "failed: ";
-/// What a person is told once their request is left.
-pub const ASKED: &str =
-    "brain is asking you in a window on your screen; nothing is shared until you say yes";
 /// What they are told once sharing is off.
 pub const OFF: &str = "nothing is shared";
 
@@ -136,62 +125,13 @@ pub fn ask(
     if !daemon::running(dirs) {
         bail!(no_daemon());
     }
-    let request = serde_json::to_vec(&Request {
+    let request = Request {
         vault: vault.root.clone(),
         folder,
         at: now,
         offs: store.share_offs()?,
-    })?;
-    let rel = Path::new(REQUESTS).join(REQUEST);
-    write_atomic(&dirs.data, &rel, &request, Privacy::Private)?;
-    Ok(())
-}
-
-/// Whether there is anything for `take` to read or clear away.
-pub fn waiting(dirs: &Dirs) -> bool {
-    let folder = dirs.data.join(REQUESTS);
-    [REQUEST, TAKING]
-        .iter()
-        .any(|name| fs::symlink_metadata(folder.join(name)).is_ok())
-}
-
-/// The waiting request, moved aside before it is read, so one left meanwhile is a new file. It
-/// stays moved aside until `done`, so a stop before the window is on record is said next serve as a
-/// request lost. An error is a request that opens no window, and is gone.
-pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
-    let folder = dirs.data.join(REQUESTS);
-    let taken = folder.join(TAKING);
-    // Only the daemon takes, one at a time, so one found here is from a daemon that stopped.
-    if fs::symlink_metadata(&taken).is_ok() {
-        remove_any(&taken)?;
-        bail!("a share request was lost when brain stopped; ask again");
-    }
-    match rename_within(&folder, Path::new(REQUEST), Path::new(TAKING)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        moved => moved?,
-    }
-    wait_at_gate("BRAIN_TEST_SHARE_GATE");
-    let read = fs::read(&taken);
-    let request = read.map_err(Into::into).and_then(|read| {
-        let request: Request =
-            serde_json::from_slice(&read).context("a share request could not be read")?;
-        ensure!(
-            request.at <= now,
-            "a share request from the future ({}) was dropped",
-            request.at
-        );
-        ensure!(
-            now.duration_since(request.at) <= STALE,
-            "a share request from {} was too old to ask about",
-            request.at
-        );
-        Ok(request)
-    });
-    // Why it was dropped is what the person is told, even when clearing it away fails too.
-    if request.is_err() {
-        let _ = remove(&taken);
-    }
-    request.map(Some)
+    };
+    requests::write(dirs, REQUEST, &request)
 }
 
 /// What `RESULT` keeps of a window that came to `outcome` at `now`.
@@ -202,16 +142,6 @@ pub fn result(outcome: &str, now: Timestamp) -> String {
 /// What closing a window writes: its result, and that none waits for an answer any more.
 pub fn closed(result: &str) -> [(&str, &str); 2] {
     [(RESULT, result), (OPEN, "")]
-}
-
-/// Whether a request is kept taken, which `take` says was lost if no window was put on record.
-pub fn taken(dirs: &Dirs) -> bool {
-    fs::symlink_metadata(dirs.data.join(REQUESTS).join(TAKING)).is_ok()
-}
-
-/// Lets go of the request `take` kept, once what came of it is on record.
-pub fn done(dirs: &Dirs) -> anyhow::Result<()> {
-    Ok(remove(&dirs.data.join(REQUESTS).join(TAKING))?)
 }
 
 /// The title, text and button of the window asking to share `count` notes in `folder`.
@@ -251,6 +181,6 @@ pub fn last_failure(dirs: &Dirs) -> anyhow::Result<Option<String>> {
 /// request still waiting.
 pub fn off(dirs: &Dirs) -> anyhow::Result<()> {
     Store::open(&dirs.data)?.clear_share()?;
-    remove(&dirs.data.join(REQUESTS).join(REQUEST))?;
+    remove(&dirs.data.join(requests::FOLDER).join(REQUEST))?;
     Ok(())
 }
