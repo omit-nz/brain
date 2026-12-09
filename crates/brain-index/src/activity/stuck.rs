@@ -92,6 +92,8 @@ pub struct Stuck {
     pub rechecks: i64,
     pub cleared: Option<Timestamp>,
     pub cleared_by: Option<String>,
+    /// When a live session was told of it on a turn.
+    pub shown: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,7 +127,7 @@ const WORK: &str = "SELECT key, source, open, owner, next, by, progress, why, no
                            last_event, last_event_at, anchor, stuck_at FROM work";
 
 const STUCK: &str = "SELECT id, at, anchor, reason, holds, raised_to, action, \"limit\", waited,
-                            posting, posted, recheck_at, rechecks, cleared, cleared_by FROM stuck";
+                            posting, posted, recheck_at, rechecks, cleared, cleared_by, shown FROM stuck";
 
 const NEEDS: &str = "SELECT key, status, closed_by, closed_at, said, review_start, text FROM needs";
 /// The rows `due_work` reads: the `work_due` index serves only a clause that implies its `WHERE`.
@@ -438,6 +440,7 @@ impl Activity {
                 rechecks: r.get(12)?,
                 cleared: maybe_time(r, 13)?,
                 cleared_by: r.get(14)?,
+                shown: maybe_time(r, 15)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -485,6 +488,22 @@ impl Activity {
             params![id, ms(at)],
         )?;
         Ok(())
+    }
+
+    /// Marks each open stall in `ids` that was not yet said as said at `at`, and returns the ones
+    /// it marked: of two sessions marking the same stall, one gets it back.
+    pub fn mark_stuck_shown(&self, ids: &[i64], at: Timestamp) -> anyhow::Result<Vec<i64>> {
+        let mut marked = Vec::new();
+        for id in ids {
+            let n = self.conn.execute(
+                "UPDATE stuck SET shown = ?2 WHERE id = ?1 AND shown IS NULL AND cleared IS NULL",
+                params![id, ms(at)],
+            )?;
+            if n == 1 {
+                marked.push(*id);
+            }
+        }
+        Ok(marked)
     }
 
     pub fn add_case(&self, c: &NewCase) -> anyhow::Result<i64> {

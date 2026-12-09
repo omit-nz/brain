@@ -83,7 +83,7 @@ fn run(point: Point) -> anyhow::Result<Option<String>> {
         return offer::before_setup(&dirs.data, &SystemClock, point);
     };
     // The offer comes last, so its record is made as late as it can be.
-    let mut standing = vec![brief::BRIEF];
+    let mut standing = vec![brief::BRIEF, brief::LIVE];
     if config.setup.ran.is_none() {
         standing.push(offer::STANDING);
     }

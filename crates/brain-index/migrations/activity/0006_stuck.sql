@@ -92,7 +92,9 @@ CREATE TABLE stuck (
     recheck_at INTEGER,
     rechecks INTEGER NOT NULL DEFAULT 0,
     cleared INTEGER,
-    cleared_by TEXT
+    cleared_by TEXT,
+    -- When a live session was told of the stall on a turn; set once, by `mark_stuck_shown`.
+    shown INTEGER
 );
 
 CREATE UNIQUE INDEX stuck_open ON stuck(anchor) WHERE cleared IS NULL;

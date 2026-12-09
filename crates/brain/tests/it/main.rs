@@ -112,6 +112,8 @@ impl Home {
             // A loaded CI runner must not turn a hook test into a timing test.
             .env("BRAIN_TEST_HOOK_BUDGET_MS", "30000")
             .env_remove("ORT_DYLIB_PATH")
+            // The variable of a background job running the tests is not the test's.
+            .env_remove("CLAUDE_JOB_DIR")
             .env_remove("LL_MODELS_DIR")
             .current_dir(self.vault.path());
         c

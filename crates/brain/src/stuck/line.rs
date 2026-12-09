@@ -229,19 +229,70 @@ pub fn usual(act: &Activity, s: &Stuck, holds: &[Hold]) -> anyhow::Result<Option
 /// The open stalls in the store at `store`, read as it is: none on a store this brain has not
 /// made or migrated, so a reader never migrates (D22).
 pub fn open_stalls(store: &Path) -> anyhow::Result<Vec<Shown>> {
+    match current(store)? {
+        Some(act) => stalls_of(&act),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn current(store: &Path) -> anyhow::Result<Option<Activity>> {
     let busy = std::time::Duration::from_millis(brain_index::db::BUSY_MS);
-    let act = match Activity::open_current(store, busy) {
-        Err(e) if e.is::<Updating>() => return Ok(Vec::new()),
-        act => act?,
-    };
+    match Activity::open_current(store, busy) {
+        Err(e) if e.is::<Updating>() => Ok(None),
+        act => Ok(Some(act?)),
+    }
+}
+
+fn stalls_of(act: &Activity) -> anyhow::Result<Vec<Shown>> {
     act.open_stuck()?
         .into_iter()
         .map(|s| {
-            let holds = holds_of(&act, &s)?;
-            let usual = usual(&act, &s, &holds)?;
+            let holds = holds_of(act, &s)?;
+            let usual = usual(act, &s, &holds)?;
             Ok((s, holds, usual))
         })
         .collect()
+}
+
+/// Marks the stall the brief leads with as said, and returns whether this call marked it: the
+/// first of the open stalls in order, which the brief says first.
+pub fn mark_leading(store: &Path, me: &str, now: Timestamp) -> anyhow::Result<bool> {
+    let Some(act) = current(store)? else {
+        return Ok(false);
+    };
+    let stalls = stalls_of(&act)?;
+    let lead = in_order(&stalls, me).first().map(|(s, ..)| s.id);
+    Ok(match lead {
+        Some(id) => !act.mark_stuck_shown(&[id], now)?.is_empty(),
+        None => false,
+    })
+}
+
+/// What a live session is told on its next turn: the stalls raised to the person that no session
+/// has been told of, marked as told and said as one line, the first in full and a count of the
+/// rest. Empty when there are none, or the store is behind.
+pub fn live_line(store: &Path, me: &str, now: Timestamp) -> anyhow::Result<String> {
+    let Some(act) = current(store)? else {
+        return Ok(String::new());
+    };
+    let stalls = stalls_of(&act)?;
+    let mine: Vec<&Shown> = in_order(&stalls, me)
+        .into_iter()
+        .filter(|(s, holds, _)| persons(&ordered(s, holds), me))
+        .collect();
+    let ids: Vec<i64> = mine.iter().map(|(s, ..)| s.id).collect();
+    // A stall a turn has said already is not marked again, so only the ones this call marked are said.
+    let told = act.mark_stuck_shown(&ids, now)?;
+    let mut said = mine.into_iter().filter(|(s, ..)| told.contains(&s.id));
+    let Some((s, holds, usual)) = said.next() else {
+        return Ok(String::new());
+    };
+    let mut line = stall_line(s, holds, *usual, me, now);
+    let more = said.count();
+    if more > 0 {
+        line.push_str(&format!(" and {more} more stuck."));
+    }
+    Ok(line)
 }
 
 /// The person's own stalls first, then the oldest.
@@ -350,6 +401,7 @@ mod tests {
             rechecks: 0,
             cleared: None,
             cleared_by: None,
+            shown: None,
         }
     }
 

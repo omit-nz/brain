@@ -739,6 +739,28 @@ mod stuck {
         assert_eq!(keys, ["a", "b"]);
     }
 
+    /// A stall is said on a turn once: the mark changes only a row not yet said, and says which.
+    #[test]
+    fn mark_stuck_shown_changes_only_unshown_rows() {
+        let (_d, a) = store();
+        let one = a.raise(&stall("x")).unwrap().unwrap();
+        let two = a.raise(&stall("y")).unwrap().unwrap();
+        assert_eq!(a.mark_stuck_shown(&[one], t(5)).unwrap(), vec![one]);
+        assert_eq!(a.mark_stuck_shown(&[one, two], t(6)).unwrap(), vec![two]);
+        assert!(a.mark_stuck_shown(&[one, two], t(7)).unwrap().is_empty());
+        let shown: Vec<_> = a.open_stuck().unwrap().iter().map(|s| s.shown).collect();
+        assert_eq!(shown, vec![Some(t(5)), Some(t(6))]);
+    }
+
+    /// A cleared stall is never said.
+    #[test]
+    fn a_cleared_stall_is_not_marked_shown() {
+        let (_d, a) = store();
+        let id = a.raise(&stall("x")).unwrap().unwrap();
+        a.clear_stuck(id, t(2), "moved").unwrap();
+        assert!(a.mark_stuck_shown(&[id], t(3)).unwrap().is_empty());
+    }
+
     #[test]
     fn a_stall_keeps_its_holds_posting_and_post() {
         let (_d, a) = store();

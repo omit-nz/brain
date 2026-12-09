@@ -75,9 +75,14 @@ fn a_hook_records_a_run_that_replays() {
         trace_wait: brain_reflex::TRACE_WAIT,
     };
     let mut replay = Run::replay(&store, &runs[0].id).unwrap();
-    let decided = decide(Point::Prompt, &[], REGISTRY, &env, &mut replay, || {
-        panic!("went live")
-    })
+    let decided = decide(
+        Point::Prompt,
+        &[brain::brief::LIVE],
+        REGISTRY,
+        &env,
+        &mut replay,
+        || panic!("went live"),
+    )
     .unwrap();
     assert!(decided.failed.is_empty());
     replay.finish().unwrap();
