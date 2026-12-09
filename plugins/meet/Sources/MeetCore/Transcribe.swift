@@ -3,8 +3,9 @@ import Foundation
 /// What brain-meet was asked to do.
 public enum Mode: Equatable {
     case record, check, retry, drop
-    /// 16 kHz mono samples on stdin, their words on stdout: no call, no question and no file.
-    case transcribe
+    /// 16 kHz mono samples on stdin, their words on stdout: no call, no question and no file. The
+    /// language is `en_NZ` unless one is given: `transcribe en_AU`.
+    case transcribe(locale: String)
 
     public init?(arguments: [String]) {
         switch arguments {
@@ -12,10 +13,19 @@ public enum Mode: Equatable {
         case ["check"]: self = .check
         case ["retry"]: self = .retry
         case ["drop"]: self = .drop
-        case ["transcribe"]: self = .transcribe
+        case ["transcribe"]: self = .transcribe(locale: defaultLocale)
+        case let a where a.count == 2 && a[0] == "transcribe" && isLocale(a[1]): self = .transcribe(locale: a[1])
         default: return nil
         }
     }
+}
+
+/// What a voice note is heard in when none is asked for.
+public let defaultLocale = "en_NZ"
+
+/// Whether `id` is a language and a region as Apple writes them, `en_AU`, or a language alone.
+func isLocale(_ id: String) -> Bool {
+    id.wholeMatch(of: /[a-z]{2,3}(_[A-Z]{2})?/) != nil
 }
 
 /// The signed 16-bit little-endian samples `pcm` holds, or nil when it holds half of one.
