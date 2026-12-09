@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use brain_index::Index;
+use brain_index::activity::Activity;
 use brain_index::store::{Kept, Store};
 use brain_index::whatsapp::{WAIT, WaChat, WaRequest, WaState, WaStopped};
 use brain_note::Vault;
@@ -318,6 +319,7 @@ pub fn purge(
             "a held chat is purged from the traces next time"
         );
         store.hash_paths_under(&id, &gone)?;
+        Activity::open(&dirs.data.join("activity.db"))?.forget_paths(&gone)?;
         idx.forget_deleted()?;
         store.wa_purged(&done)?;
     }

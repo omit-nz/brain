@@ -362,6 +362,20 @@ impl Activity {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Deletes every reported miss that names one of `paths` as the note it was about or the one
+    /// it was shown, for files a hold deleted: the words of the report go with the file.
+    pub fn forget_paths(&self, paths: &[String]) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for path in paths {
+            tx.execute(
+                "DELETE FROM misses WHERE instr(source, ?1) > 0 OR instr(coalesce(shown, ''), ?1) > 0",
+                params![path],
+            )?;
+        }
+        tx.commit()?;
+        db::forget_wal(&self.conn, "main")
+    }
+
     /// Every reported miss, newest first.
     pub fn misses(&self) -> anyhow::Result<Vec<Miss>> {
         let mut st = self.conn.prepare(

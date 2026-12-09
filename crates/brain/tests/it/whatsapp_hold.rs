@@ -147,6 +147,21 @@ fn hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_p
     // the archive too, and the folders once nothing else is in them.
     h.put(&format!("{FOLDER}/.brain-chat"), "mark");
     h.put(&format!("_archive/{DAY}"), SECRET);
+    // A miss a session reported about the day's note goes with it.
+    let activity = brain_index::activity::Activity::open(&data_file(&h, "activity.db")).unwrap();
+    let reported = brain_index::activity::Reported {
+        kind: "missing",
+        query: "what did the zebra say",
+        expected: "the zebra's words",
+        truth: "they are in the note",
+        source: DAY,
+        shown: None,
+    };
+    let at: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    activity
+        .report_miss(at, brain_report::Door::Cli, &reported)
+        .unwrap();
+    drop(activity);
 
     let daemon = Daemon::start_with(
         &h,
@@ -169,6 +184,10 @@ fn hold_deletes_lines_notes_folder_index_vectors_and_traces_and_hashes_history_p
     }
     assert_eq!(count(&h.index_db(), "SELECT count(*) FROM notes"), 1);
     assert_eq!(count(&h.index_db(), "SELECT count(*) FROM vectors"), 1);
+    assert_eq!(
+        count(&data_file(&h, "activity.db"), "SELECT count(*) FROM misses"),
+        0
+    );
     let named = || {
         count(
             &h.store_db(),
