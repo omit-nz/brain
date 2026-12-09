@@ -2348,6 +2348,17 @@ fn a_shared_only_search_adds_no_item() {
 }
 
 #[test]
+fn a_kinds_search_adds_no_item() {
+    let (_f, idx) = vent_fixture(&["a", "b", "c"]);
+    let kinds = [brain_note::Kind::Knowledge];
+    let q = Query {
+        kinds: Some(&kinds),
+        ..vent_query(VENTS)
+    };
+    assert!(idx.search_items(&q, None, &all).unwrap().is_empty());
+}
+
+#[test]
 fn a_blank_search_adds_no_item() {
     let (_f, idx) = vent_fixture(&["a"]);
     // A blank question is no question, so no embedder is asked about it.

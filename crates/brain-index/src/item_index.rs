@@ -7,7 +7,7 @@ use ll_core::embed::EmbeddingProvider;
 use ll_core::scoring::FtsConfig;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::db::{self, LogKept};
+use crate::db;
 use crate::reindex::sha256;
 use crate::search::{POOL, RERANK_TOP, Scores, best, rerank_runtime, stands, typed_words};
 use crate::{Index, Query, Scope};
@@ -116,7 +116,9 @@ impl Index {
         }
         drop((st, put));
         tx.commit()?;
-        self.forget_owed()?;
+        // A kept log, or a forget that failed, leaves the mark set for the next sync: the rows
+        // are already deleted.
+        let _ = self.forget_owed();
         Ok(written)
     }
 
@@ -134,30 +136,26 @@ impl Index {
         if owed.is_none() {
             return Ok(());
         }
-        match db::forget_wal(&self.conn, "main") {
-            Ok(()) => {
-                self.conn
-                    .execute("DELETE FROM main.meta WHERE key = ?1", [FORGET_OWED])?;
-                Ok(())
-            }
-            Err(e) if e.is::<LogKept>() => Ok(()),
-            Err(e) => Err(e),
-        }
+        db::forget_wal(&self.conn, "main")?;
+        self.conn
+            .execute("DELETE FROM main.meta WHERE key = ?1", [FORGET_OWED])?;
+        Ok(())
     }
 
     /// The items that answer `q`, up to `ITEMS_SHOWN`, best first: ranked as notes are, judged by
     /// the cross-encoder, and only those at or above the floor that `check` lets through. Asked of
     /// the store's ids of those judged, `check` is the read check; an item it leaves out is not
-    /// shown. None when the search does not rerank, and none for what a colleague could see: items
-    /// are the person's own. Whether a search is a gap is for its notes alone, so a door asks
-    /// `search` first and adds these after the notes it shows.
+    /// shown. None when the search does not rerank, none for what a colleague could see (items are
+    /// the person's own), and none when it asks for kinds of note (an item is no kind of note).
+    /// Whether a search is a gap is for its notes alone, so a door asks `search` first and adds
+    /// these after the notes it shows.
     pub fn search_items(
         &self,
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
         check: &dyn Fn(&[i64]) -> anyhow::Result<HashSet<i64>>,
     ) -> anyhow::Result<Vec<ItemHit>> {
-        if !q.rerank || q.scope != Scope::Mine {
+        if !q.rerank || q.scope != Scope::Mine || q.kinds.is_some() {
             return Ok(Vec::new());
         }
         rerank_runtime()?;
