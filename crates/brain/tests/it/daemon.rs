@@ -2108,6 +2108,19 @@ mod stuck {
         );
     }
 
+    /// Waits until the watcher is live. The backstop is far off, so a note made after the first
+    /// pass and indexed was reported by the watcher; a post made before that could be missed.
+    fn armed(h: &Home, d: &Daemon) {
+        d.wait_for_passes(1);
+        let before = crate::daemon::notes(h);
+        fs::write(h.vault.path().join("armed.md"), "armed\n").unwrap();
+        until(
+            "the watcher live",
+            || crate::daemon::notes(h) == before + 1,
+            || d.stderr(),
+        );
+    }
+
     #[test]
     fn a_room_post_reaches_stuck_through_the_watcher() {
         let h = home();
@@ -2116,7 +2129,7 @@ mod stuck {
             r##"{"key":"pr:1","source":"gh","open":true,"next":"owner","names":["#1"]}"##,
         );
         let d = Daemon::watching(&h);
-        d.wait_for_passes(1);
+        armed(&h, &d);
         taking_1(&h, SystemClock.now());
         owned_by_ana(&h, &d);
     }
@@ -2159,24 +2172,29 @@ mod stuck {
     #[test]
     fn a_stuck_run_held_up_is_never_run_twice_at_once() {
         let h = home();
-        let by = dated(&h, 4);
+        let by = dated(&h, 12);
         let d = Daemon::watching(&h);
-        d.wait_for_passes(1);
+        armed(&h, &d);
         // The run due at by waits on the store's lock, and fails when the wait runs out.
         let held = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
         held.execute_batch("BEGIN IMMEDIATE").unwrap();
         assert!(SystemClock.now() < by, "the daemon took past by to start");
-        let left = by.duration_since(SystemClock.now()).unsigned_abs();
-        std::thread::sleep(left + std::time::Duration::from_millis(500));
-        // Saves wake the loop while it runs; none of them starts a second run beside it.
+        let failed = || d.stderr().matches("stuck failed").count();
+        // Saves wake the loop while the run waits; none of them starts a second run beside it.
         for n in 0..3 {
             fs::write(h.vault.path().join(format!("n{n}.md")), "a note\n").unwrap();
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
-        std::thread::sleep(std::time::Duration::from_secs(4));
+        super::until_stalled(
+            "the run failed",
+            || failed() >= 1,
+            || d.stderr().len(),
+            || d.stderr(),
+        );
+        // A second run would have waited on the lock beside the first and failed within seconds.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert_eq!(failed(), 1, "{}", d.stderr());
         drop(held);
-        let failed = d.stderr().matches("stuck failed").count();
-        assert_eq!(failed, 1, "{}", d.stderr());
     }
 
     #[test]
@@ -2300,6 +2318,7 @@ mod stuck {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_needs_folder_that_cannot_be_read_is_named() {
         use std::os::unix::fs::PermissionsExt;

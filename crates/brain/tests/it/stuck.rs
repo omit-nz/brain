@@ -619,6 +619,7 @@ mod posting {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stall_whose_room_cannot_be_read_holds_back_only_itself() {
         let h = home();
