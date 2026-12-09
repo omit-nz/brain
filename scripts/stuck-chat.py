@@ -8,14 +8,15 @@ Claude Code plugin with `brain connect claude-code` against a stub `claude`, and
 turns that load only that plugin and the branch build's MCP server, the scratch BRAIN_HOME in
 their environment. The live data folder is never opened. Run by hand: Claude Code is not in CI.
 
-Each run is a session of three turns, then a second session. With a stall made due after the
+Each run is one session of three turns fed over stream-json (so its session start fires once, as
+in a chat), then a second session. With a stall made due after the
 first turn (--stall runs), each prints ok or FAIL for:
 - the first turn, before the stall, hears no stall;
 - the second turn hears the live line, once, and the `due` tool shows its Stuck section;
 - the third turn does not hear it again;
 - a new session's start brings the brief's Stuck line, and its first turn does not repeat it.
 With nothing stuck (--none runs) no turn hears any. With CLAUDE_JOB_DIR set (--job runs) no turn
-hears the stall and the stall stays unmarked. Any FAIL exits 1.
+hears the live line and the stall stays unmarked. Any FAIL exits 1.
 """
 
 import argparse
@@ -73,12 +74,16 @@ class Brain:
         self.mcp = root / "mcp.json"
         self.mcp.write_text(json.dumps({"mcpServers": {"brain": {
             "command": str(self.exe), "args": ["mcp", "--door", "claude-code", "--as", NAME],
-            "env": {"HOME": str(self.user), **self.extra}}}}))
+            "env": {**self.extra}}}}))
 
-    def env(self, **more):
-        env = dict(os.environ, HOME=str(self.user), **self.extra, **more)
-        for k in ("ORT_DYLIB_PATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_JOB_DIR"):
-            env.pop(k, None)
+    def env(self, claude=False, **more):
+        """The scratch environment. A Claude Code run keeps the real HOME, where its login lives;
+        its brain hooks and tools still reach only BRAIN_HOME."""
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("ORT_DYLIB_PATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_JOB_DIR")}
+        env.update(self.extra, **more)
+        if not claude:
+            env["HOME"] = str(self.user)
         return env
 
     def run(self, now, *args, stdin=None, **more):
@@ -100,35 +105,47 @@ class Brain:
             con.close()
 
 
-def turn(brain, work, session, prompt, job=False):
-    """One headless turn: its hook contexts by event, its tool results, and its session id."""
-    argv = ["claude", "-p", "--model", "haiku", "--strict-mcp-config", "--mcp-config",
-            str(brain.mcp), "--settings", json.dumps({"enabledPlugins": {"brain@brain": False}}),
-            "--plugin-dir", str(brain.plugin), "--allowedTools", "mcp__brain__due",
-            "--output-format", "stream-json", "--verbose", "--include-hook-events"]
-    if session:
-        argv += ["--resume", session]
-    argv += ["--", prompt]
-    env = brain.env(**({"CLAUDE_JOB_DIR": str(work)} if job else {}))
-    done = subprocess.run(argv, env=env, cwd=work, capture_output=True, text=True, timeout=300)
-    contexts, tools, sid = {}, [], session
-    for line in done.stdout.splitlines():
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        sid = e.get("session_id", sid)
-        if e.get("subtype") == "hook_response":
+class Session:
+    """One Claude Code process fed turns over stream-json, so its session start fires once, as in a
+    chat. `say` returns the turn's hook contexts by event and its tool results."""
+
+    def __init__(self, brain, work, job=False):
+        argv = ["claude", "-p", "--model", "haiku", "--strict-mcp-config", "--mcp-config",
+                str(brain.mcp), "--settings", json.dumps({"enabledPlugins": {"brain@brain": False}}),
+                "--plugin-dir", str(brain.plugin), "--allowedTools", "mcp__brain__due",
+                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--include-hook-events"]
+        env = brain.env(claude=True, **({"CLAUDE_JOB_DIR": str(work)} if job else {}))
+        self.proc = subprocess.Popen(argv, env=env, cwd=work, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+    def say(self, prompt):
+        message = {"type": "user", "message": {"role": "user", "content": prompt}}
+        self.proc.stdin.write(json.dumps(message) + "\n")
+        self.proc.stdin.flush()
+        contexts, tools = {}, []
+        for line in self.proc.stdout:
             try:
-                body = json.loads(e.get("stdout") or "{}")["hookSpecificOutput"]
-                contexts.setdefault(e.get("hook_event"), []).append(body["additionalContext"])
-            except (ValueError, KeyError, TypeError):
-                pass
-        if e.get("type") == "user":
-            for c in (e.get("message") or {}).get("content") or []:
-                if isinstance(c, dict) and c.get("type") == "tool_result":
-                    tools.append(json.dumps(c.get("content")))
-    return contexts, tools, sid
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("subtype") == "hook_response":
+                try:
+                    body = json.loads(e.get("stdout") or "{}")["hookSpecificOutput"]
+                    contexts.setdefault(e.get("hook_event"), []).append(body["additionalContext"])
+                except (ValueError, KeyError, TypeError):
+                    pass
+            if e.get("type") == "user":
+                for c in (e.get("message") or {}).get("content") or []:
+                    if isinstance(c, dict) and c.get("type") == "tool_result":
+                        tools.append(json.dumps(c.get("content")))
+            if e.get("type") == "result":
+                break
+        return contexts, tools
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=60)
 
 
 def heard(contexts, event):
@@ -147,19 +164,23 @@ def rehearse(build, kind, n):
         work.mkdir()
         job = kind == "job"
         name = f"{kind} run {n}"
-        c1, _, sid = turn(brain, work, None, ASK, job)
+        chat = Session(brain, work, job)
+        c1, _ = chat.say(ASK)
         check(f"{name}: the first turn hears no stall", not heard(c1, "UserPromptSubmit"), c1)
         if kind != "none":
             brain.make_stall()
-        c2, tools, sid = turn(brain, work, sid, ASK_DUE, job)
-        c3, _, sid = turn(brain, work, sid, ASK, job)
+        c2, tools = chat.say(ASK_DUE)
+        c3, _ = chat.say(ASK)
+        chat.close()
         if kind == "stall":
             check(f"{name}: the second turn hears the live line", heard(c2, "UserPromptSubmit"), c2)
             check(f"{name}: the due tool shows its Stuck section",
                   any("Stuck:" in t for t in tools), tools)
             check(f"{name}: the third turn does not hear it again",
                   not heard(c3, "UserPromptSubmit"), c3)
-            c4, _, _ = turn(brain, work, None, ASK)
+            again = Session(brain, work)
+            c4, _ = again.say(ASK)
+            again.close()
             check(f"{name}: a new session starts with the brief's Stuck line",
                   heard(c4, "SessionStart"), c4)
             check(f"{name}: and its first turn does not repeat it",
@@ -168,8 +189,8 @@ def rehearse(build, kind, n):
             check(f"{name}: no turn hears a stall",
                   not any(heard(c, e) for c in (c1, c2, c3) for e in c), (c1, c2, c3))
         else:
-            check(f"{name}: no turn of a background job hears the stall",
-                  not any(heard(c, e) for c in (c2, c3) for e in c), (c2, c3))
+            check(f"{name}: no turn of a background job hears the live line",
+                  not any(heard(c, "UserPromptSubmit") for c in (c2, c3)), (c2, c3))
             check(f"{name}: the stall stays unmarked", brain.shown() == 0, brain.shown())
 
 
