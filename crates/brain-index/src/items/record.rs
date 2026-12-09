@@ -132,7 +132,7 @@ pub struct Record {
 
 impl Record {
     /// What names the item and its points, and so cannot be kept with a person's name in it: the
-    /// id, the keys' values, and each measure's name, unit and dimensions.
+    /// id first, then the keys' values, and each measure's name, unit and dimensions.
     pub fn labels(&self) -> impl Iterator<Item = &str> {
         let keys = self.about.iter().map(Key::value);
         let measures = self
@@ -343,7 +343,15 @@ fn record(mut fields: Map<String, Value>, key: &[u8; 32]) -> Result<Record, Refu
         gone,
         content,
     };
-    if record.labels().chain(record.words()).any(identifier) {
+    // An id is the source's own, and a number of 9 to 15 digits is an ordinary one: only an email
+    // is refused in it.
+    if email(&seen(&record.id))
+        || record
+            .labels()
+            .skip(1)
+            .chain(record.words())
+            .any(identifier)
+    {
         return Err(Bad(
             "an id, key, measure, dimension, title or gist looks like an email or a phone number",
         ));
@@ -462,10 +470,14 @@ fn dim(name: &str, v: &Value) -> Result<(String, String), Refused> {
     Ok((name.to_owned(), label))
 }
 
-/// Whether `text` looks like an email or a phone number, read as a person sees it: a full-width
-/// digit is a digit and a no-break space a space.
+/// `text` as a person sees it: a full-width digit is a digit and a no-break space a space.
+fn seen(text: &str) -> String {
+    text.nfkc().collect()
+}
+
+/// Whether `text` looks like an email or a phone number.
 fn identifier(text: &str) -> bool {
-    let seen: String = text.nfkc().collect();
+    let seen = seen(text);
     email(&seen) || phone(&seen)
 }
 

@@ -207,6 +207,19 @@ with tempfile.TemporaryDirectory() as tmp:
           code == 0 and [l.get("id") for l in lines if "measures" in l] == []
           and lines[-1] == {"cursor": "2026-12-07T12:00:00Z"}, json.dumps(lines))
 
+    # An issue id of 10 digits, as a hosted tracker numbers them, is an ordinary id: the issue is taken.
+    numbered = json.loads((HERE / "fixtures/errors.json").read_text())
+    numbered["issues"][0]["body"][0]["id"] = "4012345678"
+    by_number = root / "by-number.json"
+    by_number.write_text(json.dumps(numbered))
+    done = subprocess.run([BRAIN, "source", "check", "python3", "-I", str(HERE / "errors.py"),
+                           "--replay", str(by_number)], env=env, capture_output=True, text=True,
+                          timeout=120)
+    check("errors: an issue with a 10-digit id is taken",
+          done.returncode == 0 and "record 4012345678: at " in done.stdout
+          and "record 4830: at " in done.stdout and not re.search(r"^line \d+:", done.stdout, re.M),
+          done.stdout + done.stderr)
+
     # A commit hash is a release name whatever digits it holds, and a release named by digits alone
     # reads as a phone number and is refused: it costs its own hours and no other release's.
     sha = "3f786850123fdab836ed7e6dc881de23001bc4a2"

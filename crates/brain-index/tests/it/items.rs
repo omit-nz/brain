@@ -554,21 +554,46 @@ fn saying(id: &str, put: fn(&mut Value, &str), v: &str) -> Value {
     r
 }
 
+/// An id is held to the email rule alone: the source's own identifier, a number of 9 to 15 digits
+/// included, is an ordinary one.
 #[test]
 fn an_email_or_a_phone_number_is_refused_in_every_text_of_a_record() {
     for (place, put) in PLACES {
-        for v in [
-            "ana@customer.example",
-            "Ana <ana@customer.example>",
-            "+64 21 555 0199",
-            "021 555 0199",
-            "0215550199",
-            "\u{FF10}\u{FF12}\u{FF11} \u{FF15}\u{FF15}\u{FF15} \u{FF11}\u{FF12}\u{FF13}\u{FF14}",
+        for (v, phone) in [
+            ("ana@customer.example", false),
+            ("Ana <ana@customer.example>", false),
+            ("+64 21 555 0199", true),
+            ("021 555 0199", true),
+            ("0215550199", true),
+            (
+                "\u{FF10}\u{FF12}\u{FF11} \u{FF15}\u{FF15}\u{FF15} \u{FF11}\u{FF12}\u{FF13}\u{FF14}",
+                true,
+            ),
         ] {
             let line = saying(place, put, v).to_string();
-            assert!(matches!(one(&line), Line::Bad { .. }), "{place}: {v}");
+            let refused = !(phone && place == "id");
+            assert_eq!(
+                matches!(one(&line), Line::Bad { .. }),
+                refused,
+                "{place}: {v}"
+            );
         }
     }
+}
+
+#[test]
+fn a_numeric_id_is_an_ordinary_id_and_an_email_is_not() {
+    for id in [
+        "4012345678",
+        "1733587200000",
+        "021 555 0199",
+        "+64 21 555 0199",
+    ] {
+        let line = saying(id, PLACES[0].1, id).to_string();
+        assert!(matches!(one(&line), Line::Record(_)), "{id}");
+    }
+    let line = saying("a", PLACES[0].1, "ana@customer.example").to_string();
+    assert!(matches!(one(&line), Line::Bad { .. }));
 }
 
 #[test]
