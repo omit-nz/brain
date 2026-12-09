@@ -3,18 +3,20 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use brain_index::{Index, Noted};
+use brain_index::store::Store;
+use brain_index::{Index, Noted, words_hash};
 use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
+use brain_platform::fs::{Privacy, create_new, replace_unchanged, wait_at_gate};
+use jiff::Timestamp;
 use jiff::ToSpan;
 use jiff::civil::Date;
+use sha2::{Digest, Sha256};
 
-use crate::import;
 use crate::room;
+use crate::save::{self, Fresh};
 
 pub struct Capture<'a> {
     pub text: &'a str,
@@ -49,6 +51,8 @@ pub struct Written {
     pub title: String,
     /// The title and body as the index will read them.
     pub indexed: (String, String),
+    /// Of the bytes written.
+    pub hash: [u8; 32],
 }
 
 /// Writes `c` as a new inbox note owned by `me`. Its name is the slug of its title (or text),
@@ -111,6 +115,7 @@ pub fn write(
             Ok(()) => {
                 let title = Note::parse(&rel, &note, Place::Inbox).title;
                 return Ok(Written {
+                    hash: Sha256::digest(note.as_bytes()).into(),
                     indexed: (title, body.clone()),
                     rel: rel_key(&rel),
                     id,
@@ -162,25 +167,117 @@ pub fn correct(
     Ok((written, noted))
 }
 
+/// Replaces the words of the note `target` names, which brain made and nobody has changed since.
+/// Its id, path and frontmatter stay as they are, but for `title` when one is given and `date`,
+/// which becomes today when the note has one: the words are today's.
+pub fn update(
+    dirs: &Dirs,
+    vault: &Vault,
+    target: &str,
+    text: &str,
+    title: Option<&str>,
+    today: Date,
+    now: Timestamp,
+) -> anyhow::Result<(Written, Noted)> {
+    ensure!(
+        !text.trim().is_empty(),
+        "an update needs the note's new words"
+    );
+    let Fresh { noted, bytes } = save::fresh(dirs, vault, target, now)?;
+    let use_correct = "use correct, which writes a new note and marks this one overtaken";
+    let made = Store::open(&dirs.data)?
+        .made_hash(&noted.note)?
+        .with_context(|| {
+            format!(
+                "brain did not make {}, so it never rewrites it; {use_correct}",
+                noted.path
+            )
+        })?;
+    let read: [u8; 32] = Sha256::digest(bytes.as_bytes()).into();
+    ensure!(
+        read == made,
+        "{} has changed since brain wrote it; {use_correct}",
+        noted.path
+    );
+    let split = Split::parse(&bytes);
+    let Ok(Some(mut fm)) = split.fm else {
+        anyhow::bail!("{}: its frontmatter cannot be read", noted.path);
+    };
+    let mut fields = Vec::new();
+    if let Some(t) = title {
+        fields.push(("title", t.to_string()));
+    }
+    if fm.get("date").is_some() {
+        fields.push(("date", today.to_string()));
+    }
+    for (key, value) in fields {
+        fm.set(key, &value)
+            .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
+    }
+    let body = format!("{}\n", text.trim_end());
+    let note = Split {
+        bom: split.bom,
+        fm: Ok(Some(fm)),
+        body: &body,
+    }
+    .render();
+    ensure!(
+        note.len() as u64 <= MAX_NOTE_BYTES,
+        "a note is at most 2 MiB"
+    );
+    wait_at_gate("BRAIN_TEST_UPDATE_GATE");
+    let rel = Path::new(&noted.path);
+    let changed = std::cell::Cell::new(false);
+    replace_unchanged(
+        &vault.root,
+        rel,
+        |now| {
+            changed.set(now != Some(bytes.as_bytes()));
+            !changed.get()
+        },
+        note.as_bytes(),
+        Privacy::Normal,
+    )
+    .map_err(|e| match changed.get() {
+        true => anyhow::anyhow!(
+            "{} changed while brain was writing it; try again",
+            noted.path
+        ),
+        false => anyhow::Error::new(e).context(format!("writing {}", noted.path)),
+    })?;
+    let title = Note::parse(rel, &note, vault.layout.place(rel)).title;
+    Ok((
+        Written {
+            hash: Sha256::digest(note.as_bytes()).into(),
+            indexed: (title.clone(), body),
+            rel: noted.path.clone(),
+            id: noted.note,
+            title,
+        },
+        noted,
+    ))
+}
+
 /// Records the person's word that the indexed note `target` (an id or a vault path) still holds:
 /// when they said so, and a review `days` on. Only a kept note of theirs, or of nobody's, which
-/// is what `due` lists. A copy brain made stays one it follows: the record takes the new bytes
-/// before the note does.
+/// is what `due` lists. The record holds it and the file is left as it is. `shown` is the hash of
+/// the words the person was shown; a note they were not shown is refused.
+#[allow(clippy::too_many_arguments)]
 pub fn confirm(
     dirs: &Dirs,
     vault: &Vault,
-    index: &Index,
     me: &str,
     today: Date,
     days: i64,
     target: &str,
+    shown: impl Fn(&Noted) -> Option<[u8; 32]>,
+    now: Timestamp,
 ) -> anyhow::Result<(Noted, Date)> {
-    let noted = index
-        .lookup(target)?
-        .with_context(|| format!("no note is {target}"))?;
+    let Fresh { noted, bytes } = save::fresh(dirs, vault, target, now)?;
     let rel = PathBuf::from(&noted.path);
+    let place = vault.layout.place(&rel);
     ensure!(
-        vault.layout.place(&rel) == Place::Kept,
+        place == Place::Kept,
         "{} is not a kept note, so brain would never ask about it again",
         noted.path
     );
@@ -191,51 +288,36 @@ pub fn confirm(
         "{} is a room post, another session's message",
         noted.path
     );
-    let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
-    let raw = vault
-        .read(&rel)
-        .map_err(|why| anyhow::anyhow!("{}: {}", noted.path, why.describe()))?;
-    let review = today.checked_add(days.days())?;
-    let text = confirmed(&raw, me, today, review).with_context(|| noted.path.clone())?;
-    let changed = std::fs::metadata(vault.root.join(&rel))?.modified()?;
-    import::rewrite_one(dirs, vault, rel.clone(), raw, text)?;
-    // The new dates can be the size of the old, and the index tells a change by size and time.
-    // Earlier, never later: a copy's time is when its words were last written.
-    set_modified(&vault.root, &rel, changed - Duration::from_micros(1))
-        .with_context(|| format!("dating {}", noted.path))?;
-    Ok((noted, review))
-}
-
-/// `raw` saying it was confirmed `today` and is to be asked about on `review`.
-fn confirmed(raw: &str, me: &str, today: Date, review: Date) -> anyhow::Result<String> {
-    let mut split = Split::parse(raw);
-    ensure!(split.fm.is_ok(), "its frontmatter cannot be read");
+    let split = Split::parse(&bytes);
+    ensure!(
+        split.fm.is_ok(),
+        "{}: its frontmatter cannot be read",
+        noted.path
+    );
     // As the index reads it, so what the tutorial offers is what this takes.
     let theirs = owner(&split);
+    let mut store = Store::open(&dirs.data)?;
+    let kept = store.owner_of(&noted.note)?;
     ensure!(
-        theirs.as_deref().is_none_or(|name| name == me),
-        "it is another person's note, or its owner cannot be read"
+        theirs.as_deref().is_none_or(|name| name == me)
+            && kept.as_deref().is_none_or(|name| name == me),
+        "{}: it is another person's note, or its owner cannot be read",
+        noted.path
     );
-    let mut fields = vec![
-        ("confirmed", today.to_string()),
-        ("review", review.to_string()),
-    ];
-    if theirs.is_none() {
-        fields.insert(0, ("owner", me.to_string()));
-    }
-    let refused = || anyhow::anyhow!("its frontmatter cannot take the dates");
-    if !matches!(split.fm, Ok(Some(_))) {
-        let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-        let (key, value) = fields.remove(0);
-        split.fm = Ok(Some(
-            Frontmatter::new_with(key, &value, eol).map_err(|_| refused())?,
-        ));
-    }
-    let Ok(Some(fm)) = split.fm.as_mut() else {
-        return Err(refused());
+    let Some(seen) = shown(&noted) else {
+        anyhow::bail!(
+            "brain has not shown {} in this conversation; search for it first so they see its \
+             words, then confirm",
+            noted.path
+        );
     };
-    for (key, value) in fields {
-        fm.set(key, &value).map_err(|_| refused())?;
-    }
-    Ok(split.render())
+    let note = Note::parse(&rel, &bytes, place);
+    ensure!(
+        seen == words_hash(&note),
+        "{} has changed since brain showed it to you; search for it again, then confirm",
+        noted.path
+    );
+    let review = today.checked_add(days.days())?;
+    store.confirm(&noted.note, &note, me, today, review, now)?;
+    Ok((noted, review))
 }

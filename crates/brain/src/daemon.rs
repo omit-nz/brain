@@ -21,7 +21,7 @@ use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::fs::{DirId, Lock, is_folder, wait_at_gate};
 use brain_platform::process;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -30,7 +30,6 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, NoCache};
 
 use crate::config::Config;
-use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
 use crate::out::terminal;
@@ -636,13 +635,17 @@ fn serve(
                     if !rekeyed {
                         rekeyed = import::rekey_if_free(dirs, &vault);
                     }
-                    routine = r.removed == 0;
+                    routine = r.removed == 0 && r.beaten == 0;
                     let wait = backstop(took, std::mem::replace(&mut took_before, took));
                     let wait = test_ms("BRAIN_TEST_BACKSTOP_MS").unwrap_or(wait);
                     // And a pass comes when that falls due, however dear passes are.
                     let wait = wait.min(retries_every.saturating_sub(tidied.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
-                    changed |= r.added + r.changed + r.removed > 0;
+                    // Taken whether or not this pass found anything: a save indexed its own note.
+                    let owed = Store::open(&dirs.data)
+                        .and_then(|mut s| s.take_recheck())
+                        .unwrap_or(false);
+                    changed |= r.added + r.changed + r.removed > 0 || owed;
                 }
                 Some(Err(e)) => {
                     passes += 1;

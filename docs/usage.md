@@ -43,7 +43,7 @@ One report per closed day, a JSON object with these fields and no others:
 - `day`: the day counted, as `2026-11-24`.
 - `version`: the brain version that made the report.
 - `people`: 1 if brain was used that day, else 0. brain's own errors do not count as use.
-- `counts`: each count of the day, as `event`, `door` (null when it has none) and `n`, plus `notes_due` when it is above 0: the number of your notes whose review date had come by that day, read from the index when the report is made, so a note reviewed since then is not in it.
+- `counts`: each count of the day, as `event`, `door` (null when it has none) and `n`, plus `notes_due` when it is above 0: the number of your notes, and of notes nobody is named as owning, whose review date had come by that day, read from the index when the report is made, so a note reviewed since then is not in it.
 
 The report is signed with the install's key, and the signature travels beside it in a `brain-signature` header, so omit can tell a report was not changed on the way.
 
