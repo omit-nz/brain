@@ -18,7 +18,7 @@ Later parts of brain add answers from a colleague's note, notes due and reviewed
 
 ## What is never counted
 
-Note text, titles, search or prompt text, names, email addresses, file paths, app or window names, URLs and screen text. No count carries a person's identity. omit sees how many people were active, never who.
+Note text, titles, what a source reports ([sources.md](sources.md): items are never counted), search or prompt text, names, email addresses, file paths, app or window names, URLs and screen text. No count carries a person's identity. omit sees how many people were active, never who.
 
 A question no note answered is kept as a gap, with its words, so brain can tell you when a note answers it later. From the next release, a question asked again while its gap is open, however cased or spaced and from whichever AI tool, is the same gap, listed once under the day it was last asked and counted once, on the day it was first asked. Gaps stay in `activity.db` on your machine; no report reads them.
 

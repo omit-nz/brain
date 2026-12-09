@@ -2280,6 +2280,7 @@ mod tests {
         include_str!("../../../docs/memory.md"),
         include_str!("../../../docs/rooms.md"),
         include_str!("../../../docs/sessions.md"),
+        include_str!("../../../docs/sources.md"),
     ];
     const COMMANDS: &str = include_str!("../../../docs/commands.md");
 

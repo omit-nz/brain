@@ -56,6 +56,14 @@ Nothing sends a listed note yet. What builds its summary has to read the whole b
 
 What was said in past sessions is not a note. It is held apart, private to the person: `search_my_brain` may answer from it, inside `<session>` tags, and `search_company` never does. It is never shared or sent.
 
+## Items
+
+Planned for the next release. What a source reports ([sources.md](sources.md)) is an item, and every item is private: it never leaves the person's machine, `search_company` never answers from it, and it is never shared or synced. A source can narrow that and never widen it:
+
+- A record its source marks `no_ai` reaches no model and is left out of every door an agent uses.
+- A personal source keeps no title, gist or link of its records, and no words of them are kept, so only their keys and measures are found.
+- No words of any item reach an agent until brain can also leave out what names a client marked no-ai. Until then an agent is given an item's source, date, keys and measures, and no title, gist or link.
+
 ## The `no-ai` tag
 
 A note tagged `no-ai` is one its writer marked as reaching no model (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags`, or the older `tag` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`), as YAML reads the whole frontmatter in one pass over its events, under a key however it is spelled; from a comment in the frontmatter that names it, such as `tags: #no-ai`; and from `#no-ai` anywhere in the body. Doubt keeps the note back: frontmatter that does not close or that YAML cannot read (`tags: [#a, #b]` is one: write `tags: [a, b]` to release it); `tags` written twice or in another case; a block scalar or a mapping under the tag key; nesting deeper than 32 levels; and an alias anywhere in the frontmatter, which is never expanded.
