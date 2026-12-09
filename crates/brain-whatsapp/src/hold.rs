@@ -116,7 +116,7 @@ impl ChatRef {
         let digits: Option<String> = number
             .trim()
             .strip_prefix('+')
-            .filter(|rest| !rest.contains("(0)"))
+            .filter(|rest| !has_trunk_zero(rest))
             .map(|rest| {
                 rest.chars()
                     .filter(|c| !matches!(c, ' ' | '-' | '.' | '(' | ')'))
@@ -132,6 +132,14 @@ impl ChatRef {
             _ => bail!("a number is a + and its country code, as in +44 20 7946 0000"),
         }
     }
+}
+
+/// Whether a bracketed part of a number starts with 0, as `(0)`, `(01)` and `( 020 )` do.
+fn has_trunk_zero(number: &str) -> bool {
+    number.split('(').skip(1).any(|part| {
+        let inside = part.split(')').next().unwrap_or_default();
+        inside.trim_start().starts_with('0')
+    })
 }
 
 /// Who a hold is for and when what brain has goes.

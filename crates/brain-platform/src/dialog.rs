@@ -173,6 +173,13 @@ fn command(
             "windows are macOS only at first",
         ));
     }
+    let (args, words) = words_to_file(args)?;
+    Ok((PathBuf::from(OSASCRIPT), args, false, Some(words)))
+}
+
+/// `args` as `osascript_args` made them, with the words moved into a private file: what is
+/// returned is what `osascript` is run with, and the file, which goes when it is dropped.
+pub fn words_to_file(mut args: Vec<String>) -> io::Result<(Vec<String>, tempfile::NamedTempFile)> {
     let mut words = tempfile::NamedTempFile::new()?;
     let joined: Vec<String> = args
         .split_off(2)
@@ -181,8 +188,7 @@ fn command(
         .collect();
     words.write_all(joined.join(&SEPARATOR.to_string()).as_bytes())?;
     words.flush()?;
-    let args = osascript_file_args(&args[1], words.path());
-    Ok((PathBuf::from(OSASCRIPT), args, false, Some(words)))
+    Ok((osascript_file_args(&args[1], words.path()), words))
 }
 
 /// What `osascript` is given when the words are in a file: the script and the file's path, and no

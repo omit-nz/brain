@@ -2,6 +2,7 @@
 use brain_platform::dialog::ask;
 use brain_platform::dialog::{
     Ask, can_ask, osascript_args, osascript_file_args, reading_words_from_file, supported,
+    words_to_file,
 };
 
 #[test]
@@ -98,6 +99,34 @@ fn no_word_of_a_window_is_an_argument_of_osascript() {
     for word in ["Dana", "Eve", "Which chats", "Keep these out"] {
         assert!(!args.iter().any(|a| a.contains(word)), "{word}");
     }
+}
+
+/// The arguments osascript is run with, and the file the words wait in until the window is gone.
+#[cfg(unix)]
+#[test]
+fn the_words_wait_in_a_file_only_their_owner_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let items = ["Dana Fox".to_string()];
+    let asked = osascript_args(&Ask::Pick {
+        title: "Which chats",
+        text: "Keep these out",
+        yes: "Keep out",
+        items: &items,
+    });
+    let (args, file) = words_to_file(asked).unwrap();
+    assert_eq!(args.len(), 3);
+    assert!(!args.iter().any(|a| a.contains("Dana")));
+    assert_eq!(args[2], file.path().to_string_lossy());
+    let on_disk = std::fs::read_to_string(file.path()).unwrap();
+    assert_eq!(
+        on_disk,
+        "Which chats\u{1f}Keep these out\u{1f}Keep out\u{1f}1. Dana Fox"
+    );
+    let mode = std::fs::metadata(file.path()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0);
+    let path = file.path().to_path_buf();
+    drop(file);
+    assert!(!path.exists());
 }
 
 /// The wrapped script hands the words back as they were written, a text of two lines included.
