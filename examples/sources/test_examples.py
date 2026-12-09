@@ -233,7 +233,7 @@ with tempfile.TemporaryDirectory() as tmp:
                           timeout=120)
     taken = re.findall(r"^record errors:shop:(\S+):2026-\S+: at \S+, 2 keys, 1 measure$", done.stdout,
                        re.M)
-    refused = re.findall(r"^line \d+: an id, key, measure, dimension, title or gist looks like", done.stdout, re.M)
+    refused = re.findall(r"^line \d+: an id, key, measure or dimension looks like", done.stdout, re.M)
     check("errors: a commit hash is taken as a release and a number is refused with its own hours only",
           done.returncode == 0 and sorted(taken) == sorted([sha] * 4 + ["shop@1.4.2"] * 4)
           and len(refused) == 4, done.stdout + done.stderr)

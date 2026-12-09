@@ -66,7 +66,7 @@ The last line is `{"cursor": "<position>"}`: a position at the source, such as a
 
 - Exit code 0 and a cursor line: the run is taken, its valid records and its cursor.
 - A line with a field this brain does not know, or a key kind it does not know: the source is newer than this brain. Nothing from the run is taken, the cursor stays, and brain says once that the source needs a brain update. Nothing is lost to an upgrade.
-- A line with a bad value (a gist over 60 words, a link that is not `https`, an id, key, measure, dimension, title or gist that looks like an email or a phone number, a `rev` lower than the held one, or the held `rev` with other content) is refused and counted. The rest of the run is taken.
+- A line with a bad value (a gist over 60 words, a link that is not `https`, an id, key, measure or dimension that looks like an email or a phone number, a `rev` lower than the held one, or the held `rev` with other content) is refused and counted. The rest of the run is taken.
 - Any other end takes nothing and keeps the cursor: a crash, a run past 5 minutes, more than 64 MiB of output, no cursor line.
 
 A source that has failed three runs in a row is named in the next session's brief and in `brain status`, with how it ended, until a run is taken. A run that prints more than 10,000 records is taken and said, so a source that floods is seen. brain never stores a source's standard error.
@@ -77,7 +77,7 @@ A record with `no_ai` set to `true` reaches no model, and is not embedded.
 
 A source that carries a client's personal information (their customers' names, emails, orders, messages) is declared personal when it is added or after. For a personal source brain keeps no title, gist or link, and keeps each record's id only as a hash made with a key held in brain's store. It keeps `rev`, `at`, the keys and the measures. What brain does not hold, no AI can be shown. Declaring a source personal clears what it already holds, at once (the daily copies of the store, up to seven, hold what it read until they age out); undoing that means removing the source and adding it again.
 
-For every source, a record whose id, key, measure name or unit, dimension, title or gist looks like an email address or a phone number is refused, so a customer's identifier cannot enter as a label or an id (a commit hash or a UUID is not a phone number, but 9 to 15 digits alone are; an id is held to the email rule alone, since a numeric id is an ordinary one). Counts, zeros and ordinary labels are kept as the source sent them.
+For every source, a record whose id, key, measure name or unit or dimension looks like an email address or a phone number is refused, and so is one whose title or gist does and brain would keep them, so a customer's identifier cannot enter as a label or an id (a commit hash or a UUID is not a phone number, but 9 to 15 digits alone are; an id is held to the email rule alone, since a numeric id is an ordinary one). A personal source's title and gist, and a gone record's, are dropped whatever they hold, and the counts are kept. Counts, zeros and ordinary labels are kept as the source sent them.
 
 Someone who told brain not to record them is not recorded either: a record that names them in an id, key, measure or dimension is refused, and one that names them only in its title or gist is kept without its words, link included. Someone who told brain not to give their words to an AI is left out of what an AI is shown: an item that names them in its source, id, keys, title or gist is withheld whole, and a point that names them in its measure name, unit or dimensions is withheld alone.
 
@@ -101,7 +101,7 @@ A source reads its own token from the Keychain or a password manager (`security 
 
 ## Trying a source
 
-`brain source check <command>` runs a command once, as brain would, and says what brain would take, refuse or hold back of it: one line for each record (its id, its time, how many keys and measures), a `line N:` for each refusal, the cursor and how the run ended. It shows the source's standard error as it runs and writes nothing. It exits 0 only for a run brain would take. Planned for the next release.
+`brain source check <command>` runs a command once, as brain would, and says what brain would take, refuse or hold back of it: one line for each record (its id, its time, how many keys and measures), a `line N:` for each refusal, the cursor and how the run ended. It shows the source's standard error as it runs and writes nothing, and it opens no store, so it does not show a record that the store would refuse for naming someone who said no to being recorded, or for a title or gist holding an email or a phone number. It exits 0 only for a run brain would take. Planned for the next release.
 
 `brain index` also runs each due source once, when the daemon is not running.
 

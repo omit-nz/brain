@@ -344,16 +344,10 @@ fn record(mut fields: Map<String, Value>, key: &[u8; 32]) -> Result<Record, Refu
         content,
     };
     // An id is the source's own, and a number of 9 to 15 digits is an ordinary one: only an email
-    // is refused in it.
-    if email(&seen(&record.id))
-        || record
-            .labels()
-            .skip(1)
-            .chain(record.words())
-            .any(identifier)
-    {
+    // is refused in it. A title or a gist is judged by `take`, where it is known whether it is kept.
+    if email(&seen(&record.id)) || record.labels().skip(1).any(identifier) {
         return Err(Bad(
-            "an id, key, measure, dimension, title or gist looks like an email or a phone number",
+            "an id, key, measure or dimension looks like an email or a phone number",
         ));
     }
     Ok(record)
@@ -476,7 +470,7 @@ fn seen(text: &str) -> String {
 }
 
 /// Whether `text` looks like an email or a phone number.
-fn identifier(text: &str) -> bool {
+pub(super) fn identifier(text: &str) -> bool {
     let seen = seen(text);
     email(&seen) || phone(&seen)
 }

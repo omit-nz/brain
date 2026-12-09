@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, named_params, params};
 use sha2::{Digest, Sha256};
 
+use super::record::identifier;
 use super::{Line, Record, Rev, Run};
 use crate::people::{HeldNames, Scope, Verdict, held_names, may_record, names_in};
 use crate::store::Store;
@@ -201,6 +202,10 @@ fn revise(
         return Ok(Revised::Refused);
     }
     let speaks = !personal && !r.gone;
+    // Words that are kept cannot hold what the labels cannot; words that are dropped cost nothing.
+    if speaks && r.words().any(identifier) {
+        return Ok(Revised::Refused);
+    }
     let words = speaks && !declined(store, names, r.words())?;
     let rev = match r.rev {
         Rev::Time(t) => t.to_string(),

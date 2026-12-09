@@ -554,24 +554,27 @@ fn saying(id: &str, put: fn(&mut Value, &str), v: &str) -> Value {
     r
 }
 
-/// An id is held to the email rule alone: the source's own identifier, a number of 9 to 15 digits
-/// included, is an ordinary one.
+const EMAILS: [&str; 2] = ["ana@customer.example", "Ana <ana@customer.example>"];
+const PHONES: [&str; 4] = [
+    "+64 21 555 0199",
+    "021 555 0199",
+    "0215550199",
+    "\u{FF10}\u{FF12}\u{FF11} \u{FF15}\u{FF15}\u{FF15} \u{FF11}\u{FF12}\u{FF13}\u{FF14}",
+];
+
+/// A record is refused for what its id, keys and measures say; an id is held to the email rule
+/// alone. Its title and gist are judged where it is taken, since only a source that keeps them has
+/// anything to refuse.
 #[test]
-fn an_email_or_a_phone_number_is_refused_in_every_text_of_a_record() {
+fn an_email_or_a_phone_number_is_refused_in_every_label_of_a_record() {
     for (place, put) in PLACES {
-        for (v, phone) in [
-            ("ana@customer.example", false),
-            ("Ana <ana@customer.example>", false),
-            ("+64 21 555 0199", true),
-            ("021 555 0199", true),
-            ("0215550199", true),
-            (
-                "\u{FF10}\u{FF12}\u{FF11} \u{FF15}\u{FF15}\u{FF15} \u{FF11}\u{FF12}\u{FF13}\u{FF14}",
-                true,
-            ),
-        ] {
+        let words = matches!(place, "title" | "gist");
+        for (v, refused) in EMAILS
+            .into_iter()
+            .map(|v| (v, !words))
+            .chain(PHONES.into_iter().map(|v| (v, !words && place != "id")))
+        {
             let line = saying(place, put, v).to_string();
-            let refused = !(phone && place == "id");
             assert_eq!(
                 matches!(one(&line), Line::Bad { .. }),
                 refused,
@@ -594,6 +597,36 @@ fn a_numeric_id_is_an_ordinary_id_and_an_email_is_not() {
     }
     let line = saying("a", PLACES[0].1, "ana@customer.example").to_string();
     assert!(matches!(one(&line), Line::Bad { .. }));
+}
+
+/// Words a source keeps cannot hold an email or a phone number. A personal source's, and a gone
+/// record's, are dropped on arrival whatever they hold, so they cost the record nothing.
+#[test]
+fn a_title_or_gist_with_an_email_or_a_phone_number_is_refused_only_where_it_is_kept() {
+    let f = Feeds::new();
+    let shop = f.add("shop", false);
+    let mine = f.add("mine", true);
+    for (place, put) in PLACES
+        .into_iter()
+        .filter(|(place, _)| matches!(*place, "title" | "gist"))
+    {
+        for (n, v) in EMAILS.into_iter().chain(PHONES).enumerate() {
+            let id = format!("{place}-{n}");
+            let kept = f.take(shop, &[saying(&id, put, v)]);
+            assert_eq!((kept.taken, kept.refused), (0, 1), "{place}: {v}");
+            let dropped = f.take(mine, &[saying(&id, put, v)]);
+            assert_eq!((dropped.taken, dropped.refused), (1, 0), "{place}: {v}");
+            let mut gone = saying(&format!("{id}-gone"), put, v);
+            gone["gone"] = json!(true);
+            let dropped = f.take(shop, &[gone]);
+            assert_eq!((dropped.taken, dropped.refused), (1, 0), "{place}: {v}");
+        }
+    }
+    // None of it is in the store: the personal source and the gone records dropped their words.
+    assert_eq!(
+        f.count("SELECT count(*) FROM items WHERE title IS NOT NULL OR gist IS NOT NULL"),
+        0
+    );
 }
 
 #[test]
