@@ -189,12 +189,10 @@ pub fn run_child_capped(
             "no command to run",
         ));
     };
-    let folder = tempfile::TempDir::new()?;
     let mut run = Command::new(program);
     run.args(args)
         .env_clear()
         .envs(envs.iter().map(|(key, value)| (key, value)))
-        .current_dir(folder.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(match stderr {
@@ -210,6 +208,9 @@ pub fn run_child_capped(
             "stopped before it started",
         ));
     }
+    // Made under the lock, so a stop finds either no folder yet or the child that owns it.
+    let folder = tempfile::TempDir::new()?;
+    run.current_dir(folder.path());
     let mut child = spawn_alone(&mut run)?;
     let deadline = Instant::now() + limit;
     let out = child.stdout.take().expect("standard output is piped");
