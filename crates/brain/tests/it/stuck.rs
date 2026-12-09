@@ -664,6 +664,46 @@ mod raising {
         assert_eq!(open(&act), first);
     }
 
+    /// Chosen (chief of staff, 9 Dec): with a second row on the piece due before a clock gone
+    /// back, the tick settles the piece at that time, so the stall whose hold is not yet due is
+    /// cleared and the due row raises its own; the next tick on time puts the first reason back
+    /// on that stall, raising nothing.
+    #[test]
+    fn a_tick_with_the_clock_back_clears_a_stall_a_second_row_settles_and_raises_it_again() {
+        let (d, act) = store();
+        put(&act, "pr:1", OWNED, 2);
+        run(&act, t(4));
+        let first = open(&act)[0].id;
+        put(
+            &act,
+            "pr:2",
+            &format!(r#","next":"owner","replaces":["pr:1"],"by":"{}""#, t(1)),
+            4,
+        );
+        assert_eq!(open(&act)[0].id, first);
+        assert_eq!(targets(run(&act, t(2))), vec![(To::Next, None)]);
+        assert_eq!(cleared_by(&d), vec![("pr:1".into(), "tick".into())]);
+        let s = open(&act);
+        assert_eq!(s.len(), 1);
+        let second = s[0].id;
+        assert_ne!(second, first);
+        assert_eq!(
+            (s[0].reason.as_str(), holds(&s[0])),
+            ("PastDate", vec![hold("PastDate", "pr:2")])
+        );
+        assert!(run(&act, t(5)).is_empty());
+        let s = open(&act);
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            (s[0].id, s[0].reason.as_str(), holds(&s[0])),
+            (
+                second,
+                "OwnerStopped",
+                vec![hold("OwnerStopped", "pr:1"), hold("PastDate", "pr:2")]
+            )
+        );
+    }
+
     fn holds(s: &Stuck) -> Vec<(String, String)> {
         let mut h = s.holds.clone();
         h.sort();
