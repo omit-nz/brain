@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use brain_index::activity::{Activity, Reported};
 use brain_index::files;
@@ -1419,6 +1419,55 @@ fn a_restore_hold_is_lifted_from_a_source_brain_holds() {
     assert!(f.store.lift_restore_hold(feed + 1).is_err());
 }
 
+/// A source held since a restore waits for the person's new yes, and until it comes no read of
+/// the store serves its items, keys or points: the copy may hold what they have since removed.
+#[test]
+fn a_restore_hold_serves_no_item_to_any_read() {
+    let f = Feeds::new();
+    let held = f.add("held", false);
+    let open = f.add("open", false);
+    let note = "0195f2e0-0000-7000-8000-0000000000a1";
+    let record = json!({"id": "e-1", "rev": 1, "at": "2026-12-07T09:00:00Z",
+        "about": [{"note": note}],
+        "measures": [{"name": "errors", "value": 3, "unit": "count", "window": "PT1H", "dims": {}}]});
+    for feed in [held, open] {
+        f.take(feed, std::slice::from_ref(&record));
+    }
+    f.sql()
+        .execute("UPDATE feeds SET held_restored = 1 WHERE id = ?1", [held])
+        .unwrap();
+    let items: Vec<i64> = f
+        .sql()
+        .prepare("SELECT id FROM items ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let note = uuid::Uuid::parse_str(note).unwrap();
+    let since = time("2026-12-01T00:00:00Z");
+    let none = BTreeMap::new();
+    let sources = |f: &Feeds| {
+        let points = f.store.points("errors", &none, &[], since).unwrap();
+        let held = f.store.held(&items).unwrap();
+        let tied = f.store.items_tied_to_note(&note).unwrap();
+        (
+            points.into_iter().map(|p| p.feed).collect::<Vec<_>>(),
+            held.into_iter().map(|h| h.feed).collect::<Vec<_>>(),
+            tied.into_iter().map(|h| h.feed).collect::<Vec<_>>(),
+        )
+    };
+    let open_only = || vec!["open".to_owned()];
+    assert_eq!(sources(&f), (open_only(), open_only(), open_only()));
+    f.store.lift_restore_hold(held).unwrap();
+    let both = || vec!["held".to_owned(), "open".to_owned()];
+    let mut now = sources(&f);
+    now.0.sort();
+    now.1.sort();
+    now.2.sort();
+    assert_eq!(now, (both(), both(), both()));
+}
+
 /// A record of `id` with a title, a company key and a point, as a source prints one.
 fn keyed(id: &str) -> Value {
     json!({"id": id, "rev": 1, "at": "2026-12-07T09:00:00Z", "title": format!("Title of {id}"),
@@ -1806,6 +1855,35 @@ fn sync_items_leaves_out_no_ai_gone_and_personal() {
         .unwrap();
     assert_eq!(idx.sync_items().unwrap(), 1);
     assert_eq!(f.item_keys(), ["errors:a"]);
+}
+
+/// What a restore holds waits for the new yes in the index too: its words are not indexed until
+/// the hold is lifted.
+#[test]
+fn sync_items_leaves_out_a_source_held_since_a_restore() {
+    let f = Fixture::new();
+    let idx = f.index();
+    let store = f.store_beside();
+    let held = put_items(
+        &store,
+        "held",
+        false,
+        &[worded("a", 1, "alpha", "kept words")],
+    );
+    put_items(
+        &store,
+        "open",
+        false,
+        &[worded("b", 1, "bravo", "more words")],
+    );
+    f.store()
+        .execute("UPDATE feeds SET held_restored = 1 WHERE id = ?1", [held])
+        .unwrap();
+    assert_eq!(idx.sync_items().unwrap(), 1);
+    assert_eq!(f.item_keys(), ["open:b"]);
+    store.lift_restore_hold(held).unwrap();
+    assert_eq!(idx.sync_items().unwrap(), 1);
+    assert_eq!(f.item_keys(), ["held:a", "open:b"]);
 }
 
 #[test]

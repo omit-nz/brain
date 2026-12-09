@@ -249,6 +249,38 @@ fn a_record_decline_is_not_an_ai_decline() {
     assert_eq!(ids(&said), ["item:errors:a"], "{said}");
 }
 
+/// A restore puts back a copy of the store, which may hold a source the person has since
+/// removed. Its items wait for their new yes, and are served again once it is given.
+#[test]
+fn a_restored_stores_items_wait_for_the_new_yes() {
+    let h = with_note();
+    take(&h, "errors", false, &[errors("e1", 60, 3.0)]);
+    let (said, _) = measures(&h, json!({"name": "errors"}));
+    assert_eq!(ids(&said), ["item:errors:e1"], "{said}");
+    let today = SystemClock.today();
+    brain_index::store::copy_today(&data(&h), today).unwrap();
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", h.store_db().display()));
+    }
+    assert!(matches!(
+        brain_index::store::restore(&data(&h), today).unwrap(),
+        brain_index::store::Restored::FromCopy(_)
+    ));
+    let (said, error) = measures(&h, json!({"name": "errors"}));
+    assert!(!error, "{said}");
+    assert!(ids(&said).is_empty(), "{said}");
+    let tied = show(&h);
+    assert!(!tied.contains("item:errors:e1"), "{tied}");
+
+    let store = Store::open(&data(&h)).unwrap();
+    store
+        .lift_restore_hold(store.feed("errors").unwrap().unwrap().id)
+        .unwrap();
+    let (said, _) = measures(&h, json!({"name": "errors"}));
+    assert_eq!(ids(&said), ["item:errors:e1"], "{said}");
+    assert!(show(&h).contains("item:errors:e1"));
+}
+
 #[test]
 fn a_withheld_items_points_are_in_no_series() {
     let h = with_note();

@@ -38,21 +38,28 @@ pub struct Point {
     pub unit: String,
 }
 
+/// Whether the feed `f` is one whose items a read serves. A source held since a restore waits for
+/// the person's new yes: the copy that was restored may hold what they have since removed.
+pub(crate) const SERVED: &str = "f.held_restored = 0";
+
 /// A point of the measure `:name` that ended at or after `:since`, whose dims hold every pair of
 /// `:dims` (a JSON object) and whose item holds every key of `:about` (a JSON list of
 /// `[kind, value]`).
-const POINTS: &str =
-    "SELECT m.item, f.name, m.name, m.dims, m.window, m.window_end, m.value, m.unit
-     FROM item_measures m JOIN feeds f ON f.id = m.feed
-     WHERE m.name = :name
-       AND unixepoch(m.window_end, 'subsec') >= unixepoch(:since, 'subsec')
-       AND NOT EXISTS (SELECT 1 FROM json_each(:dims) d WHERE NOT EXISTS (
-             SELECT 1 FROM json_each(m.dims) x WHERE x.key = d.key AND x.value = d.value))
-       AND NOT EXISTS (SELECT 1 FROM json_each(:about) a WHERE NOT EXISTS (
-             SELECT 1 FROM item_keys k WHERE k.item = m.item
-               AND k.kind = json_extract(a.value, '$[0]')
-               AND k.value = json_extract(a.value, '$[1]')))
-     ORDER BY m.id";
+fn points_query() -> String {
+    format!(
+        "SELECT m.item, f.name, m.name, m.dims, m.window, m.window_end, m.value, m.unit
+         FROM item_measures m JOIN feeds f ON f.id = m.feed
+         WHERE m.name = :name AND {SERVED}
+           AND unixepoch(m.window_end, 'subsec') >= unixepoch(:since, 'subsec')
+           AND NOT EXISTS (SELECT 1 FROM json_each(:dims) d WHERE NOT EXISTS (
+                 SELECT 1 FROM json_each(m.dims) x WHERE x.key = d.key AND x.value = d.value))
+           AND NOT EXISTS (SELECT 1 FROM json_each(:about) a WHERE NOT EXISTS (
+                 SELECT 1 FROM item_keys k WHERE k.item = m.item
+                   AND k.kind = json_extract(a.value, '$[0]')
+                   AND k.value = json_extract(a.value, '$[1]')))
+         ORDER BY m.id"
+    )
+}
 
 impl Store {
     /// The items keyed to the note `id`, in no order.
@@ -75,7 +82,7 @@ impl Store {
         since: Timestamp,
     ) -> anyhow::Result<Vec<Point>> {
         let about: Vec<[&str; 2]> = about.iter().map(|k| [k.kind(), k.value()]).collect();
-        let mut st = self.conn.prepare_cached(POINTS)?;
+        let mut st = self.conn.prepare_cached(&points_query())?;
         let rows = st.query_map(
             rusqlite::named_params! {
                 ":name": name, ":since": since.to_string(),
@@ -110,9 +117,18 @@ impl Store {
         .collect()
     }
 
-    /// The items `items` names, in no order; one the store does not hold is not among them.
+    /// The items `items` names, in no order; one the store does not hold, or holds for a source
+    /// waiting on a new yes, is not among them.
     pub fn held(&self, items: &[i64]) -> anyhow::Result<Vec<Held>> {
-        let ids = serde_json::to_string(items)?;
+        let served: Vec<i64> = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT i.id FROM items i JOIN feeds f ON f.id = i.feed
+                 WHERE i.id IN (SELECT value FROM json_each(?1)) AND {SERVED}"
+            ))?
+            .query_map([serde_json::to_string(items)?], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let ids = serde_json::to_string(&served)?;
         let mut keys: BTreeMap<i64, Vec<Key>> = BTreeMap::new();
         let mut st = self.conn.prepare_cached(
             "SELECT item, kind, value FROM item_keys

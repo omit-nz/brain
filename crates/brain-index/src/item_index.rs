@@ -8,6 +8,7 @@ use ll_core::scoring::FtsConfig;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db::{self, LogKept};
+use crate::items::SERVED;
 use crate::reindex::sha256;
 use crate::search::{POOL, RERANK_TOP, Scores, best, rerank_runtime, stands, typed_words};
 use crate::{Index, Query, Scope};
@@ -49,10 +50,10 @@ fn title_and_gist(title: Option<String>, gist: Option<String>) -> String {
 
 impl Index {
     /// Makes `item_words` the words of the store's items that an AI may read: not `no_ai`, not
-    /// gone and not from a personal source, and with words. A row whose item left the store or
-    /// whose words changed loses its vector too, unless another item holds the same text. How many
-    /// rows it wrote or deleted. Rows are rebuilt from the store here, never by a pass over the
-    /// vault.
+    /// gone, not from a personal source and not from one waiting on a new yes after a restore, and
+    /// with words. A row whose item left the store or whose words changed loses its vector too,
+    /// unless another item holds the same text. How many rows it wrote or deleted. Rows are
+    /// rebuilt from the store here, never by a pass over the vault.
     pub fn sync_items(&self) -> anyhow::Result<usize> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let mut held: HashMap<String, Vec<u8>> = HashMap::new();
@@ -66,12 +67,12 @@ impl Index {
         let mut written = 0;
         // The text hash of each row whose words are no longer held.
         let mut lost: Vec<Vec<u8>> = Vec::new();
-        let mut st = tx.prepare(
+        let mut st = tx.prepare(&format!(
             "SELECT f.name || ':' || i.source_id, i.id, i.title, i.gist
              FROM store.items i JOIN store.feeds f ON f.id = i.feed
-             WHERE NOT i.no_ai AND NOT i.gone AND NOT f.personal
-             ORDER BY i.id",
-        )?;
+             WHERE NOT i.no_ai AND NOT i.gone AND NOT f.personal AND {SERVED}
+             ORDER BY i.id"
+        ))?;
         let mut put = tx.prepare(
             "INSERT INTO main.item_words(key, item, words, text_hash) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(key) DO UPDATE SET

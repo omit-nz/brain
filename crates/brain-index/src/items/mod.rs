@@ -5,6 +5,7 @@ mod read;
 mod record;
 mod take;
 
+pub(crate) use read::SERVED;
 pub use read::{Held, Point};
 pub use record::{
     DIMS, GIST_WORDS, ID_CHARS, KEYS, Key, LABEL_CHARS, Line, Measure, NAME_CHARS, Record, Rev,
