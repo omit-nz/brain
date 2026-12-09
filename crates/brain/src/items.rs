@@ -124,7 +124,9 @@ fn said(p: &Point) -> String {
 /// by the `split_by` dimension, newest first. Two sources of one name are never summed.
 ///
 /// A `company` in `about` is the client holding its domain in hours' directory, read once per call
-/// and only for such a key; with no such client it is the key's exact value.
+/// and only for such a key; with no such client it is the key's exact value. Opening hours'
+/// directory can migrate a file that is behind, so a company key is the one reading that may write
+/// to hours.db; it never creates the file.
 pub fn measures(
     store: &Store,
     data: &Path,

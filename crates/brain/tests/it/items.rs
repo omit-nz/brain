@@ -793,7 +793,11 @@ fn client(h: &Home, id: &str, active: bool, domains: &[&str]) {
 
 /// The source ids of the points `about` the company `domain` returns, in the reply's order.
 fn tied_to(h: &Home, domain: &str) -> Vec<String> {
-    let about = [format!("company:{domain}")];
+    tied_by(h, &[&format!("company:{domain}")])
+}
+
+/// The source ids of the points that hold every key of `about`, in the reply's order.
+fn tied_by(h: &Home, about: &[&str]) -> Vec<String> {
     let (said, error) = measures(h, json!({"name": "errors", "about": about}));
     assert!(!error, "{said}");
     ids(&said)
@@ -866,4 +870,56 @@ fn a_directory_that_cannot_be_read_ties_by_exact_value() {
     conn.execute_batch("DROP TABLE client_domains").unwrap();
     drop(conn);
     assert_eq!(tied_to(&h, "example.com"), ["apex"]);
+}
+
+#[test]
+fn two_company_keys_both_must_tie() {
+    let h = indexed(&[]);
+    let keyed = |id: &str, minutes: i64, domains: &[&str]| {
+        let about: Vec<Value> = domains.iter().map(|d| json!({"company": d})).collect();
+        with(of_company(id, minutes, "x"), "about", json!(about))
+    };
+    take(
+        &h,
+        "errors",
+        false,
+        &[
+            keyed("both", 60, &["shop.example.com", "www.other.com"]),
+            keyed("first", 120, &["example.com"]),
+            keyed("second", 180, &["other.com"]),
+        ],
+    );
+    client(&h, "example", true, &["example.com"]);
+    client(&h, "other", true, &["other.com"]);
+    assert_eq!(
+        tied_by(&h, &["company:example.com", "company:other.com"]),
+        ["both"]
+    );
+}
+
+#[test]
+fn a_company_key_and_an_app_key_both_must_hold() {
+    let h = indexed(&[]);
+    let keyed =
+        |id: &str, minutes: i64, about: Value| with(of_company(id, minutes, "x"), "about", about);
+    take(
+        &h,
+        "errors",
+        false,
+        &[
+            keyed(
+                "both",
+                60,
+                json!([{"company": "shop.example.com"}, {"app": "shop"}]),
+            ),
+            keyed(
+                "other_app",
+                120,
+                json!([{"company": "example.com"}, {"app": "blog"}]),
+            ),
+            keyed("no_company", 180, json!([{"app": "shop"}])),
+        ],
+    );
+    client(&h, "example", true, &["example.com"]);
+    assert_eq!(tied_by(&h, &["company:example.com", "app:shop"]), ["both"]);
 }
