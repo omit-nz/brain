@@ -626,6 +626,9 @@ mod stuck {
         let mut done = n.clone();
         done.status = "done".into();
         a.put_need(&done).unwrap();
+        assert_eq!(a.needs_naming("#1198").unwrap(), vec![]);
+        done.closed_at = Some(t(24));
+        a.put_need(&done).unwrap();
         assert_eq!(a.needs_naming("#1198").unwrap(), vec![done.clone()]);
         a.drop_need("need:gst").unwrap();
         assert_eq!(a.need("need:gst").unwrap(), None);

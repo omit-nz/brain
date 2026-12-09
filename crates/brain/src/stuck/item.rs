@@ -158,9 +158,15 @@ fn partners(act: &Activity, key: &str) -> anyhow::Result<Vec<String>> {
 }
 
 /// Ties `need` to each open item its text names, dropping the ties it had. A closed need keeps
-/// the ties it had and ties only an item first seen by its close: it asked about that item,
-/// however late the item came in, and never about one seen after.
-fn tie_need(act: &Activity, need: &NeedRow, now: Timestamp) -> anyhow::Result<Vec<String>> {
+/// the ties it had and ties only `fresh`, an item seen for the first time, if it was first seen
+/// by the end of the close day: it asked about that item however late the item came in, and
+/// never about one seen after or one renamed to its words later.
+fn tie_need(
+    act: &Activity,
+    need: &NeedRow,
+    now: Timestamp,
+    fresh: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
     let mut touched = partners(act, &need.key)?;
     let closed = if need.status == "open" {
         act.untie(&need.key, "need")?;
@@ -177,7 +183,10 @@ fn tie_need(act: &Activity, need: &NeedRow, now: Timestamp) -> anyhow::Result<Ve
             continue;
         }
         if let Some(at) = closed
-            && act.work(&key)?.is_none_or(|w| w.first_seen > at)
+            && (fresh != Some(&key)
+                || act
+                    .work(&key)?
+                    .is_none_or(|w| w.first_seen >= at + SignedDuration::from_hours(24)))
         {
             continue;
         }
@@ -198,14 +207,20 @@ fn tie_need(act: &Activity, need: &NeedRow, now: Timestamp) -> anyhow::Result<Ve
     Ok(touched)
 }
 
-/// Ties again every need whose text holds one of `names`.
-fn retie(act: &Activity, names: &[String], now: Timestamp) -> anyhow::Result<Vec<String>> {
+/// Ties again every need whose text holds one of `names`; `fresh` is an item seen for the first
+/// time.
+fn retie(
+    act: &Activity,
+    names: &[String],
+    now: Timestamp,
+    fresh: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
     let mut touched = Vec::new();
     for name in names {
         for need in act.needs_naming(name)? {
             if words::names(&need.text, name) {
                 touched.push(need.key.clone());
-                touched.extend(tie_need(act, &need, now)?);
+                touched.extend(tie_need(act, &need, now, fresh)?);
             }
         }
     }
@@ -284,7 +299,8 @@ pub fn put_item(
             let mut names = was_names;
             names.extend(new.names.iter().cloned());
             // A name another item now shares, or no longer shares, ties every need again.
-            touched.extend(retie(act, &names, now)?);
+            let fresh = old.is_none().then_some(new.key.as_str());
+            touched.extend(retie(act, &names, now, fresh)?);
         }
         recompute(act, rules, &touched, event, now)?;
         Ok(!kinds.is_empty())
@@ -522,7 +538,7 @@ pub fn on_need(
         }
         act.put_need(&row)?;
         let mut touched = vec![key.to_string()];
-        touched.extend(tie_need(act, &row, now)?);
+        touched.extend(tie_need(act, &row, now, None)?);
         recompute(act, rules, &touched, event, now)
     })
 }
@@ -1103,7 +1119,7 @@ mod tests {
         done.closed_by = Some("answer".into());
         done.closed_at = Some("2026-12-02".into());
         take(&act, "need:x", Some(done), 24);
-        put(&act, &line(r##","names":["#1"]"##), 30);
+        put(&act, &line(r##","names":["#1"]"##), 50);
         assert!(act.ties_of("pr:1").unwrap().is_empty());
     }
 
@@ -1117,5 +1133,33 @@ mod tests {
         take(&act, "need:x", Some(done), 24);
         put(&act, &line(r##","names":["#1"]"##), 0);
         assert!(act.ties_of("pr:1").unwrap().is_empty());
+    }
+
+    /// An item already in the store when an ask closed, renamed to the ask's words later, was
+    /// never asked about.
+    #[test]
+    fn a_closed_need_does_not_tie_an_item_renamed_after_its_close() {
+        let (_d, act) = store();
+        put(&act, &line(""), 0);
+        take(&act, "need:x", Some(need("open", "about #1")), 1);
+        let mut done = need("done", "about #1");
+        done.closed_by = Some("answer".into());
+        done.closed_at = Some("2026-12-02".into());
+        take(&act, "need:x", Some(done), 24);
+        put(&act, &line(r##","names":["#1"]"##), 30);
+        assert!(act.ties_of("pr:1").unwrap().is_empty());
+    }
+
+    /// A close day names no hour: an item first seen on that day may have come before the close.
+    #[test]
+    fn a_closed_need_ties_an_item_first_seen_on_its_close_day() {
+        let (_d, act) = store();
+        take(&act, "need:x", Some(need("open", "about #1")), 1);
+        let mut done = need("done", "about #1");
+        done.closed_by = Some("answer".into());
+        done.closed_at = Some("2026-12-02".into());
+        take(&act, "need:x", Some(done), 40);
+        put(&act, &line(r##","names":["#1"]"##), 30);
+        assert_eq!(act.ties_of("pr:1").unwrap().len(), 1);
     }
 }

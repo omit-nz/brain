@@ -278,12 +278,15 @@ impl Activity {
         Ok(())
     }
 
-    /// The needs, open or closed, whose text holds `name` in any case. The caller keeps those that name it
+    /// The open needs, and the closed ones with a close day, whose text holds `name` in any case. The caller keeps those that name it
     /// at word edges.
     pub fn needs_naming(&self, name: &str) -> anyhow::Result<Vec<NeedRow>> {
         // SQLite's lower() folds ASCII only; a name is matched in any case, Unicode included.
         let name = name.to_lowercase();
-        let mut needs = self.needs_where("1 ORDER BY key", [])?;
+        let mut needs = self.needs_where(
+            "status = 'open' OR closed_at IS NOT NULL ORDER BY key",
+            [],
+        )?;
         needs.retain(|n| n.text.to_lowercase().contains(&name));
         Ok(needs)
     }

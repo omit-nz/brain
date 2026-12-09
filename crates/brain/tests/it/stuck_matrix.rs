@@ -383,43 +383,42 @@ pub const KINDS: [Kind; 11] = [
     ClaimedTwice,
 ];
 
-const ALL_BUT_12: &[Kind] = &[
+/// One item's case: nothing to take out of order (D5, Not Built: one item's own events, slice 2).
+const ONE_ITEM: &[Kind] = &[
     OnTime,
     SecondBefore,
     MovedBefore,
     StillEvent,
     Twice,
-    OutOfOrder,
     Restart,
     MovedAfter,
     SecondReason,
     Private,
+    ClaimedTwice,
 ];
 
-/// The plan's per-row table (D5): which variants run for each reachable row.
+/// The plan's per-row table (D5): which variants run for each reachable row. A variant left out
+/// would pass without testing anything; each is refused by the runner where that shows.
 pub const VARIANTS: &[(Reason, &[Kind])] = &[
-    (Reason::OwnerStopped, &KINDS),
-    (Reason::WaitsOnPerson, &KINDS),
+    (Reason::OwnerStopped, ONE_ITEM),
+    (Reason::WaitsOnPerson, ONE_ITEM),
+    // Due at its close, the last setup event: nothing comes before the raise.
     (
         Reason::AskWent,
         &[
             OnTime,
-            SecondBefore,
-            MovedBefore,
             StillEvent,
             Twice,
             OutOfOrder,
-            Restart,
             MovedAfter,
             SecondReason,
             ClaimedTwice,
         ],
     ),
-    (Reason::SetToMove, ALL_BUT_12),
-    (Reason::PastDate, ALL_BUT_12),
-    (Reason::Replaced, ALL_BUT_12),
+    (Reason::SetToMove, ONE_ITEM.split_at(9).0),
+    (Reason::PastDate, ONE_ITEM.split_at(9).0),
     (
-        Reason::AskedLongAgo,
+        Reason::Replaced,
         &[
             OnTime,
             SecondBefore,
@@ -430,8 +429,10 @@ pub const VARIANTS: &[(Reason, &[Kind])] = &[
             Restart,
             MovedAfter,
             SecondReason,
+            Private,
         ],
     ),
+    (Reason::AskedLongAgo, ONE_ITEM.split_at(8).0),
 ];
 
 pub fn variants_of(row: Reason) -> &'static [Kind] {
@@ -591,6 +592,15 @@ fn one_stall(w: &World, case: &Case) -> Result<Stuck, String> {
     }
 }
 
+/// The one stall, raised at `due`.
+fn stall_at(w: &World, case: &Case, due: Timestamp) -> Result<Stuck, String> {
+    let s = one_stall(w, case)?;
+    if s.at != due {
+        return Err(format!("raised at {}, want {due}", s.at));
+    }
+    Ok(s)
+}
+
 fn none_holding(w: &World, case: &Case) -> Result<(), String> {
     let hold = (case.row.name(), key(case));
     let open = w.open();
@@ -638,13 +648,10 @@ pub fn run_variant(rules: &[Rule], case: &Case, kind: Kind) -> Result<(), String
         }
         SecondBefore => {
             let w = World::new();
-            let before: Vec<Event> = case
-                .setup
-                .iter()
-                .filter(|e| at_hours(e.at()) < due)
-                .cloned()
-                .collect();
-            w.run(rules, &labelled("setup", &before))?;
+            if case.setup.iter().any(|e| at_hours(e.at()) >= due) {
+                return Err("the setup reaches due: nothing to check before it".into());
+            }
+            w.run(rules, &labelled("setup", &case.setup))?;
             w.tick(rules, due - SECOND)?;
             none_holding(&w, case)?;
         }
@@ -653,6 +660,7 @@ pub fn run_variant(rules: &[Rule], case: &Case, kind: Kind) -> Result<(), String
                 let w = World::new();
                 let moved = (format!("moving-{n}"), retimed(ev, due - SECOND));
                 w.run(rules, &with(case, Vec::new()))?;
+                none_holding(&w, case).map_err(|e| format!("raised before the move: {e}"))?;
                 let was = w.waits(case);
                 w.apply(rules, &moved.1, &moved.0, due - SECOND)?;
                 w.tick(rules, due)?;
@@ -668,7 +676,7 @@ pub fn run_variant(rules: &[Rule], case: &Case, kind: Kind) -> Result<(), String
             let still = ("still".to_string(), retimed(&case.still, due - SECOND));
             w.run(rules, &with(case, vec![still]))?;
             w.tick(rules, due)?;
-            one_stall(&w, case)?;
+            stall_at(&w, case, due)?;
         }
         Twice => {
             let w = World::new();
@@ -694,16 +702,21 @@ pub fn run_variant(rules: &[Rule], case: &Case, kind: Kind) -> Result<(), String
         }
         OutOfOrder => {
             let w = World::new();
-            w.run(rules, &out_of_order(&labelled("setup", &case.setup)))?;
+            let setup = labelled("setup", &case.setup);
+            if groups(&setup).len() < 2 {
+                return Err("one item: nothing to take out of order".into());
+            }
+            w.run(rules, &out_of_order(&setup))?;
             w.tick(rules, due)?;
-            one_stall(&w, case)?;
+            stall_at(&w, case, due)?;
         }
         Restart => {
             let mut w = World::new();
             w.run(rules, &labelled("setup", &case.setup))?;
+            none_holding(&w, case).map_err(|e| format!("raised before the restart: {e}"))?;
             w.reopen();
             w.tick(rules, due)?;
-            one_stall(&w, case)?;
+            stall_at(&w, case, due)?;
         }
         MovedAfter => {
             for (n, (m, ev)) in case.moving.iter().enumerate() {
@@ -763,8 +776,26 @@ pub fn run_variant(rules: &[Rule], case: &Case, kind: Kind) -> Result<(), String
             let holds = holds_of(&w.act, &s).map_err(err)?;
             let line = stall_line(&s, &holds, None, "robin", due);
             let private = format!("a private item from {}", source(case));
-            if !line.contains(&private) || line.contains(&key(case)) {
+            if !line.contains(&private) {
                 return Err(format!("not private: {line}"));
+            }
+            // Nothing the item says of itself: its key, names, why or the party it waits on.
+            for e in &case.setup {
+                let Event::Put { item, .. } = e else { continue };
+                let names = item["names"].as_array().into_iter().flatten();
+                let party = item["next"]
+                    .as_str()
+                    .filter(|n| !["owner", "person", "anyone"].contains(n));
+                for said in std::iter::once(&item["key"])
+                    .chain(names)
+                    .chain(std::iter::once(&item["why"]))
+                    .filter_map(Value::as_str)
+                    .chain(party)
+                {
+                    if line.contains(said) {
+                        return Err(format!("{said:?} said: {line}"));
+                    }
+                }
             }
         }
         ClaimedTwice => {
@@ -808,6 +839,12 @@ pub fn run_variant(rules: &[Rule], case: &Case, kind: Kind) -> Result<(), String
             w.run(rules, &with(case, more))?;
             w.tick(rules, check)?;
             one_stall(&w, case)?;
+            let twin = format!("{}-twin", key(case));
+            let tied = w.act.ties_of(&twin).map_err(err)?;
+            let owner = w.act.work(&twin).map_err(err)?.and_then(|r| r.owner);
+            if !tied.is_empty() || owner.is_some() {
+                return Err(format!("the twin was taken: {tied:?}, owner {owner:?}"));
+            }
         }
     }
     Ok(())
