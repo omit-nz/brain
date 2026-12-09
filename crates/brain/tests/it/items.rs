@@ -721,3 +721,31 @@ fn measures_changes_no_usage_count() {
     }
     assert_eq!(counts(&h), before);
 }
+
+#[test]
+fn search_company_never_returns_an_item() {
+    let h = indexed(&[("open.md", "quokka in the open\n")]);
+    h.share_all();
+    let record = json!({
+        "id": "e1", "rev": 1, "at": at(60), "title": "Quokka counts",
+        "gist": "quokka count at the shop doubled this week"
+    });
+    take(&h, "errors", false, &[record]);
+    let words = brain_index::Index::open(&data(&h))
+        .unwrap()
+        .sync_items()
+        .unwrap();
+    assert_eq!(words, 1, "the item's words are in the index");
+    let mut m = Mcp::start(&h);
+    let doors = [
+        m.text("search_company", json!({"query": "quokka"})).0,
+        m.text("search_my_brain", json!({"query": "quokka"})).0,
+        h.run(&["search", "--json", "quokka"]),
+    ];
+    for said in doors {
+        assert!(said.contains("open.md"), "the door answers: {said}");
+        for item in ["<item", "errors:e1", "count at the shop"] {
+            assert!(!said.contains(item), "{item} in {said}");
+        }
+    }
+}

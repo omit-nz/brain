@@ -15,6 +15,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 pub const INDEX_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/index2/0001_index.sql"),
     include_str!("../migrations/index2/0002_drop_unscoped_view.sql"),
+    include_str!("../migrations/index2/0003_items.sql"),
 ];
 
 /// How hard a database holds what it is told. `Full` is for what brain cannot read again from

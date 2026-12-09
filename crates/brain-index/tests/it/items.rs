@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use brain_index::activity::{Activity, Reported};
 use brain_index::files;
 use brain_index::items::{
@@ -7,10 +9,14 @@ use brain_index::people::{
     Name, Scope, Source as PersonSource, held_names, names_in, note_decline,
 };
 use brain_index::store::Store;
+use brain_index::{HashEmbedder, ITEMS_SHOWN, Query, Scope as Searched, is_gap};
 use jiff::Timestamp;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use super::Fixture;
+use super::embed::Picky;
 
 const K: [u8; 32] = [7; 32];
 fn one(line: &str) -> Line {
@@ -1609,4 +1615,792 @@ fn a_reader_s_key_is_read_as_a_records_is() {
     assert!(Key::read("colour", "red").is_err());
     assert!(Key::read("app", &"x".repeat(121)).is_err());
     assert!(Key::read("app", &"x".repeat(120)).is_ok());
+}
+
+// Items in the index and in search.
+
+const AT: &str = "2026-12-07T09:00:00Z";
+
+fn worded(id: &str, rev: i64, title: &str, gist: &str) -> Value {
+    json!({"id": id, "rev": rev, "at": AT, "title": title, "gist": gist})
+}
+
+/// Takes `records` into the source `name`, which is added first when the store holds none by it;
+/// the id of the source.
+fn put_items(store: &Store, name: &str, personal: bool, records: &[Value]) -> i64 {
+    let feed = match store.feed(name).unwrap() {
+        Some(feed) => feed,
+        None => {
+            store
+                .add_feed(name, &["true".into()], 15, personal, time(NOW))
+                .unwrap();
+            store.feed(name).unwrap().unwrap()
+        }
+    };
+    let cursor = format!("{}+", feed.cursor.clone().unwrap_or_default());
+    let mut out: String = records.iter().map(|r| format!("{r}\n")).collect();
+    out += &format!("{}\n", json!({ "cursor": cursor }));
+    let run = read_run(&out, &store.item_key().unwrap());
+    let outcome = take(
+        store,
+        feed.id,
+        feed.cursor.as_deref(),
+        Ok(run),
+        VERSION,
+        time(NOW),
+    );
+    assert!(
+        matches!(outcome, Ok(Some(Outcome::Taken(_)))),
+        "{outcome:?}"
+    );
+    feed.id
+}
+
+impl Fixture {
+    fn store_beside(&self) -> Store {
+        Store::open(self.data.path()).unwrap()
+    }
+
+    /// The key of each item the index holds words of.
+    fn item_keys(&self) -> Vec<String> {
+        self.sql()
+            .prepare("SELECT key FROM item_words ORDER BY key")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// The keys of the items whose words the search index matches `word` on.
+    fn item_fts(&self, word: &str) -> Vec<String> {
+        self.sql()
+            .prepare(
+                "SELECT w.key FROM item_words_fts JOIN item_words w ON w.rowid = item_words_fts.rowid
+                 WHERE item_words_fts MATCH ?1 ORDER BY w.key",
+            )
+            .unwrap()
+            .query_map([word], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// How many rows the search index itself matches `word` on, whether or not a row is left to
+    /// show for them.
+    fn item_fts_hits(&self, word: &str) -> i64 {
+        self.sql()
+            .query_row(
+                "SELECT count(*) FROM item_words_fts WHERE item_words_fts MATCH ?1",
+                [word],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// What the index keeps on disk, its log included.
+    fn index_bytes(&self) -> String {
+        let mut on_disk = Vec::new();
+        for entry in std::fs::read_dir(self.data.path()).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(files::INDEX)
+            {
+                on_disk.extend(std::fs::read(path).unwrap());
+            }
+        }
+        String::from_utf8_lossy(&on_disk).into_owned()
+    }
+}
+
+#[test]
+fn sync_items_leaves_out_no_ai_gone_and_personal() {
+    let f = Fixture::new();
+    let idx = f.index();
+    let store = f.store_beside();
+    put_items(
+        &store,
+        "errors",
+        false,
+        &[
+            worded("a", 1, "alpha", "kept words"),
+            json!({"id": "b", "rev": 1, "at": AT, "title": "bravo", "gist": "declined words",
+                   "no_ai": true}),
+            worded("c", 1, "charlie", "later gone"),
+            json!({"id": "d", "rev": 1, "at": AT, "about": [{"app": "shop"}]}),
+        ],
+    );
+    put_items(
+        &store,
+        "errors",
+        false,
+        &[json!({"id": "c", "rev": 2, "at": AT, "gone": true})],
+    );
+    put_items(
+        &store,
+        "mine",
+        true,
+        &[worded("e", 1, "echo", "personal words")],
+    );
+    // The store keeps no words of a gone item or a personal source's; a row that somehow did is
+    // left out all the same.
+    f.store()
+        .execute(
+            "UPDATE items SET title = 'planted', gist = 'words'
+             WHERE source_id = 'c' OR feed = (SELECT id FROM feeds WHERE name = 'mine')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(idx.sync_items().unwrap(), 1);
+    assert_eq!(f.item_keys(), ["errors:a"]);
+}
+
+#[test]
+fn an_item_is_indexed_by_its_title_and_its_gist() {
+    let f = Fixture::new();
+    let idx = f.index();
+    put_items(
+        &f.store_beside(),
+        "errors",
+        false,
+        &[
+            worded("both", 1, "the title", "the gist"),
+            json!({"id": "t", "rev": 1, "at": AT, "title": "only title"}),
+            json!({"id": "g", "rev": 1, "at": AT, "gist": "only gist"}),
+            worded("e", 1, "", "gist after an empty title"),
+        ],
+    );
+    assert_eq!(idx.sync_items().unwrap(), 4);
+    let words: Vec<(String, String)> = f
+        .sql()
+        .prepare("SELECT key, words FROM item_words ORDER BY key")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        words,
+        [
+            ("errors:both".into(), "the title\nthe gist".into()),
+            ("errors:e".into(), "gist after an empty title".into()),
+            ("errors:g".into(), "only gist".into()),
+            ("errors:t".into(), "only title".into()),
+        ]
+    );
+}
+
+#[test]
+fn sync_items_writes_only_what_changed() {
+    let f = Fixture::new();
+    let mut idx = f.index();
+    let store = f.store_beside();
+    put_items(
+        &store,
+        "errors",
+        false,
+        &[
+            worded("a", 1, "alpha quokka", "first gist"),
+            worded("b", 1, "bravo", "second gist"),
+        ],
+    );
+    assert_eq!(idx.sync_items().unwrap(), 2);
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    let embedded = || f.count("SELECT count(*) FROM item_words WHERE embedded = 1");
+    assert_eq!(
+        (embedded(), f.count("SELECT count(*) FROM vectors")),
+        (2, 2)
+    );
+    // Nothing changed, so nothing is written and nothing embedded again.
+    assert_eq!(idx.sync_items().unwrap(), 0);
+    assert_eq!(embedded(), 2);
+
+    put_items(
+        &store,
+        "errors",
+        false,
+        &[worded("a", 2, "alpha numbat", "first gist")],
+    );
+    assert_eq!(idx.sync_items().unwrap(), 1);
+    assert_eq!(embedded(), 1, "only the revised item is pending");
+    assert_eq!(f.item_fts_hits("quokka"), 0);
+    assert_eq!(f.item_fts("numbat"), ["errors:a"]);
+    assert_eq!(f.item_fts("bravo"), ["errors:b"]);
+    // The vector of the words it replaced goes with them.
+    assert_eq!(f.count("SELECT count(*) FROM vectors"), 1);
+}
+
+#[test]
+fn a_re_added_source_points_its_rows_at_its_new_items() {
+    let f = Fixture::new();
+    let idx = f.index();
+    let store = f.store_beside();
+    let first = put_items(
+        &store,
+        "alpha",
+        false,
+        &[worded("a", 1, "same words", "same")],
+    );
+    put_items(
+        &store,
+        "beta",
+        false,
+        &[worded("b", 1, "other words", "other")],
+    );
+    idx.sync_items().unwrap();
+    let item = |key: &str| -> i64 {
+        f.sql()
+            .query_row("SELECT item FROM item_words WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let before = item("alpha:a");
+    store.remove_feed(first).unwrap();
+    put_items(
+        &store,
+        "alpha",
+        false,
+        &[worded("a", 1, "same words", "same")],
+    );
+    let now: i64 = f
+        .store()
+        .query_row("SELECT id FROM items WHERE source_id = 'a'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_ne!(before, now, "the store gave the item another id");
+    assert_eq!(idx.sync_items().unwrap(), 1);
+    assert_eq!(item("alpha:a"), now);
+}
+
+/// How a source leaves: removed, or made personal, which clears its words from the store.
+#[derive(Clone, Copy, Debug)]
+enum Leaves {
+    Removed,
+    Personal,
+}
+
+#[test]
+fn a_source_that_leaves_takes_its_words_and_vectors_from_the_index() {
+    for how in [Leaves::Removed, Leaves::Personal] {
+        let f = Fixture::new();
+        f.put("kiln.md", "a note about the kiln\n");
+        let mut idx = f.index();
+        f.pass(&mut idx);
+        let store = f.store_beside();
+        let feed = put_items(
+            &store,
+            "errors",
+            false,
+            &[worded("a", 1, "quokka census", "marsupial counts")],
+        );
+        put_items(
+            &store,
+            "orders",
+            false,
+            &[worded("o", 1, "numbat orders", "pending")],
+        );
+        idx.sync_items().unwrap();
+        idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+            .unwrap();
+        assert_eq!(f.count("SELECT count(*) FROM vectors"), 3, "{how:?}");
+        assert!(
+            f.index_bytes().contains("quokka"),
+            "{how:?}: nothing to forget"
+        );
+
+        match how {
+            Leaves::Removed => drop(store.remove_feed(feed).unwrap()),
+            Leaves::Personal => assert!(store.make_personal(feed).unwrap()),
+        }
+        assert_eq!(idx.sync_items().unwrap(), 1, "{how:?}");
+        assert_eq!(f.item_keys(), ["orders:o"], "{how:?}");
+        assert_eq!(f.item_fts_hits("quokka"), 0, "{how:?}");
+        assert_eq!(f.item_fts("numbat"), ["orders:o"], "{how:?}");
+        // The note's vector and the other source's stay.
+        assert_eq!(f.count("SELECT count(*) FROM vectors"), 2, "{how:?}");
+        assert_eq!(
+            f.count("SELECT count(*) FROM vectors v JOIN notes n ON n.text_hash = v.text_hash"),
+            1,
+            "{how:?}"
+        );
+        let bytes = f.index_bytes();
+        for gone in ["quokka", "marsupial"] {
+            assert!(!bytes.contains(gone), "{how:?}: {gone} is still on disk");
+        }
+    }
+}
+
+#[test]
+fn a_vector_another_item_holds_stays_until_that_item_goes() {
+    let f = Fixture::new();
+    let mut idx = f.index();
+    let store = f.store_beside();
+    let one = put_items(&store, "errors", false, &[worded("a", 1, "twin", "words")]);
+    let two = put_items(&store, "orders", false, &[worded("a", 1, "twin", "words")]);
+    idx.sync_items().unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    assert_eq!(
+        f.count("SELECT count(*) FROM vectors"),
+        1,
+        "one text, one vector"
+    );
+    store.remove_feed(one).unwrap();
+    idx.sync_items().unwrap();
+    assert_eq!(f.count("SELECT count(*) FROM vectors"), 1);
+    store.remove_feed(two).unwrap();
+    idx.sync_items().unwrap();
+    assert_eq!(f.count("SELECT count(*) FROM vectors"), 0);
+}
+
+#[test]
+fn a_log_a_reader_keeps_is_forgotten_on_the_next_sync() {
+    let f = Fixture::new();
+    let idx = f.index();
+    let store = f.store_beside();
+    let feed = put_items(
+        &store,
+        "errors",
+        false,
+        &[worded("a", 1, "quokka census", "counts")],
+    );
+    idx.sync_items().unwrap();
+    // A reader's snapshot from before the removal keeps the log the delete is in.
+    let reader = f.sql();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM item_words")
+        .unwrap();
+    store.remove_feed(feed).unwrap();
+    assert_eq!(
+        idx.sync_items().unwrap(),
+        1,
+        "the removal committed, so it is done"
+    );
+    assert_eq!(f.item_keys(), Vec::<String>::new());
+    assert!(
+        f.index_bytes().contains("quokka"),
+        "the reader kept the log"
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(idx.sync_items().unwrap(), 0);
+    assert_eq!(
+        f.count("SELECT count(*) FROM meta WHERE key LIKE 'item_words.%'"),
+        0,
+        "nothing is owed once the log is forgotten"
+    );
+    assert!(
+        !f.index_bytes().contains("quokka"),
+        "the log is forgotten once the reader is gone"
+    );
+}
+
+#[test]
+fn mend_leaves_item_rows_alone() {
+    let f = Fixture::new();
+    f.put("kiln.md", "a note about the kiln\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    put_items(
+        &f.store_beside(),
+        "errors",
+        false,
+        &[worded("a", 1, "alpha", "words")],
+    );
+    idx.sync_items().unwrap();
+    std::fs::remove_file(f.vault.path().join("kiln.md")).unwrap();
+    assert_eq!(f.pass(&mut idx).removed, 1);
+    assert_eq!(idx.note_count().unwrap(), 0);
+    assert_eq!(f.item_keys(), ["errors:a"]);
+    assert_eq!(f.item_fts("alpha"), ["errors:a"]);
+}
+
+fn embedded_flags(f: &Fixture) -> Vec<(String, i64)> {
+    f.sql()
+        .prepare("SELECT key, embedded FROM item_words ORDER BY key")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn items_are_embedded_after_the_notes() {
+    let f = Fixture::new();
+    f.put("a.md", "first note\n");
+    f.put("b.md", "second note\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    put_items(
+        &f.store_beside(),
+        "errors",
+        false,
+        &[
+            worded("a", 1, "alpha", "one"),
+            worded("b", 1, "bravo", "two"),
+        ],
+    );
+    idx.sync_items().unwrap();
+    let picky = Picky::new("never", false);
+    let e = idx.embed_pending(&picky, 2, crate::today()).unwrap();
+    assert_eq!((e.done, e.failed, e.pending), (4, 0, 0));
+    let batches = picky.batches.lock().unwrap();
+    assert_eq!(batches.len(), 2, "{batches:?}");
+    assert!(batches[0].iter().all(|t| t.contains("note")), "{batches:?}");
+    assert_eq!(batches[1], ["alpha\none", "bravo\ntwo"]);
+    assert_eq!(
+        embedded_flags(&f),
+        [("errors:a".into(), 1), ("errors:b".into(), 1)]
+    );
+}
+
+#[test]
+fn an_item_the_model_cannot_take_is_failed_on_its_own_and_not_said() {
+    let f = Fixture::new();
+    let mut idx = f.index();
+    put_items(
+        &f.store_beside(),
+        "errors",
+        false,
+        &[
+            worded("a", 1, "alpha", "fine"),
+            worded("b", 1, "bravo", "poison"),
+        ],
+    );
+    idx.sync_items().unwrap();
+    let e = idx
+        .embed_pending(&Picky::new("poison", false), 10, crate::today())
+        .unwrap();
+    assert_eq!((e.done, e.failed), (1, 1));
+    assert_eq!(
+        embedded_flags(&f),
+        [("errors:a".into(), 1), ("errors:b".into(), -1)]
+    );
+    // Status counts skipped files by reason and names the withheld; an item's key is in neither.
+    assert_eq!(f.count("SELECT count(*) FROM skipped"), 0);
+}
+
+#[test]
+fn a_pending_item_is_counted_pending() {
+    let f = Fixture::new();
+    let mut idx = f.index();
+    put_items(
+        &f.store_beside(),
+        "errors",
+        false,
+        &[
+            worded("a", 1, "alpha", "one"),
+            worded("b", 1, "bravo", "two"),
+        ],
+    );
+    idx.sync_items().unwrap();
+    let e = idx
+        .embed_batch(&HashEmbedder::new(8), 1, crate::today())
+        .unwrap();
+    assert_eq!((e.done, e.pending), (1, 1));
+}
+
+#[test]
+fn an_item_vector_of_another_model_is_made_again() {
+    let f = Fixture::new();
+    let mut idx = f.index();
+    put_items(
+        &f.store_beside(),
+        "errors",
+        false,
+        &[worded("a", 1, "alpha", "one")],
+    );
+    idx.sync_items().unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    f.sql()
+        .execute("UPDATE vectors SET model = 'an older model'", [])
+        .unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    assert_eq!(
+        f.count("SELECT count(*) FROM vectors WHERE model = 'hash'"),
+        1
+    );
+}
+
+const VENTS: &str = "how do the greenhouse roof vents open";
+
+fn vent_query(text: &str) -> Query<'_> {
+    Query {
+        text,
+        limit: 5,
+        kinds: None,
+        scope: Searched::Mine,
+        rerank: true,
+        today: crate::today(),
+    }
+}
+
+/// Five notes on the greenhouse vents.
+fn vent_notes(f: &Fixture) {
+    for i in 1..=5 {
+        f.put(
+            &format!("vents-{i}.md"),
+            &format!(
+                "---\ntitle: Greenhouse vents, bay {i}\n---\nThe roof vents of bay {i} in the greenhouse open by themselves: a wax cylinder pushes each vent open once the bay is warmer than 24 degrees.\n"
+            ),
+        );
+    }
+}
+
+/// Three items on the same subject, from a source that reports on it.
+fn vent_items(f: &Fixture, ids: &[&str]) {
+    let records: Vec<Value> = ids
+        .iter()
+        .map(|id| {
+            worded(
+                id,
+                1,
+                &format!("Vent check {id}"),
+                "The greenhouse roof vents opened by themselves: the wax cylinder pushed the vent open when the bay passed 24 degrees.",
+            )
+        })
+        .collect();
+    put_items(&f.store_beside(), "greenhouse", false, &records);
+}
+
+fn all(ids: &[i64]) -> anyhow::Result<HashSet<i64>> {
+    Ok(ids.iter().copied().collect())
+}
+
+#[test]
+fn items_follow_notes_and_never_take_a_place() {
+    let f = Fixture::new();
+    vent_notes(&f);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let alone: Vec<String> = idx
+        .search(&vent_query(VENTS), None)
+        .unwrap()
+        .hits
+        .into_iter()
+        .map(|h| h.path)
+        .collect();
+    assert_eq!(alone.len(), 5, "{alone:?}");
+
+    vent_items(&f, &["a", "b", "c"]);
+    idx.sync_items().unwrap();
+    let with: Vec<String> = idx
+        .search(&vent_query(VENTS), None)
+        .unwrap()
+        .hits
+        .into_iter()
+        .map(|h| h.path)
+        .collect();
+    assert_eq!(with, alone, "an item takes no note's place");
+    let items = idx.search_items(&vent_query(VENTS), None, &all).unwrap();
+    let keys: Vec<&str> = items.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(keys.len(), 3, "{items:?}");
+    assert!(
+        keys.iter().all(|k| k.starts_with("greenhouse:")),
+        "{keys:?}"
+    );
+    assert!(items.iter().all(|i| i.score >= brain_index::RERANK_FLOOR));
+}
+
+fn vent_fixture(ids: &[&str]) -> (Fixture, brain_index::Index) {
+    let f = Fixture::new();
+    vent_notes(&f);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    vent_items(&f, ids);
+    idx.sync_items().unwrap();
+    (f, idx)
+}
+
+#[test]
+fn no_more_items_than_are_shown_are_added() {
+    let (_f, idx) = vent_fixture(&["a", "b", "c", "d", "e"]);
+    let items = idx.search_items(&vent_query(VENTS), None, &all).unwrap();
+    assert_eq!(items.len(), ITEMS_SHOWN);
+}
+
+#[test]
+fn an_item_below_the_floor_is_not_added() {
+    let (f, idx) = vent_fixture(&["a", "b"]);
+    put_items(
+        &f.store_beside(),
+        "billing",
+        false,
+        &[worded(
+            "i1",
+            1,
+            "Invoice numbering",
+            "Invoices are numbered per customer, and the greenhouse customers start at 4000.",
+        )],
+    );
+    idx.sync_items().unwrap();
+    let q = vent_query(VENTS);
+    // Its words match the question's, so only the cross-encoder's judging leaves it out.
+    assert_eq!(f.item_fts("greenhouse").len(), 3);
+    let keys: Vec<String> = idx
+        .search_items(&q, None, &all)
+        .unwrap()
+        .into_iter()
+        .map(|i| i.key)
+        .collect();
+    assert_eq!(keys, ["greenhouse:a", "greenhouse:b"]);
+}
+
+#[test]
+fn no_reranker_adds_no_item() {
+    let (_f, idx) = vent_fixture(&["a", "b", "c"]);
+    let q = Query {
+        rerank: false,
+        ..vent_query(VENTS)
+    };
+    assert!(idx.search_items(&q, None, &all).unwrap().is_empty());
+    assert!(
+        !idx.search_items(&vent_query(VENTS), None, &all)
+            .unwrap()
+            .is_empty(),
+        "the same search with a reranker finds them"
+    );
+}
+
+#[test]
+fn a_runtime_that_is_missing_is_said_not_taken_for_no_items() {
+    let (_f, idx) = vent_fixture(&["a"]);
+    // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
+    unsafe { std::env::remove_var("ORT_DYLIB_PATH") };
+    let err = idx
+        .search_items(&vent_query(VENTS), None, &all)
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("ONNX Runtime"), "{err:#}");
+}
+
+#[test]
+fn a_gap_stays_a_gap_with_items() {
+    let f = Fixture::new();
+    f.put(
+        "kiln.md",
+        "---\ntitle: Kiln\n---\nThe kiln is fired on Fridays.\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    vent_items(&f, &["a", "b", "c"]);
+    idx.sync_items().unwrap();
+    let found = idx.search(&vent_query(VENTS), None).unwrap();
+    assert!(is_gap(&found), "{:?}", found.hits);
+    let items = idx.search_items(&vent_query(VENTS), None, &all).unwrap();
+    assert_eq!(items.len(), 3, "the items answer what the notes do not");
+}
+
+#[test]
+fn the_read_check_leaves_items_out() {
+    let (f, idx) = vent_fixture(&["a", "b", "c"]);
+    let ids: Vec<(String, i64)> = f
+        .sql()
+        .prepare("SELECT key, item FROM item_words ORDER BY key")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let refused = ids[1].1;
+    let asked = std::cell::RefCell::new(Vec::<i64>::new());
+    let check = |items: &[i64]| -> anyhow::Result<HashSet<i64>> {
+        asked.borrow_mut().extend(items);
+        Ok(items.iter().copied().filter(|i| *i != refused).collect())
+    };
+    let items = idx.search_items(&vent_query(VENTS), None, &check).unwrap();
+    let keys: Vec<&str> = items.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(keys.len(), 2, "{items:?}");
+    assert!(!keys.contains(&ids[1].0.as_str()), "{keys:?}");
+    let mut asked = asked.into_inner();
+    asked.sort();
+    let mut every: Vec<i64> = ids.iter().map(|(_, i)| *i).collect();
+    every.sort();
+    assert_eq!(asked, every, "the check is asked about every item judged");
+    assert_eq!(items.iter().map(|i| i.item).collect::<Vec<_>>().len(), 2);
+}
+
+#[test]
+fn a_check_that_fails_fails_the_search() {
+    let (_f, idx) = vent_fixture(&["a"]);
+    let check = |_: &[i64]| -> anyhow::Result<HashSet<i64>> { anyhow::bail!("no decline list") };
+    let err = idx
+        .search_items(&vent_query(VENTS), None, &check)
+        .unwrap_err();
+    assert!(err.to_string().contains("no decline list"), "{err:#}");
+}
+
+#[test]
+fn a_shared_only_search_adds_no_item() {
+    let (_f, idx) = vent_fixture(&["a", "b", "c"]);
+    let q = Query {
+        scope: Searched::SharedOnly,
+        ..vent_query(VENTS)
+    };
+    assert!(idx.search_items(&q, None, &all).unwrap().is_empty());
+}
+
+#[test]
+fn a_blank_search_adds_no_item() {
+    let (_f, idx) = vent_fixture(&["a"]);
+    // A blank question is no question, so no embedder is asked about it.
+    let broken = HashEmbedder::new(0);
+    let items = idx
+        .search_items(&vent_query(" \t\0 "), Some(&broken), &all)
+        .unwrap();
+    assert!(items.is_empty());
+}
+
+#[test]
+fn items_are_found_by_what_their_vectors_say_too() {
+    let (_f, mut idx) = vent_fixture(&["a", "b", "c"]);
+    idx.embed_pending(&HashEmbedder::new(256), 32, crate::today())
+        .unwrap();
+    let embedder = HashEmbedder::new(256);
+    let items = idx
+        .search_items(&vent_query(VENTS), Some(&embedder), &all)
+        .unwrap();
+    assert_eq!(items.len(), 3, "{items:?}");
+}
+
+#[test]
+fn a_note_and_an_item_of_one_text_keep_their_own_vectors() {
+    let f = Fixture::new();
+    f.put("kiln.md", "---\ntitle: Kiln\n---\nfired on Fridays\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    // The text a note is embedded from, which an item's words can be too.
+    let (title, tags, body): (String, String, String) = f
+        .sql()
+        .query_row(
+            "SELECT c.title, c.tags, c.body FROM notes_content c",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(tags, "");
+    let feed = put_items(
+        &f.store_beside(),
+        "errors",
+        false,
+        &[worded("a", 1, &title, &format!("\n{body}"))],
+    );
+    idx.sync_items().unwrap();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    assert_eq!(f.count("SELECT count(*) FROM vectors"), 2);
+    f.store_beside().remove_feed(feed).unwrap();
+    idx.sync_items().unwrap();
+    assert_eq!(f.count("SELECT count(*) FROM vectors"), 1);
+    assert_eq!(
+        f.count("SELECT count(*) FROM vectors v JOIN notes n ON n.text_hash = v.text_hash"),
+        1
+    );
 }

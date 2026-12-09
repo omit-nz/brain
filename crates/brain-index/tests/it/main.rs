@@ -566,7 +566,8 @@ fn a_newer_schema_is_refused() {
         .unwrap();
     let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
     assert!(
-        err.contains("schema version 99") && err.contains("brain's 2"),
+        err.contains("schema version 99")
+            && err.contains(&format!("brain's {}", db::INDEX_MIGRATIONS.len())),
         "{err}"
     );
 }
