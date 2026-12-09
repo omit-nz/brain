@@ -450,19 +450,24 @@ fn email(label: &str) -> bool {
 /// more digits. Every stretch of space-parted groups is judged, so a number beside a date or
 /// another number is still found. A stretch starting with a date is not one, and since `.` is
 /// not a separator, neither is a version. Nor is the digits of a token that holds a letter from
-/// a to f, as a commit hash does: it names a release, whatever run of digits falls between its
-/// letters.
+/// a to f, as a commit hash does, or of hex groups a hyphen joins, as a UUID's: they name a
+/// release or a record, whatever run of digits falls between their letters.
 fn phone(label: &str) -> bool {
     use GeneralCategory::*;
-    let separator = |c: char| {
-        c.is_whitespace() || matches!(c, '(' | ')') || get_general_category(c) == DashPunctuation
-    };
+    let dash = |c: char| get_general_category(c) == DashPunctuation;
+    let separator = |c: char| c.is_whitespace() || matches!(c, '(' | ')') || dash(c);
+    let hexed = |text: &[char]| text.iter().any(|c| matches!(c, 'a'..='f'));
     let lower: Vec<char> = label.to_lowercase().replace("tel:", "+").chars().collect();
     let seen: String = lower
-        .chunk_by(|a, b| a.is_alphanumeric() == b.is_alphanumeric())
-        .flat_map(|token| {
-            let hash = token.iter().any(|c| matches!(c, 'a'..='f'));
-            token.iter().map(move |&c| if hash { 'x' } else { c })
+        .chunk_by(|a, b| (a.is_alphanumeric() || dash(*a)) == (b.is_alphanumeric() || dash(*b)))
+        .flat_map(|joined| {
+            let groups = hexed(joined) && joined.iter().all(|&c| c.is_ascii_hexdigit() || dash(c));
+            joined
+                .chunk_by(|a, b| a.is_alphanumeric() == b.is_alphanumeric())
+                .flat_map(move |token| {
+                    let hash = groups || hexed(token);
+                    token.iter().map(move |&c| if hash { 'x' } else { c })
+                })
         })
         .collect();
     seen.split(|c: char| !(c == '+' || separator(c) || get_general_category(c) == DecimalNumber))

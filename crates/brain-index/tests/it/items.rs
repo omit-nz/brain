@@ -474,6 +474,32 @@ fn a_commit_hash_is_no_phone_number() {
     assert_eq!(digits_only, 9);
 }
 
+/// A UUID is hex in groups a hyphen joins, and two of its all-digit groups side by side
+/// ("-7123-8123-") hold digits and a separator as a number does: 7% of UUIDs.
+#[test]
+fn a_uuid_is_no_phone_number() {
+    for i in 0..2_000 {
+        let hex = commit_hash(i, 32);
+        let uuid = format!(
+            "{}-{}-4{}-9{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..15],
+            &hex[15..18],
+            &hex[18..30]
+        );
+        assert!(matches!(dim(&uuid), Line::Record(_)), "{uuid}");
+        assert!(
+            matches!(dim(&uuid.to_uppercase()), Line::Record(_)),
+            "{uuid}"
+        );
+    }
+    // A word that is not hex, joined to a number by a hyphen, leaves the number a number.
+    for v in ["phone-021-555-1234", "mobile-0215551234", "tel-0215551234"] {
+        assert!(matches!(dim(v), Line::Bad { .. }), "{v}");
+    }
+}
+
 /// A run of digits is no phone number when a letter a to f touches it, in either case, and is one
 /// when only a space, a sign or a letter past f does.
 #[test]
