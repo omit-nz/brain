@@ -17,7 +17,7 @@ use brain_index::whatsapp::{WAIT, WaChat, WaRequest, WaState, WaStopped};
 use brain_note::Vault;
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{is_folder, remove_empty_within, remove_plain_within, remove_within};
+use brain_platform::fs::{is_folder, remove_empty_within, remove_plain_within, remove_unchanged};
 use brain_whatsapp::hold::{self, ChatRef, Delete, Held, HeldBy, HoldOutcome, Meant, Unheld};
 use brain_whatsapp::{Stop, live_keychain, quoted};
 use jiff::Timestamp;
@@ -269,7 +269,10 @@ pub fn purge(
             // Compared as it is deleted: what was written to it since is not brain's to delete.
             Ok(file) if day.left.is(&Sha256::digest(&file)) => {
                 store.wa_day_removing(day.id, true)?;
-                match remove_within(&vault.root, path) {
+                let as_written = |on_disk: Option<&[u8]>| {
+                    on_disk.is_some_and(|file| day.left.is(&Sha256::digest(file)))
+                };
+                match remove_unchanged(&vault.root, path, as_written) {
                     Ok(()) => store.wa_day_removed(day.id, now)?,
                     Err(_) => {
                         // The file is there still: gone later, it was not brain that took it.

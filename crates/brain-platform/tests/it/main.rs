@@ -7,8 +7,8 @@ use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, remove, remove_empty_within, remove_plain_within, remove_within, rename_within,
-    replace_file, replace_unchanged, stable_ids, write_atomic,
+    file_id, remove, remove_empty_within, remove_plain_within, remove_unchanged, remove_within,
+    rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
 };
 
 #[cfg(unix)]
@@ -360,6 +360,48 @@ fn remove_within_stays_inside_its_root_and_follows_no_link() {
         "a link inside is not followed"
     );
     remove_within(&inner, Path::new("never/there.md")).unwrap();
+}
+
+/// What is compared is what is deleted: a save that lands while the file is being judged is a new
+/// file at its place, and stays.
+#[test]
+fn remove_unchanged_leaves_a_save_made_while_it_judges() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("chat/day.md");
+    write_atomic(root.path(), rel, b"as brain wrote it", Privacy::Normal).unwrap();
+    let saved = root.path().join(rel);
+    remove_unchanged(root.path(), rel, |on_disk| {
+        assert_eq!(on_disk, Some(&b"as brain wrote it"[..]));
+        fs::write(&saved, b"their edit").unwrap();
+        true
+    })
+    .unwrap();
+    assert_eq!(fs::read(&saved).unwrap(), b"their edit");
+    let left: Vec<_> = fs::read_dir(root.path().join("chat")).unwrap().collect();
+    assert_eq!(left.len(), 1, "no copy is left beside it");
+
+    // A file that is not as it was read stays, and says so.
+    let err = remove_unchanged(root.path(), rel, |_| false).unwrap_err();
+    assert!(err.to_string().contains("changed"), "{err}");
+    assert_eq!(fs::read(&saved).unwrap(), b"their edit");
+    assert_eq!(fs::read_dir(root.path().join("chat")).unwrap().count(), 1);
+
+    // As it was read, it goes; one already gone is judged as none.
+    remove_unchanged(root.path(), rel, |on_disk| {
+        on_disk == Some(&b"their edit"[..])
+    })
+    .unwrap();
+    assert!(!saved.exists());
+    remove_unchanged(root.path(), rel, |on_disk| on_disk.is_none()).unwrap();
+}
+
+/// A folder where the file was is not taken with what is in it.
+#[test]
+fn remove_unchanged_takes_no_folder() {
+    let root = tempfile::tempdir().unwrap();
+    write_atomic(root.path(), Path::new("chat/a.md"), b"a", Privacy::Normal).unwrap();
+    assert!(remove_unchanged(root.path(), Path::new("chat"), |_| true).is_err());
+    assert_eq!(fs::read(root.path().join("chat/a.md")).unwrap(), b"a");
 }
 
 #[test]

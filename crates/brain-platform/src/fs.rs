@@ -104,15 +104,50 @@ pub fn replace_unchanged(
     })
 }
 
-/// `remove_within` of a file, but only when `unchanged` accepts it as it is now, as
-/// `replace_unchanged` writes.
+/// Removes the file at `rel`, but only when `unchanged` accepts it as it is (`None` when there is
+/// none). The file is first taken out of its place, and what is judged is that copy: a save made
+/// while it is judged is a new file at `rel` and stays, and a copy that is not accepted goes
+/// back unless something has taken its place since. A folder is never taken.
 pub fn remove_unchanged(
     root: &Path,
     rel: &Path,
     unchanged: impl FnOnce(Option<&[u8]>) -> bool,
 ) -> io::Result<()> {
-    still(&checked(root, rel)?, rel, unchanged)?;
-    remove_within(root, rel)
+    let path = checked(root, rel)?;
+    let changed = || {
+        io::Error::other(format!(
+            "{} changed since it was read; nothing removed",
+            rel.display()
+        ))
+    };
+    let parent = path.parent().ok_or_else(changed)?;
+    let aside = match temp_in(parent, Privacy::Private) {
+        Ok(aside) => Some(aside.into_temp_path()),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let taken = match &aside {
+        Some(aside) => match fs::rename(&path, aside) {
+            Ok(()) => true,
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        },
+        None => false,
+    };
+    let Some(aside) = aside.filter(|_| taken) else {
+        return unchanged(None).then_some(()).ok_or_else(changed);
+    };
+    let judged = fs::read(&aside).map(|bytes| unchanged(Some(&bytes)));
+    if let Ok(true) = judged {
+        return fs::remove_file(&aside);
+    }
+    // Put back where it was, unless a new file is there: that one is the person's latest.
+    let put_back = fs::hard_link(&aside, &path).and_then(|()| fs::remove_file(&aside));
+    match (judged, put_back) {
+        (Err(e), _) => Err(e),
+        (Ok(_), Err(e)) if e.kind() != ErrorKind::AlreadyExists => Err(e),
+        (Ok(_), _) => Err(changed()),
+    }
 }
 
 /// Whether `unchanged` accepts the file at `path` as it is (`None` when there is none); `rel` names

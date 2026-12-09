@@ -157,17 +157,20 @@ fn every_window_script_compiles() {
     for ask in all {
         let script = osascript_args(&ask).remove(1);
         assert!(script.contains("on run argv"), "{script}");
-        let out = std::process::Command::new("/usr/bin/osacompile")
-            .arg("-o")
-            .arg(dir.path().join("window.scpt"))
-            .args(["-e", &script])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{script}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        // As a window runs it: behind the handler that reads the words from a file.
+        for script in [script.clone(), reading_words_from_file(&script)] {
+            let out = std::process::Command::new("/usr/bin/osacompile")
+                .arg("-o")
+                .arg(dir.path().join("window.scpt"))
+                .args(["-e", &script])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{script}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }
 
