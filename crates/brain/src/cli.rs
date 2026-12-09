@@ -495,6 +495,8 @@ enum StuckAction {
     Saw { rels: Vec<String> },
     /// Raise what is due now, and post each stall raised to a session.
     Tick,
+    /// Print the rule table as JSON.
+    Rules,
 }
 
 #[derive(Subcommand)]
@@ -1115,6 +1117,9 @@ fn stuck_cmd(dirs: &Dirs, clock: &dyn Clock, action: StuckAction) -> anyhow::Res
             let vault = Vault::open(&config.vault)?;
             let n = crate::stuck_io::tick(dirs, &vault, &config, now)?;
             println!("{} posted", plural(n, "stall"));
+        }
+        StuckAction::Rules => {
+            println!("{}", brain::stuck::rules::table_json(&brain::stuck::rules::RULES));
         }
     }
     Ok(())

@@ -66,6 +66,28 @@ pub enum To {
     Next,
 }
 
+/// The table as data, for a replay outside the binary: each row's reason, how its limit is set,
+/// whom it is raised to, its action and the moves that move it.
+pub fn table_json(rules: &[Rule]) -> serde_json::Value {
+    rules
+        .iter()
+        .map(|r| {
+            let limit = match r.limit {
+                Limit::Learned(d) => serde_json::json!({"kind": "learned", "secs": d.as_secs()}),
+                Limit::Fixed(d) => serde_json::json!({"kind": "fixed", "secs": d.as_secs()}),
+                Limit::At => serde_json::json!({"kind": "at"}),
+            };
+            serde_json::json!({
+                "reason": r.reason.name(),
+                "limit": limit,
+                "raised_to": r.raised_to.name(),
+                "action": r.action,
+                "moved_by": r.moved_by.iter().map(|m| m.name()).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
 impl Next {
     /// As the store keeps it: `owner`, `person`, `anyone` or `party:<name>`.
     pub fn name(&self) -> String {

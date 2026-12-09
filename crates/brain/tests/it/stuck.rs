@@ -16,6 +16,46 @@ fn home() -> Home {
     h
 }
 
+/// The rule table as the spec states it (spec:121-130): what `stuck rules` must print, so a
+/// replay outside the binary reads the table and never restates it.
+#[test]
+fn stuck_rules_lists_every_row() {
+    let h = home();
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&h.run(&["stuck", "rules"])).unwrap();
+    let got: Vec<(String, String, Option<i64>, String)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["reason"].as_str().unwrap().to_string(),
+                r["limit"]["kind"].as_str().unwrap().to_string(),
+                r["limit"]["secs"].as_i64(),
+                r["raised_to"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let row = |reason: &str, kind: &str, secs: Option<i64>, to: &str| {
+        (reason.to_string(), kind.to_string(), secs, to.to_string())
+    };
+    assert_eq!(
+        got,
+        vec![
+            row("OwnerStopped", "learned", Some(2 * 3600), "owner"),
+            row("WaitsOnPerson", "learned", Some(3600), "person"),
+            row("AskWent", "fixed", Some(0), "person"),
+            row("SetToMove", "learned", Some(6 * 3600), "owner"),
+            row("PastDate", "at", None, "next"),
+            row("Replaced", "learned", Some(24 * 3600), "owner"),
+            row("AskedLongAgo", "at", None, "person"),
+            row("SourceSilent", "fixed", Some(3 * 3600), "person"),
+        ]
+    );
+    assert_eq!(rows[0]["action"], "restart {owner} or hand it on");
+    assert_eq!(
+        rows[0]["moved_by"],
+        serde_json::json!(["Read", "Owner", "Progress", "Close"])
+    );
+}
+
 fn put(h: &Home, now: &str, lines: &str) {
     let mut child = h
         .command()
