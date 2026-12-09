@@ -559,10 +559,17 @@ impl Index {
     }
 
     /// Within the hits on the question's subject, the newest is placed above the older ones that
-    /// stood above it, each of which is marked. Posts and notes are kept apart: a post never moves
-    /// a note, and the hits keep their judged order otherwise.
+    /// stood above it, each of which is marked unless the person said the newest does not replace
+    /// it. Posts and notes are kept apart: a post never moves a note, and the hits keep their
+    /// judged order otherwise.
     fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()> {
         let subject = self.subject(text, config)?;
+        let refused = self.refused(config.items_table)?;
+        let apart = |a: &str, b: &str| {
+            refused
+                .iter()
+                .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+        };
         for posts in [false, true] {
             let places: Vec<usize> = (0..hits.len())
                 .filter(|&i| {
@@ -577,13 +584,19 @@ impl Index {
             else {
                 continue;
             };
-            let earlier = |i: usize| said[i].is_some() && said[i] < said[newest];
-            let Some(from) = (0..newest).find(|&i| earlier(i)) else {
+            let by = hits[places[newest]].path.clone();
+            let earlier: Vec<bool> = (0..places.len())
+                .map(|i| {
+                    said[i].is_some()
+                        && said[i] < said[newest]
+                        && !apart(&by, &hits[places[i]].path)
+                })
+                .collect();
+            let Some(from) = (0..newest).find(|&i| earlier[i]) else {
                 continue;
             };
-            let by = hits[places[newest]].path.clone();
             for i in from..newest {
-                if earlier(i) {
+                if earlier[i] {
                     hits[places[i]].older_than = Some(by.clone());
                 }
             }
@@ -594,6 +607,17 @@ impl Index {
             hits[places[from]] = moved;
         }
         Ok(())
+    }
+
+    /// The `(newer, older)` paths of each pair the person refused, both notes in `items`.
+    fn refused(&self, items: &str) -> anyhow::Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT a.path, b.path FROM store.supersessions s
+             JOIN {items} a ON a.note = s.from_note JOIN {items} b ON b.note = s.to_note
+             WHERE s.kind = 'supersedes' AND s.state = 'refused'"
+        ))?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The paths in the scope's view of the notes holding every word of `text` that names

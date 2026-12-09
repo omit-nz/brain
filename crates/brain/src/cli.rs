@@ -220,6 +220,9 @@ enum Command {
         from: String,
         kind: LinkArg,
         to: String,
+        /// Record the person's no: `from` does not supersede `to`.
+        #[arg(long)]
+        refuse: bool,
     },
     /// Mark a note done, by id or by its path; the file is not changed.
     Close {
@@ -801,15 +804,29 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             indexes,
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
-        Command::Link { from, kind, to } => {
+        Command::Link {
+            from,
+            kind,
+            to,
+            refuse,
+        } => {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
             let kind = kind.link();
-            let (from, to) =
-                save::link(dirs, &vault, &from, kind, &to, clock.today(), clock.now())?;
+            let (from, to) = save::link(
+                dirs,
+                &vault,
+                &from,
+                kind,
+                &to,
+                refuse,
+                clock.today(),
+                clock.now(),
+            )?;
             let kind = kind.as_str().replace('_', "-");
+            let done = if refuse { "refused" } else { "linked" };
             println!(
                 "{}",
-                terminal(&format!("linked: {} {kind} {}", from.path, to.path))
+                terminal(&format!("{done}: {} {kind} {}", from.path, to.path))
             );
             Ok(())
         }

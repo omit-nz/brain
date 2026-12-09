@@ -142,15 +142,21 @@ pub fn close(
 /// Records that the note `from` names repeats, corrects or replaces the one `to` names; neither
 /// file is touched. A row is what a correction means from then on, so before its first `corrects`
 /// row a note's own `corrects:` line is recorded as one, and its mark is not lost.
+#[allow(clippy::too_many_arguments)]
 pub fn link(
     dirs: &Dirs,
     vault: &Vault,
     from: &str,
     kind: Link,
     to: &str,
+    refuse: bool,
     today: Date,
     now: Timestamp,
 ) -> anyhow::Result<(Noted, Noted)> {
+    anyhow::ensure!(
+        !refuse || kind == Link::Supersedes,
+        "refuse answers whether one note supersedes another, so its kind is supersedes"
+    );
     let from = fresh(dirs, vault, from, now)?;
     let to = fresh(dirs, vault, to, now)?.noted;
     anyhow::ensure!(
@@ -159,6 +165,10 @@ pub fn link(
         to.path
     );
     let mut store = Store::open(&dirs.data)?;
+    if refuse {
+        store.refuse(&from.noted.note, &to.note, now)?;
+        return Ok((from.noted, to));
+    }
     if kind == Link::Corrects {
         let index = Index::open(&dirs.data)?;
         let told = index

@@ -286,6 +286,26 @@ impl Store {
             link(tx, &from, kind, &to, &at)
         })
     }
+
+    /// Records the person's no to `newer` replacing `older`. Their latest word stands: a link
+    /// after it accepts the pair again.
+    pub fn refuse(&mut self, newer: &Uuid, older: &Uuid, now: Timestamp) -> anyhow::Result<()> {
+        anyhow::ensure!(newer != older, "a note cannot be linked to itself");
+        let (newer, older, at) = (newer.to_string(), older.to_string(), now.to_string());
+        self.write(|tx| {
+            must_hold(tx, &newer)?;
+            must_hold(tx, &older)?;
+            let changed = tx.execute(
+                "INSERT INTO supersessions(from_note, to_note, kind, \"by\", state, at)
+                 VALUES (?1, ?2, 'supersedes', 'command', 'refused', ?3)
+                 ON CONFLICT(from_note, to_note, kind)
+                 DO UPDATE SET \"by\" = 'command', state = 'refused', at = ?3
+                 WHERE state <> 'refused' OR \"by\" <> 'command'",
+                params![newer, older, at],
+            )?;
+            told(tx, &newer, &at, changed)
+        })
+    }
 }
 
 fn held(tx: &Transaction<'_>, id: &str) -> anyhow::Result<bool> {

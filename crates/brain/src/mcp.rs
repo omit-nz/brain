@@ -779,6 +779,8 @@ struct LinkArgs {
     /// The note it repeats, corrects or replaces: its id or its path in the vault.
     #[serde(serialize_with = "calls::counted")]
     to: String,
+    /// The person said no: `from` does not supersede `to`.
+    refuse: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1211,7 +1213,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record that one note repeats, corrects or replaces another. Ask the person one plain question first, naming both notes as you found them; call it only when they say yes."
+        description = "Record that one note repeats, corrects or replaces another. Ask the person one plain question first, naming both notes as you found them; call it when they say yes. When they say the newer note named in older_than does not replace the one marked, call it with supersedes and refuse, and brain stops placing that pair."
     )]
     async fn link(&self, Parameters(a): Parameters<LinkArgs>) -> Result<String, String> {
         self.blocking("link", a, |s, a| {
@@ -1219,15 +1221,24 @@ impl Server {
                 format!("kind is copy_of, corrects or supersedes, not {}", a.kind)
             })?;
             let (vault, _) = s.current()?;
+            let refuse = a.refuse.unwrap_or(false);
             let (from, to) = save::link(
                 &s.dirs,
                 &vault,
                 &a.from,
                 kind,
                 &a.to,
+                refuse,
                 s.clock.today(),
                 s.clock.now(),
             )?;
+            if refuse {
+                return Ok(format!(
+                    "Refused: {} does not replace {}.",
+                    fence_ref(from.note, &from.path, &from.title, None),
+                    fence_ref(to.note, &to.path, &to.title, None)
+                ));
+            }
             Ok(format!(
                 "Linked: {} {} {}. The files are unchanged.",
                 fence_ref(from.note, &from.path, &from.title, None),

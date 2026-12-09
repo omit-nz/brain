@@ -1,10 +1,12 @@
 //! A newer note on the question's subject is shown above an older one for a question about now,
 //! and the older stays, marked. Ranking needs the cross-encoder, so ONNX Runtime.
 
+use brain_index::store::Store;
 use brain_index::{Found, Hit, Query, Scope};
 use jiff::civil::{Date, date};
+use uuid::Uuid;
 
-use super::Fixture;
+use super::{Fixture, now};
 
 const TODAY: Date = date(2026, 11, 28);
 const NOW: &str = "what is the kiln firing price";
@@ -330,4 +332,25 @@ fn a_newer_note_sharing_only_the_rarest_word_is_left_in_place() {
     at(&found, "price-list.md");
     assert_eq!(hit(&found, OLD).older_than.as_deref(), Some(NEW));
     assert_eq!(hit(&found, "price-list.md").older_than, None);
+}
+
+fn record(f: &Fixture, path: &str) -> Uuid {
+    f.record_of(path).unwrap().parse().unwrap()
+}
+
+/// #120's subject rule marks the pair until the person says one does not replace the other,
+/// either way round.
+#[test]
+fn a_refused_pair_is_not_marked_by_the_subject_rule() {
+    for (newer, older) in [(NEW, OLD), (OLD, NEW)] {
+        let f = Fixture::new();
+        pair(&f, "", Some("2026-11-27"));
+        assert_eq!(hit(&ask(&f, NOW), OLD).older_than.as_deref(), Some(NEW));
+        let mut s = Store::open(f.data.path()).unwrap();
+        s.refuse(&record(&f, newer), &record(&f, older), now())
+            .unwrap();
+        let found = ask(&f, NOW);
+        assert!(at(&found, OLD) < at(&found, NEW), "{:?}", paths(&found));
+        assert_eq!(marks(&found), [], "refused {newer} over {older}");
+    }
 }

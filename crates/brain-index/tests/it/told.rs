@@ -522,3 +522,70 @@ fn a_note_nobody_owns_is_open() {
         .collect();
     assert_eq!(left, ["nobody.md"], "the notes a heading leaves open");
 }
+
+/// Two notes a pass has recorded, by their store ids.
+fn two_held() -> (Fixture, Uuid, Uuid) {
+    let f = Fixture::new();
+    f.put("a.md", "widget plan price NZ$900\n");
+    f.put("b.md", "widget plan price NZ$1,200\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let id = |path: &str| -> Uuid {
+        f.store()
+            .query_row("SELECT id FROM notes WHERE path = ?1", [path], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let (a, b) = (id("a.md"), id("b.md"));
+    (f, a, b)
+}
+
+fn row(f: &Fixture, from: &Uuid, to: &Uuid) -> Option<(String, String)> {
+    use rusqlite::OptionalExtension;
+    f.store()
+        .query_row(
+            "SELECT \"by\", state FROM supersessions WHERE from_note = ?1 AND to_note = ?2",
+            [from.to_string(), to.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .unwrap()
+}
+
+const TOLD: &str = "SELECT count(*) FROM history WHERE what = 'told' AND who = 'command'";
+
+#[test]
+fn refuse_turns_a_link_refused_and_writes_one_told_row() {
+    let (f, a, b) = two_held();
+    let mut s = open(&f);
+    s.link(&b, Link::Supersedes, &a, now()).unwrap();
+    let told = count(&f, TOLD);
+    s.refuse(&b, &a, now()).unwrap();
+    s.refuse(&b, &a, now()).unwrap();
+    assert_eq!(row(&f, &b, &a), Some(("command".into(), "refused".into())));
+    assert_eq!(count(&f, TOLD), told + 1);
+}
+
+#[test]
+fn a_link_after_a_refusal_accepts_the_pair() {
+    let (f, a, b) = two_held();
+    let mut s = open(&f);
+    s.refuse(&b, &a, now()).unwrap();
+    s.link(&b, Link::Supersedes, &a, now()).unwrap();
+    assert_eq!(row(&f, &b, &a), Some(("command".into(), "accepted".into())));
+}
+
+#[test]
+fn refuse_needs_both_notes_held() {
+    let (f, a, _) = two_held();
+    let mut s = open(&f);
+    let err = s.refuse(&a, &Uuid::now_v7(), now()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("brain has no record"),
+        "{err:#}"
+    );
+    assert!(s.refuse(&a, &a, now()).is_err());
+}
