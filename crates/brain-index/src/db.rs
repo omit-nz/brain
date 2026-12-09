@@ -201,7 +201,7 @@ pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
 
 /// Removes the database at `path` and the `-wal` and `-shm` beside it.
 pub fn clear(path: &Path) -> anyhow::Result<()> {
-    remove(path)?;
+    remove(path).with_context(|| format!("removing {}", path.display()))?;
     remove_logs(path)
 }
 
@@ -210,7 +210,7 @@ fn remove_logs(path: &Path) -> anyhow::Result<()> {
     for end in ["-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(end);
-        remove(Path::new(&name))?;
+        remove(Path::new(&name)).with_context(|| format!("removing {}", name.display()))?;
     }
     Ok(())
 }

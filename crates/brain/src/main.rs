@@ -29,6 +29,7 @@ mod push;
 mod room;
 mod room_watch;
 mod runtime;
+mod save;
 mod sessions;
 mod setup;
 mod share;

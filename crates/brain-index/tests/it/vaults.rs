@@ -1,10 +1,12 @@
 //! Telling a vault moved from a vault copied.
 
 use std::fs;
+use std::path::Path;
 
-use brain_index::HashEmbedder;
 use brain_index::store::Store;
 use brain_index::vaults::{Doubt, Doubted, Recognised, Row, recognise};
+use brain_index::{HashEmbedder, Made};
+use brain_note::Status;
 use brain_note::mark::Mark;
 use brain_platform::fs::dir_id;
 use rusqlite::Connection;
@@ -204,6 +206,28 @@ impl Moved {
         }
     }
 
+    /// Saves an open note at `rel` in the folder `name` as a command does, with no pass.
+    fn save(&self, name: &str, rel: &str) -> anyhow::Result<()> {
+        fs::write(self.at(name).join(rel), "saved words\n").unwrap();
+        let vault = brain_note::Vault::open(&self.at(name))?;
+        let made = Made {
+            rel: Path::new(rel),
+            id: Uuid::now_v7(),
+            hash: [0; 32],
+            status: Some(Status::Open),
+            corrects: None,
+        };
+        Store::open(self.f.data.path())?.saved(&vault, &made, crate::now(), crate::today())
+    }
+
+    /// The vault each record at `rel` is in.
+    fn vault_of(&self, rel: &str) -> Vec<String> {
+        self.rows(&format!(
+            "SELECT s.vault FROM notes n JOIN sources s ON s.id = n.source
+             WHERE n.path = '{rel}' AND n.status = 'open'"
+        ))
+    }
+
     fn rows(&self, sql: &str) -> Vec<String> {
         let c = Connection::open(self.f.store_db()).unwrap();
         let mut st = c.prepare(sql).unwrap();
@@ -338,6 +362,49 @@ fn a_copy_beside_its_original_is_a_vault_of_its_own() {
             .to_string(),
         id
     );
+}
+
+#[test]
+fn a_save_in_a_copy_beside_its_original_makes_a_vault_of_its_own() {
+    let m = Moved::new(2);
+    let id = m.id();
+    m.copy("old", "copy");
+    m.save("copy", "saved.md").unwrap();
+    assert_eq!(m.vaults().len(), 2);
+    let copy = m.vault_of("saved.md");
+    assert_ne!(copy, std::slice::from_ref(&id));
+    let marked = brain_note::mark::read(&m.at("copy")).unwrap().unwrap();
+    assert_eq!([marked.id.to_string()], *copy, "its mark is its own");
+    m.pass("copy");
+    assert_eq!(m.vaults().len(), 2);
+    assert_eq!(m.vault_of("saved.md"), copy);
+}
+
+#[test]
+fn a_save_in_a_moved_vault_leaves_the_move_to_a_pass() {
+    let m = Moved::new(2);
+    let (id, vaults) = (m.id(), m.vaults());
+    m.rename("old", "new");
+    m.save("new", "saved.md").unwrap();
+    assert_eq!(m.vaults(), vaults);
+    assert_eq!(m.vault_of("saved.md"), std::slice::from_ref(&id));
+    m.pass("new");
+    assert_eq!((m.id(), m.vaults().len()), (id.clone(), 1));
+    assert_eq!(m.vault_of("saved.md"), [id]);
+}
+
+#[test]
+fn a_save_where_only_the_person_can_say_records_nothing() {
+    let m = Moved::new(2);
+    m.copy("old", "copy");
+    Connection::open(m.f.store_db())
+        .unwrap()
+        .execute("UPDATE vaults SET fs_identity = NULL", [])
+        .unwrap();
+    let before = (m.vaults(), m.kept());
+    let failed = m.save("copy", "saved.md").unwrap_err();
+    assert!(failed.downcast_ref::<Doubted>().is_some(), "{failed:#}");
+    assert_eq!((m.vaults(), m.kept()), before);
 }
 
 #[test]

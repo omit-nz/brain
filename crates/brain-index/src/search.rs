@@ -62,6 +62,17 @@ pub struct Hit {
     /// The path of a newer hit on the question's subject that was placed above this one: it may
     /// say something else, and only the person's correction says it replaces this.
     pub older_than: Option<String>,
+    /// The day the person last said it is still true.
+    pub confirmed: Option<Date>,
+    /// Its title or body changed since that day.
+    pub changed_since_confirmed: bool,
+    /// Open or done, as the record holds it, and the day that was set.
+    pub status: Option<brain_note::Status>,
+    pub status_at: Option<Date>,
+    /// The hash of its title and body as the record holds them, read with `body`. A pass
+    /// records a batch's words before it indexes their bodies, so between the two this can be of
+    /// newer words than `body`.
+    pub words_hash: [u8; 32],
     /// Listed only because it overtakes a hit: the search did not judge it, so it never counts as
     /// an answer.
     pub added: bool,
@@ -136,6 +147,21 @@ pub fn is_gap(found: &Found) -> bool {
     } else {
         !found.words
     }
+}
+
+/// Of one subject's hits in judged order, said on `said`, the first of the newest and the place
+/// above it it moves to: that of the first hit said on an earlier day below the last hit it was
+/// refused over, so it never passes one. `apart(i, newest)` says the person refused that the newest
+/// replaces hit `i`.
+fn lift(said: &[Option<Date>], apart: impl Fn(usize, usize) -> bool) -> Option<(usize, usize)> {
+    let newest = (0..said.len())
+        .filter(|&i| said[i].is_some())
+        .reduce(|a, b| if said[b] > said[a] { b } else { a })?;
+    let floor = (0..newest)
+        .rfind(|&i| apart(i, newest))
+        .map_or(0, |i| i + 1);
+    let from = (floor..newest).find(|&i| said[i].is_some() && said[i] < said[newest])?;
+    Some((from, newest))
 }
 
 /// What the cross-encoder is given of a note.
@@ -548,10 +574,12 @@ impl Index {
     }
 
     /// Within the hits on the question's subject, the newest is placed above the older ones that
-    /// stood above it, each of which is marked. Posts and notes are kept apart: a post never moves
-    /// a note, and the hits keep their judged order otherwise.
+    /// stood above it, each of which is marked, but never above one the person said it does not
+    /// replace. Posts and notes are kept apart: a post never moves a note, and the hits keep their
+    /// judged order otherwise.
     fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()> {
         let subject = self.subject(text, config)?;
+        let refused = self.refused(config.items_table)?;
         for posts in [false, true] {
             let places: Vec<usize> = (0..hits.len())
                 .filter(|&i| {
@@ -559,20 +587,17 @@ impl Index {
                 })
                 .collect();
             let said: Vec<Option<Date>> = places.iter().map(|&i| hits[i].said).collect();
-            // The first of the newest, and the first hit above it said on an earlier day.
-            let Some(newest) = (0..said.len())
-                .filter(|&i| said[i].is_some())
-                .reduce(|a, b| if said[b] > said[a] { b } else { a })
-            else {
-                continue;
-            };
-            let earlier = |i: usize| said[i].is_some() && said[i] < said[newest];
-            let Some(from) = (0..newest).find(|&i| earlier(i)) else {
+            let Some((from, newest)) = lift(&said, |i, n| {
+                let (a, b) = (&hits[places[i]].path, &hits[places[n]].path);
+                refused
+                    .iter()
+                    .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+            }) else {
                 continue;
             };
             let by = hits[places[newest]].path.clone();
             for i in from..newest {
-                if earlier(i) {
+                if said[i].is_some() && said[i] < said[newest] {
                     hits[places[i]].older_than = Some(by.clone());
                 }
             }
@@ -583,6 +608,17 @@ impl Index {
             hits[places[from]] = moved;
         }
         Ok(())
+    }
+
+    /// The `(newer, older)` paths of each pair the person refused, both notes in `items`.
+    fn refused(&self, items: &str) -> anyhow::Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT a.path, b.path FROM store.supersessions s
+             JOIN {items} a ON a.note = s.from_note JOIN {items} b ON b.note = s.to_note
+             WHERE s.kind = 'supersedes' AND s.state = 'refused'"
+        ))?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The paths in the scope's view of the notes holding every word of `text` that names
@@ -609,7 +645,9 @@ impl Index {
     ) -> anyhow::Result<Option<Hit>> {
         let mut st = self.conn.prepare_cached(&format!(
             "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
-                    k.changed, k.told_said
+                    k.changed, k.told_said, k.confirmed,
+                    k.confirmed IS NOT NULL AND k.confirmed_hash IS NOT k.told_words,
+                    k.status, k.status_at, k.told_words
              FROM {items} n JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
              {}
              WHERE n.path = ?1",
@@ -628,11 +666,19 @@ impl Index {
                     r.get::<_, String>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
+                    Columns {
+                        confirmed: r.get(9)?,
+                        changed_since: r.get(10)?,
+                        status: r.get(11)?,
+                        status_at: r.get(12)?,
+                        words_hash: r.get(13)?,
+                    },
                 ))
             })
             .optional()?;
         // A path the view does not hold is not a hit; any other failure is an error.
-        let Some((note, title, kind, disclosure, body, place, first_seen, changed, dates)) = row
+        let Some((note, title, kind, disclosure, body, place, first_seen, changed, dates, told)) =
+            row
         else {
             return Ok(None);
         };
@@ -655,6 +701,11 @@ impl Index {
             said: recent::said(dates.as_deref(), q.today),
             overtaken_by: None,
             older_than: None,
+            confirmed: told.confirmed.as_deref().map(str::parse).transpose()?,
+            changed_since_confirmed: told.changed_since,
+            status: told.status.as_deref().and_then(brain_note::Status::parse),
+            status_at: told.status_at.as_deref().map(str::parse).transpose()?,
+            words_hash: told.words_hash,
             added: false,
         }))
     }
@@ -663,11 +714,13 @@ impl Index {
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
+                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns),
+                    n.note
              FROM known n LEFT JOIN {view} v ON v.id = n.id"
         ))?;
         let notes = st.query_map([], |r| {
             Ok(Named {
+                record: crate::record_id(r, 7)?,
                 path: r.get(0)?,
                 id: r.get(1)?,
                 said: recent::said(r.get::<_, Option<String>>(2)?.as_deref(), today),
@@ -691,11 +744,12 @@ impl Index {
             [],
             |r| r.get(0),
         )?;
-        if !declares {
+        let rows = self.links_told()?;
+        if !declares && rows.is_empty() {
             return Ok(());
         }
         let notes = self.named(items, q.today)?;
-        let marks = recent::overtakers(&notes);
+        let marks = recent::overtakers(&notes, &rows);
         let mut raised = HashSet::new();
         let mut i = 0;
         while i < hits.len().min(q.limit) {
@@ -760,6 +814,15 @@ impl Index {
     }
 }
 
+/// What the record was told of a hit, as its columns hold it.
+struct Columns {
+    confirmed: Option<String>,
+    changed_since: bool,
+    status: Option<String>,
+    status_at: Option<String>,
+    words_hash: [u8; 32],
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,5 +832,19 @@ mod tests {
         let fused: HashMap<String, f64> = (0..40).map(|i| (format!("n{i:02}.md"), 0.5)).collect();
         let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
         assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
+    }
+
+    #[test]
+    fn the_newest_never_passes_a_hit_it_was_refused_over() {
+        let day = |d| Some(jiff::civil::date(2026, 11, d));
+        let never = |_, _| false;
+        // Judged 25th, 20th, 27th: the 27th moves to the top.
+        let said = [day(25), day(20), day(27)];
+        assert_eq!(lift(&said, never), Some((0, 2)));
+        // The 27th was refused over the 20th, which sits between it and the 25th: it stays put.
+        assert_eq!(lift(&said, |i, n| (i, n) == (1, 2)), None);
+        // Judged 20th, 25th, 27th, the 27th refused over the 20th: it moves above the 25th only.
+        let said = [day(20), day(25), day(27)];
+        assert_eq!(lift(&said, |i, n| (i, n) == (0, 2)), Some((1, 2)));
     }
 }

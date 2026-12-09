@@ -17,6 +17,7 @@ mod search;
 pub mod sessions;
 mod sharing;
 pub mod store;
+mod told;
 pub mod upgrade;
 pub mod vaults;
 
@@ -25,13 +26,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::Context;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
+pub use reindex::words_hash;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
+pub use told::{Link, Made, Sorted};
 
 /// The index holds another vault's notes than the one asked for, and only a writer rebuilds it.
 /// Displayed as a person at a terminal reads it.
@@ -87,7 +91,7 @@ impl Index {
              SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
                     s.confirmed,
                     s.confirmed_hash, s.kept, s.status, s.status_at, s.first_seen, s.changed,
-                    s.changed_file_ns, s.said AS told_said, s.birth_ns
+                    s.changed_file_ns, s.said AS told_said, s.birth_ns, s.words_hash AS told_words
              FROM main.notes n JOIN store.notes s ON s.id = n.note",
         )?;
         sharing::attach(&conn)?;
@@ -250,6 +254,102 @@ impl Index {
             .optional()?)
     }
 
+    /// What the record was told of the indexed note at `path`: its status, its confirmation and
+    /// the body that was confirmed. `None` when the index does not hold it.
+    pub fn told(&self, path: &str) -> anyhow::Result<Option<Told>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT k.status, k.status_at, k.confirmed,
+                        k.confirmed IS NOT NULL AND k.confirmed_hash IS NOT k.told_words,
+                        w.body
+                 FROM known k LEFT JOIN store.confirmed_words w ON w.note = k.note
+                 WHERE k.path = ?1",
+                [path],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((status, status_at, confirmed, changed_since, body)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(Told {
+            status: status.as_deref().and_then(brain_note::Status::parse),
+            status_at: status_at.as_deref().map(str::parse).transpose()?,
+            confirmed: confirmed.as_deref().map(str::parse).transpose()?,
+            changed_since,
+            body,
+        }))
+    }
+
+    /// What the person told brain one note is of another: a copy, a correction or a replacement.
+    pub fn links_told(&self) -> anyhow::Result<Vec<(uuid::Uuid, Link, uuid::Uuid)>> {
+        let mut st = self.conn.prepare(
+            "SELECT from_note, kind, to_note FROM store.supersessions WHERE state = 'accepted'",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((record_id(r, 0)?, r.get::<_, String>(1)?, record_id(r, 2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (from, kind, to) = row?;
+            let kind = Link::parse(&kind).with_context(|| format!("no link is called {kind}"))?;
+            out.push((from, kind, to));
+        }
+        Ok(out)
+    }
+
+    /// The note a `corrects:` line names, by the rule search reads it with.
+    pub fn corrected(
+        &self,
+        line: &str,
+        today: jiff::civil::Date,
+    ) -> anyhow::Result<Option<uuid::Uuid>> {
+        Ok(recent::corrected(&self.named("notes", today)?, line))
+    }
+
+    /// Whether search marks `target` overtaken by `over` on something other than a supersedes row
+    /// between the two: a line in a file, a correction or a copy.
+    pub fn overtakes(
+        &self,
+        over: &uuid::Uuid,
+        target: &uuid::Uuid,
+        today: jiff::civil::Date,
+    ) -> anyhow::Result<bool> {
+        let named = self.named("notes", today)?;
+        let pair =
+            |a: &uuid::Uuid, b: &uuid::Uuid| (a, b) == (over, target) || (a, b) == (target, over);
+        let rows: Vec<_> = self
+            .links_told()?
+            .into_iter()
+            .filter(|(from, kind, to)| *kind != Link::Supersedes || !pair(from, to))
+            .collect();
+        let marks = recent::overtakers(&named, &rows);
+        let path = |id: &uuid::Uuid| {
+            named
+                .iter()
+                .find(|n| n.record == *id)
+                .map(|n| n.path.as_str())
+        };
+        Ok(matches!((path(over), path(target)), (Some(o), Some(t)) if marks.get(t) == Some(&o)))
+    }
+
+    /// Whether the index holds the note as the file `hash` names.
+    pub fn holds(&self, id: &uuid::Uuid, hash: &[u8; 32]) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.notes WHERE note = ?1 AND hash = ?2)",
+            rusqlite::params![id.to_string(), &hash[..]],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The indexed note `target` names, by id or by vault path; only notes the index holds,
     /// never another file in the vault.
     pub fn lookup(&self, target: &str) -> anyhow::Result<Option<Noted>> {
@@ -293,31 +393,95 @@ impl Index {
             .collect())
     }
 
-    /// `owner`'s kept notes whose review falls on or before `by`, oldest review first.
+    /// The kept notes of `owner`, or of nobody, whose review falls on or before `by`, oldest
+    /// review first.
     pub fn due(&self, owner: &str, by: jiff::civil::Date) -> anyhow::Result<Vec<Due>> {
-        let mut st = self.conn.prepare(
-            "SELECT note, path, title, told_review, kind FROM known
-             WHERE place = 'kept' AND told_owner = ?1 AND told_review <= ?2
-             ORDER BY told_review, path",
-        )?;
-        let rows = st.query_map([owner, &by.to_string()], |r| {
+        self.dues(
+            "place = 'kept' AND told_review <= ?2 ORDER BY told_review, path",
+            [owner, &by.to_string()],
+        )
+    }
+
+    /// The confirmed notes of `owner`, or of nobody, kept or in the inbox, whose title or body
+    /// changed since; a confirmation with no words held, as after a restore, counts too.
+    pub fn changed_since_confirmed(&self, owner: &str) -> anyhow::Result<Vec<Due>> {
+        self.dues(
+            "place IN ('kept', 'inbox') AND confirmed IS NOT NULL
+             AND confirmed_hash IS NOT told_words ORDER BY path",
+            [owner],
+        )
+    }
+
+    /// `due` of `owner` by `by`, and `changed_since_confirmed` without the first `listed` of
+    /// those due, which say it on their own line.
+    pub fn due_and_changed(
+        &self,
+        owner: &str,
+        by: jiff::civil::Date,
+        listed: usize,
+    ) -> anyhow::Result<(Vec<Due>, Vec<Due>)> {
+        let due = self.due(owner, by)?;
+        let mut changed = self.changed_since_confirmed(owner)?;
+        changed.retain(|c| !due.iter().take(listed).any(|d| d.note == c.note));
+        Ok((due, changed))
+    }
+
+    fn dues(&self, only: &str, params: impl rusqlite::Params) -> anyhow::Result<Vec<Due>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT note, path, title, COALESCE(told_review, confirmed), kind,
+                    confirmed IS NOT NULL AND confirmed_hash IS NOT told_words
+             FROM known WHERE (told_owner = ?1 OR told_owner IS NULL) AND {only}"
+        ))?;
+        let rows = st.query_map(params, |r| {
             Ok((
                 record_id(r, 0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, bool>(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (note, path, title, review, kind) = row?;
+            let (note, path, title, review, kind, changed_since) = row?;
             out.push(Due {
                 note,
                 path,
                 title,
                 review: review.parse()?,
                 kind: Kind::parse(&kind),
+                changed_since,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The notes of `owner`, or of nobody, kept or in the inbox, that the record holds open,
+    /// newest set first.
+    pub fn open_items(&self, owner: &str) -> anyhow::Result<Vec<Open>> {
+        let mut st = self.conn.prepare(
+            "SELECT note, path, title, status_at FROM known
+             WHERE status = 'open' AND place IN ('kept', 'inbox')
+               AND (told_owner = ?1 OR told_owner IS NULL)
+             ORDER BY status_at DESC, path",
+        )?;
+        let rows = st.query_map([owner], |r| {
+            Ok((
+                record_id(r, 0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (note, path, title, status_at) = row?;
+            out.push(Open {
+                note,
+                path,
+                title,
+                status_at: status_at.as_deref().map(str::parse).transpose()?,
             });
         }
         Ok(out)
@@ -337,7 +501,7 @@ impl Index {
         limit: usize,
     ) -> anyhow::Result<Vec<Shown>> {
         let named = self.named("notes", today)?;
-        let overtaken = recent::overtakers(&named);
+        let overtaken = recent::overtakers(&named, &self.links_told()?);
         let mut out = self.shown(
             "n.told_review IS NULL AND (n.told_owner IS NULL OR n.told_owner = ?1)",
             [owner],
@@ -357,7 +521,7 @@ impl Index {
         limit: usize,
     ) -> anyhow::Result<Vec<Shown>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT n.note, n.path, n.title, n.kind, n.told_said, c.body
+            "SELECT n.note, n.path, n.title, n.kind, n.told_said, c.body, n.told_words
              FROM known n JOIN notes_content c ON c.id = n.id
              WHERE n.place = 'kept' AND n.path NOT LIKE 'rooms/%' AND {only}"
         ))?;
@@ -369,6 +533,7 @@ impl Index {
                 kind: Kind::parse(&r.get::<_, String>(3)?),
                 said: recent::said(r.get::<_, Option<String>>(4)?.as_deref(), today),
                 body: r.get(5)?,
+                words_hash: r.get(6)?,
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
@@ -378,7 +543,7 @@ impl Index {
         Ok(out)
     }
 
-    /// `owner`'s kept notes written on or after `since` that no note corrects or supersedes,
+    /// The kept notes of `owner`, or of nobody, written on or after `since` that no note corrects or supersedes,
     /// newest first.
     pub fn written_since(
         &self,
@@ -387,8 +552,9 @@ impl Index {
         today: jiff::civil::Date,
     ) -> anyhow::Result<Vec<Written>> {
         let mut st = self.conn.prepare(
-            "SELECT note, path, title, told_said FROM known
-             WHERE place = 'kept' AND told_owner = ?1 AND told_said IS NOT NULL",
+            "SELECT note, path, title, told_said, status FROM known
+             WHERE place = 'kept' AND (told_owner = ?1 OR told_owner IS NULL)
+               AND told_said IS NOT NULL",
         )?;
         let rows = st.query_map([owner], |r| {
             Ok((
@@ -396,11 +562,12 @@ impl Index {
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (note, path, title, said) = row?;
+            let (note, path, title, said, status) = row?;
             let Some(said) = recent::said(Some(&said), today).filter(|d| *d >= since) else {
                 continue;
             };
@@ -409,10 +576,11 @@ impl Index {
                 path,
                 title,
                 said,
+                status: status.as_deref().and_then(brain_note::Status::parse),
             });
         }
         let named = self.named("notes", today)?;
-        let overtaken = recent::overtakers(&named);
+        let overtaken = recent::overtakers(&named, &self.links_told()?);
         out.retain(|w| !overtaken.contains_key(w.path.as_str()));
         out.sort_by(|a, b| b.said.cmp(&a.said).then_with(|| a.path.cmp(&b.path)));
         Ok(out)
@@ -429,15 +597,20 @@ pub struct Shown {
     pub kind: Kind,
     pub said: Option<jiff::civil::Date>,
     pub body: String,
+    /// The hash of its title and body as the record holds them, read with `body`. A pass
+    /// records a batch's words before it indexes their bodies, so between the two this can be of
+    /// newer words than `body`.
+    pub words_hash: [u8; 32],
 }
 
-/// A kept note and the day it was written.
+/// A kept note, the day it was written, and whether the record holds it open or done.
 #[derive(Debug, Clone)]
 pub struct Written {
     pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
     pub said: jiff::civil::Date,
+    pub status: Option<brain_note::Status>,
 }
 
 /// An indexed note, named.
@@ -451,14 +624,37 @@ pub struct Noted {
     pub frontmatter_id: Option<uuid::Uuid>,
 }
 
-/// A kept note whose review has come.
+/// A note whose review has come, or whose words changed since they were confirmed.
 #[derive(Debug, Clone)]
 pub struct Due {
     pub note: uuid::Uuid,
     pub path: String,
     pub title: String,
+    /// The review day, or the day it was confirmed when it has none.
     pub review: jiff::civil::Date,
     pub kind: Kind,
+    /// Its title or body changed since it was confirmed.
+    pub changed_since: bool,
+}
+
+/// What the record was told of a note.
+#[derive(Debug, Clone)]
+pub struct Told {
+    pub status: Option<brain_note::Status>,
+    pub status_at: Option<jiff::civil::Date>,
+    pub confirmed: Option<jiff::civil::Date>,
+    pub changed_since: bool,
+    /// The body as it was confirmed, when brain kept it.
+    pub body: Option<String>,
+}
+
+/// A note the record holds open, and the day that was set.
+#[derive(Debug, Clone)]
+pub struct Open {
+    pub note: uuid::Uuid,
+    pub path: String,
+    pub title: String,
+    pub status_at: Option<jiff::civil::Date>,
 }
 
 /// The record id in column `i`, which the index holds as text.

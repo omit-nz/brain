@@ -639,6 +639,20 @@ fn an_empty_store_file_is_restored_from_its_copy() {
     assert_eq!(record_ids(&f), ids);
 }
 
+/// A store file brain cannot clear away is named in the error, so the person knows what to fix.
+#[test]
+fn a_log_that_cannot_be_removed_is_named() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    upgrade(&f);
+    let wal = format!("{}-wal", data_file(&f, files::STORE).display());
+    let _ = fs::remove_file(&wal);
+    fs::create_dir(&wal).unwrap();
+    fs::write(data_file(&f, files::STORE), b"").unwrap();
+    let e = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
+    assert!(format!("{e:#}").contains("store.db-wal"), "{e:#}");
+}
+
 fn silent_notice(f: &Fixture) -> Option<String> {
     brain_index::store::Store::open(f.data.path())
         .unwrap()

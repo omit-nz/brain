@@ -11,12 +11,12 @@ use brain_hours::{AppType, FILE, Hours, Segment, record};
 use brain_index::db;
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
+use brain_platform::fs::wait_at_gate;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, ErrorCode};
 
 use crate::config::Config;
-use crate::import::wait_at_gate;
 use crate::{hours_lines, sessions};
 
 /// When the last pass that counted ran, in milliseconds. Until one has, a pass reads from the

@@ -1,10 +1,12 @@
 //! A newer note on the question's subject is shown above an older one for a question about now,
 //! and the older stays, marked. Ranking needs the cross-encoder, so ONNX Runtime.
 
-use brain_index::{Found, Hit, Query, Scope};
+use brain_index::store::Store;
+use brain_index::{Found, Hit, Link, Query, Scope};
 use jiff::civil::{Date, date};
+use uuid::Uuid;
 
-use super::Fixture;
+use super::{Fixture, now};
 
 const TODAY: Date = date(2026, 11, 28);
 const NOW: &str = "what is the kiln firing price";
@@ -330,4 +332,74 @@ fn a_newer_note_sharing_only_the_rarest_word_is_left_in_place() {
     at(&found, "price-list.md");
     assert_eq!(hit(&found, OLD).older_than.as_deref(), Some(NEW));
     assert_eq!(hit(&found, "price-list.md").older_than, None);
+}
+
+fn record(f: &Fixture, path: &str) -> Uuid {
+    f.record_of(path).unwrap().parse().unwrap()
+}
+
+/// #120's subject rule marks the pair until the person says one does not replace the other,
+/// either way round.
+#[test]
+fn a_refused_pair_is_not_marked_by_the_subject_rule() {
+    for (newer, older) in [(NEW, OLD), (OLD, NEW)] {
+        let f = Fixture::new();
+        pair(&f, "", Some("2026-11-27"));
+        assert_eq!(hit(&ask(&f, NOW), OLD).older_than.as_deref(), Some(NEW));
+        let mut s = Store::open(f.data.path()).unwrap();
+        s.refuse(&record(&f, newer), &record(&f, older), now())
+            .unwrap();
+        let found = ask(&f, NOW);
+        assert!(at(&found, OLD) < at(&found, NEW), "{:?}", paths(&found));
+        assert_eq!(marks(&found), [], "refused {newer} over {older}");
+    }
+}
+
+/// The person's latest word stands: a refusal after a link takes the link's mark away.
+#[test]
+fn a_refusal_after_a_link_takes_its_mark_away() {
+    let f = Fixture::new();
+    pair(&f, "", Some("2026-11-27"));
+    let past = "what was the kiln firing price in November";
+    assert_eq!(hit(&ask(&f, past), OLD).overtaken_by, None);
+    let (new, old) = (record(&f, NEW), record(&f, OLD));
+    let mut s = Store::open(f.data.path()).unwrap();
+    s.link(&new, Link::Supersedes, &old, now()).unwrap();
+    let found = ask(&f, past);
+    assert_eq!(hit(&found, OLD).overtaken_by.as_deref(), Some(NEW));
+    s.refuse(&new, &old, now()).unwrap();
+    let found = ask(&f, past);
+    assert_eq!(hit(&found, OLD).overtaken_by, None);
+    assert_eq!(marks(&found), []);
+}
+
+/// A refused pair is read in the shared view too, where the view's notes are the shared ones.
+#[test]
+fn a_refused_pair_is_kept_apart_in_the_shared_view() {
+    let f = Fixture::new();
+    pair(&f, "shared/", Some("2026-11-27"));
+    let (old, new) = (format!("shared/{OLD}"), format!("shared/{NEW}"));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("shared"));
+    let shared = |idx: &brain_index::Index| {
+        idx.search(
+            &Query {
+                scope: Scope::SharedOnly,
+                ..query(NOW)
+            },
+            None,
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        hit(&shared(&idx), &old).older_than.as_deref(),
+        Some(new.as_str())
+    );
+    let mut s = Store::open(f.data.path()).unwrap();
+    s.refuse(&record(&f, &new), &record(&f, &old), now())
+        .unwrap();
+    let found = shared(&idx);
+    assert!(at(&found, &old) < at(&found, &new), "{:?}", paths(&found));
+    assert_eq!(marks(&found), []);
 }

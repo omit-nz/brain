@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use brain_index::activity::{Activity, Reported};
 use brain_index::store::{self, Updating};
-use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
-use brain_note::{Kind, Vault};
+use brain_index::{Index, Made, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
+use brain_note::{Kind, Status, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -37,6 +37,7 @@ use crate::open;
 use crate::out::terminal;
 use crate::plugin;
 use crate::room;
+use crate::save;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
@@ -115,6 +116,10 @@ enum Command {
         title: Option<String>,
         #[arg(long, value_enum)]
         kind: Option<KindArg>,
+        /// Whether the note is a task still open or done; recorded by brain, never written into
+        /// the note.
+        #[arg(long, value_parser = task_status)]
+        status: Option<Status>,
     },
     /// Write a note that corrects another note, which is left as it is.
     Correct {
@@ -210,6 +215,22 @@ enum Command {
     },
     /// Print a note, by id or by its path in the vault.
     Show { target: String },
+    /// Record that one note repeats, corrects or replaces another; neither file is changed.
+    Link {
+        from: String,
+        kind: LinkArg,
+        to: String,
+        /// Record the person's no: `from` does not supersede `to`.
+        #[arg(long)]
+        refuse: bool,
+    },
+    /// Mark a note done, by id or by its path; the file is not changed.
+    Close {
+        target: String,
+        /// Mark it open again instead.
+        #[arg(long)]
+        open: bool,
+    },
     /// Copy another brain's notes into this vault.
     Import {
         #[command(subcommand)]
@@ -564,6 +585,24 @@ impl From<DoorArg> for Door {
     }
 }
 
+/// What one note is of another, as `brain link` takes it.
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum LinkArg {
+    CopyOf,
+    Corrects,
+    Supersedes,
+}
+
+impl LinkArg {
+    fn link(self) -> brain_index::Link {
+        match self {
+            LinkArg::CopyOf => brain_index::Link::CopyOf,
+            LinkArg::Corrects => brain_index::Link::Corrects,
+            LinkArg::Supersedes => brain_index::Link::Supersedes,
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum KindArg {
     Knowledge,
@@ -579,6 +618,10 @@ impl From<KindArg> for Kind {
             KindArg::History => Kind::History,
         }
     }
+}
+
+fn task_status(s: &str) -> Result<Status, &'static str> {
+    Status::parse(s).ok_or("a task is open or done")
 }
 
 fn index(dirs: &Dirs) -> anyhow::Result<Index> {
@@ -634,7 +677,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Add { text, title, kind } => {
+        Command::Add {
+            text,
+            title,
+            kind,
+            status,
+        } => {
             let config = Config::load(dirs)?;
             let vault = Vault::open(&config.vault)?;
             let c = Capture {
@@ -646,6 +694,18 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let days = config.review_days();
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
             println!("{}", terminal(&w.rel));
+            let made = Made {
+                rel: Path::new(&w.rel),
+                id: w.id,
+                hash: w.hash,
+                status,
+                corrects: None,
+            };
+            if let Some(line) =
+                save::after_write(dirs, &vault, &made, clock.now(), clock.today()).line()
+            {
+                eprintln!("{}", terminal(&line));
+            }
             let cli = Some(Door::Cli);
             usage::count(
                 &usage::store(dirs),
@@ -661,8 +721,19 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let today = clock.today();
             let idx = reader(dirs, &config)?;
             let days = config.review_days();
-            let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
+            let (w, wrong) =
+                capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
             println!("{}", terminal(&w.rel));
+            let made = Made {
+                rel: Path::new(&w.rel),
+                id: w.id,
+                hash: w.hash,
+                status: None,
+                corrects: Some(wrong.note),
+            };
+            if let Some(line) = save::after_write(dirs, &vault, &made, clock.now(), today).line() {
+                eprintln!("{}", terminal(&line));
+            }
             usage::count(
                 &usage::store(dirs),
                 today,
@@ -733,6 +804,43 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             indexes,
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
+        Command::Link {
+            from,
+            kind,
+            to,
+            refuse,
+        } => {
+            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let kind = kind.link();
+            let (from, to) = save::link(
+                dirs,
+                &vault,
+                &from,
+                kind,
+                &to,
+                refuse,
+                clock.today(),
+                clock.now(),
+            )?;
+            let said = if refuse {
+                format!("refused: {} does not replace {}", from.path, to.path)
+            } else {
+                let kind = kind.as_str().replace('_', "-");
+                format!("linked: {} {kind} {}", from.path, to.path)
+            };
+            println!("{}", terminal(&said));
+            Ok(())
+        }
+        Command::Close { target, open } => {
+            let status = if open { Status::Open } else { Status::Done };
+            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let noted = save::close(dirs, &vault, &target, status, clock.today(), clock.now())?;
+            println!(
+                "{}",
+                terminal(&format!("{}: {}", status.as_str(), noted.path))
+            );
+            Ok(())
+        }
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
@@ -771,12 +879,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
             let (result, event) = match action {
                 None => return inbox::list(&vault),
-                Some(InboxAction::Keep { target, to }) => {
-                    (inbox::keep(&vault, &target, to), Event::CaptureKept)
-                }
-                Some(InboxAction::Skip { target }) => {
-                    (inbox::skip(&vault, &target), Event::CaptureSkipped)
-                }
+                Some(InboxAction::Keep { target, to }) => (
+                    inbox::keep(dirs, &vault, &target, to, clock.now()),
+                    Event::CaptureKept,
+                ),
+                Some(InboxAction::Skip { target }) => (
+                    inbox::skip(dirs, &vault, &target, clock.now()),
+                    Event::CaptureSkipped,
+                ),
             };
             result?;
             usage::count(&usage::store(dirs), clock.today(), event, Some(Door::Cli));
@@ -955,7 +1065,9 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
             None
         }
     };
-    if r.added + r.changed + r.removed > 0 {
+    // Taken whether or not this pass found anything: a save indexed its own note.
+    let owed = store::Store::open(&dirs.data)?.take_recheck()?;
+    if r.added + r.changed + r.removed > 0 || owed {
         // This process ends here, so it has no earlier scores to start from.
         let scores = &mut Scores::default();
         let filled = gaps::recheck(&idx, &activity(dirs)?, provider.as_deref(), clock, scores)?;
@@ -1250,6 +1362,10 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
                     "first_seen": h.first_seen.to_string(),
                     "overtaken_by": h.overtaken_by,
                     "older_than": h.older_than,
+                    "confirmed": h.confirmed.map(|d| d.to_string()),
+                    "changed_since_confirmed": h.changed_since_confirmed,
+                    "status": h.status.map(Status::as_str),
+                    "status_at": h.status_at.map(|d| d.to_string()),
                     "source_newer": newer.is_some(),
                 })
             })
@@ -1288,6 +1404,17 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
             .changed
             .map(|d| format!(", changed {d}"))
             .unwrap_or_default();
+        let confirmed = match (h.confirmed, h.changed_since_confirmed) {
+            (Some(d), true) => format!(", confirmed {d}, changed since"),
+            (Some(d), false) => format!(", confirmed {d}"),
+            (None, _) => String::new(),
+        };
+        let status = match (h.status, h.status_at) {
+            (Some(Status::Done), Some(d)) => format!(", done {d}"),
+            (Some(Status::Open), Some(d)) => format!(", open since {d}"),
+            (Some(status), None) => format!(", {}", status.as_str()),
+            (None, _) => String::new(),
+        };
         let overtaken = h
             .overtaken_by
             .as_ref()
@@ -1301,7 +1428,7 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
         println!(
             "{}",
             terminal(&format!(
-                "{}  ({}{said}{changed})\n    {}{overtaken}{older}{stale}",
+                "{}  ({}{said}{changed}{confirmed}{status})\n    {}{overtaken}{older}{stale}",
                 h.title, h.path, h.snippet
             ))
         );
@@ -1499,7 +1626,14 @@ fn due(
     let today = clock.today();
     let by = today.checked_add(within.days())?;
     let index = reader(dirs, &config)?;
-    let due = index.due(&config.me, by)?;
+    // The JSON lists every due note.
+    let listed = if all || as_json {
+        usize::MAX
+    } else {
+        mcp::DUE_SHOWN
+    };
+    let (due, changed) = index.due_and_changed(&config.me, by, listed)?;
+    let items = index.open_items(&config.me)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
     let shown = open.notes.iter().take(open::SHOWN);
@@ -1513,6 +1647,7 @@ fn due(
                     "path": d.path,
                     "title": d.title,
                     "review": d.review.to_string(),
+                    "changed_since": d.changed_since,
                 })
             })
             .collect();
@@ -1526,8 +1661,31 @@ fn due(
                 })
             })
             .collect();
+        let changed: Vec<_> = changed
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.note.to_string(),
+                    "path": d.path,
+                    "title": d.title,
+                })
+            })
+            .collect();
+        let items: Vec<_> = items
+            .iter()
+            .map(|o| {
+                json!({
+                    "id": o.note.to_string(),
+                    "path": o.path,
+                    "title": o.title,
+                    "status_at": o.status_at.map(|d| d.to_string()),
+                })
+            })
+            .collect();
         let all = json!({
             "due": rows,
+            "changed_since": changed,
+            "open_items": items,
             "lost": lost_rows(&lost),
             "open": left,
             "open_more": more,
@@ -1539,16 +1697,41 @@ fn due(
     if due.is_empty() {
         println!("nothing of yours is due");
     }
-    let listed = if all { due.len() } else { mcp::DUE_SHOWN };
     for d in due.iter().take(listed) {
         println!(
             "{}",
-            terminal(&format!("{}  {}  {}", d.review, d.path, d.title))
+            terminal(&format!(
+                "{}  {}  {}{}",
+                d.review,
+                d.path,
+                d.title,
+                if d.changed_since {
+                    crate::out::CHANGED
+                } else {
+                    ""
+                }
+            ))
         );
     }
     let rest = due.len().saturating_sub(listed);
     if rest > 0 {
         println!("{rest} more not listed: `brain due --within {within} --all` prints them all.");
+    }
+    if !changed.is_empty() {
+        println!("Changed since confirmed:");
+    }
+    for d in &changed {
+        println!("{}", terminal(&format!("{}  {}", d.path, d.title)));
+    }
+    if !items.is_empty() {
+        println!("Open:");
+    }
+    for o in &items {
+        let set = o
+            .status_at
+            .map(|d| format!("set {d}  "))
+            .unwrap_or_default();
+        println!("{}", terminal(&format!("{set}{}  {}", o.path, o.title)));
     }
     for l in &lost {
         println!("{}", terminal(&brain::out::lost(&l.path, l)));
@@ -1583,8 +1766,54 @@ fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
+    // With no index, or one that lacks the note, the file is all there is to show.
+    let told = index(dirs)
+        .ok()
+        .and_then(|idx| idx.told(&path).ok().flatten());
+    if let Some(told) = told {
+        let note = brain_note::Note::parse(Path::new(&path), &text, brain_note::Place::Kept);
+        print!("{}", terminal(&told_lines(&told, &note)));
+    }
     print!("{}", terminal(&text));
     Ok(())
+}
+
+/// What the record holds of a note, as `brain show` says it before the file: its status, and its
+/// confirmation with what changed in the body since.
+fn told_lines(told: &brain_index::Told, now: &brain_note::Note) -> String {
+    let mut out = String::new();
+    match (told.status, told.status_at) {
+        (Some(status), Some(d)) => out.push_str(&format!("brain: {}, set {d}\n", status.as_str())),
+        (Some(status), None) => out.push_str(&format!("brain: {}\n", status.as_str())),
+        (None, _) => {}
+    }
+    let Some(day) = told.confirmed else {
+        return out;
+    };
+    if !told.changed_since {
+        out.push_str(&format!("brain: confirmed {day}\n"));
+        return out;
+    }
+    let Some(body) = &told.body else {
+        out.push_str(&format!(
+            "brain: confirmed {day}; brain kept no copy of the words, confirm it again\n"
+        ));
+        return out;
+    };
+    out.push_str(&format!("brain: confirmed {day}, changed since:\n"));
+    if *body == now.body {
+        out.push_str("brain: the title changed\n");
+    } else {
+        out.push_str(
+            &similar::TextDiff::configure()
+                .timeout(std::time::Duration::from_secs(1))
+                .diff_lines(body.as_str(), now.body.as_str())
+                .unified_diff()
+                .header("as confirmed", "now")
+                .to_string(),
+        );
+    }
+    out
 }
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
@@ -2114,11 +2343,21 @@ fn clear_review_dates(
     let mut ledger = Ledger::load(dirs)?;
     let mut archive = Archive::load(dirs)?;
     let of = VaultId::of(dirs, &vault)?;
+    let record = match store::Store::open(&dirs.data) {
+        // An old home has no record until a writer's first step makes it from the notes.
+        Err(e) if e.is::<Updating>() && writer.is_some() => {
+            daemon::writer_index(dirs, &vault, SystemClock.now())?;
+            store::Store::open(&dirs.data)
+        }
+        record => record,
+    };
+    let confirmed = record?.confirmed_paths(&vault)?;
     let plan = import::plan_clearing(
         &vault,
         &of,
         &ledger,
         &archive,
+        &confirmed,
         &a.imported_on,
         today,
         config.review_days(),

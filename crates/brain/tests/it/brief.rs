@@ -522,3 +522,40 @@ fn a_locked_store_never_holds_the_session_for_the_notice() {
     // The wait for a locked database is five seconds, which is all the hook is given.
     assert!(begun.elapsed().as_secs() < 4, "{:?}", begun.elapsed());
 }
+
+#[test]
+fn a_due_note_changed_since_it_was_confirmed_says_so() {
+    let claude = Claude::new();
+    let h = brain(&[]);
+    h.put("gate.md", &note(1, "review: 2020-01-01"));
+    h.put("still.md", &note(2, "review: 2020-01-01"));
+    h.run(&["index"]);
+    let mut m = super::mcp::Mcp::start(&h);
+    let (found, err) = m.text("search_my_brain", json!({ "query": "body" }));
+    assert!(!err, "{found}");
+    for target in ["gate.md", "still.md"] {
+        let (said, err) = m.text("confirm", json!({ "target": target }));
+        assert!(!err, "{said}");
+    }
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute("UPDATE notes SET review = '2020-01-01'", [])
+        .unwrap();
+    h.put(
+        "gate.md",
+        &note(1, "review: 2020-01-01").replace("body 1", "new words"),
+    );
+    h.run(&["index"]);
+    let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
+    let line = |path: &str| {
+        said.lines()
+            .find(|l| l.contains(&format!("path=\"{path}\"")))
+            .unwrap_or_else(|| panic!("{said}"))
+            .to_string()
+    };
+    assert!(
+        line("gate.md").ends_with(" (changed since confirmed)"),
+        "{said}"
+    );
+    assert!(!line("still.md").contains("changed"), "{said}");
+}

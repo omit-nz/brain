@@ -246,6 +246,26 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(src, dst)
 }
 
+/// A test that acts while a run is part-way makes the file `var` names: the run renames it to
+/// `<name>.waiting` to say it is there, and waits until that is gone. Release builds never read it.
+pub fn wait_at_gate(var: &str) {
+    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
+    let Some(gate) = gate.map(PathBuf::from) else {
+        return;
+    };
+    let waiting = gate.with_extension("waiting");
+    let (Some(folder), Some(from), Some(to)) =
+        (gate.parent(), gate.file_name(), waiting.file_name())
+    else {
+        return;
+    };
+    if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
+        while waiting.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
 /// Puts `from` in place of `to`, replacing a file there: a reader sees the old file or the new
 /// one, never a mix. A link at `to` is replaced, never followed. On Windows a file another
 /// process holds open cannot be replaced, so the rename is tried again for up to five seconds.

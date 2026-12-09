@@ -13,6 +13,7 @@ mod search;
 mod sessions;
 mod sharing;
 mod store;
+mod told;
 mod upgrade;
 mod vaults;
 

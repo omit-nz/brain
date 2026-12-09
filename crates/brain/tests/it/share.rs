@@ -901,3 +901,82 @@ fn a_request_over_a_link_left_where_the_folder_was_opens_no_window() {
     assert!(result(&h).contains("is not there"), "{}", result(&h));
     assert_eq!(shown(&h), Vec::<String>::new());
 }
+
+/// The shared search's paths for `word`.
+fn shared_paths(h: &Home, word: &str) -> Vec<String> {
+    let v = h.json(&["search", "--json", "--shared-only", word]);
+    v["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn keep_and_skip_change_no_disclosure_through_the_commands() {
+    let h = Home::new();
+    h.init();
+    h.share_all();
+    for title in ["Kept", "Skipped", "Waiting"] {
+        h.run(&["add", "the quokka nests by the shed", "--title", title]);
+    }
+    h.run(&["inbox", "keep", "0-inbox/kept.md", "--to", "permanent"]);
+    h.run(&["inbox", "skip", "0-inbox/skipped.md"]);
+    h.run(&["index"]);
+    let through = shared_paths(&h, "quokka");
+    assert!(
+        through.contains(&"3-permanent/kept.md".to_string()),
+        "{through:?}"
+    );
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store.execute("UPDATE notes SET kept = NULL", []).unwrap();
+    assert_eq!(shared_paths(&h, "quokka"), through);
+    store
+        .execute(
+            "UPDATE notes SET kept = 'kept' WHERE path = '0-inbox/waiting.md'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(shared_paths(&h, "quokka"), through);
+    assert!(!through.contains(&"0-inbox/waiting.md".to_string()));
+}
+
+#[test]
+fn confirm_close_and_link_change_no_disclosure() {
+    let h = Home::new();
+    h.init();
+    h.put(
+        "open.md",
+        "---\nowner: robin\n---\nthe quokka nests by the shed\n",
+    );
+    h.put(
+        "hidden.md",
+        "---\nowner: robin\nvisibility: private\n---\nthe quokka nests by the gate\n",
+    );
+    h.run(&["index"]);
+    h.share_all();
+    let before = shared_paths(&h, "quokka");
+    assert_eq!(before, ["open.md"]);
+    let mut m = Mcp::start(&h);
+    let (found, err) = m.text("search_my_brain", json!({"query": "quokka"}));
+    assert!(!err, "{found}");
+    for (tool, args) in [
+        ("confirm", json!({"target": "open.md"})),
+        ("confirm", json!({"target": "hidden.md"})),
+        ("close", json!({"target": "open.md"})),
+        ("close", json!({"target": "hidden.md"})),
+        (
+            "link",
+            json!({"from": "hidden.md", "kind": "copy_of", "to": "open.md"}),
+        ),
+        (
+            "link",
+            json!({"from": "open.md", "kind": "corrects", "to": "hidden.md"}),
+        ),
+    ] {
+        let (said, err) = m.text(tool, args.clone());
+        assert!(!err, "{tool} {args}: {said}");
+        assert_eq!(shared_paths(&h, "quokka"), before, "{tool} {args}");
+    }
+}

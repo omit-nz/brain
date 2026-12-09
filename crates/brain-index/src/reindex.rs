@@ -15,11 +15,11 @@ use std::time::UNIX_EPOCH;
 use brain_note::mark::{self, Mark};
 use brain_note::sharing::Sharing;
 use brain_note::{Disclosure, Entry, Layout, Note, Place, Skip, Vault, rel_key};
-use brain_platform::fs::{FileId, file_id};
+use brain_platform::fs::{FileId, file_id, wait_at_gate};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -46,6 +46,8 @@ pub struct Reindexed {
     pub changed: usize,
     pub moved: usize,
     pub removed: usize,
+    /// New files a command recorded while the pass was reading, which the next pass indexes.
+    pub beaten: usize,
     pub skipped: Vec<(String, Skip)>,
     /// Records owed a purge, gone or no longer shared, until `Store::mark_purged` says it was
     /// done: whatever was kept of their text elsewhere should go.
@@ -68,6 +70,8 @@ struct Record {
     ids: Vec<Uuid>,
     /// The shared folder it was last shown shared under.
     shown: Option<String>,
+    /// The person skipped it from the inbox, which moved it into the archive.
+    skipped: bool,
 }
 
 /// A file the walk found and the pass claims a record for.
@@ -97,7 +101,7 @@ pub(crate) fn sha256(text: &str) -> [u8; 32] {
 
 /// The person's words: the title the note gives itself and its body. A title taken from the file
 /// name is not counted, so a rename never reads as changed words.
-fn words_hash(n: &Note) -> [u8; 32] {
+pub fn words_hash(n: &Note) -> [u8; 32] {
     sha256(&format!(
         "{}\n{}",
         n.own_title.as_deref().unwrap_or(""),
@@ -174,6 +178,7 @@ impl Index {
             .collect();
         self.mend()?;
         let records = self.records(source)?;
+        wait_at_gate("BRAIN_TEST_PASS_GATE");
         let indexed: HashSet<(String, String)> = self.pairs("SELECT note, path FROM main.notes")?;
         let rules: Option<String> = self
             .conn
@@ -363,7 +368,10 @@ impl Index {
             .copied()
             .filter(|&i| !claimed.contains(&records[i].id) && records[i].here)
             .collect();
-        let tx = self.conn.transaction()?;
+        wait_at_gate("BRAIN_TEST_WALKED_GATE");
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for &i in &missed {
             let (rec, id) = (&records[i], records[i].id.to_string());
             if rec.missed {
@@ -411,6 +419,20 @@ impl Index {
             tx.execute(
                 "DELETE FROM store.confirmed_words WHERE note = ?1",
                 [id.to_string()],
+            )?;
+        }
+        // A skip read before the walk began had moved its file into the archive, which the walk
+        // never enters, so a skipped record the walk found was moved back out of it. A skip made
+        // again since moved the file before it waited on this write, so the file is looked for
+        // where the walk found it.
+        for c in claims.iter().filter(|c| {
+            c.step != Step::New
+                && records[record_of[&c.id]].skipped
+                && vault.root.join(&seen[c.seen].path).exists()
+        }) {
+            tx.execute(
+                "UPDATE store.notes SET kept = NULL WHERE id = ?1 AND kept = 'skipped'",
+                [c.id.to_string()],
             )?;
         }
         // A purge for what leaves sharing is owed here, in the write that moves the record and
@@ -484,6 +506,7 @@ impl Index {
         let mut written = 0;
         for chunk in work.chunks(BATCH) {
             let tx = self.conn.transaction()?;
+            let mut beaten = HashSet::new();
             for c in chunk {
                 let Found::Read {
                     note,
@@ -497,8 +520,9 @@ impl Index {
                 let file = (*size, *mtime_ns, seen[c.seen].file);
                 match record_of.get(&c.id).filter(|_| c.step != Step::New) {
                     None => {
-                        insert(
+                        let made = insert(
                             &tx,
+                            ("store", "pass"),
                             source,
                             c.id,
                             &seen[c.seen].path,
@@ -507,6 +531,11 @@ impl Index {
                             today,
                             &at,
                         )?;
+                        if !made {
+                            beaten.insert(c.id);
+                            out.beaten += 1;
+                            continue;
+                        }
                         let now = shown_as(&seen[c.seen].path, note.disclosure);
                         show(&tx, &c.id, now.as_deref())?;
                         out.added += 1;
@@ -531,6 +560,9 @@ impl Index {
                 else {
                     continue;
                 };
+                if beaten.contains(&c.id) {
+                    continue;
+                }
                 let row = (c.id, *place, *size, *mtime_ns);
                 index_row(&tx, row, &seen[c.seen].path, note, model.as_deref())?;
                 written += 1;
@@ -574,8 +606,10 @@ impl Index {
 
     /// The store's id of the vault at `root` and its home source, made the first time (P2). A
     /// record of another vault is never walked here, so never marked gone.
-    fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
-        let tx = self.conn.transaction()?;
+    pub fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut remark = None;
         let vault = match vaults::look(&tx, "store", root)? {
             Recognised::Known(id) => id,
@@ -584,16 +618,8 @@ impl Index {
                 id
             }
             Recognised::New { id } => {
-                let mark = mark::read(root).ok().flatten();
-                // A mark that names a vault brain holds elsewhere came with a copy of its folder,
-                // which takes a mark of its own.
-                let copied = mark.filter(|m| Some(m.id) != id);
-                let mark = mark.map(|m| Mark {
-                    id: id.unwrap_or_else(Uuid::now_v7),
-                    made: m.made,
-                });
-                let vault = new_vault(&tx, "store", root, mark)?;
-                remark = mark.filter(|_| copied.is_some());
+                let (vault, copied) = new_vault_at(&tx, "store", root, id)?;
+                remark = copied;
                 vault
             }
             Recognised::Ask(doubt) => {
@@ -694,7 +720,7 @@ impl Index {
         let mut st = self.conn.prepare(
             "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id, birth_ns, here,
                     missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status,
-                    shown_under
+                    shown_under, kept IS 'skipped'
              FROM store.notes WHERE source = ?1",
         )?;
         let rows = st.query_map([source], |r| {
@@ -716,6 +742,7 @@ impl Index {
                     lines: [r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?],
                     ids: Vec::new(),
                     shown: r.get(16)?,
+                    skipped: r.get(17)?,
                 },
             ))
         })?;
@@ -780,9 +807,12 @@ fn history(
     Ok(())
 }
 
-/// The file's facts as its history keeps them: hash, size and time, never its text.
+/// The file's facts as its history keeps them: hash, size and time, never its text. `db` is the
+/// schema the store is under, and `who` made the change.
+#[allow(clippy::too_many_arguments)]
 fn file_history(
     tx: &Transaction<'_>,
+    (db, who): (&str, &str),
     note: &str,
     at: &str,
     what: &str,
@@ -791,9 +821,11 @@ fn file_history(
     (size, mtime_ns): (i64, i64),
 ) -> anyhow::Result<()> {
     tx.execute(
-        "INSERT INTO store.history(note, at, what, new_path, file_hash, size, file_ns, who)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pass')",
-        params![note, at, what, path, &n.hash[..], size, mtime_ns],
+        &format!(
+            "INSERT INTO {db}.history(note, at, what, new_path, file_hash, size, file_ns, who)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+        ),
+        params![note, at, what, path, &n.hash[..], size, mtime_ns, who],
     )?;
     Ok(())
 }
@@ -836,10 +868,34 @@ pub(crate) fn new_vault(
     Ok(id)
 }
 
-/// C1: a new record.
+/// The row of the vault at `root`, which no row names, as `recognise` gave it: `id` is the one its
+/// mark names when brain holds no vault of that id, and the folder's identity is kept so a move is
+/// followed. Comes with the mark to write once the row is committed, when the folder's mark came
+/// with a copy of another's folder.
+pub(crate) fn new_vault_at(
+    tx: &Transaction<'_>,
+    store: &str,
+    root: &Path,
+    id: Option<Uuid>,
+) -> anyhow::Result<(String, Option<Mark>)> {
+    let mark = mark::read(root).ok().flatten();
+    // A mark that names a vault brain holds elsewhere came with a copy of its folder, which takes
+    // a mark of its own.
+    let copied = mark.filter(|m| Some(m.id) != id);
+    let mark = mark.map(|m| Mark {
+        id: id.unwrap_or_else(Uuid::now_v7),
+        made: m.made,
+    });
+    let vault = new_vault(tx, store, root, mark)?;
+    vaults::refresh(tx, store, &vault, root)?;
+    Ok((vault, mark.filter(|_| copied.is_some())))
+}
+
+/// C1: a new record. `false`, with nothing written, when a record already holds its id or path.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert(
     tx: &Transaction<'_>,
+    by: (&str, &str),
     source: i64,
     id: Uuid,
     path: &str,
@@ -847,7 +903,8 @@ pub(crate) fn insert(
     (size, mtime_ns, file): (i64, i64, Option<FileId>),
     today: Date,
     at: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
+    let db = by.0;
     let (volume, file_id, birth_ns) = store::file_columns(file);
     let (said, said_from) = said(n);
     // A record is told only by a line: what a list or broken frontmatter is read as is not said.
@@ -855,13 +912,16 @@ pub(crate) fn insert(
         .unwrap_or_default()
         .map(|(v, line)| (line.as_ref().and(v), line));
     let id = id.to_string();
-    tx.execute(
-        "INSERT INTO store.notes(id, source, path, volume, file_id, birth_ns, size, mtime_ns,
+    let made = tx.execute(
+        &format!(
+            "INSERT INTO {db}.notes(id, source, path, volume, file_id, birth_ns, size, mtime_ns,
                                  file_hash, words_hash, here, first_seen, said, said_from,
                                  owner, line_owner, confirmed, line_confirmed, review,
                                  line_review, status, line_status, status_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20, ?21, ?22)",
+                 ?18, ?19, ?20, ?21, ?22)
+             ON CONFLICT DO NOTHING"
+        ),
         params![
             id,
             source,
@@ -887,10 +947,14 @@ pub(crate) fn insert(
             status.0.map(|_| today.to_string()),
         ],
     )?;
-    if let Some(day) = &confirmed.0 {
-        keep_words(tx, &id, n, day, today)?;
+    if made == 0 {
+        return Ok(false);
     }
-    file_history(tx, &id, at, "new", Some(path), n, (size, mtime_ns))
+    if let Some(day) = &confirmed.0 {
+        keep_words(tx, db, &id, n, day, today)?;
+    }
+    file_history(tx, by, &id, at, "new", Some(path), n, (size, mtime_ns))?;
+    Ok(true)
 }
 
 /// C3 and C5 to C8: a claimed record takes what its file says now.
@@ -930,7 +994,16 @@ fn update(
             "UPDATE store.notes SET changed = ?1, changed_file_ns = ?2 WHERE id = ?3",
             params![today.to_string(), mtime_ns, id],
         )?;
-        file_history(tx, &id, at, "changed", None, n, (size, mtime_ns))?;
+        file_history(
+            tx,
+            ("store", "pass"),
+            &id,
+            at,
+            "changed",
+            None,
+            n,
+            (size, mtime_ns),
+        )?;
     }
     // C6: an id the file holds that no record has, written by an older brain.
     if let Some(fid) = n.id {
@@ -961,7 +1034,7 @@ fn update(
                     )?;
                 }
                 if let ("confirmed", Some(day)) = (column, &value) {
-                    keep_words(tx, &id, n, day, today)?;
+                    keep_words(tx, "store", &id, n, day, today)?;
                 }
                 told = true;
             }
@@ -996,6 +1069,7 @@ fn update(
 /// confirmed then, and the words there now may have been edited since.
 fn keep_words(
     tx: &Transaction<'_>,
+    db: &str,
     id: &str,
     n: &Note,
     day: &str,
@@ -1005,7 +1079,7 @@ fn keep_words(
     let day = day.min(today.as_str());
     let gap: Option<String> = tx
         .query_row(
-            "SELECT value FROM store.meta WHERE key = ?1",
+            &format!("SELECT value FROM {db}.meta WHERE key = ?1"),
             [store::RESTORED_GAP],
             |r| r.get(0),
         )
@@ -1015,20 +1089,27 @@ fn keep_words(
         .and_then(|gap| gap.split_once(' '))
         .is_some_and(|(copied, restored)| copied <= day && day <= restored);
     let later = tx.execute(
-        "UPDATE store.notes
+        &format!(
+            "UPDATE {db}.notes
          SET confirmed_hash = CASE WHEN ?4 THEN NULL ELSE words_hash END,
              confirmed_for = CASE WHEN ?4 THEN NULL ELSE ?2 END
-         WHERE id = ?1 AND (confirmed_for IS NULL OR confirmed_for < ?2 OR confirmed_for > ?3)",
+         WHERE id = ?1 AND (confirmed_for IS NULL OR confirmed_for < ?2 OR confirmed_for > ?3)"
+        ),
         params![id, day, today, unseen],
     )?;
     if later == 0 {
         return Ok(());
     }
     if unseen {
-        tx.execute("DELETE FROM store.confirmed_words WHERE note = ?1", [id])?;
+        tx.execute(
+            &format!("DELETE FROM {db}.confirmed_words WHERE note = ?1"),
+            [id],
+        )?;
     } else {
         tx.execute(
-            "INSERT OR REPLACE INTO store.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)",
+            &format!(
+                "INSERT OR REPLACE INTO {db}.confirmed_words(note, title, body) VALUES (?1, ?2, ?3)"
+            ),
             params![id, n.title, n.body],
         )?;
     }

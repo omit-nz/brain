@@ -12,13 +12,12 @@ use brain_note::{Vault, under};
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{
-    Privacy, file_id, is_link, remove, remove_any, rename_within, write_atomic,
+    Privacy, file_id, is_link, remove, remove_any, rename_within, wait_at_gate, write_atomic,
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon;
-use crate::import::wait_at_gate;
 
 pub const REQUESTS: &str = "requests";
 pub const REQUEST: &str = "share.json";
