@@ -152,7 +152,7 @@ impl Records {
     }
 }
 
-/// The notes, posts and past sessions a reply named, as a purge knows them. Their own text is
+/// The notes, posts, past sessions and items a reply named, as a purge knows them. Their own text is
 /// escaped, so only brain's own elements read like this.
 fn named(reply: &str) -> Vec<String> {
     let sessions = reply
@@ -166,8 +166,14 @@ fn named(reply: &str) -> Vec<String> {
         .filter_map(|rest| rest.get(..36)?.parse().ok())
         .collect();
     let sessions: BTreeSet<String> = sessions.collect();
+    // An item's id is a trace source as it stands, and one reply names an item once per point.
+    let items: BTreeSet<String> = reply
+        .split("<item id=\"")
+        .skip(1)
+        .filter_map(|rest| Some(rest.split_once('"')?.0.to_owned()))
+        .collect();
     let notes = ids.iter().map(|id| format!("note:{id}"));
-    notes.chain(sessions).collect()
+    notes.chain(sessions).chain(items).collect()
 }
 
 /// The last `n` tool calls recorded, newest first, each saying which of its notes are archived.
@@ -230,7 +236,14 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::Records;
+    use super::{Records, named};
+
+    /// One reply names an item once for each point of it.
+    #[test]
+    fn an_item_named_by_many_points_is_one_source() {
+        let reply = "<item id=\"item:a:x\" source=\"a\">m</item>\n<item id=\"item:b:y\">m</item>\n<item id=\"item:a:x\">m</item>\n&lt;item id=&quot;item:c:z&quot;";
+        assert_eq!(named(reply), ["item:a:x", "item:b:y"]);
+    }
 
     #[test]
     fn a_record_that_panics_leaves_the_writer_for_the_next() {

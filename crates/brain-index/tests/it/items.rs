@@ -1,6 +1,8 @@
 use brain_index::activity::{Activity, Reported};
 use brain_index::files;
-use brain_index::items::{Counts, End, FLOOD, Line, Outcome, Rev, Run, read_run, take, trace_id};
+use brain_index::items::{
+    Counts, End, FLOOD, Key, Line, Outcome, Rev, Run, read_run, take, trace_id,
+};
 use brain_index::people::{
     Name, Scope, Source as PersonSource, held_names, names_in, note_decline,
 };
@@ -1484,4 +1486,127 @@ fn a_run_for_a_re_added_source_takes_nothing() {
         None
     );
     assert_eq!(f.count("SELECT count(*) FROM items"), 0);
+}
+
+const NOTE: &str = "0195f2e0-0000-7000-8000-0000000000a1";
+
+fn keyed_point(id: &str, at: &str, dims: Value, about: Value) -> Value {
+    json!({"id": id, "rev": 1, "at": at, "about": about,
+           "measures": [{"name": "errors", "value": 2, "unit": "count", "window": "PT1H",
+                         "dims": dims}]})
+}
+
+#[test]
+fn an_item_is_read_back_with_its_keys_and_tied_to_a_note_in_any_case() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    let tied = json!({"id": "a", "rev": 1, "at": "2026-12-07T09:00:00Z", "title": "Weekly",
+                      "gist": "It broke", "no_ai": true,
+                      "about": [{"note": NOTE.to_uppercase()}, {"app": "shop"}]});
+    let untied = json!({"id": "b", "rev": 1, "at": null, "about": [{"app": "shop"}]});
+    f.take(feed, &[tied, untied]);
+    let held = f.store.items_tied_to_note(&NOTE.parse().unwrap()).unwrap();
+    assert_eq!(held.len(), 1);
+    let a = &held[0];
+    assert_eq!((a.feed.as_str(), a.source_id.as_str()), ("errors", "a"));
+    assert_eq!(a.at, Some(time("2026-12-07T09:00:00Z")));
+    assert_eq!(a.last_revised, time(NOW));
+    assert_eq!(
+        a.keys,
+        [Key::Note(NOTE.to_owned()), Key::App("shop".to_owned())]
+    );
+    assert!(a.no_ai);
+    assert_eq!(a.title.as_deref(), Some("Weekly"));
+    assert_eq!(a.gist.as_deref(), Some("It broke"));
+    let both = f.store.held(&[a.item, a.item + 1, a.item + 99]).unwrap();
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[1].at, None);
+}
+
+#[test]
+fn an_item_key_this_brain_cannot_read_is_an_error() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    f.take(feed, &[rec("a", 1, "t")]);
+    f.sql()
+        .execute(
+            "INSERT INTO item_keys(item, kind, value) VALUES (1, 'person', 'x')",
+            [],
+        )
+        .unwrap();
+    assert!(f.store.held(&[1]).is_err());
+}
+
+#[test]
+fn points_match_a_name_its_dims_its_keys_and_a_time() {
+    let f = Feeds::new();
+    let feed = f.add("errors", false);
+    let shop = json!([{"app": "shop"}, {"note": NOTE}]);
+    f.take(
+        feed,
+        &[
+            keyed_point(
+                "on",
+                "2026-12-07T09:00:00Z",
+                json!({"flag": "on", "x": "1"}),
+                shop.clone(),
+            ),
+            keyed_point("off", "2026-12-07T11:00:00Z", json!({"flag": "off"}), shop),
+            keyed_point(
+                "other",
+                "2026-12-07T13:00:00Z",
+                json!({"flag": "on"}),
+                json!([{"app": "other"}]),
+            ),
+        ],
+    );
+    let ends = |dims: &[(&str, &str)], about: &[Key], since: &str| {
+        let dims = dims
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut ends: Vec<String> = f
+            .store
+            .points("errors", &dims, about, time(since))
+            .unwrap()
+            .iter()
+            .map(|p| p.end.to_string())
+            .collect();
+        ends.sort();
+        ends
+    };
+    let long_ago = "2026-01-01T00:00:00Z";
+    assert_eq!(ends(&[], &[], long_ago).len(), 3);
+    assert_eq!(ends(&[("flag", "on")], &[], long_ago).len(), 2);
+    assert_eq!(ends(&[("flag", "on"), ("x", "1")], &[], long_ago).len(), 1);
+    assert_eq!(ends(&[("flag", "on"), ("x", "2")], &[], long_ago).len(), 0);
+    let shop = [Key::App("shop".into())];
+    assert_eq!(ends(&[], &shop, long_ago).len(), 2);
+    let both = [Key::App("shop".into()), Key::Note(NOTE.into())];
+    assert_eq!(ends(&[], &both, long_ago).len(), 2);
+    let none = [Key::App("shop".into()), Key::App("other".into())];
+    assert_eq!(ends(&[], &none, long_ago).len(), 0);
+    // The same words under another kind are another key.
+    assert_eq!(ends(&[], &[Key::Flag("shop".into())], long_ago).len(), 0);
+    // A window that ended at the time asked is read.
+    assert_eq!(ends(&[], &[], "2026-12-07T11:00:00Z").len(), 2);
+    assert_eq!(ends(&[], &[], "2026-12-07T11:00:01Z").len(), 1);
+    assert!(
+        f.store
+            .points("other", &Default::default(), &[], time(long_ago))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_reader_s_key_is_read_as_a_records_is() {
+    assert_eq!(
+        Key::read("note", &NOTE.to_uppercase()),
+        Ok(Key::Note(NOTE.to_owned()))
+    );
+    assert!(Key::read("note", "not-an-id").is_err());
+    assert!(Key::read("colour", "red").is_err());
+    assert!(Key::read("app", &"x".repeat(121)).is_err());
+    assert!(Key::read("app", &"x".repeat(120)).is_ok());
 }

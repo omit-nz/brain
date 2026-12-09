@@ -30,6 +30,7 @@ use crate::hours_bridge;
 use crate::hours_cmd;
 use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
+use crate::items;
 use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
@@ -1589,8 +1590,9 @@ fn due(
 fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
+    let index = reader(dirs, &config)?;
     let path = match uuid::Uuid::parse_str(target) {
-        Ok(id) => reader(dirs, &config)?
+        Ok(id) => index
             .path_of(&id)?
             .with_context(|| format!("no indexed note has id {id}; run `brain index`"))?,
         Err(_) => target.to_string(),
@@ -1598,7 +1600,17 @@ fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
+    let tied = match index.lookup(target)? {
+        Some(noted) => items::tied(&store::Store::open(&dirs.data)?, &noted.note)?,
+        None => Vec::new(),
+    };
     print!("{}", terminal(&text));
+    if !tied.is_empty() {
+        println!("\nTied items:");
+        for item in tied {
+            println!("{item}");
+        }
+    }
     Ok(())
 }
 

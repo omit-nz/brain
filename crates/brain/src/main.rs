@@ -17,6 +17,7 @@ mod hours_cmd;
 mod hours_lines;
 mod import;
 mod inbox;
+mod items;
 mod mcp;
 mod meetings;
 mod memory_trim;

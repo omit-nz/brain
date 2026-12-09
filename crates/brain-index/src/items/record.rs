@@ -71,6 +71,21 @@ impl Key {
         })
     }
 
+    /// A key as a record's `about` and a reader's `about` both give it: of a kind this brain
+    /// knows, at most 120 characters, and a note's as the id it names, in lower case.
+    pub fn read(kind: &str, value: &str) -> Result<Key, &'static str> {
+        let key = Key::of(kind, value.to_owned()).ok_or("a key is not one kind and its text")?;
+        if value.chars().count() > LABEL_CHARS {
+            return Err("a key is over 120 characters");
+        }
+        match key {
+            Key::Note(id) => uuid::Uuid::parse_str(&id)
+                .map(|id| Key::Note(id.to_string()))
+                .map_err(|_| "a note key is not a note id"),
+            key => Ok(key),
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Key::Company(_) => "company",
@@ -328,23 +343,15 @@ fn https(link: &str) -> bool {
 
 /// A key is one kind and its value: `{"app": "shop"}`.
 fn read_key(v: &Value) -> Result<Key, Refused> {
-    let Some(key) = v
+    let Some((kind, value)) = v
         .as_object()
         .filter(|o| o.len() == 1)
         .and_then(|o| o.iter().next())
-        .and_then(|(kind, value)| Key::of(kind, value.as_str()?.to_owned()))
+        .and_then(|(kind, value)| Some((kind, value.as_str()?)))
     else {
         return Err(Bad("a key is not one kind and its text"));
     };
-    if key.value().chars().count() > LABEL_CHARS {
-        return Err(Bad("a key is over 120 characters"));
-    }
-    match key {
-        Key::Note(id) => uuid::Uuid::parse_str(&id)
-            .map(|id| Key::Note(id.to_string()))
-            .map_err(|_| Bad("a note key is not a note id")),
-        key => Ok(key),
-    }
+    Key::read(kind, value).map_err(Bad)
 }
 
 /// A measure that is not an object has no name, and is refused for that.
