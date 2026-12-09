@@ -48,6 +48,10 @@ enum Op {
         closed_day: Option<u32>,
         review_day: Option<u32>,
         name: usize,
+        expired: bool,
+    },
+    NeedGone {
+        stem: usize,
     },
     Read {
         reader: usize,
@@ -101,14 +105,17 @@ fn op(items: usize) -> impl Strategy<Value = Op> {
             proptest::option::of(0..14u32),
             proptest::option::of(0..14u32),
             0..NAMES.len(),
+            any::<bool>(),
         )
-            .prop_map(|(stem, open, closed_day, review_day, name)| Op::Need {
+            .prop_map(|(stem, open, closed_day, review_day, name, expired)| Op::Need {
                 stem,
                 open,
                 closed_day,
                 review_day,
                 name,
+                expired,
             }),
+        1 => (0..STEMS.len()).prop_map(|stem| Op::NeedGone { stem }),
         1 => (0..SESSIONS.len()).prop_map(|reader| Op::Read { reader }),
         2 => Just(Op::Tick),
     ]
@@ -204,10 +211,11 @@ impl Store {
                 closed_day,
                 review_day,
                 name,
+                expired,
             } => {
                 let file = NeedFile {
                     status: if *open { "open" } else { "done" }.into(),
-                    closed_by: (!open).then(|| "answer".into()),
+                    closed_by: (!open).then(|| if *expired { "expired" } else { "answer" }.into()),
                     closed_at: closed_day.filter(|_| !open).map(day),
                     review: review_day.map(day),
                     said: Some(day(0)),
@@ -225,6 +233,10 @@ impl Store {
                     &TimeZone::UTC,
                 )
                 .unwrap();
+            }
+            Op::NeedGone { stem } => {
+                let key = format!("need:{}", STEMS[*stem]);
+                on_need(&self.act, &RULES, &key, None, &id, now, &TimeZone::UTC).unwrap();
             }
             Op::Read { reader } => {
                 self.reads
@@ -451,6 +463,10 @@ proptest! {
             .find(|(_, (_, op))| matches!(op, Op::Post { .. }))
         {
             two.apply(*n, e);
+        }
+        // The scan runs at the prefix's last time, as a start does, before the rest comes.
+        if let Some((n, (minutes, _))) = ordered[..k].last() {
+            two.apply(*n, &(*minutes, Op::Tick));
         }
         for (n, e) in &ordered[k..] {
             two.apply(*n, e);
